@@ -54,6 +54,7 @@ import structlog
 from meho_backplane.auth.caller_kind import token_login_kind
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY, resolve_actor_sub
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.mcp_profile_config import is_profile_name
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest
@@ -68,6 +69,7 @@ __all__ = [
     "approved_requester_sub",
     "approved_requester_subject",
     "bind_approved_requester",
+    "card_without_asker_profile",
     "hidden_from_asker",
     "request_asker",
     "requester_policy_preflight",
@@ -78,7 +80,8 @@ __all__ = [
 ]
 
 #: The key of the requester record that holds the MCP profile of the session
-#: that asked; ``None`` is a session with no profile.
+#: that asked; ``None`` is a session with no profile. The run of the request
+#: reads it. No answer shows it (:func:`card_without_asker_profile`).
 MCP_PROFILE_KEY = "mcp_profile"
 
 _log = structlog.get_logger(__name__)
@@ -175,6 +178,40 @@ def requester_subject(operator: Operator) -> dict[str, Any]:
         "act": resolve_actor_sub(),
         MCP_PROFILE_KEY: operator.mcp_tool_profile,
     }
+
+
+def _without_profile(record: Any) -> Any:
+    """*record* without :data:`MCP_PROFILE_KEY`; *record* itself when it holds none."""
+    if not isinstance(record, Mapping) or MCP_PROFILE_KEY not in record:
+        return record
+    return {key: value for key, value in record.items() if key != MCP_PROFILE_KEY}
+
+
+def card_without_asker_profile(effect: dict[str, Any]) -> dict[str, Any]:
+    """The stored card *effect* as an answer shows it: without the MCP profile of who asked.
+
+    The profile is part of the stored record that the run of the request
+    uses. It is taken out of each record of who asked that a card can hold:
+    the one the card shows under ``permission_preflight["requester"]``, and
+    the two MEHO keeps for its own checks. A new dict; the stored card is
+    never changed. *effect* itself when no record holds a profile.
+    """
+    from meho_backplane.operations._preview import (
+        AGENT_REQUESTER_RECORD_KEY,
+        REQUESTER_RECORD_KEY,
+    )
+
+    shown: dict[str, Any] = {}
+    for key in (AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY):
+        record = _without_profile(effect.get(key))
+        if record is not effect.get(key):
+            shown[key] = record
+    preflight = effect.get("permission_preflight")
+    if isinstance(preflight, Mapping):
+        record = _without_profile(preflight.get("requester"))
+        if record is not preflight.get("requester"):
+            shown["permission_preflight"] = {**preflight, "requester": record}
+    return {**effect, **shown} if shown else effect
 
 
 async def requester_policy_preflight(
@@ -410,12 +447,18 @@ def _recorded_profile(subject: Mapping[str, Any]) -> str | None:
     """The MCP profile of the session that asked, as *subject* records it.
 
     A record with no :data:`MCP_PROFILE_KEY` was made before the profile was
-    recorded: a :class:`KeyError`, so the record is not readable.
+    recorded: a :class:`KeyError`, so the record is not readable. A value
+    that cannot be the name of a profile, for example an empty text, is a
+    :class:`ValueError`: MEHO cannot use such a record either. A name that
+    can be a profile comes back also when the install has no profile of
+    that name any more; such a session sees no target.
     """
     profile = subject[MCP_PROFILE_KEY]
-    if profile is not None and not isinstance(profile, str):
-        raise TypeError(f"{MCP_PROFILE_KEY} is not a profile name")
-    return profile
+    if profile is None:
+        return None
+    if not is_profile_name(profile):
+        raise ValueError(f"{MCP_PROFILE_KEY} is not a profile name")
+    return str(profile)
 
 
 def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Operator:

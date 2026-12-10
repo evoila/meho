@@ -33,6 +33,7 @@ from sqlalchemy import select
 from sqlalchemy.orm.attributes import flag_modified
 
 from meho_backplane.agent.approval_wait import resume_or_surface_awaiting_approval
+from meho_backplane.api.v1.approvals import get_approval_request
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
@@ -41,6 +42,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
+from meho_backplane.mcp.tools.approvals import _get_handler
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._errors import result_target_gone_since_approval
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY
@@ -62,6 +64,7 @@ from meho_backplane.operations.secondary_target_policy import (
     run_step_caller,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.ui.routes.approvals.render import project_request_to_view
 from tests._people_behind_helpers import give_known_person
 from tests._run_after_approval_helpers import asked_by
 
@@ -313,6 +316,57 @@ async def test_a_session_with_no_profile_records_that_it_has_none() -> None:
 
 
 # ---------------------------------------------------------------------------
+# No answer shows the recorded profile
+# ---------------------------------------------------------------------------
+
+
+async def _card_as_read(surface: str, request_id: uuid.UUID, tenant_id: uuid.UUID) -> Any:
+    """The card of the request as one approvals read gives it."""
+    agent = _asker(tenant_id, PrincipalKind.AGENT)
+    if surface == "rest as a person":
+        view = await get_approval_request(request_id, operator=_console_admin(tenant_id))
+        return view.model_dump(mode="json")["proposed_effect"]
+    if surface == "rest as the agent":
+        view = await get_approval_request(request_id, operator=agent)
+        return view.model_dump(mode="json")["proposed_effect"]
+    if surface == "meho_approvals_get":
+        got = await _get_handler(agent, {"approval_request_id": str(request_id)})
+        return got["proposed_effect"]
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+    assert row is not None
+    return project_request_to_view(row, reader=_console_admin(tenant_id))["proposed_effect"]
+
+
+@pytest.mark.parametrize(
+    "surface", ["rest as a person", "rest as the agent", "meho_approvals_get", "web console"]
+)
+async def test_no_approvals_read_shows_the_recorded_profile(
+    surface: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The stored record keeps the profile for the run; the card a reader gets has none."""
+    monkeypatch.setenv("AGENT_GRANT_REQUIRED", "observe")
+    get_settings.cache_clear()
+    tenant_id, _ = await _seed()
+    asker = _asker(tenant_id, PrincipalKind.AGENT)
+    _, request_id = await _ask(asker)
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+    assert row is not None
+    stored = row.proposed_effect or {}
+    assert stored["permission_preflight"]["requester"][MCP_PROFILE_KEY] == _PROFILE
+    assert stored[AGENT_REQUESTER_RECORD_KEY][MCP_PROFILE_KEY] == _PROFILE
+
+    card = await _card_as_read(surface, request_id, tenant_id)
+
+    assert card["permission_preflight"]["requester"]["sub"] == asker.sub
+    assert MCP_PROFILE_KEY not in card["permission_preflight"]["requester"]
+    assert MCP_PROFILE_KEY not in json.dumps(card)
+    assert _PROFILE not in json.dumps(card)
+    assert (await _record_of(request_id))[MCP_PROFILE_KEY] == _PROFILE
+
+
+# ---------------------------------------------------------------------------
 # A person approves in the web console
 # ---------------------------------------------------------------------------
 
@@ -515,8 +569,13 @@ async def test_a_recorded_profile_that_the_install_no_longer_has_hides_the_targe
     assert _SENT == []
 
 
-@pytest.mark.parametrize("stored", [7, ["fence-rest-only"], {"name": "fence-rest-only"}])
-async def test_a_recorded_profile_of_the_wrong_type_does_not_run(stored: Any) -> None:
+@pytest.mark.parametrize(
+    "stored",
+    [7, ["fence-rest-only"], {"name": "fence-rest-only"}, "", " ", "Fence-Rest-Only", "a b", "x" * 64],
+    ids=["number", "list", "map", "empty", "blank", "upper-case", "with-space", "too-long"],
+)
+async def test_a_recorded_profile_that_cannot_be_a_profile_name_does_not_run(stored: Any) -> None:
+    """Such a record is one MEHO cannot use: the caller asks again."""
     tenant_id, _ = await _seed()
     admin = _console_admin(tenant_id)
     _, request_id = await _ask(_asker(tenant_id, PrincipalKind.USER))
@@ -528,6 +587,7 @@ async def test_a_recorded_profile_of_the_wrong_type_does_not_run(stored: Any) ->
 
     assert result.status == "denied", result
     assert result.extras["reason_code"] == REQUESTER_RECORD_MISSING
+    assert "Ask again with a new request" in str(result.error)
     assert _SENT == []
 
 
@@ -609,7 +669,7 @@ async def test_a_step_of_the_run_is_judged_with_the_recorded_profile() -> None:
     assert judged[0].mcp_tool_profile == _PROFILE
 
 
-@pytest.mark.parametrize("stored", ["absent", 7, ["fence-rest-only"]])
+@pytest.mark.parametrize("stored", ["absent", 7, ["fence-rest-only"], ""])
 async def test_a_step_is_refused_when_the_record_has_no_readable_profile(stored: Any) -> None:
     from meho_backplane.operations.approval_queue import ResumeRequester, resume_requester_var
 

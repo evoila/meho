@@ -58,6 +58,11 @@ from meho_backplane.operations.approval_rerun import (
     rerun_failed_request,
 )
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import (
+    approve_as_an_admin,
+    store_made_up_operation,
+    with_card_levels,
+)
 
 _TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000000559")
 _REQUESTER_SUB = "agent:requester"
@@ -94,6 +99,13 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+async def _operation(_required_settings_env: None) -> None:
+    """The operation of the requests, stored as the re-run looks it up."""
+    await store_made_up_operation(_CONNECTOR_ID, _OP_ID)
+    await store_made_up_operation(_FGT_CONNECTOR_ID, _FGT_OP_ID)
 
 
 def _requester() -> Operator:
@@ -198,19 +210,19 @@ async def _park(
             target=target,
             params={} if old_row else params,
             params_hash=compute_params_hash(params),
+            proposed_effect=with_card_levels(None),
         )
         if old_row:
             request.params = params
-        if approved:
-            request.status = ApprovalRequestStatus.APPROVED.value
-            request.reviewed_by = _REVIEWER_SUB
-            request.decided_at = datetime.now(UTC)
         if release_id is not None:
             request.release_id = release_id
         if expires_at is not None:
             request.expires_at = expires_at
         await s.commit()
-        return request.id
+        request_id = request.id
+    if approved:
+        await approve_as_an_admin(request_id, _REVIEWER_SUB)
+    return request_id
 
 
 async def _stored_params(request_id: uuid.UUID) -> dict[str, Any] | None:

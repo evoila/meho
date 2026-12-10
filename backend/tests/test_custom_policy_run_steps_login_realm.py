@@ -51,6 +51,7 @@ from meho_backplane.operations.composite import (
 from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import LOGIN_REALM_REASON, run_step_wait_reason
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import as_the_asker
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
 )
@@ -150,7 +151,8 @@ async def _step(
     token = approved_run_var.set(True)
     try:
         with bind_approved_run(run):
-            result = await enforce_subop_policy(
+            result = await as_the_asker(
+                enforce_subop_policy,
                 operator=_service(),
                 connector_id=connector_id,
                 op_id=op_id,
@@ -277,7 +279,8 @@ async def test_a_login_realm_step_that_may_run_at_once_waits_for_a_platform_admi
         with bind_approved_run(run):
             # A tenant admin in the web console: policy lets a ``caution``
             # step with no approval mark run at once.
-            result = await enforce_subop_policy(
+            result = await as_the_asker(
+                enforce_subop_policy,
                 operator=_person("web-runner-ta"),
                 connector_id=connector_id,
                 op_id=_GROUP_CREATE,
@@ -337,7 +340,8 @@ async def _gate(op_id: str, caller: Operator, fake: _FakeKeycloak) -> tuple[Any,
     """Run *op_id* in the login realm through the step gate as *caller*; no binding."""
     connector_id, params = _STEPS[op_id]
     fake.realm = _REALM
-    result = await enforce_subop_policy(
+    result = await as_the_asker(
+        enforce_subop_policy,
         operator=caller,
         connector_id=connector_id,
         op_id=op_id,
@@ -432,7 +436,8 @@ async def test_a_secret_move_step_with_a_keycloak_side_waits(
     token = approved_run_var.set(True)
     try:
         with bind_approved_run(run):
-            result = await enforce_subop_policy(
+            result = await as_the_asker(
+                enforce_subop_policy,
                 operator=_service(),
                 connector_id="secret-1.x",
                 op_id=_SECRET_MOVE,

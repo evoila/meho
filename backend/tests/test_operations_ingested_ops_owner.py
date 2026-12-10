@@ -442,7 +442,11 @@ async def test_approved_call_sends_no_request(
             target=target,
             params=_PARAMS,
             params_hash=compute_params_hash(_PARAMS),
-            proposed_effect={"op_id": _OP_ID, "safety_level": "dangerous"},
+            proposed_effect={
+                "op_id": _OP_ID,
+                "safety_level": "dangerous",
+                "registered_level": "dangerous",
+            },
         )
         await s.commit()
         request_id = request.id

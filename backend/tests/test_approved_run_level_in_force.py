@@ -399,18 +399,21 @@ async def test_agent_wait_does_not_run_a_call_whose_row_was_raised() -> None:
 
 
 @pytest.mark.usefixtures("op")
-async def test_agent_wait_with_a_card_with_no_level_keeps_todays_check() -> None:
-    """No level on the card: only the operation's own level counts, and it is not destructive."""
+async def test_agent_wait_with_a_card_with_no_level_runs_nothing() -> None:
+    """An Admin approves; the card's levels are gone when the call runs: it covers no call."""
     await _grant(_OP, "needs-approval")
     request_id = await _park(_operator())
-    await _approve(request_id)
+    admin = _person(_REVIEWER).model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN})
+    async with get_sessionmaker()() as session:
+        await approve_request(session, request_id, operator=admin, params=_PARAMS)
+        await session.commit()
     await _drop_card_levels(request_id)
-    await _mark_high_risk()
 
     envelope = await _agent_wait(request_id)
 
-    assert envelope["status"] == "ok", envelope
-    assert len(_RUNS) == 1
+    assert envelope["status"] == "denied", envelope
+    assert envelope["extras"]["reason_code"] == "card_has_no_level"
+    assert _RUNS == []
 
 
 #: A rise after the approval, as main decides it for the row's own level:

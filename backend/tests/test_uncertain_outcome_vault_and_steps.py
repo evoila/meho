@@ -46,6 +46,7 @@ from meho_backplane.operations.approved_run_rights import bind_approved_run
 from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.uncertain_outcome import connection_lost_after_send
+from tests._run_after_approval_helpers import asked_by
 from tests.test_uncertain_outcome_any_connection import (
     _CONNECTOR_ID,
     _PARAMS,
@@ -294,8 +295,8 @@ _STEPS = [
 ]
 
 
-async def _approved_multi_run() -> ApprovalRequest:
-    """A real approval of the multi-step run at ``dangerous``, given by an Admin."""
+async def _approved_multi_run(target: Any) -> ApprovalRequest:
+    """A real approval of the multi-step run on *target* at ``dangerous``, given by an Admin."""
     params = dict(_PARAMS)
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
@@ -303,7 +304,7 @@ async def _approved_multi_run() -> ApprovalRequest:
             operator=_operator(),
             connector_id=_CONNECTOR_ID,
             op_id=_MULTI_OP,
-            target=None,
+            target=target,
             params=params,
             params_hash=compute_params_hash(params),
             proposed_effect={"safety_level": "dangerous", "registered_level": "dangerous"},
@@ -432,8 +433,16 @@ async def test_failed_multi_step_run_with_an_uncertain_step_is_uncertain(
         GovernedSubopSurface(_CONNECTOR_ID, (_READ_STEP, _CHANGE_STEP)),
     )
 
-    with bind_approved_run(await _approved_multi_run()):
-        result = await _dispatch_approved(_MULTI_OP)
+    target = _Target()
+    with bind_approved_run(await _approved_multi_run(target)), asked_by(_operator()):
+        result = await dispatch(
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_MULTI_OP,
+            target=target,
+            params=dict(_PARAMS),
+            _approved=True,
+        )
 
     assert run_capped.sent == ["rndc reload example.test"]
     _assert_uncertain(result)

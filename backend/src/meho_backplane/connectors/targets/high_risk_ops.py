@@ -116,7 +116,7 @@ from meho_backplane.operations._validate import (
     register_params_check,
 )
 from meho_backplane.operations.approval_state_pin import register_state_pin
-from meho_backplane.operations.approved_run_rights import approved_run_refusal
+from meho_backplane.operations.approved_run_rights import approved_call_refusal_on
 from meho_backplane.operations.audit_changed_target import (
     name_changed_target,
     register_card_target,
@@ -426,11 +426,13 @@ async def _refuse_if_asker_may_not_now(
 ) -> None:
     """Refuse the approved run of *op_id* when who asked may not ask for it on this target now.
 
-    The dispatcher checks the rights of the login that asked again when an
-    approved call runs, but with no target. This is the same check
-    (:func:`~meho_backplane.operations.approved_run_rights.approved_run_refusal`)
-    with the target the call changes, so a rule for that one target counts,
-    also one that was made while the call waited. The audit row of the
+    The dispatcher's one check of the approved call runs on the call as it
+    was approved, which names no target. This checks the approved call again
+    on the target it changes
+    (:func:`~meho_backplane.operations.approved_run_rights.approved_call_refusal_on`):
+    the rights of who asked on that target, so a rule for that one target
+    counts, also one that was made while the call waited, and the level of
+    the call on that target against the approval. The audit row of the
     refused run names the target. A call that is not the approved run of a
     request is not checked here.
     """
@@ -451,14 +453,13 @@ async def _refuse_if_asker_may_not_now(
     )
     if descriptor is None:
         raise ValueError(f"{op_id} is not registered, so MEHO cannot check who asked for it")
-    refusal = await approved_run_refusal(
+    refusal = await approved_call_refusal_on(
         operator=operator,
         requester_runs=agent_acts(operator) or approved_requester_sub() == operator.sub,
         descriptor=descriptor,
         connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
         target=row,
         params=params,
-        preview_hash=None,
     )
     if refusal is not None:
         raise ValueError(refusal.text)

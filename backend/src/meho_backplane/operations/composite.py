@@ -1299,15 +1299,18 @@ async def _gate_subop(
     caller = run_step_caller(operator)
     if isinstance(caller, str):
         return await _refuse_step(caller, REQUESTER_RECORD_MISSING)
+    judged, judged_act = caller
 
     if cleared:
         # The approved step is checked again, as a single call is: its risk
-        # level now against its card, and the agent that asked
-        # (:mod:`.approved_run_rights`). With CUSTOM_POLICY on, the stored
-        # level of the step's operation counts too (``step_rule_rows``), as
-        # for a child call; with it off nothing more is read.
+        # level now against its card, and the rights of who asked, with the
+        # step's params (:mod:`.approved_run_rights`). With CUSTOM_POLICY on,
+        # the stored level of the step's operation counts too
+        # (``step_rule_rows``), as for a child call; with it off nothing more
+        # is read.
         step_refusal = await approved_step_refusal_now(
-            operator=operator,
+            requester=judged,
+            act=judged_act,
             descriptor=descriptor,
             connector_id=connector_id,
             target=target,
@@ -1318,7 +1321,6 @@ async def _gate_subop(
             return _GoAhead.PERSON
         return await _refuse_step(step_refusal.text, step_refusal.code)
 
-    judged, judged_act = caller
     # The rows the step rule reads: with CUSTOM_POLICY on, a copy for each
     # stored row of the step's operation; with it off, the step's row.
     rule_rows = await step_rule_rows(descriptor, operator.tenant_id)

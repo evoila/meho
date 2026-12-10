@@ -55,6 +55,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.operations import _preview, dispatch, governed_subops
+from meho_backplane.operations._errors import READ_SCOPE_DENIED_CODE
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
@@ -71,6 +72,11 @@ from meho_backplane.operations.composite import (
 )
 from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX
+from meho_backplane.operations.service_read_scope_schemas import (
+    ReadScopeEntry,
+    ServiceReadScopeSet,
+)
+from meho_backplane.operations.service_read_scopes import ServiceReadScopeService
 from meho_backplane.operations.typed_register import register_typed_operation
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
@@ -492,7 +498,7 @@ async def approved_step_run(
             operator=operator,
             connector_id=connector_id,
             op_id=_OFF,
-            safety_level="dangerous",
+            safety_level=resume_as.get("level", "dangerous") if again else "dangerous",
             requires_approval=False,
             target=step_target,
             params={"name": "vm-a"},
@@ -872,6 +878,27 @@ async def test_an_approved_step_with_no_record_of_who_asked_does_not_run(
     assert ran == []
 
 
+async def test_an_approved_step_is_checked_as_the_service_login_that_asked(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """An Admin resumes; the step is a safe read outside the service login's read scope."""
+    approved = await _approved_step_request(monkeypatch, session, stub_embedding_service)
+    await ServiceReadScopeService().set(
+        h.TENANT_ID,
+        _SERVICE,
+        "op-admin",
+        ServiceReadScopeSet(entries=[ReadScopeEntry(target_id=uuid4())]),
+    )
+    monkeypatch.setitem(resume_as, "again", True)
+    monkeypatch.setitem(resume_as, "level", "safe")
+
+    result = await _go_on(await h.request(approved.id), TenantRole.TENANT_ADMIN)
+
+    assert result.status == "denied", result
+    assert READ_SCOPE_DENIED_CODE in result.extras["reason"]
+    assert ran == []
+
+
 async def test_the_parent_of_an_approved_step_does_not_start_without_a_recorded_decision(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
@@ -883,6 +910,23 @@ async def test_the_parent_of_an_approved_step_does_not_start_without_a_recorded_
             .where(ApprovalRequest.id == approved.id)
             .values(request_audit_id=None)
         )
+    parent_started.clear()
+    monkeypatch.setitem(resume_as, "again", True)
+
+    result = await _go_on(await h.request(approved.id), TenantRole.TENANT_ADMIN)
+
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == "approver_role_not_recorded"
+    assert parent_started == []
+    assert ran == []
+
+
+async def test_the_parent_of_an_approved_step_does_not_start_when_the_decision_has_no_role(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """The decision row of the step's request records no role of the person who approved."""
+    approved = await _approved_step_request(monkeypatch, session, stub_embedding_service)
+    await _without_the_approver_role(approved)
     parent_started.clear()
     monkeypatch.setitem(resume_as, "again", True)
 

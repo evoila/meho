@@ -4193,8 +4193,10 @@ def _with_caller_kind(
     """Store the requester's kind of caller on the card (``CUSTOM_POLICY``).
 
     The approval card shows it. A re-park on behalf of an earlier requester
-    keeps that requester's kind: *operator* is then the reviewer. The kind
-    only records who asked; no check reads it.
+    keeps that requester's kind: *operator* is then the reviewer. In the run
+    after the approval, the steps and child calls are judged as the
+    requester with this kind
+    (:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`).
     """
     if not caller_record_on():
         return proposed_effect

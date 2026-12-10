@@ -85,7 +85,7 @@ from meho_backplane.operations.composite import (
     composite_dispatch_var,
 )
 from meho_backplane.operations.deny_reasons import LEVEL_ROSE_SINCE_APPROVAL, POLICY_DENIED
-from meho_backplane.operations.secondary_target_policy import approved_agent_requester
+from meho_backplane.operations.secondary_target_policy import act_binding, approved_agent_requester
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -645,16 +645,16 @@ async def approved_run_refusal(
     )
     if run is not None and run.parent is not None:
         # The parent of the approved step starts only when the card has its
-        # levels and the request has a recorded decision; the one use of the
-        # approval stays with the step.
+        # levels and the decision records the role of the person who
+        # approved; the one use of the approval stays with the step.
         if not _is_the_call(run, call, *run.parent):
             why = "the call is not the parent the request records"
             return _refusal(run, why, new_approval=True, code=NOT_THE_APPROVED_CALL)
         if not _card_has_levels(run):
             why = "the approval card has no level, so it covers no call"
             return _refusal(run, why, new_approval=True, code=CARD_HAS_NO_LEVEL)
-        if await _approved_decision(run) is None:
-            why = "the request has no recorded decision of the person who approved it"
+        if await _approve_rule_now(run, run.approver_level, run.op_id) is None:
+            why = "the decision does not record the role of the person who approved it"
             return _refusal(run, why, new_approval=True, code=APPROVER_ROLE_NOT_RECORDED)
         return None
     stop = await may_go_ahead(call)
@@ -776,7 +776,8 @@ def _step_refusal_text(reason: str) -> str:
 
 async def approved_step_refusal_now(
     *,
-    operator: Operator,
+    requester: Operator,
+    act: str | None,
     descriptor: EndpointDescriptor,
     connector_id: str,
     target: Any,
@@ -793,14 +794,14 @@ async def approved_step_refusal_now(
     * **The approval** (:func:`may_go_ahead`). The row's level is the
       highest of the step and of *level_rows* (with ``CUSTOM_POLICY`` on,
       the rows of :func:`~meho_backplane.operations.run_step_rules.step_rule_rows`).
-    * **The grants of the agent that asked**, and of the acting agent of a
-      hosted run: a ``deny`` grant, or no grant while
-      ``AGENT_GRANT_REQUIRED`` is ``on``, refuses the step.
+    * **The rights of who asked**: the policy gate of *requester*, the one
+      who asked for the run rebuilt from the request's record, with *act*,
+      the acting agent of a hosted run, and the step's params. A ``deny``
+      refuses the step.
 
     The answer has the code of the refusal and the text for the caller.
     """
     from meho_backplane.db.models import PermissionVerdict
-    from meho_backplane.operations._preview_steps import agent_acts
     from meho_backplane.operations._validate import policy_gate
     from meho_backplane.operations.run_step_rules import highest_level
 
@@ -824,27 +825,18 @@ async def approved_step_refusal_now(
     if stop is not None:
         _log.info("approved_step_needs_new_approval", op_id=descriptor.op_id, code=stop.code)
         return Stop(stop.code, _step_refusal_text(f"{POLICY_DENIED}: {stop.text}"))
-    who: tuple[Operator, Any] | str | None
-    if agent_acts(operator):
-        who = operator, nullcontext()
-    else:
-        who = _who_to_check(operator, descriptor.op_id, requester_runs=False)
-    if who is None:
-        return None
-    if isinstance(who, str):
-        return Stop(REQUESTER_RECORD_MISSING, _step_refusal_text(f"{POLICY_DENIED}: {who}"))
-    principal, binding = who
-    with binding:
+    with act_binding(act):
         verdict, reason = await policy_gate(
-            operator=principal,
+            operator=requester,
             descriptor=descriptor,
             target=target,
             connector_id=connector_id,
+            params=params,
             decide_only=True,
         )
     if verdict is not PermissionVerdict.DENY:
         return None
-    _log.info("approved_step_grant_refused", op_id=descriptor.op_id, requester_sub=principal.sub)
+    _log.info("approved_step_grant_refused", op_id=descriptor.op_id, requester_sub=requester.sub)
     return Stop(POLICY_DENIED, _step_refusal_text(reason or POLICY_DENIED))
 
 

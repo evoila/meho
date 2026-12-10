@@ -16,7 +16,7 @@ its own approval before this rule runs under it. Both places judge the
 step as the one who asked for the run
 (:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`),
 whoever pressed the button: a step that may run at once is one the
-requester could run alone.
+requester may run alone.
 
 A step keeps its own approval, whatever its policy answer, when one of
 these holds (:func:`_keeps_own_approval`):

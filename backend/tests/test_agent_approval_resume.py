@@ -1415,6 +1415,56 @@ async def test_direct_park_resume_keeps_the_per_call_fqdn(
         assert stored.fqdn == "stored.invalid"
 
 
+async def test_a_step_resume_keeps_the_host_of_its_own_target(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A step's request on another target runs with that target's stored ``fqdn``.
+
+    The parent and its step have the same operation and params, on two
+    targets. The agent's call names the parent's target with a per-call
+    ``fqdn``. The step's request names its own target, so that host is not
+    copied onto it.
+    """
+    import meho_backplane.operations.meta_tools as meta_tools_module
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    await _persist_target("parent-box", fqdn="parent-stored.invalid")
+    step_target_id = await _persist_target("step-box", fqdn="step-stored.invalid")
+    requester = _make_operator(sub="agent-step-fqdn")
+    params = {"name": "same"}
+    request = await _park_approved(
+        requester=requester,
+        connector_id="apprestest-1.x",
+        op_id="apprestest.op",
+        params=params,
+        resume_parent={"op_id": "apprestest.op", "params": params},
+        target_id=step_target_id,
+    )
+    seen: list[tuple[Any, Any]] = []
+
+    async def _spy(
+        _operator: Operator, arguments: dict[str, Any], *, resolved_target: Any = None
+    ) -> dict[str, Any]:
+        seen.append((getattr(resolved_target, "id", None), getattr(resolved_target, "fqdn", None)))
+        return {"status": "ok"}
+
+    monkeypatch.setattr(meta_tools_module, "call_operation_with_approval", _spy)
+    resumed = await _resume_approved_or_already_resumed(
+        operator=requester,
+        call_arguments={
+            "connector_id": "apprestest-1.x",
+            "op_id": "apprestest.op",
+            "params": params,
+            "target": {"name": "parent-box", "fqdn": "agent-call.invalid"},
+        },
+        awaiting_envelope={"op_id": "apprestest.op", "extras": {}},
+        approval_request_id=request.id,
+    )
+
+    assert resumed == {"status": "ok"}
+    assert seen == [(step_target_id, "step-stored.invalid")]
+
+
 async def test_credential_composite_subop_resume_uses_handoff_parent(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -607,8 +607,12 @@ async def _resume_approved_or_already_resumed(
     # connector sends in the HTTP Host header and the TLS server name). The
     # park ran with it, so the approved run must too. Applied after the
     # stored settings were checked, in memory only, before the preview is
-    # built again and before the re-dispatch.
-    apply_target_fqdn_override(resolved_target, call_arguments.get("target"))
+    # built again and before the re-dispatch. Only for a request that is
+    # the agent's call itself: a step's request (with a parent on the row or
+    # a stored check value of one) names a target of its own, so the host of
+    # the agent's call is not copied onto it.
+    if request.resume_parent is None and not request.resume_parent_params_hash:
+        apply_target_fqdn_override(resolved_target, call_arguments.get("target"))
 
     # #5024, checked again: the stop may have come during the lookups
     # above. The claim and the custody row come next, so this is the last

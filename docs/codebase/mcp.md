@@ -1470,7 +1470,9 @@ What such a profile does (`mcp/profiles.py`):
   that asked. The run after the approval looks at its target with that
   profile, whoever runs it. A target that is outside the profile by then
   is answered like a target that no longer exists; see "The view of the
-  one who asked" in `docs/codebase/approvals.md`.
+  one who asked" in `docs/codebase/approvals.md`. Two sessions of one
+  login with different profiles never share one waiting request. No
+  approvals read shows the recorded profile.
 - MEHO applies the stricter of the person's rules and the profile's
   rules. The policy gate (`policy_gate` in `operations/_validate.py`)
   denies a connector outside the profile, and in a read-only profile

@@ -76,6 +76,7 @@ __all__ = [
     "requester_subject",
     "run_step_caller",
     "secondary_target_refusal",
+    "seen_by_caller",
     "target_viewer",
 ]
 
@@ -365,6 +366,25 @@ async def hidden_from_asker(asker: Operator, target: Any) -> bool:
     from meho_backplane.mcp.profiles import profile_target_denial
 
     return await profile_target_denial(asker.mcp_tool_profile, target) is not None
+
+
+async def seen_by_caller(operator: Operator, target: Any) -> Any:
+    """*target* as a call of *operator* may see it: ``None`` for a target it cannot see.
+
+    For an operation that finds its target from its params: the row it
+    loaded, or ``None`` when the row is hidden from the one whose view
+    counts (:func:`target_viewer`, :func:`hidden_from_asker`). In the run of
+    an approved request that is the one who asked, with the MCP profile the
+    request records, whoever runs the request. ``None`` also when the
+    request has no readable record of who asked, and for no *target*. So a
+    hidden target gets the answer of a target that is not there.
+    """
+    if target is None:
+        return None
+    viewer = target_viewer(operator)
+    if viewer is None or await hidden_from_asker(viewer, target):
+        return None
+    return target
 
 
 @contextmanager

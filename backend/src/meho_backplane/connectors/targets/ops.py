@@ -112,6 +112,7 @@ from meho_backplane.operations._audit import policy_decision_var
 from meho_backplane.operations._preview import _redact_echoed_params
 from meho_backplane.operations._validate import params_problem, register_params_check
 from meho_backplane.operations.role_floors import register_role_floor
+from meho_backplane.operations.secondary_target_policy import seen_by_caller
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.sandbox_mode import sandbox_mode_active
 from meho_backplane.targets.keycloak_realm_warnings import keycloak_realm_warnings
@@ -553,7 +554,12 @@ async def targets_remove(operator: Operator, target: Any, params: dict[str, Any]
     the operator's tenant only (a target of another tenant is not found)
     and handed to :func:`~meho_backplane.api.v1.targets.soft_delete_target`,
     which owns the ``graph_node`` check. A missing target returns
-    ``unchanged`` instead of an error, so a retry is safe. Service
+    ``unchanged`` instead of an error, so a retry is safe. So does a target
+    the caller cannot see: for an MCP session with a profile a target of a
+    connector outside the profile, and in the run of an approved request
+    one outside the profile of the session that asked, whoever runs it
+    (:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`).
+    Service
     exceptions are re-raised as :class:`ValueError`, like
     :func:`targets_register`.
 
@@ -571,7 +577,9 @@ async def targets_remove(operator: Operator, target: Any, params: dict[str, Any]
     sessionmaker = get_sessionmaker()
     try:
         async with sessionmaker() as session, session.begin():
-            row = await resolve_target_by_id(session, operator.tenant_id, target_id)
+            row = await seen_by_caller(
+                operator, await resolve_target_by_id(session, operator.tenant_id, target_id)
+            )
             if row is None:
                 return {"status": "unchanged", "target_id": str(target_id), "name": None}
             name = row.name
@@ -591,13 +599,16 @@ async def build_targets_remove_preview(ctx: PreviewContext) -> dict[str, Any] | 
 
     Names the target (id and name), its product (the link MEHO uses to pick
     a connector) and the ``graph_node`` count the delete service checks.
-    When no live target with the id exists in the caller's tenant, it says
-    so; the call would return ``unchanged``. Reads only.
+    When no live target with the id exists in the caller's tenant, or the
+    caller cannot see it, it says so; the call would return ``unchanged``.
+    Reads only.
     """
     target_id = _parse_target_id(ctx.params)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        row = await resolve_target_by_id(session, ctx.operator.tenant_id, target_id)
+        row = await seen_by_caller(
+            ctx.operator, await resolve_target_by_id(session, ctx.operator.tenant_id, target_id)
+        )
         if row is None:
             return {
                 "action": TARGETS_REMOVE_OP_ID,

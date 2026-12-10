@@ -129,8 +129,7 @@ from meho_backplane.operations.grant_approval import (
 from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
 from meho_backplane.operations.secondary_target_policy import (
     approved_requester_sub,
-    hidden_from_asker,
-    target_viewer,
+    seen_by_caller,
 )
 from meho_backplane.operations.typed_register import (
     register_typed_op_registrar,
@@ -409,16 +408,13 @@ async def _find(
     profile of an MCP session, as in ``list_targets``. In the run of an
     approved request that is the profile of the session that asked, whoever
     runs the request
-    (:func:`~meho_backplane.operations.secondary_target_policy.target_viewer`).
+    (:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`).
     *lock* locks the row until the transaction ends.
     """
     row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock)
     if row is None or not await targets_within_limit([row]):
         return None
-    viewer = target_viewer(operator)
-    if viewer is None or await hidden_from_asker(viewer, row):
-        return None
-    return row
+    return await seen_by_caller(operator, row)
 
 
 def _names_other_target(target: Any, row: Any) -> bool:

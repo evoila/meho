@@ -332,14 +332,37 @@ answered like a target that no longer resolves
 (`target_gone_since_approval`), and nothing is sent. A request with no
 readable record of who asked, or whose record has no `mcp_profile` (a
 request made before v0.50.0), does not run: the answer has
-`reason_code = "requester_record_missing"` and asks for a new request. This
+`reason_code = "requester_record_missing"` and asks for a new request. So
+does a request whose stored `mcp_profile` cannot be the name of a profile,
+for example an empty text (`is_profile_name` in `mcp_profile_config.py`).
+A name that can be a profile, but that the install does not have any
+more, sees no target: the answer is the one of a missing target. This
 holds for a request with no target too, because its steps and its handler
 look at targets the same way: a step and a child call are judged as the
 rebuilt login with its profile (`run_step_caller`), and an operation that
 finds its target from its params looks it up with that profile
-(`target_viewer`, used by `_find` in `connectors/targets/high_risk_ops.py`).
+(`seen_by_caller`, which asks `target_viewer`). Four operations of the
+target registry do that: `targets.update` and `targets.remove` (the
+handler, the preview and the card warnings), and
+`targets.mark_high_risk` and `targets.unmark_high_risk` (`_find` in
+`connectors/targets/high_risk_ops.py`). A target outside the profile gets
+the answer of a missing target there, and the row is not changed.
 One function rebuilds the login for all of them (`_asker`).
-Tests: `tests/test_approved_run_asker_mcp_profile.py`.
+
+The checks that run right before the run build the preview and the card
+again (`refuse_resume_if_preview_changed`, and the same checks of the
+re-run). They run with the one who asked bound (`checks_as_the_asker`), so
+they find a target the same way the run does. A target outside the
+profile and a deleted target give the same answer, in the checks and in
+the handler.
+
+The profile is part of the stored record only. No approvals read shows
+it: `card_for_reader` (`operations/platform_admin_card.py`), the one place
+that shapes a stored card for the REST routes, the MCP approval tools and
+the web console, takes `mcp_profile` out of each record of who asked
+(`card_without_asker_profile`).
+Tests: `tests/test_approved_run_asker_mcp_profile.py`, and for the four
+operations `tests/test_targets_high_risk_ops.py`.
 
 Both resume paths call the check through
 `refuse_resume_if_target_changed`, which records a refusal the same way as
@@ -3613,10 +3636,15 @@ for approval.
   (`people_behind`, compared by the set of `sub` values, casefolded: the
   compare of the self-approval rule, `behind_subs`), the same
   `reveal_secret` choice, the same acting agent (`principal_act`, empty for
-  a direct call) and the same agent run (`run_id`, empty outside a run).
+  a direct call), the same agent run (`run_id`, empty outside a run) and
+  the same MCP profile of the session (`mcp_profile` in the request's
+  record of who asked, `_records_profile`).
   A call that the same person sends directly and a call that an agent
   sends for that person are asked differently, and so are the calls of two
-  agent runs. Both the compare and the stored row read the same values.
+  agent runs, and the calls of two sessions with different profiles: the
+  run of a request looks at targets with the profile the request records.
+  A request whose record holds no profile is given back to no call.
+  Both the compare and the stored row read the same values.
   A request asked another way is not returned, and
   the call gets its own request, which waits for a person. The first
   request stays as it is. The new request cannot keep the key in its own
@@ -3702,6 +3730,10 @@ of this is the same:
   (`_find_same_call_pending_request`), a call with an acting agent never
   gets the request of a direct call, and the other way round. A direct
   call has none on either side.
+- the MCP profile of the session (`mcp_profile` in the request's record of
+  who asked). A call from a session with no profile and the same call from
+  a session with a limited profile get two requests, because each request
+  runs with the view of its own session.
 
 The check of a step of a multi-step operation (`enforce_subop_policy`)
 passes `allow_same_call_reuse=False` to `create_pending_request`, so a step

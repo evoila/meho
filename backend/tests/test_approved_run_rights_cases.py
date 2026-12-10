@@ -368,8 +368,18 @@ async def test_rerun_of_a_hosted_agent_request_checks_the_acting_agent(
 # --- An agent's card with no readable record of the agent ----------------------------
 
 
-_UNREADABLE = {"sub": _operator().sub, "tenant_role": "no-such-role", "principal_kind": "agent"}
-_OTHER_SUB = {"sub": "someone-else", "tenant_role": "operator", "principal_kind": "agent"}
+_UNREADABLE = {
+    "sub": _operator().sub,
+    "tenant_role": "no-such-role",
+    "principal_kind": "agent",
+    "mcp_profile": None,
+}
+_OTHER_SUB = {
+    "sub": "someone-else",
+    "tenant_role": "operator",
+    "principal_kind": "agent",
+    "mcp_profile": None,
+}
 
 
 @pytest.mark.parametrize("record", ["none", "unreadable", "other_sub"])

@@ -44,6 +44,14 @@ handler (the same shape as ``register_params_check`` and the preview
 builders). The floor is in memory; it is not a column of the operation
 row.
 
+A floor can leave a platform admin who asks out
+(:func:`register_role_floor`): the role a platform admin has in the
+tenant then does not limit them when they ask for a call of the
+operation. The check of the person who asks is :func:`asker_floor_denial`.
+The approver and the run after an approval read the floor with
+``Operator.effective_tenant_role``: a platform admin counts as
+``tenant_admin`` there, so no floor limits them.
+
 An operation can also register a requester check
 (:func:`register_requester_check`): who may ask for a call with these
 params at all, for example only a person. The policy gate runs it first,
@@ -66,6 +74,7 @@ __all__ = [
     "READER_CHANGE_CODE",
     "READER_CHANGE_SENTENCE",
     "RequesterCheck",
+    "asker_floor_denial",
     "asks_for_change",
     "has_requester_check",
     "reader_change_denial",
@@ -94,6 +103,9 @@ RequesterCheck = Callable[["Operator", dict[str, Any]], str | None]
 #: op_id -> the lowest role a person needs. Absent means no floor.
 _FLOORS: dict[str, TenantRole] = {}
 
+#: Operations whose floor does not limit a platform admin who asks for a call.
+_PLATFORM_ADMIN_ASKS: set[str] = set()
+
 #: op_id -> who may ask for a call of it. Absent means no check.
 _REQUESTER_CHECKS: dict[str, RequesterCheck] = {}
 
@@ -107,9 +119,22 @@ _ROLE_ORDER: tuple[TenantRole, ...] = (
 )
 
 
-def register_role_floor(op_id: str, role: TenantRole) -> None:
-    """Record that a person needs at least *role* to run *op_id*."""
+def register_role_floor(
+    op_id: str,
+    role: TenantRole,
+    *,
+    platform_admin_asks: bool = False,
+) -> None:
+    """Record that a person needs at least *role* to run *op_id*.
+
+    With *platform_admin_asks*, the floor does not limit a platform admin
+    who asks for the call. Everyone else is checked against *role*.
+    """
     _FLOORS[op_id] = role
+    if platform_admin_asks:
+        _PLATFORM_ADMIN_ASKS.add(op_id)
+    else:
+        _PLATFORM_ADMIN_ASKS.discard(op_id)
 
 
 def role_floor_for(op_id: str) -> TenantRole | None:
@@ -127,6 +152,17 @@ def role_floor_denial(op_id: str, role: TenantRole) -> str | None:
     if floor is None or _ROLE_ORDER.index(role) >= _ROLE_ORDER.index(floor):
         return None
     return f"{op_id} needs the {floor.value} role; your role is {role.value}"
+
+
+def asker_floor_denial(op_id: str, operator: Operator) -> str | None:
+    """Why the person *operator* may not ask for a call of *op_id*, or ``None``.
+
+    The floor of :func:`role_floor_denial`, except for a platform admin on
+    an operation registered with ``platform_admin_asks``.
+    """
+    if operator.platform_admin and op_id in _PLATFORM_ADMIN_ASKS:
+        return None
+    return role_floor_denial(op_id, operator.tenant_role)
 
 
 def register_requester_check(op_id: str, check: RequesterCheck) -> None:

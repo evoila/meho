@@ -201,6 +201,7 @@ from meho_backplane.operations.approved_reveal import (
     waits_for_requester,
     without_secret_values,
 )
+from meho_backplane.operations.audit_changed_target import card_target_id
 from meho_backplane.operations.grant_approval import (
     ASKED_IN_WEB_CONSOLE,
     RIGHTS_CHANGE_REFUSAL,
@@ -2008,7 +2009,9 @@ async def _write_audit_row(
         occurred_at=_now(),
         operator_sub=operator.sub,
         tenant_id=operator.tenant_id,
-        target_id=request.target_id,
+        # A request with no target of its own can name, on its card, the
+        # target the call changes.
+        target_id=request.target_id or card_target_id(request.op_id, request.proposed_effect),
         parent_audit_id=parent_audit_id,
         agent_session_id=agent_session_id,
         event_class=event_class,
@@ -3921,7 +3924,10 @@ async def refuse_resume_if_preview_changed(
     A fourth check runs for an operation whose card shows the object as it is
     now: that state must still be the one the approver saw
     (:func:`~meho_backplane.operations.approval_state_pin.state_changed_since_request`).
-    Returns ``None`` when all hold. Else the operation does not run: the
+    Returns ``None`` when all hold. Else the operation does not run. A
+    request whose card names the target the call changes
+    (:func:`~meho_backplane.operations.audit_changed_target.card_target_id`)
+    gets one audit row for the refusal, with that target. The
     refusal is stored as the request's run result, so every read surface
     shows the run as failed with the ``preview_changed_since_approval`` or
     ``object_changed_since_approval`` error code. The caller has already
@@ -3954,6 +3960,16 @@ async def refuse_resume_if_preview_changed(
         refusal = result_object_changed_since_approval(
             request.op_id, approval_request_id=request.id, reason=reason
         )
+    if card_target_id(request.op_id, request.proposed_effect) is not None:
+        # The card names the target the call changes: the refused run gets
+        # an audit row, so the history of that target shows it.
+        audit_id = await _audit_resume_refusal(
+            operator,
+            request,
+            extra_payload={"result_status": str((refusal.extras or {}).get("error_code"))},
+        )
+        if audit_id is not None:
+            refusal = refusal.model_copy(update={"audit_id": audit_id})
     await persist_resume_result(
         request.id,
         refusal,

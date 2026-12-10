@@ -2242,6 +2242,30 @@ checks decided. The console shows a "Policy rule" line in the request
 details, with "(shadow: watched only, today's checks decided)". With the
 switch off both columns stay empty and the line is not shown.
 
+### The "Raised" line on the request
+
+A request whose level in force (`proposed_effect.safety_level`) is above
+the level of its operation's own row (`proposed_effect.registered_level`)
+shows one more line in the console request details, for example "Raised:
+the target is high risk", "Raised: inside MEHO" or "Raised: the call cannot
+be undone". The line is the reason that the policy decision recorded when
+the call was made: the `wait_reason` of the request's `approval.request`
+audit row names the rules that set the level
+(`recorded_level_reasons` in `operations/decide_call.py`). The console reads
+that record (`read_recorded_reasons` in `ui/routes/approvals/raised_level.py`,
+called by `operations_for` in `render.py`) and `raised_line` gives the line.
+Nothing is worked out a second time, and nothing more is stored. A request
+whose record names no reason with a line shows no line.
+
+A higher level that a tenant or the installation stored for the operation
+is in both levels of the card, so the two are equal. The record names this
+raise (`raised_by_tenant`, `raised_by_install`), and the request shows its
+line: "Raised: this tenant set a higher level for the operation" or
+"Raised: this installation set a higher level for the operation". For every
+other reason the line shows only when the first level is above the second. The answers that an agent
+reads have no new field. See `docs/codebase/policy.md`, "The default
+policy", part "High-risk targets".
+
 ### Approver routing (`POLICY_APPROVER_ROUTING`)
 
 Off by default (Helm `config.policy.approverRouting`). With it on, a

@@ -89,6 +89,7 @@ from meho_backplane.operations.secondary_target_policy import act_binding, appro
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
+    from meho_backplane.policy.level import LevelInForce
 
 __all__ = [
     "APPROVED_CALL_CODES",
@@ -792,6 +793,7 @@ async def approved_step_refusal_now(
     connector_id: str,
     target: Any,
     params: dict[str, Any],
+    level: LevelInForce,
 ) -> Stop | None:
     """Why the approved step of a multi-step operation may not run now, or ``None``.
 
@@ -804,8 +806,10 @@ async def approved_step_refusal_now(
       step's level.
     * **The rights of who asked**: the policy gate of *requester*, the one
       who asked for the run rebuilt from the request's record, with *act*,
-      the acting agent of a hosted run, and the step's params. A ``deny``
-      refuses the step.
+      the acting agent of a hosted run, and the step's params. The gate
+      decides at *level*, the level of the step check
+      (:func:`~meho_backplane.operations.step_level.step_check`), as the
+      step gate does. A ``deny`` refuses the step.
 
     The answer has the code of the refusal and the text for the caller.
     """
@@ -840,6 +844,7 @@ async def approved_step_refusal_now(
             connector_id=connector_id,
             params=params,
             decide_only=True,
+            level=level,
         )
     if verdict is not PermissionVerdict.DENY:
         return None

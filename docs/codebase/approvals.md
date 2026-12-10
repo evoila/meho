@@ -1064,11 +1064,13 @@ that may run at once is one the requester may run alone, the way they
 asked. A request with no readable record of who asked, or of that kind of
 session, refuses every step of the run, also the approved step itself
 (`requester_record_missing`); the answer asks for a new request. The audit
-row still names the person who pressed the button. In the run after an
-approval, the step gate decides at the level of its step check: the level
-in force, at least the level of the step; a level name
-that is not one of the four counts as `destructive`. In any other run the
-gate works out the level itself, with the acting agent of a hosted agent run.
+row still names the person who pressed the button. In every run the step
+gate decides at the level of its step check (`step_check` in
+`operations/step_level.py`): the level in force, at least the level of the
+step; a level name that is not one of the four counts as `destructive`. In
+a hosted agent run the check is made with the acting agent. When a step
+goes on after its own approval, the check of the rights of who asked
+(`approved_step_refusal_now`) decides at that same level.
 
 A step keeps its own approval, whatever its policy answer, when one of
 these holds:

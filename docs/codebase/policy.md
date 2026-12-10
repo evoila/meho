@@ -690,6 +690,8 @@ stands in: its level, its approval flag and its parameter schema. A write
 step, and a step with no stored row, counts at least at `dangerous`. So
 where MEHO cannot tell, the card gets the higher level. A stored step whose
 open row a call raises names `step_raised_when_called` on the operation.
+When the row of the step is above its level in force, the answer of the
+check names `stored_step_level`.
 
 - **Two or more lists for one operation id.** A step list is looked up by
   operation id, and MEHO keeps every list that a connector declared for it

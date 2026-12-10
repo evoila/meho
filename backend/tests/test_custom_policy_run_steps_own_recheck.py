@@ -25,6 +25,9 @@ its own approval. The child call waits for its own approval too. The Admin
   When its stored row gets the level ``dangerous`` before the run goes on,
   the step runs, because the Admin may approve that level. A child call of
   the same operation runs too.
+* When the step goes on after its own approval, the check of the rights of
+  the service login decides at the level the step check gave, the level
+  on the step's own approval card.
 
 All names and values are made up.
 """
@@ -44,7 +47,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
-from meho_backplane.operations import dispatch
+from meho_backplane.operations import _validate, dispatch
 from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
@@ -304,3 +307,36 @@ async def test_dangerous_above_the_card_runs_when_the_admin_may_approve_it(
     assert len(await c.requests()) == 2
     assert result.status == "ok", result.error
     assert c.ran == [h.STEP_A, _FETCH3.op_id]
+
+
+async def test_the_approved_step_is_checked_at_the_level_of_its_step_check(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+) -> None:
+    """First wait, approval, run: the rights check of the step gets the level of its card.
+
+    The step waits for its own approval at the level of its step check. When
+    the run goes on, the check of the rights of who asked decides at that
+    same level, so it cannot judge the step at a lower one.
+    """
+    real_gate = _validate.policy_gate
+    levels: list[str | None] = []
+
+    async def _gate(**kwargs: Any) -> Any:
+        if kwargs.get("decide_only") and kwargs["descriptor"].op_id == _FETCH2.op_id:
+            level = kwargs.get("level")
+            levels.append(None if level is None else level.level)
+        return await real_gate(**kwargs)
+
+    monkeypatch.setattr(_validate, "policy_gate", _gate)
+    waiting = await _start_and_approve_first(session, stub_embedding_service, child=False)
+    assert waiting.status == "awaiting_approval", waiting.error
+    _, own = await c.requests()
+
+    result = await _approve_own_and_go_on(raise_level=False)
+
+    assert result.status == "ok", result.error
+    assert c.ran == [h.STEP_A, _FETCH2.op_id]
+    assert own.proposed_effect["safety_level"] == "dangerous"
+    assert levels == ["dangerous"]

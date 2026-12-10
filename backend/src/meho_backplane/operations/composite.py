@@ -1306,6 +1306,7 @@ async def _gate_subop(
             connector_id=connector_id,
             target=target,
             params=params,
+            level=step_level,
         )
         if step_refusal is None:
             return _GoAhead.PERSON

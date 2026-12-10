@@ -57,19 +57,29 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 
 if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest
+    from meho_backplane.operations.approval_queue import ResumeRequester
 
 __all__ = [
+    "MCP_PROFILE_KEY",
+    "NO_ASKER_FOR_THE_TARGET",
     "SecondaryTargetWrite",
     "act_binding",
     "approved_agent_requester",
     "approved_requester_sub",
     "approved_requester_subject",
     "bind_approved_requester",
+    "hidden_from_asker",
+    "request_asker",
     "requester_policy_preflight",
     "requester_subject",
     "run_step_caller",
     "secondary_target_refusal",
+    "target_viewer",
 ]
+
+#: The key of the requester record that holds the MCP profile of the session
+#: that asked; ``None`` is a session with no profile.
+MCP_PROFILE_KEY = "mcp_profile"
 
 _log = structlog.get_logger(__name__)
 
@@ -163,6 +173,7 @@ def requester_subject(operator: Operator) -> dict[str, Any]:
         "client_id": operator.client_id,
         "tenant_role": operator.tenant_role.value,
         "act": resolve_actor_sub(),
+        MCP_PROFILE_KEY: operator.mcp_tool_profile,
     }
 
 
@@ -231,35 +242,92 @@ def act_binding(act: str | None) -> AbstractContextManager[Any]:
     return structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: act})
 
 
+#: Why a run after an approval cannot look at its target as the one who asked.
+NO_ASKER_FOR_THE_TARGET = (
+    "MEHO cannot look at the target as the one who asked, because the approval "
+    "request has no readable record of who asked"
+)
+
+
+def _asker(tenant_id: Any, requester: ResumeRequester | None) -> Operator | None:
+    """The one who asked for a request, rebuilt from the request's record.
+
+    With the kind of session the request records (``caller_kind``: the web
+    console, a token, an agent) and the MCP profile of that session.
+    ``None`` when the request has no readable record of who asked, of that
+    kind of session or of that profile.
+    """
+    from meho_backplane.caller_kinds import CALLER_KINDS
+
+    if requester is None or requester.subject is None:
+        return None
+    if requester.caller_kind not in CALLER_KINDS:
+        return None
+    bound = _Requester(tenant_id, requester.sub, requester.act, requester.subject, requester.kind)
+    try:
+        rebuilt = _requester_operator(bound, requester.subject)
+    except (KeyError, TypeError, ValueError):
+        return None
+    return rebuilt.model_copy(update={"in_code_kind": requester.caller_kind})
+
+
 def run_step_caller(operator: Operator) -> tuple[Operator, str | None] | str:
     """Who a step or a child call is judged as, with the ``act`` to bind (:func:`act_binding`).
 
     Outside a run after a person's approval: *operator*. In such a run, always
     the one who asked for it, rebuilt from the request's record
-    (``resume_requester_var``) with the kind of session the request records
-    (``caller_kind``: the web console, a token, an agent), whoever pressed the
-    button, also when that person asked. A refusal text when the request has
-    no readable record of who asked or of that kind of session.
+    (``resume_requester_var``, :func:`_asker`), whoever pressed the button,
+    also when that person asked. A refusal text when the request has no
+    readable record of who asked.
     """
-    from meho_backplane.caller_kinds import CALLER_KINDS
     from meho_backplane.operations.approval_queue import resume_requester_var
     from meho_backplane.operations.composite import runs_after_approval
 
     if not runs_after_approval():
         return operator, None
     requester = resume_requester_var.get()
-    if requester is None or requester.subject is None:
+    rebuilt = _asker(operator.tenant_id, requester)
+    if rebuilt is None or requester is None:
         return _NO_REQUESTER
-    if requester.caller_kind not in CALLER_KINDS:
-        return _NO_REQUESTER
-    bound = _Requester(
-        operator.tenant_id, requester.sub, requester.act, requester.subject, requester.kind
-    )
-    try:
-        rebuilt = _requester_operator(bound, requester.subject)
-    except (KeyError, TypeError, ValueError):
-        return _NO_REQUESTER
-    return rebuilt.model_copy(update={"in_code_kind": requester.caller_kind}), requester.act
+    return rebuilt, requester.act
+
+
+def request_asker(request: ApprovalRequest) -> Operator | None:
+    """The one who asked for *request*, as :func:`run_step_caller` gives it in the run.
+
+    The run of an approved request looks at its target as this login
+    (:func:`hidden_from_asker`). ``None`` when *request* has no readable
+    record of who asked.
+    """
+    from meho_backplane.operations.approval_queue import requester_of
+
+    return _asker(request.tenant_id, requester_of(request))
+
+
+def target_viewer(operator: Operator) -> Operator | None:
+    """Whose view of the targets counts when a call of *operator* looks one up.
+
+    In the run of an approved request (``resume_requester_var``): the one who
+    asked for it (:func:`_asker`), whoever runs it; ``None`` when the request
+    has no readable record of who asked. Everywhere else: *operator*.
+    """
+    from meho_backplane.operations.approval_queue import resume_requester_var
+
+    requester = resume_requester_var.get()
+    if requester is None:
+        return operator
+    return _asker(operator.tenant_id, requester)
+
+
+async def hidden_from_asker(asker: Operator, target: Any) -> bool:
+    """True when *asker* cannot see *target*: it is outside the MCP profile of that session.
+
+    Such a target counts as not there, as in ``list_targets`` of the session.
+    """
+    # Imported here: the ``mcp`` package imports the dispatcher.
+    from meho_backplane.mcp.profiles import profile_target_denial
+
+    return await profile_target_denial(asker.mcp_tool_profile, target) is not None
 
 
 @contextmanager
@@ -338,8 +406,24 @@ def approved_requester_subject() -> dict[str, Any] | None:
     return {**requester.subject, "act": requester.act}
 
 
+def _recorded_profile(subject: Mapping[str, Any]) -> str | None:
+    """The MCP profile of the session that asked, as *subject* records it.
+
+    A record with no :data:`MCP_PROFILE_KEY` was made before the profile was
+    recorded: a :class:`KeyError`, so the record is not readable.
+    """
+    profile = subject[MCP_PROFILE_KEY]
+    if profile is not None and not isinstance(profile, str):
+        raise TypeError(f"{MCP_PROFILE_KEY} is not a profile name")
+    return profile
+
+
 def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Operator:
-    """Rebuild the requester as an :class:`Operator` for the policy gate."""
+    """Rebuild the requester as an :class:`Operator` for the policy gate.
+
+    With the MCP profile of the session that asked, so the gate and every
+    target lookup see what that session saw.
+    """
     kind = PrincipalKind(subject["principal_kind"])
     return Operator(
         sub=requester.sub,
@@ -348,6 +432,7 @@ def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Op
         tenant_role=TenantRole(subject["tenant_role"]),
         principal_kind=kind,
         client_id=subject.get("client_id"),
+        mcp_tool_profile=_recorded_profile(subject),
         # The requester comes back for the policy gate, never as a web session.
         in_code_kind=token_login_kind(kind),
     )

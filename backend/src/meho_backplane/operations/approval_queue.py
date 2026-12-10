@@ -3858,12 +3858,11 @@ async def refuse_resume_if_target_changed(
     resolved_target, denied = await rehydrate_resume_target(operator, request)
     if denied is None:
         return resolved_target, None
-    refusal = await _refuse_resume(
-        operator,
-        request,
-        denied,
-        audit_payload={"target_id": str(request.target_id)},
-    )
+    audit_payload = {"target_id": str(request.target_id)}
+    reason_code = (denied.extras or {}).get("reason_code")
+    if reason_code is not None:
+        audit_payload["reason_code"] = str(reason_code)
+    refusal = await _refuse_resume(operator, request, denied, audit_payload=audit_payload)
     return None, refusal
 
 
@@ -4181,9 +4180,11 @@ async def _refuse_resume_params_unavailable(
 def requester_of(request: ApprovalRequest) -> ResumeRequester:
     """The requester saved on *request*, with its ``client`` block and record.
 
-    The record is the card's requester record, else the record a person's
-    or a service login's request keeps under
-    :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`.
+    The record is the one a person's or a service login's request keeps
+    under :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`,
+    else the card's requester record of an agent. MEHO's own record comes
+    first: an operation can put a ``requester`` block of its own on the
+    card (``permission_preflight``), and that block is not this record.
     It is kept only when its ``sub`` is the row's, as
     :func:`~meho_backplane.operations.secondary_target_policy.bind_approved_requester`
     does; else the requester has no record.
@@ -4192,10 +4193,10 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
 
     effect = request.proposed_effect or {}
     client = effect.get(CLIENT_PAYLOAD_KEY)
-    subject = stored_requester_record(effect)
+    subject = effect.get(REQUESTER_RECORD_KEY)
     kind = effect.get(CALLER_KIND_KEY)
     if not isinstance(subject, dict):
-        subject = effect.get(REQUESTER_RECORD_KEY)
+        subject = stored_requester_record(effect)
     if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
         subject = None
     return ResumeRequester(
@@ -4598,7 +4599,35 @@ async def rehydrate_resume_target(
     credentials. A target that no longer resolves gives the
     ``target_gone_since_approval`` error code. This function only checks;
     it records nothing.
+
+    The target is looked at as the one who asked, with the MCP profile that
+    the request records for that session
+    (:func:`~meho_backplane.operations.secondary_target_policy.request_asker`),
+    whoever runs the request. A target outside that profile is answered like
+    a target that no longer resolves. A request with no readable record of
+    who asked does not run (``requester_record_missing``), also a request
+    with no target: its steps and its handler look at targets the same way.
     """
+    from meho_backplane.operations.approved_run_rights import REQUESTER_RECORD_MISSING
+    from meho_backplane.operations.secondary_target_policy import (
+        NO_ASKER_FOR_THE_TARGET,
+        hidden_from_asker,
+        request_asker,
+    )
+
+    asker = request_asker(request)
+    if asker is None:
+        _log().warning(
+            "approval_resume_asker_not_recorded",
+            approval_request_id=str(request.id),
+            op_id=request.op_id,
+            operator_sub=operator.sub,
+        )
+        why = (
+            f"approval request {request.id} did not run: {NO_ASKER_FOR_THE_TARGET}. "
+            "Ask again with a new request."
+        )
+        return None, result_denied(request.op_id, why, 0.0, reason_code=REQUESTER_RECORD_MISSING)
     if request.target_id is None:
         return None, None
 
@@ -4608,6 +4637,8 @@ async def rehydrate_resume_target(
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         resolved_target = await resolve_target_by_id(session, operator.tenant_id, request.target_id)
+    if resolved_target is not None and await hidden_from_asker(asker, resolved_target):
+        resolved_target = None
     if resolved_target is not None and target_changed_since_request(request, resolved_target):
         _log().warning(
             "approval_resume_target_changed",

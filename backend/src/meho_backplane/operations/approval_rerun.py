@@ -198,7 +198,7 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
     RerunRefusal.NOT_THE_APPROVED_CALL: "the call is not the one the person approved",
     RerunRefusal.APPROVED_CALL_USED: "the approval of this call was used in this run",
     RerunRefusal.REQUESTER_RECORD_MISSING: (
-        "the approval request has no readable record of the agent that asked"
+        "the approval request has no readable record of who asked"
     ),
     RerunRefusal.OPERATION_NOT_FOUND: "MEHO does not find the operation of the request",
 }
@@ -341,6 +341,8 @@ def _target_refusal(denied: OperationResult) -> RerunRefusal:
     extras = denied.extras or {}
     if extras.get("error_code") == "target_changed_since_approval":
         return RerunRefusal.TARGET_CHANGED
+    if extras.get("reason_code") == RerunRefusal.REQUESTER_RECORD_MISSING.value:
+        return RerunRefusal.REQUESTER_RECORD_MISSING
     return RerunRefusal.TARGET_GONE
 
 

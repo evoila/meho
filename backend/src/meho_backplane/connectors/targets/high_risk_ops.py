@@ -127,7 +127,11 @@ from meho_backplane.operations.grant_approval import (
     register_rights_change_op,
 )
 from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
-from meho_backplane.operations.secondary_target_policy import approved_requester_sub
+from meho_backplane.operations.secondary_target_policy import (
+    approved_requester_sub,
+    hidden_from_asker,
+    target_viewer,
+)
 from meho_backplane.operations.typed_register import (
     register_typed_op_registrar,
     register_typed_operation,
@@ -402,16 +406,17 @@ async def _find(
     with a list of connectors sees only the targets of those connectors, as
     in every other call (``targets_within_limit``); a target outside the
     list counts as not there. So does a target of a connector outside the
-    profile of an MCP session, as in ``list_targets``. *lock* locks the row
-    until the transaction ends.
+    profile of an MCP session, as in ``list_targets``. In the run of an
+    approved request that is the profile of the session that asked, whoever
+    runs the request
+    (:func:`~meho_backplane.operations.secondary_target_policy.target_viewer`).
+    *lock* locks the row until the transaction ends.
     """
-    # Imported here: the ``mcp`` package imports the connectors.
-    from meho_backplane.mcp.profiles import profile_target_denial
-
     row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock)
     if row is None or not await targets_within_limit([row]):
         return None
-    if await profile_target_denial(operator.mcp_tool_profile, row) is not None:
+    viewer = target_viewer(operator)
+    if viewer is None or await hidden_from_asker(viewer, row):
         return None
     return row
 

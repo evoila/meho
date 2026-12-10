@@ -318,6 +318,29 @@ The requester asks again. A rename, new aliases, notes, a new detected
 version or a new fingerprint do not change the hash. A request with no
 target, and a row saved before the column, has no hash and is not checked.
 
+**The view of the one who asked.** An MCP session with a connector list
+(a profile of `MCP_CONNECTOR_PROFILES`) sees only the targets of those
+connectors. The request records the profile of the session that asked, in
+its record of who asked (`mcp_profile` in `requester_subject`,
+`operations/secondary_target_policy.py`; `null` for a session with no
+profile). `rehydrate_resume_target` looks at the loaded target as that
+login, with that profile (`request_asker`, `hidden_from_asker`), whoever
+runs the request: a person in the web console, the agent's own wait or
+the re-run. A target whose connector is now outside that profile (for
+example its preferred connector changed while the request waited) is
+answered like a target that no longer resolves
+(`target_gone_since_approval`), and nothing is sent. A request with no
+readable record of who asked, or whose record has no `mcp_profile` (a
+request made before v0.50.0), does not run: the answer has
+`reason_code = "requester_record_missing"` and asks for a new request. This
+holds for a request with no target too, because its steps and its handler
+look at targets the same way: a step and a child call are judged as the
+rebuilt login with its profile (`run_step_caller`), and an operation that
+finds its target from its params looks it up with that profile
+(`target_viewer`, used by `_find` in `connectors/targets/high_risk_ops.py`).
+One function rebuilds the login for all of them (`_asker`).
+Tests: `tests/test_approved_run_asker_mcp_profile.py`.
+
 Both resume paths call the check through
 `refuse_resume_if_target_changed`, which records a refusal the same way as
 the release refusal (see "Before an approved run" above): the one-resumer
@@ -1060,10 +1083,12 @@ call as the one who asked for the run, whoever pressed the button
 (`run_step_caller` in `operations/secondary_target_policy.py`): the policy
 gate and the step rule read the requester, always rebuilt from the card's
 record with the kind of session the request records (`caller_kind`: the web
-console, a token, an agent), also when that person approved it. So a step
+console, a token, an agent) and the MCP profile of that session
+(`mcp_profile`), also when that person approved it. So a step
 that may run at once is one the requester may run alone, the way they
-asked. A request with no readable record of who asked, or of that kind of
-session, refuses every step of the run, also the approved step itself
+asked. A request with no readable record of who asked, of that kind of
+session or of that profile, refuses every step of the run, also the approved
+step itself
 (`requester_record_missing`); the answer asks for a new request. The audit
 row still names the person who pressed the button. In the run after an
 approval, the step gate decides at the level of its step check: the level
@@ -3026,7 +3051,8 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | The one approve rule, with the policy files now, lets the person who approved approve the card's level and the level of the call now. | same (`approver_may_not_approve_now`) |
 | The approval card has its `safety_level` and its `registered_level`. | same (`card_has_no_level`) |
 | The call is the approved one and runs once. | same (`not_the_approved_call`, `approved_call_used`) |
-| The request has a readable record of the agent that asked. | same (`requester_record_missing`) |
+| The request has a readable record of who asked, with the MCP profile of the session that asked. | same (`requester_record_missing`) |
+| The one who asked still sees the saved target with that MCP profile. | same (`target_gone`) |
 | MEHO finds the operation of the request. | same (`operation_not_found`) |
 
 The operation, connector and target always come from the request, so the
@@ -7151,8 +7177,11 @@ Because the request names the caller who started the run:
   login that runs the re-run. An agent's request keeps its record under
   `agent_requester_record`; a person's or a service login's request, and
   the child request of a run they started, keep it only under
-  `requester_record`, which only `requester_of` reads. Both keys are
-  internal: the REST and MCP approval tools leave them out.
+  `requester_record`, which only `requester_of` reads. `requester_of`
+  reads `requester_record` first, so a `requester` block that an operation
+  puts on the card itself (for example the policy operations) never
+  stands in for it. Both keys are internal: the REST and MCP approval
+  tools leave them out.
 
 **The risk, and the two checks that limit it.** With the guard relaxed, safety
 depends on the composite: its re-run must really skip every earlier write.

@@ -46,6 +46,9 @@ from sqlalchemy import select
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.registry import deregister_connector_v2, register_connector_v2
+from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
 from meho_backplane.connectors.targets.high_risk_ops import (
     MARK_CAN_BE_TAKEN_OFF,
     MARK_CHANGE,
@@ -1128,6 +1131,70 @@ async def test_an_mcp_profile_without_the_connector_gets_the_answer_of_a_missing
     assert ran.status == "error", ran
     assert "no live target" in str(ran.extras.get("exception_message") or ran.error)
     assert await _mark_of(row.id) == (True, "admin")
+
+
+class _FenceConnector(Connector):
+    """A connector of the made-up product ``fence``; nothing is sent to it."""
+
+    product = "fence"
+    version = "1.0"
+
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
+        raise NotImplementedError
+
+    async def probe(self, target: Any) -> ProbeResult:
+        raise NotImplementedError
+
+    async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> OperationResult:
+        raise NotImplementedError
+
+
+class _FenceRest(_FenceConnector):
+    impl_id = "fence-rest"
+
+
+class _FenceSoap(_FenceConnector):
+    impl_id = "fence-soap"
+
+
+@pytest.fixture
+def _two_fence_connectors(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Two connectors of one product, and a profile that has only the first."""
+    connectors = ["targets-registry", "fence-rest"]
+    profiles = {_PROFILE: {"tools": "operate", "connectors": connectors, "read_only": False}}
+    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
+    monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
+    get_settings.cache_clear()
+    for cls in (_FenceRest, _FenceSoap):
+        register_connector_v2(product="fence", version="1.0", impl_id=cls.impl_id, cls=cls)
+    yield
+    for cls in (_FenceRest, _FenceSoap):
+        deregister_connector_v2(product="fence", version="1.0", impl_id=cls.impl_id)
+
+
+@pytest.mark.parametrize(
+    ("preferred_at_the_run", "marked"),
+    [("fence-soap", False), ("fence-rest", True)],
+    ids=["outside-the-profile", "control"],
+)
+async def test_an_approved_set_finds_the_target_with_the_profile_of_the_one_who_asked(
+    preferred_at_the_run: str, marked: bool, _two_fence_connectors: None
+) -> None:
+    """A person in the web console runs the request; the lookup is the asker's (#8081)."""
+    row = await _seed(f"profile-{preferred_at_the_run}", product="fence")
+    await _set(row.id, "preferred_impl_id", "fence-rest")
+    asker = _admin("p-asker", web_session=False).model_copy(update={"mcp_tool_profile": _PROFILE})
+    request_id = await _park(asker, _MARK, row.id)
+    await _set(row.id, "preferred_impl_id", preferred_at_the_run)
+
+    ran = await _approve(request_id, _admin("p-approver"))
+
+    assert (await _row(row.id)).high_risk is marked, ran
+    if marked:
+        assert ran.status == "ok", ran
+        return
+    assert ran.status == "error", ran
+    assert "no live target" in str(ran.extras.get("exception_message") or ran.error)
 
 
 # ---------------------------------------------------------------------------

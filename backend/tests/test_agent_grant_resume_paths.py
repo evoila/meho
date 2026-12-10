@@ -278,7 +278,7 @@ async def test_agent_call_with_no_record_on_the_card_is_refused_when_on(
 
     assert result.status == "denied", result
     assert result.extras["reason_code"] == "requester_record_missing"
-    assert "The agent must ask again" in result.error
+    assert "Ask again with a new request" in result.error
     assert _MULTI_RUNS == []
 
 
@@ -297,7 +297,8 @@ async def test_single_step_call_with_no_record_on_the_card_is_refused(
     result = await _resume(request_id, _reviewer())
 
     assert result.status == "denied", result
-    assert "has no record of the agent. The agent must ask again with a new request." in (
+    assert result.extras["reason_code"] == "requester_record_missing"
+    assert "has no readable record of who asked. Ask again with a new request." in (
         result.error or ""
     )
     assert _MULTI_RUNS == []

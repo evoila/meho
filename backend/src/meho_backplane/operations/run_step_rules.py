@@ -67,13 +67,17 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
     from uuid import UUID
 
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from meho_backplane.auth.operator import Operator
     from meho_backplane.policy.stamp import RuleStamp
 
 __all__ = [
     "LOGIN_REALM_REASON",
     "WAIT_REASON_PREFIX",
+    "checked_level",
     "highest_level",
+    "is_credential_step",
     "run_step_wait_reason",
     "step_rule_rows",
 ]
@@ -145,9 +149,8 @@ async def _keeps_own_approval(
     (:func:`~meho_backplane.operations.grant_cover_check.grant_cover_refusal`).
     """
     from meho_backplane.operations.grant_cover_check import grant_cover_refusal
-    from meho_backplane.operations.service_grants import descriptor_credential_waits
 
-    if any(descriptor_credential_waits(row) for row in rows):
+    if is_credential_step(rows):
         return "every_call_waits"
     for row in rows:
         why = await _own_approval_reason(row, caller)
@@ -157,6 +160,18 @@ async def _keeps_own_approval(
         if await grant_cover_refusal(caller, row, target, connector_id, params) is not None:
             return LOGIN_REALM_REASON
     return None
+
+
+def is_credential_step(rows: Sequence[EndpointDescriptor]) -> bool:
+    """True when a call of the step is a credential call, by one of its *rows*.
+
+    Such a step waits for its own approval on every call
+    (:func:`~meho_backplane.operations.service_grants.descriptor_credential_waits`):
+    no approval card covers it.
+    """
+    from meho_backplane.operations.service_grants import descriptor_credential_waits
+
+    return any(descriptor_credential_waits(row) for row in rows)
 
 
 async def _own_approval_reason(descriptor: EndpointDescriptor, caller: Operator) -> str | None:
@@ -221,9 +236,7 @@ async def _not_covered(
         return "every_call_waits"
     if not custom_policy_on(get_settings()) and any(row.requires_approval for row in rows):
         return "requires_approval"
-    level = highest_level(rows)
-    if rule is not None and rule.level is not None:
-        level = max(level, rule.level, key=_level_rank)
+    level = checked_level(rows, rule.level if rule is not None else None)
     if level == "destructive":
         return "destructive"
     stop = await may_go_ahead(
@@ -240,9 +253,12 @@ async def _not_covered(
 
 
 async def step_rule_rows(
-    step: EndpointDescriptor, tenant_id: UUID | None
+    step: EndpointDescriptor, tenant_id: UUID | None, *, session: AsyncSession | None = None
 ) -> list[EndpointDescriptor]:
     """The rows of a step-gate step that the step rule reads.
+
+    *session* is a database session to read with; without one the read
+    opens its own.
 
     With ``CUSTOM_POLICY`` off this is ``[step]``, and nothing is read. With
     the switch on it holds one copy of *step* for each stored row of the
@@ -260,7 +276,10 @@ async def step_rule_rows(
     """
     if not custom_policy_on(get_settings()):
         return [step]
-    stored = await _stored_step_rows(step, tenant_id)
+    if session is None:
+        stored = await _stored_step_rows(step, tenant_id)
+    else:
+        stored = await _stored_step_rows(step, tenant_id, session=session)
     return [_with_stored_facts(step, row) for row in stored] or [step]
 
 
@@ -304,13 +323,29 @@ def highest_level(rows: Sequence[EndpointDescriptor]) -> str:
     return max((row.safety_level for row in rows), key=_level_rank)
 
 
+def checked_level(rows: Sequence[EndpointDescriptor], level_in_force: str | None) -> str:
+    """The level one step is checked at: the highest of *rows* and its level in force.
+
+    *rows* are the step's rows (:func:`step_rule_rows`), and
+    *level_in_force* is the level the policy gate decided with, or ``None``
+    when it gave none. The step rule compares this level with the approval
+    card of the run, and the level in force of a multi-step operation counts
+    each declared step at it
+    (:func:`~meho_backplane.operations.step_level.step_check`).
+    """
+    level = highest_level(rows)
+    if level_in_force is None:
+        return level
+    return max(level, level_in_force, key=_level_rank)
+
+
 def _level_rank(level: str) -> int:
     """The rank of a risk level; an unknown level counts as ``safe``."""
     return _LEVEL_RANK.get(level, 0)
 
 
 async def _stored_step_rows(
-    step: EndpointDescriptor, tenant_id: UUID | None
+    step: EndpointDescriptor, tenant_id: UUID | None, *, session: AsyncSession | None = None
 ) -> list[EndpointDescriptor]:
     """The stored rows of *step*'s operation: the built-in row and the caller's tenant's row."""
     visible: ColumnElement[bool] = EndpointDescriptor.tenant_id.is_(None)
@@ -323,5 +358,7 @@ async def _stored_step_rows(
         EndpointDescriptor.impl_id == step.impl_id,
         EndpointDescriptor.op_id == step.op_id,
     )
-    async with get_sessionmaker()() as session:
+    if session is not None:
         return list((await session.execute(stmt)).scalars())
+    async with get_sessionmaker()() as own:
+        return list((await own.execute(stmt)).scalars())

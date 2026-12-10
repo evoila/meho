@@ -299,13 +299,18 @@ says that it waits for approval.
 each write step, so a grant on the operation alone does not let it run.
 When the gate says `auto-execute`, the preview also checks the steps the
 connector lists for the operation (`governed_subops_for`, the list behind
-`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. It
+`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. Every
+list declared for the operation counts, and each step is checked on the
+connector of the call and on the connector its list names; the stricter
+answer counts (see [policy.md](policy.md)). It
 skips each step whose own registered row declares the effect `read`, no
 change of rights and no credential write or mint
 (`is_declared_read` in `operations/declared_effects.py`); the step's id
 does not decide, and a step with no row or no declared effect is checked.
-It runs the same decide-only gate on each checked step, with the step
-gate's facts (`dangerous`, no `requires_approval`). A declared read step
+It runs the same decide-only gate on each checked step, at the level of
+the step gate's step check (`stricter_step_check` in
+`operations/step_level.py`): before the call runs, the stored row of the
+step's operation stands in for what its handler declares. A declared read step
 whose class writes or makes a credential is checked too
 (`writes_a_credential`), because the step gate makes it wait
 (`apply_step_policy`). A denied step makes the verdict `deny`; a step that
@@ -439,7 +444,12 @@ carries, unhashed: `safety_level` (`safe` / `caution` / `dangerous` /
 policy gate for this caller and target, and `policy_reason` (the gate's
 reason, or `null` when it gives none — a person's call that runs at once).
 The CLI prints them as one plain line, for example
-"Risk level: dangerous. This call waits for approval." The line names no
+"Risk level: dangerous. This call waits for approval." The level in the
+line is the level in force of the call, which the approval card shows too.
+The CLI reads it from `policy_reason` ("level in force: dangerous"). When
+it differs from `safety_level`, the line names both: "Risk level: dangerous
+(registered at caution)." With no level in force in the reason, the line
+shows `safety_level`. The line names no
 approver: who may approve depends on the caller's role and the approve
 rule (an admin may approve the own call, an Operator may not), and the
 preview answer does not carry that. `meho policy explain` and

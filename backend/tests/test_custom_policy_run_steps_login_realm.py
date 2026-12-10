@@ -40,7 +40,6 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, PermissionVerdict
-from meho_backplane.operations import governed_subops
 from meho_backplane.operations.approval_queue import ApprovalRoleFloorError
 from meho_backplane.operations.approved_run_rights import bind_approved_run
 from meho_backplane.operations.composite import (
@@ -48,10 +47,10 @@ from meho_backplane.operations.composite import (
     composite_resume_var,
     enforce_subop_policy,
 )
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import LOGIN_REALM_REASON, run_step_wait_reason
 from meho_backplane.settings import get_settings
 from tests._run_after_approval_helpers import as_the_asker
+from tests._step_lists import declare_steps
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
 )
@@ -90,11 +89,7 @@ _KEYCLOAK_STEPS = list(_STEPS)
 @pytest.fixture(autouse=True)
 def _steps_on_the_card(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run declares its steps, so they are on its approval card."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        _RUN_OP,
-        GovernedSubopSurface("keycloak-1.x", (*_KEYCLOAK_STEPS, _SECRET_MOVE)),
-    )
+    declare_steps(monkeypatch, _RUN_OP, "keycloak-1.x", (*_KEYCLOAK_STEPS, _SECRET_MOVE))
 
 
 @pytest.fixture(autouse=True)

@@ -91,8 +91,6 @@ if TYPE_CHECKING:
     from collections.abc import Sequence
 
     from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
-    from meho_backplane.operations.ingest.schemas import SafetyLevel
-    from meho_backplane.policy.level import LevelInForce
 
 __all__ = [
     "APPROVED_CALL_CODES",
@@ -105,7 +103,6 @@ __all__ = [
     "approved_step_refusal_now",
     "bind_approved_run",
     "may_go_ahead",
-    "step_check_level",
     "with_card_steps",
 ]
 
@@ -319,36 +316,43 @@ async def _approve_rule_now(run: ApprovedRun, level: str, op_id: str) -> tuple[b
     return answer.yes, answer.rule
 
 
-def card_steps_of(op_id: str) -> list[list[str]]:
+def card_steps_of(op_id: str, connector_id: str) -> list[list[str]]:
     """The steps an approval card of *op_id* shows: its declared steps, at every level.
 
-    Each step is a ``[connector id, operation id]`` pair.
+    Each step is a ``[connector id, operation id]`` pair. Every list declared
+    for an operation counts
+    (:mod:`~meho_backplane.operations.governed_subops`):
+    each step is on the card under the connector of its list and under
+    *connector_id*, the connector of the call, the two connectors its level
+    is checked on. Each operation is expanded once.
     """
     from meho_backplane.operations.governed_subops import governed_subops_for
 
     expanded: set[str] = {op_id}
     found: list[list[str]] = []
-    pending = [op_id]
+    pending: list[str] = [op_id]
     while pending:
-        surface = governed_subops_for(pending.pop())
-        if surface is None:
-            continue
-        for step in surface.sub_op_ids:
-            if [surface.connector_id, step] not in found:
-                found.append([surface.connector_id, step])
-            if step not in expanded:
-                expanded.add(step)
-                pending.append(step)
+        for surface in governed_subops_for(pending.pop()):
+            for step in surface.sub_op_ids:
+                for on in dict.fromkeys((surface.connector_id, connector_id)):
+                    if [on, step] not in found:
+                        found.append([on, step])
+                if step not in expanded:
+                    expanded.add(step)
+                    pending.append(step)
     return found
 
 
-def with_card_steps(proposed_effect: dict[str, Any], op_id: str) -> dict[str, Any]:
+def with_card_steps(
+    proposed_effect: dict[str, Any], op_id: str, connector_id: str
+) -> dict[str, Any]:
     """*proposed_effect* with the steps its card shows (:func:`card_steps_of`), when it has any.
 
-    A ``card_steps`` key that *proposed_effect* brings is not kept.
+    *connector_id* is the connector of the call. A ``card_steps`` key that
+    *proposed_effect* brings is not kept.
     """
     effect = {key: value for key, value in proposed_effect.items() if key != CARD_STEPS_KEY}
-    steps = card_steps_of(op_id)
+    steps = card_steps_of(op_id, connector_id)
     return {**effect, CARD_STEPS_KEY: steps} if steps else effect
 
 
@@ -846,37 +850,3 @@ async def approved_step_refusal_now(
         return None
     _log.info("approved_step_grant_refused", op_id=descriptor.op_id, requester_sub=requester.sub)
     return Stop(POLICY_DENIED, _step_refusal_text(reason or POLICY_DENIED))
-
-
-async def step_check_level(
-    descriptor: EndpointDescriptor,
-    rows: Sequence[EndpointDescriptor],
-    caller: Operator,
-    target: Any,
-    params: dict[str, Any],
-    *,
-    acting: bool,
-) -> LevelInForce:
-    """The level a step is checked at: its level in force, at least the highest of *rows*.
-
-    *rows* are the step's rows (:func:`~meho_backplane.operations.run_step_rules.step_rule_rows`):
-    with ``CUSTOM_POLICY`` on, a stored row of the step's operation counts.
-    *caller* is the one the step is judged as; *acting* is true in a hosted
-    agent run. A level name that is not one of the four counts as
-    ``destructive``. The step gate passes this level to its policy decision,
-    in a run after an approval.
-    """
-    from meho_backplane.operations.attribute_rules import LEVELS
-    from meho_backplane.operations.call_level import call_level
-    from meho_backplane.operations.run_step_rules import highest_level
-    from meho_backplane.policy.level import LevelInForce as Level
-
-    machine = acting or caller.principal_kind in _MACHINE_KINDS
-    in_force = await call_level(caller.tenant_id, descriptor, target, params, machine=machine)
-    highest = highest_level(rows)
-    if highest not in LEVELS:  # a name that is not one of the four counts as destructive
-        highest = "destructive"
-    if LEVELS.index(highest) <= LEVELS.index(in_force.level):
-        return in_force
-    raised = cast("SafetyLevel", highest)
-    return Level(raised, (*in_force.reasons, "stored_step_level"), in_force.always_waits)

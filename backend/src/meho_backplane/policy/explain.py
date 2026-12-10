@@ -521,9 +521,9 @@ def without_policy(response: PolicyExplainResponse) -> PolicyExplainResponse:
 async def _deciders_of_request(session: AsyncSession, request: ApprovalRequest) -> Deciders:
     """Who may decide the stored *request*, as the request window of the web console says it.
 
-    For a request that waits, the check that the change can still run is
-    asked first, as at the click. A request that is decided is not asked
-    that check: nothing runs for it any more.
+    For a request that waits, the deadline check and the check that the
+    change can still run are asked first, as at the click. A request that
+    is decided is not asked them: nothing runs for it any more.
     """
     policy = await load_approve_policy(request.tenant_id, session)
     if request.status == ApprovalRequestStatus.PENDING.value:
@@ -545,8 +545,9 @@ async def explain_request(*, tenant_id: UUID, request_id: UUID) -> PolicyExplain
 
     async with get_sessionmaker()() as session:
         request = await get_request(session, tenant_id=tenant_id, request_id=request_id)
-        effect = request.proposed_effect or {}
-        level = effect.get("safety_level")
+        # A stored card that cannot be read has no level; the list then names no role.
+        effect = request.proposed_effect
+        level = effect.get("safety_level") if isinstance(effect, dict) else None
         level = level if isinstance(level, str) else None
         stored = ExplainStoredRequest(
             request_id=request.id,

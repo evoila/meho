@@ -117,9 +117,11 @@
                              self_approval -- whether this person may approve
     approve_blocked       -- bool: the person may not approve, and so may not
                              reject; disable Approve and leave out Deny
-    approve_cannot_run    -- str | None: the stored refusal when the change
-                             cannot run any more and the person may decide
-                             the request; disable Approve and keep Deny
+    approve_cannot_run    -- str | None: why nobody can approve the request
+                             (the change cannot run any more, the deadline
+                             has passed, or MEHO cannot tell who may
+                             approve), when the person may decide the
+                             request; disable Approve and keep Deny
     own_request           -- bool: the person asked for this request (they
                              can withdraw it)
     self_approval_blocked -- bool: the person may not approve their own change
@@ -1065,9 +1067,10 @@
         <p class="mt-1 text-muted">{{ approve_right.message }} {{ no_deny_sentence() }}</p>
       </div>
     {% elif request.status == "pending" and approve_cannot_run and not error_status %}
-      {#- The change cannot run any more, so the approve refuses every
-          person. The text is the stored refusal. It names no approver. This
-          person may decide the request, so they can still deny it. -#}
+      {#- Nobody can approve the request: the change cannot run any more,
+          the deadline has passed, or MEHO cannot tell who may approve. The
+          text is the reason. It names no approver. This person may decide
+          the request, so they can still deny it. -#}
       <div class="mt-3 rounded-box border border-base-300 bg-base-200/40 p-3 text-sm" role="note" data-approve-right="no" data-approve-cannot-run>
         <h4 class="font-semibold">Nobody can approve this request</h4>
         <p class="mt-1 text-muted">{{ approve_cannot_run }} You can deny it.</p>

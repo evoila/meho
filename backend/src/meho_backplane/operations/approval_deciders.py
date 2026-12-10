@@ -27,12 +27,14 @@ asks, in the same order:
 5. The role the operation needs
    (:func:`~meho_backplane.operations.role_floors.role_floor_denial`).
 
-:func:`who_may_decide` asks first the check that the approve asks for every
-person: can the change still run
+:func:`who_may_decide` asks first the two checks that the approve asks for
+every person, in the order of the approve: has the deadline of the request
+passed, and can the change still run
 (:func:`~meho_backplane.operations.grant_approval.nobody_approves_reason`)?
-When it cannot, no role may decide, and the answer holds the stored
-refusal. When a part fails, the answer is "no role" too: MEHO never names
-an approver it is not sure of.
+When the deadline has passed, no role may decide, and the answer holds the
+expiry reason. When the change cannot run, no role may decide, and the
+answer holds the stored refusal. When a part fails, the answer is "no role"
+too: MEHO never names an approver it is not sure of.
 
 The answer is about roles. What the approve checks for one person stays
 with the approve: the person's own request, the person's own login, the
@@ -47,8 +49,13 @@ from typing import TYPE_CHECKING, Final
 import structlog
 
 from meho_backplane.operations.approval_queue import (
+    EXPIRED_REASON_MESSAGES,
     ROLE_FLOOR_RULE,
+    ApprovalExpiredReason,
     ApprovePolicy,
+    _deadline_has_passed,
+    _now,
+    _resolve_default_ttl,
     approval_risk_level,
     second_person_relation,
     tenant_role_of,
@@ -95,15 +102,14 @@ class Deciders:
     ``roles`` is empty when no role may decide; ``refusal`` then says why,
     in the words the approve uses. ``rule`` is the rule that sets the
     lowest role (``None`` with a stored refusal of the operation's own
-    check, and when MEHO cannot tell). ``cannot_run`` is true when no role
-    may approve because the change cannot run any more: the approve
-    refuses every person, and a person who may decide can still reject.
+    check, with a deadline that has passed, and when MEHO cannot tell).
+    With no role, the approve is off for every person, and a person who
+    may decide the request can still reject it.
     """
 
     roles: tuple[Role, ...]
     rule: str | None = None
     refusal: str | None = None
-    cannot_run: bool = False
 
     @property
     def lowest(self) -> Role | None:
@@ -168,14 +174,21 @@ def _deciders_of(request: ApprovalRequest, policy: ApprovePolicy) -> Deciders:
 
 
 async def who_may_decide(request: ApprovalRequest, policy: ApprovePolicy) -> Deciders:
-    """:func:`deciders_of`, after the check that the change can still run.
+    """:func:`deciders_of`, after the deadline check and the check that the change can still run.
 
-    The approve asks that check for every person before it asks who may
-    decide. When the change cannot run, no role may decide it, and
-    ``refusal`` is the stored refusal. When MEHO cannot work out the
-    answer, no role is named either (:data:`CANNOT_TELL`).
+    The approve asks both for every person before it asks who may decide,
+    in this order. Call it for a request that waits. When the deadline has
+    passed, no role may decide it, and ``refusal`` is the expiry reason
+    (the deadline check is the one the approve uses, so it also holds
+    before the background job marks the request as expired). When the
+    change cannot run, no role may decide it, and ``refusal`` is the stored
+    refusal. When MEHO cannot work out the answer, no role is named either
+    (:data:`CANNOT_TELL`).
     """
     try:
+        if _deadline_has_passed(request, _now(), _resolve_default_ttl()):
+            expired = EXPIRED_REASON_MESSAGES[ApprovalExpiredReason.DEADLINE_PASSED]
+            return Deciders((), None, expired)
         cannot_run = await nobody_approves_reason(
             request.op_id, request.proposed_effect, request.params, request.tenant_id, stored=True
         )
@@ -183,5 +196,5 @@ async def who_may_decide(request: ApprovalRequest, policy: ApprovePolicy) -> Dec
         _log.warning("who_may_decide_cannot_tell", op_id=request.op_id, exc_info=True)
         return Deciders((), None, CANNOT_TELL)
     if cannot_run is not None:
-        return Deciders((), None, cannot_run, cannot_run=True)
+        return Deciders((), None, cannot_run)
     return deciders_of(request, policy)

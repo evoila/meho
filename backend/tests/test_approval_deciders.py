@@ -12,24 +12,29 @@ for a second person with a click in the web console.
 The cases are the edges of a request: an operation that needs a role, a
 card with no level or an old card, a level name MEHO does not know, an
 agent with and without people behind it, a stricter entry for one
-operation, and a relation that does not change the list.
+operation, a relation that does not change the list, and a request past
+its deadline.
 
 Fixture values are made up.
 """
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
 import pytest
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.models import ApprovalRequest
-from meho_backplane.operations.approval_deciders import deciders_of
+from meho_backplane.operations.approval_deciders import deciders_of, who_may_decide
 from meho_backplane.operations.approval_queue import (
+    EXPIRED_REASON_MESSAGES,
     ROLE_FLOOR_RULE,
+    ApprovalExpiredReason,
     ApprovePolicy,
     approval_relation,
     second_person_relation,
@@ -214,6 +219,37 @@ def test_the_relation_of_a_second_person_is_the_one_the_approve_works_out(
     """A login that did not ask and is not behind the request gets the same relation."""
     request = _request(kind=kind, people_behind=behind)
     assert second_person_relation(request) == approval_relation("a-second-person", request)
+
+
+@pytest.mark.parametrize(
+    ("minutes_left", "roles"),
+    [(5, _ALL), (0, []), (-5, [])],
+    ids=["before the deadline", "at the deadline", "after the deadline"],
+)
+def test_a_request_past_its_deadline_names_no_role(minutes_left: int, roles: list[str]) -> None:
+    """The deadline check of the approve: at the deadline and after it, no role."""
+    request = _request()
+    request.expires_at = datetime.now(UTC) + timedelta(minutes=minutes_left)
+
+    found = asyncio.run(who_may_decide(request, _policy()))
+
+    expired = EXPIRED_REASON_MESSAGES[ApprovalExpiredReason.DEADLINE_PASSED]
+    assert list(found.roles) == roles
+    assert found.refusal == (None if roles else expired)
+    # The roles alone, without the deadline, are the same in each case.
+    assert list(deciders_of(request, _policy()).roles) == _ALL
+
+
+def test_a_request_from_before_deadlines_counts_from_when_it_was_made() -> None:
+    """No stored deadline: the request is past it when it is older than the default time."""
+    request = _request()
+    request.expires_at = None
+    request.created_at = datetime.now(UTC) - timedelta(days=3650)
+
+    found = asyncio.run(who_may_decide(request, _policy()))
+
+    assert found.roles == ()
+    assert found.refusal == EXPIRED_REASON_MESSAGES[ApprovalExpiredReason.DEADLINE_PASSED]
 
 
 def test_the_roles_in_words() -> None:

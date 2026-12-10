@@ -145,6 +145,7 @@ import structlog
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request, status
 from fastapi.responses import HTMLResponse
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm.attributes import set_committed_value
 
 from meho_backplane.auth.approval_sign_in import (
     WEB_FRESH_SIGN_IN_REMEDIATION,
@@ -166,7 +167,12 @@ from meho_backplane.operations.approval_context import (
     resolve_reviewer_context,
     resolve_target_names,
 )
-from meho_backplane.operations.approval_deciders import deciders_of, who_may_decide
+from meho_backplane.operations.approval_deciders import (
+    CANNOT_TELL,
+    Deciders,
+    deciders_of,
+    who_may_decide,
+)
 from meho_backplane.operations.approval_outcome_check import list_outcome_unknown
 from meho_backplane.operations.approval_presence import touch_applies
 from meho_backplane.operations.approval_queue import (
@@ -199,9 +205,11 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.approval_rights import (
     WEB_APPROVAL_HINT,
+    ApproveRight,
     ApproveRightReason,
     approve_right,
     refusal_when_change_cannot_run,
+    right_when_card_cannot_be_read,
     self_approval_confirmation,
 )
 from meho_backplane.operations.approval_script import (
@@ -1065,6 +1073,42 @@ async def _resolve_live_target_name(
     return str(row[0]) if row is not None else None
 
 
+async def _who_decides(
+    operator: Operator, approval: ApprovalRequest
+) -> tuple[ApproveRight, Deciders, str | None]:
+    """This person's right to decide *approval*, who may decide it, and why nobody can approve.
+
+    The right is the answer of the function the approve and the reject ask
+    (#3329): the sign and both buttons match what the POST decides. The
+    POST checks again.
+
+    Who may decide is the list ``meho policy explain`` shows. For a waiting
+    request it asks first whether the deadline has passed and whether the
+    change can still run, as the click does. When the list names no role
+    (also when MEHO cannot work it out), the Approve button is off for
+    every person: the sign shows the reason and names no approver. The
+    third value is that reason for a person who may decide the request:
+    they can still deny it. Else it is ``None``.
+
+    A stored card that cannot be read is not a mapping. The approve and
+    the reject cannot read it either, so this person can do neither.
+    """
+    policy = await load_approve_policy(operator.tenant_id)
+    if isinstance(approval.proposed_effect, dict):
+        right = approve_right(operator, approval, policy=policy)
+    else:
+        right = right_when_card_cannot_be_read(operator, CANNOT_TELL)
+    if approval.status != ApprovalRequestStatus.PENDING.value:
+        return right, deciders_of(approval, policy), None
+    deciders = await who_may_decide(approval, policy)
+    if deciders.roles:
+        return right, deciders, None
+    nobody = deciders.refusal or CANNOT_TELL
+    if right.may_approve:
+        return right, deciders, nobody
+    return refusal_when_change_cannot_run(right, nobody), deciders, None
+
+
 async def _render_detail_modal(
     request: Request,
     session: UISessionContext,
@@ -1106,24 +1150,12 @@ async def _render_detail_modal(
         session, request_id
     )
 
-    # The function the approve and the reject ask (#3329): the sign and
-    # both buttons match what the POST decides. The POST checks again.
-    policy = await load_approve_policy(operator.tenant_id)
-    right = approve_right(operator, approval, policy=policy)
-    # Who may decide: the list ``meho policy explain`` shows. For a waiting
-    # request it asks first whether the change can still run, as the click
-    # does. When it cannot, the click on Approve is refused for every person:
-    # the sign shows the stored refusal, and a person who may decide can
-    # still deny the request.
-    approve_cannot_run: str | None = None
-    if approval.status == ApprovalRequestStatus.PENDING.value:
-        deciders = await who_may_decide(approval, policy)
-        if deciders.cannot_run and deciders.refusal is not None:
-            if right.may_approve:
-                approve_cannot_run = deciders.refusal
-            right = refusal_when_change_cannot_run(right, deciders.refusal)
-    else:
-        deciders = deciders_of(approval, policy)
+    right, deciders, approve_cannot_run = await _who_decides(operator, approval)
+    if not isinstance(approval.proposed_effect, dict):
+        # A stored card that cannot be read: the list above names no role.
+        # The window is drawn with an empty card, so it opens and says so.
+        # The row is not in a database session: nothing is written.
+        set_committed_value(approval, "proposed_effect", {})
     self_approval_blocked = not right.may_approve and right.reason == ApproveRightReason.OWN_CHANGE
     approve_needs_sign_in, sign_in_url = await approve_sign_in_state(
         operator, session.session_id, _APPROVALS_PATH
@@ -1180,8 +1212,8 @@ async def _render_detail_modal(
         "reviewer_context": reviewer_context,
         "approve_right": right,
         "approve_blocked": not right.may_approve,
-        # The stored refusal of a change that cannot run any more, for a
-        # person who may decide the request: no Approve, and Deny stays.
+        # Why nobody can approve the request, for a person who may decide
+        # it: no Approve, and Deny stays.
         "approve_cannot_run": approve_cannot_run,
         # The person asked for this request themselves: they can withdraw it.
         "own_request": operator.sub == approval.principal_sub,

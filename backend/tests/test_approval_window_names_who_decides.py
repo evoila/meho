@@ -22,14 +22,23 @@ clicks, to show that the window said what the server does:
 4. a policy import whose stored plan has mistakes: no role, and the stored
    refusal.
 
+The cases after these four read the window and the REST answer of
+``meho policy explain`` for a request that nobody can approve for another
+reason: MEHO cannot tell (the check of the stored plan fails, or the stored
+card cannot be read), and the deadline of the request has passed. The
+Approve button is off for everyone, and a person who may decide the
+request can still deny it.
+
 No test replaces the decision code. Fixture values are made up.
 """
 
 from __future__ import annotations
 
 import asyncio
+import re
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from html import unescape
 from typing import Any, Final
 
@@ -50,7 +59,12 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_deciders import CANNOT_TELL, deciders_of, who_may_decide
-from meho_backplane.operations.approval_queue import create_pending_request, load_approve_policy
+from meho_backplane.operations.approval_queue import (
+    EXPIRED_REASON_MESSAGES,
+    ApprovalExpiredReason,
+    create_pending_request,
+    load_approve_policy,
+)
 from meho_backplane.operations.grant_approval import (
     RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL,
     RIGHTS_CHANGE_PLATFORM_ADMIN_REJECT_REFUSAL,
@@ -343,7 +357,7 @@ def test_an_import_with_mistakes_shows_the_stored_refusal_and_names_no_approver(
     policy = asyncio.run(load_approve_policy(TENANT))
     assert deciders_of(row, policy).roles == ("Platform Admin",)
     decided = asyncio.run(who_may_decide(row, policy))
-    assert (decided.roles, decided.refusal, decided.cannot_run) == ((), refusal, True)
+    assert (decided.roles, decided.refusal) == ((), refusal)
 
     pages = _windows(request_id)
 
@@ -390,3 +404,145 @@ def test_a_request_meho_cannot_work_out_names_no_approver() -> None:
 
     assert (decided.roles, decided.rule, decided.refusal) == ((), None, CANNOT_TELL)
     assert "Send a new request" in CANNOT_TELL
+
+
+def _change(request_id: uuid.UUID, **values: Any) -> None:
+    """Set columns of the stored request *request_id*."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, request_id)
+            assert row is not None
+            for name, value in values.items():
+                setattr(row, name, value)
+
+    asyncio.run(_do())
+
+
+def _approve_is_off(page: str) -> bool:
+    """True when the Approve button of the window is off and no approve can be confirmed."""
+    button = re.search(r'<button[^>]*data-action="approve"[^>]*>', page)
+    assert button is not None, "the window has no Approve button"
+    return (
+        "disabled" in button.group(0)
+        and 'data-confirm="approve"' not in page
+        and 'data-action="sign-in-to-approve"' not in page
+    )
+
+
+def _explain_over_rest(request_id: uuid.UUID) -> dict[str, Any]:
+    """Who may approve *request_id*, as ``POST /api/v1/policy/explain`` answers an Admin."""
+    response = Approver("Admin").rest(
+        "/api/v1/policy/explain", body={"request_id": str(request_id)}
+    )
+    assert response.status_code == 200, response.text
+    approvers: dict[str, Any] = response.json()["request"]["approvers"]
+    return approvers
+
+
+def _assert_nobody_can_approve(pages: dict[str, str], reason: str, *, may_deny: set[str]) -> None:
+    """Every reader sees *reason* and no approver; Approve is off; Deny stays for *may_deny*."""
+    for role, page in pages.items():
+        text = unescape(page)
+        assert window_row(page, _WHO_ROW) == f"Nobody. {reason}", role
+        assert window_row(page, _RIGHTS_ROW) is None, role
+        assert reason in window_sign(page), role
+        assert 'data-approve-right="yes"' not in page, role
+        assert _approve_is_off(page), role
+        for names_an_approver in ("approves it in the web console", "may approve it"):
+            assert names_an_approver not in text, (role, names_an_approver)
+        assert ('data-action="reject"' in page) is (role in may_deny), role
+        assert ("data-approve-cannot-run" in page) is (role in may_deny), role
+
+
+def _import_meho_cannot_check() -> uuid.UUID:
+    """Another person's tenant import whose stored plan MEHO cannot check: a number for a list."""
+    params = {"file": "policy: v1\n", "scope": "tenant"}
+    effect = {
+        "op_id": POLICY_APPLY_OP_ID,
+        "safety_level": "dangerous",
+        "registered_level": "dangerous",
+        "preview": {"scope": "tenant", "mistakes": 5},
+    }
+    return _store(POLICY_APPLY_OP_ID, params, effect, rights_change=True)
+
+
+@pytest.mark.usefixtures("env")
+def test_when_the_check_of_the_plan_fails_approve_is_off_and_deny_stays() -> None:
+    request_id = _import_meho_cannot_check()
+    row = _row(request_id)
+    # The role check alone names an Admin, and the approve check lets an Admin through.
+    policy = asyncio.run(load_approve_policy(TENANT))
+    assert deciders_of(row, policy).roles == ("Admin", "Platform Admin")
+    decided = asyncio.run(who_may_decide(row, policy))
+    assert (decided.roles, decided.rule, decided.refusal) == ((), None, CANNOT_TELL)
+
+    pages = _windows(request_id)
+
+    _assert_nobody_can_approve(pages, CANNOT_TELL, may_deny={"Admin", "Platform Admin"})
+    assert _explain_over_rest(request_id) == {"roles": [], "rule": None, "reason": CANNOT_TELL}
+    Approver("Admin").reject("console", request_id)
+    assert status_of(request_id) == "rejected"
+
+
+@pytest.mark.usefixtures("env")
+def test_a_stored_card_that_cannot_be_read_names_no_approver_in_the_window_and_over_rest() -> None:
+    request_id = _rights_change()
+    _change(request_id, proposed_effect=["not", "a", "card"])
+
+    pages = _windows(request_id)
+
+    # The approve and the reject cannot read the card either: no Deny for anyone.
+    _assert_nobody_can_approve(pages, CANNOT_TELL, may_deny=set())
+    assert _explain_over_rest(request_id) == {"roles": [], "rule": None, "reason": CANNOT_TELL}
+    assert status_of(request_id) == "pending"
+
+
+@pytest.mark.usefixtures("env")
+def test_a_decided_request_with_a_card_that_cannot_be_read_still_opens() -> None:
+    request_id = _rights_change()
+    _change(request_id, proposed_effect=["not", "a", "card"], status="rejected")
+
+    for role in _ROLES:
+        response = Approver(role).open(request_id)
+        assert response.status_code == 200, (role, response.text)
+        assert window_row(response.text, _WHO_ROW) is None, role
+        assert "approves it in the web console" not in unescape(response.text), role
+    assert _explain_over_rest(request_id) == {"roles": [], "rule": None, "reason": CANNOT_TELL}
+
+
+# -- the deadline of the request has passed -----------------------------------------
+
+_DEADLINE_PASSED: Final = EXPIRED_REASON_MESSAGES[ApprovalExpiredReason.DEADLINE_PASSED]
+
+
+def _dangerous_change() -> uuid.UUID:
+    """Another person's ``dangerous`` change: with the default policy every role may approve it."""
+    effect = {
+        "op_id": "approvebox.change",
+        "safety_level": "dangerous",
+        "registered_level": "dangerous",
+    }
+    return _store("approvebox.change", PARAMS, effect)
+
+
+@pytest.mark.usefixtures("env")
+def test_a_request_past_its_deadline_shows_the_expiry_reason_and_names_no_approver() -> None:
+    request_id = _dangerous_change()
+    before = _explain_over_rest(request_id)
+    assert before["roles"] == ["Operator", "Admin", "Platform Admin"]
+    # The deadline has passed and the background job has not marked the request yet.
+    _change(request_id, expires_at=datetime.now(UTC) - timedelta(minutes=1))
+    assert status_of(request_id) == "pending"
+
+    pages = _windows(request_id)
+
+    _assert_nobody_can_approve(pages, _DEADLINE_PASSED, may_deny=set(_ROLES))
+    assert _explain_over_rest(request_id) == {"roles": [], "rule": None, "reason": _DEADLINE_PASSED}
+    # The window said what the server does: the approve refuses every role.
+    for role in _ROLES:
+        assert not _approve_works(role, request_id), role
+        sent = Approver(role).rest(f"/api/v1/approvals/{request_id}/approve", body={})
+        assert (sent.status_code, sent.json()["detail"]) == (409, "approval_request_expired"), role
+    Approver("Operator").reject("console", request_id)
+    assert status_of(request_id) == "rejected"

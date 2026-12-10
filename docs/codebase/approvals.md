@@ -1528,10 +1528,16 @@ person with a click in the web console:
    stricter entries of the stored policy files.
 5. The role the operation needs (`role_floor_denial`).
 
-`who_may_decide` asks one check before these: can the change still run
-(`nobody_approves_reason`, the check every click on Approve asks first)?
-When it cannot, for example a policy import whose stored plan has
-mistakes, no role may approve. The answer then holds the stored refusal.
+`who_may_decide` asks two checks before these, the two that every click
+on Approve asks first, in the same order:
+
+1. Has the deadline of the request passed (`_deadline_has_passed`, the
+   check of the approve)? Then no role may approve, and the answer holds
+   the expiry reason ("The time for this request ran out ..."). This
+   holds also before the background job marks the request as expired.
+2. Can the change still run (`nobody_approves_reason`)? When it cannot,
+   for example a policy import whose stored plan has mistakes, no role
+   may approve. The answer then holds the stored refusal.
 
 There are three answers, and the texts follow them:
 
@@ -1542,10 +1548,18 @@ There are three answers, and the texts follow them:
 | MEHO cannot tell (a part fails) | the same as "no role": "MEHO cannot tell who may approve this request. It cannot be approved. Send a new request." |
 
 When no role may decide, the window shows no "Rights change" row and no
-"Platform admin must approve" row. When the change cannot run any more,
-the Approve button is off for everyone and the sign shows the stored
-refusal. A person who may decide the request can still deny it
-(`approve_cannot_run` in the window).
+"Platform admin must approve" row. The Approve button is off for
+everyone and the sign shows the reason: the expiry reason, the stored
+refusal, or "MEHO cannot tell ...". A person who may decide the request
+can still deny it (`approve_cannot_run` in the window, worked out in
+`_who_decides` of `ui/routes/approvals/routes.py`).
+
+A stored approval card that is not a mapping cannot be read. The list
+then names no role ("MEHO cannot tell ..."), at `POST
+/api/v1/policy/explain` for the request and in the request window. The
+approve and the reject cannot read such a card either, so the window
+shows no Deny (`right_when_card_cannot_be_read`), and it is drawn with an
+empty card.
 
 The list is about roles. What the approve checks for one person stays
 with the approve: the person's own request, the person's own login, the

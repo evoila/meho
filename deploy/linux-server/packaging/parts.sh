@@ -289,7 +289,10 @@ read_connector_packages() {
     CONNECTOR_PACKAGES=""
     [[ -n ${MEHO_OVERLAY_IMAGE:-} ]] || return 0
     list=$(regctl image get-file "$IMAGE_REPOSITORY@$IMAGE_DIGEST" /app/connector-packages.json 2>"$WORK/regctl.log" |
-        jq -r '.packages[] | "\(.name) \(.version)"' 2>>"$WORK/regctl.log") || list=""
+        jq -r '.packages[] | [.name, .version]
+            | if all(type == "string" and test("\\A[A-Za-z0-9._+!-]+\\z")) then join(" ")
+              else error("a package entry without a valid name and version") end' 2>>"$WORK/regctl.log") ||
+        list=""
     # The record holds the list without escaping, so only these signs pass.
     [[ $list =~ ^[A-Za-z0-9._+!-]+\ [A-Za-z0-9._+!-]+($'\n'[A-Za-z0-9._+!-]+\ [A-Za-z0-9._+!-]+)*$ ]] ||
         fail "The overlay image $IMAGE_REPOSITORY@$IMAGE_DIGEST has no readable list of connector packages in /app/connector-packages.json." \

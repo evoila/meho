@@ -589,6 +589,9 @@ class ConnectorPackagesTests(PackagingTestCase):
             "no file": None,
             "no package": '{"packages": []}',
             "a quote in a name": '{"packages": [{"name": "a\\"b", "version": "1"}]}',
+            "no version": '{"packages": [{"name": "example"}]}',
+            "a number as version": '{"packages": [{"name": "example", "version": 1}]}',
+            "a line break in a name": '{"packages": [{"name": "a 1\\nb", "version": "2"}]}',
         }.items():
             with self.subTest(case=case):
                 path = self.shell.fake / "connector_packages_json"

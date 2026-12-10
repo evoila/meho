@@ -260,8 +260,8 @@ What changes with an overlay:
 - The build reads `/app/connector-packages.json` from the checked image
   (`regctl image get-file`) and writes the packages into the download's
   `VERSION` file: `CONNECTOR_PACKAGES=<name> <version>, ...`. A list it
-  cannot read, or names with other signs than letters, digits and
-  `._+!-`, stop the build. `install.sh` copies the line into
+  cannot read, an entry without a name or a version, or names with
+  other signs than letters, digits and `._+!-`, stop the build. `install.sh` copies the line into
   `/etc/meho/install.json`, and the appliance's banner and
   `meho-host check` show it.
 - `LICENSES/README.txt` names the overlay image with `MEHO_OVERLAY_LICENCE`.

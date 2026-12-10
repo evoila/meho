@@ -7264,17 +7264,17 @@ What the agent waiter does:
 - **Per-call `fqdn`.** The agent's call may name a `fqdn` in its `target`
   dict: the virtual host the connector sends as the HTTP Host header and
   the TLS server name. The park ran with it. The waiter loads the
-  request's target by its saved id and compares that target's name with
-  the target name in the agent's call. Nothing is looked up by name.
-  - When the two names are the same, the waiter applies the call's `fqdn`
-    to that target (`apply_target_fqdn_override` in
-    `operations/meta_tools.py`), in memory only, after the checks above and
-    before the preview is built again and before the run. This holds for a
-    direct request and for a step on the target of the agent's call: the
-    parent runs again with that host, and so does its step.
-  - When the names differ, or one of them is missing, no host is copied.
-    The request runs with the stored `fqdn` of its own target. A bare
-    target name has no override either.
+  request's target by its saved id. Nothing is looked up by name.
+  - The agent's own call (a request with no recorded parent) runs with the
+    call's `fqdn`, also when the call names its target by an alias. The
+    waiter applies it to the loaded target (`apply_target_fqdn_override`
+    in `operations/meta_tools.py`), in memory only, after the checks above
+    and before the preview is built again and before the run.
+  - A step with a recorded parent runs with the call's `fqdn` when its
+    target has the call's target name as its name or one of its aliases:
+    the parent runs again with that host, and so does its step. Any other
+    step runs with the stored `fqdn` of its own target.
+  - A bare target name has no override, so the stored `fqdn` is used.
   - A step's request (`composite_step`) with no recorded parent is not the
     agent's own call. The waiter refuses it with `not_the_approved_call`,
     on the target of the call and on any other target, and nothing runs.
@@ -7282,8 +7282,9 @@ What the agent waiter does:
   `test_a_step_on_the_target_of_the_agents_call_runs_with_the_per_call_host`,
   `test_a_step_resume_keeps_the_host_of_its_own_target` and
   `test_a_step_request_with_no_recorded_parent_is_refused_by_the_agents_wait`
-  (they replace the run with a spy), and
+  (they replace the run with a spy), and by
   `test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_target`
+  and `test_a_direct_call_by_an_alias_keeps_the_per_call_host_after_the_approval`
   (a real park, approval, wait and run).
   The operator surfaces run with the stored `fqdn`: the request row keeps
   no per-call value.

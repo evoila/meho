@@ -3883,7 +3883,9 @@ async def refuse_resume_if_step_has_no_parent(
         return None
     why = "a step of a multi-step operation with no recorded parent is not the agent's own call"
     refusal = result_denied(request.op_id, why, 0.0, reason_code=NOT_THE_APPROVED_CALL)
-    return await _refuse_resume(operator, request, refusal, audit_payload={})
+    return await _refuse_resume(
+        operator, request, refusal, audit_payload={"reason_code": NOT_THE_APPROVED_CALL}
+    )
 
 
 async def _refuse_resume(

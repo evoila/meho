@@ -1352,11 +1352,11 @@ async def test_direct_park_resume_keeps_the_per_call_fqdn(
 
     A dict-shaped ``target`` may carry a per-call ``fqdn``, the virtual host a
     connector sends as the HTTP Host header and the TLS server name. The park
-    ran with it. The resume loads the target by the saved id, checks its
-    stored settings, and then applies the same override again, so the
-    approved call reaches the same virtual host as the call that waited. A
-    bare target name has no override, so the stored ``fqdn`` is used. The
-    stored row keeps its own value either way.
+    ran with it. The resume loads the target by the saved id and checks its
+    stored settings. For the agent's own call it then applies the same
+    override, so the approved call reaches the same virtual host as the call
+    that waited. A bare target name has no override, so the stored ``fqdn``
+    is used. The stored row keeps its own value either way.
     """
     import meho_backplane.operations.meta_tools as meta_tools_module
     from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
@@ -1552,6 +1552,10 @@ async def test_a_step_request_with_no_recorded_parent_is_refused_by_the_agents_w
     assert seen == []
     assert resumed["status"] == "denied", resumed
     assert resumed["extras"]["reason_code"] == "not_the_approved_call"
+    async with get_sessionmaker()() as s:
+        row = await s.get(AuditLog, uuid.UUID(str(resumed["audit_id"])))
+    assert row is not None and row.path == "approval.resume"
+    assert row.payload["reason_code"] == "not_the_approved_call"
 
 
 async def test_credential_composite_subop_resume_uses_handoff_parent(

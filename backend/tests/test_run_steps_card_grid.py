@@ -978,6 +978,67 @@ async def _register_host_run(session: AsyncSession, stub: AsyncMock) -> None:
     await session.commit()
 
 
+_HOST_DIRECT = "hostbox.direct"
+
+
+async def _host_direct(target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    hosts.append(("direct", getattr(target, "fqdn", None)))
+    return {"ok": True}
+
+
+async def test_a_direct_call_by_an_alias_keeps_the_per_call_host_after_the_approval(
+    session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """A real park, approval, wait and run of a call that names its target by an alias."""
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    register_connector_v2(product="hostbox", version="", impl_id="", cls=h.NoOpVaultConnector)
+    await register_typed_operation(
+        product="hostbox",
+        version="1.x",
+        impl_id="hostbox",
+        op_id=_HOST_DIRECT,
+        handler=_host_direct,
+        summary="A direct call.",
+        description="A direct call.",
+        parameter_schema={"type": "object"},
+        when_to_use=None,
+        safety_level="dangerous",
+        requires_approval=True,
+        embedding_service=stub_embedding_service,
+    )
+    await _insert_target(
+        tenant_id=h.TENANT_ID,
+        name="box-a",
+        aliases=["box-alias"],
+        product="hostbox",
+        fqdn="a-stored.invalid",
+    )
+    service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
+    await give_service_a_known_person(h.TENANT_ID, _SERVICE)
+    call = {
+        "connector_id": _HOST_CONNECTOR,
+        "op_id": _HOST_DIRECT,
+        "params": {},
+        "target": {"name": "box-alias", "fqdn": "agent-call.invalid"},
+    }
+    hosts.clear()
+    waiting = await call_operation(service, call)
+    assert waiting["status"] == "awaiting_approval", waiting
+    [own] = await _requests()
+    await _approve(own, TenantRole.TENANT_ADMIN)
+
+    result = await _resume_approved_or_already_resumed(
+        operator=service,
+        call_arguments=call,
+        awaiting_envelope=waiting,
+        approval_request_id=own.id,
+    )
+
+    assert result["status"] == "ok", result
+    assert hosts == [("direct", "agent-call.invalid")]
+
+
 @pytest.mark.parametrize(
     ("step_on", "step_host"), [(None, "agent-call.invalid"), ("box-b", "b-stored.invalid")]
 )

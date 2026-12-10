@@ -262,8 +262,8 @@ The change is the operation `policy.classify` on the connector
   names one connector and one operation, with no wildcard.
 - It changes one entry of the caller's tenant document: the entry with the
   same `match` is updated, or a new one is added. It refuses an unknown
-  category, bad labels, a conflict, an edit that newly sets
-  `always_wait: true` (`NO_NEW_RISK_OR_WAIT`: use a raise of the
+  category, bad labels, a conflict, an edit that sends `risk` or newly
+  sets `always_wait: true` (`NO_NEW_RISK_OR_WAIT`: use a raise of the
   operation's level), and an edit that sets `always_wait: false` on an
   operation the install's policy makes always wait. Nothing is written
   then.
@@ -295,9 +295,11 @@ two steps. Both are in `policy/bulk.py`:
    itself (`set_classification`) uses the same function.
 2. **Request** (`request_classification_edit`). It runs the dry run again
    and refuses, before any request, an edit that is not valid, that
-   matches no operation, that would make a conflict, that newly sets
-   "always wait" (`NO_NEW_RISK_OR_WAIT`), or that sets back an
-   install-wide "always wait". Otherwise it calls
+   matches no operation, that would make a conflict, that sends `risk`
+   or newly sets "always wait" (`NO_NEW_RISK_OR_WAIT`), or that sets back
+   an install-wide "always wait". The REST routes (the dry run, the edit
+   and the connector `PATCH`) take the field `risk` only to refuse it
+   with that sentence: HTTP 400 `classification_refused`. Otherwise it calls
    `policy.classify` through `call_operation`, so the role check, the
    approval and the audit row are those of any other call. On the console
    page the change runs at once (a tenant admin in the web console). On

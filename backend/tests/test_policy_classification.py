@@ -602,6 +602,18 @@ async def test_set_classification_stores_and_merges(embedding: AsyncMock) -> Non
             ClassificationEdit(match={"op": "a"}, category=None, labels=None, always_wait=True),
             NO_NEW_RISK_OR_WAIT,
         ),
+        (
+            ClassificationEdit(
+                match={"op": "a"}, category=None, labels=None, always_wait=None, risk="dangerous"
+            ),
+            NO_NEW_RISK_OR_WAIT,
+        ),
+        (
+            ClassificationEdit(
+                match={"op": "a"}, category="network", labels=None, always_wait=None, risk="safe"
+            ),
+            NO_NEW_RISK_OR_WAIT,
+        ),
     ],
 )
 @pytest.mark.asyncio

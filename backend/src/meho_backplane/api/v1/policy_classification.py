@@ -75,6 +75,14 @@ _LABELS_FIELD = Field(
     max_length=32,
     description="Free key=value text. Replaces the labels of this entry.",
 )
+_RISK_FIELD = Field(
+    default=None,
+    max_length=32,
+    description=(
+        "Always refused: a classification entry sets no risk level. Use a raise of "
+        "the operation's level instead."
+    ),
+)
 
 
 class ClassificationMatch(BaseModel):
@@ -119,6 +127,8 @@ class ClassificationEditBody(BaseModel):
         ),
     )
 
+    risk: str | None = _RISK_FIELD
+
     def to_edit(self) -> ClassificationEdit:
         """The edit this body asks for."""
         return ClassificationEdit(
@@ -126,6 +136,7 @@ class ClassificationEditBody(BaseModel):
             category=self.category,
             labels=self.labels,
             always_wait=self.always_wait,
+            risk=self.risk,
         )
 
 
@@ -137,6 +148,7 @@ class ConnectorClassificationBody(BaseModel):
     category: str | None = _CATEGORY_FIELD
     labels: dict[str, str] | None = _LABELS_FIELD
     always_wait: bool | None = None
+    risk: str | None = _RISK_FIELD
 
 
 class ClassificationInForce(BaseModel):
@@ -409,5 +421,6 @@ async def classify_connector(
         category=body.category,
         labels=body.labels,
         always_wait=body.always_wait,
+        risk=body.risk,
     )
     return await classification_request_response(operator, edit)

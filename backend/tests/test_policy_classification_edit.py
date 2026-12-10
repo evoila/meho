@@ -465,6 +465,45 @@ async def test_rest_refusals() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "values",
+    [
+        pytest.param({"risk": "dangerous"}, id="risk"),
+        pytest.param({"risk": "dangerous", "category": "compute"}, id="risk-and-category"),
+        pytest.param({"always_wait": True}, id="always-wait"),
+    ],
+)
+@pytest.mark.parametrize(
+    ("method", "path", "match"),
+    [
+        pytest.param(
+            "POST",
+            "/api/v1/policy/classification/preview",
+            {"match": {"op": "clsedit.vm.start"}},
+            id="preview",
+        ),
+        pytest.param(
+            "POST", "/api/v1/policy/classification", {"match": {"op": "clsedit.vm.start"}}, id="edit"
+        ),
+        pytest.param("PATCH", f"/api/v1/connectors/{_CONNECTOR}/classification", {}, id="connector"),
+    ],
+)
+@pytest.mark.usefixtures("ops")
+async def test_rest_refuses_a_risk_level_and_a_new_always_wait_with_the_guidance(
+    method: str, path: str, match: dict[str, Any], values: dict[str, Any]
+) -> None:
+    response = _call(method, path, {**match, **values})
+
+    assert response.status_code == 400, response.text
+    assert response.json()["detail"] == (
+        "classification_refused: A classification entry cannot set a risk level or "
+        "\"always wait\": use a raise of the operation's level."
+    )
+    assert await _approval_requests() == []
+    assert await _stored_documents() == []
+
+
+@pytest.mark.asyncio
 @pytest.mark.usefixtures("ops")
 async def test_rest_list_shows_the_taxonomy_and_entries() -> None:
     async with get_sessionmaker()() as session:

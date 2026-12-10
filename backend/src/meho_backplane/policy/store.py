@@ -168,11 +168,15 @@ class ClassificationEdit:
         category: str | None,
         labels: Mapping[str, str] | None,
         always_wait: bool | None,
+        risk: str | None = None,
     ) -> None:
         self.match = {k: match[k] for k in ("connector", "group", "op") if match.get(k)}
         self.category = category
         self.labels = dict(labels) if labels is not None else None
         self.always_wait = always_wait
+        #: A risk level the caller sent. An edit never stores one: it is
+        #: kept only so that :func:`plan_edit` can refuse it with its message.
+        self.risk = risk
 
     def check(self, taxonomy: Taxonomy) -> None:
         """Refuse an edit with no pattern, no value, an unknown category or bad labels."""
@@ -336,7 +340,8 @@ async def plan_edit(
     """Work out what *edit* changes for *tenant_id*; write nothing.
 
     Refuses (``ValueError``) an edit that is not valid, and an edit that
-    newly sets "always wait" (:data:`NO_NEW_RISK_OR_WAIT`). A conflict and an
+    sets a risk level or newly sets "always wait"
+    (:data:`NO_NEW_RISK_OR_WAIT`). A conflict and an
     edit that sets back an install-wide "always wait" are not refused
     here: :func:`set_classification` refuses them, and a dry run shows
     them.
@@ -345,6 +350,8 @@ async def plan_edit(
     install_doc = install.document if install is not None else None
     tenant_doc = tenant.document if tenant is not None else None
     taxonomy = taxonomy_from_documents(install_doc, tenant_doc)
+    if edit.risk is not None:
+        raise ValueError(NO_NEW_RISK_OR_WAIT)
     edit.check(taxonomy)
     if edit.always_wait and not _already_waits(tenant_doc, edit.match):
         raise ValueError(NO_NEW_RISK_OR_WAIT)

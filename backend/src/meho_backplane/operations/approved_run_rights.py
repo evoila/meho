@@ -100,6 +100,7 @@ __all__ = [
     "CallUnderApproval",
     "RightsRefusal",
     "Stop",
+    "approved_call_refusal_on",
     "approved_run_refusal",
     "approved_step_refusal_now",
     "bind_approved_run",
@@ -612,36 +613,22 @@ async def approved_run_refusal(
     approved connector and target. The check only decides: it records no
     grant use.
     """
-    from meho_backplane.db.models import PermissionVerdict
-    from meho_backplane.operations._validate import policy_gate
-
     run = _approved_run_var.get()
     if composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL:
         why = "the approved call runs only as the top-level call"
         return _refusal(run, why, new_approval=True, code=NOT_THE_APPROVED_CALL)
-    who = _who_to_check(operator, descriptor.op_id, requester_runs=requester_runs)
-    if isinstance(who, str):
-        return _refusal(run, who, new_approval=True, no_record=True, code=REQUESTER_RECORD_MISSING)
-    if who is not None:
-        principal, binding = who
-        with binding:
-            verdict, reason = await policy_gate(
-                operator=principal,
-                descriptor=descriptor,
-                target=target,
-                connector_id=connector_id,
-                preview_hash=preview_hash,
-                params=params,
-                decide_only=True,
-            )
-        if verdict is PermissionVerdict.DENY:
-            _log.info(
-                "approved_run_rights_refused",
-                op_id=descriptor.op_id,
-                requester_sub=principal.sub,
-                operator_sub=operator.sub,
-            )
-            return _refusal(run, reason or POLICY_DENIED, new_approval=False, code=POLICY_DENIED)
+    rights = await _asker_rights_refusal(
+        run,
+        operator=operator,
+        requester_runs=requester_runs,
+        descriptor=descriptor,
+        connector_id=connector_id,
+        target=target,
+        params=params,
+        preview_hash=preview_hash,
+    )
+    if rights is not None:
+        return rights
     row_level = descriptor.safety_level
     call = CallUnderApproval(
         connector_id=connector_id,
@@ -674,6 +661,106 @@ async def approved_run_refusal(
     if stop is None:
         return None
     _log.info("approved_run_needs_new_approval", op_id=descriptor.op_id, code=stop.code)
+    return _refusal(run, stop.text, new_approval=True, code=stop.code)
+
+
+async def _asker_rights_refusal(
+    run: ApprovedRun | None,
+    *,
+    operator: Operator,
+    requester_runs: bool,
+    descriptor: EndpointDescriptor,
+    connector_id: str,
+    target: Any,
+    params: dict[str, Any],
+    preview_hash: str | None,
+) -> RightsRefusal | None:
+    """Why a new call of the one who asked, made now on *target*, would be refused; or ``None``.
+
+    The policy gate of who asked, decide-only (:func:`_who_to_check`). An
+    agent's request with no readable record of the agent is refused.
+    """
+    from meho_backplane.db.models import PermissionVerdict
+    from meho_backplane.operations._validate import policy_gate
+
+    who = _who_to_check(operator, descriptor.op_id, requester_runs=requester_runs)
+    if isinstance(who, str):
+        return _refusal(run, who, new_approval=True, no_record=True, code=REQUESTER_RECORD_MISSING)
+    if who is None:
+        return None
+    principal, binding = who
+    with binding:
+        verdict, reason = await policy_gate(
+            operator=principal,
+            descriptor=descriptor,
+            target=target,
+            connector_id=connector_id,
+            preview_hash=preview_hash,
+            params=params,
+            decide_only=True,
+        )
+    if verdict is not PermissionVerdict.DENY:
+        return None
+    _log.info(
+        "approved_run_rights_refused",
+        op_id=descriptor.op_id,
+        requester_sub=principal.sub,
+        operator_sub=operator.sub,
+    )
+    return _refusal(run, reason or POLICY_DENIED, new_approval=False, code=POLICY_DENIED)
+
+
+async def approved_call_refusal_on(
+    *,
+    operator: Operator,
+    requester_runs: bool,
+    descriptor: EndpointDescriptor,
+    connector_id: str,
+    target: Any,
+    params: dict[str, Any],
+) -> RightsRefusal | None:
+    """Why the approved call, running now, may not act on *target*; or ``None``.
+
+    For an operation that finds the object it changes from its approved
+    params: the one check of the approved call
+    (:func:`approved_run_refusal`) ran in the dispatcher on the call as it
+    was approved, which names no target. This checks again with *target*:
+    the rights of the one who asked on it, the card's levels, the rise of
+    the level of the call on *target* (its "high risk" mark counts) and
+    whether the person who approved may approve the card's level and that
+    level by the policy now. It does not ask again whether this is the
+    approved call, and takes no use of the approval: the one check did both.
+    """
+    run = _approved_run_var.get()
+    rights = await _asker_rights_refusal(
+        run,
+        operator=operator,
+        requester_runs=requester_runs,
+        descriptor=descriptor,
+        connector_id=connector_id,
+        target=target,
+        params=params,
+        preview_hash=None,
+    )
+    if rights is not None or run is None:
+        return rights
+    if not _card_has_levels(run):
+        why = "the approval card has no level, so it covers no call"
+        return _refusal(run, why, new_approval=True, code=CARD_HAS_NO_LEVEL)
+    registered = descriptor.safety_level
+    call = CallUnderApproval(
+        connector_id=connector_id,
+        op_id=descriptor.op_id,
+        target=target,
+        params=params,
+        row_level=registered,
+        level=await _call_level_now(run, descriptor, target, params, registered),
+        approved_call=True,
+    )
+    stop = await _rise_stop(run, call, exact=True) or await _approver_stop(run, call, exact=True)
+    if stop is None:
+        return None
+    _log.info("approved_call_refused_on_its_object", op_id=descriptor.op_id, code=stop.code)
     return _refusal(run, stop.text, new_approval=True, code=stop.code)
 
 

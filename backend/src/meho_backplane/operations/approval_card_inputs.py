@@ -11,31 +11,75 @@ stored, :func:`card_without_secret_inputs` replaces three things:
   (:func:`~meho_backplane.redaction.address_secret.hide_address_secrets`);
 * in the same echo: the input that the operation hides in a stored
   request (:func:`~meho_backplane.op_classes.declare_hidden_stored_param`);
-* in every other text of the card: an input text that the card repeats
-  and that holds a secret part of an address with a scheme. The card
-  shows that text with the secret part replaced.
+* in every other text of the card: an input text, or an address inside
+  an input text, that the card repeats and that holds a secret part of an
+  address (:func:`~meho_backplane.redaction.address_secret.address_texts`).
+  The card shows it with the secret part replaced. A card text that holds
+  such a secret part in another writing is read by the address rule itself.
 
-The other fields of a ``preview`` keep their value. The approved run
-reads them (:func:`~meho_backplane.operations._preview.approved_preview`)
-and acts on the ids they hold.
+What MEHO itself writes on the card keeps its value: who asked and
+through which tool (:data:`_OWN_KEYS`), and the ``grant`` block of a
+``preview``, which the approve checks read.
 
-The call itself is not changed: the approved run gets the inputs as the
+When this changes the ``preview`` of the card, the card says so
+(:data:`STORED_PREVIEW_DIFFERS`), and the queue keeps the ``preview`` as it
+was built in the encrypted one-time store. The approved run reads that one
+(:func:`approved_card`), so it acts on the values of the call as the
 caller sent them.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any, Final
+from dataclasses import dataclass
+from typing import Any, Final, cast
 
+from meho_backplane.auth.caller_record import CALLER_KIND_KEY
+from meho_backplane.auth.client_identity import CLIENT_PAYLOAD_KEY
 from meho_backplane.broadcast.events import HIDDEN_PARAM_MARKER
 from meho_backplane.op_classes import hidden_stored_param
-from meho_backplane.redaction.address_secret import hide_address_secrets
-from meho_backplane.redaction.url_secret import URL_SECRET
+from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY
+from meho_backplane.operations.approval_handoff import ApprovalHandoffMissingError
+from meho_backplane.operations.grant_approval import CALL_FACTS, call_facts
+from meho_backplane.redaction.address_secret import (
+    address_texts,
+    distinct_keys,
+    hide_address_secrets,
+    secret_parts,
+)
 
-__all__ = ["card_without_secret_inputs"]
+__all__ = [
+    "STORED_PREVIEW_DIFFERS",
+    "approved_card",
+    "card_for_store",
+    "card_with_call_facts",
+    "card_without_secret_inputs",
+    "stored_card_cleaned",
+    "stored_preview_differs",
+]
 
 _ECHO_KEY: Final = "params_echo"
+_PREVIEW_KEY: Final = "preview"
+
+#: The key of a stored card that is ``True`` when the stored ``preview``
+#: differs from the one MEHO built. The encrypted one-time store keeps the
+#: built one for the first approved run. A later run finds none.
+STORED_PREVIEW_DIFFERS: Final = "stored_preview_differs"
+
+#: Card keys that MEHO writes itself. They are no inputs of the call.
+_OWN_KEYS: Final = frozenset(
+    {
+        AGENT_REQUESTER_RECORD_KEY,
+        STORED_PREVIEW_DIFFERS,
+        CALL_FACTS,
+        CALLER_KIND_KEY,
+        CLIENT_PAYLOAD_KEY,
+        REQUESTER_RECORD_KEY,
+    }
+)
+
+#: The block of a ``preview`` with the facts the approve checks read.
+_GRANT_KEY: Final = "grant"
 
 
 def _echo_shown(echo: Any, hidden_name: str | None) -> Any:
@@ -46,38 +90,82 @@ def _echo_shown(echo: Any, hidden_name: str | None) -> Any:
     return shown
 
 
-def _collect_address_texts(node: Any, found: dict[str, str]) -> None:
-    """Add to *found* each text of *node* that holds a secret part of an address with a scheme.
+@dataclass(frozen=True)
+class _SecretInputs:
+    """What the inputs of a call hold that a card must not repeat."""
 
-    The value of each entry is the text with the secret parts replaced.
+    #: Each input text with a secret part of an address, and each address
+    #: inside it, with its shown form. The longest text first: a short
+    #: input may be a part of a long one.
+    repeats: Mapping[str, str]
+    #: Each secret part itself, as the inputs write it.
+    parts: frozenset[str]
+
+    @classmethod
+    def of(cls, *inputs: Any) -> _SecretInputs:
+        repeats: dict[str, str] = {}
+        parts: set[str] = set()
+        for node in inputs:
+            address_texts(node, repeats)
+            secret_parts(node, parts)
+        ordered = dict(sorted(repeats.items(), key=lambda item: -len(item[0])))
+        return cls(ordered, frozenset(parts))
+
+    def shown(self, text: str) -> str:
+        """*text* as the card shows it.
+
+        A repeated input text shows its shown form. A text that still holds
+        a secret part of an input (the card wrote the address in another
+        way) is read by the address rule itself.
+        """
+        for repeat, repeat_shown in self.repeats.items():
+            if repeat in text:
+                text = text.replace(repeat, repeat_shown)
+        if any(part in text for part in self.parts):
+            text = hide_address_secrets(text)[0]
+        return text
+
+
+def _without_repeats(node: Any, inputs: _SecretInputs) -> tuple[Any, bool]:
+    """*node* with each repeated secret input replaced, and whether one was.
+
+    Reads the values and the keys of a map, at any depth. A map keeps every
+    entry (:func:`~meho_backplane.redaction.address_secret.distinct_keys`).
     """
     if isinstance(node, str):
-        if node not in found and URL_SECRET.secret_spans(node):
-            found[node] = hide_address_secrets(node)[0]
-    elif isinstance(node, Mapping):
-        for key, value in node.items():
-            _collect_address_texts(key, found)
-            _collect_address_texts(value, found)
-    elif isinstance(node, (list, tuple)):
-        for item in node:
-            _collect_address_texts(item, found)
-
-
-def _without_repeats(node: Any, repeats: Mapping[str, str]) -> Any:
-    """*node* with each text of *repeats* replaced by its shown form, at any depth."""
-    if isinstance(node, str):
-        for text, shown in repeats.items():
-            if text in node:
-                node = node.replace(text, shown)
-        return node
+        shown = inputs.shown(node)
+        return shown, shown != node
     if isinstance(node, Mapping):
-        return {
-            _without_repeats(key, repeats): _without_repeats(value, repeats)
-            for key, value in node.items()
-        }
+        keys: list[tuple[Any, bool]] = []
+        values: list[Any] = []
+        for key, value in node.items():
+            keys.append(_without_repeats(key, inputs))
+            values.append(_without_repeats(value, inputs))
+        if not any(changed for _, changed in (*keys, *values)):
+            return node, False
+        return dict(zip(distinct_keys(keys), (value for value, _ in values), strict=True)), True
     if isinstance(node, (list, tuple)):
-        return [_without_repeats(item, repeats) for item in node]
-    return node
+        items = [_without_repeats(item, inputs) for item in node]
+        if not any(changed for _, changed in items):
+            return node, False
+        return [item for item, _ in items], True
+    return node, False
+
+
+def _preview_shown(preview: Any, hidden_name: str | None, inputs: _SecretInputs) -> Any:
+    """The ``preview`` of a card as the stored card shows it.
+
+    Its ``grant`` block keeps its value: the approve checks read it.
+    """
+    shown, _ = _without_repeats(preview, inputs)
+    if not isinstance(preview, Mapping):
+        return shown
+    shown = dict(shown)
+    if _GRANT_KEY in preview:
+        shown[_GRANT_KEY] = preview[_GRANT_KEY]
+    if _ECHO_KEY in preview:
+        shown[_ECHO_KEY] = _without_repeats(_echo_shown(preview[_ECHO_KEY], hidden_name), inputs)[0]
+    return shown
 
 
 def card_without_secret_inputs(
@@ -85,25 +173,116 @@ def card_without_secret_inputs(
     *,
     op_id: str,
     params: Mapping[str, Any] | None,
-    resume_parent: Mapping[str, Any] | None,
+    resume_parent: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """*card* as MEHO stores it for a call of *op_id* with *params*.
 
     *resume_parent* is the parent of a step of a multi-step operation; its
-    texts count as inputs too. *card* is never changed.
+    texts count as inputs too. The texts of the params echo count as
+    inputs as well, so a card whose call is not at hand any more (a request
+    made by an older release) is read the same way. *card* is never changed.
     """
     hidden_name = hidden_stored_param(op_id, params) if params is not None else None
-    shown = dict(card)
-    if _ECHO_KEY in shown:
-        shown[_ECHO_KEY] = _echo_shown(shown[_ECHO_KEY], hidden_name)
-    preview = shown.get("preview")
-    if isinstance(preview, Mapping) and _ECHO_KEY in preview:
-        shown["preview"] = {**preview, _ECHO_KEY: _echo_shown(preview[_ECHO_KEY], hidden_name)}
-    repeats: dict[str, str] = {}
-    _collect_address_texts(params, repeats)
-    _collect_address_texts(resume_parent, repeats)
-    if repeats:
-        # The longest text first: a short input may be a part of a long one.
-        ordered = dict(sorted(repeats.items(), key=lambda item: -len(item[0])))
-        shown = _without_repeats(shown, ordered)
+    inputs = _SecretInputs.of(params, resume_parent, card.get(_ECHO_KEY))
+    shown: dict[str, Any] = {}
+    for key, value in card.items():
+        if key in _OWN_KEYS:
+            shown[key] = value
+        elif key == _ECHO_KEY:
+            shown[key] = _without_repeats(_echo_shown(value, hidden_name), inputs)[0]
+        elif key == _PREVIEW_KEY:
+            shown[key] = _preview_shown(value, hidden_name, inputs)
+        else:
+            shown[key] = _without_repeats(value, inputs)[0]
     return shown
+
+
+def card_for_store(
+    card: dict[str, Any],
+    *,
+    op_id: str,
+    params: Mapping[str, Any] | None,
+    resume_parent: Mapping[str, Any] | None,
+) -> tuple[dict[str, Any], Any]:
+    """The card of a new request as the row stores it, and the ``preview`` for the store.
+
+    The second value is the ``preview`` as it was built when the stored one
+    differs from it, else ``None``. The stored card then carries
+    :data:`STORED_PREVIEW_DIFFERS`. The two keys that only the queue
+    sets (that one and :data:`~meho_backplane.operations.grant_approval.CALL_FACTS`)
+    are not kept when *card* brings them.
+    """
+    brought = {
+        key: value for key, value in card.items() if key not in (STORED_PREVIEW_DIFFERS, CALL_FACTS)
+    }
+    shown = card_without_secret_inputs(
+        brought, op_id=op_id, params=params, resume_parent=resume_parent
+    )
+    built = brought.get(_PREVIEW_KEY)
+    if shown.get(_PREVIEW_KEY) == built:
+        return shown, None
+    return {**shown, STORED_PREVIEW_DIFFERS: True}, built
+
+
+def card_with_call_facts(
+    card: dict[str, Any], *, op_id: str, params: dict[str, Any] | None
+) -> dict[str, Any]:
+    """*card* with what the approve checks read from *params*, when a check reads them.
+
+    For a request whose row does not keep the params as the caller sent
+    them (:func:`~meho_backplane.operations.grant_approval.call_facts`).
+    """
+    facts = call_facts(op_id, params)
+    return card if facts is None else {**card, CALL_FACTS: facts}
+
+
+def stored_card_cleaned(
+    card: Any,
+    *,
+    op_id: str,
+    params: Mapping[str, Any] | None,
+    resume_parent: Mapping[str, Any] | None = None,
+) -> dict[str, Any] | None:
+    """The card of a stored request with each secret input replaced, or ``None``.
+
+    ``None`` when the card holds no such input, so the row is not written.
+    A request made by an older release may hold one. *params* and
+    *resume_parent* are the ones on the row, before they are cleaned. A
+    card whose ``preview`` this changes carries :data:`STORED_PREVIEW_DIFFERS`.
+    """
+    if not isinstance(card, dict):
+        return None
+    shown = card_without_secret_inputs(
+        card, op_id=op_id, params=params, resume_parent=resume_parent
+    )
+    if shown == card:
+        return None
+    if shown.get(_PREVIEW_KEY) != card.get(_PREVIEW_KEY):
+        shown[STORED_PREVIEW_DIFFERS] = True
+    return shown
+
+
+def stored_preview_differs(card: Mapping[str, Any] | None) -> bool:
+    """True when the ``preview`` of the stored *card* is not the one MEHO built."""
+    return card is not None and card.get(STORED_PREVIEW_DIFFERS) is True
+
+
+def approved_card(
+    card: dict[str, Any] | None, from_store: Mapping[str, Any] | None
+) -> dict[str, Any] | None:
+    """*card* with the ``preview`` as it was built, for the approved run and its checks.
+
+    *from_store* is what the encrypted one-time store kept for the request,
+    or ``None``. *card* comes back as it is when its ``preview`` is the one
+    that was built.
+
+    Raises:
+        ApprovalHandoffMissingError: The stored preview of *card* is not the
+            built one, and *from_store* does not hold the built one. The
+            run must not act on the stored card.
+    """
+    if not stored_preview_differs(card):
+        return card
+    if from_store is None or _PREVIEW_KEY not in from_store:
+        raise ApprovalHandoffMissingError("the preview of the approved request is unavailable")
+    return {**cast(dict[str, Any], card), _PREVIEW_KEY: from_store[_PREVIEW_KEY]}

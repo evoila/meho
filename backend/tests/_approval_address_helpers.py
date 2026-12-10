@@ -17,6 +17,7 @@ from typing import Any
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations import register_typed_operation
+from meho_backplane.operations._preview import approved_preview
 from meho_backplane.operations.composite import composite_resume_state
 
 from . import _composite_wait_audit_helpers as h
@@ -29,6 +30,8 @@ HOST = "files.example.test"
 
 #: The made-up secret value of every test.
 VALUE = "-".join(["made", "up", "value", "4711"])
+#: A second made-up secret value, for a text with two addresses.
+OTHER_VALUE = "-".join(["other", "made", "up", "value", "4712"])
 
 #: The params each handler got, in order.
 received: list[tuple[str, dict[str, Any]]] = []
@@ -36,21 +39,43 @@ received: list[tuple[str, dict[str, Any]]] = []
 link_to_save: list[str] = [""]
 #: The saved state the saved-link operation got back after the approval.
 states_seen: list[Any] = []
+#: The preview of the approval card that each run of the download read.
+previews_seen: list[Any] = []
 
 
 def with_login(
-    *, scheme: str | None = "https", slashes: bool = True, path: str = "/a/index"
+    *,
+    scheme: str | None = "https",
+    slashes: bool = True,
+    path: str = "/a/index",
+    user: str = "reader",
+    password: str = VALUE,
 ) -> str:
-    """An address with the user name ``reader`` and :data:`VALUE` as the password."""
+    """An address with the user name *user* and *password* (:data:`VALUE`) as the password."""
     start = "" if scheme is None else scheme + ":"
     lead = "//" if slashes else ""
-    return "".join([start, lead, "reader", ":", VALUE, "@", HOST, path])
+    return "".join([start, lead, user, ":", password, "@", HOST, path])
 
 
-def with_query(name: str, *, separator: str = "&", host: str = HOST) -> str:
-    """An address whose query parameter *name* holds :data:`VALUE`, between two others."""
-    pairs = ["page=1", name + "=" + VALUE, "size=10"]
-    return "".join(["https", "://", host, "/a/index", "?", separator.join(pairs)])
+def two_logins(separator: str) -> str:
+    """Two addresses with no scheme in one text, each with its own password."""
+    first = with_login(scheme=None, slashes=False)
+    second = with_login(scheme=None, slashes=False, user="writer", password=OTHER_VALUE)
+    return first + separator + second
+
+
+def with_query(
+    name: str,
+    *,
+    separator: str = "&",
+    host: str = HOST,
+    value: str = VALUE,
+    scheme: str | None = "https",
+) -> str:
+    """An address whose query parameter *name* holds *value* (:data:`VALUE`), between two others."""
+    pairs = ["page=1", name + "=" + value, "size=10"]
+    start = "" if scheme is None else scheme + "://"
+    return "".join([start, host, "/a/index", "?", separator.join(pairs)])
 
 
 def with_path_part() -> str:
@@ -60,6 +85,7 @@ def with_path_part() -> str:
 
 async def download_handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     received.append((DOWNLOAD_OP_ID, dict(params)))
+    previews_seen.append(approved_preview(DOWNLOAD_OP_ID))
     return {"saved": True}
 
 

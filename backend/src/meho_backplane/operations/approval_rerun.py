@@ -76,6 +76,7 @@ from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._errors import result_audit_commit_failed, result_denied
 from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations._validate import params_hash_matches
+from meho_backplane.operations.approval_card_inputs import stored_preview_differs
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_queue import (
     ApprovalError,
@@ -161,6 +162,7 @@ class RerunRefusal(StrEnum):
     APPROVED_CALL_USED = "approved_call_used"
     REQUESTER_RECORD_MISSING = "requester_record_missing"
     OPERATION_NOT_FOUND = "operation_not_found"
+    APPROVED_PREVIEW_USED = "approved_preview_used"
 
 
 _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
@@ -201,6 +203,9 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
         "the approval request has no readable record of the agent that asked"
     ),
     RerunRefusal.OPERATION_NOT_FOUND: "MEHO does not find the operation of the request",
+    RerunRefusal.APPROVED_PREVIEW_USED: (
+        "MEHO kept the preview of the approved call for one run only, and that run used it"
+    ),
 }
 
 
@@ -319,6 +324,8 @@ def _static_refusal(request: ApprovalRequest, params: dict[str, Any]) -> RerunRe
         return RerunRefusal.WORK_REF_CHANGED
     if not params_hash_matches(params, request.params_hash):
         return RerunRefusal.PARAMS_CHANGED
+    if stored_preview_differs(request.proposed_effect):
+        return RerunRefusal.APPROVED_PREVIEW_USED
     return None
 
 

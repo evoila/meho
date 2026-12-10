@@ -89,6 +89,7 @@ from typing import Any, Final, Literal, NamedTuple, cast
 
 import structlog
 from sqlalchemy import CursorResult, and_, func, or_, select, text, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -171,7 +172,12 @@ from meho_backplane.operations._validate import (
     params_hash_candidates,
     params_hash_matches,
 )
-from meho_backplane.operations.approval_card_inputs import card_without_secret_inputs
+from meho_backplane.operations.approval_card_inputs import (
+    approved_card,
+    card_for_store,
+    card_with_call_facts,
+    stored_card_cleaned,
+)
 from meho_backplane.operations.approval_handoff import (
     ApprovalHandoffError,
 )
@@ -198,6 +204,7 @@ from meho_backplane.operations.approval_resume_checks import (
 )
 from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
+from meho_backplane.operations.approval_stored_call import stored_call_cannot_run
 from meho_backplane.operations.approved_reveal import (
     result_waiting_for_requester,
     waits_for_requester,
@@ -215,7 +222,6 @@ from meho_backplane.operations.grant_approval import (
     grant_changed_since_request,
     grant_facts,
     is_rights_change,
-    nobody_approves_reason,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
@@ -1539,10 +1545,7 @@ async def _find_same_call_pending_request(
             and asker.asked(existing)
             and not _is_overdue_pending(existing)
             # A request whose card cannot run now is not given out again.
-            and await nobody_approves_reason(
-                op_id, existing.proposed_effect, existing.params, tenant_id, stored=True
-            )
-            is None
+            and await stored_call_cannot_run(existing) is None
         ):
             return existing
     return None
@@ -2348,8 +2351,9 @@ async def create_pending_request(
 
     proposed_effect = with_card_steps(proposed_effect, op_id)
     # The stored card shows no secret part of an address and not the param a
-    # connector hides.
-    proposed_effect = card_without_secret_inputs(
+    # connector hides. A preview that this changes stays, as it was built,
+    # in the encrypted one-time handoff for the approved run.
+    proposed_effect, built_preview = card_for_store(
         proposed_effect, op_id=op_id, params=params, resume_parent=resume_parent
     )
 
@@ -2395,10 +2399,11 @@ async def create_pending_request(
     # A credential write or use, a step of a multi-step operation that is a
     # credential write or use, a call whose param a connector hides (the
     # manifest of a k8s.apply of a Secret), a call whose params or parent's
-    # params hold a value under a secret name, and a call whose params or
-    # parent hold a secret part of an address, keep their params and the
-    # parent's params only in the encrypted one-time handoff: the row never
-    # holds them, also not when the request is approved and never runs.
+    # params hold a value under a secret name, and a call whose params,
+    # parent or card preview hold a secret part of an address, keep their
+    # params and the parent's params only in the encrypted one-time handoff:
+    # the row never holds them, also not when the request is approved and
+    # never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
         request_op_class(op_id, proposed_effect) in SECRET_REQUEST_OP_CLASSES
@@ -2410,11 +2415,16 @@ async def create_pending_request(
         or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
         or holds_address_secret(params)
         or holds_address_secret(resume_parent)
+        or built_preview is not None
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
+        if built_preview is not None:
+            handoff_payload["preview"] = built_preview
         stored_params = None
         if resume_parent is not None:
             stored_resume_parent = row_parent(resume_parent)
+        # The approve checks still decide on the call as the caller sent it.
+        proposed_effect = card_with_call_facts(proposed_effect, op_id=op_id, params=params)
     request = ApprovalRequest(
         id=uuid.uuid4(),
         tenant_id=operator.tenant_id,
@@ -3198,14 +3208,24 @@ async def end_run_input(session: AsyncSession, request: ApprovalRequest) -> None
     Deletes the encrypted custody row of a credential write
     (:func:`~meho_backplane.operations.approval_handoff.discard`) and
     replaces each secret-named value in the stored ``params`` (a password or
-    a licence key inside a deployment spec) with a marker. The parent of a
-    step of a multi-step operation keeps only its ``op_id``
+    a licence key inside a deployment spec) with a marker. The stored card
+    of a request made by an older release gets each secret input replaced
+    too (:func:`~meho_backplane.operations.approval_card_inputs.stored_card_cleaned`).
+    The parent of a step of a multi-step operation keeps only its ``op_id``
     (:func:`resume_parent_without_inputs`). The caller holds
     the row lock, flushes and commits. Rejected, withdrawn and expired
     requests end here; a request that runs has its values hidden when the
     run claim is won (:func:`claim_resume`).
     """
     await discard_handoff(session, request.id, request.tenant_id)
+    card = stored_card_cleaned(
+        request.proposed_effect,
+        op_id=request.op_id,
+        params=request.params,
+        resume_parent=request.resume_parent,
+    )
+    if card is not None:
+        request.proposed_effect = card
     hidden = params_with_secret_fields_hidden(request.params, op_id=request.op_id)
     if hidden is not None:
         request.params = hidden
@@ -3306,6 +3326,9 @@ async def claim_resume(
     a marker: the row keeps them only until the run starts. A later re-run
     of a failed run needs the params sent again
     (:func:`~meho_backplane.operations.approval_rerun.rerun_failed_request`).
+    The stored card of a request made by an older release gets each secret
+    input replaced in the same step
+    (:func:`~meho_backplane.operations.approval_card_inputs.stored_card_cleaned`).
 
     *on_claim* runs in the same transaction when the claim is won, before
     the commit. The run of the one who asked writes its audit row there, so
@@ -3325,17 +3348,26 @@ async def claim_resume(
             .where(ApprovalRequest.resumed_at.is_(None))
             .where(ApprovalRequest.status == ApprovalRequestStatus.APPROVED.value)
             .values(resumed_at=stamp)
-            .returning(ApprovalRequest.params, ApprovalRequest.op_id)
+            .returning(
+                ApprovalRequest.params, ApprovalRequest.op_id, ApprovalRequest.proposed_effect
+            )
             .execution_options(synchronize_session=False)
         )
         row = claimed.first()
         won = row is not None
-        hidden = params_with_secret_fields_hidden(row[0], op_id=row[1]) if row is not None else None
-        if hidden is not None:
+        cleaned: dict[str, Any] = {}
+        if row is not None:
+            hidden = params_with_secret_fields_hidden(row[0], op_id=row[1])
+            if hidden is not None:
+                cleaned["params"] = hidden
+            card = stored_card_cleaned(row[2], op_id=row[1], params=row[0])
+            if card is not None:
+                cleaned["proposed_effect"] = card
+        if cleaned:
             await session.execute(
                 update(ApprovalRequest)
                 .where(ApprovalRequest.id == request_id)
-                .values(params=hidden)
+                .values(**cleaned)
                 .execution_options(synchronize_session=False)
             )
         if won and on_claim is not None:
@@ -3600,6 +3632,7 @@ async def resume_dispatch_after_approval(
     # Only the durable claim winner may touch the one-time ciphertext.  A
     # losing concurrent resume returns above without consuming its payload.
     resume_parent_override: dict[str, Any] | None = None
+    handoff: dict[str, Any] | None = None
     if request.execution_handle is not None:
         from meho_backplane.db.engine import get_sessionmaker
 
@@ -3618,6 +3651,9 @@ async def resume_dispatch_after_approval(
             # attached request could autoflush them back into approval_request.
             resume_parent_override = cast(dict[str, Any], handoff["resume_parent"])
 
+    # The preview as it was built, when the stored card shows another one.
+    card = approved_card(request.proposed_effect, handoff)
+
     parent_refusal = await refuse_resume_if_parent_changed(
         operator,
         request,
@@ -3628,7 +3664,7 @@ async def resume_dispatch_after_approval(
         return parent_refusal
 
     preview_refusal = await refuse_resume_if_preview_changed(
-        operator, request, resolved_target, cast(dict[str, Any], effective_params)
+        operator, request, resolved_target, cast(dict[str, Any], effective_params), card=card
     )
     if preview_refusal is not None:
         return preview_refusal
@@ -3641,6 +3677,7 @@ async def resume_dispatch_after_approval(
         resume_parent_override=resume_parent_override,
         reveal_secret=reveal_secret,
         console_value_page=console_value_page,
+        card=card,
     )
 
 
@@ -3947,13 +3984,35 @@ async def _refuse_resume(
     return refusal
 
 
+def _with_card(request: ApprovalRequest, card: dict[str, Any] | None) -> ApprovalRequest:
+    """A copy of *request* with *card* as its card, for the checks of the approved run.
+
+    *request* itself when *card* is ``None`` or its own card. The copy is
+    never added to a session, so the card as it was built is not stored.
+    """
+    if card is None or card is request.proposed_effect:
+        return request
+    values = {
+        attr.key: getattr(request, attr.key) for attr in sa_inspect(ApprovalRequest).column_attrs
+    }
+    values["proposed_effect"] = card
+    return ApprovalRequest(**values)
+
+
 async def refuse_resume_if_preview_changed(
     operator: Operator,
     request: ApprovalRequest,
     target: Any,
     params: dict[str, Any],
+    *,
+    card: dict[str, Any] | None = None,
 ) -> OperationResult | None:
     """Refuse an approved run whose preview, or whose object, is not the approved one.
+
+    *card* is the approval card with the preview as it was built
+    (:func:`~meho_backplane.operations.approval_card_inputs.approved_card`);
+    ``None`` is the card on the row. The checks of the object, of the login
+    and the group, and of the state compare the live system with it.
 
     Two checks, for a request that stored a preview hash. The preview built
     now for *target* and *params* must have the stored hash. Then the
@@ -3993,11 +4052,12 @@ async def refuse_resume_if_preview_changed(
             operator_sub=operator.sub,
         )
     else:
-        reason = await object_changed_since_request(operator, request, target, params)
+        as_built = _with_card(request, card)
+        reason = await object_changed_since_request(operator, as_built, target, params)
         if reason is None:
-            reason = await grant_changed_since_request(operator, request, target, params)
+            reason = await grant_changed_since_request(operator, as_built, target, params)
         if reason is None:
-            reason = await state_changed_since_request(operator, request, target, params)
+            reason = await state_changed_since_request(operator, as_built, target, params)
         if reason is None:
             return None
         refusal = result_object_changed_since_approval(
@@ -4456,8 +4516,14 @@ async def _dispatch_resume_with_bound_context(
     rerun_attempt: int | None = None,
     reveal_secret: bool = False,
     console_value_page: bool = False,
+    card: dict[str, Any] | None = None,
 ) -> Any:
     """Re-bind the parked row's stored context, then dispatch ``_approved=True``.
+
+    *card* is the approval card the run reads its preview from; ``None`` is
+    the card on the row. The first run of a request whose built preview is
+    in the encrypted one-time store passes the card with that preview
+    (:func:`~meho_backplane.operations.approval_card_inputs.approved_card`).
 
     The decision surfaces run on a fresh task whose vars are unset, so the
     executed op's audit row would otherwise lose everything the parked
@@ -4539,7 +4605,7 @@ async def _dispatch_resume_with_bound_context(
                 subop_params_hash=request.params_hash,
                 resume_parent=resume_parent,
                 requester=requester_of(request),
-                proposed_effect=request.proposed_effect,
+                proposed_effect=card if card is not None else request.proposed_effect,
             ) as parent_call,
         ):
             dispatch_op_id, dispatch_params = (
@@ -5370,9 +5436,7 @@ async def _load_pending_for_approval(
     if _deadline_has_passed(request, _now(), _resolve_default_ttl()):
         raise ApprovalRequestExpiredError(request_id)
     # A change that cannot run now is refused for every person (``register_nobody_approves``).
-    cannot_run = await nobody_approves_reason(
-        request.op_id, request.proposed_effect, request.params, request.tenant_id, stored=True
-    )
+    cannot_run = await stored_call_cannot_run(request)
     if cannot_run is not None:
         raise RightsChangeApprovalError(
             request_id,

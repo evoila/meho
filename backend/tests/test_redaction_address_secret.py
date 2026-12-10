@@ -14,14 +14,25 @@ from typing import Any
 
 import pytest
 
-from meho_backplane.operations.approval_card_inputs import card_without_secret_inputs
+from meho_backplane.operations._preview import without_internal_effect_keys
+from meho_backplane.operations.approval_card_inputs import (
+    STORED_PREVIEW_DIFFERS,
+    approved_card,
+    card_for_store,
+    card_without_secret_inputs,
+    stored_card_cleaned,
+)
+from meho_backplane.operations.approval_handoff import ApprovalHandoffMissingError
+from meho_backplane.operations.grant_approval import CALL_FACTS
 from meho_backplane.redaction.address_secret import (
     ADDRESS_SECRET_MARKER,
+    address_texts,
     hide_address_secrets,
     holds_address_secret,
 )
 
 from . import _approval_address_helpers as a
+from ._time_limits import wallclock_limit
 
 _LOGIN = "reader" + ":" + a.VALUE
 _M = ADDRESS_SECRET_MARKER
@@ -146,6 +157,83 @@ def test_a_tree_with_no_secret_part_comes_back_as_the_same_object(tree: Any) -> 
     assert not holds_address_secret(tree)
 
 
+@pytest.mark.parametrize("separator", [",", ";", "|"])
+def test_each_address_of_a_list_is_found_and_replaced(separator: str) -> None:
+    text = a.two_logins(separator)
+
+    shown, found = hide_address_secrets(text)
+
+    assert found
+    assert holds_address_secret(text)
+    assert a.VALUE not in shown
+    assert a.OTHER_VALUE not in shown
+    host_and_path = "@" + a.HOST + "/a/index"
+    assert shown == _M + host_and_path + separator + _M + host_and_path
+
+
+@pytest.mark.parametrize("scheme", ["https", None], ids=["scheme", "no_scheme"])
+@pytest.mark.parametrize("between", [",", "|", "#top,", "#top|"])
+def test_the_query_of_each_address_of_a_list_is_read(between: str, scheme: str | None) -> None:
+    first = "".join(["" if scheme is None else scheme + "://", a.HOST, "/a/index", "?", "page=1"])
+    second = a.with_query("token", value=a.OTHER_VALUE, scheme=scheme)
+    third = a.with_query("sig", separator=";", scheme=scheme)
+    text = between.join([first, second, third])
+
+    shown, found = hide_address_secrets(text)
+
+    assert found
+    assert a.VALUE not in shown
+    assert a.OTHER_VALUE not in shown
+    assert shown.count(a.HOST) == 3
+    assert shown.startswith(first)
+
+
+def test_an_address_after_a_list_entry_with_no_login_is_found() -> None:
+    text = a.HOST + "/a," + a.with_login(scheme=None, slashes=False)
+
+    assert hide_address_secrets(text)[0] == a.HOST + "/a," + _M + "@" + a.HOST + "/a/index"
+
+
+@pytest.mark.parametrize("mark", [",", ";", "|"])
+def test_a_password_that_holds_a_list_mark_is_replaced_whole(mark: str) -> None:
+    password = a.VALUE + mark + a.OTHER_VALUE
+    text = a.with_login(scheme=None, slashes=False, password=password)
+
+    assert hide_address_secrets(text)[0] == _M + "@" + a.HOST + "/a/index"
+
+
+def test_two_keys_that_read_the_same_after_hiding_stay_two_entries() -> None:
+    first = a.with_login(scheme=None, slashes=False)
+    second = a.with_login(scheme=None, slashes=False, user="writer", password=a.OTHER_VALUE)
+    hidden = _M + "@" + a.HOST + "/a/index"
+    tree = {first: "one", "name": "web", second: "two", hidden: "three"}
+
+    shown, found = hide_address_secrets(tree)
+
+    assert found
+    assert shown == {
+        hidden + " (2)": "one",
+        "name": "web",
+        hidden + " (3)": "two",
+        hidden: "three",
+    }
+    assert list(shown.values()) == list(tree.values())
+
+
+def test_the_texts_with_a_secret_part_are_listed_whole_and_by_address() -> None:
+    link = a.with_query("sig", separator=";")
+    note = "copy " + link + " to the store"
+    tree = {"note": note, "plain": a.HOST, "items": [{a.with_login(): 1}]}
+
+    texts = address_texts(tree)
+
+    assert texts == {
+        note: note.replace(a.VALUE, _M),
+        link: link.replace(a.VALUE, _M),
+        a.with_login(): a.with_login().replace(_LOGIN, _M),
+    }
+
+
 def test_a_long_text_is_read_in_step_with_its_length() -> None:
     texts = [
         "//" * 200_000 + "a:b@",
@@ -153,13 +241,15 @@ def test_a_long_text_is_read_in_step_with_its_length() -> None:
         "?#" * 200_000 + "//",
         "a" * 400_000 + "//" + "b" * 400_000 + "//",
         "x?" + "a=1;" * 20_000,
+        "a/" + ",b:c@" * 200_000,
+        "a:b@" + ",;|" * 200_000,
     ]
 
     start = time.monotonic()
     for text in texts:
         holds_address_secret(text)
 
-    assert time.monotonic() - start < 10
+    assert time.monotonic() - start < wallclock_limit(10)
 
 
 def test_the_card_echo_hides_the_address_and_the_other_fields_stay() -> None:
@@ -201,3 +291,149 @@ def test_a_card_with_no_echo_and_no_input_comes_back_equal(card: dict[str, Any])
         card_without_secret_inputs(card, op_id="example.none", params=None, resume_parent=None)
         == card
     )
+
+
+def _spec(link: str) -> dict[str, Any]:
+    return {"source": {"address": link, "path": "apps/web"}, "sync": True}
+
+
+@pytest.mark.parametrize(
+    "link",
+    [
+        a.with_query("sig", separator=";"),
+        a.with_login(scheme=None, slashes=False),
+        a.with_login(scheme=None),
+        a.two_logins(","),
+    ],
+    ids=["query_semicolon", "login_no_scheme", "login_two_slashes", "list"],
+)
+def test_a_card_field_that_copies_a_nested_input_shows_no_secret_part(link: str) -> None:
+    params = {"name": "web", "spec": _spec(link)}
+    card = {"preview": {"before_spec": _spec(a.HOST), "after_spec": _spec(link)}}
+
+    shown = card_without_secret_inputs(card, op_id="example.none", params=params)
+
+    assert a.VALUE not in repr(shown)
+    assert a.OTHER_VALUE not in repr(shown)
+    assert shown["preview"]["before_spec"] == _spec(a.HOST)
+    assert shown["preview"]["after_spec"] == hide_address_secrets(_spec(link))[0]
+    assert card["preview"]["after_spec"] == _spec(link)
+
+
+def test_a_card_field_that_holds_only_the_address_of_an_input_text_shows_it_hidden() -> None:
+    link = a.with_query("sig", separator=";")
+    params = {"manifest": "kind: App\nsource: " + link + "\n"}
+    card = {"preview": {"source": link, "count": 2}}
+
+    shown = card_without_secret_inputs(card, op_id="example.none", params=params)
+
+    assert shown == {"preview": {"source": link.replace(a.VALUE, _M), "count": 2}}
+
+
+def test_a_card_field_that_writes_the_address_of_an_input_in_another_way_shows_it_hidden() -> None:
+    link = a.with_query("sig", separator=";")
+    params = {"command": "sync --from=" + link}
+    card = {"preview": {"source": link, "note": "page=1 of " + link + "#top", "count": 2}}
+
+    shown = card_without_secret_inputs(card, op_id="example.none", params=params)
+
+    shown_link = link.replace(a.VALUE, _M)
+    assert shown == {
+        "preview": {"source": shown_link, "note": "page=1 of " + shown_link + "#top", "count": 2}
+    }
+
+
+def test_what_meho_itself_writes_on_the_card_keeps_its_value() -> None:
+    looks_like_login = a.with_login(scheme=None, slashes=False, path="")
+    params = {"user_id": looks_like_login}
+    own = {
+        "requester_record": {"sub": looks_like_login},
+        "agent_requester_record": {"sub": looks_like_login},
+        "client": {"client_id": looks_like_login},
+        "caller_kind": looks_like_login,
+        "call_facts": {"user_id": looks_like_login},
+    }
+    card = {
+        **own,
+        "preview": {"grant": {"user_id": looks_like_login}, "user": {"id": looks_like_login}},
+    }
+
+    shown = card_without_secret_inputs(card, op_id="example.none", params=params)
+
+    assert {key: shown[key] for key in own} == own
+    assert shown["preview"] == {
+        "grant": {"user_id": looks_like_login},
+        "user": {"id": _M + "@" + a.HOST},
+    }
+
+
+def test_two_card_keys_that_repeat_two_inputs_stay_two_entries() -> None:
+    first = a.with_login(scheme=None, slashes=False)
+    second = a.with_login(scheme=None, slashes=False, user="writer", password=a.OTHER_VALUE)
+    params = {"routes": {first: "main", second: "spare"}}
+    card = {"preview": {"routes": {first: "main", second: "spare"}}, "params_echo": params}
+    hidden = _M + "@" + a.HOST + "/a/index"
+
+    shown = card_without_secret_inputs(card, op_id="example.none", params=params)
+
+    two_entries = {hidden: "main", hidden + " (2)": "spare"}
+    assert shown == {"preview": {"routes": two_entries}, "params_echo": {"routes": two_entries}}
+
+
+def test_the_card_for_the_store_names_a_preview_that_differs_and_gives_the_built_one() -> None:
+    link = a.with_query("sig", separator=";")
+    params = {"spec": _spec(link)}
+    built = {"after_spec": _spec(link)}
+    card = {"preview": built, "params_echo": params, STORED_PREVIEW_DIFFERS: False}
+
+    stored, kept = card_for_store(card, op_id="example.none", params=params, resume_parent=None)
+
+    assert kept == built
+    assert stored[STORED_PREVIEW_DIFFERS] is True
+    assert a.VALUE not in repr(stored)
+    assert approved_card(stored, {"params": params, "preview": kept}) == {
+        **stored,
+        "preview": built,
+    }
+    with pytest.raises(ApprovalHandoffMissingError):
+        approved_card(stored, {"params": params})
+    with pytest.raises(ApprovalHandoffMissingError):
+        approved_card(stored, None)
+
+
+def test_the_two_keys_that_only_the_queue_sets_stay_out_of_the_rest_and_mcp_views() -> None:
+    card = {"op_id": "example.none", STORED_PREVIEW_DIFFERS: True, CALL_FACTS: {"applies": True}}
+
+    assert without_internal_effect_keys(card) == {"op_id": "example.none"}
+
+
+def test_the_card_for_the_store_keeps_a_preview_with_no_secret_input() -> None:
+    params = {"source_address": a.with_login()}
+    card = {"preview": {"item_id": "item-7"}, "params_echo": params, "call_facts": {"a": 1}}
+
+    stored, kept = card_for_store(card, op_id="example.none", params=params, resume_parent=None)
+
+    assert kept is None
+    assert STORED_PREVIEW_DIFFERS not in stored
+    assert "call_facts" not in stored
+    assert stored["preview"] == {"item_id": "item-7"}
+    assert approved_card(stored, None) is stored
+
+
+def test_a_stored_card_is_cleaned_from_its_own_echo_when_the_params_are_gone() -> None:
+    link = a.with_login()
+    card = {
+        "params_echo": {"source_address": link},
+        "preview": {"from": link, "grant": {"user_id": "user-7"}},
+    }
+    shown_link = link.replace(_LOGIN, _M)
+
+    cleaned = stored_card_cleaned(card, op_id="example.none", params=None)
+
+    assert cleaned == {
+        "params_echo": {"source_address": shown_link},
+        "preview": {"from": shown_link, "grant": {"user_id": "user-7"}},
+        STORED_PREVIEW_DIFFERS: True,
+    }
+    assert stored_card_cleaned(cleaned, op_id="example.none", params=None) is None
+    assert stored_card_cleaned(None, op_id="example.none", params=None) is None

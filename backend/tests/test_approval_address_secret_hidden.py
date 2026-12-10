@@ -31,11 +31,17 @@ from meho_backplane.broadcast import reset_broadcast_client_for_testing
 from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
+from meho_backplane.operations import approval_queue, dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations._validate import compute_params_hash
-from meho_backplane.operations.approval_handoff import ApprovalExecutionPayload
+from meho_backplane.operations.approval_card_inputs import STORED_PREVIEW_DIFFERS
+from meho_backplane.operations.approval_handoff import (
+    ApprovalExecutionPayload,
+    ApprovalHandoffMissingError,
+)
+from meho_backplane.operations.approval_handoff import discard as discard_handoff
+from meho_backplane.operations.approval_handoff import store as store_handoff
 from meho_backplane.operations.approval_queue import (
     expire_stale_requests,
     expiry_operator,
@@ -43,6 +49,8 @@ from meho_backplane.operations.approval_queue import (
     resume_dispatch_after_approval,
     withdraw_request,
 )
+from meho_backplane.operations.approval_rerun import RerunRefusal, _static_refusal
+from meho_backplane.operations.approval_stored_values import hide_values_of_requests_that_cannot_run
 from meho_backplane.operations.dispatcher import HANDOFF_KEY_MISSING_REASON
 from meho_backplane.redaction.address_secret import ADDRESS_SECRET_MARKER
 from meho_backplane.settings import get_settings
@@ -84,10 +92,12 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_registry()
     a.received.clear()
     a.states_seen.clear()
+    a.previews_seen.clear()
     a.link_to_save[0] = ""
     yield
     a.received.clear()
     a.states_seen.clear()
+    a.previews_seen.clear()
     a.link_to_save[0] = ""
     reset_dispatcher_caches()
     clear_registry()
@@ -332,23 +342,140 @@ async def test_a_card_text_that_repeats_the_address_shows_it_with_the_secret_par
     assert a.received == [(a.DOWNLOAD_OP_ID, params)]
 
 
-async def test_a_card_field_that_only_looks_like_a_login_keeps_its_value(
+async def test_a_card_field_that_repeats_an_input_is_shown_hidden_and_the_run_reads_it_as_built(
     ops: AsyncSession,
 ) -> None:
     looks_like_login = "f:directory-7:" + "person" + "@" + a.HOST
+    built = {"user": {"id": looks_like_login}, "grant": {"user_id": looks_like_login}}
 
     async def _card(ctx: PreviewContext) -> dict[str, Any]:
-        return {"user": {"id": looks_like_login}}
+        return {"user": {"id": ctx.params["user_id"]}, "grant": {"user_id": ctx.params["user_id"]}}
 
     register_preview_builder(a.DOWNLOAD_OP_ID, _card)
 
     row = await _wait(a.DOWNLOAD_OP_ID, {"user_id": looks_like_login})
 
-    assert row.proposed_effect["preview"] == {"user": {"id": looks_like_login}}
+    assert row.proposed_effect["preview"] == {
+        "user": {"id": ADDRESS_SECRET_MARKER + "@" + a.HOST},
+        "grant": {"user_id": looks_like_login},
+    }
+    assert row.proposed_effect[STORED_PREVIEW_DIFFERS] is True
     assert row.params is None
     result = await _run(row.id)
     assert result.status == "ok", result.error
     assert a.received == [(a.DOWNLOAD_OP_ID, {"user_id": looks_like_login})]
+    assert a.previews_seen == [built]
+
+
+def _spec(link: str) -> dict[str, Any]:
+    return {"source": {"address": link, "path": "apps/web"}, "sync": True}
+
+
+@pytest.mark.parametrize("how", ["run", "reject", "withdraw", "expire"])
+@pytest.mark.parametrize(
+    "link",
+    [
+        a.with_query("sig", separator=";"),
+        a.with_login(scheme=None, slashes=False),
+        a.two_logins(","),
+    ],
+    ids=["query_semicolon", "login_no_scheme", "list"],
+)
+async def test_a_card_that_copies_a_nested_input_holds_no_secret_part(
+    ops: AsyncSession, link: str, how: str
+) -> None:
+    async def _card(ctx: PreviewContext) -> dict[str, Any]:
+        return {"before_spec": _spec(a.HOST), "after_spec": ctx.params["spec"]}
+
+    register_preview_builder(a.DOWNLOAD_OP_ID, _card)
+    params = {"name": "web", "spec": _spec(link)}
+
+    row = await _wait(a.DOWNLOAD_OP_ID, params)
+
+    assert a.VALUE not in _row_text(row)
+    assert a.OTHER_VALUE not in _row_text(row)
+    assert row.params is None
+    assert row.proposed_effect["preview"]["before_spec"] == _spec(a.HOST)
+    assert row.proposed_effect["preview"]["after_spec"]["source"]["path"] == "apps/web"
+    assert row.proposed_effect[STORED_PREVIEW_DIFFERS] is True
+
+    await _end(row.id, how)
+
+    after = await h.request(row.id)
+    assert a.VALUE not in _row_text(after)
+    assert a.OTHER_VALUE not in _row_text(after)
+    assert await _store_entries(row.id) == 0
+    ran = how == "run"
+    assert a.received == ([(a.DOWNLOAD_OP_ID, params)] if ran else [])
+    built = {"before_spec": _spec(a.HOST), "after_spec": _spec(link)}
+    assert a.previews_seen == ([built] if ran else [])
+
+
+async def test_the_checks_before_the_run_compare_with_the_card_as_built(
+    ops: AsyncSession, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _card(ctx: PreviewContext) -> dict[str, Any]:
+        return {"from": ctx.params["source_address"], "item_id": "item-7"}
+
+    register_preview_builder(a.DOWNLOAD_OP_ID, _card)
+    params = {"source_address": a.with_login(scheme=None, slashes=False)}
+    row = await _wait(a.DOWNLOAD_OP_ID, params)
+    seen: list[Any] = []
+
+    async def _state(
+        _operator: Any, request: ApprovalRequest, _target: Any, _params: dict[str, Any]
+    ) -> None:
+        seen.append((request.id, request.proposed_effect["preview"]))
+
+    monkeypatch.setattr(approval_queue, "state_changed_since_request", _state)
+
+    result = await _run(row.id)
+
+    assert result.status == "ok", result.error
+    built = {"from": params["source_address"], "item_id": "item-7"}
+    assert seen == [(row.id, built)]
+    assert a.VALUE not in _row_text(await h.request(row.id))
+
+
+async def test_a_run_that_finds_no_built_preview_in_the_store_does_not_start(
+    ops: AsyncSession,
+) -> None:
+    async def _card(ctx: PreviewContext) -> dict[str, Any]:
+        return {"after_spec": ctx.params["spec"]}
+
+    register_preview_builder(a.DOWNLOAD_OP_ID, _card)
+    params = {"spec": _spec(a.with_query("sig", separator=";"))}
+    row = await _wait(a.DOWNLOAD_OP_ID, params)
+    async with get_sessionmaker()() as s:
+        await discard_handoff(s, row.id, row.tenant_id)
+        await s.flush()
+        store_handoff(s, row.id, row.tenant_id, {"params": params, "resume_parent": None})
+        entry = (await s.scalars(select(ApprovalExecutionPayload))).one()
+        stored = await s.get(ApprovalRequest, row.id)
+        assert stored is not None
+        stored.execution_handle = entry.handle
+        await s.commit()
+
+    with pytest.raises(ApprovalHandoffMissingError):
+        await _run(row.id)
+
+    assert a.received == []
+
+
+async def test_a_second_run_of_a_call_whose_stored_preview_differs_needs_a_new_approval(
+    ops: AsyncSession,
+) -> None:
+    async def _card(ctx: PreviewContext) -> dict[str, Any]:
+        return {"from": ctx.params["source_address"]}
+
+    register_preview_builder(a.DOWNLOAD_OP_ID, _card)
+    params = {"source_address": a.with_login()}
+    plain = {"source_address": a.HOST}
+    differs = await h.approve((await _wait(a.DOWNLOAD_OP_ID, params)).id)
+    as_built = await h.approve((await _wait(a.DOWNLOAD_OP_ID, plain)).id)
+
+    assert _static_refusal(differs, params) is RerunRefusal.APPROVED_PREVIEW_USED
+    assert _static_refusal(as_built, plain) is None
 
 
 @pytest.mark.parametrize(
@@ -399,25 +526,58 @@ async def test_without_a_store_key_such_a_call_is_refused_and_nothing_is_stored(
     assert [r.params for r in rows] == [{"source_address": a.HOST}]
 
 
-@pytest.mark.parametrize("how", ["run", "reject"])
-async def test_a_request_stored_with_the_address_on_the_row_hides_it_at_its_end(
+@pytest.mark.parametrize("how", ["run", "reject", "withdraw", "expire"])
+async def test_a_request_stored_with_the_address_on_the_row_and_the_card_hides_it_at_its_end(
     ops: AsyncSession, how: str
 ) -> None:
     params = {"source_address": a.with_login(), "name": "web"}
+    shown = {
+        "source_address": a.with_login().replace(_LOGIN, ADDRESS_SECRET_MARKER),
+        "name": "web",
+    }
     row = await _wait(a.DOWNLOAD_OP_ID, {"name": "web"})
     async with get_sessionmaker()() as s:
         stored = await s.get(ApprovalRequest, row.id)
         assert stored is not None
         stored.params = params
         stored.params_hash = compute_params_hash(params)
+        stored.proposed_effect = {
+            **stored.proposed_effect,
+            "params_echo": params,
+            "preview": {"from": a.with_login(), "item_id": "item-7"},
+        }
         await s.commit()
+    assert a.VALUE in _row_text(await h.request(row.id))
 
     await _end(row.id, how)
 
     after = await h.request(row.id)
-    assert after.params == {
-        "source_address": a.with_login().replace(_LOGIN, ADDRESS_SECRET_MARKER),
-        "name": "web",
+    assert after.params == shown
+    assert after.proposed_effect["params_echo"] == shown
+    assert after.proposed_effect["preview"] == {
+        "from": shown["source_address"],
+        "item_id": "item-7",
     }
-    assert a.VALUE not in repr(after.params)
-    assert a.received == ([(a.DOWNLOAD_OP_ID, params)] if how == "run" else [])
+    assert a.VALUE not in _row_text(after)
+    ran = how == "run"
+    assert a.received == ([(a.DOWNLOAD_OP_ID, params)] if ran else [])
+    assert a.previews_seen == ([{"from": a.with_login(), "item_id": "item-7"}] if ran else [])
+
+
+async def test_the_clean_up_of_requests_that_cannot_run_hides_the_address_on_the_card(
+    ops: AsyncSession,
+) -> None:
+    params = {"source_address": a.with_login()}
+    row = await _wait(a.DOWNLOAD_OP_ID, {"name": "web"})
+    async with get_sessionmaker()() as s:
+        stored = await s.get(ApprovalRequest, row.id)
+        assert stored is not None
+        stored.params = params
+        stored.proposed_effect = {**stored.proposed_effect, "params_echo": params}
+        stored.status = ApprovalRequestStatus.REJECTED.value
+        await s.commit()
+
+    count = await hide_values_of_requests_that_cannot_run()
+
+    assert count.params_hidden == 1
+    assert a.VALUE not in _row_text(await h.request(row.id))

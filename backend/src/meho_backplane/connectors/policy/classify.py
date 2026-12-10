@@ -209,8 +209,7 @@ _DESCRIPTION = (
     "Set the category or labels of one classification entry of "
     "your tenant, matched by connector, group or operation pattern. A change of "
     "rights: a call with a token waits until a tenant admin approves it in the web console. "
-    "It makes no call wait: to make every direct call of an operation wait, name the "
-    "operation under `approvals.operations` of the policy file."
+    "It makes no call wait."
 )
 
 _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
@@ -218,8 +217,8 @@ _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
         "A tenant admin wants connectors, groups or operations in a category (for "
         "example network) or wants labels on them. Do not call it to make an "
         "operation wait: a category, labels and the stored always-wait mark decide "
-        "nothing. For that, name the operation under `approvals.operations` of the "
-        "policy file, or raise its level."
+        "nothing. For that, name the operation in the part approvals.operations of "
+        "the policy file, or raise its level."
     ),
     "preconditions": (
         "Needs the tenant_admin role. A call with a token waits for approval: a tenant "

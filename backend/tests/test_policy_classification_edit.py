@@ -539,8 +539,8 @@ async def test_the_operation_texts_point_to_the_policy_file(embedding: AsyncMock
     for text in texts:
         assert "wants them to always wait" not in str(text)
         assert "or always-wait mark" not in str(text)
-    assert "`approvals.operations` of the policy file" in str(row.description)
-    assert "`approvals.operations`" in row.llm_instructions["when_to_call"]
+    assert "It makes no call wait." in str(row.description)
+    assert "approvals.operations of the policy file" in row.llm_instructions["when_to_call"]
 
 
 @pytest.mark.asyncio

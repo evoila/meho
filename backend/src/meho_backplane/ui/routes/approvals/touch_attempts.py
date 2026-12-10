@@ -80,7 +80,7 @@ def _session_mark(session_id: uuid.UUID) -> str:
     cannot be turned back into the id and does not work as a cookie. No
     console session can exist without that key.
     """
-    key = get_settings().ui_session_encryption_key
+    key = get_settings().ui_session_encryption_key.get_secret_value()
     if not key:
         raise EncryptionKeyMissingError(
             "UI_SESSION_ENCRYPTION_KEY is empty; MEHO cannot keep a failed touch start."

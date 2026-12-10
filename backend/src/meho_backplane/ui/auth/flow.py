@@ -311,7 +311,10 @@ def _ensure_client_configured(settings: Settings) -> None:
     bypasses the early check (a future seam, a test that mounts the
     APIRouter directly without lifespan startup, etc.).
     """
-    if not settings.ui_keycloak_client_id or not settings.ui_keycloak_client_secret:
+    if (
+        not settings.ui_keycloak_client_id
+        or not settings.ui_keycloak_client_secret.get_secret_value()
+    ):
         raise OAuthFlowConfigurationError(MISSING_CLIENT_SECRET_DETAIL)
 
 
@@ -352,7 +355,7 @@ def _build_oauth_client(
     """
     return AsyncOAuth2Client(
         client_id=client_id or settings.ui_keycloak_client_id,
-        client_secret=settings.ui_keycloak_client_secret,
+        client_secret=settings.ui_keycloak_client_secret.get_secret_value(),
         redirect_uri=redirect_uri,
         scope="openid profile email",
         code_challenge_method="S256",

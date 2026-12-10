@@ -341,8 +341,7 @@ Some changes of rights always wait, also for an admin in the web console:
 a change that reads, writes or makes a credential (for example a new
 password, a new user, or the realm settings with the mail password), a
 change whose values carry a credential (for example a client update
-with a new client secret), a `destructive` change, a change with the "always wait" mark (from an
-override or a classification rule), a `secret.move` with a
+with a new client secret), a `destructive` change, a `secret.move` with a
 `keycloak:` side, and, outside MEHO's own login realm, a Keycloak write
 that does not change one login or group (for example a new client scope
 or protocol mapper, a change of a realm or a client, or turning a login

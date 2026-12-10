@@ -3,8 +3,9 @@
 
 """``/ui/policy/classify`` -- edit the classification of operations in the console.
 
-A tenant admin sets the category, labels or "always wait" mark of one
-operation, one group, one connector, or many operations by pattern. The
+A tenant admin sets the category or labels of one operation, one group,
+one connector, or many operations by pattern. The stored "always wait"
+mark decides nothing: the form takes it off, and a new one is refused. The
 page works in two steps, like every other surface
 (:mod:`meho_backplane.policy.bulk`):
 

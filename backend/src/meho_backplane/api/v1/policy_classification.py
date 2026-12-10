@@ -4,8 +4,9 @@
 """REST routes to read and edit the classification of operations.
 
 A tenant admin gives connectors, operation groups and operations a
-category, labels and the "always wait" mark (see
-``docs/codebase/policy-classification.md``). The routes:
+category and labels (see ``docs/codebase/policy-classification.md``). The
+stored "always wait" mark of an entry decides nothing; the routes take it
+off, and refuse a new one. The routes:
 
 * ``GET /api/v1/policy/classification`` -- the taxonomy and the stored
   entries that apply to the caller's tenant.
@@ -44,7 +45,11 @@ from meho_backplane.policy.bulk import (
     request_classification_edit,
 )
 from meho_backplane.policy.classification import label_text_ok
-from meho_backplane.policy.store import ClassificationEdit, load_classification
+from meho_backplane.policy.store import (
+    ALWAYS_WAIT_FIELD_TEXT,
+    ClassificationEdit,
+    load_classification,
+)
 
 __all__ = [
     "CLASSIFICATION_PATCH_RESPONSES",
@@ -75,6 +80,7 @@ _LABELS_FIELD = Field(
     max_length=32,
     description="Free key=value text. Replaces the labels of this entry.",
 )
+_ALWAYS_WAIT_FIELD = Field(default=None, description=ALWAYS_WAIT_FIELD_TEXT)
 _RISK_FIELD = Field(
     default=None,
     max_length=32,
@@ -118,14 +124,7 @@ class ClassificationEditBody(BaseModel):
     match: ClassificationMatch
     category: str | None = _CATEGORY_FIELD
     labels: dict[str, str] | None = _LABELS_FIELD
-    always_wait: bool | None = Field(
-        default=None,
-        description=(
-            "true: every call of a matched operation waits for approval. false: back to "
-            "the operation's own value, never below it. false is refused when the "
-            "install's policy makes a matched operation always wait."
-        ),
-    )
+    always_wait: bool | None = _ALWAYS_WAIT_FIELD
 
     risk: str | None = _RISK_FIELD
 
@@ -147,7 +146,7 @@ class ConnectorClassificationBody(BaseModel):
 
     category: str | None = _CATEGORY_FIELD
     labels: dict[str, str] | None = _LABELS_FIELD
-    always_wait: bool | None = None
+    always_wait: bool | None = _ALWAYS_WAIT_FIELD
     risk: str | None = _RISK_FIELD
 
 
@@ -408,9 +407,10 @@ async def classify_connector(
     body: ConnectorClassificationBody,
     operator: Operator = _require_admin,
 ) -> JSONResponse:
-    """Ask to set the category, labels or "always wait" of one whole connector.
+    """Ask to set the category or labels of one whole connector.
 
     Its groups and operations take these values unless they have their own.
+    A new "always wait" mark is refused: it decides nothing.
     Waits until a tenant admin approves it in the web console. A connector id with
     ``*``, ``?`` or ``[`` is refused with ``400``: this route edits one
     connector, never a pattern.

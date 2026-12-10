@@ -56,6 +56,7 @@ from meho_backplane.policy.classification import (
 )
 
 __all__ = [
+    "ALWAYS_WAIT_FIELD_TEXT",
     "NO_NEW_RISK_OR_WAIT",
     "ClassificationEdit",
     "EditPlan",
@@ -78,6 +79,15 @@ class InvalidStoredPolicyError(ValueError):
 NO_NEW_RISK_OR_WAIT: Final[str] = (
     'A classification entry cannot set a risk level or "always wait": '
     "use a raise of the operation's level."
+)
+
+#: What every edit surface says about the field ``always_wait``.
+ALWAYS_WAIT_FIELD_TEXT: Final[str] = (
+    'The stored "always wait" mark of the entry. It decides nothing: no call waits '
+    "because of it. true is refused, unless the stored entry already has the mark. "
+    "false takes the mark off, and is refused when the install's policy sets the mark "
+    "on a matched operation. To make every direct call of an operation wait, name the "
+    "operation under `approvals.operations` of the policy file."
 )
 
 

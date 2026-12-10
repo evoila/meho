@@ -5,6 +5,9 @@
 
 MEHO has no policy switch. These texts must not tell a person or an agent
 to turn one on.
+
+The texts about the stored "always wait" mark of a classification entry
+promise no wait: they name ``approvals.operations`` of the policy file.
 """
 
 from __future__ import annotations
@@ -82,3 +85,49 @@ def test_the_texts_were_found() -> None:
     """Each collected text is there, so a moved text cannot pass by being empty."""
     for name, text in TEXTS_WITHOUT_A_SWITCH.items():
         assert text.strip(), name
+
+
+# ---------------------------------------------------------------------------
+# The stored "always wait" mark: no text says that it makes a call wait
+# ---------------------------------------------------------------------------
+
+_CLASSIFY_GO = "cli/internal/cmd/connector/classify.go"
+
+
+def _cli_reference_of_classify() -> str:
+    """The part of the made command line page about ``meho connector classify``."""
+    page = _read("docs-site/reference/cli.md")
+    start = page.index("### `meho connector classify`")
+    return page[start : page.index("\n### ", start)]
+
+
+#: Texts about the "always wait" mark of a classification entry.
+ALWAYS_WAIT_TEXTS: dict[str, str] = {
+    "cli help: the note": _flat(_go_string(_CLASSIFY_GO, "const alwaysWaitNote =")),
+    "cli help: --always-wait": _flat(_go_string(_CLASSIFY_GO, '"keep the stored')),
+    "cli reference: meho connector classify": _flat(_cli_reference_of_classify()),
+    "console: classify page": _flat(
+        _read("backend/src/meho_backplane/ui/templates/policy/classify.html")
+    ),
+}
+
+#: What the old texts said. The mark makes no call wait, so none may say it.
+_OLD_PROMISES = (
+    "every call of a matched operation waits",
+    "yes: every call waits",
+    "back to the operation's own",
+)
+
+
+@pytest.mark.parametrize("name", sorted(ALWAYS_WAIT_TEXTS))
+def test_an_always_wait_text_promises_no_wait_and_names_the_policy_file(name: str) -> None:
+    text = ALWAYS_WAIT_TEXTS[name]
+    assert [promise for promise in _OLD_PROMISES if promise in text] == [], name
+    assert "approvals.operations" in text, name
+    assert "a new mark is refused" in text or "refuses a new one" in text, name
+
+
+def test_the_classify_help_puts_the_note_into_the_long_text() -> None:
+    source = _read(_CLASSIFY_GO)
+    assert "alwaysWaitNote + " in source
+    assert 'Short: "Set the category or labels of operations' in source

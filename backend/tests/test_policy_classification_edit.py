@@ -16,6 +16,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -31,10 +32,16 @@ from sqlalchemy import select
 from meho_backplane.api.v1.connectors_ingest import router as connectors_ingest_router
 from meho_backplane.api.v1.operation_overrides import load_override_rows
 from meho_backplane.api.v1.operation_overrides import router as overrides_router
-from meho_backplane.api.v1.policy_classification import connector_router, router
+from meho_backplane.api.v1.policy_classification import (
+    ClassificationEditBody,
+    ConnectorClassificationBody,
+    connector_router,
+    router,
+)
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.policy.classify import (
+    PARAMETER_SCHEMA,
     POLICY_CLASSIFY_OP_ID,
     register_policy_classify_operation,
 )
@@ -61,7 +68,7 @@ from meho_backplane.policy.bulk import (
     preview_classification_edit,
     request_classification_edit,
 )
-from meho_backplane.policy.store import ClassificationEdit
+from meho_backplane.policy.store import ALWAYS_WAIT_FIELD_TEXT, ClassificationEdit
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -483,9 +490,14 @@ async def test_rest_refusals() -> None:
             id="preview",
         ),
         pytest.param(
-            "POST", "/api/v1/policy/classification", {"match": {"op": "clsedit.vm.start"}}, id="edit"
+            "POST",
+            "/api/v1/policy/classification",
+            {"match": {"op": "clsedit.vm.start"}},
+            id="edit",
         ),
-        pytest.param("PATCH", f"/api/v1/connectors/{_CONNECTOR}/classification", {}, id="connector"),
+        pytest.param(
+            "PATCH", f"/api/v1/connectors/{_CONNECTOR}/classification", {}, id="connector"
+        ),
     ],
 )
 @pytest.mark.usefixtures("ops")
@@ -497,10 +509,38 @@ async def test_rest_refuses_a_risk_level_and_a_new_always_wait_with_the_guidance
     assert response.status_code == 400, response.text
     assert response.json()["detail"] == (
         "classification_refused: A classification entry cannot set a risk level or "
-        "\"always wait\": use a raise of the operation's level."
+        '"always wait": use a raise of the operation\'s level.'
     )
     assert await _approval_requests() == []
     assert await _stored_documents() == []
+
+
+def test_the_always_wait_field_promises_no_wait_on_rest_and_on_the_operation() -> None:
+    assert "decides nothing" in ALWAYS_WAIT_FIELD_TEXT
+    assert "true is refused" in ALWAYS_WAIT_FIELD_TEXT
+    assert "`approvals.operations` of the policy file" in ALWAYS_WAIT_FIELD_TEXT
+    for body in (ClassificationEditBody, ConnectorClassificationBody):
+        field = body.model_json_schema()["properties"]["always_wait"]
+        assert field["description"] == ALWAYS_WAIT_FIELD_TEXT, body.__name__
+    assert PARAMETER_SCHEMA["properties"]["always_wait"]["description"] == ALWAYS_WAIT_FIELD_TEXT
+    assert all("always_wait" not in example for example in PARAMETER_SCHEMA["examples"])
+
+
+@pytest.mark.asyncio
+async def test_the_operation_texts_point_to_the_policy_file(embedding: AsyncMock) -> None:
+    await register_policy_classify_operation(embedding_service=embedding)
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == POLICY_CLASSIFY_OP_ID)
+            )
+        ).scalar_one()
+    texts = [row.summary, row.description, json.dumps(row.llm_instructions)]
+    for text in texts:
+        assert "wants them to always wait" not in str(text)
+        assert "or always-wait mark" not in str(text)
+    assert "`approvals.operations` of the policy file" in str(row.description)
+    assert "`approvals.operations`" in row.llm_instructions["when_to_call"]
 
 
 @pytest.mark.asyncio

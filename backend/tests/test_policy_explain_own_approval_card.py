@@ -20,7 +20,6 @@ from __future__ import annotations
 
 import time
 import uuid
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -35,7 +34,6 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
 )
 from meho_backplane.policy.explain import CallQuestion, explain_call
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import resolve_target
 from tests.test_approval_flow_op_who_runs_it import runs  # noqa: F401 -- fixture: fake Keycloak
 from tests.test_rights_change_console_run import (
@@ -46,18 +44,10 @@ from tests.test_rights_change_console_run import (
     keycloak,  # noqa: F401 -- fixture: registers the Keycloak operations
 )
 
-from ._own_approval_cases import DEPENDS, MACHINE, call, switches
+from ._own_approval_cases import DEPENDS, MACHINE, call
 
 _OP = "keycloak.authflow.ensure_approval_flow"
 _DEMO_TARGET = "demo-keycloak"
-
-
-@pytest.fixture(autouse=True)
-def _custom_policy(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
 
 
 async def _seed_demo_target() -> None:
@@ -175,16 +165,12 @@ def _machine(kind: PrincipalKind, *, web: bool) -> Operator:
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("runs")
-@pytest.mark.parametrize("self_approval", ["false", "true"])
 @pytest.mark.parametrize("kind", [PrincipalKind.AGENT, PrincipalKind.SERVICE], ids=str)
 @pytest.mark.parametrize("target_name", [_DEMO_TARGET, _TARGET_NAME])
 async def test_case_d_a_machine_login_reads_false_and_the_approve_refuses_it(
-    monkeypatch: pytest.MonkeyPatch,
-    self_approval: str,
     kind: PrincipalKind,
     target_name: str,
 ) -> None:
-    switches(monkeypatch, APPROVAL_ALLOW_SELF_APPROVAL=self_approval)
     await _seed_demo_target()
     asker = _machine(kind, web=False)
     answer = await explain_call(

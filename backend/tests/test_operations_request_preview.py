@@ -1695,7 +1695,7 @@ async def test_preview_unknown_op_has_no_verdict(
 
 
 # ---------------------------------------------------------------------------
-# No policy_rule and no approvers, with any state of the old switches
+# No policy_rule and no approvers
 # ---------------------------------------------------------------------------
 
 
@@ -1710,21 +1710,13 @@ async def _preview_gh_write(operator: Operator) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("old_switch", [None, "POLICY_ENGINE_SHADOW", "CUSTOM_POLICY"])
 @pytest.mark.parametrize("web_session", [False, True], ids=["waits", "runs"])
 async def test_preview_has_no_policy_rule_and_no_approvers(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
-    old_switch: str | None,
     web_session: bool,
 ) -> None:
-    """A preview that waits and one that runs hold neither field, with any old switch set."""
-    for name in ("POLICY_ENGINE_SHADOW", "CUSTOM_POLICY"):
-        monkeypatch.delenv(name, raising=False)
-    if old_switch is not None:
-        monkeypatch.setenv(old_switch, "true")
-    get_settings.cache_clear()
+    """A preview that waits and one that runs hold neither field."""
     await _seed_ingested_write(
         session=session,
         stub_embedding_service=stub_embedding_service,

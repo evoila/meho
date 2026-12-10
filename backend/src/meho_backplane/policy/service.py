@@ -60,7 +60,6 @@ from meho_backplane.policy.document import (
     MAX_POLICY_BYTES,
     POLICY_VERSION,
     ParsedPolicy,
-    binding_meaning,
     canonical_sha256,
     document_of,
     file_sha256,
@@ -320,9 +319,7 @@ def _bindings_diff(
         "changed": [
             {"before": old[k], "after": b}
             for k, b in new.items()
-            if k in old
-            and normalise_document(binding_meaning(old[k]))
-            != normalise_document(binding_meaning(b))
+            if k in old and normalise_document(old[k]) != normalise_document(b)
         ],
         "removed": [{"entry": b} for k, b in old.items() if k not in new],
     }

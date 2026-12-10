@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Edit the classification one at a time or by pattern (``POLICY_CLASSIFICATION``).
+"""Edit the classification one at a time or by pattern.
 
 * :mod:`meho_backplane.policy.bulk`: the dry run writes nothing and lists
   every matched operation; a request makes a waiting rights change, and is
-  refused before any request for no match, a conflict or the switch off.
+  refused before any request for no match or a conflict.
 * REST: the classification routes, and ``category`` / ``labels`` on the
   operation, group and connector PATCH routes.
 * The admin MCP tools ``meho_connector_edit_op`` / ``_edit_group``: the
-  same request; the fields are hidden while the switch is off.
+  same request; the fields are always shown.
 * The dry-run operation ``policy.classify_preview``.
 * The override report shows the values the classification puts in force.
 """
@@ -58,7 +58,6 @@ from meho_backplane.operations.role_floors import role_floor_for
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.bulk import (
     ClassificationEditError,
-    ClassificationOffError,
     preview_classification_edit,
     request_classification_edit,
 )
@@ -85,16 +84,10 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
     monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
     clear_jwks_cache()
-    get_settings.cache_clear()
-
-
-def _switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "false")
     get_settings.cache_clear()
 
 
@@ -203,7 +196,7 @@ async def test_dry_run_never_cuts_the_list(embedding: AsyncMock) -> None:
     for index in range(55):
         await _register(embedding, f"clsedit.bulk.op{index:02d}", group_key="bulk")
     preview = await preview_classification_edit(
-        _admin(), _edit({"group": "bulk"}, always_wait=True)
+        _admin(), _edit({"group": "bulk"}, labels={"team": "ops"})
     )
     assert len(preview.operations) == 55
     assert preview.to_dict()["matched_operations"] == 55
@@ -271,7 +264,7 @@ async def test_dry_run_shows_a_conflict_and_the_request_is_refused() -> None:
 @pytest.mark.usefixtures("ops")
 async def test_request_makes_a_waiting_rights_change() -> None:
     result = await request_classification_edit(
-        _admin(), _edit({"op": "clsedit.vm.*"}, category="compute", always_wait=True)
+        _admin(), _edit({"op": "clsedit.vm.*"}, category="compute")
     )
     assert result["status"] == "awaiting_approval", result
     assert result["matched_operations"] == 2
@@ -297,6 +290,11 @@ async def test_request_makes_a_waiting_rights_change() -> None:
         pytest.param(_edit({}, category="compute"), "match", id="no-match-field"),
         pytest.param(_edit({"op": "clsedit.*"}), "at least one", id="no-value"),
         pytest.param(_edit({"op": "clsedit.*"}, labels={"": "x"}), "Label key", id="bad-label"),
+        pytest.param(
+            _edit({"op": "clsedit.*"}, always_wait=True),
+            "use a raise of the operation's level",
+            id="always-wait",
+        ),
     ],
 )
 @pytest.mark.usefixtures("ops")
@@ -326,16 +324,6 @@ async def test_the_other_tenants_entries_do_not_count() -> None:
         _admin(), _edit({"op": "clsedit.vm.start"}, labels={"team": "ops"})
     )
     assert preview.operations[0].before.category == "other"
-
-
-@pytest.mark.asyncio
-async def test_switch_off_refuses_dry_run_and_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch_off(monkeypatch)
-    edit = _edit({"op": "clsedit.*"}, category="compute")
-    with pytest.raises(ClassificationOffError):
-        await preview_classification_edit(_admin(), edit)
-    with pytest.raises(ClassificationOffError):
-        await request_classification_edit(_admin(), edit)
 
 
 @pytest.mark.asyncio
@@ -381,10 +369,7 @@ async def test_preview_operation_runs_at_once_and_writes_nothing() -> None:
 
 
 @pytest.mark.asyncio
-async def test_preview_operation_is_registered_with_the_old_switch_off(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _switch_off(monkeypatch)
+async def test_preview_operation_is_registered(embedding: AsyncMock) -> None:
     await register_policy_classify_preview_operation(embedding_service=embedding)
     async with get_sessionmaker()() as session:
         found = (
@@ -479,25 +464,6 @@ async def test_rest_refusals() -> None:
     assert operator.status_code == 403
 
 
-def test_rest_with_the_old_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The routes ask no switch. The policy code below them still refuses an edit (409)."""
-    _switch_off(monkeypatch)
-    body = {"match": {"op": "clsedit.*"}, "category": "compute"}
-    assert _call("POST", "/api/v1/policy/classification/preview", body).status_code == 409
-    assert _call("POST", "/api/v1/policy/classification", body).status_code == 409
-    patch = _call(
-        "PATCH",
-        f"/api/v1/connectors/{_CONNECTOR}/operations/clsedit.vm.start",
-        {"category": "compute"},
-    )
-    assert patch.status_code == 409
-    listing = _call("GET", "/api/v1/policy/classification")
-    assert listing.status_code == 200
-    assert "enabled" not in listing.json()
-    assert listing.json()["taxonomy"]["categories"]
-    assert listing.json()["entries"] == []
-
-
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("ops")
 async def test_rest_list_shows_the_taxonomy_and_entries() -> None:
@@ -566,7 +532,7 @@ async def test_rest_list_does_not_show_a_label_that_breaks_the_rule() -> None:
         ),
         pytest.param(
             f"/api/v1/connectors/{_CONNECTOR}/classification",
-            {"category": "network", "always_wait": True},
+            {"category": "network"},
             {"connector": _CONNECTOR},
             id="connector",
         ),
@@ -662,16 +628,11 @@ async def test_mcp_edit_group_refuses_a_mixed_call() -> None:
 
 
 @pytest.mark.parametrize("name", ["meho_connector_edit_op", "meho_connector_edit_group"])
-def test_mcp_fields_exist_with_the_old_switch_on_and_off(
-    name: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_mcp_fields_exist(name: str) -> None:
     definition, _ = _mcp_handler(name)
-    shown_on = tool_for_settings(definition, _admin())
-    _switch_off(monkeypatch)
-    shown_off = tool_for_settings(definition, _admin())
-    assert shown_off == shown_on
-    assert {"category", "labels"} <= set(shown_off.inputSchema["properties"])
-    assert "policy.classify_preview" in shown_off.description
+    shown = tool_for_settings(definition, _admin())
+    assert {"category", "labels"} <= set(shown.inputSchema["properties"])
+    assert "policy.classify_preview" in shown.description
 
 
 # ---------------------------------------------------------------------------
@@ -680,9 +641,7 @@ def test_mcp_fields_exist_with_the_old_switch_on_and_off(
 
 
 @pytest.mark.asyncio
-async def test_override_report_shows_the_value_in_force(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_override_report_shows_the_value_in_force(embedding: AsyncMock) -> None:
     await _register(embedding, "clsedit.vm.start", requires_approval=True)
     async with get_sessionmaker()() as session:
         session.add(
@@ -696,33 +655,6 @@ async def test_override_report_shows_the_value_in_force(
             )
         )
         await session.commit()
-    admin = _admin()
-    _switch_off(monkeypatch)
-    (row,) = await load_override_rows(admin, reduced_approval=True)
+    (row,) = await load_override_rows(_admin(), reduced_approval=True)
     assert row.requires_approval is False
     assert row.rule_ref is None
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings.cache_clear()
-    async with get_sessionmaker()() as session:
-        session.add(
-            TenantPolicy(
-                tenant_id=_TENANT,
-                document={
-                    "classifications": [
-                        {
-                            "match": {"op": "clsedit.vm.*"},
-                            "category": "compute",
-                            "always_wait": True,
-                        }
-                    ]
-                },
-                set_by_sub="fixture",
-            )
-        )
-        await session.commit()
-    assert await load_override_rows(admin, reduced_approval=True) == []
-    (row,) = await load_override_rows(admin, reduced_approval=False)
-    assert row.requires_approval is True
-    assert row.always_wait is True
-    assert row.category == "compute"
-    assert row.rule_ref == "tenant:classifications[0]"

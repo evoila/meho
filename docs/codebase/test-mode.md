@@ -29,8 +29,11 @@ Never turn test mode on for an install that reaches real systems.
   rights keeps its answer.
 - A delegated decision (an approve or reject whose reason ends with an
   `Instructed-by:` block) is allowed only while test mode is on.
-- Test mode replaces the old sandbox mode (`MEHO_SANDBOX_MODE`). Its code
-  is removed in later steps of release 0.50.
+- Test mode is the one switch for a test install. MEHO does not read the
+  variables of the old sandbox mode (`MEHO_SANDBOX_MODE`,
+  `MEHO_SANDBOX_MODE_CONFIRM`); the start writes a warning for each one
+  that is still set. The audit column `audit_log.sandbox_mode` records
+  whether test mode was on when the row was written.
 
 Where test mode shows:
 
@@ -58,7 +61,8 @@ All in `backend/src/meho_backplane/yolo_mode.py`:
 - `is_test_mode_robot(operator)`: true only when test mode is on, the
   robot login is set, and the login's `sub` is exactly that value.
 - `start_yolo_mode(settings)`: the start step (called from `main.py`,
-  right after the sandbox mode step). It refuses an empty robot login
+  right after the check of the removed install variables,
+  `check_removed_variables`). It refuses an empty robot login
   (`YoloModeConfigError`). With test mode on it writes the audit row and
   the warning line.
 - `TEST_MODE_BANNER`, `TEST_MODE_ROBOT_RULE` (`test_mode:robot_approval`),
@@ -112,7 +116,8 @@ a CLI command that approves names test mode.
 
 A start:
 
-1. `start_yolo_mode` runs after the sandbox mode step in the app start.
+1. `start_yolo_mode` runs after `check_removed_variables` in the app
+   start.
 2. Test mode off: nothing happens.
 3. Test mode on: an empty `YOLO_MODE_ROBOT_SUB` refuses the start. Else one
    audit row is committed (`path: test_mode.on`,

@@ -49,6 +49,7 @@ from meho_backplane.operations.service_grants import (
 from meho_backplane.policy.fixed_rules import FIXED_RULES
 from meho_backplane.policy.level import Step
 from meho_backplane.policy.stamp import take_rule
+from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import (
     TENANT,
     add_connector,
@@ -58,7 +59,6 @@ from tests._hard_to_undo_helpers import (
     start,
 )
 from tests._oidc_jwt_helpers import mint_token
-from tests._grant_rows import seed_grant_row
 from tests.approval_table import register_all_descriptors
 
 _PLAN = yaml.safe_load((Path(__file__).parent / "policy_plan" / "plan_tables.yaml").read_text())

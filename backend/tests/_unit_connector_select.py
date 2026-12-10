@@ -113,9 +113,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     # Audit row calls anywhere in the package.
     "tests/cross/test_audit_event_class.py",
     "tests/cross/test_audit_wrapper_cutover.py",
-    # Sandbox mode rules for every file in the package.
-    "tests/cross/test_sandbox_mode_audit_mark.py",
-    "tests/cross/test_sandbox_mode_boot.py",
+    # The test mode mark of audit rows, for every file in the package.
+    "tests/cross/test_audit_test_mode_mark.py",
     # One class name that must exist only once in the package.
     "tests/cross/test_gateway_assignment_api.py",
     # ``sudo`` command lines in every connector folder.
@@ -140,8 +139,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_op_classes.py",
     # Every login that the package's own code builds, also in connector folders.
     "tests/cross/test_in_code_logins_have_a_kind.py",
-    # Direct reads of the policy switches, read from every module in the package.
-    "tests/cross/test_custom_policy_switch.py",
+    # Names of removed install variables, read from every file in the package.
+    "tests/cross/test_removed_variables.py",
     # Imports of the new policy model, read from every module in the package.
     "tests/cross/test_policy_approvals_part.py",
     # Calls of the level code, read from every module in the package.

@@ -31,7 +31,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -112,14 +111,3 @@ def test_classify_flags_vendor_delete_action_names() -> None:
     assert destroy.grantable is False
     assert "vendor action name 'Destroy_Task'" in (destroy.ungrantable_reason or "")
     assert classify_subop_grantability("POST:/VirtualMachine/{moId}/Reset_Task").grantable is True
-
-
-def test_classify_vendor_delete_action_name_ignores_pattern_setting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The action-name sign holds when SERVICE_GRANT_DELETE_SHAPED_PATTERNS is changed."""
-    monkeypatch.setenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", "acme.custom.nuke")
-    get_settings.cache_clear()
-    assert (
-        classify_subop_grantability("POST:/VirtualMachine/{moId}/Destroy_Task").grantable is False
-    )

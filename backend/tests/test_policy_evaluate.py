@@ -78,19 +78,10 @@ def test_destructive_floor_names_itself() -> None:
     assert (decision.rule.source, decision.rule.rule_id) == ("floor", "destructive_waits")
 
 
-def test_no_grant_loosens_a_destructive_floor_outside_sandbox() -> None:
+def test_no_grant_loosens_a_destructive_floor() -> None:
     found = Lookups(standing_grant="g-1", run_approval="r-1")
     decision = evaluate(_asker("service"), _asked("destructive"), found)
     assert decision.verdict is Verdict.WAIT
-
-
-def test_a_sandbox_delete_grant_clears_a_service_destructive_wait() -> None:
-    found = Lookups(standing_grant="g-1", sandbox=True)
-    decision = evaluate(
-        _asker("service"), _asked("destructive", op_class=frozenset({"delete_shaped"})), found
-    )
-    assert decision.verdict is Verdict.RUN
-    assert decision.rule.rule_id == "sandbox_delete_grant"
 
 
 def test_an_agent_grant_never_lifts_the_token_floor() -> None:

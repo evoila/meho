@@ -1,0 +1,5 @@
+## Note
+MEHO no longer reads the install variable `MEHO_SANDBOX_MODE`: sandbox mode is gone, and MEHO no longer checks the stored mode at the start. Test mode (`YOLO_MODE` with `YOLO_MODE_ROBOT_SUB`) is the one switch for a test install. An install that still sets the variable starts and writes one warning. The audit column `sandbox_mode` keeps its name and now records whether test mode was on when the row was written. `targets.remove` needs the `tenant_admin` role for every caller.
+
+## Action
+Take `MEHO_SANDBOX_MODE` out of the install settings. On a test install, turn on test mode instead (Helm `config.yoloMode.enabled: true` and `config.yoloMode.robotSub`), see https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md. A report that reads `audit_log.sandbox_mode` now reads test mode.

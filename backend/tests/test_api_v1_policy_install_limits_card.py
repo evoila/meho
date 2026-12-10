@@ -4,12 +4,10 @@
 """The approval card of an install import, and the run after the click.
 
 * The card of a waiting import of the install's file shows the ``limits``
-  part of the plan (added, changed, removed), with any state of the
-  ``CUSTOM_POLICY`` switch. After the click the stored policy holds what the card
-  showed.
-* No card records the switch, also not in ``meho_approvals_get`` and
-  ``meho_approvals_list``. The run after the click stores the plan with the
-  old switch off and on.
+  part of the plan (added, changed, removed). After the click the stored
+  policy holds what the card showed.
+* No card records a switch, also not in ``meho_approvals_get`` and
+  ``meho_approvals_list``. The run after the click stores the plan.
 
 Every case asks with a token (``POST /api/v1/policy/import?scope=install``)
 and approves with a click in the web console
@@ -66,13 +64,8 @@ _REMOVED: Final[dict[str, Any]] = {
 }
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
-    if on:
-        monkeypatch.setenv("CUSTOM_POLICY", "true")
-    else:
-        monkeypatch.delenv("CUSTOM_POLICY", raising=False)
     get_settings.cache_clear()
 
 
@@ -154,7 +147,7 @@ async def test_the_card_shows_the_limits_part_that_the_run_stores(
     card_limits: dict[str, Any],
     after: Any,
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await setup_ops(embedding)
     if stored is not None:
         assert (await dispatch_apply(person("admin-a"), stored)).status == "ok"
@@ -170,15 +163,14 @@ async def test_the_card_shows_the_limits_part_that_the_run_stores(
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_the_card_shows_the_limits_section(
+async def test_the_card_of_an_edit_shows_the_limits_section(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await setup_ops(embedding)
     assert (await dispatch_apply(person("admin-a"), FILE_P + _DANGEROUS)).status == "ok"
-    _switch(monkeypatch, False)
     key = make_rsa_keypair("kid-card-off")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
@@ -204,23 +196,14 @@ _RELEASED_KEYS = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("scope", "on"),
-    [
-        pytest.param("tenant", False, id="15-tenant-off"),
-        pytest.param("install", False, id="16-install-off"),
-        pytest.param("install", True, id="17-install-on"),
-        pytest.param("tenant", True, id="18-tenant-on"),
-    ],
-)
+@pytest.mark.parametrize("scope", ["tenant", "install"])
 async def test_no_card_records_the_switch(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     scope: str,
-    on: bool,
 ) -> None:
-    _switch(monkeypatch, on)
+    _settings(monkeypatch)
     await setup_ops(embedding)
     key = make_rsa_keypair("kid-card-keys")
     with respx.mock as r:
@@ -246,26 +229,21 @@ async def test_no_card_records_the_switch(
 
 
 # ---------------------------------------------------------------------------
-# The run stores the plan with the old switch off and on
+# The run stores the plan
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "on", [pytest.param(True, id="7-and-22"), pytest.param(False, id="8-and-19")]
-)
-async def test_the_run_stores_the_plan_with_the_old_switch_off_and_on(
+async def test_the_run_stores_the_plan(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
-    on: bool,
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await setup_ops(embedding)
     assert (await dispatch_apply(person("admin-a"), FILE_P + _DANGEROUS)).status == "ok"
     revisions = await _revisions()
 
-    _switch(monkeypatch, on)
     key = make_rsa_keypair("kid-card-switch")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))

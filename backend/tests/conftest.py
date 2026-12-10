@@ -588,7 +588,7 @@ def _no_background_compare_write(
 ) -> None:
     """Drop the write of a policy compare result that would start in the background.
 
-    With ``CUSTOM_POLICY`` on, a page that asks "may this person approve?"
+    A test that calls the shadow run of the old policy evaluator
     starts that write on the request's event loop. A test client used
     without ``with client:`` closes that loop right after the request, and
     a write cut off in the close can keep the loop thread alive until the

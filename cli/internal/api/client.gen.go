@@ -2549,14 +2549,15 @@ type AuditClassCountsRequest struct {
 //     “Operator.name“ since G0.15-T3 #1212; HTTP-chassis rows remain
 //     None pending a separate fix to bind “name“ to contextvars in
 //     “verify_jwt_and_bind“.
-//   - “sandbox_mode“ ← “audit_log.sandbox_mode“ (the sandbox mark; #4622)
+//   - “sandbox_mode“ ← “audit_log.sandbox_mode“ (whether test mode was
+//     on; the column keeps its old name)
 //   - “actor_sub“ ← “audit_log.actor_sub“ (#5773): the agent that acted
 //     for the person in “principal_sub“, in a run the person started.
 //     “None“ when nobody acted for another login.
 //   - “actor_name“ — the agent's name, read from “actor_sub“
 //     (“agent:<name>“). “None“ when “actor_sub“ is not of that form.
-//   - “caller_kind“ ← “audit_log.caller_kind“ (the kind of caller,
-//     “CUSTOM_POLICY“). Left out of the answer when the row has none.
+//   - “caller_kind“ ← “audit_log.caller_kind“ (the kind of caller).
+//     Left out of the answer when the row has none.
 //   - “broadcast_event_id“ — v0.2 placeholder, always None (FK direction
 //     is reversed: “BroadcastEvent.audit_id“ points at the audit row).
 type AuditEntry struct {
@@ -7076,8 +7077,7 @@ type EventSourceUpdate struct {
 // ExplainApprovers The roles that may approve the request of the call, and the rule that says so.
 //
 // The list of the one approve rule and the role rules next to it, for a
-// second person who approves with a click in the web console
-// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+// second person who approves with a click in the web console. The
 // web console shows the same list for the same request.
 type ExplainApprovers struct {
 	// Reason Why `roles` is empty: the refusal the approve gives every person, or that the answer depends on the values of the call. Null when a role may approve.
@@ -7154,8 +7154,7 @@ type ExplainStoredRequest struct {
 	// Approvers The roles that may approve the request of the call, and the rule that says so.
 	//
 	// The list of the one approve rule and the role rules next to it, for a
-	// second person who approves with a click in the web console
-	// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+	// second person who approves with a click in the web console. The
 	// web console shows the same list for the same request.
 	Approvers   ExplainApprovers `json:"approvers"`
 	ConnectorId string           `json:"connector_id"`
@@ -9499,8 +9498,7 @@ type PolicyExplainResponse struct {
 	// Approvers The roles that may approve the request of the call, and the rule that says so.
 	//
 	// The list of the one approve rule and the role rules next to it, for a
-	// second person who approves with a click in the web console
-	// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+	// second person who approves with a click in the web console. The
 	// web console shows the same list for the same request.
 	Approvers *ExplainApprovers `json:"approvers,omitempty"`
 
@@ -9764,7 +9762,7 @@ type PreviewOperationBody_Target struct {
 // target-resolution or rate-limit envelope adds (“duration_ms“,
 // “retry_after_seconds“, ...) on the wire unchanged.
 type PreviewOperationResponse struct {
-	// Approvers Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the login groups that may approve the call when policy_verdict is needs-approval; empty otherwise.
+	// Approvers Always null: the preview does not list who may approve. `meho policy explain` shows the roles that may approve a call.
 	Approvers *[]string `json:"approvers"`
 
 	// ConnectorId The connector the preview resolved against. May differ from the requested id when a sibling catalog serves the target.
@@ -9791,7 +9789,7 @@ type PreviewOperationResponse struct {
 	// PolicyReason The policy gate's reason for the verdict; null when it gives none (a person's call that runs at once).
 	PolicyReason *string `json:"policy_reason"`
 
-	// PolicyRule Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the rule the policy evaluator matched ({source, rule_id, text, decided}). decided is false: today's checks decide. Null when the evaluator failed.
+	// PolicyRule Always null: the preview names no policy rule. `meho policy explain` shows the rule of a call.
 	PolicyRule *map[string]interface{} `json:"policy_rule"`
 
 	// PolicyVerdict Three-state verdict returned by the permission resolver.

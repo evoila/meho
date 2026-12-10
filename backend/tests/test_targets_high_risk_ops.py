@@ -86,8 +86,8 @@ from meho_backplane.operations.role_floors import has_requester_check, role_floo
 from meho_backplane.operations.service_grants import cover_refusal_by_level
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.high_risk import is_high_risk
+from tests._grant_rows import seed_grant_row
 from tests._people_behind_helpers import give_known_person
-from tests._sandbox_mode_helpers import seed_grant_row
 from tests._secret_reason import assert_no_trace, made_up_key
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE

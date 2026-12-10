@@ -141,27 +141,27 @@ class AuditEntry(BaseModel):
     * ``id`` ← ``audit_log.id``
     * ``ts`` ← ``audit_log.occurred_at``
     * ``tenant_id`` ← ``audit_log.tenant_id``
-    * ``tenant_name`` ← LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``
-      (#5238). ``None`` when the tenant row is gone; show ``tenant_id`` then.
+    * ``tenant_name`` ← LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``.
+      ``None`` when the tenant row is gone; show ``tenant_id`` then.
     * ``principal_sub`` ← ``audit_log.operator_sub``
     * ``target_id`` ← ``audit_log.target_id``
     * ``target_name`` ← LEFT JOIN ``targets.name`` ON ``audit_log.target_id``
     * ``method`` / ``path`` / ``status_code`` / ``request_id`` / ``duration_ms``
       / ``payload`` ← columns of the same name
     * ``op_id`` / ``op_class`` / ``result_status`` — computed at query time
-    * ``parent_audit_id`` ← ``audit_log.parent_audit_id`` (lineage; #398)
-    * ``agent_session_id`` ← ``audit_log.agent_session_id`` (MCP session; #1009)
+    * ``parent_audit_id`` ← ``audit_log.parent_audit_id`` (lineage)
+    * ``agent_session_id`` ← ``audit_log.agent_session_id`` (MCP session)
     * ``work_ref`` ← ``audit_log.work_ref`` (external change-ticket reference;
-      work_ref I1-T1 #1655). NULL until a bind source lands (I1-T2); the flat
+      work_ref I1-T1). NULL until a bind source lands (I1-T2); the flat
       ``work_ref`` filter on :class:`AuditQueryFilters` takes the whole id (see its field).
     * ``principal_name`` ← ``payload['principal_name']`` when set. The MCP
       audit-write helper (``write_mcp_audit_row``) populates it from
-      ``Operator.name`` since G0.15-T3 #1212; HTTP-chassis rows remain
+      ``Operator.name`` since G0.15-T3; HTTP-chassis rows remain
       None pending a separate fix to bind ``name`` to contextvars in
       ``verify_jwt_and_bind``.
     * ``sandbox_mode`` ← ``audit_log.sandbox_mode`` (whether test mode was
       on; the column keeps its old name)
-    * ``actor_sub`` ← ``audit_log.actor_sub`` (#5773): the agent that acted
+    * ``actor_sub`` ← ``audit_log.actor_sub``: the agent that acted
       for the person in ``principal_sub``, in a run the person started.
       ``None`` when nobody acted for another login.
     * ``actor_name`` — the agent's name, read from ``actor_sub``

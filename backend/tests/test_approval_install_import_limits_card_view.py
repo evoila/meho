@@ -1,15 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Every view of an install import card shows the outer limit with any state of ``CUSTOM_POLICY``.
+"""Every view of an install import card shows the outer limit.
 
 A platform admin asks with a token for an install import that changes the
-outer limit. The card holds the ``limits`` part of the diff and no record
-of the switch. Read with the old switch off or on, every view shows the
-card as stored: REST get and list, ``meho_approvals_get`` and
+outer limit. The card holds the ``limits`` part of the diff. Every view
+shows the card as stored: REST get and list, ``meho_approvals_get`` and
 ``meho_approvals_list``, and the console detail page, bell panel and list.
-A card asked with the switch off reads as stored in every view, with the
-switch off and on.
+A card of an import that leaves the limit as it is also reads as stored in
+every view.
 """
 
 from __future__ import annotations
@@ -68,13 +67,8 @@ _READERS = [
 ]
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
-    if on:
-        monkeypatch.setenv("CUSTOM_POLICY", "true")
-    else:
-        monkeypatch.delenv("CUSTOM_POLICY", raising=False)
     get_settings.cache_clear()
 
 
@@ -114,10 +108,10 @@ async def _console(client: TestClient, key: Any, request_id: uuid.UUID) -> dict[
     return pages
 
 
-async def _limits_asked_with_the_switch_on(
+async def _limits_asked(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, key: Any
 ) -> tuple[uuid.UUID, dict[str, Any]]:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await setup_ops(embedding)
     assert (await dispatch_apply(person("admin-a"), _DANGEROUS)).status == "ok"
     request_id, stored = await _ask(client, key, _CAUTION)
@@ -130,16 +124,15 @@ async def _limits_asked_with_the_switch_on(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("who", _READERS)
-async def test_read_with_the_switch_off_every_view_shows_the_limits_part(
+async def test_every_view_shows_the_limits_part(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     as_reader: Any,
     who: Operator,
 ) -> None:
-    key = make_rsa_keypair("kid-limits-view-off")
-    request_id, stored = await _limits_asked_with_the_switch_on(client, embedding, monkeypatch, key)
-    _switch(monkeypatch, False)
+    key = make_rsa_keypair("kid-limits-view")
+    request_id, stored = await _limits_asked(client, embedding, monkeypatch, key)
     as_reader(who)
     cards = _views(client, request_id)
     pages = await _console(client, key, request_id)
@@ -155,46 +148,17 @@ async def test_read_with_the_switch_off_every_view_shows_the_limits_part(
 
 
 @pytest.mark.asyncio
-async def test_read_with_the_switch_off_and_on_every_view_shows_the_stored_card(
+async def test_a_card_that_keeps_the_limit_reads_as_stored_in_every_view(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     as_reader: Any,
 ) -> None:
-    key = make_rsa_keypair("kid-limits-view-on")
-    request_id, stored = await _limits_asked_with_the_switch_on(client, embedding, monkeypatch, key)
-    _switch(monkeypatch, False)
-    as_reader(PLATFORM_ADMIN)
-    off = _views(client, request_id)
-    off_pages = await _console(client, key, request_id)
-    _switch(monkeypatch, True)
-    on = _views(client, request_id)
-    on_pages = await _console(client, key, request_id)
-
-    for card in [*off, *on]:
-        assert card == stored
-    assert "planned_with_custom_policy" not in off_pages["detail"].text
-    assert "planned_with_custom_policy" not in on_pages["detail"].text
-    assert _LIMIT_KEY in off_pages["detail"].text
-    assert _LIMIT_KEY in on_pages["detail"].text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("on_at_read", [False, True], ids=["read-off", "read-on"])
-async def test_a_card_asked_with_the_switch_off_reads_as_stored_in_every_view(
-    client: TestClient,
-    embedding: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    as_reader: Any,
-    on_at_read: bool,
-) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await setup_ops(embedding)
     assert (await dispatch_apply(person("admin-a"), _DANGEROUS)).status == "ok"
-    _switch(monkeypatch, False)
-    key = make_rsa_keypair("kid-limits-view-asked-off")
+    key = make_rsa_keypair("kid-limits-view-edit")
     request_id, stored = await _ask(client, key, _EDIT)
-    _switch(monkeypatch, on_at_read)
     as_reader(PLATFORM_ADMIN)
     cards = _views(client, request_id)
     pages = await _console(client, key, request_id)

@@ -45,14 +45,13 @@ place to approve. On the command line you can approve too, after a fresh
 sign-in (see [Approve on the command line](#approve-on-the-command-line)).
 AI tools and agents never approve. Approve and reject have no MCP tool.
 
-!!! note "No break-glass switch since release 0.50"
+!!! note "One approve rule, no break-glass switch"
 
-    One approve rule decides who may approve. The switch
-    `APPROVAL_ALLOW_SELF_APPROVAL`
-    no longer changes who may approve, and the Helm chart no longer has
-    the key `config.approvalAllowSelfApproval`. An Operator approves their own
-    `safe`, `caution` and `dangerous` change; an Admin also their own
-    `destructive` change.
+    One approve rule decides who may approve. MEHO does not read the
+    install variable `APPROVAL_ALLOW_SELF_APPROVAL`: when it is still set,
+    MEHO writes a warning at start. The Helm chart has no key for it. An
+    Operator approves their own `safe`, `caution` and `dangerous` change;
+    an Admin also their own `destructive` change.
 
 This guide also covers the case where **you are the only operator.** A
 solo deploy still has to be able to make changes that wait. This page
@@ -519,12 +518,12 @@ file with an `approvals.levels` entry. A stricter role does not ask for
 a second person: a person who has that role, for example an Admin, can
 still approve their own request.
 
-### No break-glass flag since release 0.50
+### No break-glass flag
 
-The flag `APPROVAL_ALLOW_SELF_APPROVAL` no longer changes who may approve,
-and the Helm chart no longer has the key
-`config.approvalAllowSelfApproval`. The
-approve rule above lets one person approve their own change.
+MEHO does not read the install variable `APPROVAL_ALLOW_SELF_APPROVAL`,
+and the Helm chart has no key for it. The approve rule above lets one
+person approve their own change. Take the variable out of your install
+settings: MEHO writes a warning at each start while it is set.
 
 ## A segregated approver
 
@@ -589,12 +588,15 @@ written to the audit log. Concretely:
   `GET /api/v1/approvals/{id}/result`. Only the caller that started the
   delete can read that result.
 
-## Sandbox mode: one exception, for disposable test systems only
+## No delete grant
 
-Since release 0.50, MEHO makes no delete grant, also in sandbox mode. At
-the first start of 0.50, every delete grant ended. A delete waits by its
-risk level, like every other call. For a test install, use test mode
-(below).
+MEHO makes no delete grant. A delete waits by its risk level, like every
+other call, and no standing grant covers a `destructive` call. MEHO does
+not read the install variables of the old sandbox mode
+(`MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM`,
+`MEHO_SANDBOX_DELETE_GRANTS_FROM_API`): take them out of your install
+settings, MEHO writes a warning at each start while one is set. For a
+test install, use test mode (below).
 
 ## Test mode: one switch for a test install
 
@@ -646,9 +648,7 @@ How you see that test mode is on:
 - Each start writes one `test_mode.on` audit row and one warning log line.
 
 To turn test mode off, set `config.yoloMode.enabled: false` and restart.
-Nothing is stored, so you can turn it on again the same way. Test mode
-replaces the sandbox mode described above, which goes away in this
-release.
+Nothing is stored, so you can turn it on again the same way.
 
 ## Proving who approved
 

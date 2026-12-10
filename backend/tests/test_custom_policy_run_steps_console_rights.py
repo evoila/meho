@@ -12,8 +12,8 @@ realm) or a platform Admin approves that step in the web console
 it, and reaches the change of rights through the step gate and as a child
 call, against a stand-in of the identity system.
 
-In both states of ``CUSTOM_POLICY``, the change waits for its own
-approval, and nothing is written to the identity system.
+The change waits for its own approval, and nothing is written to the
+identity system.
 
 All names and values are made up.
 """
@@ -82,7 +82,7 @@ class _Outcome:
     write_sent: bool
 
 
-#: In both switch states: the change waits for its own approval and nothing is written.
+#: The change waits for its own approval and nothing is written.
 _ON = _Outcome(waits=True, write_sent=False)
 
 
@@ -242,7 +242,6 @@ _ADMINS = pytest.mark.parametrize(
 
 
 @_ADMINS
-@pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
 @pytest.mark.parametrize("child", [False, True], ids=["step", "child-call"])
 @pytest.mark.usefixtures("keycloak")
 async def test_an_admin_s_console_approval_of_the_run_does_not_run_the_change_of_rights(
@@ -250,10 +249,8 @@ async def test_an_admin_s_console_approval_of_the_run_does_not_run_the_change_of
     session: AsyncSession,
     admin: Operator,
     login_realm: bool,
-    on: bool,
     child: bool,
 ) -> None:
-    c.switch(monkeypatch, on=on)
     c.console_env(monkeypatch)
     monkeypatch.setattr(_LOGIN_REALMS, lambda: {_REALM} if login_realm else {"other-realm"})
     run_op, handler = (_CHILD_RUN, "rights_child_run") if child else (_STEP_RUN, "rights_step_run")

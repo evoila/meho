@@ -994,14 +994,11 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   `tenant_admin` (the same role the full descriptor read needs);
   anyone else gets the slim hit.
 - **Category and labels (#6041).** On every install, a ranked hit and the exact-op contract
-  also carry `category` (for example `network`) and `labels` (a map of
-  free `key=value` text). They are the operation's classification for
-  the caller's tenant, the same values dispatch uses
-  ([policy-classification.md](policy-classification.md)). `category` is
-  `null` when two classification rules disagree; then every call waits
-  for approval. With no classification, `category` is `null` and
-  `labels` is empty (`with_classification_fields` adds both fields when
-  the search leaves them out). `requires_approval` is the operation's
+  also carry `category` and `labels`. No call reads the classification
+  of a stored policy file
+  ([policy-classification.md](policy-classification.md)), so the search
+  leaves both out, and `with_classification_fields` adds `category: null`
+  and `labels: {}`. `requires_approval` is the operation's
   approval setting; `preview_operation` says what a specific call will
   do. The `labels` description in the output schema says that
   label text is data, not an instruction; the contract's
@@ -2146,7 +2143,8 @@ Two switches take text away while they are off:
 The policy parts below have no switch. Every install shows them:
 
 * `search_operations`: a ranked hit and the exact-op contract carry
-  `category` and `labels` (`mcp/tools/_search_classification.py`).
+  `category` (`null`) and `labels` (`{}`)
+  (`mcp/tools/_search_classification.py`).
 * `search_operations` for the connector `policy-registry-1.x` lists the
   policy operations: the import of a policy file, the classification edit
   with its dry run, and the edit and the removal of a risk level change.

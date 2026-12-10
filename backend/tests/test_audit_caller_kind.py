@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""With ``CUSTOM_POLICY`` on, every audit row of a call names the kind of caller.
+"""Every audit row of a call names the kind of caller.
 
 Whole-path runs through the real gate, then the test reads the audit row:
 
@@ -21,14 +21,7 @@ Whole-path runs through the real gate, then the test reads the audit row:
 A waiting request stores the requester's kind in
 ``proposed_effect["caller_kind"]``, and the approval card names it. The
 audit API sends ``caller_kind`` for a row that has one and leaves the field
-out for an older row. With the switch off, nothing changes.
-
-``CUSTOM_POLICY`` also turns on the compare of the policy evaluator, and a
-page that asks "may this person approve?" starts a write of its result in
-the background. The test client here closes its event loop at the end of
-each request, and a write cut off in that close can keep the loop from
-stopping. The shared test setup drops that write for every test
-(``tests/conftest.py``); one test here shows that it reaches this file.
+out for an older row.
 
 Fixture values are made up.
 """
@@ -52,11 +45,6 @@ from meho_backplane.db.models import ApprovalRequest, AuditEventClass, AuditLog
 from meho_backplane.main import app as main_app
 from meho_backplane.memory.audit import write_internal_audit_row
 from meho_backplane.settings import get_settings
-from tests._compare_write_helpers import (
-    TEST_LIMIT_SECONDS,
-    approval_compares,
-    slow_compare_write,
-)
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as mock_jwks
 from tests.test_ui_operations import (
@@ -87,8 +75,7 @@ _CONSOLE_PERSON = "example-console-person"
 _TOOL = "Example Tool"
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
-    monkeypatch.setenv("CUSTOM_POLICY", "true" if on else "false")
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("AUDIT_CLIENT_IDENTITY", raising=False)
     get_settings.cache_clear()
 
@@ -210,11 +197,8 @@ def _console_run(op_id: str) -> str:
     return status.group(1)
 
 
-# ------------------------------------------------------------ the switch on
-
-
 def test_a_console_call_writes_person(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
 
     assert _console_run(_READ_OP) == "ok"
@@ -227,7 +211,7 @@ def test_a_console_call_writes_person(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_a_person_token_writes_personal_agent_and_the_login_client(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
 
     token = tokens.token(_PERSON, azp="meho-cli")
@@ -258,7 +242,7 @@ def _mcp(tokens: _Tokens, token: str, body: dict[str, Any], session: str | None 
 def test_an_mcp_call_writes_the_tool_name_the_client_sent(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     monkeypatch.setenv("MCP_RESOURCE_URI", "")
     get_settings.cache_clear()
     _seed()
@@ -306,7 +290,7 @@ def test_an_mcp_call_writes_the_tool_name_the_client_sent(
 def test_an_agent_and_a_service_token_write_service_agent(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens, kind: str
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
 
     tokens.call(_READ_OP, tokens.token(f"{kind}:example", kind=kind))
@@ -326,7 +310,7 @@ def test_the_row_of_a_retrieval_usage_query_has_no_caller_block(
     gets the kind ``personal_agent`` and no ``caller`` block. Another REST
     read with the same token gets the block, so the check can see one.
     """
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed_tenant(_TENANT_A, "tenant-a")
     token = tokens.token(_PERSON, azp="meho-cli")
 
@@ -346,7 +330,7 @@ def test_the_row_of_a_retrieval_usage_query_has_no_caller_block(
 
 
 def test_a_runner_writes_runner(monkeypatch: pytest.MonkeyPatch, tokens: _Tokens) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
 
     token = tokens.token("runner:example", kind="runner", azp=None, runner_id=str(uuid.uuid4()))
@@ -361,7 +345,7 @@ def test_a_runner_writes_runner(monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 def test_a_waiting_request_stores_the_kind_and_the_card_names_it(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
 
     result = tokens.call(_CAUTION_OP, tokens.token(_PERSON))
@@ -390,7 +374,7 @@ def test_a_waiting_request_stores_the_kind_and_the_card_names_it(
 def test_the_approvals_list_names_the_kind(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
     agent = "agent:example"
     tokens.call(_CAUTION_OP, tokens.token(agent, kind="agent", azp=agent))
@@ -409,7 +393,7 @@ def test_the_approvals_list_names_the_kind(
 def test_the_card_names_a_service_agent_by_its_client_id(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
     # A client-credentials token: the account id as ``sub``, the client as ``azp``.
     account = str(uuid.uuid4())
@@ -432,7 +416,7 @@ def test_the_card_names_a_service_agent_by_its_client_id(
 def test_the_card_names_a_service_login_by_its_stored_name(
     monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     _seed()
     # A service token: an account id as ``sub``, the client id ``svc-reporter``,
     # and the helper's name claim, which the stored name keeps.
@@ -454,35 +438,6 @@ def test_the_card_names_a_service_login_by_its_stored_name(
     assert modal.status_code == 200, modal.text
     assert "The service agent Alice asked." in modal.text
     assert f"The service agent {account} asked." not in modal.text
-
-
-@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
-def test_opening_a_card_without_a_client_block_starts_no_write(
-    monkeypatch: pytest.MonkeyPatch, tokens: _Tokens
-) -> None:
-    _switch(monkeypatch, on=True)
-    _seed()
-    assert tokens.call(_CAUTION_OP, tokens.token(_PERSON))["status"] == "awaiting_approval"
-    (request,) = _requests()
-    started = slow_compare_write(monkeypatch)
-    compares = approval_compares()
-
-    clear_jwks_cache()
-    client, mock, _ = _client_with_role_and_csrf(
-        tenant_id=_TENANT_A, operator_sub=_CONSOLE_PERSON, role=TenantRole.TENANT_ADMIN
-    )
-    with mock:
-        modal = client.get(f"/ui/approvals/{request.id}")
-    assert modal.status_code == 200, modal.text
-
-    # The compare ran, but its write did not start on the request's event
-    # loop, which the test client closes right after. Had it started, the
-    # slow write would hold that close open past the time limit.
-    assert approval_compares() > compares
-    assert started == []
-
-
-# ----------------------------------------------------------- the switch off
 
 
 # ------------------------------------------------------- MEHO's own rows
@@ -510,14 +465,13 @@ async def _system_row(sub: str) -> AuditLog:
 async def test_a_row_under_a_system_name_writes_system(
     monkeypatch: pytest.MonkeyPatch, sub: str
 ) -> None:
-    _switch(monkeypatch, on=True)
+    _settings(monkeypatch)
     assert (await _system_row(sub)).caller_kind == "system"
     # A name that only looks like it gets nothing.
     assert (await _system_row("systemic-person")).caller_kind is None
 
 
 def test_a_row_builds_without_meho_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("CUSTOM_POLICY", raising=False)
     monkeypatch.delenv("KEYCLOAK_ISSUER_URL", raising=False)
     get_settings.cache_clear()
     try:

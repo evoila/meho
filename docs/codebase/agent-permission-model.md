@@ -609,11 +609,11 @@ a `result_status="pending"` filter, so a waiting call is not counted as `ok`.
 
 ### Shadow mode of the policy evaluator
 
-Since release 0.50, `policy_gate` runs no shadow: it decides with
-`decide_call`. For an agent the
-evaluator reads the matching grant through `matched_grant` (the same row
-match as `resolve_verdict`, before any ceiling) and applies the ceilings
-itself. See [policy-evaluator.md](policy-evaluator.md).
+The old policy evaluator and its shadow never run: `policy_gate` decides
+with `decide_call`, and no product code calls the shadow. In its code, for
+an agent the evaluator reads the matching grant through `matched_grant`
+(the same row match as `resolve_verdict`, before any ceiling) and applies
+the ceilings itself. See [policy-evaluator.md](policy-evaluator.md).
 
 ## The kind of caller (`auth/caller_kind.py`)
 

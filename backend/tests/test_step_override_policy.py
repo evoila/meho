@@ -11,8 +11,8 @@ call, at the step gate and in the step preview:
 * an override with ``requires_approval: true`` makes the step wait;
 * an override that raises the risk level gives the step the same verdict
   and the same risk level on its approval request as the direct call;
-* this holds for a person, an agent and a service login, for an install
-  and a tenant override row, and with the policy switches off or on;
+* this holds for a person, an agent and a service login, and for an
+  install and a tenant override row;
 * the approval of the whole run covers a step the override raised to
   ``dangerous``, but not a step the override gives the approval flag;
 * with no override row, the step keeps its declared values.
@@ -61,12 +61,6 @@ _CALL: dict[str, Any] = {"connector_id": _CONNECTOR, "op_id": _OP, "params": {}}
 
 _LEVELS = ("safe", "caution", "dangerous", "destructive")
 
-#: ``(POLICY_CLASSIFICATION, POLICY_APPROVER_ROUTING)``.
-_SWITCHES = pytest.mark.parametrize(
-    ("classification", "routing"),
-    [(False, False), (True, False), (True, True)],
-    ids=["switches-off", "classification-on", "both-on"],
-)
 _SCOPES = pytest.mark.parametrize("scope", ["install", "tenant"])
 _CALLERS = pytest.mark.parametrize("caller", ["person", "agent", "service"])
 
@@ -85,12 +79,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _step_lists() -> Iterator[None]:
     with own_step_lists():
         yield
-
-
-def _switches(monkeypatch: pytest.MonkeyPatch, *, classification: bool, routing: bool) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true" if classification else "false")
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true" if routing else "false")
-    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -184,17 +172,12 @@ async def _direct_and_step(caller: str) -> tuple[str, str | None]:
 
 @_CALLERS
 @_SCOPES
-@_SWITCHES
 @pytest.mark.asyncio
 async def test_an_override_approval_flag_makes_the_step_wait_like_a_direct_call(
     embedding: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
     caller: str,
     scope: str,
-    classification: bool,
-    routing: bool,
 ) -> None:
-    _switches(monkeypatch, classification=classification, routing=routing)
     await _register(embedding)
     await _override(scope, requires_approval=True)
 
@@ -207,17 +190,12 @@ async def test_an_override_approval_flag_makes_the_step_wait_like_a_direct_call(
 
 @_CALLERS
 @_SCOPES
-@_SWITCHES
 @pytest.mark.asyncio
 async def test_an_override_risk_level_gives_the_step_the_verdict_of_a_direct_call(
     embedding: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
     caller: str,
     scope: str,
-    classification: bool,
-    routing: bool,
 ) -> None:
-    _switches(monkeypatch, classification=classification, routing=routing)
     await _register(embedding)
     await _override(scope, safety_level="dangerous")
 
@@ -417,23 +395,16 @@ def _descriptor(level: str, *, requires_approval: bool) -> EndpointDescriptor:
 
 @pytest.mark.parametrize("level", _LEVELS)
 @pytest.mark.parametrize("requires_approval", [False, True])
-@_SWITCHES
 @pytest.mark.asyncio
 async def test_without_an_override_the_step_keeps_its_declared_values(
-    monkeypatch: pytest.MonkeyPatch,
     level: str,
     requires_approval: bool,
-    classification: bool,
-    routing: bool,
 ) -> None:
-    _switches(monkeypatch, classification=classification, routing=routing)
     step = _descriptor(level, requires_approval=requires_approval)
 
     await apply_step_policy(tenant_id=_TENANT, step=step)
 
-    # The classification makes a destructive step wait, as it does without this change.
-    expected_approval = requires_approval or (classification and level == "destructive")
-    assert (step.safety_level, step.requires_approval) == (level, expected_approval)
+    assert (step.safety_level, step.requires_approval) == (level, requires_approval)
     for caller in ("person", "agent", "service"):
         verdict, _ = await policy_gate(
             operator=_operator(caller),

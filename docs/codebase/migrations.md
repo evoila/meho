@@ -627,7 +627,9 @@ and new builds run side by side during an update. The stored mode in
 and writes audit rows against the newer schema; its rows carry the mark
 `false`. The current build makes no delete grant and reads or writes
 neither `sandbox_delete_grant` nor `sandbox_mode_state`. Its audit column
-`audit_log.sandbox_mode` records whether test mode (`YOLO_MODE`) was on.
+`audit_log.sandbox_mode` records whether test mode (`YOLO_MODE`) was on,
+in the rows it writes. No database step changes a stored row, so a row
+written by an older release still says whether sandbox mode was on.
 
 Migration `0122` adds `operation_catalog_state`: one row that names the
 release whose start last wrote the built-in operation rows. The start

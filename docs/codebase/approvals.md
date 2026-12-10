@@ -7223,7 +7223,8 @@ MEHO makes, reads, renews and uses no delete grant, on every install. A
 `sandbox_delete_grant` stays in the database as data; nothing reads it.
 Test mode (`YOLO_MODE`, see [test-mode.md](test-mode.md)) is the one
 switch for a test install. The audit column `audit_log.sandbox_mode`
-records whether test mode was on when the row was written. Details:
+records whether test mode was on when the row was written (rows written
+since release 0.50; an older row says whether sandbox mode was on). Details:
 [service-principal-grants.md](service-principal-grants.md).
 
 ## The approval table

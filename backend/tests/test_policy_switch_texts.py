@@ -8,6 +8,8 @@ to turn one on.
 
 The texts about the stored "always wait" mark of a classification entry
 promise no wait: they name ``approvals.operations`` of the policy file.
+
+The audit guide says both meanings of the audit field ``sandbox_mode``.
 """
 
 from __future__ import annotations
@@ -131,3 +133,19 @@ def test_the_classify_help_puts_the_note_into_the_long_text() -> None:
     source = _read(_CLASSIFY_GO)
     assert "alwaysWaitNote + " in source
     assert 'Short: "Set the category or labels of operations' in source
+
+
+# ---------------------------------------------------------------------------
+# The audit field ``sandbox_mode``: the guide says both meanings
+# ---------------------------------------------------------------------------
+
+
+def test_the_audit_guide_says_both_meanings_of_the_sandbox_mode_field() -> None:
+    """A row of an older release holds sandbox mode, a new row holds test mode."""
+    guide = _read("docs-site/guides/audit-forensics.md")
+    (line,) = [row for row in guide.splitlines() if row.startswith("| `sandbox_mode` |")]
+    assert "A row written since release 0.50" in line
+    assert "test mode (`YOLO_MODE`)" in line
+    assert "A row written by an older release" in line
+    assert "the old sandbox mode was on" in line
+    assert "The upgrade changes no stored row" in line

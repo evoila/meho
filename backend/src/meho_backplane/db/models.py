@@ -825,7 +825,9 @@ def _stamp_audit_sandbox_mode(_mapper: object, _connection: object, row: AuditLo
     """The one default for ``audit_log.sandbox_mode``: whether test mode is on.
 
     The column keeps its name; it records test mode
-    (:func:`~meho_backplane.yolo_mode.yolo_mode_active`). Runs for every
+    (:func:`~meho_backplane.yolo_mode.yolo_mode_active`) in every row
+    written from now on. A row that an older release wrote keeps its
+    value: whether the old sandbox mode was on. Runs for every
     ``AuditLog`` row the ORM inserts. A writer that set the
     mark itself keeps its value (none does today; the writer inventory
     test checks that).

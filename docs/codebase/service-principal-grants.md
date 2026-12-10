@@ -677,7 +677,9 @@ Sandbox mode and delete grants are gone. On every install:
   Admin who approves it.
 - The audit column `audit_log.sandbox_mode` records whether test mode
   (`YOLO_MODE`, see [test-mode.md](test-mode.md)) was on when the row was
-  written. Test mode is the one switch for a test install.
+  written. This holds for rows written since release 0.50. A row written
+  by an older release keeps its value: whether the old sandbox mode was
+  on. Test mode is the one switch for a test install.
 - MEHO does not read the install variables `MEHO_SANDBOX_MODE`,
   `MEHO_SANDBOX_MODE_CONFIRM` and `MEHO_SANDBOX_DELETE_GRANTS_FROM_API`;
   the start writes a warning for each one that is still set

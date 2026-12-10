@@ -159,8 +159,10 @@ class AuditEntry(BaseModel):
       ``Operator.name`` since G0.15-T3; HTTP-chassis rows remain
       None pending a separate fix to bind ``name`` to contextvars in
       ``verify_jwt_and_bind``.
-    * ``sandbox_mode`` ← ``audit_log.sandbox_mode`` (whether test mode was
-      on; the column keeps its old name)
+    * ``sandbox_mode`` ← ``audit_log.sandbox_mode`` (the column keeps its
+      old name). A row written since release 0.50: whether test mode was
+      on. A row written by an older release: whether the old sandbox mode
+      was on.
     * ``actor_sub`` ← ``audit_log.actor_sub``: the agent that acted
       for the person in ``principal_sub``, in a run the person started.
       ``None`` when nobody acted for another login.
@@ -213,8 +215,10 @@ class AuditEntry(BaseModel):
     # existed read as ``legacy_request``.
     event_class: str
     # Whether test mode (``YOLO_MODE``) was on when the instance wrote the row
-    # (#4622), from the real ``audit_log.sandbox_mode`` column. Rows
-    # written before the column existed read as ``False``.
+    # (#4622), from the real ``audit_log.sandbox_mode`` column. A row that
+    # a release before 0.50 wrote holds whether the old sandbox mode was
+    # on; no stored row is changed. Rows written before the column existed
+    # read as ``False``.
     sandbox_mode: bool
     # The agent that acted for the person in ``principal_sub`` (#5773), from
     # the real ``audit_log.actor_sub`` column, and the agent's name from it.

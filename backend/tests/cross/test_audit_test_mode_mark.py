@@ -206,6 +206,37 @@ async def test_row_written_without_the_column_reads_false(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+async def test_a_row_of_an_older_release_keeps_its_sandbox_mode_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older release wrote ``true`` for sandbox mode, with test mode off.
+
+    No stored row is changed. So the audit answer still shows ``true`` for
+    that row, and it does not mean test mode. The audit guide says both
+    meanings (``test_policy_switch_texts.py`` checks the guide).
+    """
+    _test_mode(monkeypatch, None)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            text(
+                "INSERT INTO audit_log (id, occurred_at, operator_sub, tenant_id, method, path, "
+                "status_code, payload, event_class, sandbox_mode) VALUES (:id, :now, "
+                "'older-release', :tenant, 'GET', '/y', 200, '{}', 'operation_execution', true)"
+            ),
+            {"id": uuid.uuid4().hex, "now": datetime.now(UTC), "tenant": _TENANT.hex},
+        )
+        session.add(_row("this-release"))
+        await session.commit()
+    assert await _marks() == {"older-release": True, "this-release": False}
+    async with get_sessionmaker()() as session:
+        result = await query_audit(AuditQueryFilters(), tenant_id=_TENANT, session=session)
+    assert {entry.principal_sub: entry.sandbox_mode for entry in result.rows} == {
+        "older-release": True,
+        "this-release": False,
+    }
+
+
+@pytest.mark.asyncio
 async def test_audit_answers_show_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each audit answer carries the mark of its row (#5312).
 

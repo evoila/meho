@@ -33,7 +33,10 @@ Never turn test mode on for an install that reaches real systems.
   variables of the old sandbox mode (`MEHO_SANDBOX_MODE`,
   `MEHO_SANDBOX_MODE_CONFIRM`); the start writes a warning for each one
   that is still set. The audit column `audit_log.sandbox_mode` records
-  whether test mode was on when the row was written.
+  whether test mode was on when the row was written. This holds for rows
+  written since release 0.50. A row written by an older release keeps its
+  value (whether the old sandbox mode was on), so it says nothing about
+  test mode.
 
 Where test mode shows:
 

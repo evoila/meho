@@ -367,6 +367,131 @@ async def test_no_approvals_read_shows_the_recorded_profile(
 
 
 # ---------------------------------------------------------------------------
+# Two sessions of one login with different profiles do not share a request
+# ---------------------------------------------------------------------------
+
+_RETRY_KEYS = pytest.mark.parametrize(
+    "retry_key", [None, "retry-key-1"], ids=["repeated-call", "retry-key"]
+)
+
+
+@pytest.fixture
+def _same_call_reuse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repeated call gets the request that already waits for the same call."""
+    monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "true")
+    get_settings.cache_clear()
+
+
+async def _ask_in_session(
+    login: Operator, profile: str | None, retry_key: str | None
+) -> tuple[uuid.UUID, bool]:
+    """*login* sends the call in a session of *profile*: the request id, and if it is reused."""
+    session = login.model_copy(update={"mcp_tool_profile": profile})
+    await give_known_person(session)
+    args = dict(_ARGS) if retry_key is None else {**_ARGS, "idempotency_key": retry_key}
+    call = await call_operation(session, args)
+    assert call["status"] == "awaiting_approval", call
+    reused = call["extras"].get("approval_request_reused") is True
+    return uuid.UUID(str(call["extras"]["approval_request_id"])), reused
+
+
+@_ASKERS
+@_RETRY_KEYS
+@pytest.mark.parametrize(
+    ("first", "second"), [(None, _PROFILE), (_PROFILE, None)], ids=["none-then-limited", "reverse"]
+)
+@pytest.mark.usefixtures("_same_call_reuse")
+async def test_sessions_with_different_profiles_get_two_requests(
+    kind: PrincipalKind, retry_key: str | None, first: str | None, second: str | None
+) -> None:
+    """The same call of the same login, once with no profile and once with a limited one."""
+    tenant_id, _ = await _seed()
+    login = _asker(tenant_id, kind)
+
+    first_id, _ = await _ask_in_session(login, first, retry_key)
+    second_id, reused = await _ask_in_session(login, second, retry_key)
+
+    assert second_id != first_id
+    assert not reused
+    assert (await _record_of(first_id))[MCP_PROFILE_KEY] == first
+    assert (await _record_of(second_id))[MCP_PROFILE_KEY] == second
+
+
+@_RETRY_KEYS
+@pytest.mark.parametrize("profile", [None, _PROFILE], ids=["no-profile", "limited"])
+@pytest.mark.usefixtures("_same_call_reuse")
+async def test_the_same_session_profile_gets_the_waiting_request_back(
+    retry_key: str | None, profile: str | None
+) -> None:
+    """The control: with the same profile on both calls, the login gets one request."""
+    tenant_id, _ = await _seed()
+    login = _asker(tenant_id, PrincipalKind.SERVICE)
+
+    first_id, _ = await _ask_in_session(login, profile, retry_key)
+    second_id, _ = await _ask_in_session(login, profile, retry_key)
+
+    assert second_id == first_id
+
+
+@_RETRY_KEYS
+@pytest.mark.usefixtures("_same_call_reuse")
+async def test_a_third_call_gets_the_request_of_its_own_profile_back(
+    retry_key: str | None,
+) -> None:
+    """Each session finds its own request again, also after the other one asked."""
+    tenant_id, _ = await _seed()
+    login = _asker(tenant_id, PrincipalKind.SERVICE)
+    open_id, _ = await _ask_in_session(login, None, retry_key)
+    limited_id, _ = await _ask_in_session(login, _PROFILE, retry_key)
+
+    assert (await _ask_in_session(login, _PROFILE, retry_key))[0] == limited_id
+    assert (await _ask_in_session(login, None, retry_key))[0] == open_id
+
+
+@_RETRY_KEYS
+@pytest.mark.usefixtures("_same_call_reuse")
+async def test_each_request_runs_with_the_view_of_its_own_session(retry_key: str | None) -> None:
+    """The target moves outside the limited profile: only the request of that session sees none."""
+    tenant_id, target_id = await _seed()
+    admin = _console_admin(tenant_id)
+    login = _asker(tenant_id, PrincipalKind.SERVICE)
+    open_id, _ = await _ask_in_session(login, None, retry_key)
+    limited_id, _ = await _ask_in_session(login, _PROFILE, retry_key)
+    await _prefer(target_id, _OUTSIDE)
+
+    limited = await resume_dispatch_after_approval(
+        operator=admin, request=await _approve(limited_id, admin)
+    )
+    assert limited.status == "denied", limited
+    assert limited.extras["error_code"] == "target_gone_since_approval"
+    assert _SENT == []
+
+    unlimited = await resume_dispatch_after_approval(
+        operator=admin, request=await _approve(open_id, admin)
+    )
+    assert unlimited.status == "ok", unlimited
+    assert _SENT == [_TARGET]
+
+
+@_RETRY_KEYS
+@pytest.mark.usefixtures("_same_call_reuse")
+async def test_a_request_with_no_recorded_profile_is_not_given_back(
+    retry_key: str | None,
+) -> None:
+    """Such a request does not run, so the same call gets a new request that can."""
+    tenant_id, _ = await _seed()
+    login = _asker(tenant_id, PrincipalKind.SERVICE)
+    old_id, _ = await _ask_in_session(login, None, retry_key)
+    await _forget_the_profile(old_id)
+
+    new_id, reused = await _ask_in_session(login, None, retry_key)
+
+    assert new_id != old_id
+    assert not reused
+    assert (await _record_of(new_id))[MCP_PROFILE_KEY] is None
+
+
+# ---------------------------------------------------------------------------
 # A person approves in the web console
 # ---------------------------------------------------------------------------
 
@@ -571,7 +696,16 @@ async def test_a_recorded_profile_that_the_install_no_longer_has_hides_the_targe
 
 @pytest.mark.parametrize(
     "stored",
-    [7, ["fence-rest-only"], {"name": "fence-rest-only"}, "", " ", "Fence-Rest-Only", "a b", "x" * 64],
+    [
+        7,
+        ["fence-rest-only"],
+        {"name": "fence-rest-only"},
+        "",
+        " ",
+        "Fence-Rest-Only",
+        "a b",
+        "x" * 64,
+    ],
     ids=["number", "list", "map", "empty", "blank", "upper-case", "with-space", "too-long"],
 )
 async def test_a_recorded_profile_that_cannot_be_a_profile_name_does_not_run(stored: Any) -> None:

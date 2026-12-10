@@ -1163,9 +1163,14 @@ class _Asker:
     *kind* is the kind of login, *people* the casefolded subs of the people
     behind it (:func:`behind_subs`, the compare of the self-approval rule),
     *reveal_secret* the choice to reveal secret values, *act* the acting
-    agent (``principal_act``, ``None`` for a call with none) and *run_id*
-    the agent run (``None`` for a call outside a run). A waiting request is
-    given back to a call only when all five are the same.
+    agent (``principal_act``, ``None`` for a call with none), *run_id*
+    the agent run (``None`` for a call outside a run) and *profile* the MCP
+    profile of the session (``None`` for a session with none). A waiting
+    request is given back to a call only when all six are the same.
+
+    The run of a request looks at targets with the profile the request
+    records. So two sessions of one login with different profiles never
+    share a request (:func:`_records_profile`).
     """
 
     kind: str | None
@@ -1173,16 +1178,35 @@ class _Asker:
     reveal_secret: bool
     act: str | None
     run_id: uuid.UUID | None
+    profile: str | None
 
     def asked(self, request: ApprovalRequest) -> bool:
-        """True when *request* was asked by the same login, people, choice, agent and run."""
+        """True when *request* was asked the same way: all six values are the same."""
         return (
             request.principal_kind == self.kind
             and bool(request.reveal_secret) == self.reveal_secret
             and behind_subs(request.people_behind) == self.people
             and request.principal_act == self.act
             and request.run_id == self.run_id
+            and _records_profile(request, self.profile)
         )
+
+
+def _records_profile(request: ApprovalRequest, profile: str | None) -> bool:
+    """True when *request* records *profile* as the MCP profile of the session that asked.
+
+    Read from the record of who asked (:func:`requester_of`), the record the
+    run of the request uses. A request with no such record, or whose record
+    holds no profile (made before the profile was recorded), is the request
+    of no session: a call never gets it back.
+    """
+    from meho_backplane.operations.secondary_target_policy import MCP_PROFILE_KEY
+
+    record = requester_of(request).subject
+    if record is None or MCP_PROFILE_KEY not in record:
+        return False
+    recorded: object = record[MCP_PROFILE_KEY]
+    return recorded == profile
 
 
 async def _key_holders(
@@ -1243,7 +1267,8 @@ async def _find_idempotent_request(
 
     A request of :func:`_key_holders` counts only when *asker* asked it: the
     same kind of login, the same people behind the login, the same choice
-    to reveal secret values, the same acting agent and the same agent run
+    to reveal secret values, the same acting agent, the same agent run and
+    the same MCP profile of the session
     (:meth:`_Asker.asked`). A request asked otherwise is not returned, so
     the call gets its own request.
     """
@@ -1428,6 +1453,22 @@ async def _reuse_for_key_retry(
     return reused
 
 
+def _session_profile(operator: Operator, requester: ResumeRequester | None) -> str | None:
+    """The MCP profile the new request will record for the session that asked.
+
+    *operator*'s own profile, or for a request made for an earlier requester
+    the profile of that requester's record (``None`` when it holds none).
+    The same value :func:`_with_requester_record` stores, so the compare of
+    :class:`_Asker` and the stored request never differ.
+    """
+    from meho_backplane.operations.secondary_target_policy import MCP_PROFILE_KEY
+
+    if requester is None:
+        return operator.mcp_tool_profile
+    recorded = (requester.subject or {}).get(MCP_PROFILE_KEY)
+    return recorded if isinstance(recorded, str) else None
+
+
 def _is_composite_step() -> bool:
     """True when this call is a step a multi-step operation sent through ``dispatch_child``."""
     from meho_backplane.operations.composite import COMPOSITE_DEPTH_TOP_LEVEL, composite_depth_var
@@ -1500,7 +1541,8 @@ async def _find_same_call_pending_request(
     never counts either. The match
     is the same as for a retry key: same operation, connector, target, params,
     ``preview_hash`` and ``work_ref``, plus the same *asker*: the kind of
-    login, the people behind it and the ``reveal_secret`` choice
+    login, the people behind it, the ``reveal_secret`` choice and the MCP
+    profile of the session
     (:class:`_Asker`). The approval checks read only the kind and the list
     stored on the request. The acting agent (*principal_act*, ``None`` for a
     direct call) must be the same too.
@@ -2174,7 +2216,8 @@ async def create_pending_request(
             ``approved`` request with this key, and that request was asked
             the same way as this call (:class:`_Asker`: the kind of login,
             the people behind it, the ``reveal_secret`` choice, the acting
-            agent and the agent run), that request is returned instead of
+            agent, the agent run and the MCP profile of the session), that
+            request is returned instead of
             a new one, with no new request row. Otherwise the call gets its
             own request, and the key is kept for it in
             ``approval_request_key``. When
@@ -2270,7 +2313,14 @@ async def create_pending_request(
     principal_act: str | None = resolve_actor_sub()
     if requester is not None:
         principal_act = requester.act
-    asker = _Asker(principal_kind, behind_subs(people_behind), reveal_secret, principal_act, run_id)
+    asker = _Asker(
+        principal_kind,
+        behind_subs(people_behind),
+        reveal_secret,
+        principal_act,
+        run_id,
+        _session_profile(operator, requester),
+    )
 
     if idempotency_key is not None:
         await _take_idempotency_key_lock(

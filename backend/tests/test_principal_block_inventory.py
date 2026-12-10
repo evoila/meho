@@ -219,6 +219,10 @@ async def _register(op_id: str, embedding: AsyncMock) -> None:
             when_to_use=None,
             tags=["read-only"],
             safety_level="safe",
+            # A declared read, as the real step is: the operation has no write step.
+            effect="read",
+            changes_rights=False,
+            credential="none",
             embedding_service=embedding,
         )
     await register_source_adapters(embedding_service=embedding)

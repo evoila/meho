@@ -4,11 +4,13 @@
 """One approval of a multi-step operation covers the steps on its card, end to end.
 
 A service login starts a made-up multi-step operation through the real
-dispatch. The whole run waits once, at the level of its highest declared
-step. A person approves it, and the run goes on: each step through the step
-gate, and one child call through ``dispatch_child``. The approve table of
-the policy plan (``tests/policy_plan/plan_tables.yaml``) gives the answer of
-each role at each card level:
+dispatch. The whole run waits once. Its card says ``dangerous``, also when
+its highest declared step is stored at ``caution``: a run with a write step
+counts at least as ``dangerous``. A person approves it, and the run goes
+on: each step through the step gate, and one child call through
+``dispatch_child``. The approve table of the policy plan
+(``tests/policy_plan/plan_tables.yaml``) gives the answer of each role for a
+``dangerous`` card:
 
 * a person who may approve the card: every step on the card and the child
   call run once, and no second request is stored;
@@ -56,7 +58,7 @@ from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, TenantPolicy
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.operations import _preview, dispatch, governed_subops
+from meho_backplane.operations import _preview, declared_effects, dispatch, governed_subops
 from meho_backplane.operations._errors import READ_SCOPE_DENIED_CODE
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
@@ -72,7 +74,6 @@ from meho_backplane.operations.composite import (
     composite_depth_var,
     run_governed_subop,
 )
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX
 from meho_backplane.operations.service_read_scope_schemas import (
@@ -85,6 +86,7 @@ from meho_backplane.policy.document import document_of, parse_policy_file
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
 from tests._people_behind_helpers import give_known_person, give_service_a_known_person
+from tests._step_lists import declare_steps
 from tests._targets_helpers import _insert_target
 
 _RUN = "vault.composite.card_grid"
@@ -99,8 +101,10 @@ _ROLES = {
     "Admin": TenantRole.TENANT_ADMIN,
 }
 _NOT_ON_THE_CARD = f"{WAIT_REASON_PREFIX} (not_on_the_approval_card)"
-#: The rule on the child call's row in the run after the approval, by card level. The
-#: child is judged as the service login that asked, so at either level it goes ahead
+#: The level on the card of a run with a write step.
+_CARD = "dangerous"
+#: The rule on the child call's row in the run after the approval, by the child's level.
+#: The child is judged as the service login that asked, so at either level it goes ahead
 #: under the approval.
 _CHILD_RULE = {"caution": "gate:run", "dangerous": "gate:run"}
 
@@ -173,9 +177,7 @@ async def _register(
 ) -> None:
     """The run declares its steps up to *card* and the child, each stored at its level."""
     steps = [_STEP["caution"]] + ([_STEP["dangerous"]] if card == "dangerous" else [])
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (*steps, _CHILD))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (*steps, _CHILD))
     await h.register_child(stub)
     await register_typed_operation(
         product="vault",
@@ -197,7 +199,10 @@ async def _register(
 
 
 async def _register_safe_run(session: AsyncSession, stub: AsyncMock) -> None:
-    """The run and its one declared step, the ``safe`` child: the run itself runs at once."""
+    """The run and its one declared step, the ``safe`` child: the run itself runs at once.
+
+    The child is a declared read, so the run has no write step on its list.
+    """
     await h.register_child(stub)
     await register_typed_operation(
         product="vault",
@@ -210,6 +215,9 @@ async def _register_safe_run(session: AsyncSession, stub: AsyncMock) -> None:
         parameter_schema={"type": "object"},
         when_to_use=None,
         safety_level="safe",
+        effect="read",
+        changes_rights=False,
+        credential="none",
         embedding_service=stub,
     )
     await h.register_composite(session, _RUN, "card_grid", module=__name__)
@@ -268,19 +276,24 @@ async def _request_row(request: ApprovalRequest) -> AuditLog:
 
 
 def _cells() -> list[Any]:
-    """The approve table cells for a card at ``caution`` or ``dangerous``, any agent's request."""
+    """Each role and each highest step level, with the approve table cell of the card.
+
+    The card of a run with a write step says ``dangerous``, so the cell is
+    the one of a ``dangerous`` request of any agent.
+    """
     cells = []
     for row in load_plan()["approve"]:
-        if row["role"] in _ROLES and row["level"] in _STEP:
+        if row["role"] in _ROLES and row["level"] == _CARD:
             yes = row["any_agent"] == "yes"
-            cells.append(
+            cells += [
                 pytest.param(
                     row["role"],
-                    row["level"],
+                    highest,
                     yes,
-                    id=f"{row['role']}-{row['level']}-{'runs' if yes else 'refused'}",
+                    id=f"{row['role']}-{highest}-step-{'runs' if yes else 'refused'}",
                 )
-            )
+                for highest in _STEP
+            ]
     return cells
 
 
@@ -303,7 +316,7 @@ async def test_one_approval_runs_every_step_on_the_card_once(
     if card == "dangerous":
         steps.append(_step(_STEP["dangerous"], "dangerous"))
     request = await _start(steps)
-    assert request.proposed_effect["safety_level"] == card
+    assert request.proposed_effect["safety_level"] == _CARD
     row = await _request_row(request)
     assert row.policy_rule == "model:waits_for_person"
     assert row.caller_kind == "service_agent"
@@ -376,12 +389,8 @@ async def test_a_step_declared_after_the_approval_waits(
     await _register(monkeypatch, session, stub_embedding_service, "dangerous")
     request = await _start([_step(_STEP["caution"], "caution"), _step(_OFF, "dangerous")])
     await h.store_step_rows(_CONNECTOR, (_OFF,), level="dangerous")
-    surface = governed_subops._REGISTRY[_RUN]
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        _RUN,
-        GovernedSubopSurface(_CONNECTOR, (*surface.sub_op_ids, _OFF)),
-    )
+    [surface] = governed_subops._REGISTRY[_RUN].values()
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (*surface.sub_op_ids, _OFF))
 
     await _off_card_waits(request, _OFF)
 
@@ -413,9 +422,7 @@ async def test_a_step_s_own_approval_covers_only_the_call_the_person_saw(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
     """The run itself runs at once; its undeclared step waits, then runs once for vm-a only."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub_embedding_service)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
     await give_service_a_known_person(h.TENANT_ID, _SERVICE)
@@ -450,9 +457,7 @@ async def test_a_step_s_own_approval_covers_its_call_once(
     connector_id: str,
 ) -> None:
     """The same call again, on the same or another connector, waits for its own approval."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub_embedding_service)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
     await give_service_a_known_person(h.TENANT_ID, _SERVICE)
@@ -521,9 +526,7 @@ async def _approved_step_resumed(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock
 ) -> Any:
     """The step waits on its own, an Admin approves it, and the run goes on as set."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub)
     async with get_sessionmaker()() as s, s.begin():
         await s.execute(
@@ -628,9 +631,12 @@ async def test_a_step_s_own_approval_covers_one_call_and_a_later_call_waits_agai
     The step waits for its own approval: an Operator's approval covers no rise
     to ``dangerous``. An Admin approves that one call, and it runs once. A
     second call of the same step, with the same connector, target and params,
-    waits again for its own approval.
+    waits again for its own approval. The step and the child are declared
+    reads, so the run has no write step on its list and its card is ``caution``.
     """
     await _register(monkeypatch, session, stub_embedding_service, "caution")
+    for op_id in (_STEP["caution"], _CHILD):
+        monkeypatch.setitem(declared_effects._READS, (_CONNECTOR, op_id), True)
     raised = _step(_STEP["caution"], "dangerous")
     request = await _start([raised, raised])
     assert request.proposed_effect["safety_level"] == "caution"
@@ -689,9 +695,7 @@ async def _approved_step(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock
 ) -> ApprovalRequest:
     """The run itself runs at once; its undeclared step waits, and an Admin approves it."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
     await give_service_a_known_person(h.TENANT_ID, _SERVICE)
@@ -838,9 +842,7 @@ async def _approved_step_request(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock
 ) -> ApprovalRequest:
     """The run of a service login runs at once; its step waits on its own; an Admin approves it."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub)
     async with get_sessionmaker()() as s, s.begin():
         await s.execute(
@@ -943,7 +945,10 @@ async def host_step_run(
 
 
 async def _register_host_run(session: AsyncSession, stub: AsyncMock) -> None:
-    """The run on the ``hostbox`` product, and its one declared ``safe`` step."""
+    """The run on the ``hostbox`` product, and its one declared ``safe`` step.
+
+    The step is a declared read, so the run has no write step on its list.
+    """
     register_connector_v2(product="hostbox", version="", impl_id="", cls=h.NoOpVaultConnector)
     await register_typed_operation(
         product="hostbox",
@@ -956,6 +961,9 @@ async def _register_host_run(session: AsyncSession, stub: AsyncMock) -> None:
         parameter_schema={"type": "object"},
         when_to_use=None,
         safety_level="safe",
+        effect="read",
+        changes_rights=False,
+        credential="none",
         embedding_service=stub,
     )
     run = (
@@ -1056,11 +1064,7 @@ async def test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_t
     """
     from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
 
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        _HOST_RUN,
-        GovernedSubopSurface(_HOST_CONNECTOR, (_HOST_CHILD,)),
-    )
+    declare_steps(monkeypatch, _HOST_RUN, _HOST_CONNECTOR, (_HOST_CHILD,))
     await _register_safe_run(session, stub_embedding_service)
     await _register_host_run(session, stub_embedding_service)
     for name in ("box-a", "box-b"):
@@ -1213,9 +1217,7 @@ async def test_a_root_shell_step_waits_in_a_hosted_agent_run_with_no_approval(
     root shell mark is judged as the agent, so it waits for a person.
     """
     monkeypatch.setattr(op_classes, "_ROOT_SHELL", {*op_classes._ROOT_SHELL, _OFF})
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub_embedding_service)
     person = h.operator(sub="person-hosted-1")
     await give_known_person(person)

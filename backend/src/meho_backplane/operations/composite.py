@@ -795,8 +795,7 @@ def _warn_if_step_not_declared(step_op_id: str) -> None:
     if composite_ctx is None:
         return
     composite_op_id = composite_ctx[0]
-    surface = governed_subops_for(composite_op_id)
-    if surface is not None and step_op_id in surface.sub_op_ids:
+    if any(step_op_id in surface.sub_op_ids for surface in governed_subops_for(composite_op_id)):
         return
     _log.warning(
         "composite_step_not_declared",
@@ -1160,8 +1159,9 @@ async def _gate_subop(
     # ``get_dispatch_child`` above and ``_handle_needs_approval`` in the
     # dispatcher.
     from meho_backplane.agent.invoke import current_agent_run_id_var
+    from meho_backplane.auth.delegation import resolve_actor_sub
     from meho_backplane.db.engine import get_sessionmaker
-    from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+    from meho_backplane.db.models import PermissionVerdict
     from meho_backplane.op_classes import hidden_stored_param_refusal
     from meho_backplane.operations._audit import policy_decision_var, policy_rule_var
     from meho_backplane.operations._errors import (
@@ -1170,7 +1170,6 @@ async def _gate_subop(
         result_composite_resume_state_missing,
         result_denied,
     )
-    from meho_backplane.operations._lookup import parse_connector_id
     from meho_backplane.operations._park_check import park_check_refusal
     from meho_backplane.operations._validate import (
         compute_audit_params_hash,
@@ -1187,8 +1186,8 @@ async def _gate_subop(
     from meho_backplane.operations.approved_run_rights import (
         REQUESTER_RECORD_MISSING,
         approved_step_refusal_now,
-        step_check_level,
     )
+    from meho_backplane.operations.decide_call import machine_call
     from meho_backplane.operations.dispatcher import (
         HANDOFF_KEY_MISSING_REASON,
         _audit_denied_and_return,
@@ -1197,20 +1196,14 @@ async def _gate_subop(
         _preflight_denied_refusal,
         stamp_card_levels,
     )
-    from meho_backplane.operations.op_policy import apply_step_policy
-    from meho_backplane.operations.run_step_rules import (
-        highest_level,
-        run_step_wait_reason,
-        step_rule_rows,
-    )
+    from meho_backplane.operations.run_step_rules import highest_level, run_step_wait_reason
     from meho_backplane.operations.secondary_target_policy import act_binding, run_step_caller
     from meho_backplane.operations.service_grants import _sandbox_delete_exception
-    from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
+    from meho_backplane.operations.step_level import step_check
     from meho_backplane.policy.stamp import take_rule
 
     started = time.monotonic()
     _warn_if_step_not_declared(op_id)
-    product, version, impl_id = parse_connector_id(connector_id)
     # The hash this step's audit rows carry (secret-named values left out).
     # A parked step stores the full approval hash instead (below).
     params_hash = compute_audit_params_hash(params)
@@ -1255,27 +1248,31 @@ async def _gate_subop(
             duration_ms=(time.monotonic() - started) * 1000.0,
         )
 
-    # An in-memory descriptor carrying only the policy-relevant fields.
-    # Never added to a session — it exists solely to feed ``policy_gate``
-    # the sub-op's declared governance, exactly as a persisted descriptor
-    # would for a ``dispatch()`` call.
-    descriptor = EndpointDescriptor(
-        product=product,
-        version=version,
-        impl_id=impl_id,
-        op_id=op_id,
-        source_kind="composite",
-        safety_level=safety_level,
-        requires_approval=requires_approval,
-        parameter_schema={},
-    )
-    # The override rows of the step's operation and a classification entry
-    # can raise the step's level or make it wait, the same as for a called
-    # operation. Only the step's group key is read from a stored row; the
-    # step runs without one.
-    await apply_step_policy(tenant_id=operator.tenant_id, step=descriptor)
-    # Some params make a step wait for a person, as for a called operation.
-    raise_descriptor_for_params(descriptor, params)
+    # The one check of a step: an in-memory descriptor with the step's
+    # declared governance (never added to a session), the override rows and
+    # the classification of the step's operation, the rules of the params,
+    # the rows the step rule reads and the level in force. The level in
+    # force of the parent operation counts the step with the same function,
+    # so its approval card shows the level this gate checks. The step is
+    # checked as the one it is judged as (below): in a run after a person's
+    # approval, the one who asked for the run.
+    caller = run_step_caller(operator)
+    judged, judged_act = (operator, None) if isinstance(caller, str) else caller
+    with act_binding(judged_act):
+        check = await step_check(
+            operator.tenant_id,
+            connector_id,
+            op_id,
+            target,
+            machine=machine_call(judged, resolve_actor_sub()),
+            declared=(safety_level, requires_approval),
+            params=params,
+        )
+    descriptor, rule_rows = check.row, check.rule_rows
+    # The one level of this step, from the shared check to the decision: the
+    # highest of the step's rows and its level in force. The policy gate
+    # decides with it, and its kept rule carries it to the approval card.
+    step_level = check.answer
 
     async def _refuse_step(text: str, code: str) -> OperationResult:
         policy_token = policy_decision_var.set(PermissionVerdict.DENY.value)
@@ -1296,10 +1293,8 @@ async def _gate_subop(
     # In a run after a person's approval, the step is judged as the one who
     # asked for the run, whoever pressed the button. With no readable record
     # of who asked, no step goes ahead, also not the approved step itself.
-    caller = run_step_caller(operator)
     if isinstance(caller, str):
         return await _refuse_step(caller, REQUESTER_RECORD_MISSING)
-    judged, judged_act = caller
 
     if cleared:
         # The approved step is checked again, as a single call is: its risk
@@ -1314,22 +1309,18 @@ async def _gate_subop(
             descriptor=descriptor,
             connector_id=connector_id,
             target=target,
-            level_rows=await step_rule_rows(descriptor, operator.tenant_id),
+            level_rows=rule_rows,
             params=params,
         )
         if step_refusal is None:
             return _GoAhead.PERSON
         return await _refuse_step(step_refusal.text, step_refusal.code)
 
-    # The rows the step rule reads: with CUSTOM_POLICY on, a copy for each
-    # stored row of the step's operation; with it off, the step's row.
-    rule_rows = await step_rule_rows(descriptor, operator.tenant_id)
     # #4622: the step's params reach the gate so a delete grant (sandbox
     # mode) can store the step's proposed effect on its grant-use row. No
     # preview hash: a ``destructive`` step stays refused under any grant.
-    # In a run after an approval, the gate decides at the level of the step
-    # check: the level in force, at least the highest level of the step's
-    # rows. In any other run the gate works the level out itself.
+    # In every run the gate decides at the one level of this step
+    # (``step_level``).
     with act_binding(judged_act):
         verdict, reason = await policy_gate(
             operator=judged,
@@ -1337,13 +1328,7 @@ async def _gate_subop(
             target=target,
             connector_id=connector_id,
             params=params,
-            level=(
-                await step_check_level(
-                    descriptor, rule_rows, judged, target, params, acting=judged_act is not None
-                )
-                if runs_after_approval()
-                else None
-            ),
+            level=step_level,
         )
         step_rule = take_rule()
         # The reason MEHO stores when a step of a run after an approval waits

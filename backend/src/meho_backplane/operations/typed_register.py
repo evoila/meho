@@ -158,6 +158,7 @@ from meho_backplane.operations._left_out import (
     publish_left_out_ops,
     without_written_keys,
 )
+from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations.attribute_rules import LEVELS, OperationFacts
 from meho_backplane.operations.built_in_check_upgrade import restore_built_in_check_defaults
 from meho_backplane.operations.caller_address import (
@@ -1974,7 +1975,7 @@ async def register_typed_operation(
     ):
         return
     record_declared_effect(
-        f"{impl_id}-{version}",
+        connector_key(product, version, impl_id),
         op_id,
         effect,
         changes_rights=changes_rights,
@@ -2273,7 +2274,7 @@ async def register_composite_operation(
     ):
         return
     record_declared_effect(
-        f"{impl_id}-{version}",
+        connector_key(product, version, impl_id),
         op_id,
         effect,
         changes_rights=changes_rights,

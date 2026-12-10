@@ -139,10 +139,10 @@ def declared_calls(descriptor: EndpointDescriptor) -> tuple[str, list[Call]] | N
     ``DispatchChild``). So the table counts each declared call on a high-risk
     target: the highest level the call can have.
     """
-    surface = governed_subops_for(descriptor.op_id)
-    if surface is None:
+    lists = governed_subops_for(descriptor.op_id)
+    if not lists:
         return None
-    return surface.connector_id, [(op_id, True) for op_id in surface.sub_op_ids]
+    return lists[0].connector_id, [(op_id, True) for s in lists for op_id in s.sub_op_ids]
 
 
 def steps_of_calls(

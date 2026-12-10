@@ -50,8 +50,7 @@ def test_register_dedups_and_lookup() -> None:
         connector_id="x-rest-1.0",
         sub_op_ids=("POST:/a", "POST:/b", "POST:/a"),
     )
-    surface = governed_subops_for("x.composite.foo")
-    assert surface is not None
+    [surface] = governed_subops_for("x.composite.foo")
     assert surface.connector_id == "x-rest-1.0"
     assert surface.sub_op_ids == ("POST:/a", "POST:/b")
 
@@ -61,7 +60,7 @@ def test_register_empty_is_noop() -> None:
     register_governed_subops(
         composite_op_id="x.composite.bare", connector_id="x-1.0", sub_op_ids=()
     )
-    assert governed_subops_for("x.composite.bare") is None
+    assert governed_subops_for("x.composite.bare") == ()
 
 
 def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
@@ -72,7 +71,7 @@ def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
     kept = governed_subops_for("x.composite.kept")
 
     with own_step_lists():
-        assert governed_subops_for("x.composite.kept") is None
+        assert governed_subops_for("x.composite.kept") == ()
         register_governed_subops(
             composite_op_id="x.composite.own", connector_id="x-1.0", sub_op_ids=("POST:/b",)
         )

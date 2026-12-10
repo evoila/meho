@@ -62,7 +62,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app
-from meho_backplane.operations import governed_subops, reset_dispatcher_caches
+from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._preview_steps import preview_step_verdict
 from meho_backplane.operations._validate import policy_gate
@@ -96,6 +96,7 @@ from tests._oidc_jwt_helpers import (
     mock_discovery_and_jwks,
     public_jwks,
 )
+from tests._step_lists import declare_steps
 
 _CONNECTOR = "keycloak-admin-26.x"
 _MCP = "https://testserver/mcp"
@@ -476,11 +477,7 @@ async def test_the_pre_check_of_a_step_says_both_realm_cases_in_one_line(
     in ``master``.
     """
     del keycloak
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        _ONBOARD,
-        governed_subops.GovernedSubopSurface(connector_id=_CONNECTOR, sub_op_ids=(_STEP,)),
-    )
+    declare_steps(monkeypatch, _ONBOARD, _CONNECTOR, (_STEP,))
     for realm in ("normal_realm", "master"):
         await _seed_target(f"kc-{realm.replace('_', '-')}", _REALMS[realm][0], lowered=True)
     ordinary, master = await _target("kc-normal-realm"), await _target("kc-master")
@@ -683,11 +680,7 @@ async def test_a_check_with_no_params_says_both_realm_cases_when_a_grant_would_c
     call with its params in the ordinary realm runs under the grant.
     """
     del keycloak
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        _ONBOARD,
-        governed_subops.GovernedSubopSurface(connector_id=_CONNECTOR, sub_op_ids=(_STEP,)),
-    )
+    declare_steps(monkeypatch, _ONBOARD, _CONNECTOR, (_STEP,))
     await _seed_target("kc-normal-realm", _REALMS["normal_realm"][0], lowered=True)
     ordinary = await _target("kc-normal-realm")
     await _seed_grant(_STEP, ordinary.id)

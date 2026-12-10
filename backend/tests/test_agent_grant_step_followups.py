@@ -30,7 +30,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, ApprovalRequest
-from meho_backplane.operations import _preview_steps, composite, dispatch
+from meho_backplane.operations import _preview_steps, composite, declared_effects, dispatch
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
@@ -373,9 +373,17 @@ async def _checks_an_unlisted_step(
     return {"ran": True}
 
 
-async def _register_step_checker(stub: AsyncMock, listed: tuple[str, ...]) -> None:
-    """A composite that checks ``_OTHER_STEP``; its list is *listed*."""
+async def _register_step_checker(
+    monkeypatch: pytest.MonkeyPatch, stub: AsyncMock, listed: tuple[str, ...]
+) -> None:
+    """A composite that checks ``_OTHER_STEP``; its list is *listed*.
+
+    The listed steps are declared reads, so the composite has no write step
+    and keeps its level ``safe``.
+    """
     _COMPOSITE_RUNS.clear()
+    for step in listed:
+        monkeypatch.setitem(declared_effects._READS, ("vault-1.x", step), True)
     register_connector_v2(product="vault", version="", impl_id="", cls=_NoOpVaultConnector)
     await register_composite_operation(
         product="vault",
@@ -405,7 +413,7 @@ async def _register_step_checker(stub: AsyncMock, listed: tuple[str, ...]) -> No
 async def test_a_step_not_on_the_list_logs_one_warning_and_goes_on(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, listed: tuple[str, ...]
 ) -> None:
-    await _register_step_checker(stub_embedding_service, listed)
+    await _register_step_checker(monkeypatch, stub_embedding_service, listed)
     spy = _log_spy(monkeypatch, composite)
 
     result = await _dispatch(_operator(PrincipalKind.USER), _UNDECLARED_OP)
@@ -420,7 +428,7 @@ async def test_a_step_not_on_the_list_logs_one_warning_and_goes_on(
 async def test_a_step_on_the_list_logs_no_warning(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
-    await _register_step_checker(stub_embedding_service, (_OTHER_STEP,))
+    await _register_step_checker(monkeypatch, stub_embedding_service, (_OTHER_STEP,))
     spy = _log_spy(monkeypatch, composite)
 
     result = await _dispatch(_operator(PrincipalKind.USER), _UNDECLARED_OP)

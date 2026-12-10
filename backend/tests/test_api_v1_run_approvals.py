@@ -358,6 +358,21 @@ def _store_a_policy_that_cannot_be_read() -> None:
     asyncio.run(_do())
 
 
+def _refused_turn_down_rules(run_approval_id: str) -> list[Any]:
+    """The rule each refused turn-down of *run_approval_id* names on its audit row."""
+
+    async def _do() -> list[Any]:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(AuditLog))).scalars().all()
+        return [
+            (row.payload or {}).get("approval_rule")
+            for row in rows
+            if row.status_code == 403 and f"{run_approval_id}/revoke" in (row.path or "")
+        ]
+
+    return asyncio.run(_do())
+
+
 def test_only_a_platform_admin_turns_down_a_run_while_the_stored_policy_cannot_be_read(
     client: TestClient, key: Any
 ) -> None:
@@ -373,6 +388,7 @@ def test_only_a_platform_admin_turns_down_a_run_while_the_stored_policy_cannot_b
     assert "approve:policy_not_readable" in admin.text
     assert "The stored policy of this tenant cannot be read" in admin.text
     assert _status(client, key, run_approval_id) == "pending"
+    assert _refused_turn_down_rules(run_approval_id) == ["approve:policy_not_readable"]
 
     platform_token = mint_token(
         key,

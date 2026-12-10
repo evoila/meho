@@ -462,6 +462,8 @@ async def _check_approve_rule(
         answer = may_approve(role, level, relation=relation, stricter=stricter)
         if not answer.yes:
             text = approve_rule_refusal(level, relation, stricter, answer.rule, decision=decision)
+            # The audit row of the refused decision names the rule.
+            structlog.contextvars.bind_contextvars(audit_approval_rule=answer.rule)
             raise RunApprovalGroupError(
                 f"approval_group_required: entries[{index}] ({entry.op_id!r}): {text}"
             )

@@ -398,6 +398,81 @@ def test_a_platform_admin_stores_a_readable_policy_and_every_decision_works_agai
     assert status_of(request_id) == "approved"
 
 
+def _preview_import(text: str) -> dict[str, Any]:
+    """The plan of a tenant import of *text* that a Platform Admin asks for, with no request."""
+    person = Approver("Platform Admin", sub="platform-person")
+    client = TestClient(app)
+    with person.signed_in():
+        response = client.post(
+            "/api/v1/policy/import",
+            params={"preview": "true"},
+            content=text.encode(),
+            headers={
+                "Authorization": f"Bearer {person.rest_token()}",
+                "Content-Type": "application/yaml",
+            },
+        )
+    assert response.status_code == 200, response.text
+    plan: dict[str, Any] = response.json()
+    return plan
+
+
+@pytest.mark.usefixtures("env")
+def test_a_file_with_the_same_hash_repairs_a_part_that_cannot_be_read() -> None:
+    _damage({"approvals": []})
+    _waiting_call(_READ_OP)
+
+    import_id = _import("tenant", "policy: v1\n")
+    applied = _run_as_platform_admin(import_id)
+
+    assert applied.status == "ok", applied
+    assert _call(_READ_OP).status == "ok"
+
+
+@pytest.mark.usefixtures("env")
+def test_the_plan_of_a_repair_names_the_calls_that_start_to_run_at_once() -> None:
+    _damage({"approvals": {"levels": "Admin"}})
+
+    plan = _preview_import("policy: v1\n")
+
+    assert any(plan["diff"]["runs_at_once"].values()), plan["diff"]
+
+
+@pytest.mark.usefixtures("env")
+def test_a_reader_with_the_approver_capability_is_refused_by_the_unreadable_policy_rule() -> None:
+    """The view of the right and the refused approve name the policy, not the group."""
+    from meho_backplane.operations.approval_queue import load_approve_policy
+    from meho_backplane.operations.approval_rights import approve_right
+
+    _damage(_DAMAGED["refused_by_the_model"])
+    request_id = _waiting_call(_READ_OP)
+    reader = Operator(
+        sub="reader-approver",
+        tenant_id=TENANT,
+        tenant_role=TenantRole.READ_ONLY,
+        approver=True,
+        raw_jwt="header.payload.signature",
+        web_session=True,
+    )
+
+    async def _do() -> tuple[Any, BaseException | None]:
+        async with get_sessionmaker()() as session:
+            request = await session.get(ApprovalRequest, request_id)
+            assert request is not None
+            right = approve_right(reader, request, policy=await load_approve_policy(TENANT))
+            try:
+                await approve_request(session, request_id, operator=reader)
+            except Exception as exc:
+                return right, exc
+        return right, None
+
+    right, refused = asyncio.run(_do())
+
+    assert (right.may_approve, right.reason.value) == (False, "policy_not_readable")
+    assert refused is not None and getattr(refused, "rule", None) == _NOT_READABLE_APPROVE
+    assert status_of(request_id) == "pending"
+
+
 # ---------------------------------------------------------------------------
 # Controls: a readable part and no part decide as before
 # ---------------------------------------------------------------------------
@@ -432,6 +507,8 @@ _READER_CALLERS: dict[tuple[str, str], str] = {
     ("ui/routes/policy/page.py", "_policy_page"): "shows the alert",
     ("operations/decide_call.py", "_inputs"): "the gate's op_rule: decide() waits",
     ("policy/model.py", "cells_of"): "Stricter.not_readable",
+    ("policy/service.py", "_not_readable"): "a repair of the part is a change",
+    ("policy/agent_rules_plan.py", "_approvals_change"): "a repair changes what runs at once",
 }
 
 

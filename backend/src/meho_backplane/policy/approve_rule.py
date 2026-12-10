@@ -107,11 +107,12 @@ def may_approve(
     role for *level* and the role for ``destructive``, each with the stricter
     entries.
     """
+    if stricter is not None and stricter.not_readable_in:
+        # A Platform Admin passes every stricter entry the part could hold;
+        # everybody else, a Reader too, is refused by this rule.
+        return ApproveAnswer(role == "Platform Admin", POLICY_NOT_READABLE_RULE)
     if role == "Reader":
         return ApproveAnswer(False, "approve:reader_never")
-    if stricter is not None and stricter.not_readable_in:
-        # A Platform Admin passes every stricter entry the part could hold.
-        return ApproveAnswer(role == "Platform Admin", POLICY_NOT_READABLE_RULE)
     if level not in LEVELS:
         level = "destructive"
     needed, rule = _needed_for(level, role, stricter)

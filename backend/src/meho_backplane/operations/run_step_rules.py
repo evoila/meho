@@ -97,6 +97,7 @@ _NEVER_COVERED_RULES: Final[dict[str, str]] = {
     "always_waits": "every_call_waits",
     "operation_waits": "every_call_waits",
     "protected_realm_waits": LOGIN_REALM_REASON,
+    "policy_not_readable_waits": "every_call_waits",
 }
 
 

@@ -177,6 +177,12 @@ REALM_RULE: Final[str] = "model:protected_realm_waits"
 
 #: The text of that rule for an asker that gives no params: the policy lets the
 #: call run, and the realm it writes is not known.
+#: Named beside the unreadable-policy rule when the call is also a Keycloak
+#: write in a protected realm (:data:`REALM_RULE`).
+PROTECTED_REALM_NOTE: Final[str] = (
+    "the call is also a Keycloak write in a protected realm, which a person approves"
+)
+
 REALM_NOT_KNOWN: Final[str] = (
     "this check does not know the realm of the write: in an ordinary realm the realm "
     "check lets it pass, and the other checks of the call still apply; in a protected "
@@ -581,7 +587,9 @@ async def _run(
     return CallDecision(PermissionVerdict.AUTO_EXECUTE, cover_reason, answer.rule, level)
 
 
-async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallDecision:
+async def _wait(
+    facts: CallFacts, answer: ModelAnswer, inputs: _Inputs, *, realm: bool
+) -> CallDecision:
     from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, _null_target_park_hint
 
     level = inputs.level
@@ -589,6 +597,8 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
     text = REALM_NOT_KNOWN if answer.rule == REALM_RULE and facts.params is None else None
     if answer.rule == POLICY_NOT_READABLE_WAITS:
         text = _policy_not_readable_text(inputs.op_rule)
+        if realm:
+            text = f"{text}; {PROTECTED_REALM_NOTE}"
     reason = _reason(answer.rule, level, text)
     if "credential_call" in level.reasons:
         reason = f"{reason}; {CREDENTIAL_WAIT_NOTE}"
@@ -672,8 +682,11 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if answer.answer == "run" and inputs.below_role:
         # Below the operation's role no rule lets a machine login run, also not a safe read.
         answer = ModelAnswer("wait", "model:waits_for_person")
-    if (answer.answer == "run" or facts.params is not None) and await _input_needs_person(facts):
+    realm = (answer.answer == "run" or facts.params is not None) and await _input_needs_person(
+        facts
+    )
+    if realm and answer.rule != POLICY_NOT_READABLE_WAITS:
         answer = ModelAnswer("wait", REALM_RULE)
     if answer.answer == "run":
         return await _run(facts, answer, cover_reason, inputs.level)
-    return await _wait(facts, answer, inputs)
+    return await _wait(facts, answer, inputs, realm=realm)

@@ -331,14 +331,11 @@ async def test_a_rise_is_checked_by_the_policy_at_the_level_it_rose_to() -> None
 
 
 @pytest.mark.usefixtures("op")
-async def test_a_card_with_no_registered_level_is_checked_at_its_approver_level() -> None:
-    """Such a card counts as ``destructive`` for who may approve it.
-
-    An Admin approved it; the stored entry "``destructive``: Platform Admin"
-    then holds, so the call does not run.
-    """
+async def test_a_card_with_no_registered_level_covers_no_call() -> None:
+    """An Admin approved it; the card's ``registered_level`` is gone when the call runs."""
     await _grant(lv._OP, "needs-approval")
     request_id = await lv._park(_operator())
+    await _approve(request_id, TenantRole.TENANT_ADMIN)
     async with get_sessionmaker()() as session:
         request = await session.get(ApprovalRequest, request_id)
         assert request is not None
@@ -346,15 +343,9 @@ async def test_a_card_with_no_registered_level_is_checked_at_its_approver_level(
         effect.pop("registered_level")
         request.proposed_effect = effect
         await session.commit()
-    await _approve(request_id, TenantRole.TENANT_ADMIN)
-    await _store_tenant_policy(
-        "policy: v1\napprovals:\n  levels:\n    destructive: Platform Admin\n"
-    )
 
     envelope = await lv._agent_wait(request_id)
 
     assert envelope["status"] == "denied", envelope
-    assert (
-        "may not approve a 'destructive' change by the policy now" in envelope["extras"]["reason"]
-    )
+    assert envelope["extras"]["reason_code"] == "card_has_no_level"
     assert lv._RUNS == []

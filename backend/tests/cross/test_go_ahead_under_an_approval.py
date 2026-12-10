@@ -14,9 +14,11 @@ Two source checks of the package:
   with no approval bound does not. Each path that runs a call that waited
   for a person calls its check: the approved call in the dispatcher and in
   the re-run, a step in the step gate, and a child call in the dispatcher.
-* Every product call of ``dispatch(..., _approved=...)`` with an approved value
-  runs inside the ``with`` that binds the approval (``bind_approved_run``). The
-  callers are listed by name, so a new one must be added here on purpose.
+* Every product call that passes an approved ``_approved`` value, to any
+  function, and every ``dispatch(**...)`` runs inside the ``with`` that binds
+  the approval (``bind_approved_run``). The callers are listed by name, so a
+  new one must be added here on purpose. The step gate lets a step go ahead
+  in two places, each right after its own check.
 """
 
 from __future__ import annotations
@@ -28,17 +30,20 @@ from meho_backplane.operations.approved_run_rights import may_go_ahead
 
 _SOURCE = Path(may_go_ahead.__code__.co_filename).resolve().parents[1]
 
-#: The functions that let a call go ahead under an approval, and the call in each
-#: of them that decides it: ``may_go_ahead`` itself, or a function that asks it.
-_GO_AHEAD_PLACES: dict[str, str] = {
-    "operations/composite.py::_gate_subop": "approved_step_refusal_now",
-    "operations/dispatcher.py::_dispatch_now": "run_step_wait_reason",
+#: The functions that let a call go ahead under an approval, and the calls in each
+#: of them that decide it: functions that ask ``may_go_ahead``.
+_GO_AHEAD_PLACES: dict[str, tuple[str, ...]] = {
+    "operations/composite.py::_gate_subop": (
+        "approved_step_refusal_now",
+        "run_step_wait_reason",
+    ),
+    "operations/dispatcher.py::_dispatch_now": ("run_step_wait_reason",),
 }
 
 #: Each path that runs a call that waited for a person, and the checks it calls.
 _CHECKED_PATHS: dict[str, set[str]] = {
     "operations/dispatcher.py::_dispatch_now": {"approved_run_refusal", "run_step_wait_reason"},
-    "operations/composite.py::_gate_subop": {"approved_step_refusal_now"},
+    "operations/composite.py::_gate_subop": {"approved_step_refusal_now", "run_step_wait_reason"},
     "operations/approval_rerun.py::_rights_refusal": {"approved_run_refusal"},
 }
 
@@ -103,8 +108,9 @@ def test_every_go_ahead_under_an_approval_asks_the_one_check() -> None:
         if _sets_go_ahead(node) and not key.endswith("::mark_child_cleared_by_person")
     }
     assert places == set(_GO_AHEAD_PLACES), "a new place lets a call go ahead under an approval"
-    for key, decider in _GO_AHEAD_PLACES.items():
-        assert _calls(functions[key], decider), f"{key} does not ask {decider}"
+    for key, deciders_of_place in _GO_AHEAD_PLACES.items():
+        for decider in deciders_of_place:
+            assert _calls(functions[key], decider), f"{key} does not ask {decider}"
     for key in _ASKERS:
         assert _calls(functions[key], "may_go_ahead"), f"{key} does not ask may_go_ahead"
     for key, checks in _CHECKED_PATHS.items():
@@ -112,7 +118,28 @@ def test_every_go_ahead_under_an_approval_asks_the_one_check() -> None:
             assert _calls(functions[key], check), f"{key} does not call {check}"
     deciders = {"approved_step_refusal_now", "run_step_wait_reason", "_not_covered"}
     assert _calls(functions["operations/run_step_rules.py::run_step_wait_reason"], "_not_covered")
-    assert deciders >= set(_GO_AHEAD_PLACES.values())
+    assert deciders >= {name for names in _GO_AHEAD_PLACES.values() for name in names}
+
+
+def test_each_go_ahead_of_the_step_gate_follows_its_own_check() -> None:
+    """The step gate lets a step go ahead in two places, each right after its own check.
+
+    The approved step goes ahead after ``approved_step_refusal_now``; a step
+    on the card goes ahead after ``run_step_wait_reason``.
+    """
+    function = _functions()["operations/composite.py::_gate_subop"]
+    checks = ("approved_step_refusal_now", "run_step_wait_reason")
+    asked = sorted((call.lineno, name) for name in checks for call in _calls(function, name))
+    returns = [
+        node.lineno
+        for node in ast.walk(function)
+        if isinstance(node, ast.Return)
+        and node.value is not None
+        and ast.unparse(node.value) == "_GoAhead.PERSON"
+    ]
+    assert len(returns) == 2, "the step gate lets a step go ahead in another place"
+    after = {max((line, name) for line, name in asked if line < ret)[1] for ret in returns}
+    assert after == set(checks), "a go-ahead of the step gate does not follow its own check"
 
 
 def test_the_one_exception_is_an_approved_call_with_no_approval_bound() -> None:
@@ -124,21 +151,14 @@ def test_the_one_exception_is_an_approved_call_with_no_approval_bound() -> None:
         if isinstance(node, ast.IfExp) and "call.approved_call" in ast.unparse(node.test)
     ]
     assert [ast.unparse(node) for node in early] == [
-        "None if call.approved_call else Stop('no_approval_of_the_run')"
+        "None if call.approved_call else Stop(NO_APPROVAL_OF_THE_RUN, _NO_APPROVAL_TEXT)"
     ]
 
 
 def test_every_approved_dispatch_binds_the_approval_first() -> None:
     functions = _functions()
-    callers = set()
-    for key, node in functions.items():
-        for call in _calls(node, "dispatch"):
-            for keyword in call.keywords:
-                if keyword.arg == "_approved" and not (
-                    isinstance(keyword.value, ast.Constant) and keyword.value.value is False
-                ):
-                    callers.add(key)
-    callers.discard("operations/dispatcher.py::dispatch")
+    callers = {key for key, node in functions.items() if _passes_an_approval(node)}
+    callers -= _FORWARDS_ITS_OWN_FLAG
     assert callers == set(_APPROVED_DISPATCHERS), "a new caller dispatches an approved call"
     assert [
         key for key, node in functions.items() if _calls(node, "call_operation_with_approval")
@@ -149,6 +169,23 @@ def test_every_approved_dispatch_binds_the_approval_first() -> None:
         assert sent, f"{binder} does not call {entry}"
         bound = _calls_inside_binding(functions[binder], entry)
         assert len(bound) == len(sent), f"{binder} calls {entry} outside the bound approval"
+
+
+#: The functions inside the dispatcher that hand on the flag they were called with.
+_FORWARDS_ITS_OWN_FLAG = {"operations/dispatcher.py::dispatch"}
+
+
+def _passes_an_approval(function: ast.AST) -> bool:
+    """True when *function* passes ``_approved`` to any call, or calls ``dispatch(**...)``."""
+    for call in (node for node in ast.walk(function) if isinstance(node, ast.Call)):
+        for keyword in call.keywords:
+            if keyword.arg is None and _name(call.func) == "dispatch":
+                return True
+            if keyword.arg == "_approved" and not (
+                isinstance(keyword.value, ast.Constant) and keyword.value.value is False
+            ):
+                return True
+    return False
 
 
 def _calls_inside_binding(function: ast.AST, name: str) -> list[ast.Call]:

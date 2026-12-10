@@ -10,13 +10,18 @@ Each test changes one input of
 :func:`~meho_backplane.operations.approved_run_rights.may_go_ahead`:
 
 * the operation: a call of another operation does not go ahead under the
-  approval, unless it is the parent the request records;
+  approval, unless it is the parent the request records, as the top-level
+  call; the agent's wait for an approved child call runs the child alone;
 * the params: a call with other params than the approved ones does not go ahead;
 * the level: the person who approved must be one the policy lets approve
   both the card's level and the level of the call now;
 * the recorded role: a decision with no recorded role is named in the
   answer of a re-run;
-* once: the exact call that was used does not go ahead as a listed step.
+* once: the exact call that was used does not go ahead as a listed step;
+* the level name: one that is not one of the four counts as ``destructive``;
+* the depth: an approved call that is not the top-level call is refused;
+* the code: every refusal of the approved call names its code, also in the
+  answer of a re-run.
 
 The made-up operations and helpers are the ones of
 ``test_approved_run_level_in_force.py``. All names and values are made up.
@@ -34,18 +39,21 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, AuditLog
+from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.operations import dispatch, register_typed_operation
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import resume_dispatch_after_approval
-from meho_backplane.operations.approval_rerun import RERUN_AUDIT_PATH
+from meho_backplane.operations.approval_rerun import RERUN_AUDIT_PATH, RerunRefusal
 from meho_backplane.operations.approved_run_rights import (
+    APPROVED_CALL_CODES,
     CallUnderApproval,
     _approved_run_var,
     _claim,
+    approved_run_refusal,
     bind_approved_run,
     may_go_ahead,
 )
+from meho_backplane.operations.composite import COMPOSITE_DEPTH_TOP_LEVEL, composite_depth_var
 from tests import test_approved_run_level_in_force as lv
 from tests.test_agent_grant_required import _grant, _operator, _reset_state, stub_embedding_service
 from tests.test_approved_run_level_in_force import _settings_env, client, op
@@ -92,7 +100,11 @@ async def _register_parent(stub: AsyncMock) -> None:
 async def test_a_call_of_another_operation_does_not_go_ahead_under_the_approval(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """The agent's wait sends its own call of the parent with the child's approval."""
+    """The agent waits on its approved child call: the child runs alone, the parent does not.
+
+    The request records no parent, so the wait runs the child from the
+    request, as the approve route does.
+    """
     _PARENT_RUNS.clear()
     await _register_parent(stub_embedding_service)
     await _grant(lv._OP, "needs-approval")
@@ -123,10 +135,10 @@ async def test_a_call_of_another_operation_does_not_go_ahead_under_the_approval(
         approval_request_id=request.id,
     )
 
-    assert envelope["status"] == "denied", envelope
-    assert "not the one the person approved" in envelope["error"]
+    assert envelope["status"] == "ok", envelope
+    assert envelope["op_id"] == lv._OP
     assert _PARENT_RUNS == [_PARENT]
-    assert lv._RUNS == []
+    assert lv._RUNS == [lv._PARAMS]
 
 
 @pytest.mark.usefixtures("op")
@@ -164,6 +176,7 @@ async def test_the_approver_is_checked_at_the_card_level_and_at_the_level_now() 
 
     assert envelope["status"] == "denied", envelope
     assert "may not approve a 'caution' change by the policy now" in envelope["extras"]["reason"]
+    assert envelope["extras"]["reason_code"] == "approver_may_not_approve_now"
     assert lv._RUNS == []
 
 
@@ -190,6 +203,7 @@ async def test_a_re_run_names_a_decision_with_no_recorded_role(
     assert response.status_code == 409, response.text
     assert response.json()["detail"].startswith("approval_rerun_needs_new_approval")
     assert "does not record the role of the person who approved it" in response.json()["detail"]
+    assert "(approver_role_not_recorded)" in response.json()["detail"]
     assert len(lv._RUNS) == 1
     assert (await _rerun_row(request_id)).payload["refusal"] == "approver_role_not_recorded"
 
@@ -222,21 +236,7 @@ async def test_the_exact_call_that_was_used_does_not_go_ahead_as_a_listed_step()
     so its card is ``destructive`` and the call waits at that level. The check
     asks the one function directly.
     """
-    request = ApprovalRequest(
-        id=uuid.uuid4(),
-        tenant_id=uuid.uuid4(),
-        op_id=lv._OP,
-        connector_id=lv._CONNECTOR,
-        target_id=None,
-        params={},
-        params_hash=compute_params_hash({}),
-        principal_kind="user",
-        proposed_effect={
-            "safety_level": "caution",
-            "registered_level": "caution",
-            "card_steps": [[lv._CONNECTOR, lv._OP]],
-        },
-    )
+    request = _request_in_memory(card_steps=[[lv._CONNECTOR, lv._OP]])
     same_call = CallUnderApproval(
         connector_id=lv._CONNECTOR,
         op_id=lv._OP,
@@ -253,4 +253,121 @@ async def test_the_exact_call_that_was_used_does_not_go_ahead_as_a_listed_step()
         stop = await may_go_ahead(same_call)
 
     assert stop is not None
-    assert stop.reason == "approved_call_used"
+    assert stop.code == "approved_call_used"
+
+
+def _request_in_memory(card_steps: list[list[str]] | None = None) -> ApprovalRequest:
+    """An approved ``caution`` request of the made-up operation, never stored."""
+    effect: dict[str, Any] = {"safety_level": "caution", "registered_level": "caution"}
+    if card_steps is not None:
+        effect["card_steps"] = card_steps
+    return ApprovalRequest(
+        id=uuid.uuid4(),
+        tenant_id=uuid.uuid4(),
+        op_id=lv._OP,
+        connector_id=lv._CONNECTOR,
+        target_id=None,
+        params={},
+        params_hash=compute_params_hash({}),
+        principal_kind="user",
+        proposed_effect=effect,
+    )
+
+
+async def test_a_step_like_its_parent_is_checked_as_the_approved_step() -> None:
+    """A step with the parent's operation and params is not the approved step.
+
+    Only the top-level call of the run is compared with the parent the
+    request records. The check asks the one function directly.
+    """
+    like_the_parent = CallUnderApproval(
+        connector_id=lv._CONNECTOR,
+        op_id=_PARENT,
+        target=None,
+        params={},
+        row_level="caution",
+        level="caution",
+        approved_call=True,
+    )
+
+    with bind_approved_run(_request_in_memory(), parent={"op_id": _PARENT, "params": {}}):
+        stop = await may_go_ahead(like_the_parent)
+
+    assert stop is not None
+    assert stop.code == "not_the_approved_call"
+
+
+async def test_a_level_name_that_is_not_one_of_the_four_counts_as_destructive() -> None:
+    call = CallUnderApproval(
+        connector_id=lv._CONNECTOR,
+        op_id=lv._OP,
+        target=None,
+        params={},
+        row_level="caution",
+        level="severe",
+        approved_call=True,
+    )
+
+    with bind_approved_run(_request_in_memory()):
+        stop = await may_go_ahead(call)
+
+    assert stop is not None
+    assert stop.code == "level_rose_since_approval"
+
+
+async def test_an_approved_call_at_another_depth_is_refused() -> None:
+    descriptor = EndpointDescriptor(
+        product="levelpack",
+        version="1.x",
+        impl_id="levelpack",
+        op_id=lv._OP,
+        source_kind="typed",
+        safety_level="caution",
+        requires_approval=True,
+        parameter_schema={"type": "object"},
+    )
+    token = composite_depth_var.set(COMPOSITE_DEPTH_TOP_LEVEL + 1)
+    try:
+        with bind_approved_run(_request_in_memory()):
+            refusal = await approved_run_refusal(
+                operator=lv._person("person-1"),
+                requester_runs=True,
+                descriptor=descriptor,
+                connector_id=lv._CONNECTOR,
+                target=None,
+                params={},
+                preview_hash=None,
+            )
+    finally:
+        composite_depth_var.reset(token)
+
+    assert refusal is not None
+    assert refusal.code == "not_the_approved_call"
+
+
+def test_every_refusal_code_of_the_approved_call_is_a_re_run_reason() -> None:
+    assert set(APPROVED_CALL_CODES) <= {reason.value for reason in RerunRefusal}
+
+
+@pytest.mark.usefixtures("op")
+async def test_a_re_run_names_the_policy_reason(client: tuple[httpx.AsyncClient, Any]) -> None:
+    """An Operator approved; the entry "``caution``: Admin" is stored before the re-run."""
+    ac, key = client
+    lv._FAIL_FIRST.append(True)
+    request_id = await lv._park(lv._person("person-1"))
+    first = await ac.post(
+        f"/api/v1/approvals/{request_id}/approve",
+        json={"params": lv._PARAMS},
+        headers=lv._headers(key, lv._REVIEWER),
+    )
+    assert first.status_code == 200, first.text
+    await _store_tenant_policy("policy: v1\napprovals:\n  levels:\n    caution: Admin\n")
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=lv._headers(key, "person-1")
+    )
+
+    assert response.status_code == 409, response.text
+    assert "(approver_may_not_approve_now)" in response.json()["detail"]
+    assert len(lv._RUNS) == 1
+    assert (await _rerun_row(request_id)).payload["refusal"] == "approver_may_not_approve_now"

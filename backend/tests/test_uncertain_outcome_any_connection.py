@@ -62,6 +62,7 @@ from meho_backplane.operations.uncertain_outcome import (
     envelope_is_uncertain,
 )
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import store_made_up_operation, with_card_levels
 
 _TENANT_ID = UUID("00000000-0000-0000-0000-00000000c0c0")
 _REQUESTER_SUB = "agent:requester"
@@ -364,6 +365,7 @@ async def _park_with_result(resume_result: dict[str, Any]) -> uuid.UUID:
             target=None,
             params=_PARAMS,
             params_hash=compute_params_hash(_PARAMS),
+            proposed_effect=with_card_levels(None),
         )
         await s.commit()
         request_id = request.id
@@ -476,6 +478,7 @@ async def test_failure_before_sending_can_run_again(
 async def test_rerun_that_loses_its_connection_is_stored_as_uncertain(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    await store_made_up_operation(_CONNECTOR_ID, "sshdemo.zone.reload")
     request_id = await _park_with_result(
         {"status": "error", "op_id": "sshdemo.zone.reload", "error": "connector_error: x"}
     )

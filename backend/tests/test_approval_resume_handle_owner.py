@@ -49,6 +49,7 @@ from meho_backplane.operations.result_query import (
     read_result_window,
 )
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import with_card_levels
 
 _TENANT_ID = uuid.UUID("00000000-0000-0000-0000-000000003548")
 _PARKER_SUB = "service:parker"
@@ -167,6 +168,7 @@ async def _park_and_approve(parker: Operator) -> UUID:
             target=None,
             params=params,
             params_hash=compute_params_hash(params),
+            proposed_effect=with_card_levels(None),
         )
         await s.commit()
         request_id = request.id

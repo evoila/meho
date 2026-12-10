@@ -1055,7 +1055,14 @@ second approval, up to `dangerous`. One function decides it for both
 places: `run_step_wait_reason` in `operations/run_step_rules.py`. The step
 gate (`composite._gate_subop`) and the dispatcher's child-call block ask
 it, only in a run that goes on after a person's approval. The rule does not
-depend on the switch `CUSTOM_POLICY`.
+depend on the switch `CUSTOM_POLICY`. Both places judge a step and a child
+call as the one who asked for the run, whoever pressed the button
+(`run_step_caller` in `operations/secondary_target_policy.py`): the policy
+gate and the step rule read the requester, rebuilt from the card's record.
+So a step that may run at once is one the requester could run alone. A
+request with no readable record of who asked refuses the step
+(`requester_record_missing`). The audit row still names the person who
+pressed the button.
 
 A step keeps its own approval, whatever its policy answer, when one of
 these holds:
@@ -1071,10 +1078,6 @@ these holds:
   "always ask" mark (`op_policy.has_plain_mark`): for example an override
   row, install-wide or of the caller's tenant.
 - No run approval covers it (the root shell mark).
-- For a step whose policy answer lets it run at once: the person who
-  approved the run may not approve the step's level, read off the recorded
-  `approver_may_approve_high_risk` of the decision of the run's approval
-  (`run_approver_may_approve` in `operations/approved_run_rights.py`).
 - It is a Keycloak write in MEHO's own login realm, in `master`, in the
   target's admin realm, or in a realm MEHO cannot read
   (`grant_cover_check.grant_cover_refusal`, the check of a direct call).
@@ -1112,12 +1115,14 @@ when, in addition:
   request), its card holds that exact call and the steps it declares, and
   no other step of the run;
 - its level is not above the card's level, or the rule for a level that
-  rose covers it (`_rise_covered` in `operations/approved_run_rights.py`):
-  a rise to `caution` is covered, a rise to `dangerous` only when the
-  decision audit row records that the person who approved may approve it
-  (`approver_may_approve_high_risk`), and a rise to `destructive` never.
-  The resume asks the same rule. A card with no level covers no step
-  (`card_has_no_level`);
+  rose covers it (`_rise_covered` in `operations/approved_run_rights.py`,
+  the one place of this rule): a rise to `caution` is covered, a rise to
+  `dangerous` only when the decision audit row records that the person who
+  approved may approve it (`approver_may_approve_high_risk`; a row without
+  the key counts as no), and a rise to `destructive` never. A level name
+  that is not one of the four counts as `destructive`. The resume asks the
+  same rule. A card without its `safety_level` and its `registered_level`
+  covers no call (`card_has_no_level`);
 - the person who approved may approve the step's level in force (the
   higher of its row's level and the gate's level) by the one approve rule
   now, with the role and the relation the decision row records and the
@@ -1243,7 +1248,8 @@ the person approves the step, the multi-step run goes on with this step
 cleared; when the person rejects it, the run ends and the step never runs.
 A child call (`dispatch_child`) that waits is its own request. When a
 person approves it, only the child runs, and the multi-step run does not
-go on. An operation that writes or makes a credential always has the
+go on. The agent's own wait does the same: it runs the child alone, from
+the request, and not the agent's call that led to it. An operation that writes or makes a credential always has the
 approval flag: MEHO turns it on when the operation is looked up and when
 an API description is ingested, also when the connector registered it
 without the flag. A step of a multi-step operation whose operation writes
@@ -1324,7 +1330,8 @@ model, or resume endpoint):
    - the level in force of the call (`approval_risk_level`: the card's
      `safety_level`). A card with no level, with a value that is not one
      of the four level names, or with no `registered_level` key (a card
-     made before release 0.50) counts as `destructive`;
+     made before release 0.50) counts as `destructive`. Such a card covers
+     no call when it runs (`card_has_no_level`);
    - the relation of the approver to the request (`approval_relation`):
      their own, their own agent's (one of the people behind the login
      that asked), any agent's, another person's, or nobody known behind
@@ -1423,10 +1430,13 @@ than the card's `safety_level` (for example the target got the "high
 risk" mark after the approval), nothing runs and the call needs a new
 approval. As for the operation's own level, a rise to `dangerous` still
 runs when the person who approved may approve that level. The refusal names the rule `level_rose_since_approval`, and so
-does its audit row. A card with no `safety_level` skips this check. An
-approved step of a multi-step operation gets the same checks before it
-clears. When a person runs an approved call from an approvals surface,
-the call runs as that person.
+does its audit row. A card with no `safety_level` covers no call
+(`card_has_no_level`). An approved step of a multi-step operation gets the
+same checks before it clears. When a person runs an approved call from an
+approvals surface, the call runs as that person; its steps and child calls
+are judged as the one who asked. Every refusal of the approved call
+carries its code, on the first run (the `reason_code` of the result and
+of the audit row) and in the 409 answer of a re-run.
 MEHO does not read the role of the login that asked again then, because
 it has no newer token of that login. A role lowered while the request
 waits counts at a re-run. To stop a login at once, block it.
@@ -2872,9 +2882,15 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | The risk level did not go up to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`risk_raised`) |
 | The level in force of the call now (the same function as for a new call, with the target's "high risk" mark) did not rise above the `safety_level` on the approval card to `destructive`, and not to `dangerous` past what the person who approved may approve. | 409 `approval_rerun_needs_new_approval` (`level_rose_since_approval`) |
 | The decision of the approval records the role of the person who approved. | 409 `approval_rerun_needs_new_approval` (`approver_role_not_recorded`) |
+| The one approve rule, with the policy files now, lets the person who approved approve the card's level and the level of the call now. | same (`approver_may_not_approve_now`) |
+| The approval card has its `safety_level` and its `registered_level`. | same (`card_has_no_level`) |
+| The call is the approved one and runs once. | same (`not_the_approved_call`, `approved_call_used`) |
+| The request has a readable record of the agent that asked. | same (`requester_record_missing`) |
+| MEHO finds the operation of the request. | same (`operation_not_found`) |
 
 The operation, connector and target always come from the request, so the
-caller cannot change them. A refused re-run runs nothing.
+caller cannot change them. A refused re-run runs nothing. The `detail` of a 409 names the code in brackets, for example
+`approval request <id> cannot run again (card_has_no_level): ...`.
 
 **Credential writes.** MEHO keeps their params only in the one-time
 encrypted custody (`execution_handle`), and the first run deletes it. A

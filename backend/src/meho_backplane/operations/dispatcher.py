@@ -508,7 +508,10 @@ from meho_backplane.operations._vendor_text import (
     sends_secret,
     withhold_vendor_text,
 )
-from meho_backplane.operations.approved_run_rights import approved_run_refusal
+from meho_backplane.operations.approved_run_rights import (
+    REQUESTER_RECORD_MISSING,
+    approved_run_refusal,
+)
 from meho_backplane.operations.approved_step_check import approved_step_refusal
 from meho_backplane.operations.audit_row_precheck import audit_row_problem
 from meho_backplane.operations.composite import (
@@ -564,7 +567,11 @@ from meho_backplane.operations.reveal_console_only import (
 )
 from meho_backplane.operations.role_floors import reader_change_denial, role_floor_denial
 from meho_backplane.operations.run_step_rules import run_step_wait_reason
-from meho_backplane.operations.secondary_target_policy import approved_requester_sub
+from meho_backplane.operations.secondary_target_policy import (
+    act_binding,
+    approved_requester_sub,
+    run_step_caller,
+)
 from meho_backplane.operations.service_grants import (
     credential_call_waits,
     descriptor_credential_card_line,
@@ -5022,14 +5029,28 @@ async def _dispatch_now(
             # #4622: the preview hash and the params reach the gate so a
             # delete grant (sandbox mode) can check the binding before it
             # records the grant use. Every other path ignores them.
-            verdict, gate_reason = await policy_gate(
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                connector_id=connector_id,
-                preview_hash=preview_hash,
-                params=params,
-            )
+            # In a run after a person's approval, a child call is judged as the
+            # one who asked for the run, whoever pressed the button.
+            child = composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
+            caller = run_step_caller(operator) if child else (operator, None)
+            gate_code: str | None = None
+            gate_reason: str | None
+            judged: Operator = operator
+            judged_act: str | None = None
+            if isinstance(caller, str):
+                verdict, gate_reason = PermissionVerdict.DENY, caller
+                gate_code = REQUESTER_RECORD_MISSING
+            else:
+                judged, judged_act = caller
+                with act_binding(judged_act):
+                    verdict, gate_reason = await policy_gate(
+                        operator=judged,
+                        descriptor=descriptor,
+                        target=target,
+                        connector_id=connector_id,
+                        preview_hash=preview_hash,
+                        params=params,
+                    )
             # Only while POLICY_ENGINE_SHADOW is on; marked as not deciding.
             kept_rule = take_rule()
             policy_rule_var.set(kept_rule)
@@ -5062,15 +5083,16 @@ async def _dispatch_now(
                         _log.info("composite_credential_child_waits_after_approval", op_id=op_id)
                         verdict = PermissionVerdict.NEEDS_APPROVAL
                 else:
-                    step_wait = await run_step_wait_reason(
-                        verdict,
-                        kept_rule,
-                        [descriptor],
-                        operator,
-                        target=target,
-                        connector_id=connector_id,
-                        params=params,
-                    )
+                    with act_binding(judged_act):
+                        step_wait = await run_step_wait_reason(
+                            verdict,
+                            kept_rule,
+                            [descriptor],
+                            judged,
+                            target=target,
+                            connector_id=connector_id,
+                            params=params,
+                        )
                     if step_wait is None and verdict is PermissionVerdict.NEEDS_APPROVAL:
                         _log.info("composite_child_covered_by_approved_run", op_id=op_id)
                         mark_child_cleared_by_person(op_id)
@@ -5099,7 +5121,9 @@ async def _dispatch_now(
                 duration_ms = _elapsed_ms(started)
                 # The row keeps the reason and its code (#5773), so the audit
                 # log says which rule refused the call.
-                denied = result_denied(op_id, gate_reason or "policy denied", duration_ms)
+                denied = result_denied(
+                    op_id, gate_reason or "policy denied", duration_ms, reason_code=gate_code
+                )
                 receipt = await audit_safe(
                     audit_id=uuid.uuid4(),
                     event_class=AuditEventClass.POLICY_DECISION,
@@ -5249,7 +5273,9 @@ async def _dispatch_now(
                 policy_decision_var.set(PermissionVerdict.DENY.value)
                 duration_ms = _elapsed_ms(started)
                 return await _audit_denied_and_return(
-                    result_denied(op_id, rights_refusal.text, duration_ms),
+                    result_denied(
+                        op_id, rights_refusal.text, duration_ms, reason_code=rights_refusal.code
+                    ),
                     operator=operator,
                     descriptor=descriptor,
                     target=target,

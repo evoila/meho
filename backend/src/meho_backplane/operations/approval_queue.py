@@ -5243,9 +5243,12 @@ def _check_destructive_preview_binding(request: ApprovalRequest) -> None:
     refuses to park one without a *verified* binding, so this is the
     fail-closed re-verification at the decision point — an unbound
     destructive row can never be approved into execution. Non-destructive
-    requests are unaffected (they legitimately carry no binding).
+    requests are unaffected (they legitimately carry no binding). A card with
+    no ``registered_level`` is read by its ``safety_level``, the row's level
+    of such a card.
     """
-    if registered_level(request) == "destructive" and not request.preview_hash:
+    level = registered_level(request) or _request_safety_level(request)
+    if level == "destructive" and not request.preview_hash:
         raise PreviewBindingMissingError(request.id)
 
 
@@ -5256,11 +5259,9 @@ def registered_level(request: ApprovalRequest) -> str | None:
     call: who may approve reads it (:func:`approval_risk_level`).
     ``registered_level`` is the level of the operation's row with the stored
     raises of an edit: the preview binding reads it, here and when the call
-    was stored. A card made before the two keys has only ``safety_level``,
-    which then was the row's level.
+    was stored. ``None`` when the card has no ``registered_level``.
     """
-    effect = request.proposed_effect or {}
-    level = effect.get("registered_level", effect.get("safety_level"))
+    level = (request.proposed_effect or {}).get("registered_level")
     return level if isinstance(level, str) else None
 
 

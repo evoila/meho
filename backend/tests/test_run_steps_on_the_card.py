@@ -64,6 +64,7 @@ from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX, run_step_wait_reason
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import as_the_asker
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000079a1")
 _CONNECTOR = "vault-1.x"
@@ -170,7 +171,8 @@ async def _step(run: ApprovalRequest, op_id: str, level: str) -> Any:
     token = approved_run_var.set(True)
     try:
         with bind_approved_run(run):
-            return await enforce_subop_policy(
+            return await as_the_asker(
+                enforce_subop_policy,
                 operator=_service(),
                 connector_id=_CONNECTOR,
                 op_id=op_id,

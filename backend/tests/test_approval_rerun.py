@@ -22,6 +22,7 @@ import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -45,6 +46,7 @@ from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
     ApprovalResultState,
     approval_result_state,
+    approve_request,
     create_pending_request,
     get_request,
 )
@@ -55,9 +57,11 @@ from meho_backplane.operations.approval_rerun import (
     RerunNotAllowedError,
     RerunParamsRequiredError,
     RerunRefusal,
+    RerunRoleTooLowError,
     rehydrate_resume_target,
     rerun_failed_request,
 )
+from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -99,6 +103,36 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_jwks_cache()
 
 
+async def _not_called(target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    raise AssertionError("the run goes through the stand-in for dispatch")
+
+
+@pytest.fixture(autouse=True)
+async def _operation(_required_settings_env: None) -> None:
+    """The operation of the requests, stored as the re-run looks it up."""
+    from tests.test_approved_run_level_in_force import _NINE_FACTS
+
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+    embedding.encode.return_value = [[0.1] * 384]
+    embedding.dimension = 384
+    await register_typed_operation(
+        product="vmware",
+        version="9.0",
+        impl_id="vmware-rest",
+        op_id=_OP_ID,
+        handler=_not_called,
+        summary="Made-up power off.",
+        description="Made-up power off.",
+        parameter_schema={"type": "object"},
+        safety_level="caution",
+        requires_approval=True,
+        when_to_use=None,
+        embedding_service=embedding,
+        **_NINE_FACTS,
+    )
+
+
 def _operator(*, sub: str = _REQUESTER_SUB, tenant_id: uuid.UUID = _TENANT_ID) -> Operator:
     return Operator(
         sub=sub,
@@ -119,9 +153,9 @@ async def _park_failed(
     stored_params: bool = True,
     release_id: str | None = None,
 ) -> uuid.UUID:
-    """Park one request, approve it, and store a failed run. Return its id."""
+    """Park one request, an Admin approves it, and store a failed run. Return its id."""
     async with get_sessionmaker()() as s:
-        request = await create_pending_request(
+        parked = await create_pending_request(
             s,
             operator=_operator(tenant_id=tenant_id),
             connector_id=_CONNECTOR_ID,
@@ -129,10 +163,16 @@ async def _park_failed(
             target=None,
             params=_PARAMS,
             params_hash=compute_params_hash(_PARAMS),
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         )
-        request.status = ApprovalRequestStatus.APPROVED.value
-        request.reviewed_by = _OTHER_SUB
-        request.decided_at = datetime.now(UTC)
+        await s.commit()
+        request_id = parked.id
+    admin = _operator(sub=_OTHER_SUB, tenant_id=tenant_id).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "principal_kind": PrincipalKind.USER}
+    )
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=admin, params=_PARAMS)
+        request = await get_request(s, tenant_id=tenant_id, request_id=request_id)
         request.resumed_at = datetime.now(UTC)
         request.resume_result = resume_result if resume_result is not None else _FAILED_RESULT
         if expires_at is not None:
@@ -249,6 +289,22 @@ async def test_a_platform_admin_with_the_reader_group_runs_their_failed_request_
 
     assert outcome.result.status == "ok"
     assert len(fake_dispatch.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_reader_who_is_not_a_platform_admin_does_not_run_their_failed_request_again(
+    fake_dispatch: _FakeDispatch,
+) -> None:
+    """The Reader group refuses the re-run of a person who is not a platform admin."""
+    request_id = await _park_failed()
+    person = _operator().model_copy(
+        update={"tenant_role": TenantRole.READ_ONLY, "principal_kind": PrincipalKind.USER}
+    )
+
+    with pytest.raises(RerunRoleTooLowError):
+        await rerun_failed_request(operator=person, request_id=request_id)
+
+    assert fake_dispatch.calls == []
 
 
 @pytest.mark.asyncio

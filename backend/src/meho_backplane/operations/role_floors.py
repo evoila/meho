@@ -25,7 +25,9 @@ there as well:
   (:mod:`~meho_backplane.operations.approved_run_rights`).
 
 A caller with the Reader role (``read_only``) cannot ask for a change at
-all (:func:`reader_change_denial`). This holds for every kind of login in
+all (:func:`reader_change_denial`). A Platform Admin counts as an Admin in
+every tenant, also when their group there is Readers, so they can ask.
+This holds for every kind of login in
 a new call, and in a re-run of an approved request by the requester
 (``POST /api/v1/approvals/{id}/rerun``), checked with the role in the
 caller's token at the re-run. The REST, MCP and console doors give the
@@ -282,13 +284,15 @@ def reader_change_denial(
     """The deny reason when a Reader asks for a change, or ``None``.
 
     The text starts with :data:`READER_CHANGE_CODE`, so the audit row of
-    the refusal names this rule.
+    the refusal names this rule. The role is the one every role check
+    reads (:attr:`~meho_backplane.auth.operator.Operator.effective_tenant_role`):
+    a Platform Admin counts as an Admin in every tenant, so this check
+    never refuses them.
     """
-    if operator.tenant_role is not TenantRole.READ_ONLY:
+    role = operator.effective_tenant_role
+    if role is not TenantRole.READ_ONLY:
         return None
-    sentence = reader_change_refusal(
-        operator.tenant_role, is_change=asks_for_change(descriptor, params)
-    )
+    sentence = reader_change_refusal(role, is_change=asks_for_change(descriptor, params))
     return None if sentence is None else f"{READER_CHANGE_CODE}: {sentence}"
 
 

@@ -38,9 +38,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Iterator
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from scripts.write_policy_plan_tables import load_plan
@@ -84,10 +85,10 @@ _ROLES = {
     "Admin": TenantRole.TENANT_ADMIN,
 }
 _NOT_ON_THE_CARD = f"{WAIT_REASON_PREFIX} (not_on_the_approval_card)"
-#: The rule on the child call's row in the run after the approval, by card level: a
-#: ``caution`` child runs at once for the person in the web console; a ``dangerous``
-#: child goes ahead under the approval.
-_CHILD_RULE = {"caution": "model:person_runs_caution", "dangerous": "gate:run"}
+#: The rule on the child call's row in the run after the approval, by card level. The
+#: child is judged as the service login that asked, so at either level it goes ahead
+#: under the approval.
+_CHILD_RULE = {"caution": "gate:run", "dangerous": "gate:run"}
 
 #: Every step and child call that ran, in order.
 ran: list[str] = []
@@ -471,6 +472,7 @@ async def approved_step_run(
     """One ``dangerous`` step that waits on its own; after the approval it is sent as set."""
     again = resume_as.get("again", False)
     connector_id = resume_as.get("connector_id", _CONNECTOR) if again else _CONNECTOR
+    step_target = resume_as.get("target", target) if again else target
 
     async def _send() -> Any:
         async def _call() -> dict[str, Any]:
@@ -483,7 +485,7 @@ async def approved_step_run(
             op_id=_OFF,
             safety_level="dangerous",
             requires_approval=False,
-            target=target,
+            target=step_target,
             params={"name": "vm-a"},
             call=_call,
         )
@@ -531,6 +533,19 @@ async def test_an_approved_step_sent_on_another_connector_does_not_run(
 
     assert result.status == "denied", result
     assert "not the one the person approved" in str(result.error)
+    assert ran == []
+
+
+async def test_an_approved_step_on_another_target_does_not_go_ahead(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """The person approved the step with no target; the run sends it on another target."""
+    monkeypatch.setitem(resume_as, "target", SimpleNamespace(id=uuid4(), name="other-target"))
+
+    result = await _approved_step_resumed(monkeypatch, session, stub_embedding_service)
+
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == "not_the_approved_call"
     assert ran == []
 
 
@@ -698,11 +713,12 @@ async def test_a_decision_with_no_recorded_role_lets_nothing_go_ahead(
 async def test_a_card_with_no_level_covers_no_step(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
-    """The card lists the step, an Admin approves, and the step waits for its own approval."""
+    """An Admin approves; the card's levels are gone when the run goes on: nothing runs."""
     await _register(monkeypatch, session, stub_embedding_service, "dangerous")
     request = await _start(
         [_step(_STEP["caution"], "caution"), _step(_STEP["dangerous"], "dangerous")]
     )
+    await _approve(request, TenantRole.TENANT_ADMIN)
     effect = dict(request.proposed_effect)
     effect.pop("safety_level")
     effect.pop("registered_level")
@@ -713,19 +729,11 @@ async def test_a_card_with_no_level_covers_no_step(
             .values(proposed_effect=effect)
         )
 
-    result = await _go_on(
-        await _approve(await h.request(request.id), TenantRole.TENANT_ADMIN),
-        TenantRole.TENANT_ADMIN,
-    )
+    result = await _go_on(await h.request(request.id), TenantRole.TENANT_ADMIN)
 
-    assert result.status == "awaiting_approval", result.error
-    first, own = await _requests()
-    assert first.id == request.id
-    assert own.op_id == _STEP["dangerous"]
-    assert (await _request_row(own)).payload["wait_reason"] == (
-        f"{WAIT_REASON_PREFIX} (card_has_no_level)"
-    )
-    assert ran == [_STEP["caution"]]
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == "card_has_no_level"
+    assert ran == []
 
 
 async def test_a_card_lists_only_the_steps_the_operation_declares() -> None:
@@ -745,3 +753,57 @@ async def test_a_card_lists_only_the_steps_the_operation_declares() -> None:
         await s.commit()
 
     assert "card_steps" not in (await h.request(request.id)).proposed_effect
+
+
+# ---------------------------------------------------------------------------
+# A step is judged as the one who asked for the run
+# ---------------------------------------------------------------------------
+
+
+async def test_a_caution_step_not_on_the_card_waits_after_a_console_resume(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """A person resumes a service login's run: the step is judged as the service login."""
+    await _register(monkeypatch, session, stub_embedding_service, "caution")
+    await h.store_step_rows(_CONNECTOR, (_OFF,), level="caution")
+    request = await _start([_step(_STEP["caution"], "caution"), _step(_OFF, "caution")])
+
+    await _off_card_waits(request, _OFF)
+
+    assert ran == [_STEP["caution"]]
+
+
+async def test_a_caution_step_not_on_the_card_waits_in_the_agent_s_own_wait(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    await _register(monkeypatch, session, stub_embedding_service, "caution")
+    await h.store_step_rows(_CONNECTOR, (_OFF,), level="caution")
+    agent = h.operator(sub="agent-grid-1", principal_kind=PrincipalKind.AGENT)
+    steps = [_step(_STEP["caution"], "caution"), _step(_OFF, "caution")]
+    first = await dispatch(
+        operator=agent, connector_id=_CONNECTOR, op_id=_RUN, target=None, params={"steps": steps}
+    )
+    assert first.status == "awaiting_approval", first.error
+    request = await _approve(
+        await h.request(UUID(first.extras["approval_request_id"])), TenantRole.TENANT_ADMIN
+    )
+
+    envelope = await _resume_approved_or_already_resumed(
+        operator=agent,
+        call_arguments={
+            "connector_id": _CONNECTOR,
+            "op_id": _RUN,
+            "params": {"steps": steps},
+            "target": None,
+        },
+        awaiting_envelope={"op_id": _RUN, "extras": {}},
+        approval_request_id=request.id,
+    )
+
+    assert envelope["status"] == "awaiting_approval", envelope
+    _, own = await _requests()
+    assert own.op_id == _OFF
+    assert (await _request_row(own)).payload["wait_reason"] == _NOT_ON_THE_CARD
+    assert ran == [_STEP["caution"]]

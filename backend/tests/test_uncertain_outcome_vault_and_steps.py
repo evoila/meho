@@ -46,6 +46,7 @@ from meho_backplane.operations.approved_run_rights import bind_approved_run
 from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.uncertain_outcome import connection_lost_after_send
+from tests._run_after_approval_helpers import asked_by
 from tests.test_uncertain_outcome_any_connection import (
     _CONNECTOR_ID,
     _PARAMS,
@@ -433,7 +434,7 @@ async def test_failed_multi_step_run_with_an_uncertain_step_is_uncertain(
     )
 
     target = _Target()
-    with bind_approved_run(await _approved_multi_run(target)):
+    with bind_approved_run(await _approved_multi_run(target)), asked_by(_operator()):
         result = await dispatch(
             operator=_operator(),
             connector_id=_CONNECTOR_ID,

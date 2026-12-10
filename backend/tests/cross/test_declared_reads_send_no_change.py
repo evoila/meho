@@ -866,11 +866,11 @@ def step_problems(report: RunReport) -> list[str]:
     for (connector, op_id), why in sorted(NOT_REACHED.items()):
         if why != ONLY_CALLS_STEPS:
             continue
-        surface = governed_subops_for(op_id, connector)
-        if surface is None or not surface.sub_op_ids:
+        lists = governed_subops_for(op_id)
+        if not any(surface.sub_op_ids for surface in lists):
             messages.append(f"{op_id} ({connector}) declares no steps")
             continue
-        for step in surface.sub_op_ids:
+        for surface, step in ((s, step) for s in lists for step in s.sub_op_ids):
             step_key = (surface.connector_id, step)
             if step_key not in report.declared:
                 messages.append(f"{op_id} declares the step {step}, which is no declared read")
@@ -1056,12 +1056,12 @@ def test_a_read_in_two_classes_or_in_none_fails() -> None:
 def test_a_read_that_only_calls_steps_needs_covered_declared_read_steps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    def surface(op_id: str, connector_id: str) -> GovernedSubopSurface | None:
+    def surface(op_id: str) -> tuple[GovernedSubopSurface, ...]:
         if op_id == "proxmox.migration.inventory":
-            return GovernedSubopSurface(connector_id="proxmox-api-8.x", sub_op_ids=("x.write",))
+            return (GovernedSubopSurface(connector_id="proxmox-api-8.x", sub_op_ids=("x.write",)),)
         if op_id == "k8s.migration.inventory":
-            return GovernedSubopSurface(connector_id=_K8S, sub_op_ids=("k8s.node.list",))
-        return None
+            return (GovernedSubopSurface(connector_id=_K8S, sub_op_ids=("k8s.node.list",)),)
+        return ()
 
     monkeypatch.setattr(f"{__name__}.governed_subops_for", surface)
     report = RunReport(Counter(), {}, set(), [])

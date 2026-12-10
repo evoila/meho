@@ -714,24 +714,32 @@ step, and a step with no stored row, counts at least at `dangerous`. So
 where MEHO cannot tell, the card gets the higher level. A stored step whose
 open row a call raises names `step_raised_when_called` on the operation.
 
-- **The connector of the call.** Two connectors can publish the same
-  operation id, for example two versions of one product. The step list of
-  a call is the one its own connector registered, in every order of
-  registration (`governed_subops_for(op_id, connector_id)`). The connector
-  is a required input: there is no lookup by operation id alone, and a list
-  of another connector never stands in. The connector id is the one
-  dispatch uses (`connector_key` in `operations/_lookup.py`):
-  `<impl_id>-<version>`, or the product name for a connector with no
-  version. Each step is checked on the connector its list names, with the
-  marks of that connector. The approval card lists the steps the same way
-  (`card_steps_of`), and so do the level in force, the preview, the check
-  before an agent's call (`declared_write_steps`) and the role check of a
-  Reader. Each walk visits a step once per connector and operation id, so
-  the same step id on two connectors counts twice, with its own steps.
-- **The step gate decides at the level of the step check.** The policy
-  gate of a step gets the level of `step_check`: the highest of the step's
-  rows and its level in force. The approval card of a step that waits and
-  the refusal of a `destructive` step use the same level.
+- **Two or more lists for one operation id.** A step list is looked up by
+  operation id, and MEHO keeps every list that a connector declared for it
+  (`governed_subops_for(op_id)`), in every order of registration. For
+  example, a package can register the list of an operation only under one
+  of two versions of its product. The one rule
+  (`STRICTER_ANSWER_RULE` in `operations/governed_subops.py`):
+
+  > When two or more connectors declare steps for the same operation id,
+  > MEHO cannot tell which list a call runs, so it counts the stricter
+  > answer: the steps of every declared list count for the call, each step
+  > is checked on the connector of the call and on the connector its list
+  > names, and the higher level counts. A step is left off the card as
+  > 'waits for its own approval' only when it waits on every connector it
+  > is checked on. A declaration that an operation has no steps counts only
+  > when no connector declared a list for that operation id; it never
+  > cancels a list.
+
+  On the same level, the check that waits on every call counts
+  (`SAME_LEVEL_RULE`).
+
+  One function checks a step on the two connectors
+  (`stricter_step_check` in `operations/step_level.py`). The level in force
+  of the operation and the preview of its steps both ask it. The approval
+  card lists each step under the connector of its list and under the
+  connector of the call (`card_steps_of`), the two connectors the step is
+  checked on, so one approval covers the step on the connector it runs on.
 - **A step that waits for its own approval on every call does not count.**
   That is a credential step, and a step that its own connector marked "a
   person approves each call". No card covers such a step, so counting it

@@ -233,8 +233,8 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     The operation's own stored facts must say no change
     (:func:`~meho_backplane.operations.declared_effects.says_no_change`: the
     effect ``read``, ``changes_rights`` false, and a declared credential that
-    is not ``write`` or ``mint``), its list must be registered under its own
-    connector, and each step on the list must be a declared read of that
+    is not ``write`` or ``mint``), each of its lists must be registered under
+    its own connector, and each step on a list must be a declared read of that
     connector
     (:func:`~meho_backplane.operations.declared_effects.is_declared_read`:
     the effect ``read`` and stored facts that say no change). A step with
@@ -249,10 +249,8 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
 
     if descriptor.source_kind != "composite":
         return False
-    # The connector of the call: its own list counts, never one of another connector.
-    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
-    surface = governed_subops_for(descriptor.op_id, connector_id)
-    if surface is None:
+    lists = governed_subops_for(descriptor.op_id)
+    if not lists:
         return False
     if not says_no_change(
         getattr(descriptor, "effect", None),
@@ -260,8 +258,11 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
         getattr(descriptor, "credential", None),
     ):
         return True
+    # Every declared list counts (the stricter answer): a list under another
+    # connector than the call's own counts as a change.
+    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
     seen = {descriptor.op_id}
-    pending = [surface]
+    pending = list(lists)
     while pending:
         surface = pending.pop(0)
         if surface.connector_id != connector_id:
@@ -272,9 +273,7 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
             if step in seen:
                 continue
             seen.add(step)
-            inner = governed_subops_for(step, connector_id)
-            if inner is not None:
-                pending.append(inner)
+            pending.extend(governed_subops_for(step))
     return False
 
 

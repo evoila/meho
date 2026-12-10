@@ -4046,7 +4046,7 @@ meho operation subops <op_id> [flags]
 ```
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
-- `--connector` — the connector of the call (required; e.g. vmware-rest-8.0, or the product name for a connector with no version)
+- `--connector` — connector id to ask for (e.g. vmware-rest-8.0); default: the composite's own connector
 - `--json` — print the backplane's answer as it came instead of the table
 
 ## `meho pfsense`

@@ -275,7 +275,7 @@ async def _get_step_listed(request: pytest.FixtureRequest) -> AsyncIterator[str]
     # The step has a stored row, as on an install: a step with none counts as destructive.
     await h.store_step_rows(s.CONNECTOR_ID, (step,))
     yield step
-    _REGISTRY.pop((s.CONNECTOR_ID, s.COMPOSITE_OP_ID), None)
+    _REGISTRY.pop(s.COMPOSITE_OP_ID, None)
     _DECLARED.pop(step, None)
 
 

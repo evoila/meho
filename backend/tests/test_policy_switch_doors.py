@@ -120,12 +120,13 @@ def _step_lists_as_before() -> Iterator[None]:
     before = registered_governed_subop_surfaces()
     yield
     reset_governed_subop_registry()
-    for (_, composite_op_id), surface in before.items():
-        register_governed_subops(
-            composite_op_id=composite_op_id,
-            connector_id=surface.connector_id,
-            sub_op_ids=surface.sub_op_ids,
-        )
+    for composite_op_id, surfaces in before.items():
+        for surface in surfaces:
+            register_governed_subops(
+                composite_op_id=composite_op_id,
+                connector_id=surface.connector_id,
+                sub_op_ids=surface.sub_op_ids,
+            )
 
 
 def _embedding() -> AsyncMock:

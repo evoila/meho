@@ -62,13 +62,13 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import run_governed_subop
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.operations.role_floors import READER_CHANGE_CODE
 from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
 from tests._people_behind_helpers import give_service_a_known_person
+from tests._step_lists import declare_steps
 
 _CONNECTOR = h.CONNECTOR_ID
 _RUN = "vault.composite.norow_run"
@@ -149,14 +149,8 @@ def _state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ran.clear()
     sent.clear()
     builders = dict(_PREVIEW_BUILDERS)
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, (_CONNECTOR, _RUN), GovernedSubopSurface(_CONNECTOR, (_STEP,))
-    )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_API_CONNECTOR, _API_OP),
-        GovernedSubopSurface(_API_CONNECTOR, (_API_STEP,)),
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_STEP,))
+    declare_steps(monkeypatch, _API_OP, _API_CONNECTOR, (_API_STEP,))
     yield from c.reset(monkeypatch)
     _PREVIEW_BUILDERS.clear()
     _PREVIEW_BUILDERS.update(builders)
@@ -415,7 +409,7 @@ async def test_the_imported_operation_without_the_step_keeps_its_stored_level(
         s.expunge(row)
 
     with_step = await call_level(h.TENANT_ID, row, None)
-    monkeypatch.delitem(governed_subops._REGISTRY, (_API_CONNECTOR, _API_OP))
+    monkeypatch.delitem(governed_subops._REGISTRY, _API_OP)
     without_step = await call_level(h.TENANT_ID, row, None)
 
     assert with_step.level == "destructive"
@@ -464,11 +458,7 @@ async def test_a_step_that_is_a_package_operation_is_checked_as_one(
 ) -> None:
     """The step gate builds a row in memory; whose code it is comes from the stored row."""
     await _register_run(session, "caution")
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _STEP),
-        GovernedSubopSurface(_CONNECTOR, (_INNER_STEP,)),
-    )
+    declare_steps(monkeypatch, _STEP, _CONNECTOR, (_INNER_STEP,))
     await h.register_composite(
         session, _STEP, "no_row_run", safety_level="caution", module=__name__
     )

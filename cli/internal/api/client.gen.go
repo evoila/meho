@@ -14684,7 +14684,7 @@ type GetGovernedSubopsApiV1OperationsGovernedSubopsGetParams struct {
 	// OpId A composite op id whose governed child ops to enumerate — e.g. `gh.composite.repo_create`.
 	OpId string `form:"op_id" json:"op_id"`
 
-	// ConnectorId Required. The connector of the call, as `meho_connector_list` shows it (for example `vmware-rest-9.0`, or the product name for a connector with no version). Two connectors can publish the same op id: the answer is the step list of this connector. Without it the answer is 422.
+	// ConnectorId Optional connector-id override for resolving each child's best-effort safety_level; defaults to the connector the composite is registered against.
 	ConnectorId   *string `form:"connector_id,omitempty" json:"connector_id,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }

@@ -73,11 +73,9 @@ from meho_backplane.operations.deny_reasons import (
     is_agent_no_grant,
 )
 from meho_backplane.operations.governed_subops import steps_declared
-from meho_backplane.operations.op_policy import apply_step_policy
 from meho_backplane.operations.write_steps import (
     WriteStep,
     declared_write_steps,
-    step_gate_row,
 )
 from meho_backplane.policy.stamp import forget_rule, keep_rule, take_rule
 from meho_backplane.settings import get_settings
@@ -102,21 +100,39 @@ async def _step_verdict(
     step: WriteStep,
     target: Any,
     documents: PolicyDocuments | None = None,
+    connector_id: str | None = None,
 ) -> tuple[PermissionVerdict, str | None]:
-    """The gate's answer for one write step, as the step gate would give it.
+    """The gate's answer for one write step, as the step gate gives it.
 
-    The step is checked on its own connector, the one its list names.
-    *documents* are policy files to decide with in place of the stored ones.
+    *connector_id* is the connector of the call. The step is checked on it
+    and on the connector its list names, and the stricter check counts
+    (:func:`~meho_backplane.operations.step_level.stricter_step_check`);
+    without it, on the list's connector only. The gate decides at the level
+    of that check. Before the call runs, the stored row of the step's
+    operation stands in for what its handler declares. *documents* are
+    policy files to decide with in place of the stored ones.
     """
-    row = step_gate_row(step.connector_id, step.op_id)
-    await apply_step_policy(tenant_id=operator.tenant_id, step=row)
+    # Imported late: the step check and the decision code import this module's importers.
+    from meho_backplane.operations.decide_call import machine_call
+    from meho_backplane.operations.step_level import stricter_step_check
+
+    check, _ = await stricter_step_check(
+        operator.tenant_id,
+        step.connector_id,
+        connector_id or step.connector_id,
+        step.op_id,
+        target,
+        machine=machine_call(operator, resolve_actor_sub()),
+    )
+    row = check.row
     return await policy_gate(
         operator=operator,
         descriptor=row,
         target=target,
-        connector_id=step.connector_id,
+        connector_id=connector_key(row.product, row.version, row.impl_id),
         decide_only=True,
         documents=documents,
+        level=check.answer,
     )
 
 
@@ -147,10 +163,14 @@ async def preview_step_verdict(
     waiting: list[str] = []
     realm_not_known: list[str] = []
     waiting_rule = None
-    for step in declared_write_steps(op_id, connector_id):
+    for step in declared_write_steps(op_id):
         step_op_id = step.op_id
         verdict, reason = await _step_verdict(
-            operator=operator, step=step, target=target, documents=documents
+            operator=operator,
+            step=step,
+            target=target,
+            documents=documents,
+            connector_id=connector_id,
         )
         if verdict is PermissionVerdict.DENY:
             return verdict, f"the step {step_op_id} is denied: {reason or 'denied'}"
@@ -196,15 +216,12 @@ def _how_to_change_grant(agent: str) -> str:
     )
 
 
-def _undeclared_write_composite(descriptor: EndpointDescriptor, connector_id: str) -> bool:
-    """True for a multi-step operation that changes something and lists no steps.
-
-    *connector_id* is the connector of the call: only its own step list counts.
-    """
+def _undeclared_write_composite(descriptor: EndpointDescriptor) -> bool:
+    """True for a multi-step operation that changes something and lists no steps."""
     return (
         descriptor.source_kind == "composite"
         and descriptor_op_class(descriptor) in WRITE_OP_CLASSES
-        and not steps_declared(descriptor.op_id, connector_id)
+        and not steps_declared(descriptor.op_id)
     )
 
 
@@ -213,10 +230,7 @@ def has_steps_to_check(descriptor: EndpointDescriptor) -> bool:
 
     That is a listed write step, or a multi-step write that lists no steps.
     """
-    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
-    return bool(
-        declared_write_steps(descriptor.op_id, connector_id)
-    ) or _undeclared_write_composite(descriptor, connector_id)
+    return bool(declared_write_steps(descriptor.op_id)) or _undeclared_write_composite(descriptor)
 
 
 def _steps_not_declared_refusal(operator: Operator, descriptor: EndpointDescriptor) -> str | None:
@@ -273,12 +287,14 @@ async def agent_step_refusal(
     as before.
     """
     op_id = descriptor.op_id
-    if agent_acts(operator) and _undeclared_write_composite(descriptor, connector_id):
+    if agent_acts(operator) and _undeclared_write_composite(descriptor):
         return _steps_not_declared_refusal(operator, descriptor)
     refuse_denied_steps = get_settings().agent_grant_required == "on"
-    for step in declared_write_steps(op_id, connector_id):
+    for step in declared_write_steps(op_id):
         step_op_id = step.op_id
-        verdict, reason = await _step_verdict(operator=operator, step=step, target=target)
+        verdict, reason = await _step_verdict(
+            operator=operator, step=step, target=target, connector_id=connector_id
+        )
         if verdict is not PermissionVerdict.DENY or not reason:
             continue
         if is_agent_no_grant(reason):
@@ -307,5 +323,7 @@ async def mark_step_lines_logged(
     of the resumed call does not write them again (#6314).
     """
     with agent_no_grant_already_logged():
-        for step in declared_write_steps(descriptor.op_id, connector_id):
-            await _step_verdict(operator=operator, step=step, target=target)
+        for step in declared_write_steps(descriptor.op_id):
+            await _step_verdict(
+                operator=operator, step=step, target=target, connector_id=connector_id
+            )

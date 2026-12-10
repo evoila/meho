@@ -50,7 +50,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
 from meho_backplane.op_classes import _DECLARED, declare_op_classes
 from meho_backplane.operations import declared_effects, dispatch, governed_subops
-from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations.governed_subops import (
     governed_subops_for,
     register_governed_subops,
@@ -373,12 +372,7 @@ async def _reads_lost_to_a_step_list() -> list[str]:
         stmt = select(EndpointDescriptor).where(EndpointDescriptor.tenant_id.is_(None))
         rows = (await session.execute(stmt)).scalars().all()
     assert rows, "the core registered no operation"
-    listed = [
-        row
-        for row in rows
-        if governed_subops_for(row.op_id, connector_key(row.product, row.version, row.impl_id))
-        is not None
-    ]
+    listed = [row for row in rows if governed_subops_for(row.op_id)]
     return sorted(
         row.op_id
         for row in listed
@@ -394,7 +388,7 @@ def _asks_for_change_without_its_list(row: EndpointDescriptor) -> bool:
     what the row is by itself.
     """
     with pytest.MonkeyPatch.context() as patch:
-        patch.setattr(governed_subops, "governed_subops_for", lambda _op_id, _connector_id: None)
+        patch.setattr(governed_subops, "governed_subops_for", lambda _op_id: ())
         return asks_for_change(row, {})
 
 
@@ -413,22 +407,14 @@ async def test_the_guard_names_a_read_with_a_step_list(stub_embedding_service: A
     async with get_sessionmaker()() as session:
         stmt = select(EndpointDescriptor).where(EndpointDescriptor.tenant_id.is_(None))
         rows = (await session.execute(stmt)).scalars().all()
-    reads = [
-        row
-        for row in rows
-        if governed_subops_for(row.op_id, connector_key(row.product, row.version, row.impl_id))
-        is None
-    ]
+    reads = [row for row in rows if not governed_subops_for(row.op_id)]
     reads = [row for row in reads if not asks_for_change(row, {})]
     single = next(row for row in reads if row.source_kind != "composite")
     multi_step = next(row for row in reads if row.source_kind == "composite")
 
     for read in (single, multi_step):
-        # Each list under the operation's own connector: only that list counts for its call.
         register_governed_subops(
-            composite_op_id=read.op_id,
-            connector_id=connector_key(read.product, read.version, read.impl_id),
-            sub_op_ids=(_CLASS_STEP,),
+            composite_op_id=read.op_id, connector_id=s.CONNECTOR_ID, sub_op_ids=(_CLASS_STEP,)
         )
 
     # The step is a plain write, so the multi-step read loses its read; a single

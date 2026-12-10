@@ -208,7 +208,7 @@ async def test_step_list_response_follows_the_mode(
         sub_op_ids=("GET:/demo/vm/{vm}", "DELETE:/demo/vm/{vm}"),
     )
     response = await build_governed_subops_response(
-        tenant_id=_TENANT, op_id="demo.composite.vm.destroy", connector_id="demo-rest-1.0"
+        tenant_id=_TENANT, op_id="demo.composite.vm.destroy"
     )
     assert response is not None
     by_op = {child.op_id: child for child in response.governed_subops}

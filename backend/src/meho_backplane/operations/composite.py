@@ -784,22 +784,19 @@ def _stopped_at_unfinished(
     )
 
 
-def _warn_if_step_not_declared(step_op_id: str, connector_id: str) -> None:
+def _warn_if_step_not_declared(step_op_id: str) -> None:
     """Log one warning when a composite checks a step its list does not have (#6298).
 
     The up-front step check of an agent call reads that list
     (:mod:`~meho_backplane.operations.governed_subops`), so a step that is
     not on it is not checked before the call starts. The step gate below
-    still checks it; this only makes the gap visible. *connector_id* is the
-    connector of the step, which runs on the connector of its composite:
-    the list is the one that connector registered.
+    still checks it; this only makes the gap visible.
     """
     composite_ctx = composite_dispatch_var.get()
     if composite_ctx is None:
         return
     composite_op_id = composite_ctx[0]
-    surface = governed_subops_for(composite_op_id, connector_id)
-    if surface is not None and step_op_id in surface.sub_op_ids:
+    if any(step_op_id in surface.sub_op_ids for surface in governed_subops_for(composite_op_id)):
         return
     _log.warning(
         "composite_step_not_declared",
@@ -1206,7 +1203,7 @@ async def _gate_subop(
     from meho_backplane.policy.stamp import take_rule
 
     started = time.monotonic()
-    _warn_if_step_not_declared(op_id, connector_id)
+    _warn_if_step_not_declared(op_id)
     # The hash this step's audit rows carry (secret-named values left out).
     # A parked step stores the full approval hash instead (below).
     params_hash = compute_audit_params_hash(params)

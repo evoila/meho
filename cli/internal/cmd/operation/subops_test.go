@@ -74,18 +74,17 @@ func TestSubopsListsEachStep(t *testing.T) {
 	}
 }
 
-// TestSubopsWithoutConnectorIsRefused — --connector is required: two
-// connectors can publish the same op id. Nothing is sent without it.
-func TestSubopsWithoutConnectorIsRefused(t *testing.T) {
+// TestSubopsWithoutConnectorSendsNoConnectorID — without --connector the
+// backplane picks the composite's own connector.
+func TestSubopsWithoutConnectorSendsNoConnectorID(t *testing.T) {
 	f := &fakeOperationsClient{
 		subopsResponses: []*api.GetGovernedSubopsApiV1OperationsGovernedSubopsGetResponse{subopsOK(t)},
 	}
-	_, _, err := runSubopsCmd(t, f, "vmware.composite.vm.create")
-	if err == nil || !strings.Contains(err.Error(), "connector") {
-		t.Fatalf("expected a refusal that names --connector; got %v", err)
+	if _, errOut, err := runSubopsCmd(t, f, "vmware.composite.vm.create"); err != nil {
+		t.Fatalf("execute: %v; stderr=%s", err, errOut)
 	}
-	if f.lastSubopsParams != nil {
-		t.Fatalf("nothing should be sent without --connector; got %+v", f.lastSubopsParams)
+	if f.lastSubopsParams.ConnectorId != nil {
+		t.Fatalf("connector_id should be unset; got %q", *f.lastSubopsParams.ConnectorId)
 	}
 }
 
@@ -95,7 +94,7 @@ func TestSubopsJSONPrintsAnswerAsItCame(t *testing.T) {
 	f := &fakeOperationsClient{
 		subopsResponses: []*api.GetGovernedSubopsApiV1OperationsGovernedSubopsGetResponse{resp},
 	}
-	out, errOut, err := runSubopsCmd(t, f, "vmware.composite.vm.create", "--connector", "vmware-rest-8.0", "--json")
+	out, errOut, err := runSubopsCmd(t, f, "vmware.composite.vm.create", "--json")
 	if err != nil {
 		t.Fatalf("execute: %v; stderr=%s", err, errOut)
 	}
@@ -114,7 +113,7 @@ func TestSubopsNoChildStepsIsAPlainMessage(t *testing.T) {
 			{HTTPResponse: makeHTTPResp(404), Body: body},
 		},
 	}
-	out, errOut, err := runSubopsCmd(t, f, "vault.kv.read", "--connector", "vault")
+	out, errOut, err := runSubopsCmd(t, f, "vault.kv.read")
 	if err != nil {
 		t.Fatalf("no child steps must not be an error; got %v; stderr=%s", err, errOut)
 	}
@@ -134,7 +133,7 @@ func TestSubopsOther404IsAnError(t *testing.T) {
 			{HTTPResponse: makeHTTPResp(404), Body: []byte(`{"detail":"Not Found"}`)},
 		},
 	}
-	_, errOut, _ := runSubopsCmd(t, f, "vault.kv.read", "--connector", "vault")
+	_, errOut, _ := runSubopsCmd(t, f, "vault.kv.read")
 	if !strings.Contains(errOut, "HTTP 404") {
 		t.Fatalf("expected an HTTP 404 error on stderr; got %q", errOut)
 	}
@@ -148,7 +147,7 @@ func TestSubopsRefreshesOn401(t *testing.T) {
 			subopsOK(t),
 		},
 	}
-	if _, errOut, err := runSubopsCmd(t, f, "vmware.composite.vm.create", "--connector", "vmware-rest-8.0"); err != nil {
+	if _, errOut, err := runSubopsCmd(t, f, "vmware.composite.vm.create"); err != nil {
 		t.Fatalf("execute: %v; stderr=%s", err, errOut)
 	}
 	if f.refreshCount != 1 {

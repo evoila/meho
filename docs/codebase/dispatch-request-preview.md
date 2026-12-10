@@ -299,16 +299,18 @@ says that it waits for approval.
 each write step, so a grant on the operation alone does not let it run.
 When the gate says `auto-execute`, the preview also checks the steps the
 connector lists for the operation (`governed_subops_for`, the list behind
-`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. The
-list is the one the connector of the call registered; a list of another
-connector never stands in for it. Each step is checked on the connector
-its list names. It
+`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. Every
+list declared for the operation counts, and each step is checked on the
+connector of the call and on the connector its list names; the stricter
+answer counts (`STRICTER_ANSWER_RULE`, see [policy.md](policy.md)). It
 skips each step whose own registered row declares the effect `read`, no
 change of rights and no credential write or mint
 (`is_declared_read` in `operations/declared_effects.py`); the step's id
 does not decide, and a step with no row or no declared effect is checked.
-It runs the same decide-only gate on each checked step, with the step
-gate's facts (`dangerous`, no `requires_approval`). A declared read step
+It runs the same decide-only gate on each checked step, at the level of
+the step gate's step check (`stricter_step_check` in
+`operations/step_level.py`): before the call runs, the stored row of the
+step's operation stands in for what its handler declares. A declared read step
 whose class writes or makes a credential is checked too
 (`writes_a_credential`), because the step gate makes it wait
 (`apply_step_policy`). A denied step makes the verdict `deny`; a step that

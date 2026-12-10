@@ -260,39 +260,40 @@ async def _declared_steps(
     op_id: str,
     target: Any,
     machine: bool,
-    seen: frozenset[tuple[str, str]],
+    seen: frozenset[str],
 ) -> list[tuple[str, Step | None]] | None:
     """One step for each declared step of *op_id*, as the step gate checks it on *target*.
 
-    *connector_id* is the connector of the call: the list is the one for
-    that connector, and each step is checked on the connector the list
-    names. *seen* holds the operations on the way to *op_id*, each as
-    (connector id, op id). A step that is one of them is a loop
-    (:attr:`~meho_backplane.policy.level.Step.loops`); the same op id on
-    another connector is not.
-    Every other step gets the answer of
-    :func:`~meho_backplane.operations.step_level.step_check`, which reads
-    the step's own declared steps too. A step that waits for its own
-    approval on every call does not count, and its declared steps count as
-    steps of *op_id*.
+    *connector_id* is the connector of the call. Every list declared for
+    *op_id* counts, by the stricter answer
+    (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`):
+    each step is checked on the connector its list names and on the
+    connector of the call, and the higher level counts. *seen* holds the
+    operations on the way to *op_id*. A step that is one of them is a loop
+    (:attr:`~meho_backplane.policy.level.Step.loops`). Every other step gets
+    the answer of :func:`~meho_backplane.operations.step_level.step_check`,
+    which reads the step's own declared steps too. A step that waits for its
+    own approval on every connector it is checked on does not count, and
+    its declared steps count as steps of *op_id*.
     """
     # Imported late: the step check imports this module.
-    from meho_backplane.operations.step_level import step_check
+    from meho_backplane.operations.step_level import stricter_step_check
 
-    surface = governed_subops_for(op_id, connector_id)
-    if surface is None:
+    lists = governed_subops_for(op_id)
+    if not lists:
         return None
     high_risk = is_high_risk(target) if target is not None else False
     steps: list[tuple[str, Step | None]] = []
-    for step_id in surface.sub_op_ids:
+    for surface, step_id in ((s, step) for s in lists for step in s.sub_op_ids):
         preview = has_blast_radius_preview(step_id)
-        if (surface.connector_id, step_id) in seen:
+        if step_id in seen:
             row = step_gate_row(surface.connector_id, step_id)
             steps.append((step_id, Step(row, high_risk=high_risk, has_preview=preview, loops=True)))
             continue
-        check = await step_check(
+        check, own_approval = await stricter_step_check(
             tenant_id,
             surface.connector_id,
+            connector_id,
             step_id,
             target,
             machine=machine,
@@ -307,20 +308,20 @@ async def _declared_steps(
                     high_risk=high_risk,
                     has_preview=preview,
                     stored=check.stored,
-                    own_approval=check.own_approval,
+                    own_approval=own_approval,
                     checked=check.answer,
                 ),
             )
         )
-        if check.own_approval:
+        if own_approval:
             inner = await _declared_steps(
                 session,
                 tenant_id,
-                surface.connector_id,
+                connector_id,
                 step_id,
                 target,
                 machine,
-                seen | {(surface.connector_id, step_id)},
+                seen | {step_id},
             )
             steps.extend(inner or ())
     return steps
@@ -334,16 +335,16 @@ async def call_level(
     *,
     machine: bool = True,
     session: AsyncSession | None = None,
-    seen: frozenset[tuple[str, str]] | None = None,
+    seen: frozenset[str] | None = None,
 ) -> LevelInForce:
     """The level in force of one call in *tenant_id* (see the module text, step 2).
 
     *machine* is true for an agent, a service login and a hosted agent run.
     Grant create asks it with the target the grant names, and no params.
     *session* is a database session to read with; without one the function
-    opens its own. *seen* holds the operations on the way to this one, each
-    as (connector id, op id), when the call is a declared step of a walk;
-    the operation itself is always one of them.
+    opens its own. *seen* holds the operations on the way to this one, when
+    the call is a declared step of a walk; the operation itself is always
+    one of them.
     """
     if session is None:
         async with get_sessionmaker()() as own:
@@ -354,16 +355,14 @@ async def call_level(
     row = as_registered(descriptor)
     high_risk = is_high_risk(target) if target is not None else False
     overrides = (await _overrides(session, tenant_id, [descriptor])).get(_key(descriptor), [])
-    # The connector of the call, as dispatch names it: its own step list counts.
-    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
     steps = await _declared_steps(
         session,
         tenant_id,
-        connector_id,
+        connector_key(descriptor.product, descriptor.version, descriptor.impl_id),
         descriptor.op_id,
         target,
         machine,
-        (seen or frozenset()) | {(connector_id, descriptor.op_id)},
+        (seen or frozenset()) | {descriptor.op_id},
     )
     answer = level_in_force(
         row,

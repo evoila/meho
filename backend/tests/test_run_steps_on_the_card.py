@@ -54,16 +54,15 @@ from meho_backplane.db.models import (
     PermissionVerdict,
     TenantPolicy,
 )
-from meho_backplane.operations import governed_subops
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import approve_request, create_pending_request
 from meho_backplane.operations.approved_run_rights import bind_approved_run, card_steps_of
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX, run_step_wait_reason
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
+from tests._step_lists import declare_steps
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000079a1")
 _CONNECTOR = "vault-1.x"
@@ -87,16 +86,8 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("CUSTOM_POLICY", "true")
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _RUN),
-        GovernedSubopSurface(_CONNECTOR, (*_STEPS.values(), _RIGHTS_STEP)),
-    )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _NO_ROW_RUN),
-        GovernedSubopSurface(_CONNECTOR, (_NO_ROW_STEP,)),
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (*_STEPS.values(), _RIGHTS_STEP))
+    declare_steps(monkeypatch, _NO_ROW_RUN, _CONNECTOR, (_NO_ROW_STEP,))
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -415,11 +406,7 @@ async def test_a_declared_step_raised_when_called_raises_the_operation(
 ) -> None:
     """A ``caution`` step with the approval flag and an open row is ``dangerous`` when called."""
     raised_run = "vault.composite.card_run_raised"
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, raised_run),
-        GovernedSubopSurface(_CONNECTOR, (_STEPS["caution"],)),
-    )
+    declare_steps(monkeypatch, raised_run, _CONNECTOR, (_STEPS["caution"],))
     step = _child_row(_STEPS["caution"], "caution")
     step.tenant_id = None
     step.requires_approval = True
@@ -447,11 +434,7 @@ async def test_a_listed_child_raised_by_its_own_steps_is_checked_at_its_level_in
     the child at its level in force.
     """
     inner = "vault.card.inner_step"
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _STEPS["caution"]),
-        GovernedSubopSurface(_CONNECTOR, (inner,)),
-    )
+    declare_steps(monkeypatch, _STEPS["caution"], _CONNECTOR, (inner,))
     await _store_row(_STEPS["caution"], "caution")
     await _store_row(inner, "dangerous")
     run = await _approved_run("operator", "dangerous")
@@ -471,21 +454,11 @@ async def test_a_listed_child_raised_by_its_own_steps_is_checked_at_its_level_in
 
 def test_the_card_lists_a_step_once_for_each_connector(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two nested operations declare the same step on two connectors: both are on the card."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        ("hub-1.x", "vault.composite.nest"),
-        GovernedSubopSurface("hub-1.x", ("vault.nest.one", "vault.nest.two")),
+    declare_steps(
+        monkeypatch, "vault.composite.nest", "hub-1.x", ("vault.nest.one", "vault.nest.two")
     )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        ("hub-1.x", "vault.nest.one"),
-        GovernedSubopSurface("one-1.x", ("vault.nest.step",)),
-    )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        ("hub-1.x", "vault.nest.two"),
-        GovernedSubopSurface("two-1.x", ("vault.nest.step",)),
-    )
+    declare_steps(monkeypatch, "vault.nest.one", "one-1.x", ("vault.nest.step",))
+    declare_steps(monkeypatch, "vault.nest.two", "two-1.x", ("vault.nest.step",))
 
     steps = card_steps_of("vault.composite.nest", "hub-1.x")
 

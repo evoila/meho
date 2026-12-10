@@ -74,7 +74,6 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.approval_rerun import RERUN_AUDIT_PATH
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.deny_reasons import LEVEL_ROSE_SINCE_APPROVAL
-from meho_backplane.operations.governed_subops import _REGISTRY, GovernedSubopSurface
 from meho_backplane.settings import get_settings
 from tests._composite_wait_audit_helpers import EMBEDDING
 from tests._oidc_jwt_helpers import (
@@ -86,6 +85,7 @@ from tests._oidc_jwt_helpers import (
     public_jwks,
 )
 from tests._people_behind_helpers import give_known_person
+from tests._step_lists import declare_steps
 from tests.test_agent_grant_required import (
     _TENANT,
     _grant,
@@ -500,7 +500,7 @@ async def test_a_step_raised_after_the_approval_raises_only_the_calls_level(
     rises, so the check of the level in force decides: after an Operator's
     approval the call does not run, after an Admin's approval it runs.
     """
-    monkeypatch.setitem(_REGISTRY, (_CONNECTOR, _OP), GovernedSubopSurface(_CONNECTOR, (_STEP,)))
+    declare_steps(monkeypatch, _OP, _CONNECTOR, (_STEP,))
     monkeypatch.setitem(declared_effects._READS, (_CONNECTOR, _STEP), True)
     async with get_sessionmaker()() as session:
         session.add(_step_row())

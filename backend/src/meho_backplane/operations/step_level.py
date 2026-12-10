@@ -60,7 +60,7 @@ if TYPE_CHECKING:
     from meho_backplane.db.models import EndpointDescriptor
     from meho_backplane.operations.ingest.schemas import SafetyLevel
 
-__all__ = ["StepCheck", "step_check"]
+__all__ = ["StepCheck", "step_check", "stricter_step_check"]
 
 #: The rules of the call itself after which every call of a step waits for its own approval.
 _OWN_APPROVAL_RULES = frozenset({"credential_call", "per_call_approval"})
@@ -153,7 +153,7 @@ async def step_check(
     declared: tuple[str, bool] | None = None,
     params: dict[str, Any] | None = None,
     session: AsyncSession | None = None,
-    seen: frozenset[tuple[str, str]] = frozenset(),
+    seen: frozenset[str] = frozenset(),
 ) -> StepCheck:
     """Check the step *op_id* of *connector_id* on *target*; see the module text.
 
@@ -163,7 +163,7 @@ async def step_check(
     stands in. *machine* is true for an agent, a service login and a hosted
     agent run. *session* is a database session to read with; without one
     each read opens its own. *seen* holds the operations on the way to the
-    step, each as (connector id, op id), for a walk over declared steps.
+    step, for a walk over declared steps.
     """
     row = step_gate_row(connector_id, op_id, *(declared or ()))
     resolved = await with_stored_facts(tenant_id, row, session=session)
@@ -188,6 +188,39 @@ async def step_check(
         params,
         machine=machine,
         session=session,
-        seen=seen | {(connector_id, op_id)},
+        seen=seen | {op_id},
     )
     return StepCheck(row, rule_rows, in_force, stored is not None, rules)
+
+
+async def stricter_step_check(
+    tenant_id: Any,
+    list_connector_id: str,
+    call_connector_id: str,
+    op_id: str,
+    target: Any,
+    *,
+    machine: bool,
+    session: AsyncSession | None = None,
+    seen: frozenset[str] = frozenset(),
+) -> tuple[StepCheck, bool]:
+    """The stricter step check of a declared step, and whether it always waits.
+
+    The step is checked on the connector its list names and on the
+    connector of the call
+    (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`).
+    The check with the higher level counts, and on the same level the check
+    that waits on every call counts
+    (:data:`~meho_backplane.operations.governed_subops.SAME_LEVEL_RULE`);
+    else the one on the list's connector. The flag is true only when the
+    step waits for its own approval on every connector it is checked on. The level walk of a
+    multi-step operation and the preview of its steps both ask here.
+    """
+    checks = [
+        await step_check(
+            tenant_id, connector_id, op_id, target, machine=machine, session=session, seen=seen
+        )
+        for connector_id in dict.fromkeys((list_connector_id, call_connector_id))
+    ]
+    check = max(checks, key=lambda found: (LEVELS.index(found.level), found.answer.always_waits))
+    return check, all(found.own_approval for found in checks)

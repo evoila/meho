@@ -33,7 +33,7 @@ from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
-from meho_backplane.operations import dispatch, governed_subops, register_typed_operation
+from meho_backplane.operations import dispatch, register_typed_operation
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
@@ -43,9 +43,9 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.approval_rerun import RerunNotAllowedError, rerun_failed_request
 from meho_backplane.operations.approved_run_rights import bind_approved_run
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.uncertain_outcome import connection_lost_after_send
+from tests._step_lists import declare_steps
 from tests.test_uncertain_outcome_any_connection import (
     _CONNECTOR_ID,
     _PARAMS,
@@ -426,11 +426,7 @@ async def test_failed_multi_step_run_with_an_uncertain_step_is_uncertain(
     monkeypatch.setattr(ssh_module, "run_capped", run_capped)
     await _register_multi(handler, stub_embedding_service)
     # The run declares its two steps, so they are on the card of its approval.
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR_ID, _MULTI_OP),
-        GovernedSubopSurface(_CONNECTOR_ID, (_READ_STEP, _CHANGE_STEP)),
-    )
+    declare_steps(monkeypatch, _MULTI_OP, _CONNECTOR_ID, (_READ_STEP, _CHANGE_STEP))
 
     with bind_approved_run(await _approved_multi_run()):
         result = await _dispatch_approved(_MULTI_OP)

@@ -8,15 +8,18 @@ a step is checked at. The step gate calls it when the step runs, and the
 level in force of a multi-step operation calls it for each declared step.
 So the approval card shows what each step is checked at:
 
-* **Two connectors, one operation id.** Each connector gets its own step
-  list and its own mark "a person approves each call", in every order of
+* **Two connectors, one operation id.** Both connectors declare the same
+  step, and only one marks it "a person approves each call". The steps of
+  both lists count for a run on either connector, and each step is checked
+  on both connectors: it is not left off the card, because it does not
+  wait on every call on the other connector. In every order of
   registration.
 * **A built-in row and a tenant row.** With ``CUSTOM_POLICY`` on the step
   check reads both rows of a step, and the card says the highest level.
 * **A policy rule for a step with no stored row.** A classification that
   raises the step raises the card.
 * **A step on another connector.** The preview checks each step on the
-  connector its list names.
+  connector its list names and on the connector of the call.
 
 Each case runs through the real park, approve and resume. The operations
 are made up. Their handlers are in this test file, outside MEHO's own code,
@@ -36,13 +39,13 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict, TenantPolicy
 from meho_backplane.op_classes import declare_per_call_approval
-from meho_backplane.operations import dispatch, governed_subops
+from meho_backplane.operations import dispatch
 from meho_backplane.operations._preview_steps import preview_step_verdict
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import ApprovalError
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import enforce_subop_policy
-from meho_backplane.operations.governed_subops import GovernedSubopSurface, register_governed_subops
+from meho_backplane.operations.governed_subops import register_governed_subops
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.write_steps import (
     WRITE_STEP_LEVEL,
@@ -192,28 +195,13 @@ async def _two_connectors(stub: AsyncMock, order: tuple[str, str]) -> None:
         await _add_step_row(product, "caution")
 
 
-def _list_on_the_other_connector(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The list of the run on ``cardpack`` names its step on ``sidepack``.
-
-    A list is looked up by the connector of the call. Its own connector
-    field says where the steps run. A connector registers a list only for
-    itself (``register_governed_subops`` names one connector), so the test
-    writes this list into the register directly.
-    """
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (g._CONNECTOR, _RUN),
-        GovernedSubopSurface(g._OTHER_CONNECTOR, (_STEP,)),
-    )
-
-
 _ORDERS = pytest.mark.parametrize(
     "order", [("cardpack", "sidepack"), ("sidepack", "cardpack")], ids=["marked-last", "marked-1st"]
 )
 
 
 @_ORDERS
-async def test_a_run_gets_the_step_list_and_the_mark_of_its_own_connector(
+async def test_a_run_on_either_connector_counts_the_step_of_both_lists_at_the_stricter_check(
     stub_embedding_service: AsyncMock, order: tuple[str, str]
 ) -> None:
     await _two_connectors(stub_embedding_service, order)
@@ -221,15 +209,25 @@ async def test_a_run_gets_the_step_list_and_the_mark_of_its_own_connector(
     plain = await call_level(g._TENANT, await _run_row("cardpack"), None)
     marked = await call_level(g._TENANT, await _run_row("sidepack"), None)
 
-    # On ``cardpack`` the step is a plain write step, checked at ``dangerous``.
+    # The step counts on both runs, at ``dangerous``. On ``sidepack`` every call of
+    # it waits for a person, and on the same level that check counts: every call
+    # of the run waits for a person too.
     assert (plain.level, plain.reasons) == (
         "dangerous",
-        ("code_level", f"highest_step:{_STEP}", "declared_write_step"),
+        (
+            "code_level",
+            f"highest_step:{_STEP}",
+            f"step_always_waits:{_STEP}",
+            "declared_write_step",
+        ),
     )
-    # On ``sidepack`` every call of the step waits for its own approval: no card covers it.
-    assert (marked.level, marked.reasons) == ("caution", ("code_level",))
-    for product, connector_id in _CONNECTORS.items():
-        assert declared_write_steps(_RUN, connector_id) == [WriteStep(connector_id, _STEP)], product
+    assert plain.always_waits
+    assert marked.level == "dangerous"
+    assert f"step_always_waits:{_STEP}" in marked.reasons
+    assert marked.always_waits
+    assert sorted(declared_write_steps(_RUN)) == sorted(
+        WriteStep(connector_id, _STEP) for connector_id in _CONNECTORS.values()
+    )
 
 
 @_ORDERS
@@ -242,7 +240,7 @@ async def test_one_approval_covers_the_step_on_the_connector_that_did_not_mark_i
 
     card = (await g._request(run_id)).proposed_effect
     assert card["safety_level"] == "dangerous"
-    assert card["card_steps"] == [[g._CONNECTOR, _STEP]]
+    assert sorted(card["card_steps"]) == [[g._CONNECTOR, _STEP], [g._OTHER_CONNECTOR, _STEP]]
     await g._approve(run_id, TenantRole.OPERATOR)
 
     second = await g._resume(run_id)
@@ -261,10 +259,10 @@ async def test_the_marked_step_waits_once_for_its_own_approval_on_its_connector(
 
     run_id = await _start("sidepack")
 
-    # The card does not count the step: it shows the level of the run itself.
+    # The card counts the step: on ``cardpack`` it does not wait on every call.
     card = (await g._request(run_id)).proposed_effect
-    assert card["safety_level"] == "caution"
-    assert card["card_steps"] == [[g._OTHER_CONNECTOR, _STEP]]
+    assert card["safety_level"] == "dangerous"
+    assert sorted(card["card_steps"]) == [[g._CONNECTOR, _STEP], [g._OTHER_CONNECTOR, _STEP]]
     await g._approve(run_id, TenantRole.OPERATOR)
 
     second = await g._resume(run_id)
@@ -303,7 +301,9 @@ async def test_the_card_says_the_highest_level_of_the_rows_the_step_check_reads(
     """
     monkeypatch.setenv("CUSTOM_POLICY", "true")
     get_settings.cache_clear()
-    _list_on_the_other_connector(monkeypatch)
+    register_governed_subops(
+        composite_op_id=_RUN, connector_id=g._OTHER_CONNECTOR, sub_op_ids=(_STEP,)
+    )
     await _register_run(stub_embedding_service, "cardpack", steps_on="sidepack")
     await _add_step_row("sidepack", built_in)
     await _add_step_row("sidepack", "caution", g._TENANT)
@@ -375,40 +375,47 @@ async def test_a_policy_rule_that_raises_a_step_with_no_stored_row_raises_the_ca
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("marked_on", "rule"),
-    [("sidepack", "model:always_waits"), ("cardpack", "model:waits_for_person")],
-)
-async def test_the_preview_checks_a_step_on_the_connector_its_list_names(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, marked_on: str, rule: str
+@pytest.mark.parametrize("marked_on", ["sidepack", "cardpack"])
+async def test_the_preview_checks_a_step_on_the_connector_of_its_list_and_of_the_call(
+    stub_embedding_service: AsyncMock, marked_on: str
 ) -> None:
-    """The run is on ``cardpack``; its list names the step on ``sidepack``."""
+    """The run is on ``cardpack``; its list names the step on ``sidepack``.
+
+    The step is checked on both connectors. On the same level, the check
+    that waits on every call counts, on either connector.
+    """
     declare_per_call_approval([_STEP], product=marked_on, impl_id=marked_on)
-    _list_on_the_other_connector(monkeypatch)
+    register_governed_subops(
+        composite_op_id=_RUN, connector_id=g._OTHER_CONNECTOR, sub_op_ids=(_STEP,)
+    )
     await _register_run(stub_embedding_service, "cardpack", steps_on="sidepack")
     for product in _CONNECTORS:
         await _add_step_row(product, "caution")
     person = g._person("previewer", TenantRole.OPERATOR)
-    assert declared_write_steps(_RUN, g._CONNECTOR) == [WriteStep(g._OTHER_CONNECTOR, _STEP)]
+    assert declared_write_steps(_RUN) == [WriteStep(g._OTHER_CONNECTOR, _STEP)]
 
     found = await preview_step_verdict(
         operator=person, op_id=_RUN, connector_id=g._CONNECTOR, target=None
     )
     kept = take_rule()
 
-    # The mark of ``sidepack`` counts for the step, and the mark of ``cardpack`` does not.
     assert found is not None
     assert found[0] is PermissionVerdict.NEEDS_APPROVAL
     assert kept is not None
-    assert kept.label() == rule
+    assert kept.label() == "model:always_waits"
 
 
-async def test_the_preview_says_a_step_waits_when_only_its_own_connector_marks_it(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+async def test_the_preview_and_the_call_wait_for_the_run_when_one_connector_marks_its_step(
+    stub_embedding_service: AsyncMock,
 ) -> None:
-    """The run itself runs at once for the person; the step on ``sidepack`` waits."""
+    """The step counts for the run: it does not wait on every call on ``cardpack``.
+
+    So the whole run waits for a person, in the preview and in the call.
+    """
     declare_per_call_approval([_STEP], product="sidepack", impl_id="sidepack")
-    _list_on_the_other_connector(monkeypatch)
+    register_governed_subops(
+        composite_op_id=_RUN, connector_id=g._OTHER_CONNECTOR, sub_op_ids=(_STEP,)
+    )
     await _register_run(stub_embedding_service, "cardpack", steps_on="sidepack")
     for product in _CONNECTORS:
         await _add_step_row(product, "caution")
@@ -419,9 +426,8 @@ async def test_the_preview_says_a_step_waits_when_only_its_own_connector_marks_i
     )
 
     assert preview["policy_verdict"] == "needs-approval"
-    assert _STEP in preview["policy_reason"]
 
-    # The call does what the preview said: the run starts, and the step waits.
+    # The call does what the preview said: the run waits before any step runs.
     first = await dispatch(
         operator=person, connector_id=g._CONNECTOR, op_id=_RUN, target=None, params={}
     )
@@ -429,4 +435,4 @@ async def test_the_preview_says_a_step_waits_when_only_its_own_connector_marks_i
     assert first.status == "awaiting_approval", first.error
     assert _RUNS == []
     [own] = await g._requests()
-    assert (own.op_id, own.connector_id) == (_STEP, g._OTHER_CONNECTOR)
+    assert (own.op_id, own.connector_id) == (_RUN, g._CONNECTOR)

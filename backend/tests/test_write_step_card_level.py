@@ -45,7 +45,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
 from meho_backplane.op_classes import _DECLARED, declare_op_classes
-from meho_backplane.operations import declared_effects, dispatch, governed_subops
+from meho_backplane.operations import declared_effects, dispatch
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
@@ -55,12 +55,12 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import run_governed_subop
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, write_steps
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
 from tests._people_behind_helpers import give_service_a_known_person
+from tests._step_lists import declare_steps
 
 _CONNECTOR = h.CONNECTOR_ID
 _WRITE_RUN = "vault.composite.wstep_write_run"
@@ -169,11 +169,7 @@ async def _register_write_run(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock, registered: str
 ) -> None:
     """The run at *registered*, with two write steps whose stored rows say ``caution``."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _WRITE_RUN),
-        GovernedSubopSurface(_CONNECTOR, _WRITES),
-    )
+    declare_steps(monkeypatch, _WRITE_RUN, _CONNECTOR, _WRITES)
     await h.register_child(stub)
     await h.store_step_rows(_CONNECTOR, _WRITES, level="caution")
     await h.register_composite(
@@ -185,9 +181,7 @@ async def _register_read_run(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock, registered: str
 ) -> None:
     """The run at *registered*, with two steps that are declared reads."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, (_CONNECTOR, _READ_RUN), GovernedSubopSurface(_CONNECTOR, _READS)
-    )
+    declare_steps(monkeypatch, _READ_RUN, _CONNECTOR, _READS)
     await h.register_child(stub)
     for op_id in _READS:
         await _declare_read(stub, op_id)
@@ -349,7 +343,7 @@ async def test_a_run_with_only_read_steps_keeps_its_level(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock, registered: str
 ) -> None:
     await _register_read_run(monkeypatch, session, stub, registered)
-    assert write_steps(_READ_RUN, _CONNECTOR) == []
+    assert write_steps(_READ_RUN) == []
 
     level = await call_level(h.TENANT_ID, await _stored(_READ_RUN), None)
 
@@ -399,29 +393,21 @@ async def test_a_write_step_of_a_step_counts(
     await h.register_composite(
         session, _OUTER_RUN, "read_run", safety_level="safe", module=__name__
     )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _OUTER_RUN),
-        GovernedSubopSurface(_CONNECTOR, (_READ_RUN,)),
-    )
+    declare_steps(monkeypatch, _OUTER_RUN, _CONNECTOR, (_READ_RUN,))
     outer = await _stored(_OUTER_RUN)
     # The read run declares no effect of its own, so it counts as a write step.
-    assert write_steps(_OUTER_RUN, _CONNECTOR) == [_READ_RUN]
+    assert write_steps(_OUTER_RUN) == [_READ_RUN]
     assert (await call_level(h.TENANT_ID, outer, None)).level == "dangerous"
 
     # As a declared read with only read steps, it raises nothing.
     monkeypatch.setitem(declared_effects._READS, (_CONNECTOR, _READ_RUN), True)
-    assert write_steps(_OUTER_RUN, _CONNECTOR) == []
+    assert write_steps(_OUTER_RUN) == []
     assert (await call_level(h.TENANT_ID, outer, None)).level == "safe"
 
     # A write step of the read run counts for the outer run too.
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _READ_RUN),
-        GovernedSubopSurface(_CONNECTOR, (*_READS, _WRITES[0])),
-    )
+    declare_steps(monkeypatch, _READ_RUN, _CONNECTOR, (*_READS, _WRITES[0]))
     await h.store_step_rows(_CONNECTOR, _WRITES[:1], level="caution")
-    assert write_steps(_OUTER_RUN, _CONNECTOR) == [_WRITES[0]]
+    assert write_steps(_OUTER_RUN) == [_WRITES[0]]
     level = await call_level(h.TENANT_ID, outer, None)
     assert level.level == "dangerous"
     assert level.reasons[-1] == "declared_write_step"
@@ -446,22 +432,14 @@ async def test_a_credential_step_does_not_raise_the_operation(
     run = await _stored(_CREDENTIAL_RUN)
 
     for step, listed in ((_SECRET_READ, []), (_SECRET_WRITE, [_SECRET_WRITE])):
-        monkeypatch.setitem(
-            governed_subops._REGISTRY,
-            (_CONNECTOR, _CREDENTIAL_RUN),
-            GovernedSubopSurface(_CONNECTOR, (step,)),
-        )
-        assert write_steps(_CREDENTIAL_RUN, _CONNECTOR) == listed
+        declare_steps(monkeypatch, _CREDENTIAL_RUN, _CONNECTOR, (step,))
+        assert write_steps(_CREDENTIAL_RUN) == listed
         level = await call_level(h.TENANT_ID, run, None)
         assert level.level == "safe", step
         assert "declared_write_step" not in level.reasons
 
     # With a plain write step next to it, the operation is ``dangerous``.
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _CREDENTIAL_RUN),
-        GovernedSubopSurface(_CONNECTOR, (_SECRET_WRITE, _WRITES[0])),
-    )
+    declare_steps(monkeypatch, _CREDENTIAL_RUN, _CONNECTOR, (_SECRET_WRITE, _WRITES[0]))
     await h.store_step_rows(_CONNECTOR, _WRITES[:1], level="caution")
     both = await call_level(h.TENANT_ID, run, None)
     assert both.level == "dangerous"
@@ -486,11 +464,7 @@ async def test_a_run_with_only_a_credential_write_step_waits_once_for_that_step(
     the step: a step that waits for its own approval does not count.
     """
     declare_op_classes(credential_write=[_SECRET_WRITE])
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _CREDENTIAL_RUN),
-        GovernedSubopSurface(_CONNECTOR, (_SECRET_WRITE,)),
-    )
+    declare_steps(monkeypatch, _CREDENTIAL_RUN, _CONNECTOR, (_SECRET_WRITE,))
     await h.register_child(stub)
     if stored_level is not None:
         await h.store_step_rows(_CONNECTOR, (_SECRET_WRITE,), level=stored_level)
@@ -530,11 +504,7 @@ async def test_the_declared_steps_of_a_stored_credential_step_still_count(
 ) -> None:
     """The credential step is stored at ``dangerous`` and lists a plain write step."""
     declare_op_classes(credential_write=[_SECRET_WRITE])
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _CREDENTIAL_RUN),
-        GovernedSubopSurface(_CONNECTOR, (_SECRET_WRITE,)),
-    )
+    declare_steps(monkeypatch, _CREDENTIAL_RUN, _CONNECTOR, (_SECRET_WRITE,))
     await h.register_child(stub)
     await h.store_step_rows(_CONNECTOR, (_SECRET_WRITE,), level="dangerous")
     await h.register_composite(
@@ -545,11 +515,7 @@ async def test_the_declared_steps_of_a_stored_credential_step_still_count(
     alone = await call_level(h.TENANT_ID, run, None)
     assert (alone.level, alone.reasons) == ("caution", ("code_level",))
 
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _SECRET_WRITE),
-        GovernedSubopSurface(_CONNECTOR, _WRITES[:1]),
-    )
+    declare_steps(monkeypatch, _SECRET_WRITE, _CONNECTOR, _WRITES[:1])
     await h.store_step_rows(_CONNECTOR, _WRITES[:1], level="caution")
 
     with_a_child = await call_level(h.TENANT_ID, run, None)

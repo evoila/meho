@@ -34,17 +34,17 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, Target
-from meho_backplane.operations import dispatch, governed_subops, register_typed_operation
+from meho_backplane.operations import dispatch, register_typed_operation
 from meho_backplane.operations.approval_queue import (
     ApprovalError,
     approve_request,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.composite import enforce_subop_policy
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_service_a_known_person
+from tests._step_lists import declare_steps
 from tests.test_agent_grant_required import _reset_state, stub_embedding_service
 from tests.test_operations_dispatcher import _NoOpVaultConnector
 
@@ -213,11 +213,7 @@ async def test_a_step_its_target_raises_to_destructive_waits_for_its_own_approva
     approver: TenantRole,
 ) -> None:
     if declared:
-        monkeypatch.setitem(
-            governed_subops._REGISTRY,
-            (_CONNECTOR, _PARENT),
-            GovernedSubopSurface(_CONNECTOR, (_STEP,)),
-        )
+        declare_steps(monkeypatch, _PARENT, _CONNECTOR, (_STEP,))
     await _register(stub_embedding_service)
     target = await _high_risk_target()
     service = Operator(

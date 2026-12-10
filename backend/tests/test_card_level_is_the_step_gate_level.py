@@ -40,7 +40,7 @@ from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, Target
 from meho_backplane.op_classes import declare_per_call_approval
-from meho_backplane.operations import dispatch, governed_subops, register_typed_operation
+from meho_backplane.operations import dispatch, register_typed_operation
 from meho_backplane.operations.approval_queue import (
     ApprovalError,
     approve_request,
@@ -48,12 +48,12 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import enforce_subop_policy
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL
 from meho_backplane.settings import get_settings
 from tests._op_class_state import kept_op_class_state
 from tests._people_behind_helpers import give_service_a_known_person
+from tests._step_lists import declare_steps
 from tests.test_agent_grant_required import _reset_state, stub_embedding_service
 from tests.test_operations_dispatcher import _NoOpVaultConnector
 
@@ -181,9 +181,7 @@ async def _store_step(stub: AsyncMock, op_id: str, level: str, connector: str = 
 def _declare(
     monkeypatch: pytest.MonkeyPatch, op_id: str, *steps: str, connector: str = _CONNECTOR
 ) -> None:
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, (connector, op_id), GovernedSubopSurface(connector, steps)
-    )
+    declare_steps(monkeypatch, op_id, connector, steps)
 
 
 async def _target(*, high_risk: bool) -> Target:

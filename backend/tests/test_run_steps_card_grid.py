@@ -55,12 +55,12 @@ from meho_backplane.operations.approval_queue import (
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.composite import DispatchChild, run_governed_subop
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX
 from meho_backplane.operations.typed_register import register_typed_operation
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
 from tests._people_behind_helpers import give_service_a_known_person
+from tests._step_lists import declare_steps
 
 _RUN = "vault.composite.card_grid"
 _CONNECTOR = h.CONNECTOR_ID
@@ -148,11 +148,7 @@ async def _register(
 ) -> None:
     """The run declares its steps up to *card* and the child, each stored at its level."""
     steps = [_STEP["caution"]] + ([_STEP["dangerous"]] if card == "dangerous" else [])
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _RUN),
-        GovernedSubopSurface(_CONNECTOR, (*steps, _CHILD)),
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (*steps, _CHILD))
     await h.register_child(stub)
     await register_typed_operation(
         product="vault",
@@ -364,12 +360,8 @@ async def test_a_step_declared_after_the_approval_waits(
     await _register(monkeypatch, session, stub_embedding_service, "dangerous")
     request = await _start([_step(_STEP["caution"], "caution"), _step(_OFF, "dangerous")])
     await h.store_step_rows(_CONNECTOR, (_OFF,), level="dangerous")
-    surface = governed_subops._REGISTRY[(_CONNECTOR, _RUN)]
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (_CONNECTOR, _RUN),
-        GovernedSubopSurface(_CONNECTOR, (*surface.sub_op_ids, _OFF)),
-    )
+    [surface] = governed_subops._REGISTRY[_RUN].values()
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (*surface.sub_op_ids, _OFF))
 
     await _off_card_waits(request, _OFF)
 
@@ -401,9 +393,7 @@ async def test_a_step_s_own_approval_covers_only_the_call_the_person_saw(
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
     """The run itself runs at once; its undeclared step waits, then runs once for vm-a only."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, (_CONNECTOR, _RUN), GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub_embedding_service)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
     await give_service_a_known_person(h.TENANT_ID, _SERVICE)
@@ -438,9 +428,7 @@ async def test_a_step_s_own_approval_covers_its_call_once(
     connector_id: str,
 ) -> None:
     """The same call again, on the same or another connector, waits for its own approval."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, (_CONNECTOR, _RUN), GovernedSubopSurface(_CONNECTOR, (_CHILD,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (_CHILD,))
     await _register_safe_run(session, stub_embedding_service)
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
     await give_service_a_known_person(h.TENANT_ID, _SERVICE)

@@ -337,36 +337,37 @@ async def _rise_covered(run: ApprovedRun, level: str) -> bool:
 def card_steps_of(op_id: str, connector_id: str) -> list[list[str]]:
     """The steps an approval card of *op_id* shows: its declared steps, at every level.
 
-    Each step is a ``[connector id, operation id]`` pair. *connector_id* is
-    the connector of the call: the list of *op_id* is the one for that
-    connector, and the list of a step is the one for the connector that
-    names the step. Each step is expanded once per connector and op id, so
-    the same step id on two connectors gives the steps of both.
+    Each step is a ``[connector id, operation id]`` pair. Every list declared
+    for an operation counts
+    (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`):
+    each step is on the card under the connector of its list and under
+    *connector_id*, the connector of the call, the two connectors its level
+    is checked on. Each operation is expanded once.
     """
     from meho_backplane.operations.governed_subops import governed_subops_for
 
-    expanded: set[tuple[str, str]] = {(connector_id, op_id)}
+    expanded: set[str] = {op_id}
     found: list[list[str]] = []
-    pending: list[tuple[str, str]] = [(connector_id, op_id)]
+    pending: list[str] = [op_id]
     while pending:
-        parent_connector, parent_op = pending.pop()
-        surface = governed_subops_for(parent_op, parent_connector)
-        if surface is None:
-            continue
-        for step in surface.sub_op_ids:
-            key = (surface.connector_id, step)
-            if list(key) not in found:
-                found.append(list(key))
-            if key not in expanded:
-                expanded.add(key)
-                pending.append(key)
+        for surface in governed_subops_for(pending.pop()):
+            for step in surface.sub_op_ids:
+                for on in dict.fromkeys((surface.connector_id, connector_id)):
+                    if [on, step] not in found:
+                        found.append([on, step])
+                if step not in expanded:
+                    expanded.add(step)
+                    pending.append(step)
     return found
 
 
 def with_card_steps(
     proposed_effect: dict[str, Any], op_id: str, connector_id: str
 ) -> dict[str, Any]:
-    """*proposed_effect* with the steps its card shows (:func:`card_steps_of`), when it has any."""
+    """*proposed_effect* with the steps its card shows (:func:`card_steps_of`), when it has any.
+
+    *connector_id* is the connector of the call.
+    """
     steps = card_steps_of(op_id, connector_id)
     return {**proposed_effect, CARD_STEPS_KEY: steps} if steps else proposed_effect
 

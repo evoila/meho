@@ -38,15 +38,15 @@ from meho_backplane.broadcast import reset_broadcast_client_for_testing
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
-from meho_backplane.operations import governed_subops, reset_dispatcher_caches
+from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._audit import agent_session_id_var
 from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_agent_a_known_person
+from tests._step_lists import declare_steps
 
 from . import _composite_wait_audit_helpers as h
 
@@ -349,11 +349,7 @@ async def test_one_approval_runs_both_dangerous_steps_once(
     whole_run = composite_level == "dangerous"
     if whole_run:
         steps = (h.STEP_A, h.STEP_B)
-        monkeypatch.setitem(
-            governed_subops._REGISTRY,
-            (h.STEP_CONNECTOR_ID, h.TWO_DANGEROUS_OP_ID),
-            GovernedSubopSurface(h.STEP_CONNECTOR_ID, steps),
-        )
+        declare_steps(monkeypatch, h.TWO_DANGEROUS_OP_ID, h.STEP_CONNECTOR_ID, steps)
         await h.store_step_rows(h.STEP_CONNECTOR_ID, steps, level="dangerous")
     await h.register_child(stub_embedding_service)
     await h.register_composite(
@@ -409,10 +405,8 @@ async def test_one_approval_runs_a_dangerous_child_dispatch_once(
     await h.register_child(stub_embedding_service)
     await h.register_dangerous_child(stub_embedding_service)
     # The run declares its child, so the child is on the card of the run's approval.
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        (h.CONNECTOR_ID, h.DANGEROUS_CHILD_COMPOSITE_OP_ID),
-        GovernedSubopSurface(h.CONNECTOR_ID, (h.DANGEROUS_CHILD_OP_ID,)),
+    declare_steps(
+        monkeypatch, h.DANGEROUS_CHILD_COMPOSITE_OP_ID, h.CONNECTOR_ID, (h.DANGEROUS_CHILD_OP_ID,)
     )
     await h.register_composite(
         session,

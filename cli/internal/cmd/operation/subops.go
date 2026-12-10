@@ -24,7 +24,7 @@ const noGovernedSubopsReason = "no_governed_subops"
 // newSubopsCmd returns the `meho operation subops <op_id>` command (#4983).
 //
 //	meho operation subops <op_id> \
-//	  --connector <connector_id>     # the connector of the call (required)
+//	  [--connector <connector_id>]   # which connector to ask for
 //	  [--json]                       # the answer as it came
 //	  [--backplane <url>]
 //
@@ -47,9 +47,9 @@ func newSubopsCmd() *cobra.Command {
 			"shows the step's op id, its risk level, and whether a standing grant " +
 			"may cover it (with the reason when not). A grant on the composite does " +
 			"not cover its steps: an unattended service principal needs its own " +
-			"grant for each step. --connector is required: it names the connector " +
-			"of the call, because two connectors can publish the same op id. An op " +
-			"with no child steps prints a short note and exits 0.",
+			"grant for each step. --connector asks for one connector id; without it " +
+			"the backplane uses the connector the composite belongs to. An op with " +
+			"no child steps prints a short note and exits 0.",
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -58,12 +58,11 @@ func newSubopsCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().StringVar(&connectorID, "connector", "",
-		"the connector of the call (required; e.g. vmware-rest-8.0, or the product name for a connector with no version)")
+		"connector id to ask for (e.g. vmware-rest-8.0); default: the composite's own connector")
 	cmd.Flags().BoolVar(&jsonOut, "json", false,
 		"print the backplane's answer as it came instead of the table")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")
-	_ = cmd.MarkFlagRequired("connector")
 	return cmd
 }
 

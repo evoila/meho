@@ -4796,6 +4796,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>A request approved on v0.49 whose decision records no role of the person who approved it, or whose approval card has no level (<code>safety_level</code> and <code>registered_level</code>), does not go ahead after the upgrade. A request made on v0.49 whose approval card has no readable record of who asked does not let the later steps of its run go ahead. A request made on v0.49 has no <code>registered_level</code> on its approval card, so it needs a new request, also when a person approves it after the upgrade.</td>
+<td>Ask for it with a new request.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>When an approved call or step runs, MEHO checks the person who approved it again, by the policy at that time. If a stricter policy entry no longer lets that person approve the level on the card, nothing runs.</td>
 <td>Nothing to do. Ask a person with the needed role for a new approval.</td>
 </tr>

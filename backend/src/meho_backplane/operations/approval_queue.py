@@ -290,6 +290,7 @@ __all__ = [
     "approve_rule_refusal",
     "approver_role",
     "check_may_decide",
+    "checks_as_the_asker",
     "claim_resume",
     "composite_resume_binding",
     "consume_remote_write_approval",
@@ -4015,9 +4016,22 @@ async def refuse_resume_if_preview_changed(
     Shared by both resume paths: the operator surfaces
     (:func:`resume_dispatch_after_approval`) and the in-process agent
     waiter (:mod:`meho_backplane.agent.approval_wait`).
+
+    The checks build the preview and the card again as the one who asked
+    (:func:`checks_as_the_asker`), so they find a target the same way the
+    run does.
     """
     refusal: OperationResult
-    if await preview_changed_since_request(operator, request, target, params):
+    reason: str | None = None
+    with checks_as_the_asker(request):
+        preview_changed = await preview_changed_since_request(operator, request, target, params)
+        if not preview_changed:
+            reason = await object_changed_since_request(operator, request, target, params)
+            if reason is None:
+                reason = await grant_changed_since_request(operator, request, target, params)
+            if reason is None:
+                reason = await state_changed_since_request(operator, request, target, params)
+    if preview_changed:
         refusal = result_preview_changed_since_approval(
             request.op_id, approval_request_id=request.id
         )
@@ -4028,14 +4042,9 @@ async def refuse_resume_if_preview_changed(
             connector_id=request.connector_id,
             operator_sub=operator.sub,
         )
+    elif reason is None:
+        return None
     else:
-        reason = await object_changed_since_request(operator, request, target, params)
-        if reason is None:
-            reason = await grant_changed_since_request(operator, request, target, params)
-        if reason is None:
-            reason = await state_changed_since_request(operator, request, target, params)
-        if reason is None:
-            return None
         refusal = result_object_changed_since_approval(
             request.op_id, approval_request_id=request.id, reason=reason
         )
@@ -4259,6 +4268,25 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         request.people_behind,
         kind if isinstance(kind, str) else None,
     )
+
+
+@contextmanager
+def checks_as_the_asker(request: ApprovalRequest) -> Iterator[None]:
+    """Bind who asked for *request* for the checks that run right before its run.
+
+    Those checks build the preview and the card of the request again. An
+    operation that finds its target from its params looks the target up
+    there as it does in the run: as the one who asked, with the MCP profile
+    the request records (:data:`resume_requester_var`,
+    :func:`~meho_backplane.operations.secondary_target_policy.target_viewer`),
+    whoever runs the request. So a target outside that profile gets the
+    answer of a target that is gone, in the checks and in the run.
+    """
+    token = resume_requester_var.set(requester_of(request))
+    try:
+        yield
+    finally:
+        resume_requester_var.reset(token)
 
 
 def _with_caller_kind(

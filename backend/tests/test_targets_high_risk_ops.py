@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -1172,29 +1173,64 @@ def _two_fence_connectors(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         deregister_connector_v2(product="fence", version="1.0", impl_id=cls.impl_id)
 
 
-@pytest.mark.parametrize(
-    ("preferred_at_the_run", "marked"),
-    [("fence-soap", False), ("fence-rest", True)],
-    ids=["outside-the-profile", "control"],
-)
-async def test_an_approved_set_finds_the_target_with_the_profile_of_the_one_who_asked(
-    preferred_at_the_run: str, marked: bool, _two_fence_connectors: None
-) -> None:
-    """A person in the web console runs the request; the lookup is the asker's (#8081)."""
-    row = await _seed(f"profile-{preferred_at_the_run}", product="fence")
+def _without_ids(ran: Any, request_id: uuid.UUID, target_id: uuid.UUID) -> dict[str, Any]:
+    """The answer of a run, with the ids of the request, the target and the audit row cut out."""
+    answer = ran.model_dump(mode="json")
+    answer.pop("audit_id", None)
+    text = json.dumps(answer, sort_keys=True)
+    for value, name in ((request_id, "<request>"), (target_id, "<target>")):
+        text = text.replace(str(value), name)
+    shown: dict[str, Any] = json.loads(text)
+    return shown
+
+
+async def _approved_set_on(name: str, change: str) -> tuple[Any, TargetORM, uuid.UUID]:
+    """A set that a session of the profile asked for; *change* happens while it waits.
+
+    Gives the answer of the run, the target and the id of the request.
+    """
+    row = await _seed(name, product="fence")
     await _set(row.id, "preferred_impl_id", "fence-rest")
     asker = _admin("p-asker", web_session=False).model_copy(update={"mcp_tool_profile": _PROFILE})
     request_id = await _park(asker, _MARK, row.id)
-    await _set(row.id, "preferred_impl_id", preferred_at_the_run)
+    if change == "outside the profile":
+        await _set(row.id, "preferred_impl_id", "fence-soap")
+    elif change == "deleted":
+        await _set(row.id, "deleted_at", datetime.now(UTC))
+    return await _approve(request_id, _admin("p-approver")), row, request_id
 
-    ran = await _approve(request_id, _admin("p-approver"))
 
-    assert (await _row(row.id)).high_risk is marked, ran
-    if marked:
-        assert ran.status == "ok", ran
-        return
-    assert ran.status == "error", ran
-    assert "no live target" in str(ran.extras.get("exception_message") or ran.error)
+async def test_an_approved_set_on_a_target_inside_the_profile_of_the_one_who_asked_runs(
+    _two_fence_connectors: None,
+) -> None:
+    """The control: a person in the web console runs the request, and the target is marked."""
+    ran, row, _ = await _approved_set_on("profile-control", "none")
+
+    assert ran.status == "ok", ran
+    assert (await _row(row.id)).high_risk is True
+
+
+async def test_a_target_outside_the_profile_and_a_deleted_target_give_the_same_answer(
+    _two_fence_connectors: None,
+) -> None:
+    """Every lookup of the approved run is the asker's, also the ones before the handler.
+
+    The preferred connector of one target moves outside the profile of the
+    one who asked while the request waits; another target is deleted. A
+    person in the web console approves both. The two answers are the same,
+    and neither target gets the mark.
+    """
+    hidden, hidden_row, hidden_request = await _approved_set_on(
+        "profile-hidden", "outside the profile"
+    )
+    gone, gone_row, gone_request = await _approved_set_on("profile-gone", "deleted")
+
+    assert hidden.status != "ok", hidden
+    assert _without_ids(hidden, hidden_request, hidden_row.id) == _without_ids(
+        gone, gone_request, gone_row.id
+    )
+    assert hidden_row.name not in json.dumps(hidden.model_dump(mode="json"))
+    assert (await _row(hidden_row.id)).high_risk is False
 
 
 # ---------------------------------------------------------------------------

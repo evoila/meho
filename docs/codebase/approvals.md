@@ -462,10 +462,30 @@ Two kinds of rows carry a keyed hash of a call's params:
       name of a name/value pair. `true`, `false` and `null` never count.
       The card of the waiting call uses the same rule, so a number that
       keeps the params in the store is hidden on the card too.
+    - a call whose params, or whose parent (its params, saved state and
+      saved steps), hold a secret part of an address, in a value or in a
+      key at any depth (`holds_address_secret` in
+      `redaction/address_secret.py`). The secret parts are: the user
+      part before the host of an address with a scheme; a user name and
+      a password before the host, also in an address that starts with
+      two slashes or has no scheme; and the value of a query parameter
+      with a secret name (`token`, `sig`, `signature`, `password`,
+      `api_key`, ...), with `&` or `;` between the parameters. The query
+      names `key` and `auth` do not count: they often name a value that
+      is no secret, and the approver must see what they approve. A
+      secret in a path segment has no name, so it does not count. An
+      operation that takes a secret under such a name or in a path
+      declares that param with `declare_hidden_stored_param`.
 
     The row keeps no params (`params` is NULL), and the parent of a step
     keeps only `op_id` and `request_sent`, also when the request is
-    approved and never runs. The approved run reads the params from the
+    approved and never runs. The stored card (`proposed_effect`) shows
+    no such input either (`card_without_secret_inputs` in
+    `operations/approval_card_inputs.py`): its params echo shows each
+    secret part of an address as `[REDACTED:url_secret]` and a declared
+    param as `[REDACTED:param_name]`, and a card text that repeats an
+    input address with a scheme shows it with the secret part replaced.
+    The approved run reads the params from the
     handoff once and checks them against `params_hash`. A re-run of a
     failed run needs the params sent again. Without a valid
     `APPROVAL_HANDOFF_ENCRYPTION_KEY` MEHO refuses such a call instead of
@@ -482,6 +502,8 @@ Two kinds of rows carry a keyed hash of a call's params:
     started in time), each secret-named value in that column (a
     password or a licence key inside a deployment spec; the name rule of
     the broadcast scrub) is replaced by the marker `[REDACTED:param_name]`.
+    Each secret part of an address in that column is replaced by
+    `[REDACTED:url_secret]` in the same step.
     The other fields keep their value. A row without such a field is not
     rewritten. Migration `0132` did the same, once, for every row that was
     already decided. A re-run of a failed run

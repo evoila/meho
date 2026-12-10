@@ -170,6 +170,7 @@ from meho_backplane.operations._validate import (
     params_hash_candidates,
     params_hash_matches,
 )
+from meho_backplane.operations.approval_card_inputs import card_without_secret_inputs
 from meho_backplane.operations.approval_handoff import (
     ApprovalHandoffError,
 )
@@ -244,6 +245,7 @@ from meho_backplane.policy.routing import (
     ROUTING_INVALID_RULE,
     stamp_approver_set,
 )
+from meho_backplane.redaction.address_secret import hide_address_secrets, holds_address_secret
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
 from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
@@ -2343,6 +2345,11 @@ async def create_pending_request(
     from meho_backplane.operations.approved_run_rights import with_card_steps
 
     proposed_effect = with_card_steps(proposed_effect, op_id)
+    # The stored card shows no secret part of an address and not the param a
+    # connector hides.
+    proposed_effect = card_without_secret_inputs(
+        proposed_effect, op_id=op_id, params=params, resume_parent=resume_parent
+    )
 
     # RFC 8693 ``act`` (#1481): the agent principal acting on the human
     # subject's behalf on a delegated run, read from the same
@@ -2385,10 +2392,11 @@ async def create_pending_request(
     stored_resume_parent = resume_parent
     # A credential write or use, a step of a multi-step operation that is a
     # credential write or use, a call whose param a connector hides (the
-    # manifest of a k8s.apply of a Secret), and a call whose params or
-    # parent's params hold a value under a secret name, keep their params and
-    # the parent's params only in the encrypted one-time handoff: the row
-    # never holds them, also not when the request is approved and never runs.
+    # manifest of a k8s.apply of a Secret), a call whose params or parent's
+    # params hold a value under a secret name, and a call whose params or
+    # parent hold a secret part of an address, keep their params and the
+    # parent's params only in the encrypted one-time handoff: the row never
+    # holds them, also not when the request is approved and never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
         request_op_class(op_id, proposed_effect) in SECRET_REQUEST_OP_CLASSES
@@ -2398,6 +2406,8 @@ async def create_pending_request(
         or (params is not None and hidden_stored_param(op_id, params) is not None)
         or holds_secret_named_value(params)
         or (resume_parent is not None and holds_secret_named_value(resume_parent.get("params")))
+        or holds_address_secret(params)
+        or holds_address_secret(resume_parent)
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
         stored_params = None
@@ -3136,12 +3146,15 @@ def params_with_secret_fields_hidden(
     *op_id* named with
     :func:`~meho_backplane.op_classes.declare_hidden_stored_map_values` is
     replaced too; its key names stay (the ``extras_changes`` of
-    ``targets.update``). The other fields keep their value, as in the audit
-    row's raw copy.
+    ``targets.update``). Each secret part of an address is replaced too
+    (:func:`~meho_backplane.redaction.address_secret.hide_address_secrets`).
+    The other fields keep their value, as in the audit row's raw copy.
     """
     if params is None:
         return None
     hidden, found = scrub_secret_named_values(params, hide_numbers=True)
+    hidden, address_found = hide_address_secrets(hidden)
+    found = found or address_found
     name = hidden_stored_param(op_id, params)
     if name is not None:
         hidden = {**hidden, name: HIDDEN_PARAM_MARKER}

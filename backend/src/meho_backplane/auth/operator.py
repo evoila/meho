@@ -427,13 +427,11 @@ class Operator(BaseModel):
     #: ``self_approver`` stays off in every tenant (#3327).
     tenants_claim_malformed: bool = False
     #: The old login group (SA-Operators or Approvers) the token names for the
-    #: current tenant, or ``None``. It gives no right. A routing entry that
-    #: names an old kind matches only the members of that group
-    #: (:func:`~meho_backplane.policy.routing.routing_refusal`).
+    #: current tenant, or ``None``. It gives no right.
     old_group: RoleGroup | None = None
     #: The group kind the bindings of the policy file give this login in the
-    #: current tenant (:mod:`meho_backplane.policy.bindings`). ``None`` when
-    #: the ``POLICY_APPROVER_ROUTING`` switch is off or no binding matched.
+    #: current tenant (:mod:`meho_backplane.policy.bindings`). ``None``: the
+    #: login path does not ask the bindings.
     bound_kind: RoleGroup | None = None
     #: The categories of the bindings that matched. ``"*"`` means every
     #: category. Empty when :attr:`bound_kind` is ``None``.

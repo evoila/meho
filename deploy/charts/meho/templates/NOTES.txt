@@ -84,16 +84,6 @@ Built-in core: what this install made
   and open https://{{ .Values.ingress.host }}/ready for the server side.
 {{- end }}
 
-{{- if .Values.sandboxMode.enabled }}
-
-WARNING: sandbox mode is ON (sandboxMode.enabled=true, confirmed for host {{ .Values.sandboxMode.confirmHost }}).
-  MEHO makes no new delete grant on this instance: the web console, REST and the CLI
-  refuse one. A delete grant saved by an earlier release ended at the first start of
-  release 0.50, and the grants page of the web console does not list it. Keep only
-  disposable test systems on this instance, with no network route to any other system.
-  The mode is fixed for the life of the database.
-{{- end }}
-
 Next steps:
   1. Watch the rollout:
        kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ include "meho.fullname" . }}

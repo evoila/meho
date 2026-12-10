@@ -22,9 +22,8 @@
 It does not check what the approve checks at the moment of the click: the
 sign-in age, the deadline, the params and the preview binding.
 
-The function is pure. While the ``POLICY_ENGINE_SHADOW`` switch is on it
-runs next to today's checks and decides nothing
-(:mod:`meho_backplane.policy.shadow`).
+The function is pure. It is part of the old policy evaluator: no code of
+MEHO calls it, and it decides nothing (:mod:`meho_backplane.policy.shadow`).
 """
 
 from __future__ import annotations
@@ -48,8 +47,7 @@ class ApprovalAsk:
     ``risk`` and ``waits_because`` are what the dispatcher stamped on the
     request. ``rights_change`` is the rights-change mark. ``grant_refusal``
     is the refusal text of today's check of who a login or group change is
-    for, or ``None``. ``break_glass`` is the ``APPROVAL_ALLOW_SELF_APPROVAL``
-    setting.
+    for, or ``None``. No code reads ``break_glass``.
     """
 
     requester_sub: str

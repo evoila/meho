@@ -55,7 +55,7 @@ from tests._hard_to_undo_helpers import (
     start,
 )
 from tests._oidc_jwt_helpers import mint_token
-from tests._sandbox_mode_helpers import seed_grant_row
+from tests._grant_rows import seed_grant_row
 from tests.test_policy_switch_cells import (
     _CONNECTOR,
     _FACTS,

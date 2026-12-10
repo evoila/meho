@@ -56,9 +56,8 @@ The order:
    the raise its op class gives. Every other operation
    keeps its level, and the raise never lowers.
 
-Two other parts of the policy read ``changes_rights`` too: the fixed rules
-(``fixed_rules.py``, with the switch ``CUSTOM_POLICY`` on) and the rules for
-personal agents (``agent_rules.py``). This function reads it as well, with
+The rules for personal agents (``agent_rules.py``) read ``changes_rights``
+too. This function reads it as well, with
 ``credential``, to give the level.
 """
 

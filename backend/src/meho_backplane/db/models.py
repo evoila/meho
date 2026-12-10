@@ -280,7 +280,7 @@ from sqlalchemy.types import TypeDecorator, TypeEngine
 # dependency-pure (stdlib + pydantic + itself) and never imports ``db``.
 from meho_backplane.caller_kinds import CALLER_KINDS
 from meho_backplane.checks.assertions import CheckState
-from meho_backplane.sandbox_mode import sandbox_mode_active
+from meho_backplane.yolo_mode import yolo_mode_active
 
 __all__ = [
     "AUDIT_EVENT_CLASSES",
@@ -685,10 +685,10 @@ class AuditLog(Base):
         nullable=False,
         server_default=sa.text("'legacy_request'"),
     )
-    # Whether the instance ran in sandbox mode when it wrote the row
-    # (#4622, ``docs/decisions/sandbox-mode.md``). One default sets it for
-    # every writer: the ``before_insert`` hook below reads the process flag
-    # set at boot, so no writer names the mark. It is an ORM hook, not a
+    # Whether test mode (``YOLO_MODE``) was on when the instance wrote the
+    # row. The column keeps its old name. One default sets it for
+    # every writer: the ``before_insert`` hook below reads test mode,
+    # so no writer names the mark. It is an ORM hook, not a
     # Core column default, on purpose: a Core default would be added to
     # every ``insert(AuditLog)`` statement, also against a database at an
     # older revision (the migration tests do that). The database default
@@ -704,12 +704,11 @@ class AuditLog(Base):
     # The policy rule that matched the call, and the version of the policy
     # file (#6044). The writers read both from
     # :data:`meho_backplane.operations._audit.policy_rule_var`, which the
-    # dispatcher binds next to ``policy_decision_var``. With ``CUSTOM_POLICY``
-    # on it names the rule that decided (``gate:<verdict>`` when the policy
-    # evaluator gave another answer). With it off, only the evaluator in
-    # shadow mode (``POLICY_ENGINE_SHADOW``) sets it, and the text ends with
-    # ``(shadow)``: the evaluator matched this rule, but today's checks
-    # decided. NULL with both switches off, on rows where no gate ran, and on
+    # dispatcher binds next to ``policy_decision_var``. It names the rule
+    # that decided. On an older row the text can end with
+    # ``(shadow)``: the old evaluator matched this rule in shadow mode, but
+    # the checks of that time
+    # decided. NULL on rows where no gate ran, and on
     # every row from before migration ``0168``.
     policy_rule: Mapped[str | None] = mapped_column(Text, nullable=True, default=None)
     policy_version: Mapped[int | None] = mapped_column(sa.Integer(), nullable=True, default=None)
@@ -823,14 +822,16 @@ Index(
 
 @sa.event.listens_for(AuditLog, "before_insert")
 def _stamp_audit_sandbox_mode(_mapper: object, _connection: object, row: AuditLog) -> None:
-    """The one default for ``audit_log.sandbox_mode`` (#4622).
+    """The one default for ``audit_log.sandbox_mode``: whether test mode is on.
 
-    Runs for every ``AuditLog`` row the ORM inserts. A writer that set the
+    The column keeps its name; it records test mode
+    (:func:`~meho_backplane.yolo_mode.yolo_mode_active`). Runs for every
+    ``AuditLog`` row the ORM inserts. A writer that set the
     mark itself keeps its value (none does today; the writer inventory
     test checks that).
     """
     if row.sandbox_mode is None:
-        row.sandbox_mode = sandbox_mode_active()
+        row.sandbox_mode = yolo_mode_active()
 
 
 class Tenant(Base):
@@ -2111,10 +2112,10 @@ class EndpointDescriptor(Base):
         nullable=False,
         default=False,
     )
-    #: Not a column. ``True`` on a row that
-    #: :func:`~meho_backplane.operations.op_policy.apply_effective_policy`
-    #: returned when a classification entry makes the operation always
-    #: wait (or two entries conflict). Then no standing grant and no run
+    #: Not a column. ``True`` on the row of one call that sets a parameter
+    #: marked "wait when set"
+    #: (:func:`~meho_backplane.operations.wait_when_set.raise_descriptor_for_params`).
+    #: Then no standing grant and no run
     #: approval clears a call: a person approves each one.
     policy_always_wait = False
     #: Not a column. ``True`` on the row of one call whose params make it a
@@ -2123,21 +2124,9 @@ class EndpointDescriptor(Base):
     #: call waits for a person, and no standing grant, no agent grant and no
     #: run approval covers it.
     credential_call = False
-    #: Not a column. With the switch ``CUSTOM_POLICY`` on, the sentence of a
-    #: delete check (:func:`~meho_backplane.op_classes.declare_delete_check`)
-    #: on the row of one call whose params delete something. Then the call
-    #: has a delete sign: it waits for a person, and no standing grant and no
-    #: run approval covers it. ``None`` otherwise.
-    delete_call_reason = cast("str | None", None)
-    #: Not columns. With the ``POLICY_CLASSIFICATION`` switch on, the
-    #: category, the labels and the classification entry that set them
-    #: (``rule_ref``) on a row that ``apply_effective_policy`` or
-    #: ``apply_step_policy`` returned. ``None``, empty and ``None``
-    #: otherwise. Search, the call contract and the approval request show them.
-    #: Approver routing matches a ``routing`` entry's ``category`` on
-    #: ``policy_category``; the install's entries match on
-    #: ``policy_install_category``, the category the install's entries alone
-    #: give the operation.
+    #: Not columns. The category, the labels and the classification entry
+    #: that set them (``rule_ref``). No call reads the classification of a
+    #: stored policy file, so they keep these empty values.
     policy_category = cast("str | None", None)
     policy_install_category = cast("str | None", None)
     policy_labels = cast(Mapping[str, str], MappingProxyType({}))
@@ -2338,8 +2327,7 @@ class OperationPolicyOverride(Base):
     deleted.
 
     ``category`` and ``labels`` classify this one operation (the most
-    specific classification level). They are read only when the
-    ``POLICY_CLASSIFICATION`` switch is on; see
+    specific classification level). They are data: no call reads them; see
     :mod:`meho_backplane.policy.classification`. ``labels`` is a map of
     free ``key=value`` text, kept apart from the code's ``tags``.
     """
@@ -2409,7 +2397,7 @@ class TenantPolicy(Base):
     The install's taxonomy is the one category list; a tenant's taxonomy
     only adds categories for that tenant.
 
-    Read only when the ``POLICY_CLASSIFICATION`` switch is on; see
+    The classification part is data: no call reads it; see
     :mod:`meho_backplane.policy.classification`. The policy file import
     writes whole documents here; a single classification edit changes one
     entry.
@@ -6515,10 +6503,9 @@ class AgentPermission(Base):
 class _StandingGrantColumns:
     """Columns shared by the two standing-grant tables (#4622).
 
-    :class:`ServicePrincipalGrant` holds ordinary grants.
-    :class:`SandboxDeleteGrant` holds delete grants, which only an instance
-    in sandbox mode creates or reads. The two tables have one shape so the
-    grant service runs the same lookup, list and revoke code over either.
+    :class:`ServicePrincipalGrant` holds the standing grants.
+    :class:`SandboxDeleteGrant` holds the delete grants of an older release;
+    no code reads them. The two tables have one shape.
     """
 
     id: Mapped[uuid.UUID] = mapped_column(
@@ -6719,23 +6706,13 @@ class ServicePrincipalGrant(_StandingGrantColumns, Base):
 
 
 class SandboxDeleteGrant(_StandingGrantColumns, Base):
-    """A standing grant that covers a delete; sandbox mode only (#4622).
+    """A delete grant of an older release (#4622). The rows stay as data.
 
-    Same shape as :class:`ServicePrincipalGrant`, in its own table. A
-    delete grant is a grant for an operation with a delete sign (the
-    ``destructive`` safety level, the HTTP verb ``DELETE``, the
-    ``destructive`` tag, a delete name such as ``*.delete``, or a vendor
-    delete action name such as ``Destroy_Task``), or for a delete step of
-    a multi-step operation. Only a tenant admin creates one, only in the
-    web console, only on an instance in sandbox mode, and it expires within
-    30 days (``docs/decisions/sandbox-mode.md``).
-
-    **Why a separate table.** An older MEHO build never reads this table,
-    and MEHO with the mode off never reads or writes it either. So after a
-    rollback to an older build, and on every instance that is not a
-    sandbox, a delete grant has no effect: every delete waits for a person
-    again. The ordinary grant table stays the only grant table those builds
-    read.
+    Same shape as :class:`ServicePrincipalGrant`, in its own table. An
+    older release let a tenant admin make such a grant for an operation
+    with a delete sign. MEHO makes no delete grant any more, and no code
+    reads this table for a call: every delete waits by its risk level.
+    The table stays, because a database step only adds.
     """
 
     __tablename__ = "sandbox_delete_grant"
@@ -6861,12 +6838,10 @@ class RunApproval(Base):
 class SandboxModeState(Base):
     """The stored sandbox mode: exactly one row, fixed for the database (#4622).
 
-    MEHO writes the row at its first start with one insert that only one
-    process can win, then reads it back at every start and refuses to run
-    when the stored mode differs from ``MEHO_SANDBOX_MODE``
-    (:mod:`meho_backplane.sandbox_mode`). Migration ``0115`` stores
-    ``false`` in every database that existed before it, so only a database
-    created from empty by this release or a later one can hold ``true``.
+    An older release wrote the row at its first start and checked it at
+    every start. MEHO no longer reads or writes it: sandbox mode is gone,
+    and test mode (:mod:`meho_backplane.yolo_mode`) stores nothing. The
+    table stays, because a database step only adds.
     """
 
     __tablename__ = "sandbox_mode_state"
@@ -7694,41 +7669,14 @@ class ApprovalRequest(Base):
       (:func:`~meho_backplane.operations.grant_approval.check_rights_change_approval`).
       NULL on every other request. Added by migration ``0153``.
 
-    * ``approver_roles`` -- JSON nullable. The login group kinds that may
-      approve the request (for example ``["Operators", "Admins"]``),
-      worked out from the policy file's ``routing`` section when the
-      request started to wait (:mod:`meho_backplane.policy.routing`). Group
-      kinds only, never people. At the click the person must be in one of
-      them, next to today's checks. NULL when the
-      ``POLICY_APPROVER_ROUTING`` switch was off, for a change of rights,
-      and on rows saved before this column: today's rule decides. Added by
-      migration ``0167``.
-
-    * ``approver_rule`` -- Text nullable. The routing entries that set
-      ``approver_roles``, the install's first (``install:routing[2]``,
-      ``tenant:routing[0]``, ``install:routing[0], tenant:routing[1]``),
-      or ``default`` when no entry fits and today's rule set them. NULL
-      when ``approver_roles`` is NULL. Added by migration ``0167``.
-
-    * ``approver_category`` -- Text nullable. The category the tenant's
-      routing used when the request started to wait (the category the
-      classification gave the change). NULL when the change had no
-      category and when ``approver_roles`` is NULL. The empty text on a row
-      that had ``approver_roles`` before this column: MEHO does not know
-      its category. Added by migration ``0173``.
-
-    * ``approver_install_category`` -- Text nullable. The category that the
-      install's policy alone gives the change, when the request started to
-      wait. A tenant can move an operation to another category for its own
-      rules; the install's routing still uses this one. At the click MEHO
-      routes the request again with the install's current routing and this
-      category
-      (:func:`~meho_backplane.policy.routing_floor.install_floor_refusal`).
-      NULL and the empty text as for ``approver_category``. The empty text
-      also when the install's classification entries give the change two
-      categories. The click refuses a row with the empty text when an
-      install entry that matches on a category could fit it. Added by
-      migration ``0173``.
+    * ``approver_roles``, ``approver_rule``, ``approver_category`` and
+      ``approver_install_category`` -- nullable. An older release stored
+      here the login group kinds that the ``routing`` section of a policy
+      file let approve the request, the routing entries that set them, and
+      the categories it matched on. MEHO stamps none of them on a new
+      request and reads none at the click: the one approve rule decides
+      who may approve. The columns stay, because a database step only
+      adds (migrations ``0167`` and ``0173``).
 
     * ``reveal_secret`` -- Boolean NOT NULL DEFAULT ``false``. The requester
       asked for the hidden values of the answer (``reveal_secret: true``;
@@ -8001,9 +7949,9 @@ class ApprovalRequest(Base):
     rights_change: Mapped[bool | None] = mapped_column(sa.Boolean(), nullable=True, default=None)
     # The policy rule that matched the call when it was made, and the
     # version of the policy file (#6044): ``{"source", "rule_id", "text",
-    # "decided"}``. ``decided`` is ``false`` while the policy evaluator runs
-    # in shadow mode (``POLICY_ENGINE_SHADOW``): it names the rule, but
-    # today's checks decided. NULL with the switch off and on rows from
+    # "decided"}``. ``decided`` is ``false`` on an older request, stored
+    # while the old policy evaluator ran in shadow mode: it names the rule,
+    # but the checks of that time decided. NULL on rows from
     # before migration ``0168``.
     policy_rule: Mapped[dict[str, object] | None] = mapped_column(
         _PORTABLE_JSON, nullable=True, default=None

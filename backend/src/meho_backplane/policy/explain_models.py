@@ -42,8 +42,7 @@ class ExplainApprovers(_Frozen):
     """The roles that may approve the request of the call, and the rule that says so.
 
     The list of the one approve rule and the role rules next to it, for a
-    second person who approves with a click in the web console
-    (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+    second person who approves with a click in the web console. The
     web console shows the same list for the same request.
     """
 
@@ -207,7 +206,7 @@ class PolicyExplainResponse(_Frozen):
     own_approval: ExplainOwnApproval | None = Field(
         default=None,
         exclude_if=lambda value: value is None,
-        description="Only with CUSTOM_POLICY on, and only when the answer is wait: whether "
+        description="Only when the answer is wait: whether "
         "the person who asked may approve their own request. Left out otherwise.",
     )
     today: ExplainToday | None = None

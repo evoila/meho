@@ -58,7 +58,7 @@ from tests._hard_to_undo_helpers import (
     start,
 )
 from tests._oidc_jwt_helpers import mint_token
-from tests._sandbox_mode_helpers import seed_grant_row
+from tests._grant_rows import seed_grant_row
 from tests.approval_table import register_all_descriptors
 
 _PLAN = yaml.safe_load((Path(__file__).parent / "policy_plan" / "plan_tables.yaml").read_text())

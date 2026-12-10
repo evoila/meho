@@ -1052,22 +1052,18 @@ def _force_import_connector_modules() -> None:
 
 
 @pytest.fixture(autouse=True)
-def _reset_sandbox_mode_flag() -> Iterator[None]:
-    """Start and end every test with sandbox mode off (#4622), and no test mode banner.
+def _reset_test_mode_banner() -> Iterator[None]:
+    """Start and end every test with no test mode banner.
 
-    The flag is process state set once at boot
-    (:func:`meho_backplane.sandbox_mode.set_sandbox_mode_active`). A test
-    that turns it on must not leak it into the next test on the same
-    xdist worker; a test that runs the app lifespan sets it from the
-    stored mode of its own database, which is also reset here.
+    The banner flag is process state set once at boot
+    (:func:`meho_backplane.yolo_mode.set_yolo_banner_on`). A test that runs
+    the app lifespan with test mode on must not leak it into the next test
+    on the same xdist worker.
     """
-    from meho_backplane.sandbox_mode import set_sandbox_mode_active
     from meho_backplane.yolo_mode import set_yolo_banner_on
 
-    set_sandbox_mode_active(False)
     set_yolo_banner_on(False)
     yield
-    set_sandbox_mode_active(False)
     set_yolo_banner_on(False)
 
 

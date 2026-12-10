@@ -39,7 +39,6 @@ from meho_backplane.auth.rbac import require_role
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.policy.bulk import (
     ClassificationEditError,
-    ClassificationOffError,
     one_thing_refusal,
     preview_classification_edit,
     request_classification_edit,
@@ -227,13 +226,6 @@ class ClassificationListResponse(BaseModel):
     entries: list[ClassificationEntryOut]
 
 
-def _off_409() -> HTTPException:
-    return HTTPException(
-        status_code=http_status.HTTP_409_CONFLICT,
-        detail=f"classification_off: {ClassificationOffError()}",
-    )
-
-
 def _refused_400(exc: ClassificationEditError) -> HTTPException:
     return HTTPException(
         status_code=http_status.HTTP_400_BAD_REQUEST,
@@ -251,12 +243,10 @@ async def classification_request_response(
 
     ``202`` with the approval request id when it waits (the normal case),
     ``403`` when the call is refused (for example a missing role), ``400``
-    for a refused edit or a call error, ``409`` when classification is off.
+    for a refused edit or a call error.
     """
     try:
         result = await request_classification_edit(operator, edit)
-    except ClassificationOffError as exc:
-        raise _off_409() from exc
     except ClassificationEditError as exc:
         raise _refused_400(exc) from exc
     status = str(result.get("status"))
@@ -364,8 +354,6 @@ async def preview_classification(
     """Dry run of one edit: every matched operation, before and after. Writes nothing."""
     try:
         preview = await preview_classification_edit(operator, body.to_edit())
-    except ClassificationOffError as exc:
-        raise _off_409() from exc
     except ClassificationEditError as exc:
         raise _refused_400(exc) from exc
     return ClassificationPreviewResponse.model_validate(preview.to_dict())

@@ -85,8 +85,6 @@ from meho_backplane.operations.deny_reasons import LEVEL_ROSE_SINCE_APPROVAL, PO
 from meho_backplane.operations.secondary_target_policy import approved_agent_requester
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
 
 __all__ = [
@@ -419,8 +417,6 @@ async def run_card_covers(
         return None
     if await _rise_covered(run, level):
         return None
-    if card is None and rank <= _RISK_ORDER.index("caution"):
-        return None
     return "level_above_the_approval"
 
 
@@ -629,25 +625,21 @@ async def approved_step_refusal_now(
     descriptor: EndpointDescriptor,
     connector_id: str,
     target: Any,
-    level_rows: Sequence[EndpointDescriptor] = (),
     params: dict[str, Any] | None = None,
 ) -> str | None:
     """Why the approved step of a multi-step operation may not run now, or ``None``.
 
     Read when MEHO runs the parent of an approved step again, before the
     step clears. *descriptor* is the step with its level now (after the
-    override rows and the classification). *params* are the step's params.
+    override rows). *params* are the step's params.
     Three checks, as for a single call:
 
     * **The risk level**, for every requester: the level stamped on the
       step's approval card is compared with the step's level now
-      (:func:`_risk_refusal`). The level of each of *level_rows* counts
-      too: with ``CUSTOM_POLICY`` on, the step gate passes the rows of
-      :func:`~meho_backplane.operations.run_step_rules.step_rule_rows`,
-      which carry the stored level of the step's operation.
+      (:func:`_risk_refusal`).
     * **The level in force of the step**, for every requester
       (:func:`_level_in_force_refusal`), as the step's card was stamped: the
-      highest level of the step and of *level_rows* is the registered one.
+      step's level is the registered one.
     * **The grants of the agent that asked**, and of the acting agent of a
       hosted run: a ``deny`` grant, or no grant while
       ``AGENT_GRANT_REQUIRED`` is ``on``, refuses the step.
@@ -658,16 +650,13 @@ async def approved_step_refusal_now(
     from meho_backplane.db.models import PermissionVerdict
     from meho_backplane.operations._preview_steps import agent_acts
     from meho_backplane.operations._validate import policy_gate
-    from meho_backplane.operations.run_step_rules import highest_level
 
     run = _approved_run_var.get()
-    for row in (descriptor, *level_rows):
-        risk = await _risk_refusal(run, row) or await _approver_refusal(run)
-        if risk is not None:
-            _log.info("approved_step_needs_new_approval", op_id=descriptor.op_id, reason=risk)
-            return _step_refusal_text(f"{POLICY_DENIED}: {risk}")
-    registered = highest_level((descriptor, *level_rows))
-    rose = await _level_in_force_refusal(run, descriptor, target, params, registered)
+    risk = await _risk_refusal(run, descriptor) or await _approver_refusal(run)
+    if risk is not None:
+        _log.info("approved_step_needs_new_approval", op_id=descriptor.op_id, reason=risk)
+        return _step_refusal_text(f"{POLICY_DENIED}: {risk}")
+    rose = await _level_in_force_refusal(run, descriptor, target, params, descriptor.safety_level)
     if rose is not None:
         _log.info("approved_step_needs_new_approval", op_id=descriptor.op_id, reason=rose)
         return _step_refusal_text(f"{POLICY_DENIED}: {rose}")

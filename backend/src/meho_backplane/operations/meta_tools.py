@@ -151,9 +151,9 @@ from meho_backplane.operations.dispatch_limits import rate_limited_read_envelope
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.ingest.list_connectors import next_step_for_registered_connector
 from meho_backplane.operations.op_policy import (
+    CLASSIFICATION_FIELDS,
     OpKey,
     effective_policy_map,
-    hidden_classification_fields,
 )
 from meho_backplane.operations.switch_params import (
     visible_llm_instructions,
@@ -428,9 +428,8 @@ class OperationSearchHit(BaseModel):
     switch is on (:func:`~meho_backplane.operations._search.agent_description`).
 
     ``category`` and ``labels`` are the operation's classification for the
-    caller's tenant. :func:`search_operations` leaves them out while the
-    ``POLICY_CLASSIFICATION`` switch is off. ``category`` is ``None`` when
-    two classification entries conflict.
+    caller's tenant. :func:`search_operations` leaves them out: no call
+    reads the classification.
 
     ``required_params`` and ``target_required`` tell the agent how to make
     a first call. :func:`search_operations` leaves them out while the
@@ -776,18 +775,15 @@ class PreviewOperationResponse(BaseModel):
     policy_rule: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the rule the policy "
-            "evaluator matched "
-            "({source, rule_id, text, decided}). decided is false: today's checks "
-            "decide. Null when the evaluator failed."
+            "Always null: the preview names no policy rule. `meho policy explain` "
+            "shows the rule of a call."
         ),
     )
     approvers: list[str] | None = Field(
         default=None,
         description=(
-            "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the login groups that "
-            "may approve "
-            "the call when policy_verdict is needs-approval; empty otherwise."
+            "Always null: the preview does not list who may approve. "
+            "`meho policy explain` shows the roles that may approve a call."
         ),
     )
     proposed_effect: dict[str, Any] | None = Field(
@@ -1544,9 +1540,8 @@ async def search_operations(
     **Ranked mode.** Returns ``{"hits": [...], "query_duration_ms":
     float, "outcome": str, "advisory": str | None, "narrowing":
     [str]}``. Each hit carries ``op_id`` / ``summary`` / ``description``
-    / ``group_key`` / ``safety_level`` / ``requires_approval``, and
-    ``category`` / ``labels`` while the ``POLICY_CLASSIFICATION`` switch
-    is on, and ``required_params`` / ``target_required`` while the
+    / ``group_key`` / ``safety_level`` / ``requires_approval``,
+    and ``required_params`` / ``target_required`` while the
     ``SEARCH_HIT_CALL_HINTS`` switch is on (#4331). The
     ranking scores are added only when ``include_scores`` is true and
     the caller is ``tenant_admin``; anyone else gets the slim hit. Tenant
@@ -1683,7 +1678,7 @@ async def search_operations(
         duration_ms=duration_ms,
     )
     exclude = (
-        hidden_classification_fields()
+        set(CLASSIFICATION_FIELDS)
         | hidden_call_hint_fields()
         | (set() if show_scores else set(_SCORE_FIELDS))
     )

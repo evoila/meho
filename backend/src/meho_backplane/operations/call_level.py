@@ -345,8 +345,6 @@ async def call_level(
     # A declared step counts at the level a call of it has.
     if raised:
         answer = _at_least(answer, "dangerous", "step_raised_when_called")
-    if getattr(descriptor, "delete_call_reason", None) is not None:
-        answer = _at_least(answer, "dangerous", "delete_call")
     if _credential_call(descriptor, params):
         level = answer.level if answer.level == "destructive" else "dangerous"
         answer = LevelInForce(level, (*answer.reasons, "credential_call"), True)

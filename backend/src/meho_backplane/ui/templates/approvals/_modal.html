@@ -589,7 +589,7 @@
         <dt class="shrink-0 text-subtle">Requested by</dt>
         <dd class="flex flex-wrap items-baseline justify-end gap-1">{{ subject(request.requester) }}</dd>
       </div>
-      {#- The kind of caller who asked (CUSTOM_POLICY). -#}
+      {#- The kind of caller who asked. -#}
       {% if request.caller_line %}
         <div class="flex items-baseline justify-between gap-4" data-approval-caller-kind>
           <dt class="shrink-0 text-subtle">Asked by</dt>
@@ -657,8 +657,8 @@
           <dd class="font-mono text-xs [overflow-wrap:anywhere] text-right">{{ request.release_id }}</dd>
         </div>
       {% endif %}
-      {#- The policy rule of the call (#6044). With CUSTOM_POLICY on it is the
-          rule that decided; with only shadow mode on, it did not decide. -#}
+      {#- The policy rule of the call (#6044): the rule that decided. An
+          older request can hold a rule that did not decide. -#}
       {% if request.policy_rule %}
         {% set rule = request.policy_rule %}
         <div class="flex items-baseline justify-between gap-4" data-testid="approval-policy-rule">
@@ -705,8 +705,7 @@
         </div>
       </div>
 
-      {#- #6041: the classification the request waits under (only when the
-          POLICY_CLASSIFICATION switch was on at request time). A null
+      {#- #6041: the classification an older request stored. A null
           category means two classification rules disagree. -#}
       {% if "classification_rule" in effect %}
         <dl class="mt-2 space-y-1 text-xs" data-testid="approval-classification">
@@ -744,11 +743,6 @@
           the credential card of a target. -#}
       {% if request.op_id == "vault.kv.put" %}
         {{ kv_put_replaces_note("mt-2 text-xs") }}
-      {% endif %}
-
-      {#- Why a call whose params delete something waits (CUSTOM_POLICY on). -#}
-      {% if effect.get("delete_wait") %}
-        <p class="mt-2 text-xs" data-testid="approval-delete-wait">{{ effect.get("delete_wait") }}</p>
       {% endif %}
 
       {% if effect.get("write_capability_warning") %}

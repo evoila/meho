@@ -52,8 +52,7 @@ tenant entry is wider, its extra kinds do not count. When MEHO does not
 know the install's category of a request (the empty text: the install's
 classification gives the change two categories, or the request started to
 wait before MEHO stored it), the click is refused when an install entry
-that matches on a category could fit it. ``meho policy
-explain --request`` uses the same install routing (:func:`install_floor`).
+that matches on a category could fit it.
 
 **Install import.** The import diff of the install's file lists the
 tenants whose stored routing is wider than the new file
@@ -96,7 +95,6 @@ __all__ = [
     "Wider",
     "current_install_floor",
     "floor_warnings",
-    "install_floor",
     "install_floor_refusal",
     "load_install_floor",
     "may_share",
@@ -476,24 +474,6 @@ async def current_install_floor() -> InstallFloor | None:
 
     async with get_sessionmaker()() as session:
         return await load_install_floor(session)
-
-
-async def install_floor(session: AsyncSession, request: ApprovalRequest) -> ApproverSet | None:
-    """Route *request* again with the install's stored routing as it is now.
-
-    Uses the request's risk level and the category the install's policy
-    alone gave it (:func:`_install_category`). ``None`` while the
-    switch is off, for a change of rights (it is not routed), and for a
-    request without stored group kinds: it started to wait while the
-    switch was off, so it keeps today's rule until it is decided or
-    expires. The rule is ``default`` when no install entry fits, and
-    :data:`CATEGORY_NOT_STORED` when MEHO cannot check it. Raises
-    :class:`ValueError` when the install's stored routing is not valid.
-    """
-    if not routing_enabled() or _not_routed(request):
-        return None
-    floor = await load_install_floor(session)
-    return floor.check(request) if floor is not None else None
 
 
 async def install_floor_refusal(

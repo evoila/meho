@@ -66,6 +66,8 @@ __all__ = [
     "approve_right",
     "approve_right_any_status",
     "decide_refusal",
+    "refusal_when_change_cannot_run",
+    "right_when_card_cannot_be_read",
     "self_approval_confirmation",
 ]
 
@@ -96,6 +98,9 @@ class ApproveRightReason(StrEnum):
     * ``not_a_person`` — an AI tool or another machine login.
     * ``not_pending`` — the request is already decided, expired or
       withdrawn.
+    * ``cannot_tell`` — the stored approval card cannot be read, so MEHO
+      cannot tell who may approve. Only the request window of the web
+      console gives it (:func:`right_when_card_cannot_be_read`).
     """
 
     OK = "ok"
@@ -106,6 +111,7 @@ class ApproveRightReason(StrEnum):
     NO_APPROVAL_ACCESS = "no_approval_access"
     NOT_A_PERSON = "not_a_person"
     NOT_PENDING = "not_pending"
+    CANNOT_TELL = "cannot_tell"
 
 
 @dataclass(frozen=True)
@@ -195,6 +201,48 @@ def approve_right_any_status(
     goes to the same people as its first message.
     """
     return _right(operator, request, policy, check_pending=False)
+
+
+#: The refusals the approve gives before it reads anything of the request.
+_BEFORE_THE_REQUEST: frozenset[ApproveRightReason] = frozenset(
+    {
+        ApproveRightReason.NOT_A_PERSON,
+        ApproveRightReason.NO_APPROVAL_ACCESS,
+        ApproveRightReason.NOT_PENDING,
+    }
+)
+
+
+def refusal_when_change_cannot_run(right: ApproveRight, refusal: str) -> ApproveRight:
+    """The refusal *right* with the text *refusal*, for a request nobody can approve.
+
+    *right* is the answer of :func:`approve_right` for a person it refuses.
+    *refusal* is the reason of
+    :func:`~meho_backplane.operations.approval_deciders.who_may_decide`
+    when it names no role (the change cannot run any more, the deadline
+    has passed, or MEHO cannot tell): nobody can approve. So the sign shows it
+    and names no approver, where the refusal of the role check would send
+    the person to a role that cannot approve either. An answer that allows
+    the person stays as it is (the caller shows the refusal next to it: the
+    person can still reject). So does a refusal the approve gives before it
+    reads the request: a machine login, no approval access, a request that
+    is not pending. And so does a refusal that already holds *refusal*: the
+    approve itself says it to this person.
+    """
+    if right.may_approve or right.reason in _BEFORE_THE_REQUEST or refusal in right.message:
+        return right
+    return _refused(right.reason, refusal)
+
+
+def right_when_card_cannot_be_read(operator: Operator, refusal: str) -> ApproveRight:
+    """The refusal for a request whose stored approval card cannot be read.
+
+    The approve and the reject read the card, and they cannot read this
+    one. So nobody can approve the request, and nobody can reject it:
+    *refusal* says so and names no approver. A refusal the approve gives
+    before it reads the request stays (:func:`decide_refusal`).
+    """
+    return decide_refusal(operator) or _refused(ApproveRightReason.CANNOT_TELL, refusal)
 
 
 def decide_refusal(operator: Operator) -> ApproveRight | None:

@@ -268,6 +268,7 @@ def test_request_decided_between_batches_does_not_hide_a_waiting_request() -> No
     # request just before the last query. With a counted offset
     # the queue moves up by one row, and the last query would start after the
     # oldest request: the one waiting for this person.
+    # The bell's count comes from count_pending, so the list page calls list_pending six times.
     _seed_newer_others_and_one_older_waiting()
     operator = AsyncMock(return_value=_operator(tenant_id=_TENANT_A))
     real_list_pending = routes.list_pending
@@ -276,7 +277,7 @@ def test_request_decided_between_batches_does_not_hide_a_waiting_request() -> No
     async def list_pending_with_a_decision(db_session: Any, **kwargs: Any) -> Any:
         nonlocal calls
         calls += 1
-        if calls == 7:
+        if calls == 6:
             first = (await real_list_pending(db_session, **{**kwargs, "after": None}))[0]
             await db_session.execute(
                 update(ApprovalRequest)
@@ -294,7 +295,7 @@ def test_request_decided_between_batches_does_not_hide_a_waiting_request() -> No
     ):
         page_one = _get_list("/ui/approvals/list?tab=pending&order=newest", operator)
 
-    assert calls == 7
+    assert calls == 6
     ops_one = _row_ops(page_one)
     assert ops_one[0] == "older.waiting"
     assert _waiting_ops(page_one) == ["older.waiting"]

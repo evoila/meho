@@ -4269,7 +4269,7 @@ meho policy diff FILE [flags]
 
 Say if a call runs, waits or is denied, and why.
 
-Who may approve is a list of MEHO group kinds (MEHO-<kind>), not the names of the login groups of your install.
+Who may approve is a list of roles (Operator, Admin, Platform Admin), the same list the web console shows on the request.
 
 ```
 meho policy explain [CONNECTOR_ID OP_ID] [flags]

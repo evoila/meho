@@ -225,7 +225,7 @@ _RULE = re.compile(r"[a-z]+:[a-z_]{1,60}")
 _STATUSES = ("ok", "awaiting_approval", "denied", "error", "unavailable", "rate_limited")
 _ANSWERS = ("run", "wait", "refused")
 _KINDS = ("person", "personal_agent", "service_agent", "system", "runner")
-_GROUPS = ("Readers", "Operators", "Admins")
+_ROLES = ("Reader", "Operator", "Admin", "Platform Admin")
 _MODES = ("on", "off", "missing")
 _REQUEST_STATUSES = ("pending", "approved", "rejected", "expired", "withdrawn")
 #: ``principal_kind`` of a request: what kind of login made it (``PrincipalKind``
@@ -1877,7 +1877,9 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
     """Compare the answer, and who approves when the line expects it.
 
     Only an explain line expects who approves. The field ``approvers`` of
-    any other reply is not read.
+    any other reply is not read. The roles are compared as explain names
+    them, the lowest first, with the roles of the case: the same roles in
+    the same order.
 
     Only shaped fields of the reply go into the line (:func:`shape`).
     """
@@ -1893,13 +1895,13 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
         line.fail(f"expected {line.expected['answer']}, got {line.got['answer']} {code}".strip())
     if "approvers" in line.expected and line.got["answer"] == "wait":
         shown = body.get("approvers")
-        if isinstance(shown, dict):
-            shown = shown.get("groups")
-        if not isinstance(shown, list):
+        roles = shown.get("roles") if isinstance(shown, dict) else None
+        if not isinstance(roles, list):
             line.fail("the answer shows no list of who may approve")
             return line
-        groups = {g.removeprefix("MEHO-") if isinstance(g, str) else g for g in shown}
-        line.got["approvers"] = sorted({shape(g, _GROUPS) for g in groups})
+        # The roles as explain names them, in its order: no role is merged
+        # with another one, so a missing role fails the line.
+        line.got["approvers"] = [shape(role, _ROLES) for role in roles]
         if line.got["approvers"] != line.expected["approvers"]:
             line.fail(
                 f"who may approve: expected {', '.join(line.expected['approvers'])}, "

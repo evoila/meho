@@ -3,7 +3,11 @@
 
 """Who may approve one waiting request.
 
-:func:`may_approve` is pure. No decision of MEHO calls it in this version.
+:func:`may_approve` is pure. The approve and the reject of a waiting request
+and the approve of a run approval ask it
+(:func:`~meho_backplane.operations.approval_queue.check_may_decide`).
+:func:`roles_that_may_approve` asks it for every role: it is the one list of
+who may approve that ``meho policy explain`` and the web console show.
 
 * A Reader approves nothing (``approve:reader_never``), also with the
   ``approver`` flag.
@@ -26,6 +30,7 @@ A machine login is not a role here: ``_check_reviewer_role`` in
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Final, Literal, NamedTuple
 
 from meho_backplane.operations.attribute_rules import LEVELS
@@ -36,7 +41,15 @@ from meho_backplane.policy.approvals_part import (
     Stricter,
 )
 
-__all__ = ["RELATIONS", "ApproveAnswer", "Relation", "may_approve"]
+__all__ = [
+    "RELATIONS",
+    "ApproveAnswer",
+    "Relation",
+    "may_approve",
+    "role_with_article",
+    "roles_in_words",
+    "roles_that_may_approve",
+]
 
 Relation = Literal["own", "own_agent", "any_agent", "other_person", "unknown_requester"]
 
@@ -98,3 +111,29 @@ def may_approve(
         if operation is not None and ROLES.index(operation.approver) > ROLES.index(needed):
             needed, rule = operation.approver, "approve:stricter_operation"
     return ApproveAnswer(ROLES.index(role) >= ROLES.index(needed), rule)
+
+
+def roles_that_may_approve(
+    level: str, *, relation: Relation, stricter: Stricter | None = None
+) -> tuple[Role, ...]:
+    """The roles that may approve a request at *level*, the lowest first.
+
+    Every role :func:`may_approve` answers yes for. A Platform Admin is in
+    every list, and a Reader in none.
+    """
+    return tuple(
+        role for role in ROLES if may_approve(role, level, relation=relation, stricter=stricter).yes
+    )
+
+
+def role_with_article(role: str) -> str:
+    """``an Operator``, ``an Admin``, ``a Platform Admin``."""
+    return f"an {role}" if role[:1] in "AO" else f"a {role}"
+
+
+def roles_in_words(roles: Sequence[str]) -> str:
+    """``an Operator, an Admin or a Platform Admin``; ``nobody`` for no role."""
+    if not roles:
+        return "nobody"
+    names = [role_with_article(role) for role in roles]
+    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]

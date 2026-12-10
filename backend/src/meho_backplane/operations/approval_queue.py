@@ -88,7 +88,7 @@ from enum import StrEnum
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import structlog
-from sqlalchemy import CursorResult, and_, or_, select, text, update
+from sqlalchemy import CursorResult, and_, func, or_, select, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -228,13 +228,17 @@ from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 from meho_backplane.operations.uncertain_outcome import envelope_is_uncertain
 from meho_backplane.policy.approvals_part import (
-    APPROVER_ROLES,
     Role,
     Stricter,
     operation_rule_for,
     stricter_approvals,
 )
-from meho_backplane.policy.approve_rule import Relation, may_approve
+from meho_backplane.policy.approve_rule import (
+    Relation,
+    may_approve,
+    roles_in_words,
+    roles_that_may_approve,
+)
 from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
 from meho_backplane.policy.routing import (
     ROUTING_INVALID_RULE,
@@ -288,6 +292,7 @@ __all__ = [
     "claim_resume",
     "composite_resume_binding",
     "consume_remote_write_approval",
+    "count_pending",
     "create_pending_request",
     "expire_older_release_requests",
     "expire_stale_requests",
@@ -315,7 +320,9 @@ __all__ = [
     "result_state_of_envelope",
     "resume_dispatch_after_approval",
     "rights_change_note",
+    "second_person_relation",
     "take_approval_lock",
+    "tenant_role_of",
     "withdraw_request",
 ]
 
@@ -5024,6 +5031,36 @@ def approver_role(operator: Operator) -> Role:
     return "Reader"
 
 
+#: The role in the tenant that each role of the approve rule has
+#: (:func:`approver_role` read the other way).
+_TENANT_ROLE_OF: Final[dict[Role, TenantRole]] = {
+    "Reader": TenantRole.READ_ONLY,
+    "Operator": TenantRole.OPERATOR,
+    "Admin": TenantRole.TENANT_ADMIN,
+    "Platform Admin": TenantRole.TENANT_ADMIN,
+}
+
+
+def tenant_role_of(role: Role) -> TenantRole:
+    """The role in the tenant that a person with *role* has, for the role floor."""
+    return _TENANT_ROLE_OF[role]
+
+
+def second_person_relation(request: ApprovalRequest) -> Relation:
+    """The relation to *request* of a person who did not ask and is not behind it.
+
+    * ``unknown_requester``: an agent, service or runner login asked and
+      MEHO knows nobody behind it.
+    * ``any_agent``: an agent, service or runner login asked.
+    * ``other_person``: a person asked.
+    """
+    if people_behind_unknown(request.principal_kind, request.people_behind):
+        return "unknown_requester"
+    if request.principal_kind in _MACHINE_KINDS:
+        return "any_agent"
+    return "other_person"
+
+
 def approval_relation(sub: str, request: ApprovalRequest) -> Relation:
     """The relation of the person *sub* to *request*, for the approve rule.
 
@@ -5034,6 +5071,9 @@ def approval_relation(sub: str, request: ApprovalRequest) -> Relation:
       (:mod:`~meho_backplane.operations.people_behind`).
     * ``any_agent``: another agent, service or runner login asked.
     * ``other_person``: another person asked.
+
+    For a person who did not ask and is not behind the request, the answer
+    is :func:`second_person_relation`.
     """
     if sub == request.principal_sub:
         return "own"
@@ -5053,15 +5093,7 @@ _MACHINE_KINDS: Final[frozenset[str]] = frozenset(
 
 def _who_may_approve(level: str, relation: Relation, stricter: Stricter) -> str:
     """The roles the approve rule lets approve, in words: the lowest one and every higher one."""
-    roles = [
-        role
-        for role in APPROVER_ROLES
-        if may_approve(role, level, relation=relation, stricter=stricter).yes
-    ]
-    if not roles:
-        return "nobody"
-    names = [f"an {role}" if role[0] in "AO" else f"a {role}" for role in roles]
-    return names[0] if len(names) == 1 else ", ".join(names[:-1]) + " or " + names[-1]
+    return roles_in_words(roles_that_may_approve(level, relation=relation, stricter=stricter))
 
 
 #: What the people the approve rule allows may do, for each decision of a refusal text.
@@ -5142,7 +5174,7 @@ def check_may_decide(
     caller loads *policy* once (:func:`load_approve_policy`).
     """
     _check_reviewer_role(operator)
-    check_rights_change_approval(operator, request, decision=decision)
+    check_rights_change_approval(operator, request, policy, decision=decision)
     check_grant_approval(operator, request, decision=decision)
     answer = _check_approve_rule(operator, request, policy, decision=decision)
     _check_approver_role_floor(operator, request, decision=decision)
@@ -5474,6 +5506,24 @@ async def list_pending(
     stmt = stmt.limit(limit).offset(offset)
     result = await session.execute(stmt)
     return list(result.scalars().all())
+
+
+async def count_pending(session: AsyncSession, *, tenant_id: uuid.UUID) -> int:
+    """How many requests of *tenant_id* wait for a decision.
+
+    Every pending row of the tenant, the rows :func:`list_pending` reads
+    with ``status="pending"``, without a page limit. Cross-tenant rows are
+    not counted.
+    """
+    stmt = (
+        select(func.count())
+        .select_from(ApprovalRequest)
+        .where(
+            ApprovalRequest.tenant_id == tenant_id,
+            ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+        )
+    )
+    return int((await session.execute(stmt)).scalar_one())
 
 
 @dataclass(frozen=True)

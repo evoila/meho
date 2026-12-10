@@ -36,7 +36,9 @@ The start step `check_removed_variables` in
   `POLICY_APPROVER_ROUTING` is set to a true value, MEHO does not start
   (`RemovedVariableError`). The message names the variable and the upgrade
   note, and says to take the variable out and start again. Any other
-  value, also `false`, only gets the warning.
+  value, also `false`, only gets the warning. A start that stops still
+  writes the warning of every other variable that is set, before it
+  stops.
 
 `removed_variables.py` is the only file under `meho_backplane` that names
 these variables. The Helm chart has no keys for them.

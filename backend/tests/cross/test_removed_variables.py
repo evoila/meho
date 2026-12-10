@@ -256,6 +256,28 @@ def test_two_stopping_variables_are_both_named() -> None:
     assert "POLICY_CLASSIFICATION is set" not in message
 
 
+def test_a_start_that_stops_still_warns_about_every_other_set_variable() -> None:
+    env = {
+        "CUSTOM_POLICY": "true",
+        "POLICY_CLASSIFICATION": "false",
+        "MEHO_SANDBOX_MODE": "true",
+        "MCP_REVEAL_FETCH": "",
+    }
+    with capture_logs() as logs, pytest.raises(RemovedVariableError) as stopped:
+        check_removed_variables(env)
+    found = _warnings(logs)
+    assert [(entry["variable"], entry["log_level"]) for entry in found] == [
+        ("POLICY_CLASSIFICATION", "warning"),
+        ("MEHO_SANDBOX_MODE", "warning"),
+        ("MCP_REVEAL_FETCH", "warning"),
+    ]
+    assert found[1]["note"] == removed_variable_sentence("MEHO_SANDBOX_MODE")
+    assert "test mode (YOLO_MODE" in str(found[1]["note"])
+    message = str(stopped.value)
+    assert "CUSTOM_POLICY is set to a true value" in message
+    assert "POLICY_CLASSIFICATION is set" not in message
+
+
 def test_the_start_step_reads_the_real_environment(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true")
     assert check_removed_variables() == ["POLICY_ENGINE_SHADOW"]
@@ -316,6 +338,21 @@ def test_the_app_does_not_start_with_a_stopping_variable_on(
     message = str(stopped.value)
     assert name in message
     assert UPGRADE_NOTES_URL in message
+
+
+def test_the_app_that_does_not_start_prints_the_warning_of_another_set_variable(
+    monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("CUSTOM_POLICY", "true")
+    monkeypatch.setenv("MEHO_SANDBOX_MODE", "true")
+    get_settings.cache_clear()
+    capfd.readouterr()
+    with pytest.raises(RemovedVariableError) as stopped, TestClient(app):
+        pass
+    assert "CUSTOM_POLICY is set to a true value" in str(stopped.value)
+    (entry,) = _printed_warnings(capfd.readouterr().out)
+    assert (entry["variable"], entry["level"]) == ("MEHO_SANDBOX_MODE", "warning")
+    assert entry["note"] == removed_variable_sentence("MEHO_SANDBOX_MODE")
 
 
 # ---------------------------------------------------------------------------

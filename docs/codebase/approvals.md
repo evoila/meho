@@ -1058,11 +1058,18 @@ it, only in a run that goes on after a person's approval. The rule does not
 depend on the switch `CUSTOM_POLICY`. Both places judge a step and a child
 call as the one who asked for the run, whoever pressed the button
 (`run_step_caller` in `operations/secondary_target_policy.py`): the policy
-gate and the step rule read the requester, rebuilt from the card's record.
-So a step that may run at once is one the requester could run alone. A
-request with no readable record of who asked refuses the step
-(`requester_record_missing`). The audit row still names the person who
-pressed the button.
+gate and the step rule read the requester, always rebuilt from the card's
+record with the kind of session the request records (`caller_kind`: the web
+console, a token, an agent), also when that person approved it. So a step
+that may run at once is one the requester could run alone, the way they
+asked. A request with no readable record of who asked, or of that kind of
+session, refuses every step of the run, also the approved step itself
+(`requester_record_missing`); the answer asks for a new request. The audit
+row still names the person who pressed the button. In the run after an
+approval, the step gate decides at the level of its step check: the level
+in force, at least the highest level of the step's stored rows; a level name
+that is not one of the four counts as `destructive`. In any other run the
+gate works out the level itself, with the acting agent of a hosted agent run.
 
 A step keeps its own approval, whatever its policy answer, when one of
 these holds:
@@ -1108,7 +1115,9 @@ when, in addition:
   approval only when it is the parent the request records (`resume_parent`:
   its operation and params, as the resume re-enters it after its check value
   matched), on the approved connector and target; its approved step is
-  checked when the run reaches it. A step that the operation does not declare, declared after the
+  checked when the run reaches it. The parent starts only when the card has
+  its levels (`card_has_no_level`) and the request has a recorded decision
+  (`approver_role_not_recorded`). A step that the operation does not declare, declared after the
   request, or names under another connector is not on the card. A card
   with no `card_steps` (a request made before this list) covers no step.
   When a person approved only one step of a run (that step's own
@@ -1121,8 +1130,9 @@ when, in addition:
   approved may approve it (`approver_may_approve_high_risk`; a row without
   the key counts as no), and a rise to `destructive` never. A level name
   that is not one of the four counts as `destructive`. The resume asks the
-  same rule. A card without its `safety_level` and its `registered_level`
-  covers no call (`card_has_no_level`);
+  same rule. A card without its `safety_level` and its `registered_level`,
+  or with a name that is not one of the four, covers no call
+  (`card_has_no_level`);
 - the person who approved may approve the step's level in force (the
   higher of its row's level and the gate's level) by the one approve rule
   now, with the role and the relation the decision row records and the
@@ -1248,8 +1258,9 @@ the person approves the step, the multi-step run goes on with this step
 cleared; when the person rejects it, the run ends and the step never runs.
 A child call (`dispatch_child`) that waits is its own request. When a
 person approves it, only the child runs, and the multi-step run does not
-go on. The agent's own wait does the same: it runs the child alone, from
-the request, and not the agent's call that led to it. An operation that writes or makes a credential always has the
+go on. The agent's own wait for such a child request runs nothing: its
+call of the operation that led to the child is not the approved call, and
+it is refused (`not_the_approved_call`). An operation that writes or makes a credential always has the
 approval flag: MEHO turns it on when the operation is looked up and when
 an API description is ingested, also when the connector registered it
 without the flag. A step of a multi-step operation whose operation writes

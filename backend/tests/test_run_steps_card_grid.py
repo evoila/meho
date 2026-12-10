@@ -44,14 +44,17 @@ from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import pytest
+import structlog
 from scripts.write_policy_plan_tables import load_plan
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane import op_classes
+from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor
-from meho_backplane.operations import dispatch, governed_subops
+from meho_backplane.operations import _preview, dispatch, governed_subops
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
@@ -71,7 +74,7 @@ from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX
 from meho_backplane.operations.typed_register import register_typed_operation
 from tests import _composite_wait_audit_helpers as h
 from tests import _custom_policy_run_steps_helpers as c
-from tests._people_behind_helpers import give_service_a_known_person
+from tests._people_behind_helpers import give_known_person, give_service_a_known_person
 
 _RUN = "vault.composite.card_grid"
 _CONNECTOR = h.CONNECTOR_ID
@@ -133,8 +136,10 @@ async def _child(target: Any, params: dict[str, Any]) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def _state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ran.clear()
+    parent_started.clear()
     yield from c.reset(monkeypatch)
     ran.clear()
+    parent_started.clear()
 
 
 @pytest.fixture
@@ -465,11 +470,15 @@ async def test_a_step_s_own_approval_covers_its_call_once(
 #: How :func:`approved_step_run` sends its step after the approval.
 resume_as: dict[str, Any] = {}
 
+#: Each start of :func:`approved_step_run`.
+parent_started: list[str] = []
+
 
 async def approved_step_run(
     operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
 ) -> Any:
     """One ``dangerous`` step that waits on its own; after the approval it is sent as set."""
+    parent_started.append(_RUN)
     again = resume_as.get("again", False)
     connector_id = resume_as.get("connector_id", _CONNECTOR) if again else _CONNECTOR
     step_target = resume_as.get("target", target) if again else target
@@ -807,3 +816,169 @@ async def test_a_caution_step_not_on_the_card_waits_in_the_agent_s_own_wait(
     assert own.op_id == _OFF
     assert (await _request_row(own)).payload["wait_reason"] == _NOT_ON_THE_CARD
     assert ran == [_STEP["caution"]]
+
+
+# ---------------------------------------------------------------------------
+# Who asked, the parent of an approved step, and the level of a step
+# ---------------------------------------------------------------------------
+
+
+async def _approved_step_request(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub: AsyncMock
+) -> ApprovalRequest:
+    """The run of a service login runs at once; its step waits on its own; an Admin approves it."""
+    monkeypatch.setitem(
+        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
+    )
+    await _register_safe_run(session, stub)
+    async with get_sessionmaker()() as s, s.begin():
+        await s.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.op_id == _RUN)
+            .values(handler_ref=f"{__name__}.approved_step_run")
+        )
+    service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
+    await give_service_a_known_person(h.TENANT_ID, _SERVICE)
+    first = await dispatch(
+        operator=service, connector_id=_CONNECTOR, op_id=_RUN, target=None, params={}
+    )
+    assert first.status == "awaiting_approval", first.error
+    [own] = await _requests()
+    return await _approve(own, TenantRole.TENANT_ADMIN)
+
+
+async def test_an_approved_step_with_no_record_of_who_asked_does_not_run(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """The step's request keeps no readable record of who asked: the step is refused."""
+    approved = await _approved_step_request(monkeypatch, session, stub_embedding_service)
+    effect = {
+        key: value
+        for key, value in dict(approved.proposed_effect).items()
+        if key not in {_preview.REQUESTER_RECORD_KEY, _preview.AGENT_REQUESTER_RECORD_KEY}
+    }
+    async with get_sessionmaker()() as s, s.begin():
+        await s.execute(
+            update(ApprovalRequest)
+            .where(ApprovalRequest.id == approved.id)
+            .values(proposed_effect=effect)
+        )
+    monkeypatch.setitem(resume_as, "again", True)
+
+    result = await _go_on(await h.request(approved.id), TenantRole.TENANT_ADMIN)
+
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == "requester_record_missing"
+    assert ran == []
+
+
+async def test_the_parent_of_an_approved_step_does_not_start_without_a_recorded_decision(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """The step's request has no request audit row, so no decision can be found for it."""
+    approved = await _approved_step_request(monkeypatch, session, stub_embedding_service)
+    async with get_sessionmaker()() as s, s.begin():
+        await s.execute(
+            update(ApprovalRequest)
+            .where(ApprovalRequest.id == approved.id)
+            .values(request_audit_id=None)
+        )
+    parent_started.clear()
+    monkeypatch.setitem(resume_as, "again", True)
+
+    result = await _go_on(await h.request(approved.id), TenantRole.TENANT_ADMIN)
+
+    assert result.status == "denied", result
+    assert result.extras["reason_code"] == "approver_role_not_recorded"
+    assert parent_started == []
+    assert ran == []
+
+
+async def test_a_person_s_self_approval_in_the_console_judges_the_steps_as_the_token_call(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """An Admin asks with a token and approves the same request in the web console.
+
+    The steps are judged as the call that asked (a person's token), not as a
+    click in the web console: a ``caution`` step not on the card waits.
+    """
+    await _register(monkeypatch, session, stub_embedding_service, "caution")
+    await h.store_step_rows(_CONNECTOR, (_OFF,), level="caution")
+    token_call = h.operator(sub="admin-self-1").model_copy(
+        update={
+            "tenant_role": TenantRole.TENANT_ADMIN,
+            "token_checked": True,
+            "self_approver": True,
+        }
+    )
+    steps = [_step(_STEP["caution"], "caution"), _step(_OFF, "caution")]
+    first = await dispatch(
+        operator=token_call,
+        connector_id=_CONNECTOR,
+        op_id=_RUN,
+        target=None,
+        params={"steps": steps},
+    )
+    assert first.status == "awaiting_approval", first.error
+    request = await h.request(UUID(first.extras["approval_request_id"]))
+    console = token_call.model_copy(update={"web_session": True, "token_checked": False})
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request.id, operator=console, params=None)
+        await s.commit()
+
+    result = await resume_dispatch_after_approval(
+        operator=console, request=await h.request(request.id), params=None
+    )
+
+    assert result.status == "awaiting_approval", result.error
+    _, own = await _requests()
+    assert own.op_id == _OFF
+    assert (await _request_row(own)).payload["wait_reason"] == _NOT_ON_THE_CARD
+    assert _OFF not in ran
+
+
+async def test_a_root_shell_step_waits_in_a_hosted_agent_run_with_no_approval(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """A root shell step of a hosted agent run with no approval counts as ``dangerous``.
+
+    A person started the run; no approval is bound. The ``safe`` step with the
+    root shell mark is judged as the agent, so it waits for a person.
+    """
+    monkeypatch.setattr(op_classes, "_ROOT_SHELL", {*op_classes._ROOT_SHELL, _OFF})
+    monkeypatch.setitem(
+        governed_subops._REGISTRY, _RUN, GovernedSubopSurface(_CONNECTOR, (_CHILD,))
+    )
+    await _register_safe_run(session, stub_embedding_service)
+    person = h.operator(sub="person-hosted-1")
+    await give_known_person(person)
+
+    with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: "agent-hosted-1"}):
+        result = await dispatch(
+            operator=person,
+            connector_id=_CONNECTOR,
+            op_id=_RUN,
+            target=None,
+            params={"steps": [_step(_OFF, "safe")]},
+        )
+
+    assert result.status == "awaiting_approval", result.error
+    assert ran == []
+
+
+async def test_a_step_with_a_level_name_outside_the_four_does_not_run(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """A step declared at a level MEHO does not know does not run after an approval.
+
+    In the run after an approval, such a level counts as ``destructive``.
+    """
+    await _register(monkeypatch, session, stub_embedding_service, "caution")
+    request = await _start(
+        [_step(_STEP["caution"], "caution"), [_CONNECTOR, _OFF, "severe", {"name": "vm-1"}]]
+    )
+
+    result = await _go_on(await _approve(request, TenantRole.TENANT_ADMIN), TenantRole.TENANT_ADMIN)
+
+    assert result.status in ("awaiting_approval", "denied"), result
+    assert _OFF not in ran

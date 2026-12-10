@@ -400,7 +400,7 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
     run = _approved_run_var.get()
     if run is None:
         return None if call.approved_call else Stop(NO_APPROVAL_OF_THE_RUN, _NO_APPROVAL_TEXT)
-    if run.approved_level is None or run.approved_in_force is None:
+    if not _card_has_levels(run):
         return Stop(CARD_HAS_NO_LEVEL, "the approval card has no level, so it covers no call")
     exact = _is_the_call(run, call, run.op_id, run.params_hash)
     if call.approved_call and not exact:
@@ -413,6 +413,11 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
     if not exact and not listed:
         return Stop(NOT_ON_THE_APPROVAL_CARD, "the call is not on the approval card")
     return await _rise_stop(run, call, exact=exact) or await _approver_stop(run, call, exact=exact)
+
+
+def _card_has_levels(run: ApprovedRun) -> bool:
+    """True when the card has a ``registered_level`` and a ``safety_level``, each a known level."""
+    return run.approved_level in _RISK_ORDER and run.approved_in_force in _RISK_ORDER
 
 
 def _is_the_call(
@@ -652,10 +657,19 @@ async def approved_run_refusal(
         approved_call=True,
     )
     if run is not None and run.parent is not None:
-        if _is_the_call(run, call, *run.parent):
-            return None
-        why = "the call is not the parent the request records"
-        return _refusal(run, why, new_approval=True, code=NOT_THE_APPROVED_CALL)
+        # The parent of the approved step starts only when the card has its
+        # levels and the request has a recorded decision; the one use of the
+        # approval stays with the step.
+        if not _is_the_call(run, call, *run.parent):
+            why = "the call is not the parent the request records"
+            return _refusal(run, why, new_approval=True, code=NOT_THE_APPROVED_CALL)
+        if not _card_has_levels(run):
+            why = "the approval card has no level, so it covers no call"
+            return _refusal(run, why, new_approval=True, code=CARD_HAS_NO_LEVEL)
+        if await _approved_decision(run) is None:
+            why = "the request has no recorded decision of the person who approved it"
+            return _refusal(run, why, new_approval=True, code=APPROVER_ROLE_NOT_RECORDED)
+        return None
     stop = await may_go_ahead(call)
     if stop is None:
         return None
@@ -761,7 +775,9 @@ async def step_check_level(
     *rows* are the step's rows (:func:`~meho_backplane.operations.run_step_rules.step_rule_rows`):
     with ``CUSTOM_POLICY`` on, a stored row of the step's operation counts.
     *caller* is the one the step is judged as; *acting* is true in a hosted
-    agent run. The step gate passes this level to its policy decision.
+    agent run. A level name that is not one of the four counts as
+    ``destructive``. The step gate passes this level to its policy decision,
+    in a run after an approval.
     """
     from meho_backplane.operations.attribute_rules import LEVELS
     from meho_backplane.operations.call_level import call_level
@@ -771,6 +787,8 @@ async def step_check_level(
     machine = acting or caller.principal_kind in _MACHINE_KINDS
     in_force = await call_level(caller.tenant_id, descriptor, target, params, machine=machine)
     highest = highest_level(rows)
+    if highest not in LEVELS:  # a name that is not one of the four counts as destructive
+        highest = "destructive"
     if LEVELS.index(highest) <= LEVELS.index(in_force.level):
         return in_force
     raised = cast("SafetyLevel", highest)

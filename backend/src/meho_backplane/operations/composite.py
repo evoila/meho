@@ -1293,6 +1293,13 @@ async def _gate_subop(
         finally:
             policy_decision_var.reset(policy_token)
 
+    # In a run after a person's approval, the step is judged as the one who
+    # asked for the run, whoever pressed the button. With no readable record
+    # of who asked, no step goes ahead, also not the approved step itself.
+    caller = run_step_caller(operator)
+    if isinstance(caller, str):
+        return await _refuse_step(caller, REQUESTER_RECORD_MISSING)
+
     if cleared:
         # The approved step is checked again, as a single call is: its risk
         # level now against its card, and the agent that asked
@@ -1311,11 +1318,6 @@ async def _gate_subop(
             return _GoAhead.PERSON
         return await _refuse_step(step_refusal.text, step_refusal.code)
 
-    # In a run after a person's approval, the step is judged as the one who
-    # asked for the run, whoever pressed the button.
-    caller = run_step_caller(operator)
-    if isinstance(caller, str):
-        return await _refuse_step(caller, REQUESTER_RECORD_MISSING)
     judged, judged_act = caller
     # The rows the step rule reads: with CUSTOM_POLICY on, a copy for each
     # stored row of the step's operation; with it off, the step's row.
@@ -1323,8 +1325,9 @@ async def _gate_subop(
     # #4622: the step's params reach the gate so a delete grant (sandbox
     # mode) can store the step's proposed effect on its grant-use row. No
     # preview hash: a ``destructive`` step stays refused under any grant.
-    # The gate decides at the level of the step check: the level in force,
-    # at least the highest level of the step's rows.
+    # In a run after an approval, the gate decides at the level of the step
+    # check: the level in force, at least the highest level of the step's
+    # rows. In any other run the gate works the level out itself.
     with act_binding(judged_act):
         verdict, reason = await policy_gate(
             operator=judged,
@@ -1332,8 +1335,12 @@ async def _gate_subop(
             target=target,
             connector_id=connector_id,
             params=params,
-            level=await step_check_level(
-                descriptor, rule_rows, judged, target, params, acting=judged_act is not None
+            level=(
+                await step_check_level(
+                    descriptor, rule_rows, judged, target, params, acting=judged_act is not None
+                )
+                if runs_after_approval()
+                else None
             ),
         )
         step_rule = take_rule()

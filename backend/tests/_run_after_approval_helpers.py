@@ -31,9 +31,19 @@ from meho_backplane.operations.typed_register import register_typed_operation
 
 @contextmanager
 def asked_by(asker: Operator) -> Iterator[None]:
-    """Bind *asker* as the one who asked for the run."""
+    """Bind *asker* as the one who asked for the run, with its record and kind of session."""
+    from meho_backplane.auth.caller_kind import caller_kind
+    from meho_backplane.operations.secondary_target_policy import requester_subject
+
     token = resume_requester_var.set(
-        ResumeRequester(sub=asker.sub, act=None, name=asker.name, kind=asker.principal_kind.value)
+        ResumeRequester(
+            sub=asker.sub,
+            act=None,
+            name=asker.name,
+            kind=asker.principal_kind.value,
+            subject=requester_subject(asker),
+            caller_kind=caller_kind(asker, None),
+        )
     )
     try:
         yield

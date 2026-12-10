@@ -11,7 +11,7 @@ Each test changes one input of
 
 * the operation: a call of another operation does not go ahead under the
   approval, unless it is the parent the request records, as the top-level
-  call; the agent's wait for an approved child call runs the child alone;
+  call; the agent's wait for an approved child call is refused;
 * the params: a call with other params than the approved ones does not go ahead;
 * the level: the person who approved must be one the policy lets approve
   both the card's level and the level of the call now;
@@ -100,11 +100,7 @@ async def _register_parent(stub: AsyncMock) -> None:
 async def test_a_call_of_another_operation_does_not_go_ahead_under_the_approval(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """The agent waits on its approved child call: the child runs alone, the parent does not.
-
-    The request records no parent, so the wait runs the child from the
-    request, as the approve route does.
-    """
+    """The agent's wait sends its own call of the parent with the child's approval."""
     _PARENT_RUNS.clear()
     await _register_parent(stub_embedding_service)
     await _grant(lv._OP, "needs-approval")
@@ -135,10 +131,10 @@ async def test_a_call_of_another_operation_does_not_go_ahead_under_the_approval(
         approval_request_id=request.id,
     )
 
-    assert envelope["status"] == "ok", envelope
-    assert envelope["op_id"] == lv._OP
+    assert envelope["status"] == "denied", envelope
+    assert "not the one the person approved" in envelope["error"]
     assert _PARENT_RUNS == [_PARENT]
-    assert lv._RUNS == [lv._PARAMS]
+    assert lv._RUNS == []
 
 
 @pytest.mark.usefixtures("op")

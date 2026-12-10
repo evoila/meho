@@ -234,31 +234,32 @@ def act_binding(act: str | None) -> AbstractContextManager[Any]:
 def run_step_caller(operator: Operator) -> tuple[Operator, str | None] | str:
     """Who a step or a child call is judged as, with the ``act`` to bind (:func:`act_binding`).
 
-    Outside a run after a person's approval: *operator*. In such a run, the
-    one who asked for it (``resume_requester_var``): *operator* when it
-    asked, else the requester rebuilt from the card's record, whoever pressed
-    the button. A refusal text when the request has no readable record of
-    who asked.
+    Outside a run after a person's approval: *operator*. In such a run, always
+    the one who asked for it, rebuilt from the request's record
+    (``resume_requester_var``) with the kind of session the request records
+    (``caller_kind``: the web console, a token, an agent), whoever pressed the
+    button, also when that person asked. A refusal text when the request has
+    no readable record of who asked or of that kind of session.
     """
+    from meho_backplane.caller_kinds import CALLER_KINDS
     from meho_backplane.operations.approval_queue import resume_requester_var
     from meho_backplane.operations.composite import runs_after_approval
 
     if not runs_after_approval():
         return operator, None
     requester = resume_requester_var.get()
-    if requester is None:
+    if requester is None or requester.subject is None:
         return _NO_REQUESTER
-    if requester.sub == operator.sub:
-        return operator, requester.act
-    if requester.subject is None:
+    if requester.caller_kind not in CALLER_KINDS:
         return _NO_REQUESTER
     bound = _Requester(
         operator.tenant_id, requester.sub, requester.act, requester.subject, requester.kind
     )
     try:
-        return _requester_operator(bound, requester.subject), requester.act
+        rebuilt = _requester_operator(bound, requester.subject)
     except (KeyError, TypeError, ValueError):
         return _NO_REQUESTER
+    return rebuilt.model_copy(update={"in_code_kind": requester.caller_kind}), requester.act
 
 
 @contextmanager

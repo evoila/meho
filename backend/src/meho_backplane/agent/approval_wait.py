@@ -628,27 +628,18 @@ async def _resume_approved_or_already_resumed(
     # A composite sub-op park whose row only names the parent consumes it,
     # because the parent's params live only in the encrypted copy. The
     # decrypted parent stays in a local and is never written to the ORM row.
-    # A request for a child call of the agent's call (no recorded parent,
-    # another operation) runs that child alone, from the request, as the
-    # approve route does. Its params come from the one-time store when the
-    # row keeps them there.
-    child_alone = request.resume_parent is None and call_arguments.get("op_id") != request.op_id
-    child_params = dict(request.params or {})
     async with get_sessionmaker()() as session:
         resume_parent = request.resume_parent
         parent_from_store = False
-        if request.execution_handle is not None and (resume_parent is not None or child_alone):
-            parent_from_store = resume_parent is not None
+        if resume_parent is not None and request.execution_handle is not None:
+            parent_from_store = True
             handoff = await consume_handoff(
                 session, request.execution_handle, request.id, request.tenant_id
             )
             resume_parent = cast("dict[str, Any] | None", handoff.get("resume_parent"))
-            child_params = cast("dict[str, Any]", handoff.get("params") or child_params)
         else:
             await discard_handoff(session, approval_request_id, operator.tenant_id)
         await session.commit()
-    if child_alone:
-        call_arguments = {**call_arguments, "op_id": request.op_id, "params": child_params}
 
     # The parent of a step must be the one stored with the request.
     parent_refusal = await refuse_resume_if_parent_changed(

@@ -14,7 +14,7 @@ Every list declared for an operation counts
 (:func:`~meho_backplane.operations.governed_subops.governed_subops_for`),
 and each step is checked on the connector of its list and on the
 connector of the call
-(:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`).
+(:mod:`~meho_backplane.operations.governed_subops`).
 
 One list and one row, read by:
 
@@ -101,7 +101,7 @@ def declared_write_steps(op_id: str, call_connector_id: str | None = None) -> li
     """Every listed write step of *op_id*, at every level, each once per list.
 
     Every list declared for *op_id* counts
-    (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`).
+    (:mod:`~meho_backplane.operations.governed_subops`).
     Each step names the connector of its list. A step can itself be a
     multi-step operation with its own lists (for example a host evacuation
     runs a VM migration, which runs a relocate step). Their steps are listed
@@ -109,7 +109,7 @@ def declared_write_steps(op_id: str, call_connector_id: str | None = None) -> li
     run forever. Only a write step (:func:`is_write_step`) is on the answer:
     a step that the connector of its list or *call_connector_id*, the
     connector of the call, says is a write
-    (:data:`~meho_backplane.operations.governed_subops.STEP_CHECK_RULE`).
+    (:mod:`~meho_backplane.operations.governed_subops`).
     """
     steps: list[WriteStep] = []
     seen: set[str] = {op_id}

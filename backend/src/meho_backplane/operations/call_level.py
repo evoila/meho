@@ -31,7 +31,7 @@ row, no mark and no classification of a step itself.
 
 Every list declared for the operation counts, and each step is checked on
 the connector of its list and on the connector of the call
-(:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`).
+(:mod:`~meho_backplane.operations.governed_subops`).
 A step that waits for its own approval on every call does not count: no
 card covers it. Its
 own declared steps still count. A step that is an operation already on the
@@ -268,7 +268,7 @@ async def _declared_steps(
 
     *connector_id* is the connector of the call. Every list declared for
     *op_id* counts, by the stricter answer
-    (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`):
+    (:mod:`~meho_backplane.operations.governed_subops`):
     each step is checked on the connector its list names and on the
     connector of the call, and the higher level counts. *seen* holds the
     operations on the way to *op_id*. A step that is one of them is a loop

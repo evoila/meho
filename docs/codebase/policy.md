@@ -719,7 +719,7 @@ open row a call raises names `step_raised_when_called` on the operation.
   (`governed_subops_for(op_id)`), in every order of registration. For
   example, a package can register the list of an operation only under one
   of two versions of its product. The one rule
-  (`STRICTER_ANSWER_RULE` in `operations/governed_subops.py`):
+  (the module text of `operations/governed_subops.py`):
 
   > When two or more connectors declare steps for the same operation id,
   > MEHO cannot tell which list a call runs, so it counts the stricter
@@ -731,13 +731,12 @@ open row a call raises names `step_raised_when_called` on the operation.
   > when no connector declared a list for that operation id; it never
   > cancels a list.
 
-  On the same level, the check that waits on every call counts
-  (`SAME_LEVEL_RULE`).
+  On the same level, the check that waits on every call counts.
 
   For each step, each connector gives its own answer with its own rule for
   a missing row; the step counts as a write when either connector says
   write, its level is the higher of the two, and it waits on every call
-  when either says so (`STEP_CHECK_RULE`).
+  when either says so.
 
   One function checks a step on the two connectors
   (`stricter_step_check` in `operations/step_level.py`). The level in force

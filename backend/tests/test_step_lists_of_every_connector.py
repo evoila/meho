@@ -10,7 +10,7 @@
   also when the run itself went ahead with no approval.
 * **Two connectors, one operation id.** When two connectors declare steps
   for the same operation id, the stricter answer counts
-  (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`):
+  (:mod:`~meho_backplane.operations.governed_subops`):
   the steps of every list count for a call on either connector, in both
   orders of registration.
 * **One list for two versions.** An operation is registered on two versions
@@ -410,7 +410,7 @@ async def test_no_steps_of_one_connector_does_not_cancel_the_list_of_another(
 
 
 # ---------------------------------------------------------------------------
-# Each connector gives its own answer (STEP_CHECK_RULE)
+# Each connector gives its own answer (the rule in governed_subops)
 # ---------------------------------------------------------------------------
 
 

@@ -208,12 +208,12 @@ async def stricter_step_check(
 
     The step is checked on the connector its list names and on the
     connector of the call
-    (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`).
+    (:mod:`~meho_backplane.operations.governed_subops`).
     The check with the higher level counts, and on the same level the check
     that waits on every call counts
-    (:data:`~meho_backplane.operations.governed_subops.SAME_LEVEL_RULE`);
+    (:mod:`~meho_backplane.operations.governed_subops`);
     else the one on the list's connector. Each check keeps its own answer
-    and its own stored row (:data:`~meho_backplane.operations.governed_subops.STEP_CHECK_RULE`).
+    and its own stored row (:mod:`~meho_backplane.operations.governed_subops`).
     The flag is true only when the step waits for its own approval on every
     connector it is checked on. The level walk of a
     multi-step operation and the preview of its steps both ask here.

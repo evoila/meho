@@ -339,7 +339,7 @@ def card_steps_of(op_id: str, connector_id: str) -> list[list[str]]:
 
     Each step is a ``[connector id, operation id]`` pair. Every list declared
     for an operation counts
-    (:data:`~meho_backplane.operations.governed_subops.STRICTER_ANSWER_RULE`):
+    (:mod:`~meho_backplane.operations.governed_subops`):
     each step is on the card under the connector of its list and under
     *connector_id*, the connector of the call, the two connectors its level
     is checked on. Each operation is expanded once.

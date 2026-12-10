@@ -33,6 +33,28 @@ only holds op-id → child-op-id tuples a connector declared. Three parts:
   **un-grantable** on the discovery surface exactly as it would be refused at
   grant-create time — telling the operator up front that a partial failure of
   that composite will still require a human.
+
+Two or more lists for one operation id
+--------------------------------------
+
+The rule:
+
+    When two or more connectors declare steps for the same operation id,
+    MEHO cannot tell which list a call runs, so it counts the stricter
+    answer: the steps of every declared list count for the call, each step
+    is checked on the connector of the call and on the connector its list
+    names, and the higher level counts. A step is left off the card as
+    'waits for its own approval' only when it waits on every connector it
+    is checked on. A declaration that an operation has no steps counts only
+    when no connector declared a list for that operation id; it never
+    cancels a list.
+
+On the same level, the check that waits on every call counts.
+
+For each step, each connector gives its own answer with its own rule for a
+missing row; the step counts as a write when either connector says write,
+its level is the higher of the two, and it waits on every call when either
+says so.
 """
 
 from __future__ import annotations
@@ -95,29 +117,8 @@ class SubopGrantability(NamedTuple):
 #: declared it, in the order of registration. Populated at connector
 #: import/registration time. Two connectors can declare a list for the same
 #: op id (for example two versions of one product): every list is kept, and
-#: :data:`STRICTER_ANSWER_RULE` says how they count.
+#: the module text says how they count.
 _REGISTRY: Final[dict[str, dict[str, GovernedSubopSurface]]] = {}
-
-#: The one rule for an op id with more than one declared step list.
-STRICTER_ANSWER_RULE: Final = (
-    "When two or more connectors declare steps for the same operation id, MEHO cannot "
-    "tell which list a call runs, so it counts the stricter answer: the steps of every "
-    "declared list count for the call, each step is checked on the connector of the call "
-    "and on the connector its list names, and the higher level counts. A step is left off "
-    "the card as 'waits for its own approval' only when it waits on every connector it is "
-    "checked on. A declaration that an operation has no steps counts only when no "
-    "connector declared a list for that operation id; it never cancels a list."
-)
-
-#: How two checks of one step on the same level count (with :data:`STRICTER_ANSWER_RULE`).
-SAME_LEVEL_RULE: Final = "On the same level, the check that waits on every call counts."
-
-#: How the two checks of one step count (with :data:`STRICTER_ANSWER_RULE`).
-STEP_CHECK_RULE: Final = (
-    "For each step, each connector gives its own answer with its own rule for a missing "
-    "row; the step counts as a write when either connector says write, its level is the "
-    "higher of the two, and it waits on every call when either says so."
-)
 
 
 def register_governed_subops(
@@ -155,7 +156,7 @@ def governed_subops_for(composite_op_id: str) -> tuple[GovernedSubopSurface, ...
     """Every step list declared for *composite_op_id*, in the order of registration.
 
     ``()`` when no connector declared one. Each list keeps the connector
-    that declared it. :data:`STRICTER_ANSWER_RULE` says how two lists count.
+    that declared it. The module text says how two lists count.
     """
     return tuple(_REGISTRY.get(composite_op_id, {}).values())
 
@@ -313,7 +314,7 @@ async def build_governed_subops_response(
     if not lists:
         return None
 
-    # Every declared list counts (STRICTER_ANSWER_RULE): each step once, in
+    # Every declared list counts (the module text): each step once, in
     # the order of registration.
     child_op_ids = tuple(dict.fromkeys(step for surface in lists for step in surface.sub_op_ids))
     effective_connector_id = connector_id_override or lists[0].connector_id

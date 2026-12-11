@@ -16,9 +16,10 @@ the load-bearing proof of the C1-a deliverable's behavioural contract.
 
 from __future__ import annotations
 
+import gc
 import textwrap
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 
 import pytest
 
@@ -30,6 +31,21 @@ from meho_backplane.redaction import (
     redact,
 )
 from meho_backplane.settings import get_settings
+
+
+def _timed[T](call: Callable[[], T]) -> tuple[T, float]:
+    """The answer of *call* and its time in seconds, with the collector off while it runs.
+
+    A full collection runs first, so no earlier garbage is left to collect.
+    """
+    gc.collect()
+    gc.disable()
+    try:
+        started = time.perf_counter()
+        answer = call()
+        return answer, time.perf_counter() - started
+    finally:
+        gc.enable()
 
 
 def _policy_with_rules(*rules_yaml: str) -> RedactionPolicy:
@@ -236,6 +252,9 @@ def test_string_rows_with_many_matches_are_redacted_in_linear_time() -> None:
     the time the same rows take one by one. Rows and matches are walked
     together once, without copying the remaining matches per row, so
     the time grows with rows plus matches, not with rows times matches.
+    The list path keeps many objects alive, so each half is timed with the
+    collector off: a full collection of the test process inside the timed
+    call is not what the test measures.
     """
     policy = _policy_with_rules(
         textwrap.dedent(
@@ -256,12 +275,8 @@ def test_string_rows_with_many_matches_are_redacted_in_linear_time() -> None:
         )
         for index in range(10_000)
     ]
-    started = time.perf_counter()
-    result = redact({"rows": rows, "total": len(rows)}, policy)
-    as_list = time.perf_counter() - started
-    started = time.perf_counter()
-    one_by_one = [redact(row, policy).redacted for row in rows]
-    singly = time.perf_counter() - started
+    result, as_list = _timed(lambda: redact({"rows": rows, "total": len(rows)}, policy))
+    one_by_one, singly = _timed(lambda: [redact(row, policy).redacted for row in rows])
     assert as_list < 5.0, f"redaction of 10000 rows took {as_list:.1f}s"
     assert as_list < 5 * singly, f"the list took {as_list:.2f}s, the rows one by one {singly:.2f}s"
     assert result.redacted["rows"] == one_by_one

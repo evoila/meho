@@ -22,11 +22,13 @@ import ast
 from pathlib import Path
 
 import meho_backplane
+import meho_backplane.connectors.targets as targets_connector
+from meho_backplane.operations import secondary_target_policy
 
 _SOURCE = Path(meho_backplane.__file__).resolve().parent
 _READ = (
-    *sorted((_SOURCE / "connectors" / "targets").glob("*.py")),
-    _SOURCE / "operations" / "secondary_target_policy.py",
+    *sorted(Path(targets_connector.__file__).resolve().parent.glob("*.py")),
+    Path(secondary_target_policy.__file__).resolve(),
 )
 
 #: The functions that load a target row by id or by name (name, alias or id).

@@ -363,7 +363,7 @@ of another connector, the preview and the answer of a missing target, with
 no name and no host of that target.
 
 A test reads the source and keeps this true
-(`tests/cross/test_target_lookups_use_the_caller_view.py`). Every call that
+(`tests/test_target_lookups_use_the_caller_view.py`). Every call that
 loads a target by id or name in `connectors/targets/` and in
 `operations/secondary_target_policy.py` is inside `seen_by_caller`, or it
 is on the reviewed list of that test with its reason.

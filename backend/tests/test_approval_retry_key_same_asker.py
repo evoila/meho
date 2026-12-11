@@ -48,7 +48,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", _ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("APPROVAL_ALLOW_SELF_APPROVAL", raising=False)
     get_settings.cache_clear()
     reset_dispatcher_caches()
     clear_registry()

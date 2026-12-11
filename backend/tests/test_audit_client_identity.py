@@ -369,6 +369,7 @@ async def test_request_stores_no_client_with_the_switch_off() -> None:
         "op_id": "vm.create",
         "connector_id": "vmware-rest-9.0",
         "caller_kind": "system",
+        "call_target": {"fqdn": None},
     }
     assert "client" not in (await _row(request.request_audit_id)).payload
 

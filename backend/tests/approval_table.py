@@ -15,11 +15,10 @@ They come only from declared sources: the stored columns, and the address
 mark of the parameter schema. The nine attributes are read through
 ``facts_of`` (``meho_backplane.operations.attribute_rules``); only
 ``hard_to_undo`` is read from its column here.
-Three more columns say who may call and what a grant may cover:
-``role_floor`` (the lowest role a person needs, or ``null``),
+Two more columns say who may call:
+``role_floor`` (the lowest role a person needs, or ``null``) and
 ``requester_check`` (the operation has its own check of who may ask for a
-call) and ``never_covered_custom_policy`` (``never_covered`` with the switch
-``CUSTOM_POLICY`` on; ``never_covered`` is the answer with it off).
+call).
 Four columns show the policy model of release 0.50:
 ``level_by_table`` (the level the rule table gives for the declared facts,
 ``lowest_level``) and ``level_in_force`` (``policy/level.py``, with the
@@ -42,19 +41,14 @@ Write the file again, from ``backend/``::
     MEHO_WRITE_APPROVAL_TABLE=1 uv run pytest -o tmp_path_retention_policy=failed \\
         tests/cross/test_approval_table_snapshot.py
 
-The table is the built-in default only: no install override (the test
-removes ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS``), no tenant policy row, no
-operation made from an API file at run time. The test turns
-``POLICY_CLASSIFICATION`` on, so the policy operations are in it.
+The table is the built-in default only: no tenant policy row and no
+operation made from an API file at run time.
 """
 
 from __future__ import annotations
 
 import json
-import os
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
 from dataclasses import asdict
 from typing import Any
 from unittest.mock import AsyncMock
@@ -78,7 +72,6 @@ from meho_backplane.policy.model import CallerColumn
 from meho_backplane.policy.service import builtin_install_document
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.policy.store import connector_id_of
-from meho_backplane.settings import get_settings
 
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
@@ -102,25 +95,8 @@ async def register_all_descriptors() -> list[EndpointDescriptor]:
     return rows
 
 
-@contextmanager
-def _custom_policy(on: bool) -> Iterator[None]:
-    """Run the block with the switch ``CUSTOM_POLICY`` set to *on*, then put it back."""
-    before = os.environ.get("CUSTOM_POLICY")
-    os.environ["CUSTOM_POLICY"] = "true" if on else "false"
-    get_settings.cache_clear()
-    try:
-        yield
-    finally:
-        if before is None:
-            os.environ.pop("CUSTOM_POLICY", None)
-        else:
-            os.environ["CUSTOM_POLICY"] = before
-        get_settings.cache_clear()
-
-
-def _never_kind(descriptor: EndpointDescriptor, *, custom_policy: bool) -> str | None:
-    with _custom_policy(custom_policy):
-        never = never_covered_reason(descriptor)
+def _never_kind(descriptor: EndpointDescriptor) -> str | None:
+    never = never_covered_reason(descriptor)
     return never[0] if never else None
 
 
@@ -139,10 +115,10 @@ def declared_calls(descriptor: EndpointDescriptor) -> tuple[str, list[Call]] | N
     ``DispatchChild``). So the table counts each declared call on a high-risk
     target: the highest level the call can have.
     """
-    surface = governed_subops_for(descriptor.op_id)
-    if surface is None:
+    lists = governed_subops_for(descriptor.op_id)
+    if not lists:
         return None
-    return surface.connector_id, [(op_id, True) for op_id in surface.sub_op_ids]
+    return lists[0].connector_id, [(op_id, True) for s in lists for op_id in s.sub_op_ids]
 
 
 def steps_of_calls(
@@ -271,8 +247,7 @@ async def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
                 "class": op_class,
                 "risk_level": descriptor.safety_level,
                 "needs_approval": bool(descriptor.requires_approval),
-                "never_covered": _never_kind(descriptor, custom_policy=False),
-                "never_covered_custom_policy": _never_kind(descriptor, custom_policy=True),
+                "never_covered": _never_kind(descriptor),
                 "role_floor": role.value if role is not None else None,
                 "requester_check": has_requester_check(descriptor.op_id),
                 "hard_to_undo": descriptor.hard_to_undo,

@@ -22,6 +22,7 @@ import structlog
 
 from meho_backplane.operations.approval_handoff import ApprovalHandoffError
 from meho_backplane.operations.approval_handoff import read as read_handoff
+from meho_backplane.operations.approval_resume_checks import card_of
 from meho_backplane.operations.grant_approval import has_cannot_run_check, nobody_approves_reason
 
 if TYPE_CHECKING:
@@ -60,15 +61,16 @@ async def stored_call_cannot_run(request: ApprovalRequest) -> str | None:
     one-time store when the row does not keep them. The store is only read
     for an operation that has such a check. When the stored copy cannot be
     read, the check gets what the row holds, and refuses a call it cannot
-    verify.
+    verify. A card that is not an object counts as an empty one
+    (:func:`~meho_backplane.operations.approval_resume_checks.card_of`).
     """
     if not has_cannot_run_check(request.op_id):
         return None
     params: Any = request.params
-    card = request.proposed_effect
+    card: Any = card_of(request)
     kept = await _kept_in_store(request)
     if kept is not None:
         params = kept.get("params")
         if "preview" in kept:
-            card = {**(card or {}), "preview": kept["preview"]}
+            card = {**card, "preview": kept["preview"]}
     return await nobody_approves_reason(request.op_id, card, params, request.tenant_id, stored=True)

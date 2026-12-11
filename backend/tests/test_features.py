@@ -268,12 +268,10 @@ def test_approval_queue_configured_when_agent_runtime_configured() -> None:
     assert approval_queue["depends_on"] == "agent_runtime"
 
 
-def test_approval_queue_does_not_read_the_self_approval_setting() -> None:
-    """The block is the same with ``APPROVAL_ALLOW_SELF_APPROVAL`` off and on."""
-    off = build_features_block(_settings_with())["approval_queue"]
-    on = build_features_block(_settings_with(approval_allow_self_approval=True))["approval_queue"]
-    assert off == on
-    assert "effective_posture" not in off
+def test_approval_queue_shows_no_self_approval_posture() -> None:
+    """The block has no line about whether a person may approve their own request."""
+    block = build_features_block(_settings_with())["approval_queue"]
+    assert "effective_posture" not in block
 
 
 def test_ready_yolo_mode_defaults_to_off() -> None:

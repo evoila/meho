@@ -409,7 +409,7 @@ everything of the two operations by itself when it is imported.
 
 | Operation | What it does | Who may ask (a person) | Who approves |
 |---|---|---|---|
-| `targets.mark_high_risk(target_id)` | stores the mark with the source `admin` | Admin | Admin or Platform Admin |
+| `targets.mark_high_risk(target_id)` | stores the mark with the source `admin` | Admin or Platform Admin | Admin or Platform Admin |
 | `targets.unmark_high_risk(target_id, reason)` | takes the stored mark off | Platform Admin | Platform Admin, in the web console |
 
 - Both are registered `destructive`, with a `level_reason`. Every call
@@ -429,10 +429,10 @@ everything of the two operations by itself when it is imported.
   `Operator.effective_tenant_role`, so a Platform Admin counts as Admin in
   every tenant, also with the Operator role group there, and no floor
   limits them.
-- For the take-off the floor also does not limit a Platform Admin who
-  asks (`platform_admin_asks=True`, `asker_floor_denial`). A person who
-  asks for a set needs the Admin role in the tenant, also a Platform
-  Admin.
+- The check of the person who asks reads the same role
+  (`asker_floor_denial`), for both operations. So a Platform Admin whose
+  role group in the tenant is Operators or Readers can ask for a set, and
+  the request waits for approval like an Admin's.
 - The take-off has a requester check (`unmark_requester_refusal`): a
   person who is not a Platform Admin is refused. An agent login, a service
   login and a hosted agent run are not refused there: the call waits.
@@ -968,16 +968,20 @@ params={"target_id": "<target-uuid>"})`. It is the opposite of
   `unchanged`.
 - **What stays.** Only MEHO's record goes. The system, its Vault secret and
   its checks stay.
-- **Role.** Only a login with the `tenant_admin` role can remove a target,
-  the same rule as the REST route. Any other role gets an error and the
-  target stays. A call that waits for approval runs, once approved, under
-  the login of the person who approved it, so that person's role counts.
+- **Who may ask.** An Operator or an Admin, as a person, an agent login
+  or a service login. A Reader is refused.
+- **Role at the run.** Only a login with the `tenant_admin` role can
+  remove a target, the same rule as the REST route. Any other role gets
+  an error and the target stays. The call runs, once approved, under the
+  login of the person who approved it, so that person's role counts.
   The sandbox exception of #5480 (a service login under a live delete
   grant) no longer happens: since release 0.50 MEHO makes no delete
   grant.
 - **Approval.** `dangerous` with `requires_approval=True`; the name ends in
-  `.remove`, so the delete rules apply. A second person must approve every
-  call. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
+  `.remove`, so the delete rules apply. Every call waits until an Admin
+  or a Platform Admin approves it (the level in force is `destructive`).
+  An Admin may approve their own request; an Operator's request needs an
+  Admin. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
 - **A change of rights.** A removal counts as a change of rights inside
   MEHO (`changes_rights=True`): a target's address and sign-in settings
   decide where MEHO sends its logins. Since release 0.50 it is
@@ -1034,6 +1038,16 @@ and each register path says so and names the probe:
   target (`targets_probe_preflight`, through `requester_policy_preflight`),
   and the approved run checks the requester again. A deny for the target
   added while the request waited still stops it; nothing is stored then.
+  The approved run reads the saved record of who asked also when that
+  person approves the own request.
+- **The view of the caller.** The handler and the check when the call
+  starts to wait find the target as the caller may see it (`_seen_target`,
+  through `seen_by_caller`). A hosted agent with a connector list sees only
+  the targets of those connectors, and an MCP session with a profile only
+  the targets of the profile's connectors. In the run of an approved
+  request the profile is the one of the session that asked, whoever runs
+  the request. A target outside that view gets the `no_target` answer of a
+  name with no target: no probe is sent and nothing is stored.
 - **Result.** `{target_id, name, vendor, product, version, build, edition,
   reachable, probed_at, probe_method}`. The connector's `extras` are not in
   the result. An unreachable system that the connector reports as

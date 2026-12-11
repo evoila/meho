@@ -2500,7 +2500,7 @@
           "policy"
         ],
         "summary": "Explain",
-        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the\nclassification entries that match, and the groups that may approve. No\naudit row for a call, no approval request, no call to an outside system.\nA caller who is not a tenant admin or a platform admin gets the answer\nwithout the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`).",
+        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the risk\nlevel of the operation, and the roles that may approve. No\naudit row for a call, no approval request, no call to an outside system.\nA caller who is not a tenant admin or a platform admin gets the answer\nwithout the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`). A paired\nadd-on asks only for itself (``me``).",
         "operationId": "explain_api_v1_policy_explain_post",
         "parameters": [
           {
@@ -4663,7 +4663,7 @@
           "operations"
         ],
         "summary": "Get Operation Run Status",
-        "description": "Poll an async operation run's durable state by handle (the run id).\n\nReads the durable ``operation_run`` row, so it works after the request\nthat submitted the run has returned \u2014 the dropped-response-class fix: the\nfull result envelope is retrievable here even if the submit response was\nlost in transit. An unknown / cross-tenant handle is 404.\n\nWith ``wait_seconds`` the answer comes as soon as the run ends, or when\nthe time is up with the run still ``pending`` or ``running``. The wait\nholds no database connection.",
+        "description": "Poll an async operation run's durable state by handle (the run id).\n\nReads the durable ``operation_run`` row, so it works after the request\nthat submitted the run has returned \u2014 the dropped-response-class fix: the\nfull result envelope is retrievable here even if the submit response was\nlost in transit. An unknown / cross-tenant handle is 404. A paired\nadd-on reads only its own runs: another login's run is 404 too.\n\nWith ``wait_seconds`` the answer comes as soon as the run ends, or when\nthe time is up with the run still ``pending`` or ``running``. The wait\nholds no database connection.",
         "operationId": "get_operation_run_status_api_v1_operations_runs__handle__get",
         "parameters": [
           {
@@ -6307,7 +6307,7 @@
           "connectors"
         ],
         "summary": "List Operation Overrides",
-        "description": "List the operator overrides of risk levels and approval flags.\n\n``reduced_approval=true`` keeps only the operations whose approval a\nplatform admin turned off and where approval is still off. Each row\nnames the connector, the operation, the risk level and approval that\napply in the row's scope, the scope, who set it, when, and the reason.\nWith the ``CUSTOM_POLICY`` or ``POLICY_CLASSIFICATION`` switch on, the\nvalues include the classification, and ``rule_ref`` names the entry that decided it.",
+        "description": "List the operator overrides of risk levels and approval flags.\n\n``reduced_approval=true`` keeps only the operations whose approval a\nplatform admin turned off and where approval is still off. Each row\nnames the connector, the operation, the risk level and approval that\napply in the row's scope, the scope, who set it, when, and the reason.",
         "operationId": "list_operation_overrides_api_v1_connectors_operation_overrides_get",
         "parameters": [
           {
@@ -6514,7 +6514,7 @@
           "connectors"
         ],
         "summary": "Classify Connector",
-        "description": "Ask to set the category, labels or \"always wait\" of one whole connector.\n\nIts groups and operations take these values unless they have their own.\nWaits until a tenant admin approves it in the web console. A connector id with\n``*``, ``?`` or ``[`` is refused with ``400``: this route edits one\nconnector, never a pattern.",
+        "description": "Ask to set the category or labels of one whole connector.\n\nIts groups and operations take these values unless they have their own.\nA new \"always wait\" mark is refused: it decides nothing.\nWaits until a tenant admin approves it in the web console. A connector id with\n``*``, ``?`` or ``[`` is refused with ``400``: this route edits one\nconnector, never a pattern.",
         "operationId": "classify_connector_api_v1_connectors__connector_id__classification_patch",
         "parameters": [
           {
@@ -14710,7 +14710,7 @@
           "service-principal-run-approvals"
         ],
         "summary": "Show Run Approval",
-        "description": "Show one run approval; the add-on reads its status here while it waits.",
+        "description": "Show one run approval; the add-on reads its status here while it waits.\n\nA paired add-on reads only its own run approvals; another one is 404.",
         "operationId": "show_run_approval_api_v1_service_principals_run_approvals__run_approval_id__get",
         "parameters": [
           {
@@ -30890,7 +30890,7 @@
           "broadcast_event_id"
         ],
         "title": "AuditEntry",
-        "description": "One row of the audit query result.\n\nField-to-column mapping (see module docstring for the substrate\nreconciliation):\n\n* ``id`` \u2190 ``audit_log.id``\n* ``ts`` \u2190 ``audit_log.occurred_at``\n* ``tenant_id`` \u2190 ``audit_log.tenant_id``\n* ``tenant_name`` \u2190 LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``\n  (#5238). ``None`` when the tenant row is gone; show ``tenant_id`` then.\n* ``principal_sub`` \u2190 ``audit_log.operator_sub``\n* ``target_id`` \u2190 ``audit_log.target_id``\n* ``target_name`` \u2190 LEFT JOIN ``targets.name`` ON ``audit_log.target_id``\n* ``method`` / ``path`` / ``status_code`` / ``request_id`` / ``duration_ms``\n  / ``payload`` \u2190 columns of the same name\n* ``op_id`` / ``op_class`` / ``result_status`` \u2014 computed at query time\n* ``parent_audit_id`` \u2190 ``audit_log.parent_audit_id`` (lineage; #398)\n* ``agent_session_id`` \u2190 ``audit_log.agent_session_id`` (MCP session; #1009)\n* ``work_ref`` \u2190 ``audit_log.work_ref`` (external change-ticket reference;\n  work_ref I1-T1 #1655). NULL until a bind source lands (I1-T2); the flat\n  ``work_ref`` filter on :class:`AuditQueryFilters` takes the whole id (see its field).\n* ``principal_name`` \u2190 ``payload['principal_name']`` when set. The MCP\n  audit-write helper (``write_mcp_audit_row``) populates it from\n  ``Operator.name`` since G0.15-T3 #1212; HTTP-chassis rows remain\n  None pending a separate fix to bind ``name`` to contextvars in\n  ``verify_jwt_and_bind``.\n* ``sandbox_mode`` \u2190 ``audit_log.sandbox_mode`` (the sandbox mark; #4622)\n* ``actor_sub`` \u2190 ``audit_log.actor_sub`` (#5773): the agent that acted\n  for the person in ``principal_sub``, in a run the person started.\n  ``None`` when nobody acted for another login.\n* ``actor_name`` \u2014 the agent's name, read from ``actor_sub``\n  (``agent:<name>``). ``None`` when ``actor_sub`` is not of that form.\n* ``caller_kind`` \u2190 ``audit_log.caller_kind`` (the kind of caller,\n  ``CUSTOM_POLICY``). Left out of the answer when the row has none.\n* ``broadcast_event_id`` \u2014 v0.2 placeholder, always None (FK direction\n  is reversed: ``BroadcastEvent.audit_id`` points at the audit row)."
+        "description": "One row of the audit query result.\n\nField-to-column mapping (see module docstring for the substrate\nreconciliation):\n\n* ``id`` \u2190 ``audit_log.id``\n* ``ts`` \u2190 ``audit_log.occurred_at``\n* ``tenant_id`` \u2190 ``audit_log.tenant_id``\n* ``tenant_name`` \u2190 LEFT JOIN ``tenant.name`` ON ``audit_log.tenant_id``.\n  ``None`` when the tenant row is gone; show ``tenant_id`` then.\n* ``principal_sub`` \u2190 ``audit_log.operator_sub``\n* ``target_id`` \u2190 ``audit_log.target_id``\n* ``target_name`` \u2190 LEFT JOIN ``targets.name`` ON ``audit_log.target_id``\n* ``method`` / ``path`` / ``status_code`` / ``request_id`` / ``duration_ms``\n  / ``payload`` \u2190 columns of the same name\n* ``op_id`` / ``op_class`` / ``result_status`` \u2014 computed at query time\n* ``parent_audit_id`` \u2190 ``audit_log.parent_audit_id`` (lineage)\n* ``agent_session_id`` \u2190 ``audit_log.agent_session_id`` (MCP session)\n* ``work_ref`` \u2190 ``audit_log.work_ref`` (external change-ticket reference;\n  work_ref I1-T1). NULL until a bind source lands (I1-T2); the flat\n  ``work_ref`` filter on :class:`AuditQueryFilters` takes the whole id (see its field).\n* ``principal_name`` \u2190 ``payload['principal_name']`` when set. The MCP\n  audit-write helper (``write_mcp_audit_row``) populates it from\n  ``Operator.name`` since G0.15-T3; HTTP-chassis rows remain\n  None pending a separate fix to bind ``name`` to contextvars in\n  ``verify_jwt_and_bind``.\n* ``sandbox_mode`` \u2190 ``audit_log.sandbox_mode`` (the column keeps its\n  old name). A row written since release 0.50: whether test mode was\n  on. A row written by an older release: whether the old sandbox mode\n  was on.\n* ``actor_sub`` \u2190 ``audit_log.actor_sub``: the agent that acted\n  for the person in ``principal_sub``, in a run the person started.\n  ``None`` when nobody acted for another login.\n* ``actor_name`` \u2014 the agent's name, read from ``actor_sub``\n  (``agent:<name>``). ``None`` when ``actor_sub`` is not of that form.\n* ``caller_kind`` \u2190 ``audit_log.caller_kind`` (the kind of caller).\n  Left out of the answer when the row has none.\n* ``broadcast_event_id`` \u2014 v0.2 placeholder, always None (FK direction\n  is reversed: ``BroadcastEvent.audit_id`` points at the audit row)."
       },
       "AuditEntryDetail": {
         "properties": {
@@ -34691,7 +34691,14 @@
             "type": "boolean",
             "nullable": true,
             "title": "Always Wait",
-            "description": "true: every call of a matched operation waits for approval. false: back to the operation's own value, never below it. false is refused when the install's policy makes a matched operation always wait."
+            "description": "The stored \"always wait\" mark of the entry. It decides nothing: no call waits because of it. true is refused, unless the stored entry already has the mark. false takes the mark off, and is refused when the install's policy sets the mark on a matched operation. To make every direct call of an operation wait, name the operation under `approvals.operations` of the policy file."
+          },
+          "risk": {
+            "type": "string",
+            "maxLength": 32,
+            "nullable": true,
+            "title": "Risk",
+            "description": "Always refused: a classification entry sets no risk level. Use a raise of the operation's level instead."
           }
         },
         "additionalProperties": false,
@@ -35145,7 +35152,15 @@
           "always_wait": {
             "type": "boolean",
             "nullable": true,
-            "title": "Always Wait"
+            "title": "Always Wait",
+            "description": "The stored \"always wait\" mark of the entry. It decides nothing: no call waits because of it. true is refused, unless the stored entry already has the mark. false takes the mark off, and is refused when the install's policy sets the mark on a matched operation. To make every direct call of an operation wait, name the operation under `approvals.operations` of the policy file."
+          },
+          "risk": {
+            "type": "string",
+            "maxLength": 32,
+            "nullable": true,
+            "title": "Risk",
+            "description": "Always refused: a classification entry sets no risk level. Use a raise of the operation's level instead."
           }
         },
         "additionalProperties": false,
@@ -38641,7 +38656,7 @@
           "roles"
         ],
         "title": "ExplainApprovers",
-        "description": "The roles that may approve the request of the call, and the rule that says so.\n\nThe list of the one approve rule and the role rules next to it, for a\nsecond person who approves with a click in the web console\n(:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The\nweb console shows the same list for the same request."
+        "description": "The roles that may approve the request of the call, and the rule that says so.\n\nThe list of the one approve rule and the role rules next to it, for a\nsecond person who approves with a click in the web console. The\nweb console shows the same list for the same request."
       },
       "ExplainAsker": {
         "properties": {
@@ -42525,6 +42540,12 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Addon Min Backplane Version"
+          },
+          "operations_access": {
+            "type": "boolean",
+            "title": "Operations Access",
+            "description": "True: the add-on may use operations (its login gets the Operator role). False (default): no operations; it sends its heartbeat and reads its events.",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -42557,6 +42578,11 @@
           "negotiated_contract_version": {
             "type": "integer",
             "title": "Negotiated Contract Version"
+          },
+          "access": {
+            "type": "string",
+            "title": "Access",
+            "description": "One plain line: what the operations choice means."
           }
         },
         "type": "object",
@@ -42565,7 +42591,8 @@
           "client_id",
           "client_secret",
           "backplane_contract_version",
-          "negotiated_contract_version"
+          "negotiated_contract_version",
+          "access"
         ],
         "title": "PairAddonResult",
         "description": "One-time pairing response carrying the add-on's fresh credentials.\n\n``client_secret`` is repr-hidden so it never lands in a log line or an\nexception render; it is serialised in the HTTP body once (the handshake\nresponse) and is unrecoverable afterwards."
@@ -42632,6 +42659,10 @@
             "type": "string",
             "title": "Created By Sub"
           },
+          "operations_access": {
+            "type": "boolean",
+            "title": "Operations Access"
+          },
           "paired_at": {
             "type": "string",
             "format": "date-time",
@@ -42660,6 +42691,7 @@
           "addon_contract_version",
           "addon_min_backplane_version",
           "created_by_sub",
+          "operations_access",
           "paired_at",
           "last_seen_at",
           "updated_at"
@@ -42880,7 +42912,7 @@
           "own_approval": {
             "$ref": "#/components/schemas/ExplainOwnApproval",
             "nullable": true,
-            "description": "Only with CUSTOM_POLICY on, and only when the answer is wait: whether the person who asked may approve their own request. Left out otherwise."
+            "description": "Only when the answer is wait: whether the person who asked may approve their own request. Left out otherwise."
           },
           "today": {
             "$ref": "#/components/schemas/ExplainToday",
@@ -43383,7 +43415,7 @@
             "type": "object",
             "nullable": true,
             "title": "Policy Rule",
-            "description": "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the rule the policy evaluator matched ({source, rule_id, text, decided}). decided is false: today's checks decide. Null when the evaluator failed."
+            "description": "Always null: the preview names no policy rule. `meho policy explain` shows the rule of a call."
           },
           "approvers": {
             "items": {
@@ -43392,7 +43424,7 @@
             "type": "array",
             "nullable": true,
             "title": "Approvers",
-            "description": "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the login groups that may approve the call when policy_verdict is needs-approval; empty otherwise."
+            "description": "Always null: the preview does not list who may approve. `meho policy explain` shows the roles that may approve a call."
           },
           "proposed_effect": {
             "additionalProperties": true,

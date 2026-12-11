@@ -30,7 +30,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride
-from meho_backplane.operations import dispatch, reset_dispatcher_caches
+from meho_backplane.operations import declared_effects, dispatch, reset_dispatcher_caches
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
     approval_result_state,
@@ -94,9 +94,12 @@ async def _parent_handler(
 
 
 @pytest.fixture
-async def parent(stub_embedding_service: Any) -> None:
+async def parent(monkeypatch: pytest.MonkeyPatch, stub_embedding_service: Any) -> None:
     del stub_embedding_service
     _STEP_RUNS.clear()
+    # The step counts as a declared read on the parent's list. So the parent has no
+    # write step, keeps its level ``safe`` and runs at once; only the step waits.
+    monkeypatch.setitem(declared_effects._READS, (_CONNECTOR, _STEP), True)
     register_connector_v2(product="vault", version="", impl_id="", cls=_NoOpVaultConnector)
     async with get_sessionmaker()() as session:
         await register_composite(session, _PARENT, "_parent_handler", module=__name__)

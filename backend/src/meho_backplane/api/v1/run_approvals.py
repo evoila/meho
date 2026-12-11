@@ -41,9 +41,10 @@ from typing import Annotated, Final, NoReturn
 from uuid import UUID
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi import status as http_status
 
+from meho_backplane.auth.addon_routes import is_paired_addon
 from meho_backplane.auth.approval_sign_in import ApprovalAuth
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.rbac import (
@@ -160,15 +161,22 @@ async def list_run_approvals(
 
 @router.get("/{run_approval_id}", response_model=RunApprovalRead)
 async def show_run_approval(
+    request: Request,
     run_approval_id: _RunApprovalId,
     operator: Operator = _require_approvals_access,
 ) -> RunApprovalRead:
-    """Show one run approval; the add-on reads its status here while it waits."""
+    """Show one run approval; the add-on reads its status here while it waits.
+
+    A paired add-on reads only its own run approvals; another one is 404.
+    """
     _bind("show", "read", run_approval_id)
     try:
-        return await RunApprovalService().get(operator.tenant_id, run_approval_id)
+        read = await RunApprovalService().get(operator.tenant_id, run_approval_id)
     except RunApprovalError as exc:
         _raise(exc)
+    if is_paired_addon(request) and read.principal_sub != operator.sub:
+        _raise(RunApprovalNotFoundError("run_approval_not_found"))
+    return read
 
 
 @router.post(

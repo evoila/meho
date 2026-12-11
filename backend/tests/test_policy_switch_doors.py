@@ -61,6 +61,7 @@ from meho_backplane.operations.typed_register import (
 )
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
+from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import (
     TENANT,
     add_connector,
@@ -70,7 +71,6 @@ from tests._hard_to_undo_helpers import (
     start,
 )
 from tests._oidc_jwt_helpers import mint_token
-from tests._sandbox_mode_helpers import seed_grant_row
 from tests.approval_table import register_all_descriptors
 from tests.test_policy_switch_cells import (
     _CONNECTOR,
@@ -120,12 +120,13 @@ def _step_lists_as_before() -> Iterator[None]:
     before = registered_governed_subop_surfaces()
     yield
     reset_governed_subop_registry()
-    for composite_op_id, surface in before.items():
-        register_governed_subops(
-            composite_op_id=composite_op_id,
-            connector_id=surface.connector_id,
-            sub_op_ids=surface.sub_op_ids,
-        )
+    for composite_op_id, surfaces in before.items():
+        for surface in surfaces:
+            register_governed_subops(
+                composite_op_id=composite_op_id,
+                connector_id=surface.connector_id,
+                sub_op_ids=surface.sub_op_ids,
+            )
 
 
 def _embedding() -> AsyncMock:
@@ -328,11 +329,8 @@ async def test_an_agent_grant_row_that_says_needs_approval_makes_a_safe_read_wai
 @pytest.mark.asyncio
 async def test_explain_with_a_file_decides_with_the_file_and_stores_nothing(
     stored_policy: uuid.UUID,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The file names a safe read under ``approvals.operations``: the answer is "wait"."""
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
     op_id = _op_id("safe")
     file = (
         "policy: v1\n"
@@ -652,22 +650,22 @@ async def test_a_step_gets_the_answer_of_the_same_call_made_directly(
 
 
 @pytest.mark.asyncio
-async def test_the_audit_row_of_a_preview_names_the_rule_of_the_step_that_waits(
+async def test_the_preview_of_an_operation_with_a_write_step_waits_at_the_level_of_the_step(
     stored_policy: uuid.UUID,  # noqa: F811
 ) -> None:
-    """The operation's own gate lets an Operator's tool run it; its write step waits.
+    """The operation is registered ``safe``; its write step is checked at ``dangerous``.
 
-    The step check of a preview asks each write step at ``dangerous``, above
-    what the Operator's agent may run. The preview answers "needs approval",
-    and the audit row of the preview request names the rule of that answer,
-    not the rule of the operation's own gate.
+    So the operation counts as ``dangerous``, above what the Operator's
+    agent may run. The preview answers "needs approval" with that level, and
+    the audit row of the preview request names the rule of that answer.
     """
     await _register_pack(_PACK, "safe", _op_id("caution"))
     async with service_client() as client:
         token = _token(client[1], "personal_agent", "Operator")
         preview = await _post(client, "/api/v1/operations/preview", token, _body(_PACK))
     assert preview["policy_verdict"] == "needs-approval", preview
-    assert "these steps have no grant" in preview["policy_reason"]
+    assert "(level in force: dangerous; " in preview["policy_reason"]
+    assert "declared_write_step" in preview["policy_reason"]
     assert await _preview_rows() == [("model:above_limit_waits", "personal_agent")]
 
 
@@ -708,7 +706,6 @@ _RULE_FILE = (
 @pytest.mark.asyncio
 async def test_the_import_card_lists_what_the_gate_lets_a_personal_agent_run(
     stored_policy: uuid.UUID,  # noqa: F811
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A file with a personal-agent rule at ``caution`` for Admin and Operator.
 
@@ -717,8 +714,6 @@ async def test_the_import_card_lists_what_the_gate_lets_a_personal_agent_run(
     entry, none above ``caution``, and none for a Reader. Each listed
     operation runs for that caller once the file is stored.
     """
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
     await _register_pack(_PLAIN_PACK, "caution", None)
     async with get_sessionmaker()() as session, session.begin():
         await session.execute(delete(TenantPolicy).where(TenantPolicy.tenant_id == TENANT))
@@ -787,20 +782,14 @@ _EDIT_BODY = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("custom_policy", ["false", "true"])
 @pytest.mark.parametrize("login", ["agent", "service"])
-async def test_a_login_below_the_role_waits_also_for_a_safe_read(
-    monkeypatch: pytest.MonkeyPatch, custom_policy: str, login: str
-) -> None:
+async def test_a_login_below_the_role_waits_also_for_a_safe_read(login: str) -> None:
     """``policy.classify_preview`` is ``safe`` and needs the Admin role.
 
     An Operator's agent login and service login wait for a person who has
-    the role, with ``CUSTOM_POLICY`` off and on. ``meho policy explain``
-    gives the same answer and names the role.
+    the role. ``meho policy explain`` gives the same answer and names the
+    role.
     """
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
-    get_settings.cache_clear()
     await _register_policy_ops()
     async with service_client() as client:
         token = _token(client[1], "service_agent", "Operator", agent=login == "agent")
@@ -820,11 +809,7 @@ async def test_a_login_below_the_role_waits_also_for_a_safe_read(
 
 
 @pytest.mark.asyncio
-async def test_a_hosted_run_of_a_person_below_the_role_is_refused_a_safe_read(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings.cache_clear()
+async def test_a_hosted_run_of_a_person_below_the_role_is_refused_a_safe_read() -> None:
     await _register_policy_ops()
     with actor_delegation("agent:hosted"):
         called = await call_operation(_caller("personal_agent", "Operator"), _PREVIEW_BODY)
@@ -834,12 +819,8 @@ async def test_a_hosted_run_of_a_person_below_the_role_is_refused_a_safe_read(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("login", ["agent", "service"])
-async def test_a_policy_edit_of_a_login_below_the_role_is_refused_as_before(
-    monkeypatch: pytest.MonkeyPatch, login: str
-) -> None:
-    """The two operations that exist only with ``CUSTOM_POLICY`` on: only a person asks for them."""
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
+async def test_a_policy_edit_of_a_login_below_the_role_is_refused_as_before(login: str) -> None:
+    """Only a person can ask for an edit of an operation's policy values."""
     await _register_policy_ops()
     async with service_client() as client:
         token = _token(client[1], "service_agent", "Operator", agent=login == "agent")
@@ -903,16 +884,12 @@ _FILE_PACK = "cellbox.pack.sort"
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("stored_policy")
-async def test_explain_with_a_file_decides_the_steps_with_the_file(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_explain_with_a_file_decides_the_steps_with_the_file() -> None:
     """The stored rules let an Admin's tool run the write step; the file holds that step.
 
     The file names only the step under ``approvals.operations``: the answer
     with the file is "wait", without it "run". Nothing is stored.
     """
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
     step = _op_id("caution")
     await _register_pack(_FILE_PACK, "safe", step)
     file = (
@@ -941,14 +918,8 @@ async def test_explain_with_a_file_decides_the_steps_with_the_file(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("stored_policy")
-@pytest.mark.parametrize("old_switch", [None, "POLICY_ENGINE_SHADOW"])
-async def test_the_audit_row_of_a_preview_names_the_rule_and_the_answer_has_no_rule_field(
-    monkeypatch: pytest.MonkeyPatch, old_switch: str | None
-) -> None:
+async def test_the_audit_row_of_a_preview_names_the_rule_and_the_answer_has_no_rule_field() -> None:
     """The operation's own gate runs it; its write step waits: the row names the step's rule."""
-    if old_switch is not None:
-        monkeypatch.setenv(old_switch, "true")
-    get_settings.cache_clear()
     await _register_pack(_PACK, "safe", _op_id("caution"))
     async with service_client() as client:
         token = _token(client[1], "personal_agent", "Operator")

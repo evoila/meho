@@ -64,7 +64,9 @@ from tests.test_keycloak_login_realm_every_write import (
     _WRITES,
     _FakeKeycloak,
     _fill,
-    fake,  # noqa: F401 -- fixture: the fake Keycloak
+)
+from tests.test_keycloak_login_realm_every_write import (
+    fake as fake,
 )
 
 _APPROVER = "55555555-5555-5555-5555-555555555555"
@@ -138,7 +140,7 @@ async def _cover_refusal(
 
 @pytest.mark.parametrize("op_id", _NO_MARK)
 async def test_in_the_login_realm_no_grant_clears_the_write(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
     op_id: str,
 ) -> None:
@@ -165,7 +167,7 @@ def test_the_writes_under_a_fixed_rule_are_known() -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op_id", _NO_MARK)
 async def test_in_another_realm_the_level_of_the_call_decides(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
     op_id: str,
 ) -> None:
@@ -175,7 +177,7 @@ async def test_in_another_realm_the_level_of_the_call_decides(
 
 @pytest.mark.asyncio
 async def test_when_meho_cannot_read_its_login_realms_no_grant_clears_the_write(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def _broken() -> set[str]:
@@ -220,7 +222,7 @@ async def _sink_effect(fake_keycloak: _FakeKeycloak) -> dict[str, Any]:
 
 @pytest.mark.asyncio
 async def test_the_card_names_the_login_whose_password_the_move_sets(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _sink_login(monkeypatch, fake, _APPROVER)
@@ -234,7 +236,7 @@ async def test_the_card_names_the_login_whose_password_the_move_sets(
 
 @pytest.mark.asyncio
 async def test_a_platform_admin_never_approves_a_move_that_sets_their_own_password(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _sink_login(monkeypatch, fake, _APPROVER)
@@ -249,7 +251,7 @@ async def test_a_platform_admin_never_approves_a_move_that_sets_their_own_passwo
 
 @pytest.mark.asyncio
 async def test_another_platform_admin_approves_the_move_and_it_runs(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _sink_login(monkeypatch, fake, _APPROVER)
@@ -274,7 +276,7 @@ async def test_another_platform_admin_approves_the_move_and_it_runs(
 
 @pytest.mark.asyncio
 async def test_a_move_whose_inputs_are_in_the_encrypted_store_keeps_the_own_password_check(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A reason that holds an address with a password moves the inputs off the row."""
@@ -338,7 +340,7 @@ async def test_a_move_with_no_keycloak_side_in_the_encrypted_store_is_no_change_
 
 @pytest.mark.asyncio
 async def test_a_move_whose_login_meho_cannot_read_cannot_be_approved(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _sink_login(monkeypatch, fake, None)
@@ -354,7 +356,7 @@ async def test_a_move_whose_login_meho_cannot_read_cannot_be_approved(
 
 @pytest.mark.asyncio
 async def test_a_move_in_another_realm_names_no_login(
-    fake: _FakeKeycloak,  # noqa: F811
+    fake: _FakeKeycloak,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _sink_login(monkeypatch, fake, _APPROVER)

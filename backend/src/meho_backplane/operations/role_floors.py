@@ -46,13 +46,12 @@ handler (the same shape as ``register_params_check`` and the preview
 builders). The floor is in memory; it is not a column of the operation
 row.
 
-A floor can leave a platform admin who asks out
-(:func:`register_role_floor`): the role a platform admin has in the
-tenant then does not limit them when they ask for a call of the
-operation. The check of the person who asks is :func:`asker_floor_denial`.
-The approver and the run after an approval read the floor with
-``Operator.effective_tenant_role``: a platform admin counts as
-``tenant_admin`` there, so no floor limits them.
+Every check of a floor reads the role with
+``Operator.effective_tenant_role``: the check of the person who asks
+(:func:`asker_floor_denial`), the approver, and the run after an approval.
+A platform admin counts as ``tenant_admin`` in every tenant, whatever
+their role group there is, so no floor limits them. One rule for every
+operation with a floor.
 
 An operation can also register a requester check
 (:func:`register_requester_check`): who may ask for a call with these
@@ -105,9 +104,6 @@ RequesterCheck = Callable[["Operator", dict[str, Any]], str | None]
 #: op_id -> the lowest role a person needs. Absent means no floor.
 _FLOORS: dict[str, TenantRole] = {}
 
-#: Operations whose floor does not limit a platform admin who asks for a call.
-_PLATFORM_ADMIN_ASKS: set[str] = set()
-
 #: op_id -> who may ask for a call of it. Absent means no check.
 _REQUESTER_CHECKS: dict[str, RequesterCheck] = {}
 
@@ -121,22 +117,9 @@ _ROLE_ORDER: tuple[TenantRole, ...] = (
 )
 
 
-def register_role_floor(
-    op_id: str,
-    role: TenantRole,
-    *,
-    platform_admin_asks: bool = False,
-) -> None:
-    """Record that a person needs at least *role* to run *op_id*.
-
-    With *platform_admin_asks*, the floor does not limit a platform admin
-    who asks for the call. Everyone else is checked against *role*.
-    """
+def register_role_floor(op_id: str, role: TenantRole) -> None:
+    """Record that a person needs at least *role* to run *op_id*."""
     _FLOORS[op_id] = role
-    if platform_admin_asks:
-        _PLATFORM_ADMIN_ASKS.add(op_id)
-    else:
-        _PLATFORM_ADMIN_ASKS.discard(op_id)
 
 
 def role_floor_for(op_id: str) -> TenantRole | None:
@@ -159,12 +142,12 @@ def role_floor_denial(op_id: str, role: TenantRole) -> str | None:
 def asker_floor_denial(op_id: str, operator: Operator) -> str | None:
     """Why the person *operator* may not ask for a call of *op_id*, or ``None``.
 
-    The floor of :func:`role_floor_denial`, except for a platform admin on
-    an operation registered with ``platform_admin_asks``.
+    The floor of :func:`role_floor_denial`, with the role every role check
+    reads (:attr:`~meho_backplane.auth.operator.Operator.effective_tenant_role`):
+    a platform admin counts as ``tenant_admin`` in every tenant, so no
+    floor refuses them, whatever their role group in the tenant is.
     """
-    if operator.platform_admin and op_id in _PLATFORM_ADMIN_ASKS:
-        return None
-    return role_floor_denial(op_id, operator.tenant_role)
+    return role_floor_denial(op_id, operator.effective_tenant_role)
 
 
 def register_requester_check(op_id: str, check: RequesterCheck) -> None:
@@ -271,8 +254,8 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     The operation's own stored facts must say no change
     (:func:`~meho_backplane.operations.declared_effects.says_no_change`: the
     effect ``read``, ``changes_rights`` false, and a declared credential that
-    is not ``write`` or ``mint``), its list must be registered under its own
-    connector, and each step on the list must be a declared read of that
+    is not ``write`` or ``mint``), each of its lists must be registered under
+    its own connector, and each step on a list must be a declared read of that
     connector
     (:func:`~meho_backplane.operations.declared_effects.is_declared_read`:
     the effect ``read`` and stored facts that say no change). A step with
@@ -281,13 +264,14 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
     ends. A step that was never registered, or declares no effect, counts
     as a change.
     """
+    from meho_backplane.operations._lookup import connector_key
     from meho_backplane.operations.declared_effects import is_declared_read, says_no_change
     from meho_backplane.operations.governed_subops import governed_subops_for
 
     if descriptor.source_kind != "composite":
         return False
-    surface = governed_subops_for(descriptor.op_id)
-    if surface is None:
+    lists = governed_subops_for(descriptor.op_id)
+    if not lists:
         return False
     if not says_no_change(
         getattr(descriptor, "effect", None),
@@ -295,9 +279,11 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
         getattr(descriptor, "credential", None),
     ):
         return True
-    connector_id = f"{descriptor.impl_id}-{descriptor.version}"
+    # Every declared list counts (the stricter answer): a list under another
+    # connector than the call's own counts as a change.
+    connector_id = connector_key(descriptor.product, descriptor.version, descriptor.impl_id)
     seen = {descriptor.op_id}
-    pending = [surface]
+    pending = list(lists)
     while pending:
         surface = pending.pop(0)
         if surface.connector_id != connector_id:
@@ -308,9 +294,7 @@ def _steps_ask_for_change(descriptor: EndpointDescriptor) -> bool:
             if step in seen:
                 continue
             seen.add(step)
-            inner = governed_subops_for(step)
-            if inner is not None:
-                pending.append(inner)
+            pending.extend(governed_subops_for(step))
     return False
 
 

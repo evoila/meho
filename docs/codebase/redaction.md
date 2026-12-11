@@ -1895,7 +1895,7 @@ exhaust; under-exclusion leaks.
 | --- | --- | --- |
 | secret-bearing (credential-read / -mint / -write) | **single-sourced** with `broadcast.events.classify_op` (`_CREDENTIAL_*_OPS`) | never |
 | secret-bearing (generic / tag-declared) | broadening `SECRET_FAMILY_PATTERNS` globs + case-insensitive `SECRET_FAMILY_WORDS` + token-split `SECRET_FAMILY_TAGS` | never |
-| destructive / delete-shaped | **single-sourced** with the grant guard's `Settings.service_grant_delete_shaped_patterns` + HTTP `DELETE` + `destructive` tag + a vendor delete action name (`Destroy`, `Delete`, `Remove`, `Unregister`, also after a vSAN prefix, or an `action=delete` query; the ingest parser's word list in `meho_backplane/delete_names.py`, #4632) | never |
+| destructive / delete-shaped | **single-sourced** with the grant guard's built-in list of delete names (`DELETE_SHAPED_OP_ID_PATTERNS` in `meho_backplane/delete_names.py`) + HTTP `DELETE` + `destructive` tag + a vendor delete action name (`Destroy`, `Delete`, `Remove`, `Unregister`, also after a vSAN prefix, or an `action=delete` query; the ingest parser's word list in `meho_backplane/delete_names.py`) | never |
 | everything else | — | yes (subject to F2.2) |
 
 The destructive family is **single-sourced** with the delete-shaped
@@ -2093,4 +2093,4 @@ be made (a body nested too deep), the agent gets no trace. Tests:
   Initiative [#3207](https://github.com/evoila/meho/issues/3207); library
   `backend/src/meho_backplane/redaction/flight_recorder/`; single-sourced
   destructive classifier `operations/service_grants.py`
-  (`Settings.service_grant_delete_shaped_patterns`).
+  (`DELETE_SHAPED_OP_ID_PATTERNS` in `delete_names.py`).

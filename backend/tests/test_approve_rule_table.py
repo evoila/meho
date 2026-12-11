@@ -298,7 +298,6 @@ def test_the_decision_row_records_the_role_and_the_relation_and_keeps_the_high_r
     assert row is not None
     assert row.payload["approver_role"] == role
     assert row.payload["approver_relation"] == "own_agent"
-    assert row.payload["approver_platform_admin"] is (role == "Platform Admin")
     assert row.payload["approver_may_approve_high_risk"] is high_risk
 
 

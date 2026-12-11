@@ -32,7 +32,11 @@ from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
-from meho_backplane.operations import approval_queue, dispatch, reset_dispatcher_caches
+from meho_backplane.operations import (
+    approval_state_pin,
+    dispatch,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_card_inputs import STORED_PREVIEW_DIFFERS
@@ -54,11 +58,10 @@ from meho_backplane.operations.approval_stored_values import hide_values_of_requ
 from meho_backplane.operations.dispatcher import HANDOFF_KEY_MISSING_REASON
 from meho_backplane.redaction.address_secret import ADDRESS_SECRET_MARKER
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.host_name import is_plain_host_name
 
 from . import _approval_address_helpers as a
 from . import _composite_wait_audit_helpers as h
-
-pytestmark = pytest.mark.asyncio
 
 _PARAM_MARKER = "[REDACTED:param_name]"
 _LOGIN = "reader" + ":" + a.VALUE
@@ -146,6 +149,18 @@ async def _run(request_id: UUID) -> OperationResult:
         operator=h.operator(sub="op-approver"), request=approved, params=None
     )
     return result
+
+
+def _assert_row_parent_target(parent: dict[str, Any]) -> None:
+    """The parent's target record on the row holds only its id, its host and its hash.
+
+    So the row's parent cannot carry a free text field unseen. The host is a
+    plain host name or null; a parent with no target records null.
+    """
+    record = parent.get("target")
+    if record is not None:
+        assert set(record) == {"id", "fqdn", "hash"}
+        assert is_plain_host_name(record["fqdn"])
 
 
 def _row_text(row: ApprovalRequest) -> str:
@@ -257,9 +272,10 @@ async def test_a_secret_in_the_path_of_a_declared_input_stays_off_the_request_an
     assert a.received == ([(a.DOWNLOAD_OP_ID, params)] if how == "run" else [])
 
 
-async def test_a_path_part_of_an_input_that_is_not_declared_is_stored_as_sent(
+async def test_only_a_declared_input_gets_its_path_part_hidden(
     ops: AsyncSession,
 ) -> None:
+    """A secret in the path of an address is hidden for an input the operation declares."""
     params = {"source_address": a.with_path_part()}
 
     row = await _wait(a.DOWNLOAD_OP_ID, params)
@@ -279,7 +295,8 @@ async def test_a_step_keeps_the_address_in_its_parents_params_off_the_request(
     assert row.op_id == h.STEP_A
     assert row.params is None
     assert row.resume_parent is not None
-    assert set(row.resume_parent) <= {"op_id", "request_sent"}
+    assert set(row.resume_parent) <= {"op_id", "request_sent", "target"}
+    _assert_row_parent_target(row.resume_parent)
     assert row.resume_parent["op_id"] == a.PARENT_OP_ID
     assert row.execution_handle is not None
     assert a.VALUE not in _row_text(row)
@@ -288,7 +305,8 @@ async def test_a_step_keeps_the_address_in_its_parents_params_off_the_request(
 
     after = await h.request(row.id)
     assert after.resume_parent is not None
-    assert set(after.resume_parent) <= {"op_id", "request_sent"}
+    assert set(after.resume_parent) <= {"op_id", "request_sent", "target"}
+    _assert_row_parent_target(after.resume_parent)
     assert a.VALUE not in _row_text(after)
     assert await _store_entries(row.id) == 0
     runs = 2 if how == "run" else 1
@@ -305,7 +323,8 @@ async def test_a_step_keeps_a_link_in_its_parents_saved_state_off_the_request(
 
     assert row.op_id == h.STEP_A
     assert row.resume_parent is not None
-    assert set(row.resume_parent) <= {"op_id", "request_sent"}
+    assert set(row.resume_parent) <= {"op_id", "request_sent", "target"}
+    _assert_row_parent_target(row.resume_parent)
     assert row.execution_handle is not None
     assert a.VALUE not in _row_text(row)
 
@@ -411,29 +430,41 @@ async def test_a_card_that_copies_a_nested_input_holds_no_secret_part(
     assert a.previews_seen == ([built] if ran else [])
 
 
+@pytest.mark.parametrize("moved", [False, True])
 async def test_the_checks_before_the_run_compare_with_the_card_as_built(
-    ops: AsyncSession, monkeypatch: pytest.MonkeyPatch
+    ops: AsyncSession, monkeypatch: pytest.MonkeyPatch, moved: bool
 ) -> None:
+    """The real state check compares the live card with the card as built.
+
+    The card shows the address as the object is now (a state pin on its key).
+    The stored card hides the secret part of the address; the card as built
+    and the live card hold the whole address. So the run goes ahead only when
+    the check compares with the card as built. When the object moved after
+    the approval, the same check refuses the run.
+    """
+    live: dict[str, str] = {}
+
     async def _card(ctx: PreviewContext) -> dict[str, Any]:
-        return {"from": ctx.params["source_address"], "item_id": "item-7"}
+        address = live.get("from", ctx.params["source_address"])
+        return {"from": address, "from_available": True, "item_id": "item-7"}
 
     register_preview_builder(a.DOWNLOAD_OP_ID, _card)
+    monkeypatch.setattr(approval_state_pin, "_PINNED", dict(approval_state_pin._PINNED))
+    approval_state_pin.register_state_pin(a.DOWNLOAD_OP_ID, "from")
     params = {"source_address": a.with_login(scheme=None, slashes=False)}
     row = await _wait(a.DOWNLOAD_OP_ID, params)
-    seen: list[Any] = []
-
-    async def _state(
-        _operator: Any, request: ApprovalRequest, _target: Any, _params: dict[str, Any]
-    ) -> None:
-        seen.append((request.id, request.proposed_effect["preview"]))
-
-    monkeypatch.setattr(approval_queue, "state_changed_since_request", _state)
+    assert row.proposed_effect["preview"]["from"] != params["source_address"]
+    if moved:
+        live["from"] = a.HOST
 
     result = await _run(row.id)
 
-    assert result.status == "ok", result.error
-    built = {"from": params["source_address"], "item_id": "item-7"}
-    assert seen == [(row.id, built)]
+    if moved:
+        assert (result.extras or {}).get("error_code") == "object_changed_since_approval"
+        assert a.received == []
+    else:
+        assert result.status == "ok", result.error
+        assert a.received == [(a.DOWNLOAD_OP_ID, params)]
     assert a.VALUE not in _row_text(await h.request(row.id))
 
 
@@ -489,7 +520,7 @@ async def test_a_second_run_of_a_call_whose_stored_preview_differs_needs_a_new_a
         "web:1.25" + "@" + "sha256:" + "ab12" * 16,
         "",
     ],
-    ids=["plain", "key_and_auth", "empty_value", "mail", "git", "image_digest", "empty"],
+    ids=["plain", "plain_query", "empty_value", "mail", "git", "image_digest", "empty"],
 )
 async def test_an_address_with_no_secret_part_is_stored_and_shown_as_sent(
     ops: AsyncSession, address: str

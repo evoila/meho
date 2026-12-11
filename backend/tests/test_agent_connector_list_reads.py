@@ -62,6 +62,7 @@ from tests._reveal_fetch_helpers import (
     fetch_on_value_page,
     register_vault_read,
 )
+from tests._target_hash_helpers import record_target_hash
 from tests.mcp_test_fixtures import (
     build_operator,
     required_settings_env,  # noqa: F401 -- pytest-discovered autouse fixture
@@ -313,6 +314,8 @@ async def _store_target(request_id: UUID, monkeypatch: pytest.MonkeyPatch, produ
         assert row is not None
         row.target_id = target.id
         await session.commit()
+    # The target is a stand-in, not a stored row (record_target_hash).
+    await record_target_hash(request_id, target)
 
     async def resolve(session: Any, tenant_id: Any, target_id: Any, **_: Any) -> Any:
         return target if target_id == target.id else None

@@ -31,7 +31,9 @@ The order:
    fact (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`).
    The fact "has a preview" comes from what the server registered, never
    from the call.
-3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`): the level,
+3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`). Its first
+   step: while a stored ``approvals`` part cannot be read, every call waits
+   (``model:policy_not_readable_waits``). Then the level,
    the caller column, the role, the agent rules, the outer limits and the
    operation rules of the policy files. They are the stored files, or the
    files the asker gives (:attr:`CallFacts.documents`): ``meho policy
@@ -110,6 +112,7 @@ from meho_backplane.policy.approvals_part import Role, operation_rule_for
 from meho_backplane.policy.fixed_rules import fixed_rule_for
 from meho_backplane.policy.level import LevelInForce
 from meho_backplane.policy.model import (
+    POLICY_NOT_READABLE_WAITS,
     AgentLimits,
     Cover,
     ModelAnswer,
@@ -131,6 +134,7 @@ __all__ = [
     "CallFacts",
     "PolicyDocuments",
     "decide_call",
+    "machine_call",
     "model_role",
     "recorded_level_reasons",
 ]
@@ -150,6 +154,10 @@ RULE_TEXTS: Final[dict[str, str]] = {
     "model:destructive_waits": "a destructive operation always waits for a person's approval",
     "model:always_waits": "every call of this operation waits for a person's approval",
     "model:operation_waits": "the policy file says this operation always waits for approval",
+    POLICY_NOT_READABLE_WAITS: (
+        "the stored policy of the install or of this tenant cannot be read, so every call "
+        "waits until a Platform Admin has stored the policy again"
+    ),
     "model:safe_runs": "a safe operation runs at once",
     "model:person_runs_caution": "a person in the web console runs a caution operation at once",
     "model:waits_for_person": "a person approves this call",
@@ -172,6 +180,12 @@ REALM_RULE: Final[str] = "model:protected_realm_waits"
 
 #: The text of that rule for an asker that gives no params: the policy lets the
 #: call run, and the realm it writes is not known.
+#: Named beside the unreadable-policy rule when the call is also a Keycloak
+#: write in a protected realm (:data:`REALM_RULE`).
+PROTECTED_REALM_NOTE: Final[str] = (
+    "the call is also a Keycloak write in a protected realm, which a person approves"
+)
+
 REALM_NOT_KNOWN: Final[str] = (
     "this check does not know the realm of the write: in an ordinary realm the realm "
     "check lets it pass, and the other checks of the call still apply; in a protected "
@@ -282,6 +296,15 @@ def _ask(inputs: _Inputs, column: str, cover: Cover | None = None) -> ModelAnswe
         inputs.op_rule,
         cover,
         always_waits=inputs.level.always_waits,
+    )
+
+
+def _policy_not_readable_text(op_rule: Any) -> str:
+    """The text of :data:`POLICY_NOT_READABLE_WAITS` that names the policy that cannot be read."""
+    where = getattr(op_rule, "not_readable", "") or "the install or of this tenant"
+    return (
+        f"the stored policy of {where} cannot be read, so every call waits until a Platform "
+        "Admin has stored the policy again"
     )
 
 
@@ -513,6 +536,7 @@ def _coverable(answer: ModelAnswer) -> bool:
         "model:destructive_waits",
         "model:always_waits",
         "model:operation_waits",
+        POLICY_NOT_READABLE_WAITS,
         REALM_RULE,
     )
 
@@ -566,12 +590,18 @@ async def _run(
     return CallDecision(PermissionVerdict.AUTO_EXECUTE, cover_reason, answer.rule, level)
 
 
-async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallDecision:
+async def _wait(
+    facts: CallFacts, answer: ModelAnswer, inputs: _Inputs, *, realm: bool
+) -> CallDecision:
     from meho_backplane.operations._validate import CREDENTIAL_WAIT_NOTE, _null_target_park_hint
 
     level = inputs.level
     # With no params only a call that the policy or a cover lets run waits by the realm rule.
     text = REALM_NOT_KNOWN if answer.rule == REALM_RULE and facts.params is None else None
+    if answer.rule == POLICY_NOT_READABLE_WAITS:
+        text = _policy_not_readable_text(inputs.op_rule)
+        if realm:
+            text = f"{text}; {PROTECTED_REALM_NOTE}"
     reason = _reason(answer.rule, level, text)
     if "credential_call" in level.reasons:
         reason = f"{reason}; {CREDENTIAL_WAIT_NOTE}"
@@ -594,12 +624,22 @@ async def _wait(facts: CallFacts, answer: ModelAnswer, inputs: _Inputs) -> CallD
     return CallDecision(PermissionVerdict.NEEDS_APPROVAL, reason, answer.rule, level)
 
 
-async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
-    operator, descriptor = facts.operator, facts.descriptor
-    machine = (
+def machine_call(operator: Operator, actor_sub: str | None) -> bool:
+    """True when an agent, a service login or a hosted agent run makes the call.
+
+    The level in force of a call reads it
+    (:func:`~meho_backplane.operations.call_level.call_level`). *actor_sub*
+    is the acting agent of a hosted run, or ``None``.
+    """
+    return (
         operator.principal_kind in (PrincipalKind.AGENT, PrincipalKind.SERVICE)
         or actor_sub is not None
     )
+
+
+async def _inputs(facts: CallFacts, actor_sub: str | None) -> _Inputs:
+    operator, descriptor = facts.operator, facts.descriptor
+    machine = machine_call(operator, actor_sub)
     level = facts.level
     if level is None:
         level = await call_level(
@@ -655,8 +695,11 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if answer.answer == "run" and inputs.below_role:
         # Below the operation's role no rule lets a machine login run, also not a safe read.
         answer = ModelAnswer("wait", "model:waits_for_person")
-    if (answer.answer == "run" or facts.params is not None) and await _input_needs_person(facts):
+    realm = (answer.answer == "run" or facts.params is not None) and await _input_needs_person(
+        facts
+    )
+    if realm and answer.rule != POLICY_NOT_READABLE_WAITS:
         answer = ModelAnswer("wait", REALM_RULE)
     if answer.answer == "run":
         return await _run(facts, answer, cover_reason, inputs.level)
-    return await _wait(facts, answer, inputs)
+    return await _wait(facts, answer, inputs, realm=realm)

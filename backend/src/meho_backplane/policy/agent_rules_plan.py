@@ -10,8 +10,8 @@
   a personal agent with the file, and do not run at once with the stored
   policy). ``agents`` only when one side has a rule; ``runs_at_once`` also
   when only the ``approvals`` part changes and an operation then runs at
-  once. With the ``CUSTOM_POLICY`` switch off, only ``agents``.
-* for the install's file, with the switch on: ``agents_above_limit``,
+  once. Without the caller's *custom_policy* flag, only ``agents``.
+* for the install's file, with that flag: ``agents_above_limit``,
   each tenant with a stored rule above the file's outer limit, with one
   warning each. Only when there is such a tenant.
 
@@ -65,7 +65,7 @@ from meho_backplane.policy.agent_rules import (
     rules_above_limit,
     rules_from_document,
 )
-from meho_backplane.policy.approvals_part import approvals_diff
+from meho_backplane.policy.approvals_part import approvals_diff, not_readable_in
 from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.limits import personal_agent_limit
@@ -230,12 +230,12 @@ async def agents_plan(
     *document* is the planned document, without mistakes; *before* is the
     stored one of the same scope, and *install_document* the install's
     stored file. A tenant's plan shows the rules added, changed and removed
-    (``agents``) and what starts to run at once (``runs_at_once``) with any
-    state of the ``CUSTOM_POLICY`` switch, because the gate reads the stored
-    rules with any state of it. When a role's list names an operation, the
+    (``agents``) and what starts to run at once (``runs_at_once``) on every
+    install, because the gate always reads the stored
+    rules. When a role's list names an operation, the
     plan also holds ``runs_at_once_note`` (:data:`NO_TARGET_NOTE`). An
     install's plan lists the tenants above a
-    lowered limit (``agents_above_limit``) only with the switch on.
+    lowered limit (``agents_above_limit``) only with *custom_policy*.
     """
     if scope == "install" and not custom_policy:
         return {}, []
@@ -270,6 +270,12 @@ async def agents_plan(
 
 
 def _approvals_change(before: dict[str, Any] | None, document: dict[str, Any]) -> bool:
-    """True when the file adds, changes or removes an entry of its ``approvals`` part."""
+    """True when the file adds, changes or removes an entry of its ``approvals`` part.
+
+    A file whose part can be read where the stored one cannot (or the other
+    way) changes it too: every call waits while it cannot be read.
+    """
+    if bool(not_readable_in(None, before)) != bool(not_readable_in(None, document)):
+        return True
     changes = approvals_diff(before, document).get("approvals") or {}
     return any(changes.get(key) for key in ("added", "changed", "removed"))

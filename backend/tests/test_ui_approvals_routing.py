@@ -8,9 +8,6 @@
 * The bell list names no approver.
 * There is no "For you" tab, and the bell counts every pending request
   of the tenant, also past the rows the bell list shows.
-
-Each case runs with the old ``POLICY_APPROVER_ROUTING`` variable set and
-not set: the answer is the same.
 """
 
 from __future__ import annotations
@@ -18,17 +15,14 @@ from __future__ import annotations
 import asyncio
 import re
 import uuid
-from collections.abc import Iterator
 from unittest.mock import AsyncMock, patch
 
-import pytest
 import respx
 from sqlalchemy import update
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
-from meho_backplane.settings import get_settings
 from tests._approve_rule_helpers import window_row
 from tests.test_ui_approvals import (
     _HX_HEADERS,
@@ -48,18 +42,8 @@ from tests.test_ui_approvals import (
 _WHO = "An Operator, an Admin or a Platform Admin."
 
 
-@pytest.fixture(params=["true", "false"], ids=["variable-set", "not-set"])
-def _old_variable(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[None]:
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", request.param)
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
-
-
 def _routed(op_id: str, kinds: list[str] | None) -> uuid.UUID:
-    """A pending caution request of another person, with stored group kinds."""
+    """A pending caution request of another person, with stored group kinds (old data)."""
     rid = _seed_request(
         tenant_id=_TENANT_A,
         op_id=op_id,
@@ -91,7 +75,6 @@ def _admin() -> Operator:
     return _operator(tenant_id=_TENANT_A, role=TenantRole.TENANT_ADMIN)
 
 
-@pytest.mark.usefixtures("_old_variable")
 def test_the_window_names_the_roles_of_the_approve_rule_not_the_stored_kinds() -> None:
     """The stored kinds name only Admins. An Operator approves ``caution``; the window says so."""
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -105,7 +88,6 @@ def test_the_window_names_the_roles_of_the_approve_rule_not_the_stored_kinds() -
     assert 'data-approve-right="yes"' in body
 
 
-@pytest.mark.usefixtures("_old_variable")
 def test_the_bell_list_names_no_approver() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     _routed("demo.network.change", ["Admins"])
@@ -118,7 +100,6 @@ def test_the_bell_list_names_no_approver() -> None:
     assert "data-approval-who-can-approve" not in body
 
 
-@pytest.mark.usefixtures("_old_variable")
 def test_there_is_no_for_you_tab() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
 
@@ -132,7 +113,6 @@ def test_there_is_no_for_you_tab() -> None:
     assert "For you" not in pending
 
 
-@pytest.mark.usefixtures("_old_variable")
 def test_the_bell_counts_every_pending_request() -> None:
     """Also the requests this person may not approve: a Reader approves nothing."""
     _seed_tenant(_TENANT_A, "tenant-a")
@@ -148,7 +128,6 @@ def test_the_bell_counts_every_pending_request() -> None:
     assert "for you" not in body
 
 
-@pytest.mark.usefixtures("_old_variable")
 def test_the_bell_and_the_pending_tab_count_past_the_rows_of_the_bell_list() -> None:
     """With 51 pending requests the bell says 51; the bell list shows 50 rows."""
     _seed_tenant(_TENANT_A, "tenant-a")

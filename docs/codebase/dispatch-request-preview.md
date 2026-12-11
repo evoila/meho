@@ -291,21 +291,26 @@ plan with the `plan_note`. The policy gate (dispatch Step 4) runs in **decide-on
 mode (#4923): it returns the verdict and writes nothing — no audit row, no
 approval request, and no standing-grant use. A service principal whose
 standing grant would clear the call sees `auto-execute`, but the grant is
-not used until the real call. Since release 0.50 MEHO makes no sandbox
-delete grant, so no grant covers a `destructive` call, and its preview
-says that it waits for approval.
+not used until the real call. MEHO makes no delete grant, so no grant
+covers a `destructive` call, and its preview says that it waits for
+approval.
 
 **Steps (#5492).** A multi-step operation checks MEHO policy again before
 each write step, so a grant on the operation alone does not let it run.
 When the gate says `auto-execute`, the preview also checks the steps the
 connector lists for the operation (`governed_subops_for`, the list behind
-`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. It
+`GET /api/v1/operations/governed-subops`), in `_preview_steps.py`. Every
+list declared for the operation counts, and each step is checked on the
+connector of the call and on the connector its list names; the stricter
+answer counts (see [policy.md](policy.md)). It
 skips each step whose own registered row declares the effect `read`, no
 change of rights and no credential write or mint
 (`is_declared_read` in `operations/declared_effects.py`); the step's id
 does not decide, and a step with no row or no declared effect is checked.
-It runs the same decide-only gate on each checked step, with the step
-gate's facts (`dangerous`, no `requires_approval`). A declared read step
+It runs the same decide-only gate on each checked step, at the level of
+the step gate's step check (`stricter_step_check` in
+`operations/step_level.py`): before the call runs, the stored row of the
+step's operation stands in for what its handler declares. A declared read step
 whose class writes or makes a credential is checked too
 (`writes_a_credential`), because the step gate makes it wait
 (`apply_step_policy`). A denied step makes the verdict `deny`; a step that
@@ -313,7 +318,7 @@ would wait makes it `needs-approval`, and the reason names those steps.
 A step that is itself a multi-step operation with its own list is
 checked the same way, at every level, and each operation only once, so
 a list that loops back cannot run forever. The step check runs on every
-instance, not only in sandbox mode.
+instance.
 The list has every step the operation may run, also reads sent as `POST`
 and the steps of every way the connector can do the work. The preview
 cannot tell which ones the call will run, because it never contacts the
@@ -439,7 +444,12 @@ carries, unhashed: `safety_level` (`safe` / `caution` / `dangerous` /
 policy gate for this caller and target, and `policy_reason` (the gate's
 reason, or `null` when it gives none — a person's call that runs at once).
 The CLI prints them as one plain line, for example
-"Risk level: dangerous. This call waits for approval." The line names no
+"Risk level: dangerous. This call waits for approval." The level in the
+line is the level in force of the call, which the approval card shows too.
+The CLI reads it from `policy_reason` ("level in force: dangerous"). When
+it differs from `safety_level`, the line names both: "Risk level: dangerous
+(registered at caution)." With no level in force in the reason, the line
+shows `safety_level`. The line names no
 approver: who may approve depends on the caller's role and the approve
 rule (an admin may approve the own call, an Operator may not), and the
 preview answer does not carry that. `meho policy explain` and

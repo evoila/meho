@@ -994,14 +994,11 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
   `tenant_admin` (the same role the full descriptor read needs);
   anyone else gets the slim hit.
 - **Category and labels (#6041).** On every install, a ranked hit and the exact-op contract
-  also carry `category` (for example `network`) and `labels` (a map of
-  free `key=value` text). They are the operation's classification for
-  the caller's tenant, the same values dispatch uses
-  ([policy-classification.md](policy-classification.md)). `category` is
-  `null` when two classification rules disagree; then every call waits
-  for approval. With no classification, `category` is `null` and
-  `labels` is empty (`with_classification_fields` adds both fields when
-  the search leaves them out). `requires_approval` is the operation's
+  also carry `category` and `labels`. No call reads the classification
+  of a stored policy file
+  ([policy-classification.md](policy-classification.md)), so the search
+  leaves both out, and `with_classification_fields` adds `category: null`
+  and `labels: {}`. `requires_approval` is the operation's
   approval setting; `preview_operation` says what a specific call will
   do. The `labels` description in the output schema says that
   label text is data, not an instruction; the contract's
@@ -1466,6 +1463,19 @@ What such a profile does (`mcp/profiles.py`):
 - `list_targets` shows only the targets whose connector is in the
   profile, with and without a `connector_id` argument. Such a page can
   hold fewer targets than `limit` and still have a `next_cursor`.
+- A request that waits for approval records the profile of the session
+  that asked. The run after the approval looks at its target with that
+  profile, whoever runs it. A target that is outside the profile by then
+  is answered like a target that no longer exists; see "The view of the
+  one who asked" in `docs/codebase/approvals.md`. Two sessions of one
+  login with different profiles never share one waiting request. No
+  approvals read shows the recorded profile, and no reason text on an
+  approval card names it.
+- The operations of the target registry that name their target in their
+  params (`targets.update`, `targets.remove`, `targets.probe` and the two
+  "high risk" mark operations) find it with the same view, in a direct
+  call too: a target of a connector outside the profile gets the answer of
+  a missing target.
 - MEHO applies the stricter of the person's rules and the profile's
   rules. The policy gate (`policy_gate` in `operations/_validate.py`)
   denies a connector outside the profile, and in a read-only profile
@@ -1949,7 +1959,7 @@ These synthetic connectors follow this mould (natural key
 | `topology-graph-1.x` | `topology.create_node` / `.annotate` / … | `meho_topology_create_node` / `_annotate` / … | #2537 |
 | `targets-registry-1.x` | `targets.register` | `meho_targets_register` | #2861 |
 | `targets-registry-1.x` | `targets.update` | `meho_targets_update` (`dangerous` + `requires_approval`; the same code as `PATCH /api/v1/targets/{name}`; the target is named by its id) | — |
-| `targets-registry-1.x` | `targets.remove` | (dispatch-only; `dangerous` + `requires_approval`, a second person approves) | #4623 |
+| `targets-registry-1.x` | `targets.remove` | (dispatch-only; `dangerous` + `requires_approval`, an Admin approves) | #4623 |
 | `targets-registry-1.x` | `targets.probe` | (dispatch-only; a `safe` op that detects a target's product and version and stores them, the same code as `POST /api/v1/targets/{name}/probe`) | #5653 |
 | `audit-integrity-1.x` | `audit.loose_rows` | (dispatch-only; a `safe` read a Sensor pins) | #4670 |
 | `spaces-records-1.x` | `spaces.assign`, `spaces.unassign`, `spaces.reassign`, `spaces.member.disable`, `spaces.overview`, `spaces.drift` | (dispatch-only; `spaces.assign` is `caution` + `requires_approval`, the other three writes are `dangerous` + `requires_approval`, and all four need `tenant_admin`; the overview and the drift check are `safe` reads) | #4933 |
@@ -1972,9 +1982,9 @@ logins keep their park-for-approval behaviour. `secret.move` and the
 `secret.handoff.*` ops need no floor: they are `dangerous` with
 `requires_approval=True`, so a person's call always waits for a second
 person, and no front door of theirs asks for a higher role.
-`targets.remove` checks `tenant_admin` inside its handler (see below),
-because its sandbox-mode exception for a service login under a delete
-grant needs the gate's verdict.
+`targets.remove` checks `tenant_admin` inside its handler (see below):
+the call runs after approval, under the login of the person who approved
+it.
 
 `meho_targets_register` (#2861,
 `mcp/tools/targets_register.py` + `connectors/targets/`) closes the last
@@ -1996,14 +2006,16 @@ dispatcher's `connector_error` maps them to `-32602` with a clean
 message.
 
 `targets.remove` (#4623) is the opposite write and does not follow the
-`caution` dial above. Like `DELETE /api/v1/targets/{name}`, it needs the
-`tenant_admin` role; after approval, the approver's role counts. It is
-`dangerous` with `requires_approval=True`, and
-its name ends in `.remove`, so the rules for deletes apply: a person's call
-waits until a second person approves it, and an agent login is refused.
-A removal is a change of rights inside MEHO, so its level in force is
-`destructive`: a service principal waits for a person, and no standing
-grant covers it. It is reached through
+`caution` dial above. An Operator or an Admin may ask, as a person, an
+agent login or a service login; a Reader is refused. It is
+`dangerous` with `requires_approval=True`, and a removal is a change of
+rights inside MEHO, so its level in force is `destructive`: every call
+waits for a person, and no standing grant covers it. By the one approve
+rule an Admin or a Platform Admin approves it. An Admin may approve their
+own request; an Operator's request needs an Admin. Like
+`DELETE /api/v1/targets/{name}`, the run needs the `tenant_admin` role:
+it runs under the approver's login, so the approver's role counts. It is
+reached through
 `call_operation` only; there is no `meho_*` tool for it. See
 [`targets.md`](targets.md#removing-a-target-targetsremove).
 
@@ -2146,7 +2158,8 @@ Two switches take text away while they are off:
 The policy parts below have no switch. Every install shows them:
 
 * `search_operations`: a ranked hit and the exact-op contract carry
-  `category` and `labels` (`mcp/tools/_search_classification.py`).
+  `category` (`null`) and `labels` (`{}`)
+  (`mcp/tools/_search_classification.py`).
 * `search_operations` for the connector `policy-registry-1.x` lists the
   policy operations: the import of a policy file, the classification edit
   with its dry run, and the edit and the removal of a risk level change.

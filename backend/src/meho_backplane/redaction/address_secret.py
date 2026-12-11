@@ -17,17 +17,15 @@ of a map, and finds these parts:
   with ``&`` or ``;`` between the parameters, also in an address with
   no scheme.
 
-The query names ``key`` and ``auth`` do not count. They often name a
-value that is no secret, and the approver must see what they approve.
-A secret in a path segment has no name, so it is not found here. An
-operation that takes a secret under such a name or in a path hides that
-input with :func:`~meho_backplane.op_classes.declare_hidden_stored_param`.
+An operation that takes a secret in any other part of an address
+declares that param with
+:func:`~meho_backplane.op_classes.declare_hidden_stored_param`.
 
 A text that only looks like an address with a password counts too (a
 ``mailto:`` link). The call then keeps its inputs in the encrypted
 one-time store. An image name with a tag and a digest
-(``name:tag@sha256:...``) is the one form that does not count, so the
-approver still reads which image a call sets.
+(``name:tag@sha256:...``) is not an address with a user part, so it
+keeps its text.
 
 Every scan is linear in the length of the text.
 """

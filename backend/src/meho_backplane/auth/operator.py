@@ -427,13 +427,11 @@ class Operator(BaseModel):
     #: ``self_approver`` stays off in every tenant (#3327).
     tenants_claim_malformed: bool = False
     #: The old login group (SA-Operators or Approvers) the token names for the
-    #: current tenant, or ``None``. It gives no right. A routing entry that
-    #: names an old kind matches only the members of that group
-    #: (:func:`~meho_backplane.policy.routing.routing_refusal`).
+    #: current tenant, or ``None``. It gives no right.
     old_group: RoleGroup | None = None
     #: The group kind the bindings of the policy file give this login in the
-    #: current tenant (:mod:`meho_backplane.policy.bindings`). ``None`` when
-    #: the ``POLICY_APPROVER_ROUTING`` switch is off or no binding matched.
+    #: current tenant (:mod:`meho_backplane.policy.bindings`). ``None``: the
+    #: login path does not ask the bindings.
     bound_kind: RoleGroup | None = None
     #: The categories of the bindings that matched. ``"*"`` means every
     #: category. Empty when :attr:`bound_kind` is ``None``.
@@ -550,9 +548,11 @@ class Operator(BaseModel):
         shared role check of the REST routes
         (:func:`~meho_backplane.auth.rbac.require_role`), the role check of
         the web console, the approve and the reject of a waiting request,
-        the run after an approval, and the check that refuses a Reader who
+        the run after an approval, the check that refuses a Reader who
         asks for a change
-        (:func:`~meho_backplane.operations.role_floors.reader_change_denial`)
+        (:func:`~meho_backplane.operations.role_floors.reader_change_denial`),
+        and the role floor of an operation for the person who asks
+        (:func:`~meho_backplane.operations.role_floors.asker_floor_denial`)
         all read it. A person's own request still follows the approve rule
         for one's own request.
         """

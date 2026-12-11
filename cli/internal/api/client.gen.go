@@ -2531,32 +2531,35 @@ type AuditClassCountsRequest struct {
 //   - “id“ ← “audit_log.id“
 //   - “ts“ ← “audit_log.occurred_at“
 //   - “tenant_id“ ← “audit_log.tenant_id“
-//   - “tenant_name“ ← LEFT JOIN “tenant.name“ ON “audit_log.tenant_id“
-//     (#5238). “None“ when the tenant row is gone; show “tenant_id“ then.
+//   - “tenant_name“ ← LEFT JOIN “tenant.name“ ON “audit_log.tenant_id“.
+//     “None“ when the tenant row is gone; show “tenant_id“ then.
 //   - “principal_sub“ ← “audit_log.operator_sub“
 //   - “target_id“ ← “audit_log.target_id“
 //   - “target_name“ ← LEFT JOIN “targets.name“ ON “audit_log.target_id“
 //   - “method“ / “path“ / “status_code“ / “request_id“ / “duration_ms“
 //     / “payload“ ← columns of the same name
 //   - “op_id“ / “op_class“ / “result_status“ — computed at query time
-//   - “parent_audit_id“ ← “audit_log.parent_audit_id“ (lineage; #398)
-//   - “agent_session_id“ ← “audit_log.agent_session_id“ (MCP session; #1009)
+//   - “parent_audit_id“ ← “audit_log.parent_audit_id“ (lineage)
+//   - “agent_session_id“ ← “audit_log.agent_session_id“ (MCP session)
 //   - “work_ref“ ← “audit_log.work_ref“ (external change-ticket reference;
-//     work_ref I1-T1 #1655). NULL until a bind source lands (I1-T2); the flat
+//     work_ref I1-T1). NULL until a bind source lands (I1-T2); the flat
 //     “work_ref“ filter on :class:`AuditQueryFilters` takes the whole id (see its field).
 //   - “principal_name“ ← “payload['principal_name']“ when set. The MCP
 //     audit-write helper (“write_mcp_audit_row“) populates it from
-//     “Operator.name“ since G0.15-T3 #1212; HTTP-chassis rows remain
+//     “Operator.name“ since G0.15-T3; HTTP-chassis rows remain
 //     None pending a separate fix to bind “name“ to contextvars in
 //     “verify_jwt_and_bind“.
-//   - “sandbox_mode“ ← “audit_log.sandbox_mode“ (the sandbox mark; #4622)
-//   - “actor_sub“ ← “audit_log.actor_sub“ (#5773): the agent that acted
+//   - “sandbox_mode“ ← “audit_log.sandbox_mode“ (the column keeps its
+//     old name). A row written since release 0.50: whether test mode was
+//     on. A row written by an older release: whether the old sandbox mode
+//     was on.
+//   - “actor_sub“ ← “audit_log.actor_sub“: the agent that acted
 //     for the person in “principal_sub“, in a run the person started.
 //     “None“ when nobody acted for another login.
 //   - “actor_name“ — the agent's name, read from “actor_sub“
 //     (“agent:<name>“). “None“ when “actor_sub“ is not of that form.
-//   - “caller_kind“ ← “audit_log.caller_kind“ (the kind of caller,
-//     “CUSTOM_POLICY“). Left out of the answer when the row has none.
+//   - “caller_kind“ ← “audit_log.caller_kind“ (the kind of caller).
+//     Left out of the answer when the row has none.
 //   - “broadcast_event_id“ — v0.2 placeholder, always None (FK direction
 //     is reversed: “BroadcastEvent.audit_id“ points at the audit row).
 type AuditEntry struct {
@@ -4813,7 +4816,7 @@ type CheckSourceKind string
 
 // ClassificationEditBody One edit: the match and the values it sets. Set at least one value.
 type ClassificationEditBody struct {
-	// AlwaysWait true: every call of a matched operation waits for approval. false: back to the operation's own value, never below it. false is refused when the install's policy makes a matched operation always wait.
+	// AlwaysWait The stored "always wait" mark of the entry. It decides nothing: no call waits because of it. true is refused, unless the stored entry already has the mark. false takes the mark off, and is refused when the install's policy sets the mark on a matched operation. To make every direct call of an operation wait, name the operation under `approvals.operations` of the policy file.
 	AlwaysWait *bool `json:"always_wait"`
 
 	// Category A category of the taxonomy, for example network or storage.
@@ -4824,6 +4827,9 @@ type ClassificationEditBody struct {
 
 	// Match What an entry matches. Every field given must match.
 	Match ClassificationMatch `json:"match"`
+
+	// Risk Always refused: a classification entry sets no risk level. Use a raise of the operation's level instead.
+	Risk *string `json:"risk"`
 }
 
 // ClassificationEntryOut One stored entry. “ref“ names it, for example “tenant:classifications[0]“.
@@ -4964,6 +4970,7 @@ type ConfirmVerifyResponseAnswer string
 
 // ConnectorClassificationBody The values for one whole connector. Set at least one.
 type ConnectorClassificationBody struct {
+	// AlwaysWait The stored "always wait" mark of the entry. It decides nothing: no call waits because of it. true is refused, unless the stored entry already has the mark. false takes the mark off, and is refused when the install's policy sets the mark on a matched operation. To make every direct call of an operation wait, name the operation under `approvals.operations` of the policy file.
 	AlwaysWait *bool `json:"always_wait"`
 
 	// Category A category of the taxonomy, for example network or storage.
@@ -4971,6 +4978,9 @@ type ConnectorClassificationBody struct {
 
 	// Labels Free key=value text. Replaces the labels of this entry.
 	Labels *map[string]string `json:"labels"`
+
+	// Risk Always refused: a classification entry sets no risk level. Use a raise of the operation's level instead.
+	Risk *string `json:"risk"`
 }
 
 // ConnectorListItem One row in the “GET /api/v1/connectors“ response.
@@ -7076,8 +7086,7 @@ type EventSourceUpdate struct {
 // ExplainApprovers The roles that may approve the request of the call, and the rule that says so.
 //
 // The list of the one approve rule and the role rules next to it, for a
-// second person who approves with a click in the web console
-// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+// second person who approves with a click in the web console. The
 // web console shows the same list for the same request.
 type ExplainApprovers struct {
 	// Reason Why `roles` is empty: the refusal the approve gives every person, or that the answer depends on the values of the call. Null when a role may approve.
@@ -7154,8 +7163,7 @@ type ExplainStoredRequest struct {
 	// Approvers The roles that may approve the request of the call, and the rule that says so.
 	//
 	// The list of the one approve rule and the role rules next to it, for a
-	// second person who approves with a click in the web console
-	// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+	// second person who approves with a click in the web console. The
 	// web console shows the same list for the same request.
 	Approvers   ExplainApprovers `json:"approvers"`
 	ConnectorId string           `json:"connector_id"`
@@ -9374,10 +9382,13 @@ type OutsideTenantFolderList struct {
 // add-on will accept. Both drive the bidirectional negotiation in
 // :mod:`meho_backplane.operations.addon_pairing_contract`.
 type PairAddonRequest struct {
-	AddonContractVersion     int     `json:"addon_contract_version"`
-	AddonMinBackplaneVersion int     `json:"addon_min_backplane_version"`
-	Name                     string  `json:"name"`
-	OwnerSub                 *string `json:"owner_sub"`
+	AddonContractVersion     int    `json:"addon_contract_version"`
+	AddonMinBackplaneVersion int    `json:"addon_min_backplane_version"`
+	Name                     string `json:"name"`
+
+	// OperationsAccess True: the add-on may use operations (its login gets the Operator role). False (default): no operations; it sends its heartbeat and reads its events.
+	OperationsAccess *bool   `json:"operations_access,omitempty"`
+	OwnerSub         *string `json:"owner_sub"`
 }
 
 // PairAddonResult One-time pairing response carrying the add-on's fresh credentials.
@@ -9386,6 +9397,8 @@ type PairAddonRequest struct {
 // exception render; it is serialised in the HTTP body once (the handshake
 // response) and is unrecoverable afterwards.
 type PairAddonResult struct {
+	// Access One plain line: what the operations choice means.
+	Access                    string `json:"access"`
 	BackplaneContractVersion  int    `json:"backplane_contract_version"`
 	ClientId                  string `json:"client_id"`
 	ClientSecret              string `json:"client_secret"`
@@ -9411,6 +9424,7 @@ type PairedAddonRead struct {
 	KeycloakClientId         string             `json:"keycloak_client_id"`
 	LastSeenAt               *time.Time         `json:"last_seen_at"`
 	Name                     string             `json:"name"`
+	OperationsAccess         bool               `json:"operations_access"`
 	OwnerSub                 string             `json:"owner_sub"`
 	PairedAt                 time.Time          `json:"paired_at"`
 	TenantId                 openapi_types.UUID `json:"tenant_id"`
@@ -9499,8 +9513,7 @@ type PolicyExplainResponse struct {
 	// Approvers The roles that may approve the request of the call, and the rule that says so.
 	//
 	// The list of the one approve rule and the role rules next to it, for a
-	// second person who approves with a click in the web console
-	// (:func:`~meho_backplane.operations.approval_deciders.deciders_of`). The
+	// second person who approves with a click in the web console. The
 	// web console shows the same list for the same request.
 	Approvers *ExplainApprovers `json:"approvers,omitempty"`
 
@@ -9764,7 +9777,7 @@ type PreviewOperationBody_Target struct {
 // target-resolution or rate-limit envelope adds (“duration_ms“,
 // “retry_after_seconds“, ...) on the wire unchanged.
 type PreviewOperationResponse struct {
-	// Approvers Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the login groups that may approve the call when policy_verdict is needs-approval; empty otherwise.
+	// Approvers Always null: the preview does not list who may approve. `meho policy explain` shows the roles that may approve a call.
 	Approvers *[]string `json:"approvers"`
 
 	// ConnectorId The connector the preview resolved against. May differ from the requested id when a sibling catalog serves the target.
@@ -9791,7 +9804,7 @@ type PreviewOperationResponse struct {
 	// PolicyReason The policy gate's reason for the verdict; null when it gives none (a person's call that runs at once).
 	PolicyReason *string `json:"policy_reason"`
 
-	// PolicyRule Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the rule the policy evaluator matched ({source, rule_id, text, decided}). decided is false: today's checks decide. Null when the evaluator failed.
+	// PolicyRule Always null: the preview names no policy rule. `meho policy explain` shows the rule of a call.
 	PolicyRule *map[string]interface{} `json:"policy_rule"`
 
 	// PolicyVerdict Three-state verdict returned by the permission resolver.

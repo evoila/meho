@@ -1434,9 +1434,8 @@ operation the same way, at the step gate and in the step preview
 only makes the step stricter: one with `requires_approval=false` leaves
 the step's own approval flag as it is.
 
-With the `POLICY_CLASSIFICATION` switch on, a classification entry for the
-connector, group or operation can raise the level further or add a wait,
-after the overrides and before the floors; see
+A classification entry for the connector, group or operation raises no
+level and adds no wait: no call reads it; see
 [policy-classification.md](policy-classification.md).
 
 `lookup_descriptor` (dispatch, preview, checks, gateway mint, governed
@@ -1474,7 +1473,6 @@ is in the service, so every way in gets it.
 | `requires_approval=false` on a destructive operation | anyone | - | always refused, `approval_off_destructive` |
 | `requires_approval=false` on an operation with a caller-address parameter | anyone | - | always refused, `approval_off_caller_address` |
 | `requires_approval=false` on an operation registered as a change of rights (`register_rights_change_op`, `register_grant_op`) | anyone | - | always refused, `approval_off_rights_change`; an older override row with approval off does not count either |
-| `requires_approval=false` on `targets.update` | anyone | - | with the switch `CUSTOM_POLICY` on: always refused, `approval_off_fixed_rule` (the fixed rule `target_rights_waits`); with the switch off, the rows above decide |
 
 For an operation that a connector marked with `declare_per_call_approval`,
 the edit "approval off" also ends the per-call wait. After it, a person in the
@@ -1782,9 +1780,8 @@ the operation.
   the table; with no preview it is `dangerous` and waits on every call,
   and no grant covers it. On a target marked high risk such a call is
   refused. So confirm the groups of an imported connector. The step
-  rules that read `changes_rights` read it through
-  `changes_rights_in_force` in `policy/fixed_rules.py`, which counts an
-  imported row as no change of rights.
+  rules do not read `changes_rights`: a change of rights in a target
+  system adds no wait by itself.
 - **See which groups still wait.** `GET /api/v1/connectors/imported-groups`
   (`api/v1/connectors_imported_groups.py`), or the CLI verb
   `meho connector groups [connector_id] [--unconfirmed] [--json]`. One row

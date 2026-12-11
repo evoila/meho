@@ -106,7 +106,7 @@ References
 
 from __future__ import annotations
 
-from typing import Any, Final, Literal, NotRequired, TypedDict
+from typing import Any, Literal, NotRequired, TypedDict
 
 from cryptography.fernet import Fernet
 
@@ -114,7 +114,6 @@ from meho_backplane.settings import Settings
 from meho_backplane.yolo_mode import yolo_mode_label
 
 __all__ = [
-    "CATEGORY_WITHOUT_CLASSIFICATION",
     "FEATURE_MATURITY",
     "Maturity",
     "MaturityInfo",
@@ -501,17 +500,6 @@ def _vault_tenant_scope_block(settings: Settings) -> dict[str, Any]:
         "missing_env": [] if enforced else ["VAULT_KV_TENANT_SCOPE_PREFIX"],
         "docs": "docs/codebase/connectors-vault-tenant-scope.md",
     }
-
-
-#: The import warning when approver routing is on and the classification is off
-#: (:func:`meho_backplane.policy.routing.category_routing_warnings`).
-CATEGORY_WITHOUT_CLASSIFICATION: Final[str] = (
-    "Approver routing is on and classification is off, so no change has a category "
-    "and a routing entry that matches on `category` fits nothing. Turn on "
-    "classification, or match on connector or risk. The POLICY_CLASSIFICATION setting "
-    "turns on classification only. The CUSTOM_POLICY setting turns on all three policy "
-    "parts: classification, the policy evaluator and approver routing."
-)
 
 
 def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:

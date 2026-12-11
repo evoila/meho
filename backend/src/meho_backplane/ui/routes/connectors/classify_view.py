@@ -3,8 +3,9 @@
 
 """``/ui/policy/classify`` -- edit the classification of operations in the console.
 
-A tenant admin sets the category, labels or "always wait" mark of one
-operation, one group, one connector, or many operations by pattern. The
+A tenant admin sets the category or labels of one operation, one group,
+one connector, or many operations by pattern. The stored "always wait"
+mark decides nothing: the form takes it off, and a new one is refused. The
 page works in two steps, like every other surface
 (:mod:`meho_backplane.policy.bulk`):
 
@@ -30,7 +31,6 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.policy.bulk import (
     ClassificationEditError,
-    ClassificationOffError,
     preview_classification_edit,
     request_classification_edit,
 )
@@ -153,7 +153,7 @@ async def _preview(
         preview = await preview_classification_edit(
             operator, _edit(connector, group, op, category, labels, always_wait)
         )
-    except (ClassificationOffError, ClassificationEditError) as exc:
+    except ClassificationEditError as exc:
         return _fragment(request, {"error": str(exc)})
     return _fragment(request, {"preview": preview.to_dict(), "form": form})
 
@@ -173,7 +173,7 @@ async def _request(
         result = await request_classification_edit(
             operator, _edit(connector, group, op, category, labels, always_wait)
         )
-    except (ClassificationOffError, ClassificationEditError) as exc:
+    except ClassificationEditError as exc:
         return _fragment(request, {"error": str(exc)})
     extras = result.get("extras") or {}
     return _fragment(

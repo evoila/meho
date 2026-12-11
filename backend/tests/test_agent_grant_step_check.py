@@ -121,21 +121,18 @@ async def test_step_with_no_grant_is_still_refused_first_as_no_grant(
 
 
 @pytest.mark.parametrize("mode", ["observe", "off"])
-@pytest.mark.parametrize(
-    ("op_verdict", "status"),
-    [
-        ("auto-execute", "ok"),
-        ("needs-approval", "awaiting_approval"),
-    ],
-)
+@pytest.mark.parametrize("op_verdict", ["auto-execute", "needs-approval"])
 async def test_denied_write_step_is_left_to_the_step_gate_when_not_on(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     mode: str,
     op_verdict: str,
-    status: str,
 ) -> None:
-    """With ``observe`` or ``off`` the call runs or waits as before."""
+    """With ``observe`` or ``off`` the call is not refused up front.
+
+    The operation has a write step, so it counts as ``dangerous`` and the
+    call waits for a person. The denied step is left to the step gate.
+    """
     _switch(monkeypatch, mode)
     await _register_multi_step_op(stub_embedding_service)
     await _grant(_MULTI_OP, op_verdict)
@@ -143,7 +140,8 @@ async def test_denied_write_step_is_left_to_the_step_gate_when_not_on(
 
     result = await _dispatch(_operator(), _MULTI_OP)
 
-    assert result.status == status, result
+    assert result.status == "awaiting_approval", result
+    assert _MULTI_RUNS == []
 
 
 # --- With the switch off, the preview is unchanged ---------------------------------
@@ -152,8 +150,9 @@ async def test_denied_write_step_is_left_to_the_step_gate_when_not_on(
 @pytest.mark.parametrize(
     ("op_verdict", "step_verdict", "verdict", "reason_part"),
     [
-        ("auto-execute", None, "needs-approval", "these steps have no grant"),
-        ("auto-execute", "deny", "deny", f"the step {_WRITE_STEP} is denied"),
+        # The operation has a write step, so it is ``dangerous`` and waits itself.
+        ("auto-execute", None, "needs-approval", "level in force: dangerous"),
+        ("auto-execute", "deny", "needs-approval", "level in force: dangerous"),
         ("needs-approval", "deny", "needs-approval", None),
         ("needs-approval", None, "needs-approval", None),
     ],
@@ -187,7 +186,11 @@ async def test_preview_of_a_multi_step_call_is_unchanged_with_the_switch_off(
 async def test_people_and_services_on_the_multi_step_path_behave_as_before(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, kind: PrincipalKind
 ) -> None:
-    """Switch on or off: the same answer, the same preview, and the call runs."""
+    """Switch on or off: the same answer and the same preview.
+
+    The operation has a write step, so it is ``dangerous``: the call waits
+    for a person in both switch states.
+    """
     await _register_multi_step_op(stub_embedding_service)
     # Agent grants do not apply to them, also not a deny on the write step.
     await _grant(_WRITE_STEP, "deny")
@@ -199,8 +202,9 @@ async def test_people_and_services_on_the_multi_step_path_behave_as_before(
         answers[mode] = (result.status, preview["policy_verdict"], preview["policy_reason"])
 
     assert answers["on"] == answers["off"]
-    assert answers["on"][0] == "ok"
-    assert len(_MULTI_RUNS) == 2
+    assert answers["on"][0] == "awaiting_approval"
+    assert answers["on"][1] == "needs-approval"
+    assert _MULTI_RUNS == []
 
 
 # --- The CI check: every multi-step operation that changes something declares steps --

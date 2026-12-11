@@ -74,6 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, RunApproval, Tenant
+from meho_backplane.delete_names import STANDING_GRANT_DELETE_PATTERNS
 from meho_backplane.op_classes import is_root_shell, needs_per_call_approval
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.grant_approval import is_rights_change_op
@@ -234,7 +235,6 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     the class and mark checks below.
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
-    from meho_backplane.settings import get_settings
 
     for field, value in (
         ("op_id", entry.op_id),
@@ -289,9 +289,7 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     reason = (
         caller_address_grant_reason(descriptor)
         or always_wait_grant_reason(descriptor)
-        or delete_grant_reason(
-            entry.op_id, get_settings().service_grant_delete_shaped_patterns, descriptor
-        )
+        or delete_grant_reason(entry.op_id, STANDING_GRANT_DELETE_PATTERNS, descriptor)
     )
     if reason is None:
         return None
@@ -462,6 +460,8 @@ async def _check_approve_rule(
         answer = may_approve(role, level, relation=relation, stricter=stricter)
         if not answer.yes:
             text = approve_rule_refusal(level, relation, stricter, answer.rule, decision=decision)
+            # The audit row of the refused decision names the rule.
+            structlog.contextvars.bind_contextvars(audit_approval_rule=answer.rule)
             raise RunApprovalGroupError(
                 f"approval_group_required: entries[{index}] ({entry.op_id!r}): {text}"
             )

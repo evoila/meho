@@ -12,8 +12,7 @@
 * An Admin approves their own change at every risk level. An Operator
   approves their own token ``caution`` change only with a console click.
 * A policy file with an old group kind loads. A binding reads it as the
-  new kind. A routing entry keeps it: it matches only the members of that
-  old login group (``test_policy_routing_old_kinds.py``).
+  new kind. A routing entry keeps it as written.
 * The ``approver`` claim gives no approval right and no approvals pages in
   any token form. Such a login reads like a Reader.
 """
@@ -33,9 +32,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_approvals_access
 from meho_backplane.operations.approval_queue import ApprovePolicy, approver_role
 from meho_backplane.operations.approval_rights import ApproveRightReason, approve_right
-from meho_backplane.policy.bindings import bind, shipped_bindings
 from meho_backplane.policy.document import document_of, parse_policy_file
-from meho_backplane.policy.routing import DEFAULT_RULE, kind_of, today_kinds
 from meho_backplane.settings import get_settings
 from meho_backplane.web_push.recipients import login_facts_for
 from tests.test_approval_group_rules import _OTHER, _REQUESTER, _person
@@ -53,7 +50,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
         "JWT_SELF_APPROVER_GROUP",
         "JWT_TENANTS_CLAIM_NAME",
         "JWT_ROLE_GROUPS",
-        "POLICY_APPROVER_ROUTING",
     ):
         monkeypatch.delenv(name, raising=False)
     get_settings.cache_clear()
@@ -183,47 +179,6 @@ def test_the_approver_claim_gives_no_right_in_any_token_form(form: str) -> None:
 @pytest.mark.parametrize("form", list(_APPROVER_CLAIM_FORMS))
 def test_the_approver_claim_stores_no_push_flag(form: str) -> None:
     assert login_facts_for(_claim_approver(form)).approver is False
-
-
-@pytest.mark.parametrize("form", list(_APPROVER_CLAIM_FORMS))
-def test_with_routing_on_the_approver_claim_gives_no_right(
-    form: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Also with routing on and the shipped bindings of a directory-group setup."""
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true")
-    get_settings.cache_clear()
-    claims = {"sub": _OTHER, "approver": True, **_APPROVER_CLAIM_FORMS[form]}
-    operator = bind(_login(claims), claims, shipped_bindings(get_settings()))
-
-    assert operator.approver is False
-    assert kind_of(operator) == "Readers"
-    caution = approve_right(
-        operator, _routed("caution", today_kinds("caution", "")), policy=ApprovePolicy()
-    )
-    assert caution.may_approve is False
-
-
-def _routed(level: str, kinds: tuple[str, ...]) -> Any:
-    """A waiting request with stored routing *kinds* and the default rule."""
-    row = _row(level)
-    row.approver_roles = list(kinds)
-    row.approver_rule = DEFAULT_RULE
-    return row
-
-
-@pytest.mark.parametrize("form", _FORMS)
-def test_with_routing_on_a_person_in_approvers_approves_nothing(
-    form: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true")
-    get_settings.cache_clear()
-    reader = _approver(form).model_copy(update={"sub": _OTHER})
-
-    right = approve_right(
-        reader, _routed("caution", today_kinds("caution", "")), policy=ApprovePolicy()
-    )
-
-    assert right.may_approve is False
 
 
 @pytest.mark.parametrize("form", _FORMS)

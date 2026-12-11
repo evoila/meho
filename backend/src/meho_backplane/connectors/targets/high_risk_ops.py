@@ -24,15 +24,15 @@ Who may ask, and who approves:
   floor). The call is ``destructive``, and the one approve rule
   (:func:`~meho_backplane.policy.approve_rule.may_approve`) decides at
   that level: an Admin or a Platform Admin approves. A Platform Admin
-  counts as Admin in every tenant, whatever role group they have there.
+  counts as Admin in every tenant, whatever role group they have there,
+  both to ask and to approve.
 * **Take off.** A person needs to be a Platform Admin
   (:func:`unmark_requester_refusal`), and only a Platform Admin approves
   (:func:`~meho_backplane.operations.grant_approval.register_platform_admin_approves`).
-  The role floor is ``tenant_admin`` too, and it does not limit a Platform
-  Admin who asks; as approver a Platform Admin counts as Admin in every
-  tenant. The take-off is registered as a change of rights, so the
-  approve needs a click in the web console; the command line and REST
-  refuse every approver.
+  The role floor is ``tenant_admin`` too; a Platform Admin counts as Admin
+  in every tenant, so it limits no Platform Admin. The take-off is
+  registered as a change of rights, so the approve needs a click in the
+  web console; the command line and REST refuse every approver.
 * A person below the role is refused. An agent login or a service login
   waits for a person, as for every operation.
 
@@ -109,7 +109,6 @@ from meho_backplane.operations._preview import (
     register_preview_builder,
 )
 from meho_backplane.operations._preview_steps import agent_acts
-from meho_backplane.operations._target_connector_limit import targets_within_limit
 from meho_backplane.operations._validate import (
     params_problem,
     policy_gate,
@@ -127,7 +126,10 @@ from meho_backplane.operations.grant_approval import (
     register_rights_change_op,
 )
 from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
-from meho_backplane.operations.secondary_target_policy import approved_requester_sub
+from meho_backplane.operations.secondary_target_policy import (
+    approved_requester_sub,
+    seen_by_caller,
+)
 from meho_backplane.operations.typed_register import (
     register_typed_op_registrar,
     register_typed_operation,
@@ -400,20 +402,17 @@ async def _find(
 
     The row is found by id in the operator's tenant only. A hosted agent
     with a list of connectors sees only the targets of those connectors, as
-    in every other call (``targets_within_limit``); a target outside the
-    list counts as not there. So does a target of a connector outside the
-    profile of an MCP session, as in ``list_targets``. *lock* locks the row
-    until the transaction ends.
+    in every other call; a target outside the list counts as not there. So
+    does a target of a connector outside the profile of an MCP session, as
+    in ``list_targets``. In the run of an approved request that is the
+    profile of the session that asked, whoever runs the request
+    (:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`).
+    *lock* locks the row until the transaction ends.
     """
-    # Imported here: the ``mcp`` package imports the connectors.
-    from meho_backplane.mcp.profiles import profile_target_denial
-
-    row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock)
-    if row is None or not await targets_within_limit([row]):
-        return None
-    if await profile_target_denial(operator.mcp_tool_profile, row) is not None:
-        return None
-    return row
+    return await seen_by_caller(
+        operator,
+        await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock),
+    )
 
 
 def _names_other_target(target: Any, row: Any) -> bool:
@@ -813,13 +812,8 @@ for _op_id, _builder in (
 # The set: a person below the Admin role is refused. The one approve rule
 # decides who approves, at the level of the call.
 register_role_floor(TARGETS_MARK_HIGH_RISK_OP_ID, TenantRole.TENANT_ADMIN)
-# The take-off: the same floor. A person must also be a Platform Admin to ask,
-# and the role a Platform Admin has in the tenant does not refuse them.
-register_role_floor(
-    TARGETS_UNMARK_HIGH_RISK_OP_ID,
-    TenantRole.TENANT_ADMIN,
-    platform_admin_asks=True,
-)
+# The take-off: the same floor. A person must also be a Platform Admin to ask.
+register_role_floor(TARGETS_UNMARK_HIGH_RISK_OP_ID, TenantRole.TENANT_ADMIN)
 register_requester_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, unmark_requester_refusal)
 register_params_check(TARGETS_UNMARK_HIGH_RISK_OP_ID, _unmark_params_problem)
 # A change of rights: only an admin approves it, in the web console. The

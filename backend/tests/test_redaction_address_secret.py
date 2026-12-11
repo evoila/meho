@@ -65,7 +65,7 @@ _WITH_SECRET: dict[str, str] = {
 _NO_SECRET: dict[str, Any] = {
     "plain": "https://" + a.HOST + "/a/index",
     "plain_with_port": "https://" + a.HOST + ":8443/a",
-    "query_key_and_auth": "https://" + a.HOST + "/a?key=7;auth=basic&page=2",
+    "plain_query": "https://" + a.HOST + "/a?key=7;auth=basic&page=2",
     "query_empty_value": "https://" + a.HOST + "/a?token=&page=2",
     "query_name_only": "https://" + a.HOST + "/a?token",
     "mail": "person" + "@" + a.HOST,

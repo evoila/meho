@@ -46,6 +46,7 @@ from enum import StrEnum
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.approval_queue import (
+    POLICY_NOT_READABLE_RULE,
     ApprovalGroupForbiddenError,
     ApprovalRoleFloorError,
     ApproveDecision,
@@ -57,7 +58,6 @@ from meho_backplane.operations.approval_queue import (
     _check_reviewer_role,
     check_may_decide,
 )
-from meho_backplane.policy.shadow import shadow_approval
 
 __all__ = [
     "WEB_APPROVAL_HINT",
@@ -101,6 +101,9 @@ class ApproveRightReason(StrEnum):
     * ``cannot_tell`` — the stored approval card cannot be read, so MEHO
       cannot tell who may approve. Only the request window of the web
       console gives it (:func:`right_when_card_cannot_be_read`).
+    * ``policy_not_readable`` — a stored part of the policy cannot be read,
+      so only a Platform Admin may approve until a Platform Admin stores
+      the policy again.
     """
 
     OK = "ok"
@@ -112,6 +115,7 @@ class ApproveRightReason(StrEnum):
     NOT_A_PERSON = "not_a_person"
     NOT_PENDING = "not_pending"
     CANNOT_TELL = "cannot_tell"
+    POLICY_NOT_READABLE = "policy_not_readable"
 
 
 @dataclass(frozen=True)
@@ -149,6 +153,13 @@ def _allowed(decision: ApproveDecision) -> ApproveRight:
     return ApproveRight(may_approve=True, reason=reason, rule=decision, message=message)
 
 
+def _reason_of(rule: str | None, otherwise: ApproveRightReason) -> ApproveRightReason:
+    """``policy_not_readable`` for a refusal by that rule, else *otherwise*."""
+    if rule == POLICY_NOT_READABLE_RULE:
+        return ApproveRightReason.POLICY_NOT_READABLE
+    return otherwise
+
+
 def _refused(reason: ApproveRightReason, message: str) -> ApproveRight:
     """Build the answer for a person the checks refuse."""
     return ApproveRight(may_approve=False, reason=reason, rule=None, message=message)
@@ -179,16 +190,9 @@ def approve_right(
     either. *policy* is the stored policy files
     (:func:`~meho_backplane.operations.approval_queue.load_approve_policy`),
     loaded once by the caller, so the answer matches the click. The caller
-    must pass it: the files can hold stricter entries. With the
-    ``POLICY_ENGINE_SHADOW`` switch on, the policy evaluator gives its own
-    answer next to it and logs a difference
-    (:func:`~meho_backplane.policy.shadow.shadow_approval`).
+    must pass it: the files can hold stricter entries.
     """
-    right = _right(operator, request, policy, check_pending=True)
-    shadow_approval(
-        operator, request, today=right.may_approve, stricter=policy.stricter(request.op_id)
-    )
-    return right
+    return _right(operator, request, policy, check_pending=True)
 
 
 def approve_right_any_status(
@@ -282,9 +286,9 @@ def _right(
     try:
         decision = check_may_decide(operator, request, policy)
     except SelfApprovalForbiddenError as exc:
-        return _refused(ApproveRightReason.OWN_CHANGE, exc.reason_text)
+        return _refused(_reason_of(exc.rule, ApproveRightReason.OWN_CHANGE), exc.reason_text)
     except ApprovalGroupForbiddenError as exc:
-        return _refused(ApproveRightReason.WRONG_GROUP, exc.reason_text)
+        return _refused(_reason_of(exc.rule, ApproveRightReason.WRONG_GROUP), exc.reason_text)
     except RightsChangeApprovalError as exc:
         return _refused(ApproveRightReason.RIGHTS_CHANGE, exc.reason_text)
     except ApprovalRoleFloorError as exc:

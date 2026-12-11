@@ -1,18 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Approver routing (``POLICY_APPROVER_ROUTING``, ``policy/routing.py``).
+"""The ``routing`` section of the policy file (``policy/routing.py``).
 
 * The ``routing`` section of the policy file: parse, import checks, diff,
-  export.
-* When a request starts to wait, it stores the group kinds that may approve
-  it, from the routing entries. Never a person, so never the requester.
-* At the click, a person outside the stored kinds gets one sentence that
-  names who may approve. Today's checks still run.
-* A request stored without kinds keeps today's rule. With the switch off,
-  nothing is stored and nothing is checked.
-* The shipped "separated duties" file is valid, and its two copies are the
-  same.
+  export. MEHO stores it as data.
+* A request that starts to wait stores no group kinds, and the audit rows
+  name no routing rule. At the click, the one approve rule decides: stored
+  group kinds of an older request are not checked.
+* The shipped "separated duties" file is valid.
 """
 
 from __future__ import annotations
@@ -24,10 +20,10 @@ from typing import Any
 import pytest
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditLog, TenantPolicy
-from meho_backplane.features import CATEGORY_WITHOUT_CLASSIFICATION, build_features_block
+from meho_backplane.features import build_features_block
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     approve_request,
@@ -35,26 +31,15 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.policy.classification import DEFAULT_TAXONOMY, OpCoordinates
 from meho_backplane.policy.document import (
-    GROUP_KINDS,
     canonical_sha256,
     document_of,
     parse_policy_file,
 )
-from meho_backplane.policy.routing import (
-    DEFAULT_RULE,
-    ROUTING_INVALID_RULE,
-    RouteEntry,
-    kind_of,
-    route,
-    routes_from_documents,
-    routing_mistakes,
-    today_kinds,
-)
+from meho_backplane.policy.routing import routing_mistakes, today_kinds
 from meho_backplane.policy.service import _routing_diff, build_plan, export_policy
 from meho_backplane.policy.validate import KnownOp, check_document
 from meho_backplane.settings import get_settings
 from tests.test_api_v1_approvals_fresh_sign_in import (
-    _TENANT_A,
     _client,  # noqa: F401 -- fixture: the REST test client and its signing key
     _fake_resume,  # noqa: F401 -- fixture: records the re-dispatch after approval
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
@@ -69,17 +54,6 @@ _NETWORK_ONLY_ADMINS: dict[str, Any] = {
 }
 
 
-@pytest.fixture
-def _routing_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true")
-    get_settings.cache_clear()
-
-
-def _routing_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "false")
-    get_settings.cache_clear()
-
-
 async def _store_policy(document: dict[str, Any], tenant_id: uuid.UUID | None = None) -> None:
     async with get_sessionmaker()() as session:
         session.add(TenantPolicy(tenant_id=tenant_id, document=document, set_by_sub="fixture"))
@@ -89,7 +63,6 @@ async def _store_policy(document: dict[str, Any], tenant_id: uuid.UUID | None = 
 async def _park(
     level: str,
     *,
-    category: str | None = "network",
     rights_change: bool = False,
     op_id: str = "demo.change",
 ) -> uuid.UUID:
@@ -106,8 +79,6 @@ async def _park(
             proposed_effect=effect,
             preview_hash="preview-hash" if level == "destructive" else None,
             rights_change=rights_change,
-            category=category,
-            install_category=category,
         )
         await session.commit()
         return request.id
@@ -128,161 +99,8 @@ async def _approve(request_id: uuid.UUID, operator: Operator) -> ApprovalRequest
 
 
 # ---------------------------------------------------------------------------
-# The routing rules (no database)
+# The kinds of today's approve rule (no database)
 # ---------------------------------------------------------------------------
-
-
-def _entry(ref: str, approvers: tuple[str, ...], **match: str) -> RouteEntry:
-    return RouteEntry(ref=ref, approvers=approvers, install=ref.startswith("install:"), **match)
-
-
-def test_a_category_entry_routes_its_changes_and_cuts_to_todays_kinds() -> None:
-    entries = [_entry("install:routing[0]", ("Operators", "Admins"), category="network")]
-
-    caution = route(
-        entries,
-        category="network",
-        install_category="network",
-        connector_id="demo-1.x",
-        level="caution",
-        op_id="demo.x",
-    )
-    dangerous = route(
-        entries,
-        category="network",
-        install_category="network",
-        connector_id="demo-1.x",
-        level="dangerous",
-        op_id="demo.x",
-    )
-
-    assert caution.kinds == ("Operators", "Admins")
-    assert caution.rule == "install:routing[0]"
-    # Operators may not approve another person's dangerous change today.
-    assert dangerous.kinds == ("Admins",)
-
-
-def test_no_entry_fits_gives_todays_rule() -> None:
-    entries = [_entry("install:routing[0]", ("Admins",), category="network")]
-
-    found = route(
-        entries,
-        category="storage",
-        install_category="storage",
-        connector_id="demo-1.x",
-        level="caution",
-        op_id="demo.x",
-    )
-
-    assert found.rule == DEFAULT_RULE
-    assert found.kinds == ("Operators", "Admins")
-
-
-def test_no_category_matches_only_entries_without_one() -> None:
-    entries = [
-        _entry("install:routing[0]", ("Admins",), category="network"),
-        _entry("install:routing[1]", ("Operators",), risk="caution"),
-    ]
-
-    found = route(
-        entries,
-        category=None,
-        install_category=None,
-        connector_id="demo-1.x",
-        level="caution",
-        op_id="x",
-    )
-
-    assert found.rule == "install:routing[1]"
-
-
-def test_the_install_counts_first_and_the_tenant_only_narrows() -> None:
-    install = {"routing": [{"match": {"category": "network"}, "approvers": ["Operators"]}]}
-    tenant = {"routing": [{"match": {"connector": "demo-*"}, "approvers": ["Operators", "Admins"]}]}
-
-    entries = routes_from_documents(install, tenant)
-    found = route(
-        entries,
-        category="network",
-        install_category="network",
-        connector_id="demo-1.x",
-        level="caution",
-        op_id="demo.x",
-    )
-
-    assert [(e.ref, e.install) for e in entries] == [
-        ("tenant:routing[0]", False),
-        ("install:routing[0]", True),
-    ]
-    # The tenant's entry names Admins too, but the install's floor does not.
-    assert found.kinds == ("Operators",)
-    assert found.rule == "install:routing[0], tenant:routing[0]"
-    assert found.floor == "install:routing[0]"
-
-
-def test_a_risk_and_connector_entry_needs_both_to_fit() -> None:
-    entries = [_entry("install:routing[0]", ("Admins",), connector="nsx-*", risk="destructive")]
-
-    other_level = route(
-        entries,
-        category=None,
-        install_category=None,
-        connector_id="nsx-4",
-        level="caution",
-        op_id="x",
-    )
-    other_connector = route(
-        entries,
-        category=None,
-        install_category=None,
-        connector_id="k8s-1",
-        level="destructive",
-        op_id="x",
-    )
-    both = route(
-        entries,
-        category=None,
-        install_category=None,
-        connector_id="nsx-4",
-        level="destructive",
-        op_id="x",
-    )
-
-    assert other_level.rule == DEFAULT_RULE
-    assert other_connector.rule == DEFAULT_RULE
-    assert both.kinds == ("Admins",)
-
-
-def test_an_operation_with_the_admin_role_floor_goes_to_admins_only() -> None:
-    entries = [_entry("install:routing[0]", ("Operators", "Admins"), category="network")]
-
-    found = route(
-        entries,
-        category="network",
-        install_category="network",
-        connector_id="demo-1.x",
-        level="caution",
-        op_id="targets.register",
-    )
-
-    assert found.kinds == ("Admins",)
-
-
-@pytest.mark.parametrize(
-    ("role", "sa", "approver", "kind"),
-    [
-        (TenantRole.READ_ONLY, False, False, "Readers"),
-        (TenantRole.OPERATOR, False, False, "Operators"),
-        (TenantRole.OPERATOR, True, False, "Operators"),
-        (TenantRole.TENANT_ADMIN, False, False, "Admins"),
-        # A customer role with the approver flag approves what an Operator approves.
-        (TenantRole.READ_ONLY, False, True, "Operators"),
-    ],
-)
-def test_each_login_has_one_group_kind(
-    role: TenantRole, sa: bool, approver: bool, kind: str
-) -> None:
-    assert kind_of(_person("someone", role=role, sa_operator=sa, approver=approver)) == kind
 
 
 def test_today_kinds_never_hold_readers() -> None:
@@ -559,27 +377,7 @@ async def _import_warnings() -> list[str]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_routing_on_and_classification_off_warns_on_a_category_entry() -> None:
-    assert await _import_warnings() == [
-        f"`routing[0]` matches on `category`: {CATEGORY_WITHOUT_CLASSIFICATION}"
-    ]
-    assert "policy" not in build_features_block(get_settings())
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("routing", "classification"),
-    [(True, True), (False, False)],
-    ids=["both-on", "routing-off"],
-)
-async def test_no_category_warning_unless_routing_on_and_classification_off(
-    monkeypatch: pytest.MonkeyPatch, routing: bool, classification: bool
-) -> None:
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", str(routing).lower())
-    monkeypatch.setenv("POLICY_CLASSIFICATION", str(classification).lower())
-    get_settings.cache_clear()
-
+async def test_a_category_entry_gives_no_warning() -> None:
     assert await _import_warnings() == []
     assert "policy" not in build_features_block(get_settings())
 
@@ -613,123 +411,19 @@ def test_separated_duties_passes_the_import_checks(scope: str) -> None:
     assert mistakes == []
 
 
-def test_separated_duties_routes_network_to_admins() -> None:
-    parsed = parse_policy_file(_separated_duties())
-    assert parsed.model is not None
-    entries = routes_from_documents(document_of(parsed.model), None)
-
-    network = route(
-        entries,
-        category="network",
-        install_category="network",
-        connector_id="pfsense-ssh-1",
-        level="caution",
-        op_id="x",
-    )
-    identity = route(
-        entries,
-        category="identity",
-        install_category="identity",
-        connector_id="keycloak-admin-26",
-        level="caution",
-        op_id="x",
-    )
-    compute = route(
-        entries,
-        category="compute",
-        install_category="compute",
-        connector_id="k8s-1",
-        level="caution",
-        op_id="x",
-    )
-
-    assert network.kinds == ("Admins",)
-    assert identity.kinds == ("Admins",)
-    assert compute.rule == DEFAULT_RULE
-
-
 # ---------------------------------------------------------------------------
 # Park: what the request stores
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_waiting_request_stores_the_routed_kinds_and_never_a_person() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-
-    row = await _load(await _park("caution"))
-
-    assert row.approver_roles == ["Admins"]
-    assert row.approver_rule == "install:routing[0]"
-    assert set(row.approver_roles) <= set(GROUP_KINDS)
-    assert row.principal_sub not in row.approver_roles
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_the_tenants_routing_narrows_the_installs() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    await _store_policy(
-        {
-            "classifications": [],
-            "routing": [{"match": {"risk": "caution"}, "approvers": ["Admins"]}],
-        },
-        tenant_id=_TENANT_A,
-    )
-
-    row = await _load(await _park("caution"))
-
-    assert row.approver_roles == ["Admins"]
-    assert row.approver_rule == "install:routing[0], tenant:routing[0]"
-    assert row.approver_category == "network"
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_without_a_policy_the_stored_kinds_are_todays_rule() -> None:
-    row = await _load(await _park("dangerous"))
-
-    assert row.approver_roles == ["Admins"]
-    assert row.approver_rule == DEFAULT_RULE
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_rights_change_is_not_routed() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-
-    row = await _load(await _park("caution", rights_change=True))
-
-    assert row.approver_roles is None
-    assert row.approver_rule is None
-
-
-@pytest.mark.asyncio
-async def test_with_the_switch_off_nothing_is_stored() -> None:
+async def test_nothing_is_stored() -> None:
     await _store_policy(_NETWORK_ONLY_ADMINS)
 
     row = await _load(await _park("caution"))
 
     assert row.approver_roles is None
     assert row.approver_rule is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_bad_stored_routing_refuses_the_park() -> None:
-    await _store_policy({"routing": "not a list"})
-
-    with pytest.raises(ValueError, match="`routing` must be a list"):
-        await _park("caution")
-
-    (row,) = await _audit_rows("approval.request")
-    assert row.status_code == 409
-    assert row.payload["result_status"] == "routing_invalid"
-    assert row.payload["approver_rule"] == ROUTING_INVALID_RULE
-    assert "`routing` must be a list" in row.payload["routing_error"]
-    async with get_sessionmaker()() as session:
-        assert (await session.scalars(select(ApprovalRequest))).all() == []
 
 
 async def _audit_rows(path: str) -> list[AuditLog]:
@@ -744,22 +438,7 @@ async def _audit_rows(path: str) -> list[AuditLog]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_the_request_and_approve_audit_rows_name_the_routing_rule() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    request_id = await _park("caution")
-
-    await _approve(request_id, _person(_OTHER, role=TenantRole.TENANT_ADMIN))
-
-    (request_row,) = await _audit_rows("approval.request")
-    (decision_row,) = await _audit_rows("approval.decision")
-    for row in (request_row, decision_row):
-        assert row.payload["approver_rule"] == "install:routing[0]"
-        assert row.payload["approver_roles"] == ["Admins"]
-
-
-@pytest.mark.asyncio
-async def test_with_the_switch_off_the_audit_rows_name_no_routing_rule() -> None:
+async def test_the_audit_rows_name_no_routing_rule() -> None:
     await _store_policy(_NETWORK_ONLY_ADMINS)
     request_id = await _park("caution")
 
@@ -777,19 +456,7 @@ async def test_with_the_switch_off_the_audit_rows_name_no_routing_rule() -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_a_person_in_the_stored_kinds_approves() -> None:
-    await _store_policy(_NETWORK_ONLY_ADMINS)
-    request_id = await _park("caution")
-
-    approved = await _approve(request_id, _person(_OTHER, role=TenantRole.TENANT_ADMIN))
-
-    assert approved.status == ApprovalRequestStatus.APPROVED.value
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_with_the_default_rule_an_operator_approves_a_caution_change_as_today() -> None:
+async def test_an_operator_approves_a_caution_change_as_today() -> None:
     request_id = await _park("caution")
 
     approved = await _approve(request_id, _person(_OTHER))
@@ -798,13 +465,9 @@ async def test_with_the_default_rule_an_operator_approves_a_caution_change_as_to
 
 
 @pytest.mark.asyncio
-async def test_an_old_request_without_stored_kinds_keeps_todays_rule(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_an_old_request_without_stored_kinds_keeps_todays_rule() -> None:
     await _store_policy(_NETWORK_ONLY_ADMINS)
-    request_id = await _park("caution")  # switch off: nothing stored
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true")
-    get_settings.cache_clear()
+    request_id = await _park("caution")
 
     approved = await _approve(request_id, _person(_OTHER))
 
@@ -812,13 +475,16 @@ async def test_an_old_request_without_stored_kinds_keeps_todays_rule(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("_routing_on")
-async def test_with_the_switch_off_stored_kinds_are_not_checked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_stored_kinds_of_an_older_request_are_not_checked() -> None:
+    """An older release stored the group kinds on a request. The click does not read them."""
     await _store_policy(_NETWORK_ONLY_ADMINS)
     request_id = await _park("caution")
-    _routing_off(monkeypatch)
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        row.approver_roles = ["Admins"]
+        row.approver_rule = "install:routing[0]"
+        await session.commit()
 
     approved = await _approve(request_id, _person(_OTHER))
 

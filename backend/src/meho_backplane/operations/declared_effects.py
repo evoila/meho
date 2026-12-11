@@ -15,7 +15,7 @@ read:
 
 * :func:`~meho_backplane.operations.role_floors.asks_for_change`: a
   multi-step operation whose steps are all declared reads asks for no change;
-* :func:`~meho_backplane.operations._preview_steps.write_steps`: a declared
+* :func:`~meho_backplane.operations.write_steps.write_steps`: a declared
   read step is no write step.
 
 A step that was never registered, or that declares no effect, is no

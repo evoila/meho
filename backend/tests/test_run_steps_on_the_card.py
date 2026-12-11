@@ -24,9 +24,6 @@ the rule the dispatcher's child-call block asks):
   ``destructive`` step with no bound preview gets;
 * a step that is not on the card waits for its own approval, and its
   stored reason names the rule ``not_on_the_approval_card``;
-* a ``safe`` step whose stored row changes rights in a target system
-  waits for its own approval, also on the card
-  (``floor:target_rights_waits``);
 * the waiting step's own request names the kind of caller and the rule.
 
 A declared step with no stored row makes the whole operation
@@ -54,17 +51,16 @@ from meho_backplane.db.models import (
     PermissionVerdict,
     TenantPolicy,
 )
-from meho_backplane.operations import governed_subops
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import approve_request, create_pending_request
 from meho_backplane.operations.approved_run_rights import bind_approved_run, card_steps_of
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
-from meho_backplane.operations.governed_subops import GovernedSubopSurface
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX, run_step_wait_reason
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
 from tests._run_after_approval_helpers import as_the_asker
+from tests._step_lists import declare_steps
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000079a1")
 _CONNECTOR = "vault-1.x"
@@ -87,15 +83,8 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        _RUN,
-        GovernedSubopSurface(_CONNECTOR, (*_STEPS.values(), _RIGHTS_STEP)),
-    )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _NO_ROW_RUN, GovernedSubopSurface(_CONNECTOR, (_NO_ROW_STEP,))
-    )
+    declare_steps(monkeypatch, _RUN, _CONNECTOR, (*_STEPS.values(), _RIGHTS_STEP))
+    declare_steps(monkeypatch, _NO_ROW_RUN, _CONNECTOR, (_NO_ROW_STEP,))
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -325,17 +314,6 @@ async def test_a_step_not_on_the_card_waits_for_its_own_approval(approver: str) 
     await _assert_waits_with_rule(_OFF_CARD, "not_on_the_approval_card")
 
 
-async def test_a_step_that_changes_rights_in_a_target_system_waits_also_on_the_card() -> None:
-    await _store_row(_RIGHTS_STEP, "safe", changes_rights=True)
-    run = await _approved_run("admin")
-
-    result = await _step(run, _RIGHTS_STEP, "safe")
-
-    assert result is not None
-    assert result.status == "awaiting_approval"
-    await _assert_waits_with_rule(_RIGHTS_STEP, "floor:target_rights_waits")
-
-
 # ---------------------------------------------------------------------------
 # The child-call block asks the same rule
 # ---------------------------------------------------------------------------
@@ -415,11 +393,7 @@ async def test_a_declared_step_raised_when_called_raises_the_operation(
 ) -> None:
     """A ``caution`` step with the approval flag and an open row is ``dangerous`` when called."""
     raised_run = "vault.composite.card_run_raised"
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        raised_run,
-        GovernedSubopSurface(_CONNECTOR, (_STEPS["caution"],)),
-    )
+    declare_steps(monkeypatch, raised_run, _CONNECTOR, (_STEPS["caution"],))
     step = _child_row(_STEPS["caution"], "caution")
     step.tenant_id = None
     step.requires_approval = True
@@ -447,9 +421,7 @@ async def test_a_listed_child_raised_by_its_own_steps_is_checked_at_its_level_in
     the child at its level in force.
     """
     inner = "vault.card.inner_step"
-    monkeypatch.setitem(
-        governed_subops._REGISTRY, _STEPS["caution"], GovernedSubopSurface(_CONNECTOR, (inner,))
-    )
+    declare_steps(monkeypatch, _STEPS["caution"], _CONNECTOR, (inner,))
     await _store_row(_STEPS["caution"], "caution")
     await _store_row(inner, "dangerous")
     run = await _approved_run("operator", "dangerous")
@@ -469,23 +441,13 @@ async def test_a_listed_child_raised_by_its_own_steps_is_checked_at_its_level_in
 
 def test_the_card_lists_a_step_once_for_each_connector(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two nested operations declare the same step on two connectors: both are on the card."""
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        "vault.composite.nest",
-        GovernedSubopSurface("hub-1.x", ("vault.nest.one", "vault.nest.two")),
+    declare_steps(
+        monkeypatch, "vault.composite.nest", "hub-1.x", ("vault.nest.one", "vault.nest.two")
     )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        "vault.nest.one",
-        GovernedSubopSurface("one-1.x", ("vault.nest.step",)),
-    )
-    monkeypatch.setitem(
-        governed_subops._REGISTRY,
-        "vault.nest.two",
-        GovernedSubopSurface("two-1.x", ("vault.nest.step",)),
-    )
+    declare_steps(monkeypatch, "vault.nest.one", "one-1.x", ("vault.nest.step",))
+    declare_steps(monkeypatch, "vault.nest.two", "two-1.x", ("vault.nest.step",))
 
-    steps = card_steps_of("vault.composite.nest")
+    steps = card_steps_of("vault.composite.nest", "hub-1.x")
 
     assert ["one-1.x", "vault.nest.step"] in steps
     assert ["two-1.x", "vault.nest.step"] in steps

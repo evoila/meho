@@ -49,8 +49,10 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.addon_routes import CLOSED_CODE, CLOSED_MESSAGE, is_paired_addon
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_approvals_access
+from meho_backplane.auth.role_refusal import RoleRefusedError
 from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
 from meho_backplane.connectors.policy.apply_card import diff_as_read
 from meho_backplane.db.engine import get_session
@@ -460,20 +462,24 @@ async def _file_document(
 
 @router.post("/explain", response_model=PolicyExplainResponse)
 async def explain(
+    request: Request,
     body: PolicyExplainBody,
     operator: Annotated[Operator, Depends(verify_jwt_and_bind)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PolicyExplainResponse:
     """Why a call runs, waits or is denied, and who may approve it. Runs nothing.
 
-    The answer is today's answer (the policy gate, decide-only), the
-    classification entries that match, and the groups that may approve. No
+    The answer is today's answer (the policy gate, decide-only), the risk
+    level of the operation, and the roles that may approve. No
     audit row for a call, no approval request, no call to an outside system.
     A caller who is not a tenant admin or a platform admin gets the answer
     without the policy's entries
-    (:func:`~meho_backplane.policy.explain.without_policy`).
+    (:func:`~meho_backplane.policy.explain.without_policy`). A paired
+    add-on asks only for itself (``me``).
     """
     _bind_audit("policy.explain", "read")
+    if is_paired_addon(request) and not body.me:
+        raise RoleRefusedError(CLOSED_CODE, CLOSED_MESSAGE)
     answer = await _explain(operator, body, session)
     return answer if _is_policy_admin(operator) else without_policy(answer)
 

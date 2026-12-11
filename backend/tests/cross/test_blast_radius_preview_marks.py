@@ -706,17 +706,16 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "keycloak.user.credential.delete": BuilderCase(
         _keycloak, _KC_TARGET, {"username": "old-user", "credential_type": "otp"}
     ),
-    # The four policy ops have no built-in row while the policy switches are
-    # off, so they run with a stand-in row and these params.
+    # The four policy ops run with a stand-in row and these params.
     "policy.apply": BuilderCase(
         _no_connector,
         _target("example"),
         {"scope": "tenant", "file": "policy: v1\nclassifications: []\n"},
     ),
     "policy.classify": BuilderCase(
-        _setting_on("POLICY_CLASSIFICATION"),
+        _no_connector,
         _target("example"),
-        {"match": {"op": _OVERRIDDEN_OP}, "always_wait": True},
+        {"match": {"op": _OVERRIDDEN_OP}, "category": "network"},
     ),
     "policy.op_edit": BuilderCase(
         _no_connector,

@@ -41,9 +41,7 @@ Route inventory
 
 Role: ``operator`` (not ``tenant_admin``) — mirrors the approvals surface,
 because a standing grant is the persistent form of the same approve
-decision an operator already makes on the approval queue. The one
-exception is a delete grant (#5251): like in the web console, only a
-tenant admin creates one.
+decision an operator already makes on the approval queue.
 
 Tenant scoping: every route derives ``tenant_id`` from the JWT-validated
 :class:`~meho_backplane.auth.operator.Operator`; no surface accepts a
@@ -69,8 +67,6 @@ from meho_backplane.operations.service_grant_schemas import (
     ServiceGrantRead,
 )
 from meho_backplane.operations.service_grants import (
-    DeleteGrantConsoleOnlyError,
-    DeleteGrantNeedsTenantAdminError,
     GrantRoleFloorError,
     GrantValidationError,
     ServicePrincipalGrantService,
@@ -191,20 +187,10 @@ async def create_grant(
             payload,
             creator_role=operator.tenant_role,
         )
-    except DeleteGrantConsoleOnlyError as exc:
-        raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN,
-            detail=f"delete_grant_console_only: {exc.message}",
-        ) from exc
     except GrantRoleFloorError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=f"role_floor_required: {exc.message}",
-        ) from exc
-    except DeleteGrantNeedsTenantAdminError as exc:
-        raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN,
-            detail=f"grants_require_tenant_admin: {exc.message}",
         ) from exc
     except GrantValidationError as exc:
         raise HTTPException(

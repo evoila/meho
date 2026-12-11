@@ -128,7 +128,6 @@ from meho_backplane.operations.credential_read import raise_descriptor_for_revea
 from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
 from meho_backplane.operations.op_class_of import descriptor_op_class
-from meho_backplane.operations.op_policy import plain_mark_counts_as_level
 from meho_backplane.operations.param_text_rule import are_nul_character_errors
 from meho_backplane.operations.preview_needs_switch import preview_needs_switch
 from meho_backplane.operations.reveal_console_only import (
@@ -317,10 +316,7 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
     is on. Off (the default), a typed op previews as before: when it is
     destructive, or when it carries ``requires_approval``, is not a
     credential-class op and is not listed in
-    :mod:`~meho_backplane.operations.preview_needs_switch`. With
-    ``CUSTOM_POLICY`` on, the code's plain approval mark counts here too,
-    although the effective flag no longer carries it
-    (:func:`~meho_backplane.operations.op_policy.plain_mark_counts_as_level`).
+    :mod:`~meho_backplane.operations.preview_needs_switch`.
     """
 
     if descriptor.source_kind == "ingested":
@@ -329,7 +325,7 @@ def _is_previewable(descriptor: EndpointDescriptor) -> bool:
         return True
     if not get_settings().preview_typed_writes:
         return (
-            (descriptor.requires_approval or plain_mark_counts_as_level(descriptor))
+            descriptor.requires_approval
             and descriptor_op_class(descriptor) not in _SENSITIVE_CLASSES
             and not preview_needs_switch(descriptor.op_id)
         )

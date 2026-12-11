@@ -106,13 +106,12 @@ text below describes the gate before release 0.50.
 The policy gate (`_validate.py::_service_grant_verdict`) runs for a
 service principal whose call would wait for approval. First it asks
 `policy/fixed_rules.py::fixed_rule_for` which fixed rule holds for the
-call ([policy-evaluator.md](policy-evaluator.md)). Outside sandbox mode,
-when it names a rule (a credential call, a change of rights or of the
+call ([policy-evaluator.md](policy-evaluator.md)). When it names a rule (a credential call, a change of rights or of the
 policy, a destructive operation, a delete, a caller-address field), the
 gate looks up no standing grant and no run approval. It logs
 `policy_gate_fixed_rule_no_grant` with the rule id, and the call waits.
-The wait reason the caller reads stays the same. In the other cases, and
-in sandbox mode, it looks for a standing grant
+The wait reason the caller reads stays the same. In the other cases, it
+looks for a standing grant
 ([service-principal-grants.md](service-principal-grants.md)). When none
 covers the call, it calls `consult_and_record_run_approval`:
 
@@ -121,10 +120,9 @@ covers the call, it calls `consult_and_record_run_approval`:
 - It never covers an operation that `service_grants.never_covered_reason`
   names: one that reads, writes or makes a credential (see below), one a connector marks
   for per-call approval, one that connects to an address the caller
-  gives, one classified to always wait, or one with a delete sign (the
-  `destructive` level, the HTTP verb `DELETE`, the `destructive` tag, a
-  delete name or pattern, or, with the switch `CUSTOM_POLICY` on,
-  `hard_to_undo` on the operation's own definition). The standing grant
+  gives, one marked to wait on every call (`policy_always_wait`), or one
+  with a delete sign (the `destructive` level, the HTTP verb `DELETE`, the
+  `destructive` tag, or a name of the built-in delete list). The standing grant
   check uses the same
   function. On top of it, a run approval never covers an operation that
   runs a command as root on the host. Those wait for a person on each call.
@@ -188,14 +186,14 @@ the gateway, static route, alias, alias member and NAT deletes. A read with
 a fixed command, for example `linux.firewall.show` or `pfsense.diag.ping`,
 is not marked: it does not change the host.
 
-## The steps of an approved multi-step operation, with `CUSTOM_POLICY` on
+## The steps of an approved multi-step operation
 
 This is a different approval: a person approves one whole multi-step
 operation once, for the steps on its approval card (the operation and the
 steps it declares, at every level), and those steps go ahead under that
 approval up to `dangerous` (`run_step_wait_reason` in
-`operations/run_step_rules.py`). The rule is the same with the switch
-`CUSTOM_POLICY` on and off. These steps wait for their own approval:
+`operations/run_step_rules.py`). The rule is the same on every install.
+These steps wait for their own approval:
 
 - a step that is not on the card, for example a step the operation does
   not declare or declared after the request, a listed operation under
@@ -205,8 +203,11 @@ approval up to `dangerous` (`run_step_wait_reason` in
   lists its steps when the request is made; a card with no list covers no
   step;
 - a `destructive` step, and a step whose every call waits (a credential
-  call, "wait when set", a per-call approval, "always wait", a policy file
-  rule that makes it wait);
+  call, "wait when set", a per-call approval, a policy file rule that
+  makes it wait);
+- a step marked `requires_approval` for another reason than the plain
+  "always ask" mark (for example an override row). The step's own row
+  decides: the stored rows of the step's operation are not read;
 - a step that a fixed rule holds (`policy/fixed_rules.fixed_rule_for`),
   asked as a caller who is not in the web console: a change of rights or
   of the policy keeps its own approval whoever approved the run;
@@ -304,17 +305,9 @@ Secret or cannot be read. The rule is the one of the standing grants
 (`service_grants.credential_grant_reason`,
 [service-principal-grants.md](service-principal-grants.md#credential-calls)):
 
-- For a service login outside sandbox mode, `fixed_rule_for` names the
-  rule `credential_waits`. The gate then looks up no standing grant and no
-  run approval, and logs `policy_gate_fixed_rule_no_grant`. It does not
-  reach `_never_covered`.
-- In sandbox mode, `_never_covered` in `run_approval_gate.py` refuses it,
-  and logs `run_approval_refused_credential` with the reason "A standing
-  grant, an agent grant or a run approval never covers 'OP': it reads,
-  writes or makes a credential, so a person approves each call."
-- Either way the call gets the same answer as with no run approval. The
-  shadow evaluator (`policy/floors.py::run_approval_may_clear`) gives the
-  same answer.
+- `_never_covered` in `run_approval_gate.py` refuses it for an open row,
+  and logs `run_approval_refused_credential` with the reason.
+- The call gets the same answer as with no run approval.
 - When such a service call waits, its reason ends with "the operation
   reads, writes or makes a credential, so no standing grant, no agent
   grant and no run approval covers it; a person approves each call"
@@ -436,8 +429,7 @@ destructive, root commands, tenants, target kinds),
 who may turn a pending one down, the level in force of an entry with its
 named target, the note on the card before and after the approve),
 `tests/test_run_approval_credential_reads.py` (every registered credential
-read, from the registry; the gate and the shadow evaluator agree; the
-notes of show and approve), `tests/test_credential_calls_always_wait.py`
+read, from the registry; the notes of show and approve), `tests/test_credential_calls_always_wait.py`
 (every registered credential read, write and mint, from the registry;
 refusals at create time), `tests/test_api_v1_run_approvals.py`
 (REST rules), `tests/migrations/test_migration_0143_add_run_approval.py`,

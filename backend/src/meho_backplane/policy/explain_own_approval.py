@@ -48,7 +48,7 @@ a token when the call's own check says so
 (:func:`~meho_backplane.operations._validate.waits_only_for_token_call`),
 the same check the park uses for ``waits_because``.
 
-Only with ``CUSTOM_POLICY`` on, and only for a call that waits.
+Only for a call that waits.
 """
 
 from __future__ import annotations
@@ -66,8 +66,6 @@ from meho_backplane.operations.grant_approval import (
     is_rights_change,
 )
 from meho_backplane.policy.explain_models import ExplainOwnApproval
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.settings import get_settings
 
 __all__ = ["DEPENDS_ON_VALUES", "own_approval_view", "request_of_call"]
 
@@ -126,15 +124,13 @@ def request_of_call(
 def own_approval_view(
     *, asker: Operator, request: ApprovalRequest, policy: ApprovePolicy
 ) -> ExplainOwnApproval | None:
-    """Whether *asker* may approve the request of their own call; ``None`` with the switch off.
+    """Whether *asker* may approve the request of their own call.
 
     Call it only for a call that waits. *request* is the request the call
     would store (:func:`request_of_call`), with the level in force on its
     card; the approve rule is asked at it. *policy* is the pair of policy
     files explain decides with (the stored ones, or a file's).
     """
-    if not custom_policy_on(get_settings()):
-        return None
     refusal = decide_refusal(asker)
     if refusal is not None:
         reason = (refusal.message, refusal.message)

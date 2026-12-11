@@ -17,8 +17,8 @@ stored, :func:`card_without_secret_inputs` replaces three things:
   The card shows it with the secret part replaced. A card text that holds
   such a secret part in another writing is read by the address rule itself.
 
-What MEHO itself writes on the card keeps its value: who asked and
-through which tool (:data:`_OWN_KEYS`), and the ``grant`` block of a
+What MEHO itself writes on the card keeps its value: who asked, through
+which tool and on which per-call host (:data:`_OWN_KEYS`), and the ``grant`` block of a
 ``preview``, which the approve checks read.
 
 When this changes the ``preview`` of the card, the card says so
@@ -40,6 +40,7 @@ from meho_backplane.broadcast.events import HIDDEN_PARAM_MARKER
 from meho_backplane.op_classes import hidden_stored_param
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_handoff import ApprovalHandoffMissingError
+from meho_backplane.operations.approval_resume_checks import CALL_TARGET_KEY
 from meho_backplane.operations.grant_approval import CALL_FACTS, call_facts
 from meho_backplane.redaction.address_secret import (
     address_texts,
@@ -70,6 +71,7 @@ STORED_PREVIEW_DIFFERS: Final = "stored_preview_differs"
 _OWN_KEYS: Final = frozenset(
     {
         AGENT_REQUESTER_RECORD_KEY,
+        CALL_TARGET_KEY,
         STORED_PREVIEW_DIFFERS,
         CALL_FACTS,
         CALLER_KIND_KEY,
@@ -264,7 +266,7 @@ def stored_card_cleaned(
 
 def stored_preview_differs(card: Mapping[str, Any] | None) -> bool:
     """True when the ``preview`` of the stored *card* is not the one MEHO built."""
-    return card is not None and card.get(STORED_PREVIEW_DIFFERS) is True
+    return isinstance(card, Mapping) and card.get(STORED_PREVIEW_DIFFERS) is True
 
 
 def approved_card(

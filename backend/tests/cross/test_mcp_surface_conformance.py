@@ -860,16 +860,13 @@ async def test_switches_off_listing_has_no_word_of_the_switched_features(
     assert "approvers" not in preview_fields
 
 
-@pytest.mark.parametrize("old_switch", [None, "POLICY_ENGINE_SHADOW", "CUSTOM_POLICY"])
 async def test_preview_has_no_policy_rule_and_no_approvers(
-    monkeypatch: pytest.MonkeyPatch, old_switch: str | None, short_tool_texts: bool
+    monkeypatch: pytest.MonkeyPatch, short_tool_texts: bool
 ) -> None:
-    """The preview's ``outputSchema`` names neither field, also with an old switch set.
+    """The preview's ``outputSchema`` names neither field.
 
     With the short texts there is no output schema at all (#4714).
     """
-    if old_switch is not None:
-        monkeypatch.setenv(old_switch, "true")
     _set_switches(monkeypatch, similar=True, recall=True)
     tools = await _listed_tools(_operator())
     for name in ("preview_operation", "call_operation"):
@@ -880,18 +877,11 @@ async def test_preview_has_no_policy_rule_and_no_approvers(
         assert "approvers" not in fields, name
 
 
-@pytest.mark.parametrize("old_switch", [None, "POLICY_CLASSIFICATION", "CUSTOM_POLICY"])
-async def test_category_and_labels_are_listed_on_every_install(
-    monkeypatch: pytest.MonkeyPatch, old_switch: str | None, short_tool_texts: bool
-) -> None:
+async def test_category_and_labels_are_listed_on_every_install(short_tool_texts: bool) -> None:
     """``search_operations`` and the two edit tools name ``category`` and ``labels``.
 
     With the short texts, ``search_operations`` has no output schema (#4714).
     """
-    for name in ("POLICY_CLASSIFICATION", "CUSTOM_POLICY"):
-        monkeypatch.delenv(name, raising=False)
-    if old_switch is not None:
-        monkeypatch.setenv(old_switch, "true")
     get_settings.cache_clear()
     admin = _operator(scopes=frozenset({MCP_ADMIN_SCOPE}))
     tools = await _listed_tools(admin)

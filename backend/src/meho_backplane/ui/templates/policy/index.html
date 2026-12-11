@@ -11,6 +11,8 @@
                   override report ({connector_id, op_id, scope, tenant_id,
                   safety_level, requires_approval, reason, set_by_sub,
                   set_at, ...}).
+    * ``policy_not_readable`` -- str: the stored policy whose part cannot
+                  be read ("the install", "this tenant"), else empty.
 -#}
 
 {% extends "base.html" %}
@@ -26,6 +28,17 @@
       It changes nothing.
     </p>
   </header>
+
+  {% if policy_not_readable %}
+    <div role="alert" class="alert alert-error text-sm" data-policy-not-readable>
+      <p>
+        The stored policy of {{ policy_not_readable }} cannot be read. Every call
+        waits for a person, and only a Platform Admin may approve it. A Platform
+        Admin must store the policy again: import a readable policy file and
+        approve the import.
+      </p>
+    </div>
+  {% endif %}
 
   <section class="space-y-2" data-policy-fixed-rules>
     <h2 class="text-lg font-semibold">Fixed rules</h2>

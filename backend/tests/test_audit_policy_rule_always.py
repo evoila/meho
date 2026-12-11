@@ -47,7 +47,6 @@ from meho_backplane.policy.evaluate import (
     evaluate,
 )
 from meho_backplane.policy.stamp import RuleStamp, deciding_rule, row_rule
-from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as mock_jwks
 from tests.test_ui_operations import (
@@ -72,12 +71,6 @@ _CREDENTIAL_OP = "GET:/repos/{owner}/{repo}/deploy-token"
 _DESTRUCTIVE_OP = "DELETE:/repos/{owner}/{repo}"
 _PARAMS = {"owner": "example-org", "repo": "example-repo", "body": {}}
 _EVALUATE = "meho_backplane.policy.shadow.evaluate_call"
-
-
-def _switches(monkeypatch: pytest.MonkeyPatch, *, custom: bool, shadow: bool) -> None:
-    monkeypatch.setenv("CUSTOM_POLICY", "true" if custom else "false")
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true" if shadow else "false")
-    get_settings.cache_clear()
 
 
 def _seed(op_id: str = _CAUTION_OP, *, method: str = "POST", safety_level: str = "caution") -> None:
@@ -179,13 +172,10 @@ def _console_run(op_id: str, *, preview: bool = False, body: bool = True) -> str
     return status.group(1)
 
 
-# -------------------------------------------------- the switch on: rule decided
+# ------------------------------------------------------------ the rule decided
 
 
-def test_a_person_in_the_web_console_runs_caution(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switches(monkeypatch, custom=True, shadow=False)
+def test_a_person_in_the_web_console_runs_caution() -> None:
     _seed()
 
     assert _console_run(_CAUTION_OP) == "ok"
@@ -196,10 +186,7 @@ def test_a_person_in_the_web_console_runs_caution(
     assert "policy_rule_shadow" not in row.payload
 
 
-def test_a_persons_token_caution_call_waits_for_a_person(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    _switches(monkeypatch, custom=True, shadow=False)
+def test_a_persons_token_caution_call_waits_for_a_person(token_caller: Any) -> None:
     _seed()
 
     assert token_caller(_CAUTION_OP)["status"] == "awaiting_approval"
@@ -217,10 +204,7 @@ def test_a_persons_token_caution_call_waits_for_a_person(
     )
 
 
-def test_a_destructive_call_waits(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switches(monkeypatch, custom=True, shadow=False)
+def test_a_destructive_call_waits() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     _register_recording_gh_connector()
     _seed_destructive_op()
@@ -233,10 +217,7 @@ def test_a_destructive_call_waits(
     assert row.policy_rule == "model:destructive_waits"
 
 
-def test_an_agents_credential_read_waits(
-    monkeypatch: pytest.MonkeyPatch, token_caller: Any
-) -> None:
-    _switches(monkeypatch, custom=True, shadow=False)
+def test_an_agents_credential_read_waits(token_caller: Any) -> None:
     declare_op_classes(credential_read=[_CREDENTIAL_OP])
     _seed(_CREDENTIAL_OP, method="GET", safety_level="safe")
     # A safe read: only the credential floor makes it wait.
@@ -247,7 +228,7 @@ def test_an_agents_credential_read_waits(
     assert row.policy_rule == "model:waits_for_person"
 
 
-# -------------------------------------------- the switch on: the gate decided
+# ------------------------------------------------------------ the gate decided
 
 
 def _other_answer(**_kwargs: Any) -> Decision:
@@ -258,9 +239,6 @@ def _other_answer(**_kwargs: Any) -> Decision:
 def _wait_answer(**_kwargs: Any) -> Decision:
     rule = RuleRef(source="default", rule_id="person.web.caution", text="made up for the test")
     return Decision(verdict=Verdict.WAIT, rule=rule)
-
-
-# ---------------------------------------------------- the switch off: as before
 
 
 # ------------------------------------------------------------- the stamp alone
@@ -281,14 +259,7 @@ def test_deciding_rule_names_the_gate_otherwise(kept: RuleStamp | None) -> None:
     assert (rule.label(), rule.shadow) == ("gate:deny", kept)
 
 
-@pytest.mark.parametrize(
-    ("custom", "names"),
-    [(False, "token_runs_only_safe"), (True, "credential_waits")],
-)
-def test_the_floor_order_names_a_tie_by_the_switch(
-    monkeypatch: pytest.MonkeyPatch, custom: bool, names: str
-) -> None:
-    _switches(monkeypatch, custom=custom, shadow=False)
+def test_the_floor_order_names_a_tie_by_the_later_floor() -> None:
     roles = frozenset({TenantRole.OPERATOR.value})
     asker = Asker(kind="agent", sub="example-agent", tenant_id=_TENANT_A, roles=roles)
     asked = Asked(
@@ -298,7 +269,7 @@ def test_the_floor_order_names_a_tie_by_the_switch(
         op_class=frozenset({"credential_waits"}),
     )
     decision = evaluate(asker, asked, Lookups())
-    assert (decision.verdict, decision.rule.rule_id) == (Verdict.WAIT, names)
+    assert (decision.verdict, decision.rule.rule_id) == (Verdict.WAIT, "token_runs_only_safe")
 
 
 # ------------------------------------- a check after the gate refuses the call
@@ -327,12 +298,11 @@ def _refused_row(stamp: RuleStamp | None, result_status: str = "denied") -> tupl
     ids=["evaluator-agrees", "evaluator-disagrees", "shadow-failed"],
 )
 def test_a_refused_call_whose_gate_said_run_names_gate_deny(
-    monkeypatch: pytest.MonkeyPatch, kept: RuleStamp | None, verdict_shadow: str | None
+    kept: RuleStamp | None, verdict_shadow: str | None
 ) -> None:
     """The announce rule, a refused generic operation, a blocked step login and
     a refused step of a multi-step operation all write a ``denied`` row through
     ``write_audit_row`` while the gate's ``run`` rule is bound."""
-    _switches(monkeypatch, custom=True, shadow=True)
     stamp = row_rule(kept, PermissionVerdict.AUTO_EXECUTE)
 
     assert stamp is not None
@@ -344,12 +314,12 @@ def test_a_refused_call_whose_gate_said_run_names_gate_deny(
 @pytest.mark.parametrize(
     "stamp",
     [
-        _RUN_RULE,  # the switch is off: the rule did not decide
+        _RUN_RULE,  # the rule did not decide
         replace(_WAIT_RULE, decided=True),  # a wait rule decided
         deciding_rule(_RUN_RULE, "deny"),  # the gate refused
         None,
     ],
-    ids=["switch-off", "wait-decided", "gate-deny", "no-rule"],
+    ids=["not-decided", "wait-decided", "gate-deny", "no-rule"],
 )
 def test_a_refused_row_keeps_every_other_rule(stamp: RuleStamp | None) -> None:
     expected = (stamp.label(), stamp.shadow and stamp.shadow.label()) if stamp else (None, None)

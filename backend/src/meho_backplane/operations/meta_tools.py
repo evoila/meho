@@ -98,6 +98,7 @@ from meho_backplane.operations._contract import UnknownOperationError, build_ope
 from meho_backplane.operations._errors import (
     result_ambiguous_target,
     result_no_target,
+    result_target_host_invalid,
     result_target_invalid_type,
     result_target_required,
     unknown_connector_message,
@@ -143,6 +144,7 @@ from meho_backplane.operations.addon_orchestration import (
     bound_parent_linkage,
     resolve_or_open_orchestration_run,
 )
+from meho_backplane.operations.approval_resume_checks import apply_recorded_host
 from meho_backplane.operations.delivery_budget import (
     bound_complete_response,
     refuse_undeliverable_receipt,
@@ -151,9 +153,9 @@ from meho_backplane.operations.dispatch_limits import rate_limited_read_envelope
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.ingest.list_connectors import next_step_for_registered_connector
 from meho_backplane.operations.op_policy import (
+    CLASSIFICATION_FIELDS,
     OpKey,
     effective_policy_map,
-    hidden_classification_fields,
 )
 from meho_backplane.operations.switch_params import (
     visible_llm_instructions,
@@ -161,6 +163,7 @@ from meho_backplane.operations.switch_params import (
 )
 from meho_backplane.retrieval.retriever import RRF_K
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.host_name import is_plain_host_name
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -428,9 +431,8 @@ class OperationSearchHit(BaseModel):
     switch is on (:func:`~meho_backplane.operations._search.agent_description`).
 
     ``category`` and ``labels`` are the operation's classification for the
-    caller's tenant. :func:`search_operations` leaves them out while the
-    ``POLICY_CLASSIFICATION`` switch is off. ``category`` is ``None`` when
-    two classification entries conflict.
+    caller's tenant. :func:`search_operations` leaves them out: no call
+    reads the classification.
 
     ``required_params`` and ``target_required`` tell the agent how to make
     a first call. :func:`search_operations` leaves them out while the
@@ -776,18 +778,15 @@ class PreviewOperationResponse(BaseModel):
     policy_rule: dict[str, Any] | None = Field(
         default=None,
         description=(
-            "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the rule the policy "
-            "evaluator matched "
-            "({source, rule_id, text, decided}). decided is false: today's checks "
-            "decide. Null when the evaluator failed."
+            "Always null: the preview names no policy rule. `meho policy explain` "
+            "shows the rule of a call."
         ),
     )
     approvers: list[str] | None = Field(
         default=None,
         description=(
-            "Only with CUSTOM_POLICY or POLICY_ENGINE_SHADOW on: the login groups that "
-            "may approve "
-            "the call when policy_verdict is needs-approval; empty otherwise."
+            "Always null: the preview does not list who may approve. "
+            "`meho policy explain` shows the roles that may approve a call."
         ),
     )
     proposed_effect: dict[str, Any] | None = Field(
@@ -1544,9 +1543,8 @@ async def search_operations(
     **Ranked mode.** Returns ``{"hits": [...], "query_duration_ms":
     float, "outcome": str, "advisory": str | None, "narrowing":
     [str]}``. Each hit carries ``op_id`` / ``summary`` / ``description``
-    / ``group_key`` / ``safety_level`` / ``requires_approval``, and
-    ``category`` / ``labels`` while the ``POLICY_CLASSIFICATION`` switch
-    is on, and ``required_params`` / ``target_required`` while the
+    / ``group_key`` / ``safety_level`` / ``requires_approval``,
+    and ``required_params`` / ``target_required`` while the
     ``SEARCH_HIT_CALL_HINTS`` switch is on (#4331). The
     ranking scores are added only when ``include_scores`` is true and
     the caller is ``tenant_admin``; anyone else gets the slim hit. Tenant
@@ -1683,7 +1681,7 @@ async def search_operations(
         duration_ms=duration_ms,
     )
     exclude = (
-        hidden_classification_fields()
+        set(CLASSIFICATION_FIELDS)
         | hidden_call_hint_fields()
         | (set() if show_scores else set(_SCORE_FIELDS))
     )
@@ -1835,6 +1833,12 @@ async def _resolve_target_or_error(
         )
     if target_arg is None:
         return None, None
+    if not is_plain_host_name(target_arg.get("fqdn")):
+        # The audit row of the call says that the host was refused; the
+        # value itself is stored nowhere.
+        if bind_audit_target:
+            structlog.contextvars.bind_contextvars(audit_target_host="refused")
+        return None, result_target_host_invalid(op_id).model_dump(mode="json")
 
     name = target_arg["name"]
     sessionmaker = get_sessionmaker()
@@ -1876,17 +1880,17 @@ def apply_target_fqdn_override(resolved_target: Any, target_arg: Any) -> None:
     shape carries no override; a non-string or empty value falls through
     silently, and so does a missing target.
 
-    Shared by the name lookup of every call (:func:`_resolve_target_or_error`)
-    and by the agent waiter's resume after approval, which loads the target
-    by the id the approval row saved. The waiter applies the override of the
-    agent's original call to the agent's own call, and to a step whose
-    target has the call's target name as its name or one of its aliases.
+    Called by the name lookup of every call (:func:`_resolve_target_or_error`).
+    A call that waits for approval records the host on its request; every
+    run after the approval uses that record
+    (:func:`~meho_backplane.operations.approval_queue.rehydrate_run_target`).
     """
     if resolved_target is None or not isinstance(target_arg, dict):
         return
-    fqdn_override = target_arg.get("fqdn")
-    if isinstance(fqdn_override, str) and fqdn_override:
-        resolved_target.fqdn = fqdn_override
+    # The target remembers that the call named this host, also when it is
+    # the stored one, so a request records it (the one rule of a target
+    # record in :mod:`~meho_backplane.operations.approval_resume_checks`).
+    apply_recorded_host(resolved_target, target_arg.get("fqdn"))
 
 
 async def _call_operation_impl(

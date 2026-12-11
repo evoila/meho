@@ -49,6 +49,7 @@ from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.settings import get_settings
+from tests._target_hash_helpers import record_target_hash
 
 
 @pytest.fixture(autouse=True)
@@ -544,11 +545,14 @@ async def test_trace_of_an_approved_call_belongs_to_the_agent_that_asked(
         await s.commit()
         request = await s.get(ApprovalRequest, request_id)
     assert request is not None
+    target = _FakeTarget(request.target_id)
+    # The target is a stand-in, not a stored row (record_target_hash).
+    request = await record_target_hash(request_id, target)
 
     result = await _dispatch_resume_with_bound_context(
         operator=approver,
         request=request,
-        resolved_target=_FakeTarget(request.target_id),
+        resolved_target=target,
         effective_params={},
     )
 

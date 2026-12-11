@@ -1249,6 +1249,14 @@ async def test_post_approval_dispatch_outcome_is_returned_unchanged(
 # ---------------------------------------------------------------------------
 
 
+def _named(target: SimpleNamespace, fqdn: str | None) -> SimpleNamespace:
+    """*target* as the name lookup gives it when the call named *fqdn* (none for ``None``)."""
+    from meho_backplane.operations.approval_resume_checks import apply_recorded_host
+
+    apply_recorded_host(target, fqdn)
+    return target
+
+
 async def _park_approved(
     *,
     requester: Operator,
@@ -1257,11 +1265,13 @@ async def _park_approved(
     params: dict[str, Any],
     resume_parent: dict[str, Any] | None = None,
     target_id: uuid.UUID | None = None,
+    fqdn: str | None = None,
+    preview_hash: str | None = None,
 ) -> ApprovalRequest:
     """Park one request and flip it to ``approved`` (what a reviewer decision does).
 
-    *target_id* is saved on the row the way a real park saves it: the queue
-    reads only ``target.id`` from the dispatch target.
+    *target_id* is saved on the row the way a real park saves it. *fqdn* is
+    the per-call host the call's target carries in memory, or ``None``.
     """
     from meho_backplane.operations._validate import compute_params_hash
     from meho_backplane.operations.approval_queue import create_pending_request
@@ -1272,11 +1282,14 @@ async def _park_approved(
             operator=requester,
             connector_id=connector_id,
             op_id=op_id,
-            target=SimpleNamespace(id=target_id) if target_id is not None else None,
+            target=_named(SimpleNamespace(id=target_id, fqdn=fqdn), fqdn)
+            if target_id is not None
+            else None,
             params=params,
             params_hash=compute_params_hash(params),
             run_id=uuid.uuid4(),
             resume_parent=resume_parent,
+            preview_hash=preview_hash,
         )
         request.status = ApprovalRequestStatus.APPROVED.value
         request.decided_at = datetime.now(UTC)
@@ -1348,15 +1361,13 @@ async def test_direct_park_resume_redispatches_original_call_on_stored_catalog(
 async def test_direct_park_resume_keeps_the_per_call_fqdn(
     monkeypatch: pytest.MonkeyPatch, target_arg: Any, expected_fqdn: str
 ) -> None:
-    """The direct re-dispatch runs with the ``fqdn`` the agent's call named.
+    """The direct re-dispatch runs with the ``fqdn`` the request recorded.
 
     A dict-shaped ``target`` may carry a per-call ``fqdn``, the virtual host a
-    connector sends as the HTTP Host header and the TLS server name. The park
-    ran with it. The resume loads the target by the saved id and checks its
-    stored settings. For the agent's own call it then applies the same
-    override, so the approved call reaches the same virtual host as the call
-    that waited. A bare target name has no override, so the stored ``fqdn``
-    is used. The stored row keeps its own value either way.
+    connector sends as the HTTP Host header and the TLS server name. The
+    request records it. The resume loads the target by the saved id and
+    gives it the recorded host. A bare target name has no host, so the
+    stored ``fqdn`` is used. The stored row keeps its own value either way.
     """
     import meho_backplane.operations.meta_tools as meta_tools_module
     from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
@@ -1370,6 +1381,7 @@ async def test_direct_park_resume_keeps_the_per_call_fqdn(
         op_id="apprestest.op",
         params=params,
         target_id=target_id,
+        fqdn=target_arg.get("fqdn") if isinstance(target_arg, dict) else None,
     )
     assert request.target_hash is not None
     seen: list[dict[str, Any]] = []
@@ -1415,56 +1427,6 @@ async def test_direct_park_resume_keeps_the_per_call_fqdn(
         assert stored.fqdn == "stored.invalid"
 
 
-async def test_a_step_resume_keeps_the_host_of_its_own_target(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A step's request on another target runs with that target's stored ``fqdn``.
-
-    The parent and its step have the same operation and params, on two
-    targets. The agent's call names the parent's target with a per-call
-    ``fqdn``. The step's request names its own target, so that host is not
-    copied onto it.
-    """
-    import meho_backplane.operations.meta_tools as meta_tools_module
-    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
-
-    await _persist_target("parent-box", fqdn="parent-stored.invalid")
-    step_target_id = await _persist_target("step-box", fqdn="step-stored.invalid")
-    requester = _make_operator(sub="agent-step-fqdn")
-    params = {"name": "same"}
-    request = await _park_approved(
-        requester=requester,
-        connector_id="apprestest-1.x",
-        op_id="apprestest.op",
-        params=params,
-        resume_parent={"op_id": "apprestest.op", "params": params},
-        target_id=step_target_id,
-    )
-    seen: list[tuple[Any, Any]] = []
-
-    async def _spy(
-        _operator: Operator, arguments: dict[str, Any], *, resolved_target: Any = None
-    ) -> dict[str, Any]:
-        seen.append((getattr(resolved_target, "id", None), getattr(resolved_target, "fqdn", None)))
-        return {"status": "ok"}
-
-    monkeypatch.setattr(meta_tools_module, "call_operation_with_approval", _spy)
-    resumed = await _resume_approved_or_already_resumed(
-        operator=requester,
-        call_arguments={
-            "connector_id": "apprestest-1.x",
-            "op_id": "apprestest.op",
-            "params": params,
-            "target": {"name": "parent-box", "fqdn": "agent-call.invalid"},
-        },
-        awaiting_envelope={"op_id": "apprestest.op", "extras": {}},
-        approval_request_id=request.id,
-    )
-
-    assert resumed == {"status": "ok"}
-    assert seen == [(step_target_id, "step-stored.invalid")]
-
-
 async def _resume_with_host_spy(
     monkeypatch: pytest.MonkeyPatch, request: ApprovalRequest, call_target: Any
 ) -> tuple[dict[str, Any], list[tuple[Any, Any]]]:
@@ -1499,27 +1461,167 @@ async def _resume_with_host_spy(
     return resumed, seen
 
 
-async def test_a_step_on_the_target_of_the_agents_call_runs_with_the_per_call_host(
-    monkeypatch: pytest.MonkeyPatch,
+def _preview_of(params: dict[str, Any]) -> dict[str, Any]:
+    """The preview of the test operation: it names the ``name`` param, so it depends on it."""
+    import meho_backplane.operations._request_preview as preview_module
+
+    envelope: dict[str, Any] = {
+        "status": "ok",
+        "connector_id": "apprestest-1.x",
+        "op_id": "apprestest.op",
+        "method": "POST",
+        "resolved_path": f"/api/things/{params.get('name')}",
+        "query": {},
+        "redacted_body": None,
+    }
+    envelope["preview_hash"] = preview_module.compute_preview_hash(envelope)
+    return envelope
+
+
+@pytest.mark.parametrize(
+    "step_params",
+    [{"name": "step-own"}, {"name": "step-own", "password": "x" * 6}],
+    ids=["on-the-row", "in-the-one-time-store"],
+)
+async def test_the_check_of_a_step_in_the_agents_wait_reads_the_steps_own_params(
+    monkeypatch: pytest.MonkeyPatch, step_params: dict[str, Any]
 ) -> None:
-    """The step waits on the target of the agent's call: the parent and its step get its host."""
-    target_id = await _persist_target("same-box", fqdn="same-stored.invalid")
+    """The step's preview check reads the step's saved params, not those of the agent's call.
+
+    The real check runs: the request recorded the preview of the step's own
+    params, and the parent call has other params. With the step's params the
+    preview is the same and the step runs; with the parent's params it would
+    differ and the check would refuse the run. The test operation's preview
+    depends on its params.
+    """
+    import meho_backplane.operations._request_preview as preview_module
+    from meho_backplane.operations.approval_resume_checks import target_record
+
+    async def _preview(**kwargs: Any) -> dict[str, Any]:
+        return _preview_of(kwargs.get("params") or {})
+
+    monkeypatch.setattr(preview_module, "preview_dispatch", _preview)
+    target_id = await _persist_target("check-box", fqdn="check-stored.invalid")
+    async with get_sessionmaker()() as s:
+        parent_target = await s.get(TargetORM, target_id)
+    parent_params = {"name": "parent-call"}
+    assert _preview_of(parent_params)["preview_hash"] != _preview_of(step_params)["preview_hash"]
+    request = await _park_approved(
+        requester=_make_operator(sub="agent-host-rule"),
+        connector_id="apprestest-1.x",
+        op_id="apprestest.op",
+        params=step_params,
+        resume_parent={
+            "op_id": "apprestest.op",
+            "params": parent_params,
+            "target": target_record(parent_target),
+        },
+        target_id=target_id,
+        preview_hash=_preview_of(step_params)["preview_hash"],
+    )
+
+    resumed, seen = await _resume_with_host_spy(monkeypatch, request, {"name": "check-box"})
+
+    assert resumed == {"status": "ok"}, resumed
+    assert [target for target, _host in seen] == [target_id]
+
+
+@pytest.mark.parametrize(
+    "parent_target",
+    [
+        "no-key",
+        {"id": "", "fqdn": None, "hash": "a" * 64},
+        {"id": "not-a-uuid", "fqdn": None, "hash": "a" * 64},
+        {"id": str(uuid.uuid4()), "fqdn": None, "hash": ""},
+    ],
+    ids=["no-key", "empty-id", "id-not-a-uuid", "empty-hash"],
+)
+async def test_a_step_whose_parent_records_no_target_is_refused(
+    monkeypatch: pytest.MonkeyPatch, parent_target: Any
+) -> None:
+    """A step's request whose parent has no usable record of its target does not run.
+
+    The refusal is the audited one: its audit row names the code.
+    """
+    step_target_id = await _persist_target("step-box", fqdn="step-stored.invalid")
     params = {"name": "same"}
+    parent: dict[str, Any] = {"op_id": "apprestest.op", "params": params}
+    if parent_target != "no-key":
+        parent["target"] = parent_target
     request = await _park_approved(
         requester=_make_operator(sub="agent-host-rule"),
         connector_id="apprestest-1.x",
         op_id="apprestest.op",
         params=params,
-        resume_parent={"op_id": "apprestest.op", "params": params},
+        resume_parent=parent,
+        target_id=step_target_id,
+    )
+
+    resumed, seen = await _resume_with_host_spy(monkeypatch, request, {"name": "step-box"})
+
+    assert seen == []
+    assert resumed["status"] == "denied", resumed
+    assert resumed["extras"]["error_code"] == "target_not_recorded"
+    async with get_sessionmaker()() as s:
+        row = await s.get(AuditLog, uuid.UUID(str(resumed["audit_id"])))
+    assert row is not None and row.path == "approval.resume"
+    assert row.payload["result_status"] == "target_not_recorded"
+
+
+@pytest.mark.parametrize(
+    ("value", "allowed"),
+    [
+        ("vhost.example.test", True),
+        ("vhost.example.test.", True),
+        ("192.0.2.10", True),
+        ("[2001:db8::1]", True),
+        (None, True),
+        ("vhost.example.test:8443", False),
+        ("192.0.2.10:443", False),
+        ("[2001:db8::1]:443", False),
+        ("[not-an-address]", False),
+        ("[fe80::1%eth0]", False),
+        ("[fe80::1%25x?y=1]", False),
+        ("vhost.example.test/path", False),
+        ("vhost.example.test?x=1", False),
+        ("-vhost.example.test", False),
+        ("", False),
+    ],
+)
+def test_a_per_call_host_is_a_plain_host_name(value: str | None, allowed: bool) -> None:
+    from meho_backplane.operations.meta_tools import is_plain_host_name
+
+    assert is_plain_host_name(value) is allowed
+
+
+def test_a_per_call_host_with_a_user_part_is_not_a_plain_host_name() -> None:
+    from meho_backplane.operations.meta_tools import is_plain_host_name
+
+    assert is_plain_host_name("@".join(("someone", "vhost.example.test"))) is False
+
+
+@pytest.mark.parametrize("park_host", ["recorded.invalid", None])
+async def test_the_agents_wait_refuses_a_host_that_is_not_the_recorded_one(
+    monkeypatch: pytest.MonkeyPatch, park_host: str | None
+) -> None:
+    """The agent's call names another host than the request recorded: nothing runs."""
+    target_id = await _persist_target("host-box", fqdn="host-stored.invalid")
+    request = await _park_approved(
+        requester=_make_operator(sub="agent-host-rule"),
+        connector_id="apprestest-1.x",
+        op_id="apprestest.op",
+        params={"name": "same"},
         target_id=target_id,
+        fqdn=park_host,
     )
 
     resumed, seen = await _resume_with_host_spy(
-        monkeypatch, request, {"name": "same-box", "fqdn": "agent-call.invalid"}
+        monkeypatch, request, {"name": "host-box", "fqdn": "other-host.invalid"}
     )
 
-    assert resumed == {"status": "ok"}
-    assert seen == [(target_id, "agent-call.invalid")]
+    assert seen == []
+    assert resumed["status"] == "denied", resumed
+    assert resumed["extras"]["reason_code"] == "not_the_approved_call"
 
 
 @pytest.mark.parametrize("on_the_call_target", [True, False])
@@ -1577,7 +1679,11 @@ async def test_credential_composite_subop_resume_uses_handoff_parent(
 
     requester = _make_operator(sub="agent-credential-composite")
     subop_params = {"value": "test-only-credential-value"}
-    parent = {"op_id": "composite.rotate", "params": {"password": "test-only-parent-value"}}
+    parent = {
+        "op_id": "composite.rotate",
+        "params": {"password": "test-only-parent-value"},
+        "target": None,
+    }
     request = await _park_approved(
         requester=requester,
         connector_id="vault-1.x",
@@ -1585,7 +1691,7 @@ async def test_credential_composite_subop_resume_uses_handoff_parent(
         params=subop_params,
         resume_parent=parent,
     )
-    assert request.resume_parent == {"op_id": "composite.rotate"}
+    assert request.resume_parent == {"op_id": "composite.rotate", "target": None}
     assert request.execution_handle is not None
     seen: list[tuple[dict[str, Any], Any, Any]] = []
 
@@ -1628,7 +1734,7 @@ async def test_credential_composite_subop_resume_uses_handoff_parent(
         assert await fresh.get(ApprovalExecutionPayload, request.execution_handle) is None
         row = await fresh.get(ApprovalRequest, request.id)
         assert row is not None
-        assert row.resume_parent == {"op_id": "composite.rotate"}
+        assert row.resume_parent == {"op_id": "composite.rotate", "target": None}
 
 
 # ---------------------------------------------------------------------------
@@ -1663,13 +1769,21 @@ async def _persist_target(
 
 
 async def _park_composite_subop_on_target(target_id: uuid.UUID) -> ApprovalRequest:
-    """Park an approved composite sub-op that was dispatched against *target_id*."""
+    """Park an approved composite sub-op whose parent ran on *target_id*, as is the step."""
+    from meho_backplane.operations.approval_resume_checks import target_record
+
+    async with get_sessionmaker()() as s:
+        parent_target = await s.get(TargetORM, target_id)
     return await _park_approved(
         requester=_make_operator(sub="agent-composite-target"),
         connector_id="apprestest-1.x",
         op_id="apprestest.sub",
         params={"vm": "vm-1"},
-        resume_parent={"op_id": "apprestest.composite", "params": {"vm": "vm-1"}},
+        resume_parent={
+            "op_id": "apprestest.composite",
+            "params": {"vm": "vm-1"},
+            "target": target_record(parent_target),
+        },
         target_id=target_id,
     )
 

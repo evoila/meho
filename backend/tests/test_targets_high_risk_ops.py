@@ -1009,14 +1009,50 @@ async def test_an_operator_who_is_no_platform_admin_cannot_ask_for_a_take_off() 
     assert await _approval_rows() == []
 
 
-async def test_the_role_in_the_tenant_still_limits_a_platform_admin_on_a_set() -> None:
-    """The set keeps its Admin role floor: only the take-off rule changed."""
+async def test_a_platform_admin_with_the_operator_role_asks_for_a_set_and_it_waits() -> None:
+    """A Platform Admin counts as Admin in every tenant, so the set's role floor lets them ask."""
     row = await _seed("pa-operator-sets")
+    platform_admin = _platform_admin_with_operator_role()
 
-    call = await _ask(_platform_admin_with_operator_role(), _MARK, row.id)
+    asked = await _ask(platform_admin, _MARK, row.id)
+    admins = await _ask(_admin(), _MARK, row.id)
+
+    assert asked["status"] == "awaiting_approval", asked
+    assert admins["status"] == asked["status"], admins
+    askers = sorted(request.principal_sub for request in await _approval_rows())
+    assert askers == ["p-admin", platform_admin.sub]
+    assert await _mark_of(row.id) == (False, None)
+
+
+def _reader(sub: str, *, platform_admin: bool = False) -> Operator:
+    return _login(sub, role=TenantRole.READ_ONLY, platform_admin=platform_admin, web_session=True)
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_a_platform_admin_with_the_reader_role_asks_and_it_waits(op_id: str) -> None:
+    row = await (_marked if op_id == _UNMARK else _seed)(f"pa-reader-asks-{op_id}")
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+    platform_admin = _reader("p-platform-reader", platform_admin=True)
+
+    call = await _ask(platform_admin, op_id, row.id, **params)
+
+    assert call["status"] == "awaiting_approval", call
+    assert [request.principal_sub for request in await _approval_rows()] == [platform_admin.sub]
+    assert await _mark_of(row.id) == ((True, "admin") if op_id == _UNMARK else (False, None))
+
+
+@pytest.mark.parametrize("op_id", [_MARK, _UNMARK])
+async def test_a_reader_who_is_no_platform_admin_is_refused_and_nothing_is_stored(
+    op_id: str,
+) -> None:
+    row = await (_marked if op_id == _UNMARK else _seed)(f"reader-asks-{op_id}")
+    params = {"reason": _REASON} if op_id == _UNMARK else {}
+
+    call = await _ask(_reader("p-reader"), op_id, row.id, **params)
 
     assert call["status"] == "denied", call
     assert await _approval_rows() == []
+    assert await _mark_of(row.id) == ((True, "admin") if op_id == _UNMARK else (False, None))
 
 
 async def test_a_platform_admin_with_the_operator_role_approves_another_persons_set() -> None:

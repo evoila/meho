@@ -4226,6 +4226,7 @@ async def _handle_needs_approval(
     from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError
     from meho_backplane.operations.approval_queue import (
         IdempotencyKeyConflictError,
+        NoPersonWaitsError,
         create_pending_request,
         record_approval_step_event,
         resume_requester_var,
@@ -4408,6 +4409,16 @@ async def _handle_needs_approval(
                 decision="pending",
                 audit_id=request._audit_id,  # type: ignore[attr-defined]
             )
+    except NoPersonWaitsError as exc:
+        return await _audit_denied_and_return(
+            result_denied(op_id, str(exc), duration_ms, reason_code=exc.code),
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
     except IdempotencyKeyConflictError as exc:
         return await _audit_denied_and_return(
             result_idempotency_key_conflict(op_id, exc.request_id, duration_ms),

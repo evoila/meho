@@ -458,7 +458,7 @@ everything of the two operations by itself when it is imported.
 
 | Operation | What it does | Who may ask (a person) | Who approves |
 |---|---|---|---|
-| `targets.mark_high_risk(target_id)` | stores the mark with the source `admin` | Admin | Admin or Platform Admin |
+| `targets.mark_high_risk(target_id)` | stores the mark with the source `admin` | Admin or Platform Admin | Admin or Platform Admin |
 | `targets.unmark_high_risk(target_id, reason)` | takes the stored mark off | Platform Admin | Platform Admin, in the web console |
 
 - Both are registered `destructive`, with a `level_reason`. Every call
@@ -478,10 +478,10 @@ everything of the two operations by itself when it is imported.
   `Operator.effective_tenant_role`, so a Platform Admin counts as Admin in
   every tenant, also with the Operator role group there, and no floor
   limits them.
-- For the take-off the floor also does not limit a Platform Admin who
-  asks (`platform_admin_asks=True`, `asker_floor_denial`). A person who
-  asks for a set needs the Admin role in the tenant, also a Platform
-  Admin.
+- The check of the person who asks reads the same role
+  (`asker_floor_denial`), for both operations. So a Platform Admin whose
+  role group in the tenant is Operators or Readers can ask for a set, and
+  the request waits for approval like an Admin's.
 - The take-off has a requester check (`unmark_requester_refusal`): a
   person who is not a Platform Admin is refused. An agent login, a service
   login and a hosted agent run are not refused there: the call waits.

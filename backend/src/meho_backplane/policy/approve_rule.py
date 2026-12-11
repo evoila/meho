@@ -24,6 +24,12 @@ A stricter entry of the policy file (:mod:`meho_backplane.policy.approvals_part`
 raises the role that is needed (``approve:stricter_level``,
 ``approve:stricter_operation``). It never lowers it.
 
+A stored part of the policy file that cannot be read is neither a stricter
+entry nor "no entry": MEHO cannot tell what it says, so it acts as if the
+part said the strictest thing. Only a Platform Admin may approve, reject or
+turn down (``approve:policy_not_readable``), until a Platform Admin stores
+the policy file again.
+
 A machine login is not a role here: ``_check_reviewer_role`` in
 :mod:`meho_backplane.operations.approval_queue` keeps refusing it.
 """
@@ -42,6 +48,7 @@ from meho_backplane.policy.approvals_part import (
 )
 
 __all__ = [
+    "POLICY_NOT_READABLE_RULE",
     "RELATIONS",
     "ApproveAnswer",
     "Relation",
@@ -50,6 +57,9 @@ __all__ = [
     "roles_in_words",
     "roles_that_may_approve",
 ]
+
+#: The rule of a "no" when a stored part of the policy file cannot be read.
+POLICY_NOT_READABLE_RULE: Final[str] = "approve:policy_not_readable"
 
 Relation = Literal["own", "own_agent", "any_agent", "other_person", "unknown_requester"]
 
@@ -97,6 +107,10 @@ def may_approve(
     role for *level* and the role for ``destructive``, each with the stricter
     entries.
     """
+    if stricter is not None and stricter.not_readable_in:
+        # A Platform Admin passes every stricter entry the part could hold;
+        # everybody else, a Reader too, is refused by this rule.
+        return ApproveAnswer(role == "Platform Admin", POLICY_NOT_READABLE_RULE)
     if role == "Reader":
         return ApproveAnswer(False, "approve:reader_never")
     if level not in LEVELS:

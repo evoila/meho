@@ -12,7 +12,9 @@ The page shows two lists:
   (:func:`~meho_backplane.api.v1.operation_overrides.load_override_rows`,
   which calls :func:`~meho_backplane.operations.op_policy.list_overrides`).
 
-The page changes nothing. It has no form and no save.
+The page changes nothing. It has no form and no save. When a stored part of
+the policy cannot be read, the page says so first: every call waits, only a
+Platform Admin may approve, and a Platform Admin must store the policy again.
 
 The checks, in this order:
 
@@ -30,6 +32,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.api.v1.operation_overrides import load_override_rows
+from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.policy import fixed_rules
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.routes.connectors.operator import resolve_operator_or_403
@@ -55,6 +58,8 @@ async def _policy_page(
             raise
         raise HTTPException(status_code=403, detail=POLICY_NEEDS_ADMIN) from exc
     rows = await load_override_rows(operator, reduced_approval=False)
+    # A stored part that cannot be read: the place in words, else "".
+    not_readable = (await load_approve_policy(operator.tenant_id)).not_readable_in()
     return get_templates().TemplateResponse(
         request,
         "policy/index.html",
@@ -65,6 +70,7 @@ async def _policy_page(
                 for rule_id, sentence in fixed_rules.FIXED_RULES.items()
             ],
             "rows": [row.model_dump() for row in rows],
+            "policy_not_readable": not_readable,
         },
     )
 

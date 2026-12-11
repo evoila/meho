@@ -576,6 +576,15 @@
           </dd>
         </div>
       {% endif %}
+      {#- The per-call host the call named for its target: the run after the
+          approval uses this host. -#}
+      {% set call_host = ((request.proposed_effect or {}).get("call_target") or {}).get("fqdn") %}
+      {% if call_host %}
+        <div class="flex items-baseline justify-between gap-4" data-call-host>
+          <dt class="shrink-0 text-subtle">Host</dt>
+          <dd class="font-mono text-xs [overflow-wrap:anywhere] text-right">{{ call_host }}</dd>
+        </div>
+      {% endif %}
       {#- Parent composite op for a composite-child park (#3353, #3348
           lineage): names the composite that fanned out this governed write,
           so the reviewer sees it is one sub-op of a larger operation. -#}

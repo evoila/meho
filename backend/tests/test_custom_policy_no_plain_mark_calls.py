@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Whole-path runs: with ``CUSTOM_POLICY`` on, the plain mark counts as ``dangerous``.
+"""Whole-path runs of an operation with the plain "always ask" mark.
 
 Each call goes the way a real caller sends it: a signed token on
 ``POST /api/v1/operations/call`` (a person's token, an agent login, a
@@ -9,18 +9,14 @@ service login), or the dispatcher with the login the web console, a hosted
 agent run or MEHO's own code builds. The real gate decides, and the test
 reads the stored request and the audit rows.
 
-* A ``caution`` operation with the plain mark waits for every caller, with
-  the switch on and off. Its request carries the level in force,
-  ``dangerous``. A service login with a standing grant runs it in both.
-* An imported ``safe`` operation with the plain mark still waits.
-* An Operator can no longer approve another person's request for it; an
-  Admin can.
+* A ``caution`` operation with the plain mark waits for every caller. Its
+  request carries the level in force, ``dangerous``. A service login with a
+  standing grant runs it.
 * "Approve each call", "wait when set", a credential call, a change of
   rights, a caller address and a delete keep their wait and their level.
-  A change of the policy waits (its card says the level in force), and a ``destructive``
-  operation gets the same answer in both switch states.
-* When a platform admin turned approval off, the operation stays
-  ``caution`` and runs at once in the web console.
+  A change of the policy waits (its card says the level in force), and a
+  ``destructive`` operation is refused for the console Operator.
+* An approval flag that an earlier release stored as off changes no answer.
 * An admin's override that turns approval on keeps the wait and the level.
 * The call contract, a search hit and ``preview_operation`` show the level
   the gate uses.
@@ -48,7 +44,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalRequest,
     AuditLog,
-    EndpointDescriptor,
     OperationPolicyOverride,
     ServicePrincipalGrant,
 )
@@ -59,19 +54,17 @@ from meho_backplane.operations._search import hybrid_search
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.policy import fixed_rules
 from meho_backplane.targets.resolver import resolve_target
-from tests._confirmed_facts import confirmed_facts
+from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import (
     RUNS,
     TENANT,
     _StubConnector,
-    custom_policy,
     finish,
     seed_target,
     service_client,
     start,
 )
 from tests._oidc_jwt_helpers import APPROVAL_CLIENT_ID, mint_token
-from tests._sandbox_mode_helpers import seed_grant_row
 
 _PRODUCT, _VERSION, _IMPL = "plainmark", "1.0", "plainmark-api"
 _CONNECTOR = "plainmark-api-1.0"
@@ -268,12 +261,10 @@ async def _call_as(caller: str, client: tuple[httpx.AsyncClient, Any]) -> str:
     return await _meho_own_login()
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
 @pytest.mark.parametrize("caller", _CALLERS)
 async def test_each_caller_waits_and_the_request_shows_the_level(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any], caller: str, on: bool
+    client: tuple[httpx.AsyncClient, Any], caller: str
 ) -> None:
-    custom_policy(monkeypatch, on=on)
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
 
@@ -281,11 +272,9 @@ async def test_each_caller_waits_and_the_request_shows_the_level(
     await _waits_at_level(await _call_as(caller, client), "dangerous")
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
-async def test_a_service_login_with_a_grant_runs_it_in_both_states(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any], on: bool
+async def test_a_service_login_with_a_grant_runs_it(
+    client: tuple[httpx.AsyncClient, Any],
 ) -> None:
-    custom_policy(monkeypatch, on=on)
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
     await seed_grant_row(
@@ -299,37 +288,6 @@ async def test_a_service_login_with_a_grant_runs_it_in_both_states(
 
     assert await _rest(client, kind="service", sub="svc-granted") == "ok"
     assert RUNS == [{}]
-
-
-async def test_an_imported_safe_op_with_the_plain_mark_still_waits(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any]
-) -> None:
-    custom_policy(monkeypatch, on=True)
-    await seed_target(_TARGET, _PRODUCT, _VERSION)
-    op_id = "POST:/api/widgets/{id}/tune"
-    async with get_sessionmaker()() as session, session.begin():
-        session.add(
-            EndpointDescriptor(
-                product=_PRODUCT,
-                version=_VERSION,
-                impl_id=_IMPL,
-                op_id=op_id,
-                method="POST",
-                path="/api/widgets/{id}/tune",
-                source_kind="ingested",
-                safety_level="safe",
-                requires_approval=True,
-                parameter_schema={"type": "object"},
-                tags=[],
-                tenant_id=None,
-                # A person confirmed its facts, so the call does not wait for that.
-                **confirmed_facts("POST"),
-            )
-        )
-
-    await _waits_at_level(
-        await _rest(client, kind=None, sub="person-token", op_id=op_id), "dangerous"
-    )
 
 
 # --- Who may approve ----------------------------------------------------------------
@@ -355,11 +313,7 @@ async def _approve(client: tuple[httpx.AsyncClient, Any], request_id: Any, role:
 # --- Marks with a reason, and the two edits of today ------------------------------------
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
-async def test_approve_each_call_behaves_as_with_the_switch_off(
-    monkeypatch: pytest.MonkeyPatch, client: tuple[httpx.AsyncClient, Any], on: bool
-) -> None:
-    custom_policy(monkeypatch, on=on)
+async def test_approve_each_call_waits_at_the_level_in_force() -> None:
     op_classes.declare_per_call_approval([_OP])
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
@@ -367,10 +321,7 @@ async def test_approve_each_call_behaves_as_with_the_switch_off(
     await _waits_at_level(await _console(), "dangerous")
 
 
-async def test_wait_when_set_still_waits_when_the_param_is_set(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    custom_policy(monkeypatch, on=True)
+async def test_wait_when_set_still_waits_when_the_param_is_set() -> None:
     op_classes.declare_wait_when_set(_OP, ["force"])
     await _register(mark=False)
     await seed_target(_TARGET, _PRODUCT, _VERSION)
@@ -407,7 +358,6 @@ _ADDRESS_SCHEMA = {
 async def test_a_mark_with_a_reason_keeps_its_wait_and_its_level(
     monkeypatch: pytest.MonkeyPatch, op_id: str, extra: dict[str, Any]
 ) -> None:
-    custom_policy(monkeypatch, on=True)
     if extra.pop("credential", False):
         op_classes.declare_credential_capable([op_id])
     if extra.pop("rights_change", False):
@@ -431,11 +381,9 @@ async def _denied(status: str, op_id: str) -> None:
     assert [r.payload["result_status"] for r in rows] == ["denied"]
 
 
-@pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
 async def test_a_policy_change_with_the_plain_mark_waits(
-    monkeypatch: pytest.MonkeyPatch, on: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    custom_policy(monkeypatch, on=on)
     op_id = "plainmark.widget.set_policy"
     monkeypatch.setattr(grant_approval, "_RIGHTS_CHANGE_OPS", {op_id})
     monkeypatch.setattr(fixed_rules, "POLICY_CHANGE_OPS", frozenset({op_id}))
@@ -445,12 +393,8 @@ async def test_a_policy_change_with_the_plain_mark_waits(
     await _waits_at_level(await _console(op_id), "dangerous")
 
 
-@pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
-async def test_a_destructive_operation_with_the_plain_mark_gets_the_same_answer(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
-    """The console Operator is refused in both switch states, and nothing runs."""
-    custom_policy(monkeypatch, on=on)
+async def test_a_destructive_operation_with_the_plain_mark_gets_the_same_answer() -> None:
+    """The console Operator is refused, and nothing runs."""
     op_id = "plainmark.widget.erase"
     await _register(op_id, level="destructive")
     await seed_target(_TARGET, _PRODUCT, _VERSION)
@@ -474,11 +418,8 @@ async def _override(*, tenant_id: uuid.UUID | None, requires_approval: bool) -> 
         )
 
 
-async def test_a_stored_approval_off_of_an_earlier_release_changes_no_answer(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_a_stored_approval_off_of_an_earlier_release_changes_no_answer() -> None:
     """The gate reads no "approval off": the operation keeps the approval mark of its code."""
-    custom_policy(monkeypatch, on=True)
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
     await _override(tenant_id=None, requires_approval=False)
@@ -488,10 +429,7 @@ async def test_a_stored_approval_off_of_an_earlier_release_changes_no_answer(
     assert len(await _requests()) == 1
 
 
-async def test_an_admin_s_override_with_approval_on_keeps_waiting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    custom_policy(monkeypatch, on=True)
+async def test_an_admin_s_override_with_approval_on_keeps_waiting() -> None:
     await _register(mark=False)
     await seed_target(_TARGET, _PRODUCT, _VERSION)
     await _override(tenant_id=TENANT, requires_approval=True)
@@ -513,14 +451,10 @@ async def _contract() -> Any:
     )
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
-async def test_contract_search_and_preview_show_the_level_the_gate_uses(
-    monkeypatch: pytest.MonkeyPatch, on: bool
-) -> None:
-    custom_policy(monkeypatch, on=on)
+async def test_contract_search_and_preview_show_the_level_the_gate_uses() -> None:
     await _register()
     await seed_target(_TARGET, _PRODUCT, _VERSION)
-    level = "dangerous" if on else "caution"
+    level = "caution"
 
     assert (await _contract()).safety_level == level
     async with get_sessionmaker()() as session:

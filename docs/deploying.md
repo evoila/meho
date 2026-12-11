@@ -895,15 +895,15 @@ each lives inline in
   Applied to **both** the backplane container and the migration container
   (the migration Job, or the `migrate` init container with the built-in
   PostgreSQL).
-- **`sandboxMode.*`** — only for an instance that holds disposable test
-  systems ([decision](decisions/sandbox-mode.md)). Both are read at
-  boot only; no request can change them.
-  - `sandboxMode.enabled` → `MEHO_SANDBOX_MODE` (default `false`). Turns
-    sandbox mode on. Fixed for the life of the database: MEHO stores the
-    mode at the first start and refuses to start when the stored mode
-    differs.
-  - `sandboxMode.confirmHost` → `MEHO_SANDBOX_MODE_CONFIRM`. Must equal
-    `ingress.host`, and that host needs a part that is exactly `sandbox`.
+- **`config.yoloMode.*`** — test mode, only for a test install. Off by
+  default. A test install sets both keys:
+  - `config.yoloMode.enabled` → `YOLO_MODE` (default `false`). Turns test
+    mode on.
+  - `config.yoloMode.robotSub` → `YOLO_MODE_ROBOT_SUB`. The `sub` of the
+    one robot login that approves waiting requests. MEHO refuses to start
+    when test mode is on and this value is empty.
+
+  See [test mode](codebase/test-mode.md).
 
 ## In-cluster webhook senders
 

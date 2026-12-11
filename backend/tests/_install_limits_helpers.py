@@ -67,7 +67,6 @@ TENANT_SENTENCE = (
 
 @pytest.fixture(name="switch_on")
 def switch_on_fixture(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
     get_settings.cache_clear()
     yield

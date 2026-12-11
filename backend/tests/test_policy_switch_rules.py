@@ -5,8 +5,9 @@
 
 * ``meho policy explain`` says "refused" where the real call is refused for
   who asks: an agent login, a hosted agent run and a service login that ask
-  for a change of the policy or a sign-out of every tool. ``policy.op_edit``
-  and ``policy.op_remove_override`` are registered too.
+  for a change of the policy or a sign-out of every tool, with and without
+  a grant. ``policy.op_edit`` and ``policy.op_remove_override`` are
+  registered on every install and are checked too.
 * An "approval on" edit of one operation is stored as a raise to
   ``destructive``, for an operation that declares all its facts and for an
   imported one. After it no call of the operation runs with no person: the
@@ -25,7 +26,13 @@ from sqlalchemy import select
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, PermissionVerdict
+from meho_backplane.db.models import (
+    AgentPermission,
+    EndpointDescriptor,
+    OperationPolicyOverride,
+    PermissionVerdict,
+    ServicePrincipalGrant,
+)
 from meho_backplane.operations._lookup import lookup_descriptor
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.ingest import ReviewService
@@ -34,7 +41,6 @@ from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.policy.explain import CallQuestion, explain_call
 from meho_backplane.policy.stamp import take_rule
 from meho_backplane.policy.store import connector_id_of
-from meho_backplane.settings import get_settings
 from tests._confirmed_facts import confirmed_facts
 from tests._hard_to_undo_helpers import (
     TENANT,
@@ -63,6 +69,10 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     finish()
 
 
+#: The five kinds of machine caller of the role cases. Each has the Operator role.
+_MACHINE_CALLERS = ("agent", "agent_with_grant", "hosted", "service", "service_with_grant")
+
+
 def _asker(kind: str) -> Operator:
     """An Operator: an agent login, a service login, or the person of a hosted agent run."""
     base: dict[str, Any] = {
@@ -72,21 +82,50 @@ def _asker(kind: str) -> Operator:
         "tenant_role": TenantRole.OPERATOR,
         "token_checked": True,
     }
-    if kind == "agent":
+    if kind.startswith("agent"):
         return Operator(**base, principal_kind=PrincipalKind.AGENT, client_id="agent:explain")
-    if kind == "service":
+    if kind.startswith("service"):
         return Operator(**base, principal_kind=PrincipalKind.SERVICE, client_id="svc-explain")
     return Operator(**base, web_session=True)
 
 
+async def _give_a_grant(kind: str, asker: Operator, row: EndpointDescriptor) -> None:
+    """A standing grant for a service login, an agent grant for an agent login, for *row*."""
+    async with get_sessionmaker()() as session, session.begin():
+        if kind == "service_with_grant":
+            session.add(
+                ServicePrincipalGrant(
+                    tenant_id=TENANT,
+                    principal_sub=asker.sub,
+                    op_id=row.op_id,
+                    connector_id=connector_id_of(row),
+                    target_id=None,
+                    reason="test: the role cases",
+                    created_by_sub="test-admin",
+                )
+            )
+        if kind == "agent_with_grant":
+            session.add(
+                AgentPermission(
+                    tenant_id=TENANT,
+                    principal_sub=asker.sub,
+                    op_pattern=row.op_id,
+                    verdict=PermissionVerdict.AUTO_EXECUTE,
+                    created_by_sub="test-admin",
+                )
+            )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["agent", "service", "hosted"])
-async def test_explain_says_refused_where_the_call_is_refused_for_who_asks(
-    monkeypatch: pytest.MonkeyPatch, kind: str
-) -> None:
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings.cache_clear()
+@pytest.mark.parametrize("kind", _MACHINE_CALLERS)
+async def test_explain_says_refused_where_the_call_is_refused_for_who_asks(kind: str) -> None:
+    """The role cases: five kinds of machine caller ask for an operation only a person calls.
+
+    ``policy.apply``, ``policy.classify`` and ``tools.sign_out`` with the five
+    callers are the 15 cases; the two edit operations are checked the same
+    way. No grant changes the answer. The gate refuses, and explain gives
+    the same answer with the same reason.
+    """
     clear_typed_op_snapshot()
     try:
         rows = await register_all_descriptors()
@@ -97,8 +136,10 @@ async def test_explain_says_refused_where_the_call_is_refused_for_who_asks(
 
     for op_id in _REFUSED_FOR_WHO_ASKS:
         row = by_op[op_id]
+        asker = _asker(kind)
+        await _give_a_grant(kind, asker, row)
         question = CallQuestion(
-            asker=_asker(kind), me=True, connector_id=connector_id_of(row), op_id=op_id
+            asker=asker, me=True, connector_id=connector_id_of(row), op_id=op_id
         )
         descriptor = await lookup_descriptor(
             tenant_id=TENANT,
@@ -111,8 +152,8 @@ async def test_explain_says_refused_where_the_call_is_refused_for_who_asks(
         if kind == "hosted":
             with actor_delegation("agent:explain"):
                 answer = await explain_call(question)
-                verdict, _ = await policy_gate(
-                    operator=question.asker,
+                verdict, reason = await policy_gate(
+                    operator=asker,
                     descriptor=descriptor,
                     target=None,
                     connector_id=question.connector_id,
@@ -120,8 +161,8 @@ async def test_explain_says_refused_where_the_call_is_refused_for_who_asks(
                 )
         else:
             answer = await explain_call(question)
-            verdict, _ = await policy_gate(
-                operator=question.asker,
+            verdict, reason = await policy_gate(
+                operator=asker,
                 descriptor=descriptor,
                 target=None,
                 connector_id=question.connector_id,
@@ -132,6 +173,9 @@ async def test_explain_says_refused_where_the_call_is_refused_for_who_asks(
         stamp = take_rule()
         assert stamp is not None and stamp.label() == "gate:requester_check", (op_id, kind)
         assert answer.answer == "deny", (op_id, kind, answer.today)
+        assert reason and "person" in reason, (op_id, kind, reason)
+        assert answer.today.verdict == "deny", (op_id, kind, answer.today)
+        assert answer.today.reason == reason, (op_id, kind, answer.today)
 
 
 async def _imported_row() -> None:

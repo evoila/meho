@@ -186,21 +186,15 @@ def _no_limits(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("custom_policy", [False, True], ids=["switch-off", "switch-on"])
 async def test_unexpected_verdict_denial_stores_its_audit_row(
     stub_dispatch_seams: dict[str, AsyncMock],
     monkeypatch: pytest.MonkeyPatch,
-    custom_policy: bool,
 ) -> None:
-    """The fail-closed deny for a verdict the gate should never return (#4669).
+    """The fail-closed deny for a verdict the gate should never return.
 
     The real audit writer stores the row in the migrated test database. The
-    table takes only the three known verdicts, so the row says ``deny``. With
-    ``CUSTOM_POLICY`` on too: the unknown verdict counts as ``deny`` for the
-    row's rule.
+    table takes only the three known verdicts, so the row says ``deny``.
     """
-    monkeypatch.setenv("CUSTOM_POLICY", "true" if custom_policy else "false")
-    get_settings.cache_clear()
     _no_limits(monkeypatch)
     monkeypatch.setattr(dispatcher, "audit_safe", audit_safe)
     stub_dispatch_seams["gate"].return_value = (SimpleNamespace(value="weird"), None)

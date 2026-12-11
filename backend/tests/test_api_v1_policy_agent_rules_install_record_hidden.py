@@ -3,7 +3,7 @@
 
 """No view shows the install value recorded on a tenant import's card.
 
-With ``CUSTOM_POLICY`` on, the stored card of a tenant import records the
+The stored card of a tenant import records the
 hash of the install's ``limits`` and ``classifications``
 (``planned_with_install_limits``). Only the run reads it, from the stored
 card. No reader gets it in any view: the REST approvals answers (get and

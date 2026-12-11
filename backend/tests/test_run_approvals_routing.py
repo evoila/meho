@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Run approvals use approver routing too (``POLICY_APPROVER_ROUTING``).
+"""A routing entry of a stored policy file does not change who approves a run approval.
 
-A run approval lists many operations. With the switch on, each entry is
-routed like a single request, at the moment a person approves the list.
+A run approval lists many operations. The one approve rule decides who may
+approve the list. The ``routing`` section of a policy file is only stored.
 """
 
 from __future__ import annotations
@@ -20,7 +20,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import TenantPolicy
 from meho_backplane.operations.run_approval_schemas import RunApprovalCreate, RunApprovalEntry
 from meho_backplane.operations.run_approvals import RunApprovalService
-from meho_backplane.settings import get_settings
 from tests.test_run_approvals import (
     _CONNECTOR,
     _RUN,
@@ -57,16 +56,8 @@ async def _request_list() -> uuid.UUID:
     return read.id
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true" if on else "false")
-    get_settings.cache_clear()
-
-
 @pytest.mark.asyncio
-async def test_with_the_switch_off_the_list_keeps_todays_rule(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, False)
+async def test_a_stored_routing_entry_keeps_todays_rule() -> None:
     await _store_policy(_CAUTION_TO_ADMINS)
     approval_id = await _request_list()
 

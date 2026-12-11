@@ -221,39 +221,25 @@ def classify_subop_grantability(op_id: str) -> SubopGrantability:
     — the exact rule ``ServicePrincipalGrantService.create`` refuses on — so
     an un-grantable rollback / delete leg is flagged on the discovery surface
     identically to how it would be refused at grant-create time. Op-id only
-    here (no descriptor lookup): a configured pattern or a vendor delete
+    here (no descriptor lookup): a name pattern of the built-in list
+    (:data:`~meho_backplane.delete_names.STANDING_GRANT_DELETE_PATTERNS`)
+    or a vendor delete
     action name such as ``POST:/VirtualMachine/{moId}/Destroy_Task`` (#4632).
     A child that reads, writes or makes a credential is never grantable
     either (:func:`~meho_backplane.operations.service_grants.credential_grant_reason`,
-    by op id: a step has no stored row). The one exception is in sandbox
-    mode, for a child a connector marked with
-    :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`: a
-    delete grant covers it, so it is grantable there.
-    The caller layers a best-effort descriptor ``safety_level`` on top. On
-    an instance in sandbox mode (#4622) a delete-shaped child is grantable
-    (with a delete grant, made in the web console), so it is not flagged.
+    by op id: a step has no stored row).
+    The caller layers a best-effort descriptor ``safety_level`` on top.
     """
+    from meho_backplane.delete_names import STANDING_GRANT_DELETE_PATTERNS
     from meho_backplane.operations.service_grants import (
-        _sandbox_delete_exception,
         credential_grant_reason,
         delete_shaped_refusal_reason,
     )
-    from meho_backplane.sandbox_mode import sandbox_mode_active
-    from meho_backplane.settings import get_settings
 
     credential = credential_grant_reason(op_id)
     if credential is not None:
-        if _sandbox_delete_exception(op_id, None, None):
-            # A delete grant, made in the web console, covers this step.
-            return SubopGrantability(op_id=op_id, grantable=True, ungrantable_reason=None)
         return SubopGrantability(op_id=op_id, grantable=False, ungrantable_reason=credential)
-    reason = delete_shaped_refusal_reason(
-        op_id, get_settings().service_grant_delete_shaped_patterns
-    )
-    if reason is not None and sandbox_mode_active():
-        # #4622: on a sandbox instance a delete step takes a delete grant,
-        # made in the web console. The step is grantable there.
-        return SubopGrantability(op_id=op_id, grantable=True, ungrantable_reason=None)
+    reason = delete_shaped_refusal_reason(op_id, STANDING_GRANT_DELETE_PATTERNS)
     return SubopGrantability(op_id=op_id, grantable=reason is None, ungrantable_reason=reason)
 
 

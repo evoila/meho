@@ -374,7 +374,7 @@ async def test_a_keycloak_write_in_a_protected_realm_waits_for_a_person(
 
 @pytest.mark.asyncio
 async def test_the_import_card_names_a_keycloak_write_that_starts_to_run_in_an_ordinary_realm(
-    keycloak: None, monkeypatch: pytest.MonkeyPatch
+    keycloak: None,
 ) -> None:
     """The install limit at ``dangerous`` and a tenant file whose rule lets a token run it.
 
@@ -384,8 +384,6 @@ async def test_the_import_card_names_a_keycloak_write_that_starts_to_run_in_an_o
     call in ``master`` waits under ``model:protected_realm_waits``.
     """
     del keycloak
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
     files = _POLICIES[_AGENTS_UP_TO_DANGEROUS]
     assert files is not None
     install, tenant = files

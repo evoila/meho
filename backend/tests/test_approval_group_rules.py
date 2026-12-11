@@ -12,7 +12,7 @@ These tests check the code against them on the service layer and over REST:
   only by the groups the decision record names; everyone else gets 403;
 * a lower-risk change keeps the reviewer rule (#3243);
 * a machine principal never approves, also with the self-approval flag;
-* the emergency switch still covers only ``safe`` and ``caution`` changes;
+* an Operator approves their own ``safe`` or ``caution`` change;
 * the audit row and the step event say whether it was a self-approval and
   which rule allowed it.
 """
@@ -40,7 +40,6 @@ from meho_backplane.operations.approval_queue import (
     create_pending_request,
     record_approval_step_event,
 )
-from meho_backplane.settings import get_settings
 from tests._oidc_jwt_helpers import APPROVAL_CLIENT_ID, mint_token
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _TENANT_A,
@@ -128,11 +127,6 @@ async def _decision_payload(request_id: uuid.UUID) -> dict[str, Any]:
     raise AssertionError("no approval.decision audit row")
 
 
-def _break_glass_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
-
-
 # ---------------------------------------------------------------------------
 # Own change
 # ---------------------------------------------------------------------------
@@ -179,10 +173,7 @@ async def test_the_step_event_of_a_self_approval_carries_the_same_fields() -> No
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("level", _LOW_RISK)
-async def test_the_emergency_switch_still_covers_safe_and_caution(
-    level: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _break_glass_on(monkeypatch)
+async def test_an_operator_approves_their_own_safe_or_caution_change(level: str) -> None:
     request_id = await _park(level)
 
     await _approve(request_id, _person(_REQUESTER))

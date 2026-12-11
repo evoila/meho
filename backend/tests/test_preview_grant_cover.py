@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``preview_operation`` says whether a live grant runs the call at once (#5492).
+"""``preview_operation`` says whether a live grant runs the call at once.
 
 The operation under test is a synthetic ``destructive`` delete that the test
 declares itself: a small connector, a multi-step op that waits for approval,
@@ -9,10 +9,9 @@ a preview builder that states the blast radius, and three listed steps (one
 read, one delete, one plain write). It runs on the migrated SQLite engine
 with the embedding stub.
 
-* Since release 0.50 no grant covers a ``destructive`` call, and MEHO makes
-  no delete grant: the preview says the call waits, with or without one.
+* No grant covers a ``destructive`` call, and MEHO makes no delete grant:
+  the preview says the call waits, with or without a stored grant row.
 * The preview uses no grant: no grant-use row, no auto-approval event.
-* With sandbox mode off, a ``destructive`` operation keeps its answer.
 * The step check: reads are skipped, a denied step denies, an operation
   with no listed steps is not changed.
 """
@@ -36,6 +35,7 @@ from meho_backplane.db.models import (
     ApprovalRequest,
     EventOutbox,
     PermissionVerdict,
+    SandboxDeleteGrant,
     ServicePrincipalGrant,
 )
 from meho_backplane.operations import _preview_steps, reset_dispatcher_caches
@@ -48,15 +48,8 @@ from meho_backplane.operations.governed_subops import (
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.settings import get_settings
+from tests._grant_rows import grant_use_rows, seed_grant_row, soon
 from tests._oidc_jwt_helpers import DEFAULT_TENANT_ID
-from tests._sandbox_mode_helpers import (
-    grant_use_rows,
-    seed_delete_grant,
-    seed_grant_row,
-    soon,
-    turn_sandbox_mode_off,
-    turn_sandbox_mode_on,
-)
 from tests._step_lists import own_step_lists
 from tests._targets_helpers import _insert_target
 
@@ -130,7 +123,6 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -207,9 +199,17 @@ async def _ready(stub_embedding_service: AsyncMock) -> None:
 
 
 async def _grant_op_and_steps() -> uuid.UUID:
-    """Grants for the op and each listed write step; returns the op's grant."""
-    op_grant = await seed_delete_grant(op_id=_OP_ID, **_GRANT_FIELDS)
-    await seed_delete_grant(op_id=_DELETE_STEP, **_GRANT_FIELDS)
+    """Stored grant rows for the op and each listed write step; returns the op's row.
+
+    The op and the delete step get a row in the old delete-grant table. No
+    code reads that table for a call.
+    """
+    op_grant = await seed_grant_row(
+        model=SandboxDeleteGrant, op_id=_OP_ID, expires_at=soon(), **_GRANT_FIELDS
+    )
+    await seed_grant_row(
+        model=SandboxDeleteGrant, op_id=_DELETE_STEP, expires_at=soon(), **_GRANT_FIELDS
+    )
     await seed_grant_row(model=ServicePrincipalGrant, op_id=_WRITE_STEP, **_GRANT_FIELDS)
     return op_grant
 
@@ -228,10 +228,7 @@ async def _auto_approved_events() -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_no_grant_previews_that_the_call_waits(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
+async def test_no_grant_previews_that_the_call_waits(stub_embedding_service: AsyncMock) -> None:
     await _ready(stub_embedding_service)
 
     preview = await preview_operation(_service(), _ARGS)
@@ -241,28 +238,10 @@ async def test_no_grant_previews_that_the_call_waits(
     assert await grant_use_rows() == []
 
 
-@pytest.mark.parametrize("revoked", [False, True])
 @pytest.mark.asyncio
-async def test_expired_or_revoked_grant_does_not_read_as_covered(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch, revoked: bool
+async def test_stored_grant_rows_keep_the_destructive_answer(
+    stub_embedding_service: AsyncMock,
 ) -> None:
-    turn_sandbox_mode_on(monkeypatch)
-    await _ready(stub_embedding_service)
-    if revoked:
-        await seed_delete_grant(op_id=_OP_ID, revoked_at=soon(-1), **_GRANT_FIELDS)
-    else:
-        await seed_delete_grant(op_id=_OP_ID, expires_at=soon(-1), **_GRANT_FIELDS)
-
-    preview = await preview_operation(_service(), _ARGS)
-
-    assert preview["policy_verdict"] == "needs-approval"
-
-
-@pytest.mark.asyncio
-async def test_mode_off_keeps_the_destructive_answer(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    turn_sandbox_mode_off(monkeypatch)
     await _ready(stub_embedding_service)
     await _grant_op_and_steps()
 

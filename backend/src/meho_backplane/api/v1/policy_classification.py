@@ -4,8 +4,9 @@
 """REST routes to read and edit the classification of operations.
 
 A tenant admin gives connectors, operation groups and operations a
-category, labels and the "always wait" mark (see
-``docs/codebase/policy-classification.md``). The routes:
+category and labels (see ``docs/codebase/policy-classification.md``). The
+stored "always wait" mark of an entry decides nothing; the routes take it
+off, and refuse a new one. The routes:
 
 * ``GET /api/v1/policy/classification`` -- the taxonomy and the stored
   entries that apply to the caller's tenant.
@@ -39,13 +40,16 @@ from meho_backplane.auth.rbac import require_role
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.policy.bulk import (
     ClassificationEditError,
-    ClassificationOffError,
     one_thing_refusal,
     preview_classification_edit,
     request_classification_edit,
 )
 from meho_backplane.policy.classification import label_text_ok
-from meho_backplane.policy.store import ClassificationEdit, load_classification
+from meho_backplane.policy.store import (
+    ALWAYS_WAIT_FIELD_TEXT,
+    ClassificationEdit,
+    load_classification,
+)
 
 __all__ = [
     "CLASSIFICATION_PATCH_RESPONSES",
@@ -75,6 +79,15 @@ _LABELS_FIELD = Field(
     default=None,
     max_length=32,
     description="Free key=value text. Replaces the labels of this entry.",
+)
+_ALWAYS_WAIT_FIELD = Field(default=None, description=ALWAYS_WAIT_FIELD_TEXT)
+_RISK_FIELD = Field(
+    default=None,
+    max_length=32,
+    description=(
+        "Always refused: a classification entry sets no risk level. Use a raise of "
+        "the operation's level instead."
+    ),
 )
 
 
@@ -111,14 +124,9 @@ class ClassificationEditBody(BaseModel):
     match: ClassificationMatch
     category: str | None = _CATEGORY_FIELD
     labels: dict[str, str] | None = _LABELS_FIELD
-    always_wait: bool | None = Field(
-        default=None,
-        description=(
-            "true: every call of a matched operation waits for approval. false: back to "
-            "the operation's own value, never below it. false is refused when the "
-            "install's policy makes a matched operation always wait."
-        ),
-    )
+    always_wait: bool | None = _ALWAYS_WAIT_FIELD
+
+    risk: str | None = _RISK_FIELD
 
     def to_edit(self) -> ClassificationEdit:
         """The edit this body asks for."""
@@ -127,6 +135,7 @@ class ClassificationEditBody(BaseModel):
             category=self.category,
             labels=self.labels,
             always_wait=self.always_wait,
+            risk=self.risk,
         )
 
 
@@ -137,7 +146,8 @@ class ConnectorClassificationBody(BaseModel):
 
     category: str | None = _CATEGORY_FIELD
     labels: dict[str, str] | None = _LABELS_FIELD
-    always_wait: bool | None = None
+    always_wait: bool | None = _ALWAYS_WAIT_FIELD
+    risk: str | None = _RISK_FIELD
 
 
 class ClassificationInForce(BaseModel):
@@ -227,13 +237,6 @@ class ClassificationListResponse(BaseModel):
     entries: list[ClassificationEntryOut]
 
 
-def _off_409() -> HTTPException:
-    return HTTPException(
-        status_code=http_status.HTTP_409_CONFLICT,
-        detail=f"classification_off: {ClassificationOffError()}",
-    )
-
-
 def _refused_400(exc: ClassificationEditError) -> HTTPException:
     return HTTPException(
         status_code=http_status.HTTP_400_BAD_REQUEST,
@@ -251,12 +254,10 @@ async def classification_request_response(
 
     ``202`` with the approval request id when it waits (the normal case),
     ``403`` when the call is refused (for example a missing role), ``400``
-    for a refused edit or a call error, ``409`` when classification is off.
+    for a refused edit or a call error.
     """
     try:
         result = await request_classification_edit(operator, edit)
-    except ClassificationOffError as exc:
-        raise _off_409() from exc
     except ClassificationEditError as exc:
         raise _refused_400(exc) from exc
     status = str(result.get("status"))
@@ -364,8 +365,6 @@ async def preview_classification(
     """Dry run of one edit: every matched operation, before and after. Writes nothing."""
     try:
         preview = await preview_classification_edit(operator, body.to_edit())
-    except ClassificationOffError as exc:
-        raise _off_409() from exc
     except ClassificationEditError as exc:
         raise _refused_400(exc) from exc
     return ClassificationPreviewResponse.model_validate(preview.to_dict())
@@ -408,9 +407,10 @@ async def classify_connector(
     body: ConnectorClassificationBody,
     operator: Operator = _require_admin,
 ) -> JSONResponse:
-    """Ask to set the category, labels or "always wait" of one whole connector.
+    """Ask to set the category or labels of one whole connector.
 
     Its groups and operations take these values unless they have their own.
+    A new "always wait" mark is refused: it decides nothing.
     Waits until a tenant admin approves it in the web console. A connector id with
     ``*``, ``?`` or ``[`` is refused with ``400``: this route edits one
     connector, never a pattern.
@@ -421,5 +421,6 @@ async def classify_connector(
         category=body.category,
         labels=body.labels,
         always_wait=body.always_wait,
+        risk=body.risk,
     )
     return await classification_request_response(operator, edit)

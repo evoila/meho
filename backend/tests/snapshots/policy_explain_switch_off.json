@@ -34,6 +34,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.caution",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -78,6 +84,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -122,6 +134,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -201,6 +219,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -280,6 +304,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -324,6 +354,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -403,6 +439,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -447,6 +489,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.caution",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -491,6 +539,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -535,6 +589,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": false,
+      "token_reason": "You cannot approve your own destructive change (rule approve:operator_up_to_dangerous). Only an Admin or a Platform Admin may approve it. They find it on the Approvals page of the web interface.",
+      "web": false,
+      "web_reason": "You cannot approve your own destructive change (rule approve:operator_up_to_dangerous). Only an Admin or a Platform Admin may approve it. They find it on the Approvals page of the web interface."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -614,6 +674,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -693,6 +759,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -737,6 +809,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": false,
+      "token_reason": "You cannot approve your own destructive change (rule approve:operator_up_to_dangerous). Only an Admin or a Platform Admin may approve it. They find it on the Approvals page of the web interface.",
+      "web": false,
+      "web_reason": "You cannot approve your own destructive change (rule approve:operator_up_to_dangerous). Only an Admin or a Platform Admin may approve it. They find it on the Approvals page of the web interface."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -816,6 +894,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -860,6 +944,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.caution",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -904,6 +994,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -948,6 +1044,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1027,6 +1129,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1106,6 +1214,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1150,6 +1264,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1229,6 +1349,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1272,6 +1398,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.caution",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1315,6 +1447,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1359,6 +1497,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1437,6 +1581,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1481,6 +1631,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.caution",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1525,6 +1681,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1569,6 +1731,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:admin_all). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1613,6 +1781,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.caution",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1657,6 +1831,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1701,6 +1881,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": true,
+      "token_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval.",
+      "web": true,
+      "web_reason": "This is your own change. You may approve it (rule approve:operator_up_to_dangerous). The audit log records it as a self-approval."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1744,6 +1930,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.caution",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1787,6 +1979,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.dangerous",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1831,6 +2029,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.destructive",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,
@@ -1909,6 +2113,12 @@
       "connector_resolution"
     ],
     "op_id": "demo.vm.safe-marked",
+    "own_approval": {
+      "token": false,
+      "token_reason": "Only a person can approve. AI tools and other machine logins never approve.",
+      "web": false,
+      "web_reason": "Only a person can approve. AI tools and other machine logins never approve."
+    },
     "request": null,
     "status": "ok",
     "target": null,

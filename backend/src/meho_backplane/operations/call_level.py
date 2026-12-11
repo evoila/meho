@@ -405,8 +405,6 @@ async def call_level(
     )
     if is_open_row(row) and _open_row_floor(descriptor, machine=machine):
         answer = _at_least(answer, "dangerous", "open_row_floor")
-    if getattr(descriptor, "delete_call_reason", None) is not None:
-        answer = _at_least(answer, "dangerous", "delete_call")
     if _credential_call(descriptor, params):
         level = answer.level if answer.level == "destructive" else "dangerous"
         answer = LevelInForce(level, (*answer.reasons, "credential_call"), True)

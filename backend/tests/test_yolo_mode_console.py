@@ -327,8 +327,6 @@ def test_robot_approves_its_own_change_of_rights_with_no_sign_in(
     monkeypatch: pytest.MonkeyPatch, op_id: str
 ) -> None:
     """Its own change of rights or of the policy: no sign-in, the robot mark."""
-    if op_id == "policy.apply":  # a true import: the import is on
-        monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     _turn_on(monkeypatch)
     rid = _rights_change(_ROBOT_SUB, op_id)
 

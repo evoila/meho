@@ -1198,7 +1198,6 @@ async def _gate_subop(
     )
     from meho_backplane.operations.run_step_rules import highest_level, run_step_wait_reason
     from meho_backplane.operations.secondary_target_policy import act_binding, run_step_caller
-    from meho_backplane.operations.service_grants import _sandbox_delete_exception
     from meho_backplane.operations.step_level import step_check
     from meho_backplane.policy.stamp import take_rule
 
@@ -1249,8 +1248,8 @@ async def _gate_subop(
         )
 
     # The one check of a step: an in-memory descriptor with the step's
-    # declared governance (never added to a session), the override rows and
-    # the classification of the step's operation, the rules of the params,
+    # declared governance (never added to a session), the override rows of
+    # the step's operation, the rules of the params,
     # the rows the step rule reads and the level in force. The level in
     # force of the parent operation counts the step with the same function,
     # so its approval card shows the level this gate checks. The step is
@@ -1299,26 +1298,20 @@ async def _gate_subop(
     if cleared:
         # The approved step is checked again, as a single call is: its risk
         # level now against its card, and the rights of who asked, with the
-        # step's params (:mod:`.approved_run_rights`). With CUSTOM_POLICY on,
-        # the stored level of the step's operation counts too
-        # (``step_rule_rows``), as for a child call; with it off nothing more
-        # is read.
+        # step's params (:mod:`.approved_run_rights`).
         step_refusal = await approved_step_refusal_now(
             requester=judged,
             act=judged_act,
             descriptor=descriptor,
             connector_id=connector_id,
             target=target,
-            level_rows=rule_rows,
             params=params,
+            level=step_level,
         )
         if step_refusal is None:
             return _GoAhead.PERSON
         return await _refuse_step(step_refusal.text, step_refusal.code)
 
-    # #4622: the step's params reach the gate so a delete grant (sandbox
-    # mode) can store the step's proposed effect on its grant-use row. No
-    # preview hash: a ``destructive`` step stays refused under any grant.
     # In every run the gate decides at the one level of this step
     # (``step_level``).
     with act_binding(judged_act):
@@ -1334,12 +1327,7 @@ async def _gate_subop(
         # The reason MEHO stores when a step of a run after an approval waits
         # for its own approval; ``None`` for every other wait.
         wait_reason: str | None = None
-        if verdict is PermissionVerdict.AUTO_EXECUTE and (
-            descriptor.credential_call
-            and not _sandbox_delete_exception(op_id, None, descriptor, params)
-        ):
-            # A step marked for a sandbox delete grant is cleared here only by
-            # that grant: no other grant covers it.
+        if verdict is PermissionVerdict.AUTO_EXECUTE and descriptor.credential_call:
             _log.info("composite_credential_step_waits", op_id=op_id)
             verdict = PermissionVerdict.NEEDS_APPROVAL
         # In a run after a person's approval, a step on the approval card goes
@@ -1435,9 +1423,7 @@ async def _gate_subop(
             # caller passes ``destructive`` today, but the seam must never write a
             # weaker row than the dispatcher would for the same tier. #4647: the
             # refusal is audited as a ``denied`` row on the sub-op's path, linked
-            # to the parent's audit id, like the preflight refusal below. With
-            # CUSTOM_POLICY on, a stored ``destructive`` level of the step's
-            # operation counts too (``step_rule_rows``), as for a child call.
+            # to the parent's audit id, like the preflight refusal below.
             if any(row.safety_level == "destructive" for row in (descriptor, *rule_rows)):
                 refusal = await _destructive_binding_refusal(
                     op_id=op_id,
@@ -1514,8 +1500,6 @@ async def _gate_subop(
                         # re-run belongs to the requester of that request, not to the
                         # reviewer who runs the re-run. ``None`` outside a re-run.
                         requester=resume_requester_var.get(),
-                        category=descriptor.policy_category,
-                        install_category=descriptor.policy_install_category,
                         # A step always gets its own request.
                         allow_same_call_reuse=False,
                         wait_reason=wait_reason,

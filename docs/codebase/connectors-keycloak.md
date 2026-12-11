@@ -490,8 +490,7 @@ whom, or what a sign-in asks for:
 
 The first five are also changes of rights (next section): an admin (a
 tenant admin or a platform admin) approves each call in the web console,
-and an Operator cannot. The single-operator
-self-approval switch (`APPROVAL_ALLOW_SELF_APPROVAL`) does not cover them.
+and an Operator cannot.
 The test `backend/tests/test_keycloak_identity_write_approvers.py` checks
 both rules for the first five. `user.required_actions.update` is
 `dangerous` and a change of rights too. The test of the one-time code
@@ -1777,13 +1776,10 @@ use `keycloak.realm.update` with `enabled: false`.
 - **The approved realm id.** In the approved run, the handler's own read
   right before the DELETE must answer with the realm id on the approval
   card. Another id is refused with the `realm_id_changed` code, and no
-  DELETE is sent. Before release 0.50, a call that a delete grant cleared in
-  sandbox mode had no approval card; MEHO makes no such grant any more. There the handler compares with the realm id of the fresh
-  preview that MEHO built for that call
-  (`destructive_binding_evidence` in `operations/dispatcher.py` keeps it in
-  `grant_preview_var` for that one call). So every run compares the id. When
-  neither a card nor a preview is bound to the call, the handler refuses with
-  the `no_approved_id` code and sends no DELETE.
+  DELETE is sent. So every run compares the id. When no approval card is
+  bound to the call, the handler refuses with the `no_approved_id` code and
+  sends no DELETE (`_check_approved_id` in
+  `connectors/keycloak/ops_write_realm_delete.py`).
 - **Time between read and DELETE.** Keycloak deletes a realm by name. So
   between MEHO's last read of the realm and the DELETE there is one request
   of time in which a person with Keycloak admin rights could replace the

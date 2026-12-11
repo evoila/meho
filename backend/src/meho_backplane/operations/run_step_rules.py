@@ -44,7 +44,7 @@ when, in addition (:func:`_not_covered`):
   "always wait", "wait when set", a per-call approval, an operation rule
   of a policy file, a protected realm), and no classification marks it
   "always wait";
-* with ``CUSTOM_POLICY`` off, it is not marked ``requires_approval``;
+* it is not marked ``requires_approval``;
 * its level in force is not ``destructive``;
 * the one check of a call under an approval lets it go ahead
   (:func:`~meho_backplane.operations.approved_run_rights.may_go_ahead`).
@@ -55,19 +55,13 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any, Final
 
 import structlog
-from sqlalchemy import ColumnElement, or_, select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
-from meho_backplane.policy.fixed_rules import changes_rights_in_force, fixed_rule_for
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.settings import get_settings
+from meho_backplane.policy.fixed_rules import fixed_rule_for
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
-    from uuid import UUID
-
-    from sqlalchemy.ext.asyncio import AsyncSession
 
     from meho_backplane.auth.operator import Operator
     from meho_backplane.policy.stamp import RuleStamp
@@ -79,7 +73,6 @@ __all__ = [
     "highest_level",
     "is_credential_step",
     "run_step_wait_reason",
-    "step_rule_rows",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -119,7 +112,7 @@ async def run_step_wait_reason(
     *verdict* is the step's policy answer (run or wait), *rule* the rule
     its policy gate kept (:func:`~meho_backplane.policy.stamp.take_rule`),
     with the level in force. *rows* are the step's rows
-    (:func:`step_rule_rows`), *caller* the one who asked for the run
+    (the step itself), *caller* the one who asked for the run
     (:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`), and
     *target*, *connector_id* and *params* the step's call. The answer is
     the reason MEHO stores for the wait: :data:`WAIT_REASON_PREFIX` and
@@ -223,8 +216,7 @@ async def _not_covered(
 ) -> str | None:
     """Why the run's approval does not cover a waiting step; ``None`` when it covers it.
 
-    With ``CUSTOM_POLICY`` off a step marked ``requires_approval`` keeps its
-    own approval too.
+    A step marked ``requires_approval`` keeps its own approval too.
     """
     from meho_backplane.operations.approved_run_rights import CallUnderApproval, may_go_ahead
 
@@ -233,7 +225,7 @@ async def _not_covered(
         return never
     if any(row.policy_always_wait for row in rows):
         return "every_call_waits"
-    if not custom_policy_on(get_settings()) and any(row.requires_approval for row in rows):
+    if any(row.requires_approval for row in rows):
         return "requires_approval"
     level = checked_level(rows, rule.level if rule is not None else None)
     if level == "destructive":
@@ -251,72 +243,6 @@ async def _not_covered(
     return stop.code if stop is not None else None
 
 
-async def step_rule_rows(
-    step: EndpointDescriptor, tenant_id: UUID | None, *, session: AsyncSession | None = None
-) -> list[EndpointDescriptor]:
-    """The rows of a step-gate step that the step rule reads.
-
-    *session* is a database session to read with; without one the read
-    opens its own.
-
-    With ``CUSTOM_POLICY`` off this is ``[step]``, and nothing is read. With
-    the switch on it holds one copy of *step* for each stored row of the
-    step's operation (the built-in row and the row of the caller's tenant),
-    with the stored facts of that row: the parameter schema, the HTTP verb,
-    the tags and the class. Its risk level is the higher of the step's
-    declared level and the stored one. A fact counts when either row holds
-    it: the step keeps its own approval when the rule holds for one copy.
-    The copies also carry the stored ``hard_to_undo``: with the switch on it
-    is a delete sign, so a step whose stored row has it keeps its own approval.
-    They carry the other declared facts of the stored row too (``effect``,
-    ``deletes`` and the four yes/no facts), so a rule that reads them finds them.
-    With no stored row it is ``[step]``. *step* keeps its declared values:
-    the gate, the card and the approval request use it.
-    """
-    if not custom_policy_on(get_settings()):
-        return [step]
-    if session is None:
-        stored = await _stored_step_rows(step, tenant_id)
-    else:
-        stored = await _stored_step_rows(step, tenant_id, session=session)
-    return [_with_stored_facts(step, row) for row in stored] or [step]
-
-
-def _with_stored_facts(step: EndpointDescriptor, stored: EndpointDescriptor) -> EndpointDescriptor:
-    """A copy of *step* with the stored facts of *stored*, at the higher of the two levels."""
-    row = EndpointDescriptor(
-        product=step.product,
-        version=step.version,
-        impl_id=step.impl_id,
-        op_id=step.op_id,
-        source_kind=step.source_kind,
-        safety_level=max(step.safety_level, stored.safety_level, key=_level_rank),
-        requires_approval=step.requires_approval,
-        parameter_schema=stored.parameter_schema,
-        method=stored.method,
-        path=stored.path,
-        tags=stored.tags,
-        op_class=stored.op_class,
-        hard_to_undo=stored.hard_to_undo,
-        changes_rights=changes_rights_in_force(stored),
-        credential=stored.credential,
-        caller_address=stored.caller_address,
-        effect=stored.effect,
-        deletes=stored.deletes,
-        cannot_be_undone=stored.cannot_be_undone,
-        runs_caller_code=stored.runs_caller_code,
-        turns_off_safeguard=stored.turns_off_safeguard,
-        interrupts_service=stored.interrupts_service,
-    )
-    row.policy_always_wait = step.policy_always_wait
-    row.credential_call = step.credential_call
-    row.delete_call_reason = step.delete_call_reason
-    row.code_safety_level = step.code_safety_level
-    row.code_requires_approval = step.code_requires_approval
-    row.code_parameter_schema = stored.parameter_schema
-    return row
-
-
 def highest_level(rows: Sequence[EndpointDescriptor]) -> str:
     """The highest risk level of *rows*: the level the step rule checks."""
     return max((row.safety_level for row in rows), key=_level_rank)
@@ -325,7 +251,7 @@ def highest_level(rows: Sequence[EndpointDescriptor]) -> str:
 def checked_level(rows: Sequence[EndpointDescriptor], level_in_force: str | None) -> str:
     """The level one step is checked at: the highest of *rows* and its level in force.
 
-    *rows* are the step's rows (:func:`step_rule_rows`), and
+    *rows* are the step's rows (the step itself), and
     *level_in_force* is the level the policy gate decided with, or ``None``
     when it gave none. The step rule compares this level with the approval
     card of the run, and the level in force of a multi-step operation counts
@@ -341,23 +267,3 @@ def checked_level(rows: Sequence[EndpointDescriptor], level_in_force: str | None
 def _level_rank(level: str) -> int:
     """The rank of a risk level; an unknown level counts as ``safe``."""
     return _LEVEL_RANK.get(level, 0)
-
-
-async def _stored_step_rows(
-    step: EndpointDescriptor, tenant_id: UUID | None, *, session: AsyncSession | None = None
-) -> list[EndpointDescriptor]:
-    """The stored rows of *step*'s operation: the built-in row and the caller's tenant's row."""
-    visible: ColumnElement[bool] = EndpointDescriptor.tenant_id.is_(None)
-    if tenant_id is not None:
-        visible = or_(visible, EndpointDescriptor.tenant_id == tenant_id)
-    stmt = select(EndpointDescriptor).where(
-        visible,
-        EndpointDescriptor.product == step.product,
-        EndpointDescriptor.version == step.version,
-        EndpointDescriptor.impl_id == step.impl_id,
-        EndpointDescriptor.op_id == step.op_id,
-    )
-    if session is not None:
-        return list((await session.execute(stmt)).scalars())
-    async with get_sessionmaker()() as own:
-        return list((await own.execute(stmt)).scalars())

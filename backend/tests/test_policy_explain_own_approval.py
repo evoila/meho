@@ -3,10 +3,9 @@
 
 """``own_approval`` of ``POST /api/v1/policy/explain`` says what the approve does.
 
-For each caller, each risk level and both settings of
-``APPROVAL_ALLOW_SELF_APPROVAL``: explain through the real route, then the
-real call, then the real approve of that request by the same login, once
-with a click in the web console and once with a token. The approve must do
+For each caller and each risk level: explain through the real route, then
+the real call, then the real approve of that request by the same login,
+once with a click in the web console and once with a token. The approve must do
 what the part said: accepted, or refused with the same reason. For these
 operations the part is never ``null``.
 
@@ -72,7 +71,6 @@ from ._own_approval_cases import (
     register_levels,
     row_of,
     stored,
-    switches,
     table,
 )
 from ._targets_helpers import (
@@ -81,8 +79,6 @@ from ._targets_helpers import (
     _settings_env,  # noqa: F401
 )
 from ._vault_fakes import install_fake_vault
-
-_SETTINGS = ["false", "true"]
 
 
 @pytest.fixture(autouse=True)
@@ -130,26 +126,22 @@ async def _rows(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("self_approval", _SETTINGS)
 async def test_own_approval_says_what_the_approve_does(
     client: TestClient,
     embedding: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    self_approval: str,
 ) -> None:
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL=self_approval)
     await register_levels(embedding)
-    key = make_rsa_keypair(f"kid-ownappr-{self_approval}")
+    key = make_rsa_keypair("kid-ownappr")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         rows = await _rows(client, key, ALL_CALLERS, tuple(op(name) for name in OPS))
-    print(f"\nAPPROVAL_ALLOW_SELF_APPROVAL={self_approval}\n{table(rows)}")
+    print(f"\n{table(rows)}")
     assert [line for row in rows for line in agrees(row)] == []
     by = {(row.caller.name, row.op_id): row.own for row in rows}
     # A call that runs at once has no part.
     assert by[(OPERATOR_WEB.name, op("caution"))] is None
     # The approve rule: an Operator approves their own caution and dangerous call,
-    # on both ways, whatever the old own-approval setting says.
+    # on both ways.
     for name in ("caution", "dangerous", SAFE_MARKED):
         own = by[(OPERATOR_TOKEN.name, op(name))]
         assert own is not None and own["web"] and own["token"], name
@@ -162,19 +154,15 @@ async def test_own_approval_says_what_the_approve_does(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("self_approval", _SETTINGS)
 @pytest.mark.parametrize("caller", [AGENT, SERVICE], ids=["agent", "service"])
 async def test_a_machine_login_reads_the_refusal_of_the_approve(
     client: TestClient,
     embedding: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    self_approval: str,
     caller: Caller,
 ) -> None:
     """The approve refuses a machine login; the part says the text of the approve sign."""
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL=self_approval)
     await register_levels(embedding)
-    key = make_rsa_keypair(f"kid-ownappr-machine-{self_approval}")
+    key = make_rsa_keypair("kid-ownappr-machine")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         rows = await _rows(client, key, (caller,), tuple(op(name) for name in OPS))
@@ -200,25 +188,22 @@ async def test_a_machine_login_reads_the_refusal_of_the_approve(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("self_approval", _SETTINGS)
 async def test_a_change_of_rights_for_every_call_says_what_the_approve_does(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
-    self_approval: str,
 ) -> None:
     """Only an admin approves it, and only with a click in the web console."""
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL=self_approval)
     isolate_registries(monkeypatch)
     ops = ("demo.rights.caution", "demo.rights.dangerous")
     for op_id in ops:
         register_rights_change_op(op_id)
         await register(embedding, op_id, op_id.rsplit(".", 1)[1])
-    key = make_rsa_keypair(f"kid-ownappr-rights-{self_approval}")
+    key = make_rsa_keypair("kid-ownappr-rights")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         rows = await _rows(client, key, ALL_CALLERS, ops)
-    print(f"\nAPPROVAL_ALLOW_SELF_APPROVAL={self_approval}\n{table(rows)}")
+    print(f"\n{table(rows)}")
     assert len(rows) == 16
     assert [line for row in rows for line in agrees(row)] == []
     by = {(row.caller.name, row.op_id): row.own for row in rows}
@@ -228,18 +213,14 @@ async def test_a_change_of_rights_for_every_call_says_what_the_approve_does(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("self_approval", _SETTINGS)
 @pytest.mark.parametrize("name", ["caution", "dangerous", SAFE_MARKED])
 @pytest.mark.parametrize("person", [OPERATOR_TOKEN, ADMIN_TOKEN], ids=["operator", "admin"])
 async def test_a_hosted_run_reads_what_the_approve_does(
     embedding: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    self_approval: str,
     name: str,
     person: Caller,
 ) -> None:
     """A person's login in a hosted agent run: the part says what the approve does."""
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL=self_approval)
     await register_levels(embedding)
     with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: "agent:hosted"}):
         answer = await explain_call(
@@ -262,7 +243,6 @@ async def test_a_hosted_run_reads_what_the_approve_does(
 @pytest.mark.parametrize("person", [OPERATOR_TOKEN, ADMIN_TOKEN], ids=["operator", "admin"])
 async def test_the_preview_of_a_waiting_call_names_no_approver(
     embedding: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
     person: Caller,
 ) -> None:
     """The preview reason of a waiting call is plain and true for every caller.
@@ -271,7 +251,6 @@ async def test_the_preview_of_a_waiting_call_names_no_approver(
     promises no second person and holds no internal code, so it is true
     for both.
     """
-    switches(monkeypatch, APPROVAL_ALLOW_SELF_APPROVAL="false")
     await register_levels(embedding)
     preview = await preview_dispatch(
         operator=person.operator(),
@@ -292,10 +271,7 @@ async def test_the_preview_of_a_waiting_call_names_no_approver(
 
 
 @pytest.mark.parametrize("approver", [False, True])
-def test_a_reader_cannot_ask_for_themselves(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, approver: bool
-) -> None:
-    switches(monkeypatch, CUSTOM_POLICY="true")
+def test_a_reader_cannot_ask_for_themselves(client: TestClient, approver: bool) -> None:
     reader = Caller(
         "Reader", "reader-a", PrincipalKind.USER, TenantRole.READ_ONLY, approver=approver
     )
@@ -323,7 +299,7 @@ async def _store_stricter_dangerous() -> None:
 
 @pytest.mark.asyncio
 async def test_the_part_asks_the_approve_rule_at_the_level_in_force(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, embedding: AsyncMock
 ) -> None:
     """A ``caution`` operation that leaves out a fact and takes an address waits at ``dangerous``.
 
@@ -331,7 +307,6 @@ async def test_the_part_asks_the_approve_rule_at_the_level_in_force(
     refuses an Operator. The part says the same, with the same reason: it
     asks at the level in force of the call, not at the row's own level.
     """
-    switches(monkeypatch, CUSTOM_POLICY="true")
     marked = op("caution-with-address")
     await register_typed_operation(
         product="demo",
@@ -371,7 +346,7 @@ async def test_the_part_asks_the_approve_rule_at_the_level_in_force(
 
 @pytest.mark.asyncio
 async def test_the_check_finds_a_part_that_differs_from_the_approve(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, embedding: AsyncMock
 ) -> None:
     """When the part gives another answer than the approve, the comparison above fails.
 
@@ -380,7 +355,6 @@ async def test_the_check_finds_a_part_that_differs_from_the_approve(
     comes from the same call after the tenant stored an entry that asks for
     an Admin at ``dangerous``: the approve rule refuses the Operator.
     """
-    switches(monkeypatch, CUSTOM_POLICY="true")
     await register_levels(embedding)
     key = make_rsa_keypair("kid-ownappr-differs")
     with respx.mock as r:

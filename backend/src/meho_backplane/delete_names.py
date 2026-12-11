@@ -20,8 +20,7 @@ method says nothing. The action name is the last part of the path.
 
 The dotted delete names (``*.delete``, ``*.destroy``, ``*.remove``,
 ``*.purge``) and the method sign ``DELETE:*`` live here too, as the glob
-patterns the standing-grant check uses. The sandbox-mode decision
-(``docs/decisions/sandbox-mode.md``) uses the same signs.
+patterns the standing-grant check uses.
 
 The write words are the wider list: every whole word in an op id that
 says the operation changes something. The contract check in CI uses it to
@@ -42,6 +41,7 @@ __all__ = [
     "DELETE_ACTION_QUERY",
     "DELETE_SHAPED_OP_ID_PATTERNS",
     "DESTRUCTIVE_ACTION_PREFIXES",
+    "STANDING_GRANT_DELETE_PATTERNS",
     "VENDOR_ACTION_PREFIXES",
     "WRITE_WORDS",
     "destructive_action_name_in_op_id",
@@ -67,7 +67,7 @@ VENDOR_ACTION_PREFIXES: Final[tuple[str, ...]] = ("Vsan", "VsanCluster", "VsanPe
 DELETE_ACTION_QUERY: Final[str] = "action=delete"
 
 #: Delete-shaped op-id patterns a service-principal standing grant may never
-#: cover outside sandbox mode (#3151). Case-sensitive ``fnmatchcase`` globs
+#: cover (#3151). Case-sensitive ``fnmatchcase`` globs
 #: over the exact op id: raw HTTP DELETE ops (``DELETE:*``) plus the dotted
 #: typed delete/destroy/remove/purge families.
 DELETE_SHAPED_OP_ID_PATTERNS: Final[tuple[str, ...]] = (
@@ -76,6 +76,16 @@ DELETE_SHAPED_OP_ID_PATTERNS: Final[tuple[str, ...]] = (
     "*.destroy",
     "*.remove",
     "*.purge",
+)
+
+#: The delete names every reader uses: the standing-grant check, the run
+#: approval check, the fixed rules and the flight recorder. The built-in
+#: list plus ``POST:/vswitch/*``: the Hetzner Robot vSwitch writes sent as
+#: POST (add servers, rename or change the VLAN). Each changes a private
+#: network that several servers share, so it counts like a delete.
+STANDING_GRANT_DELETE_PATTERNS: Final[tuple[str, ...]] = (
+    *DELETE_SHAPED_OP_ID_PATTERNS,
+    "POST:/vswitch/*",
 )
 
 #: Whole words in a typed op id that say the operation changes something.

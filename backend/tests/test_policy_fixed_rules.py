@@ -64,10 +64,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "false")
     monkeypatch.setenv("AGENT_GRANT_REQUIRED", "off")
-    monkeypatch.setenv("SANDBOX_MODE", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

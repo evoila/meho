@@ -318,8 +318,7 @@ def caller_line(row: ApprovalRequest, reader: Operator | None) -> str | None:
     """The line that names the kind of caller who asked, or ``None``.
 
     Read from ``proposed_effect["caller_kind"]``, stored when the call
-    started to wait with ``CUSTOM_POLICY`` on. ``None`` with the switch off
-    and for a request with no kind. "Your personal agent asked" only for
+    started to wait. ``None`` for a request with no kind. "Your personal agent asked" only for
     the person behind it (*reader*); another reader sees that person named.
     """
     if not caller_record_on():
@@ -418,8 +417,8 @@ def _project_policy_rule(row: ApprovalRequest) -> dict[str, Any]:
 
     ``policy_rule`` is the rule that matched the call when it was made
     (``{"source", "rule_id", "text", "decided"}``) and ``policy_version``
-    the policy file version. Both are ``None`` when the
-    ``POLICY_ENGINE_SHADOW`` switch was off at that time.
+    the policy file version. Both are ``None`` on a request stored
+    with no rule.
     """
     return {"policy_rule": row.policy_rule, "policy_version": row.policy_version}
 

@@ -352,22 +352,24 @@ call: it counts at least as `dangerous`. Since release 0.50, a standing grant or
   handler: a revision is sent when the value is not empty.
 
 A sync without a revision and `argocd.app.rollback` start what the app
-already defines, so they keep their rules: a standing grant still covers
-them. The approval card of `argocd.app.set` and `argocd.appproject.update`
+already defines, so they keep their rules (see "A sync or a rollback that
+deletes" below). The approval card of `argocd.app.set` and `argocd.appproject.update`
 shows the spec before and after. The card of `argocd.app.sync` shows its
 params (the generic params echo), so a person reads the revision.
 
-**A sync or a rollback that deletes (switch `CUSTOM_POLICY` on).** A
-call of `argocd.app.sync` or `argocd.app.rollback` with `prune` `true`
-deletes the resources that the revision no longer holds. Such a call
-counts at least as `dangerous`; since release 0.50, a standing grant or a run approval covers it by its risk level, up to `dangerous` ([policy.md](policy.md), "The decision of a call"). `op_classes.py` registers the checks
-`sync_prunes` and `rollback_prunes` with `declare_delete_check`. They use
-the same test as the handler: `prune` is sent as `bool(value)`. The
-approval card says why the call waits, for example "This sync deletes the
-resources that are no longer in Git." A call with `prune` `false` or
-without `prune` keeps its rules. With the switch off, MEHO does not ask
-the checks. See
-[policy-classification.md](policy-classification.md).
+**A sync or a rollback that deletes.** A call of `argocd.app.sync` or
+`argocd.app.rollback` with `prune` `true` deletes the resources that the
+revision no longer holds. MEHO has no delete check of the params: such a
+call keeps the rules of its operation, as a call with `prune` `false`
+does. Both operations declare that they cannot be undone, and they have
+no preview of what else is affected. So their level in force is
+`dangerous` and every call of them waits for a person
+(`no_blast_radius_preview`, see [policy.md](policy.md), "The level in
+force"): no standing grant and no run approval covers them, with `prune`
+or without. The approval table (`backend/tests/snapshots/approval_table.json`)
+shows it as `every_call_waits`, and
+`tests/test_delivery_call_delete_sign.py` checks it on the whole call
+path.
 
 Writes go through the connector's `_write_json` helper (POST/PUT/DELETE,
 **not** retried — a side-effecting verb must not silently re-fire on a 5xx),

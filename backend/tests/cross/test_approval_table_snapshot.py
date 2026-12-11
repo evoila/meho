@@ -5,8 +5,8 @@
 
 ``tests/snapshots/approval_table.json`` lists every built-in typed
 operation, one row each. A row holds the operation id and connector id, its
-class, risk level and approval need, the never-covered kind with the switch
-``CUSTOM_POLICY`` off and on, its role floor, its requester check, its
+class, risk level and approval need, the never-covered kind,
+its role floor, its requester check, its
 ``hard_to_undo`` mark and its nine facts (``tests/approval_table.py``,
 ``build_rows``). A change of any of them must show up in the diff of that
 file. This test
@@ -45,17 +45,10 @@ _TABLE = Path(__file__).parents[1] / "snapshots" / "approval_table.json"
 
 
 def _use_built_in_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The settings of the table: the built-in defaults, with every operation registered.
-
-    A local ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` would change which rows
-    no grant can cover, so it is removed. The policy operations register
-    only while ``POLICY_CLASSIFICATION`` is on, so it is on.
-    """
+    """The settings of the table: the built-in defaults, with every operation registered."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
 
 
@@ -77,7 +70,6 @@ _FIELDS = {
     "risk_level",
     "needs_approval",
     "never_covered",
-    "never_covered_custom_policy",
     "role_floor",
     "requester_check",
     "effect",
@@ -116,14 +108,13 @@ async def test_code_matches_the_checked_in_table() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_local_grant_rule_does_not_change_the_table(
+async def test_a_local_delete_name_list_does_not_change_the_table(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The delete names are built in: the removed install variable changes no row."""
     monkeypatch.setenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", "*")
     get_settings.cache_clear()
     descriptors = await register_all_descriptors()
-    assert await build_rows(descriptors) != json.loads(_TABLE.read_text(encoding="utf-8"))
-    _use_built_in_settings(monkeypatch)
     assert await build_rows(descriptors) == json.loads(_TABLE.read_text(encoding="utf-8"))
 
 

@@ -73,7 +73,6 @@ from meho_backplane.operations.grant_approval import (
     register_platform_admin_approves,
     register_rights_change_op,
 )
-from meho_backplane.operations.op_policy import register_policy_repair_op
 from meho_backplane.operations.platform_admin_card import (
     register_card_view,
     register_platform_admin_card_filter,
@@ -105,7 +104,6 @@ register_preview_builder(POLICY_APPLY_OP_ID, build_policy_apply_preview)
 register_card_view(POLICY_APPLY_OP_ID, policy_card_as_read)
 register_permission_preflight(POLICY_APPLY_OP_ID, record_policy_apply_requester)
 register_platform_admin_card_filter(POLICY_APPLY_OP_ID, card_without_tenant_parts)
-register_policy_repair_op("policy-registry", POLICY_APPLY_OP_ID)
 
 register_typed_op_registrar(register_policy_op_edit_operations)
 for _op_id, _card, _park_check in (

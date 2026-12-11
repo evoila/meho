@@ -1,16 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The audit mark ``audit_log.sandbox_mode`` (#4622).
+"""The audit mark ``audit_log.sandbox_mode`` records whether test mode is on.
 
-One model default sets the mark for every writer: the ORM insert hook on
-the model reads the process flag, so no writer names it. This file proves:
+The column keeps its old name. One model default sets the mark for every
+writer: the ORM insert hook on the model reads test mode (``YOLO_MODE``),
+so no writer names it. This file proves:
 
 * no ``AuditLog(...)`` construction in ``src/`` passes ``sandbox_mode``
   (the inventory of ``test_audit_event_class.py``), so the one default is
   the only source;
-* a row built through the model reads ``true`` with the mode on and
+* a row built through the model reads ``true`` with test mode on and
   ``false`` with it off, through the shared writers too;
+* a value that is not a true value leaves test mode off, and so the mark;
 * a row inserted without the column, as an older build writes it, reads
   ``false``;
 * the audit answers show the mark of each row (#5312).
@@ -34,7 +36,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor
 from meho_backplane.operations._audit import audit_safe
 from meho_backplane.settings import get_settings
-from tests._sandbox_mode_helpers import turn_sandbox_mode_off, turn_sandbox_mode_on
 
 _SRC_ROOT = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000004622")
@@ -45,8 +46,19 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.delenv("YOLO_MODE", raising=False)
     get_settings.cache_clear()
     yield
+    get_settings.cache_clear()
+
+
+def _test_mode(monkeypatch: pytest.MonkeyPatch, value: str | None) -> None:
+    """Set ``YOLO_MODE`` to *value* (``None`` takes it out) and read the settings again."""
+    if value is None:
+        monkeypatch.delenv("YOLO_MODE", raising=False)
+    else:
+        monkeypatch.setenv("YOLO_MODE", value)
+        monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-login")
     get_settings.cache_clear()
 
 
@@ -71,7 +83,7 @@ def test_no_writer_names_the_mark() -> None:
     assert _audit_log_calls_passing_sandbox_mode() == []
 
 
-def test_model_default_is_the_process_flag() -> None:
+def test_model_default_is_the_insert_hook() -> None:
     """The column has no Core default; the ORM insert hook is the one default."""
     from sqlalchemy import event
 
@@ -108,15 +120,38 @@ def _row(sub: str, *, work_ref: str | None = None) -> AuditLog:
 
 @pytest.mark.asyncio
 async def test_rows_carry_the_mode_they_were_written_in(monkeypatch: pytest.MonkeyPatch) -> None:
-    turn_sandbox_mode_off(monkeypatch)
+    _test_mode(monkeypatch, None)
     async with get_sessionmaker()() as session:
         session.add(_row("off"))
         await session.commit()
-    turn_sandbox_mode_on(monkeypatch)
+    _test_mode(monkeypatch, "true")
     async with get_sessionmaker()() as session:
         session.add(_row("on"))
         await session.commit()
     assert await _marks() == {"off": False, "on": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["false", "", "0", "maybe"])
+async def test_a_value_that_is_not_true_leaves_the_mark_off(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    _test_mode(monkeypatch, value)
+    async with get_sessionmaker()() as session:
+        session.add(_row("not-on"))
+        await session.commit()
+    assert await _marks() == {"not-on": False}
+
+
+@pytest.mark.asyncio
+async def test_the_old_sandbox_variable_sets_no_mark(monkeypatch: pytest.MonkeyPatch) -> None:
+    """MEHO no longer reads the old sandbox variable: only test mode sets the mark."""
+    monkeypatch.setenv("MEHO_SANDBOX_MODE", "true")
+    get_settings.cache_clear()
+    async with get_sessionmaker()() as session:
+        session.add(_row("old-variable"))
+        await session.commit()
+    assert await _marks() == {"old-variable": False}
 
 
 @pytest.mark.asyncio
@@ -132,11 +167,8 @@ async def test_shared_writer_carries_the_mark(monkeypatch: pytest.MonkeyPatch) -
         requires_approval=False,
         parameter_schema={},
     )
-    for mode, sub in ((False, "writer-off"), (True, "writer-on")):
-        if mode:
-            turn_sandbox_mode_on(monkeypatch)
-        else:
-            turn_sandbox_mode_off(monkeypatch)
+    for mode, sub in ((None, "writer-off"), ("true", "writer-on")):
+        _test_mode(monkeypatch, mode)
         operator = Operator(
             sub=sub,
             raw_jwt="<jwt>",
@@ -160,7 +192,7 @@ async def test_shared_writer_carries_the_mark(monkeypatch: pytest.MonkeyPatch) -
 @pytest.mark.asyncio
 async def test_row_written_without_the_column_reads_false(monkeypatch: pytest.MonkeyPatch) -> None:
     """An older build does not know the column; the database default covers it."""
-    turn_sandbox_mode_on(monkeypatch)
+    _test_mode(monkeypatch, "true")
     async with get_sessionmaker()() as session:
         await session.execute(
             text(
@@ -174,18 +206,49 @@ async def test_row_written_without_the_column_reads_false(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
+async def test_a_row_of_an_older_release_keeps_its_sandbox_mode_value(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An older release wrote ``true`` for sandbox mode, with test mode off.
+
+    No stored row is changed. So the audit answer still shows ``true`` for
+    that row, and it does not mean test mode. The audit guide says both
+    meanings (``test_policy_switch_texts.py`` checks the guide).
+    """
+    _test_mode(monkeypatch, None)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            text(
+                "INSERT INTO audit_log (id, occurred_at, operator_sub, tenant_id, method, path, "
+                "status_code, payload, event_class, sandbox_mode) VALUES (:id, :now, "
+                "'older-release', :tenant, 'GET', '/y', 200, '{}', 'operation_execution', true)"
+            ),
+            {"id": uuid.uuid4().hex, "now": datetime.now(UTC), "tenant": _TENANT.hex},
+        )
+        session.add(_row("this-release"))
+        await session.commit()
+    assert await _marks() == {"older-release": True, "this-release": False}
+    async with get_sessionmaker()() as session:
+        result = await query_audit(AuditQueryFilters(), tenant_id=_TENANT, session=session)
+    assert {entry.principal_sub: entry.sandbox_mode for entry in result.rows} == {
+        "older-release": True,
+        "this-release": False,
+    }
+
+
+@pytest.mark.asyncio
 async def test_audit_answers_show_the_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each audit answer carries the mark of its row (#5312).
 
     The REST routes (query, show, by work reference, who touched, my
     recent) and the MCP tool all build their rows through ``query_audit``.
     """
-    turn_sandbox_mode_off(monkeypatch)
+    _test_mode(monkeypatch, None)
     off_row = _row("off", work_ref="CHG-5312")
     async with get_sessionmaker()() as session:
         session.add(off_row)
         await session.commit()
-    turn_sandbox_mode_on(monkeypatch)
+    _test_mode(monkeypatch, "true")
     on_row = _row("on", work_ref="CHG-5312")
     async with get_sessionmaker()() as session:
         session.add(on_row)

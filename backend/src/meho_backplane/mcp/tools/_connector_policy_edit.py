@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``meho_connector_edit_op`` with ``CUSTOM_POLICY`` on: a risk level or approval edit waits.
+"""``meho_connector_edit_op``: a risk level or approval edit waits.
 
 The tool asks for the edit with ``policy.op_edit``
 (:mod:`meho_backplane.connectors.policy.op_edit`), with ``tighten_only``:
 an edit that turns approval off or lowers a level is refused before
 anything waits. A raise waits until an admin approves it in the web
-console. With the switch off, nothing here runs.
+console.
 """
 
 from __future__ import annotations
@@ -34,8 +34,6 @@ from meho_backplane.operations.ingest import (
     ConnectorNotFoundError,
     LegacyTenantConnectorCopyError,
 )
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.settings import get_settings
 
 __all__ = ["request_policy_edit_from_tool"]
 
@@ -43,14 +41,11 @@ __all__ = ["request_policy_edit_from_tool"]
 async def request_policy_edit_from_tool(
     operator: Operator, arguments: dict[str, Any], fields: tuple[str, ...]
 ) -> dict[str, Any] | None:
-    """Ask for the risk level / approval edit in *arguments*; ``None`` when it runs as today.
+    """Ask for the risk level / approval edit in *arguments*; ``None`` when it has none.
 
-    ``None`` while the switch is off or when *arguments* set no policy
-    field. *fields* are the edit fields the tool accepts; the set ones go
-    into the request and wait with it.
+    ``None`` when *arguments* set no policy field. *fields* are the edit
+    fields the tool accepts; the set ones go into the request and wait with it.
     """
-    if not custom_policy_on(get_settings()):
-        return None
     if all(arguments.get(name) is None for name in POLICY_FIELDS):
         return None
     if "custom_description" in arguments and arguments["custom_description"] is None:

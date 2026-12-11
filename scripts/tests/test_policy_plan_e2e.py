@@ -34,6 +34,7 @@ import policy_plan_e2e as runner_module
 from policy_plan_e2e_fixture import (
     CLIENT_ID,
     FAKE_MISSING,
+    LEVEL_OPS,
     LOGINS,
     MISSING_OPS,
     PLAN,
@@ -147,6 +148,24 @@ def _one_more_imported_level(plan: dict[str, Any], level: str) -> None:
 def _cover_cell(line: dict[str, Any]) -> bool:
     """Whether *line* is of an agent-rule or a standing-grant case."""
     return bool(line["cell"].endswith((":agent_rule", ":standing_grant")))
+
+
+def _no_params(data: dict[str, Any]) -> None:
+    """An edit of the stand-in file: no operation takes parameters, so explain can ask each call."""
+    for op in data["levels"].values():
+        op["params"] = {}
+
+
+def _waits(lines: list[dict[str, Any]], way: str) -> list[dict[str, Any]]:
+    """The lines of *way* of a default-policy or hard-limit case with no cover that must wait."""
+    return [
+        x
+        for x in lines
+        if x["way"] == way
+        and x["cell"].startswith(("default_policy:", "hard_limit:"))
+        and x["expected"]["answer"] == "wait"
+        and not _cover_cell(x)
+    ]
 
 
 class GeneratorTest(unittest.TestCase):
@@ -723,20 +742,15 @@ class RunnerTest(_RunsTheRunner, unittest.TestCase):
     def test_a_missing_list_of_approvers_or_may_approve_fails(self) -> None:
         self.install.no_approvers = True
         self.install.no_may_approve = True
-        code, _, _, lines = self.run_runner()
+        code, _, _, lines = self.run_runner(edit=_no_params)
         self.assertEqual(code, 1)
-        waits = [
-            x
-            for x in lines
-            if x["way"] == "mcp_preview"
-            and x["expected"]["answer"] == "wait"
-            and not _cover_cell(x)
-            # A line of an operation that leaves out a fact does not compare who approves.
-            and not x["cell"].startswith("missing_attribute:")
-        ]
+        # A line of an operation that leaves out a fact does not compare who approves.
+        waits = _waits(lines, "explain")
         self.assertTrue(waits)
-        self.assertTrue(all(x["result"] == "fail" for x in waits))
-        self.assertIn("no list of who may approve", waits[0]["note"])
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertIn("no list of who may approve", line["note"])
+            self.assertNotIn("approvers", line["got"])
         reads = [x for x in lines if x["way"] == "approval_read" and x["result"] in RAN]
         self.assertTrue(reads)
         for x in reads:
@@ -1176,9 +1190,130 @@ class RunnerTest(_RunsTheRunner, unittest.TestCase):
         self.assertEqual(line["result"], "not covered")
         self.assertIn("a known role limit", line["note"])
 
+    def test_a_preview_answer_without_approvers_gives_a_passing_line(self) -> None:
+        code, text, _, lines = self.run_runner()
+        self.assertEqual(code, 0, text)
+        shown = self.install.preview({"op_id": LEVEL_OPS["dangerous"]}, "agent")
+        self.assertEqual(shown["policy_verdict"], "needs-approval")
+        self.assertNotIn("approvers", shown)
+        waits = _waits(lines, "mcp_preview")
+        self.assertEqual(
+            {x["cell"] for x in waits},
+            {
+                f"default_policy:{level}:{caller}"
+                for level in ("caution", "dangerous", "destructive")
+                for caller in ("personal_agent", "service_agent")
+            }
+            | {f"hard_limit:destructive:{c}:none" for c in ("personal_agent", "service_agent")},
+        )
+        for line in waits:
+            self.assertEqual(line["result"], "pass", line)
+            self.assertEqual(line["expected"], {"answer": "wait"})
+            self.assertEqual(line["got"], {"answer": "wait"})
+
+    def test_a_list_of_approvers_in_a_preview_answer_is_not_read(self) -> None:
+        # An answer that still has the field: a wrong list, no list, and a value of another kind.
+        for shown in (["Readers"], [], None, "Admins", {"groups": ["Readers"]}):
+            with self.subTest(shown=shown):
+                self.install.override = {"preview": {"approvers": shown}}
+                code, text, _, lines = self.run_runner()
+                self.assertEqual(code, 0, text)
+                waits = _waits(lines, "mcp_preview")
+                self.assertTrue(waits)
+                for line in waits:
+                    self.assertEqual(line["result"], "pass", line)
+                    self.assertEqual(line["got"], {"answer": "wait"})
+
+    def test_a_wrong_answer_of_a_preview_still_fails_its_line(self) -> None:
+        self.install.override = {"preview": {"policy_verdict": "auto-execute"}}
+        code, _, _, lines = self.run_runner()
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "mcp_preview")
+        self.assertTrue(waits)
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertIn("expected wait, got run", line["note"])
+
+    def test_an_explain_line_compares_who_may_approve(self) -> None:
+        code, text, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 0, text)
+        waits = _waits(lines, "explain")
+        self.assertIn("default_policy:dangerous:person", {x["cell"] for x in waits})
+        self.assertIn("default_policy:caution:service_agent", {x["cell"] for x in waits})
+        for line in waits:
+            self.assertEqual(line["result"], "pass", line)
+            self.assertTrue(line["expected"]["approvers"], line)
+            self.assertEqual(line["got"]["approvers"], line["expected"]["approvers"])
+
+    def test_an_explain_line_expects_the_roles_of_the_plan_in_order(self) -> None:
+        _, _, _, lines = self.run_runner(edit=_no_params)
+        expected = {x["cell"]: x["expected"]["approvers"] for x in _waits(lines, "explain")}
+        every = ["Operator", "Admin", "Platform Admin"]
+        self.assertEqual(expected["default_policy:dangerous:person"], every)
+        self.assertEqual(expected["default_policy:destructive:person"], every[1:])
+        # Explain asks about a service login with no known person behind it:
+        # the plan's column ``unknown_requester``, where an Operator may not approve.
+        self.assertEqual(expected["default_policy:caution:service_agent"], every[1:])
+
+    def test_the_answer_for_a_service_login_with_nobody_behind_it_passes(self) -> None:
+        code, text, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 0, text)
+        by_cell = {x["cell"]: x for x in _waits(lines, "explain")}
+        line = by_cell["default_policy:caution:service_agent"]
+        self.assertEqual(line["result"], "pass", line)
+        self.assertEqual(line["got"]["approvers"], ["Admin", "Platform Admin"])
+
+    def test_another_list_of_approvers_fails_the_explain_line(self) -> None:
+        self.install.approvers_echo = "Reader"
+        code, _, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "explain")
+        self.assertTrue(waits)
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertEqual(line["got"]["approvers"], ["Reader"])
+            self.assertIn("who may approve: expected", line["note"])
+        # The preview lines of the same cells compare no list, so they pass.
+        previews = _waits(lines, "mcp_preview")
+        self.assertTrue(previews)
+        self.assertEqual({x["result"] for x in previews}, {"pass"})
+
+    def test_a_list_without_the_platform_admin_fails_the_explain_line(self) -> None:
+        self.install.approvers_without = "Platform Admin"
+        code, _, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "explain")
+        self.assertIn("default_policy:destructive:person", {x["cell"] for x in waits})
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertEqual(line["expected"]["approvers"][-1], "Platform Admin")
+            self.assertEqual(line["got"]["approvers"], line["expected"]["approvers"][:-1])
+            self.assertIn("Admin", line["got"]["approvers"])
+            self.assertIn("who may approve: expected", line["note"])
+
+    def test_a_group_kind_in_place_of_a_role_fails_the_explain_line(self) -> None:
+        self.install.approvers_echo = "MEHO-Admins"
+        code, _, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "explain")
+        self.assertTrue(waits)
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertEqual(line["got"]["approvers"], ["(str of length 11)"])
+
+    def test_the_roles_in_another_order_fail_the_explain_line(self) -> None:
+        self.install.approvers_reversed = True
+        code, _, _, lines = self.run_runner(edit=_no_params)
+        self.assertEqual(code, 1)
+        waits = _waits(lines, "explain")
+        self.assertTrue(waits)
+        for line in waits:
+            self.assertEqual(line["result"], "fail", line)
+            self.assertEqual(line["got"]["approvers"], line["expected"]["approvers"][::-1])
+
     def test_a_token_in_a_returned_list_is_hidden_in_the_summary_and_json(self) -> None:
         self.install.approvers_echo = SECRET
-        code, text, err, _ = self.run_runner()
+        code, text, err, _ = self.run_runner(edit=_no_params)
         self.assertEqual(code, 1, err)
         fails = [x for x in text.splitlines() if "who may approve" in x]
         self.assertTrue(fails, text)

@@ -1,28 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A shadow run of the policy evaluator keeps its result (#7567).
+"""Stored results of the old policy evaluator's compare runs.
 
-With ``POLICY_ENGINE_SHADOW`` on:
+No call and no approval runs the compare any more. The stored rows stay
+readable, and ``shadow_approval`` still writes its row only after the
+session is closed.
 
-* a difference is one stored row with the time, the operation, the kind of
-  caller, both answers and the tenant, and the counts go up;
-* an agreement stores no row, and the count of compared answers goes up;
-* a failed compare is counted, and the call's answer stays;
-* a failed write is counted, and the call's answer stays;
-* a stored difference holds no parameter value;
-* an approval difference is stored too.
-
-With the switch off nothing is stored and nothing is counted.
 The tests here request ``real_compare_write``: the shared test setup drops
 the write that starts in the background, and these tests check that write.
 ``GET /api/v1/audit/policy-shadow`` answers the counts and the differences
 of a time range; a machine login reads only its own, as in the audit log.
+The clean-up tick removes rows older than 30 days.
 """
 
 from __future__ import annotations
 
-import asyncio
 import re
 import uuid
 from collections.abc import Iterator
@@ -41,10 +34,8 @@ from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.middleware import RequestContextMiddleware
-from meho_backplane.operations.approval_queue import ApprovePolicy
-from meho_backplane.operations.approval_rights import approve_right
 from meho_backplane.policy import shadow, shadow_results
-from meho_backplane.policy.evaluate import Decision, RuleRef, Verdict
+from meho_backplane.policy.evaluate import RuleRef
 from meho_backplane.policy.shadow_models import PolicyShadowCount, PolicyShadowDifference
 from meho_backplane.policy.shadow_results import Difference, record
 from meho_backplane.settings import get_settings
@@ -70,37 +61,11 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
     clear_jwks_cache()
     get_settings.cache_clear()
-
-
-def _forced(verdict: Verdict) -> Any:
-    def fake(*_args: Any, **_kwargs: Any) -> Decision:
-        return Decision(verdict=verdict, rule=RuleRef(source="default", rule_id="forced", text="x"))
-
-    return fake
-
-
-def _value(counter: Any, kind: str = "call") -> float:
-    return float(counter.labels(kind=kind)._value.get())
-
-
-def _metrics(kind: str = "call") -> dict[str, float]:
-    return {
-        "compared": _value(shadow.POLICY_SHADOW_COMPARED_TOTAL, kind),
-        "differed": _value(shadow.POLICY_SHADOW_MISMATCH_TOTAL, kind),
-        "failed": _value(shadow.POLICY_SHADOW_FAILED_TOTAL, kind),
-        "store_failed": _value(shadow_results.POLICY_SHADOW_STORE_FAILED_TOTAL, kind),
-    }
-
-
-def _grew(before: dict[str, float], after: dict[str, float]) -> dict[str, float]:
-    return {name: after[name] - before[name] for name in before}
 
 
 async def _differences() -> list[PolicyShadowDifference]:
@@ -111,59 +76,6 @@ async def _differences() -> list[PolicyShadowDifference]:
 async def _counts() -> list[PolicyShadowCount]:
     async with get_sessionmaker()() as session:
         return list((await session.scalars(select(PolicyShadowCount))).all())
-
-
-async def _pending_writes() -> None:
-    await asyncio.gather(*shadow_results._PENDING)
-
-
-async def test_an_approval_difference_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        shadow,
-        "may_approve",
-        lambda *_a, **_k: (False, RuleRef(source="default", rule_id="forced", text="x")),
-    )
-    before = _metrics("approval")
-
-    right = approve_right(
-        _operator("person"),
-        _request(requester="other", level="caution"),
-        policy=ApprovePolicy(),
-    )
-    await _pending_writes()
-
-    assert right.may_approve is True
-    assert _grew(before, _metrics("approval")) == {
-        "compared": 1,
-        "differed": 1,
-        "failed": 0,
-        "store_failed": 0,
-    }
-    (row,) = await _differences()
-    assert (row.kind, row.today_answer, row.shadow_answer) == (
-        "approval",
-        "may_approve",
-        "may_not_approve",
-    )
-    assert row.caller_kind == "user"
-    (count,) = await _counts()
-    assert (count.kind, count.compared, count.differed) == ("approval", 1, 1)
-
-
-async def test_an_approval_outside_an_event_loop_counts_a_failed_write() -> None:
-    before = _metrics("approval")
-
-    def outside() -> None:
-        approve_right(
-            _operator("person"),
-            _request(requester="other", level="caution"),
-            policy=ApprovePolicy(),
-        )
-
-    await asyncio.to_thread(outside)
-
-    assert _grew(before, _metrics("approval"))["compared"] == 1
-    assert _grew(before, _metrics("approval"))["store_failed"] == 1
 
 
 # ---------------------------------------------------------------------------

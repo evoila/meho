@@ -576,9 +576,9 @@ again. On the first run (an approvals surface, or the agent's own wait in
   the card (`proposed_effect.safety_level`) with the operation's level
   now. A raise to `destructive` refuses the run. A raise to `dangerous`
   refuses it when the person who approved may not approve that level
-  (the decision audit row records `approver_may_approve_high_risk`; when
-  the key is there, its value decides). A card with no stamped level is
-  refused when the operation is `destructive` now.
+  (the decision audit row records `approver_may_approve_high_risk`; a row
+  without the key counts as no). A card without its stamped levels
+  covers no call (`card_has_no_level`).
 
 A re-run of a failed approved call (`POST /api/v1/approvals/{id}/rerun`,
 `operations/approval_rerun.py`) checks these and also the caller's role
@@ -616,11 +616,11 @@ a `result_status="pending"` filter, so a waiting call is not counted as `ok`.
 
 ### Shadow mode of the policy evaluator
 
-Since release 0.50, `policy_gate` runs no shadow: it decides with
-`decide_call`. For an agent the
-evaluator reads the matching grant through `matched_grant` (the same row
-match as `resolve_verdict`, before any ceiling) and applies the ceilings
-itself. See [policy-evaluator.md](policy-evaluator.md).
+The old policy evaluator and its shadow never run: `policy_gate` decides
+with `decide_call`, and no product code calls the shadow. In its code, for
+an agent the evaluator reads the matching grant through `matched_grant`
+(the same row match as `resolve_verdict`, before any ceiling) and applies
+the ceilings itself. See [policy-evaluator.md](policy-evaluator.md).
 
 ## The kind of caller (`auth/caller_kind.py`)
 

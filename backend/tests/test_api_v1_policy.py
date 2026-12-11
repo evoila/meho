@@ -5,8 +5,7 @@
 
 * Who may call: no token 401; another role 403; the install's policy needs
   a platform admin; a machine principal cannot import.
-* With the ``POLICY_CLASSIFICATION`` switch off, the import is refused with
-  one sentence.
+* The import waits for an admin's approval, and nothing is stored yet.
 * The preview shows the diff and writes nothing. The import over REST
   makes a request that waits; nothing changes yet. No admin approves it
   with a token; an admin approves it in the web console (also the
@@ -48,7 +47,6 @@ from meho_backplane.connectors.policy.apply import (
     IMPORT_NEEDS_PERSON,
     INSTALL_ASK_NEEDS_PLATFORM_ADMIN,
     POLICY_APPLY_OP_ID,
-    SWITCH_OFF_IMPORT,
     register_policy_apply_operation,
 )
 from meho_backplane.db.engine import get_sessionmaker
@@ -73,7 +71,6 @@ from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.grant_approval import is_rights_change_op
 from meho_backplane.operations.role_floors import role_floor_for
 from meho_backplane.operations.typed_register import register_typed_operation
-from meho_backplane.policy.fixed_rules import POLICY_CHANGE_WAITS, rule_sentence
 from meho_backplane.policy.service import NO_CHANGE, POLICY_CHANGED, build_plan
 from meho_backplane.policy.stamp import take_rule
 from meho_backplane.settings import get_settings
@@ -100,12 +97,11 @@ _FILE = (
     "classifications:\n"
     "  - {match: {connector: polapi-1.x}, category: network}\n"
 )
-_OTHER_FILE = "policy: v1\nclassifications:\n  - {match: {op: polapi.*}, always_wait: true}\n"
+_OTHER_FILE = "policy: v1\nclassifications:\n  - {match: {op: polapi.*}, category: storage}\n"
 
 
 @pytest.fixture
-def switch(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
+def no_fresh_sign_in(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
     get_settings.cache_clear()
     yield
@@ -253,13 +249,22 @@ def test_a_machine_principal_cannot_import(client: TestClient) -> None:
     assert "human_principal_required" in resp.json()["detail"]
 
 
-def test_the_import_is_refused_with_the_switch_off(client: TestClient) -> None:
-    key = make_rsa_keypair("kid-pol-off")
+@pytest.mark.asyncio
+async def test_the_import_waits_on_a_default_install(
+    client: TestClient, embedding: AsyncMock
+) -> None:
+    """The import asks and waits; nothing is stored."""
+    await _setup(embedding)
+    key = make_rsa_keypair("kid-pol-default")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = _post(client, "import", _token(key), _FILE)
-    assert resp.status_code == 409
-    assert resp.json()["detail"] == SWITCH_OFF_IMPORT
+    assert resp.status_code == 202, resp.text
+    (request,) = await _requests()
+    assert request.id == uuid.UUID(resp.json()["approval_request_id"])
+    assert request.status == "pending"
+    assert request.rights_change is True
+    assert await _stored() is None
 
 
 # ---------------------------------------------------------------------------
@@ -278,7 +283,7 @@ def test_validate_lists_every_mistake(client: TestClient) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_import_waits_and_an_admin_in_the_console_applies_it(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -336,7 +341,7 @@ async def test_import_waits_and_an_admin_in_the_console_applies_it(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_a_file_with_mistakes_is_422_and_nothing_waits(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -351,7 +356,7 @@ async def test_a_file_with_mistakes_is_422_and_nothing_waits(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_an_import_planned_on_an_old_policy_does_not_run(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -372,7 +377,7 @@ async def test_an_import_planned_on_an_old_policy_does_not_run(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_the_importer_with_a_token_cannot_rerun_a_failed_approved_import(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -402,7 +407,7 @@ async def test_the_importer_with_a_token_cannot_rerun_a_failed_approved_import(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_a_second_admin_replaces_a_stored_policy_that_is_not_valid(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -433,7 +438,7 @@ async def test_a_second_admin_replaces_a_stored_policy_that_is_not_valid(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_the_importer_approves_their_own_import_in_the_console(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -467,7 +472,7 @@ async def _import_params() -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_an_admin_import_in_the_console_waits_and_the_admin_approves_it(
     embedding: AsyncMock,
 ) -> None:
@@ -495,7 +500,7 @@ async def test_an_admin_import_in_the_console_waits_and_the_admin_approves_it(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_the_same_admin_import_with_a_token_waits(embedding: AsyncMock) -> None:
     await _setup(embedding)
 
@@ -518,7 +523,7 @@ _OLD_SIGN_IN_AGE = 2 * 24 * 3600
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 @pytest.mark.parametrize("web", [True, False], ids=["console", "token"])
 async def test_the_gate_makes_an_admin_s_own_policy_change_wait_at_destructive(
     embedding: AsyncMock, web: bool
@@ -555,7 +560,7 @@ async def test_the_gate_makes_an_admin_s_own_policy_change_wait_at_destructive(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 @pytest.mark.parametrize(
     ("caller", "status"),
     [
@@ -570,8 +575,7 @@ async def test_the_gate_makes_an_admin_s_own_policy_change_wait_at_destructive(
 async def test_a_policy_change_waits_for_every_admin_and_is_refused_below_the_role(
     embedding: AsyncMock, caller: dict[str, Any], status: str
 ) -> None:
-    """The sentence of ``policy_change_waits`` has no exception."""
-    assert rule_sentence(POLICY_CHANGE_WAITS) == "A change of the policy waits for a person."
+    """A change of the policy waits for a person, with no exception."""
     await _setup(embedding)
 
     result = await dispatch(
@@ -588,7 +592,7 @@ async def test_a_policy_change_waits_for_every_admin_and_is_refused_below_the_ro
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_the_same_rules_in_another_order_do_not_wait(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -652,7 +656,7 @@ def no_plan(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch", "no_plan")
+@pytest.mark.usefixtures("no_fresh_sign_in", "no_plan")
 @pytest.mark.parametrize(
     ("kind", "scope", "reason"),
     [
@@ -672,7 +676,7 @@ async def test_dispatch_refuses_a_requester_who_may_not_ask(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch", "no_plan")
+@pytest.mark.usefixtures("no_fresh_sign_in", "no_plan")
 async def test_dispatch_refuses_a_hosted_agent_run(embedding: AsyncMock) -> None:
     await _setup(embedding)
     with actor_delegation("agent:helper"):
@@ -683,7 +687,7 @@ async def test_dispatch_refuses_a_hosted_agent_run(embedding: AsyncMock) -> None
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 async def test_a_platform_admin_imports_the_install_policy(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -702,7 +706,7 @@ async def test_a_platform_admin_imports_the_install_policy(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch")
+@pytest.mark.usefixtures("no_fresh_sign_in")
 @pytest.mark.parametrize(
     "record",
     [None, {"sub": "admin-a", "principal_kind": "agent", "platform_admin": False, "act": None}],
@@ -730,7 +734,7 @@ async def test_the_run_checks_the_recorded_requester_again(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("switch", "no_plan")
+@pytest.mark.usefixtures("no_fresh_sign_in", "no_plan")
 async def test_the_preview_denies_what_dispatch_denies(embedding: AsyncMock) -> None:
     await _setup(embedding)
     operator = _admin("caller")

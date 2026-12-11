@@ -45,13 +45,13 @@ place to approve. On the command line you can approve too, after a fresh
 sign-in (see [Approve on the command line](#approve-on-the-command-line)).
 AI tools and agents never approve. Approve and reject have no MCP tool.
 
-!!! note "No break-glass switch since release 0.50"
+!!! note "One approve rule, no break-glass switch"
 
-    One approve rule decides who may approve. The switch
-    `config.approvalAllowSelfApproval` (`APPROVAL_ALLOW_SELF_APPROVAL`)
-    no longer changes who may approve. An Operator approves their own
-    `safe`, `caution` and `dangerous` change; an Admin also their own
-    `destructive` change.
+    One approve rule decides who may approve. MEHO does not read the
+    install variable `APPROVAL_ALLOW_SELF_APPROVAL`: when it is still set,
+    MEHO writes a warning at start. The Helm chart has no key for it. An
+    Operator approves their own `safe`, `caution` and `dangerous` change;
+    an Admin also their own `destructive` change.
 
 This guide also covers the case where **you are the only operator.** A
 solo deploy still has to be able to make changes that wait. This page
@@ -108,7 +108,9 @@ meho approvals result <id>          # the output of the approved run
 The operator console shows the same queue at **`/ui/approvals`**: a
 bell with the live pending count, a request-detail window with the
 proposed effect, and Approve / Deny buttons. The window also says
-whether you may approve the request, and why not.
+whether you may approve the request, and why not. When you may not
+approve a request, you may not deny it either: the window then shows no
+Deny button.
 
 A `linux.script.run` request shows the script and each `env` name with
 its value. Read the `env` values as carefully as the script: some names
@@ -224,13 +226,23 @@ raise it). The roles come from the
   there. MEHO counts a Platform Admin as the highest role in every
   tenant, so a Platform Admin who is in a tenant's Operator or Reader
   group approves every level there, also a change of rights.
-- The same rule decides who may reject a waiting request and who may
-  turn down a pending run approval. To take back your own request, use
-  `meho approvals withdraw <id>`.
+- A reject asks every check that an approve asks: this rule, the rule
+  for a [change of rights](#changes-of-rights) and the role that the
+  operation needs. So a person who may not approve a request may not
+  reject it. The same holds for turning down a pending run approval. To
+  take back your own request, use `meho approvals withdraw <id>`.
 - A tenant admin or a platform admin can make it stricter in the policy
   file (`approvals.levels`, `approvals.operations`), never looser.
 - A few operations, for example registering a target, also need an admin
   as the approver.
+- The request window of the web interface says who may approve a waiting
+  request: the row **Who can approve** names the roles, for example "An
+  Operator, an Admin or a Platform Admin.". `meho policy explain` shows
+  the same list. For a change of rights the window also names the lowest
+  role that may approve it. When nobody can approve a request (for
+  example MEHO could not find the group a change is for, or a policy
+  import has mistakes), the window says why and names no approver. Then
+  send a new request.
 
 Your own change still waits like any other. You then approve it, on
 purpose: with a click in the web interface, or on the command line after
@@ -329,8 +341,7 @@ Some changes of rights always wait, also for an admin in the web console:
 a change that reads, writes or makes a credential (for example a new
 password, a new user, or the realm settings with the mail password), a
 change whose values carry a credential (for example a client update
-with a new client secret), a `destructive` change, a change with the "always wait" mark (from an
-override or a classification rule), a `secret.move` with a
+with a new client secret), a `destructive` change, a `secret.move` with a
 `keycloak:` side, and, outside MEHO's own login realm, a Keycloak write
 that does not change one login or group (for example a new client scope
 or protocol mapper, a change of a realm or a client, or turning a login
@@ -506,11 +517,12 @@ file with an `approvals.levels` entry. A stricter role does not ask for
 a second person: a person who has that role, for example an Admin, can
 still approve their own request.
 
-### No break-glass flag since release 0.50
+### No break-glass flag
 
-The flag `config.approvalAllowSelfApproval`
-(`APPROVAL_ALLOW_SELF_APPROVAL`) no longer changes who may approve. The
-approve rule above lets one person approve their own change.
+MEHO does not read the install variable `APPROVAL_ALLOW_SELF_APPROVAL`,
+and the Helm chart has no key for it. The approve rule above lets one
+person approve their own change. Take the variable out of your install
+settings: MEHO writes a warning at each start while it is set.
 
 ## A segregated approver
 
@@ -575,12 +587,15 @@ written to the audit log. Concretely:
   `GET /api/v1/approvals/{id}/result`. Only the caller that started the
   delete can read that result.
 
-## Sandbox mode: one exception, for disposable test systems only
+## No delete grant
 
-Since release 0.50, MEHO makes no delete grant, also in sandbox mode. At
-the first start of 0.50, every delete grant ended. A delete waits by its
-risk level, like every other call. For a test install, use test mode
-(below).
+MEHO makes no delete grant. A delete waits by its risk level, like every
+other call, and no standing grant covers a `destructive` call. MEHO does
+not read the install variables of the old sandbox mode
+(`MEHO_SANDBOX_MODE`, `MEHO_SANDBOX_MODE_CONFIRM`,
+`MEHO_SANDBOX_DELETE_GRANTS_FROM_API`): take them out of your install
+settings, MEHO writes a warning at each start while one is set. For a
+test install, use test mode (below).
 
 ## Test mode: one switch for a test install
 
@@ -632,9 +647,7 @@ How you see that test mode is on:
 - Each start writes one `test_mode.on` audit row and one warning log line.
 
 To turn test mode off, set `config.yoloMode.enabled: false` and restart.
-Nothing is stored, so you can turn it on again the same way. Test mode
-replaces the sandbox mode described above, which goes away in this
-release.
+Nothing is stored, so you can turn it on again the same way.
 
 ## Proving who approved
 
@@ -725,10 +738,20 @@ answer says "Only an admin may approve it.", you are not an admin in this
 tenant: ask an admin. No role, risk level or setting changes this
 (see [Changes of rights](#changes-of-rights)).
 
-**The Approve button is greyed out in the console.** The request window
-says why: the approve rule does not let your role approve it, and who
-may approve it. Deny stays enabled. To take back your own
-request, use `meho approvals withdraw <id>` instead.
+**The Approve button is greyed out in the console, and there is no Deny
+button.** The request window says why: you may not approve this request,
+and who may approve it. A reject asks the same checks as an approve, so
+you may not deny it either. To take back your own request, use
+`meho approvals withdraw <id>`.
+
+**`reject` returns a 403 with a reason.** The answer starts with the
+check that refused: `approval_group_required` or
+`self_approval_forbidden` (the approve rule; the text names the roles
+that may decide), `role_floor_required` (the operation needs a higher
+role) or `rights_change_required` (a change of rights: only an admin,
+in the web console). The request stays pending. Ask a person who may
+approve it, or take back your own request with
+`meho approvals withdraw <id>`.
 
 **`approve` fails with `fresh_sign_in_required` or
 `fresh_sign_in_already_used`.** The command line or REST call did not show

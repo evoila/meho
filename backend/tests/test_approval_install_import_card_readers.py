@@ -4,16 +4,14 @@
 """The approval card of an install policy import, as each reader reads it.
 
 The card of an install import names the tenants whose stored policy the
-new file affects (``diff.routing_floor``, ``diff.agents_above_limit`` and a
-warning per entry). A platform admin who is a person reads the card as
-stored. Every other reader gets the same keys, without the tenant data
-inside them, in every view: REST get and list, the MCP tools
-``meho_approvals_get`` and ``meho_approvals_list`` (through ``tools/call``,
-with the tool's role check), and the console detail page, bell panel and
-list. A card with no tenant data reads as stored for every reader. The
-stored card stays whole, and the run after a click in the console applies
-the full file. With a slow write of the policy compare result, the console
-pages still answer at once: the shared test setup drops that write.
+new file affects (``diff.agents_above_limit`` and a warning per entry). A
+platform admin who is a person reads the card as stored. Every other reader
+gets the same keys, without the tenant data inside them, in every view:
+REST get and list, the MCP tools ``meho_approvals_get`` and
+``meho_approvals_list`` (through ``tools/call``, with the tool's role
+check), and the console detail page, bell panel and list. A card with no
+tenant data reads as stored for every reader. The stored card stays whole,
+and the run after a click in the console applies the full file.
 """
 
 from __future__ import annotations
@@ -34,9 +32,7 @@ from meho_backplane.connectors.policy.apply_card_readers import card_without_ten
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EventOutbox
 from meho_backplane.operations.platform_admin_card import card_for_reader
-from meho_backplane.settings import get_settings
 
-from ._compare_write_helpers import TEST_LIMIT_SECONDS, approval_compares, slow_compare_write
 from ._install_card_readers_helpers import (
     INSTALL_FILE,
     PLATFORM_ADMIN,
@@ -147,7 +143,6 @@ async def test_each_reader_gets_the_keys_of_the_stored_card_in_rest_and_mcp(
             assert card.keys() == stored.keys()
             assert card["diff"].keys() == stored["diff"].keys()
         if answer == "shaped" and tenant_data:
-            assert expected["diff"]["routing_floor"] == []
             assert expected["diff"]["agents_above_limit"] == []
             assert not names_b(expected)
 
@@ -186,50 +181,26 @@ async def test_the_console_shows_the_tenant_data_to_no_one_but_a_platform_admin(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switches")
-@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
-async def test_the_console_pages_start_no_compare_write(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await setup_ops(embedding)
-    key, request_id, _stored = await _ask_as(client, "kid-card-no-write", tenant_data=True)
-    started = slow_compare_write(monkeypatch)
-    compares = approval_compares()
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        await console_session(
-            client, key, sub="person-a", role=TenantRole.TENANT_ADMIN, platform_admin=False
-        )
-        pages = console_pages(client, request_id)
-    client.cookies.clear()
-
-    for name, page in pages.items():
-        assert page.status_code == 200, (name, page.text)
-    assert approval_compares() > compares
-    assert started == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("switches")
 async def test_the_platform_admin_who_approves_sees_every_part_and_the_run_applies_the_file(
     client: TestClient, embedding: AsyncMock
 ) -> None:
     await setup_ops(embedding)
     key, request_id, _stored = await _ask_as(client, "kid-card-approve", tenant_data=True)
-    # The approved card must be the import's own plan: take the hand-made part out again.
-    async with get_sessionmaker()() as session, session.begin():
-        row = await session.get(ApprovalRequest, request_id)
-        assert row is not None
-        effect = copy.deepcopy(row.proposed_effect)
-        del effect["preview"]["diff"]["agents_above_limit"]
-        row.proposed_effect = effect
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
-        (stored_before,) = await requests()
         await console_session(
             client, key, sub="admin-b", role=TenantRole.TENANT_ADMIN, platform_admin=True
         )
         pages = console_pages(client, request_id)
         client.cookies.clear()
+        # The approved card must be the import's own plan: take the hand-made part out again.
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, request_id)
+            assert row is not None
+            effect = copy.deepcopy(row.proposed_effect)
+            del effect["preview"]["diff"]["agents_above_limit"]
+            row.proposed_effect = effect
+        (stored_before,) = await requests()
         clicked = await console_approve(client, key, request_id, sub="admin-b")
 
     for name, page in pages.items():
@@ -262,21 +233,16 @@ async def test_no_audit_row_and_no_broadcast_event_names_the_other_tenant(
 
 
 # ---------------------------------------------------------------------------
-# With the routing switches off, every card is as stored
+# A card with no tenant data is as stored for every reader
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_with_routing_off_every_reader_gets_the_card_as_stored(
+async def test_every_reader_gets_a_card_without_tenant_data_as_stored(
     client: TestClient,
     embedding: AsyncMock,
     as_reader: Any,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    monkeypatch.delenv("CUSTOM_POLICY", raising=False)
-    monkeypatch.delenv("POLICY_APPROVER_ROUTING", raising=False)
-    get_settings.cache_clear()
     await setup_ops(embedding)
     key = make_rsa_keypair("kid-card-off")
     with respx.mock as r:
@@ -292,7 +258,6 @@ async def test_with_routing_off_every_reader_gets_the_card_as_stored(
     _got, mcp_card, _listed, mcp_list = mcp_cards(client, stored.id)
     for card in (rest_card, rest_list[0], mcp_card, mcp_list[0]):
         assert card == stored.proposed_effect["preview"]
-    get_settings.cache_clear()
 
 
 # ---------------------------------------------------------------------------

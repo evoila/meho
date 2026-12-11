@@ -1351,13 +1351,13 @@ meho connector catalog list [flags]
 
 ### `meho connector classify`
 
-Set the category, labels or "always wait" of operations, one at a time or by pattern
+Set the category or labels of operations, one at a time or by pattern
 
 ```
 meho connector classify [flags]
 ```
 
-- `--always-wait` — every call of a matched operation waits for approval
+- `--always-wait` — keep the stored "always wait" mark of the entry; it makes no call wait, and a new mark is refused (use `approvals.operations` of the policy file)
 - `--apply` — ask for the change (without it: dry run only)
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--category` — a category of the taxonomy, for example network
@@ -1365,7 +1365,7 @@ meho connector classify [flags]
 - `--group` — operation group key pattern
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
 - `--label` — a key=value label (repeat for more); replaces the labels of this entry
-- `--no-always-wait` — back to the operation's own approval value (never below it); refused when the install's policy makes a matched operation always wait
+- `--no-always-wait` — take the stored "always wait" mark off the entry; refused when the install's policy sets the mark on a matched operation
 - `--op` — operation id pattern, for example 'k8s.deployment.*'
 
 ### `meho connector confirm-group`
@@ -1538,7 +1538,7 @@ meho connector overrides [flags]
 
 ### `meho connector remove-override`
 
-Remove one operator change to an operation's risk level or approval
+Ask to remove one operator change to an operation's risk level or approval
 
 ```
 meho connector remove-override <connector_id> <op_id> [flags]
@@ -1547,7 +1547,7 @@ meho connector remove-override <connector_id> <op_id> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
 - `--reason` — why you remove it; written to the audit row and required when the removal ends approval
-- `--tenant` — the tenant whose change to remove (a UUID); leave it out for the install-wide change
+- `--tenant` — the tenant whose change to remove (a UUID); it must be the tenant you are signed in to; leave it out for the install-wide change
 
 ### `meho connector review`
 
@@ -4247,24 +4247,11 @@ meho pfsense version [flags]
 
 ## `meho policy`
 
-Manage the policy file (validate / diff / import / export / history / explain / carry-over)
+Manage the policy file (validate / diff / import / export / history / explain)
 
 ```
 meho policy
 ```
-
-### `meho policy carry-over`
-
-List every saved "always wait" and what changes if MEHO reads it as destructive
-
-```
-meho policy carry-over --dry-run [flags]
-```
-
-- `--backplane` — backplane URL to call (defaults to the URL recorded by the most recent `meho login`)
-- `--dry-run` — list the settings; change nothing (required)
-- `--json` — print the server's answer as JSON
-- `--scope` — tenant (your tenant's policy) or install (the whole install; platform admins only)
 
 ### `meho policy diff`
 
@@ -4282,7 +4269,7 @@ meho policy diff FILE [flags]
 
 Say if a call runs, waits or is denied, and why.
 
-Who may approve is a list of MEHO group kinds (MEHO-<kind>), not the names of the login groups of your install.
+Who may approve is a list of roles (Operator, Admin, Platform Admin), the same list the web console shows on the request.
 
 ```
 meho policy explain [CONNECTOR_ID OP_ID] [flags]
@@ -5166,7 +5153,7 @@ meho service-principals grants create [flags]
 - `--connector-id` — exact connector id; globs are refused (required)
 - `--expires` — optional ISO 8601 UTC expiry
 - `--json` — emit raw ServiceGrantRead JSON
-- `--op-id` — exact operation id; globs are refused. A delete operation needs a delete grant: only in sandbox mode, by a tenant admin, with --expires within 30 days. REST and the CLI refuse it unless MEHO_SANDBOX_DELETE_GRANTS_FROM_API is on; the server decides (required)
+- `--op-id` — exact operation id; globs are refused. MEHO makes no grant for a delete operation; the server decides (required)
 - `--principal` — JWT sub of the service principal (required)
 - `--reason` — operator justification for this standing grant (required)
 - `--target` — target UUID (optional; targetless is not a wildcard)
@@ -5504,6 +5491,17 @@ meho targets list [flags]
 - `--limit` — max targets per page (1..500, server default 100 when omitted)
 - `--product`, `-p` — filter by product slug (exact match)
 
+### `meho targets mark-high-risk`
+
+Ask to mark a target as high risk (waits for approval)
+
+```
+meho targets mark-high-risk <name, alias or id> [flags]
+```
+
+- `--backplane` — backplane URL the target lives in (defaults to the URL recorded by `meho login`)
+- `--json` — emit the full OperationResult envelope as JSON
+
 ### `meho targets outside-folder`
 
 List targets whose secret path is outside the tenant's folder
@@ -5526,6 +5524,18 @@ meho targets probe <name, alias or id> [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
+
+### `meho targets unmark-high-risk`
+
+Ask to take the high risk mark off a target (waits for a Platform Admin)
+
+```
+meho targets unmark-high-risk <name, alias or id> [flags]
+```
+
+- `--backplane` — backplane URL the target lives in (defaults to the URL recorded by `meho login`)
+- `--json` — emit the full OperationResult envelope as JSON
+- `--reason` — why the mark is taken off, in plain words (required; never a secret)
 
 ### `meho targets update`
 

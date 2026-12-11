@@ -20,11 +20,13 @@ console's background run are replaced, so only the decision is checked.
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import timedelta
+from html import unescape
 from types import SimpleNamespace
 from typing import Any, Final
 
@@ -84,7 +86,6 @@ def approve_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
-    monkeypatch.delenv("APPROVAL_ALLOW_SELF_APPROVAL", raising=False)
 
     async def _resume(**_kwargs: Any) -> Any:
         return SimpleNamespace(status="ok", op_id=OP_ID, result=None, error=None)
@@ -109,14 +110,16 @@ def park(
     people_behind: list[dict[str, str]] | None = None,
     registered: str | None = None,
     no_registered_level: bool = False,
+    op_id: str = OP_ID,
 ) -> uuid.UUID:
     """Store one waiting request at the level in force *level*; return its id.
 
     *registered* is the row's own level (default: *level*). With
     *no_registered_level* the card has no ``registered_level`` key, as a
-    card made before release 0.50.
+    card made before release 0.50. *op_id* is the operation the request
+    asks for.
     """
-    effect: dict[str, Any] = {"op_id": OP_ID, "safety_level": level}
+    effect: dict[str, Any] = {"op_id": op_id, "safety_level": level}
     if not no_registered_level:
         effect["registered_level"] = registered or level
 
@@ -126,7 +129,7 @@ def park(
                 tenant_id=TENANT,
                 principal_sub=principal_sub,
                 principal_kind=principal_kind,
-                op_id=OP_ID,
+                op_id=op_id,
                 connector_id=CONNECTOR,
                 params=PARAMS,
                 params_hash=compute_params_hash(PARAMS),
@@ -153,6 +156,19 @@ def store_tenant_policy(text: str) -> None:
             session.add(TenantPolicy(tenant_id=TENANT, document=document_of(model), set_by_sub="a"))
 
     asyncio.run(_do())
+
+
+def window_row(page: str, mark: str) -> str | None:
+    """The text of the row of the request window that carries the attribute *mark*, or ``None``."""
+    found = re.search(rf"<div[^>]*{mark}[^>]*>.*?<dd[^>]*>(.*?)</dd>", page, re.DOTALL)
+    return " ".join(unescape(found.group(1)).split()) if found else None
+
+
+def window_sign(page: str) -> str:
+    """The text of the note of the request window that says whether the person may approve."""
+    found = re.search(r"<div[^>]*data-approve-right=[^>]*>(.*?)</div>", page, re.DOTALL)
+    assert found is not None, "the window has no approve sign"
+    return " ".join(unescape(re.sub(r"<[^>]+>", " ", found.group(1))).split())
 
 
 def status_of(request_id: uuid.UUID) -> str:
@@ -246,7 +262,11 @@ class Approver:
             return self.rest(f"/api/v1/approvals/{request_id}/reject", body={"reason": "no"})
         return self._console(f"/ui/approvals/{request_id}/reject")
 
-    def _console(self, path: str) -> Any:
+    def open(self, request_id: uuid.UUID) -> Any:
+        """Open the request window of *request_id* in the web console, with no click."""
+        return self._console(f"/ui/approvals/{request_id}", method="get")
+
+    def _console(self, path: str, *, method: str = "post") -> Any:
         access = mint_token(
             self.key,
             extra_claims={
@@ -276,6 +296,8 @@ class Approver:
         self.client.cookies.set(CSRF_COOKIE_NAME, csrf)
         try:
             with self.signed_in():
+                if method == "get":
+                    return self.client.get(path)
                 return self.client.post(
                     path, data={"reason": "checked"}, headers={CSRF_HEADER_NAME: csrf}
                 )

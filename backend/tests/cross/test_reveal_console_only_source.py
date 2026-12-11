@@ -14,7 +14,11 @@ This test reads the backplane source and fails when:
   (``console_value_page=console_value_page``). A parameter with any other
   default, and any assignment to the name, is a problem. So is the mark
   kept on an object, in a mapping, in a context variable, as a field, or
-  under another name;
+  under another name. One more function may set it: the preview function of
+  the Operations page, and only on its call of ``preview_operation``. A
+  preview returns no value; with the mark it says what the call of that
+  page does. In a preview the mark goes only to ``preview_dispatch`` and
+  from there only to ``may_return_secret_values``;
 * a function other than the one asker of a console value page asks that
   page for a value. The asker is the function that the audit row of the
   try is written around. The check goes by the name: every call of a name
@@ -59,6 +63,15 @@ _PAGE_FUNCTIONS: Final[dict[str, str]] = {
     "ui/routes/secret_values/routes.py": "_try_show",  # the value page of an approved request
 }
 _CONSOLE_VALUE_PAGES: Final[frozenset[str]] = frozenset(_PAGE_FUNCTIONS)
+#: The preview function of the Operations page. It sends the preview of the
+#: call that the page function sends, so it may set the mark on that preview.
+_PREVIEW_FUNCTIONS: Final[dict[str, str]] = {"ui/routes/operations/routes.py": "_render_preview"}
+_PREVIEW_CALL: Final[str] = "preview_operation"
+#: Where the mark of a preview goes: in each function, only to this one call.
+_PREVIEW_PATH: Final[dict[tuple[str, str], str]] = {
+    ("operations/meta_tools.py", _PREVIEW_CALL): "preview_dispatch",
+    ("operations/_request_preview.py", "preview_dispatch"): "may_return_secret_values",
+}
 
 _ASK: Final[str] = "reveal_secret"
 _VAULT_PAGE: Final[str] = "ui/routes/vault/routes.py"
@@ -167,16 +180,35 @@ def _directly_inside(tree: ast.Module, name: str | None) -> set[int]:
     return found
 
 
+def _preview_marks(relative: str, tree: ast.Module) -> set[int]:
+    """The ids of the keywords of the preview call of the preview function of *relative*.
+
+    It is a call of the bare name ``preview_operation`` that stands directly
+    in the body of the top-level preview function.
+    """
+    inside = _directly_inside(tree, _PREVIEW_FUNCTIONS.get(relative))
+    return {
+        id(keyword)
+        for call in ast.walk(tree)
+        if isinstance(call, ast.Call)
+        and id(call) in inside
+        and isinstance(call.func, ast.Name)
+        and call.func.id == _PREVIEW_CALL
+        for keyword in call.keywords
+    }
+
+
 def _mark_problems(relative: str, tree: ast.Module) -> list[str]:
     problems: list[str] = []
     docstrings = _docstrings(tree)
     passed_on = _passed_on(tree)
     page_function = _directly_inside(tree, _PAGE_FUNCTIONS.get(relative))
+    may_set = page_function | _preview_marks(relative, tree)
     fields: set[int] = set()
     for node in ast.walk(tree):
         line = getattr(node, "lineno", 0)
         if isinstance(node, ast.keyword) and node.arg == _MARK:
-            page_sets_it = id(node) in page_function and _sets_true(node)
+            page_sets_it = id(node) in may_set and _sets_true(node)
             if id(node) not in passed_on and not page_sets_it:
                 problems.append(f"{relative}:{line}: sets the mark")
         elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -531,6 +563,50 @@ def test_the_mark_check_finds_a_mark_set_in_another_function_named_like_the_page
     problems = _mark_problems("ui/routes/vault/routes.py", ast.parse(source))
 
     assert [problem.split(": ", 1)[1] for problem in problems] == ["sets the mark"]
+
+
+def test_the_preview_function_sets_the_mark_only_on_its_preview_call() -> None:
+    """On the Operations page the preview function may set the mark, on the preview alone."""
+    page = "ui/routes/operations/routes.py"
+    preview = "async def _render_preview(operator, arguments):\n    return await {call}\n"
+    on_the_preview = preview.format(
+        call="preview_operation(operator, arguments, console_value_page=True)"
+    )
+    on_a_call = preview.format(call="call_operation(operator, arguments, console_value_page=True)")
+    through_a_name = preview.format(
+        call="tools.preview_operation(operator, arguments, console_value_page=True)"
+    )
+
+    assert _mark_problems(page, ast.parse(on_the_preview)) == []
+    for source, where in [
+        (on_a_call, page),
+        (through_a_name, page),
+        (on_the_preview, "ui/routes/vault/routes.py"),
+        (on_the_preview.replace("_render_preview", "_render_other"), page),
+    ]:
+        problems = _mark_problems(where, ast.parse(source))
+        assert [problem.split(": ", 1)[1] for problem in problems] == ["sets the mark"]
+
+
+def test_the_mark_of_a_preview_goes_only_to_the_question() -> None:
+    """A preview passes the mark on to ``may_return_secret_values`` and to nothing else."""
+    trees = dict(_modules())
+    for (relative, name), receiver in _PREVIEW_PATH.items():
+        function = _top_level_function(trees[relative], name)
+        assert function is not None, f"{relative}: not exactly one top-level function {name}"
+        has_mark, default = _mark_parameter(function)
+        assert has_mark and _defaults_to_false(default), f"{relative}:{name}"
+        receivers = [
+            call.func.id if isinstance(call.func, ast.Name) else ast.unparse(call.func)
+            for call in ast.walk(function)
+            if isinstance(call, ast.Call) and any(keyword.arg == _MARK for keyword in call.keywords)
+        ]
+        assert receivers == [receiver], f"{relative}:{name}"
+        # The name is read in that one keyword and nowhere else in the function.
+        reads = [
+            node for node in ast.walk(function) if isinstance(node, ast.Name) and node.id == _MARK
+        ]
+        assert len(reads) == 1, f"{relative}:{name}"
 
 
 @pytest.mark.parametrize(

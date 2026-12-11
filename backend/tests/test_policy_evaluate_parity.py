@@ -4,9 +4,8 @@
 """Parity test: the policy evaluator gives today's answer in every case.
 
 The evaluator (``policy/evaluate.py``, ``policy/approve.py``) must give
-the same answers as today's checks before any policy switch becomes the
-default. This file runs every case through both and fails on any
-difference. It prints each differing case with both answers.
+the same answers as today's checks. This file runs every case through
+both and fails on any difference. It prints each differing case with both answers.
 
 * **Calls.** 7 caller kinds x 6 logins (the five login groups, and a
   platform admin in another tenant) x 4 risk levels x 32 combinations of
@@ -21,7 +20,7 @@ difference. It prints each differing case with both answers.
   run approval in its lookups, for an operation no grant clears: it waits.
 * **Approvals.** 5 approver kinds x 6 logins x own change or not x 5
   risk levels (also none) x token wait x role floor x pending or decided
-  x rights change x the break-glass switch: 9,600 cases. Today's side is
+  x rights change: 4,800 cases. Today's side is
   ``approve_right`` (the checks of ``approval_queue.py``); the
   evaluator's side is ``may_approve``.
 * **Routes.** Every REST route with a ``require_role`` check and every
@@ -66,6 +65,7 @@ from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.operations import role_floors
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._validate import policy_gate, waits_only_for_token_call
+from meho_backplane.operations.approval_queue import ApprovePolicy
 from meho_backplane.operations.approval_rights import ApproveRightReason, approve_right
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.policy.approve import may_approve
@@ -112,11 +112,7 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "false")
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "false")
     monkeypatch.setenv("AGENT_GRANT_REQUIRED", "off")
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -385,7 +381,9 @@ def _today_approvers(level: str, op_id: str) -> frozenset[str]:
     return frozenset(
         f"MEHO-{group.value}"
         for group in (RoleGroup.READERS, RoleGroup.OPERATORS, RoleGroup.ADMINS)
-        if approve_right(_operator("person_web", group.value, "approver"), request).may_approve
+        if approve_right(
+            _operator("person_web", group.value, "approver"), request, policy=ApprovePolicy()
+        ).may_approve
     )
 
 
@@ -457,9 +455,8 @@ _NO_GRANT_ASKS = {
 
 @pytest.mark.parametrize("mark", sorted(_NO_GRANT_ASKS))
 @pytest.mark.parametrize(("risk", "mutating"), [("caution", True), ("dangerous", False)])
-@pytest.mark.parametrize("sandbox", [False, True])
 def test_no_grant_clears_an_operation_that_always_waits(
-    mark: str, risk: str, mutating: bool, sandbox: bool
+    mark: str, risk: str, mutating: bool
 ) -> None:
     """A standing grant and a run approval in the lookups still leave these calls waiting.
 
@@ -474,7 +471,7 @@ def test_no_grant_clears_an_operation_that_always_waits(
         mutating=mutating,
         **_NO_GRANT_ASKS[mark],
     )
-    found = Lookups(standing_grant="grant-1", run_approval="run-1", sandbox=sandbox)
+    found = Lookups(standing_grant="grant-1", run_approval="run-1")
     decision = evaluate(asker, asked, found)
     assert decision.verdict is Verdict.WAIT, decision.trace
     # Without the mark, the same lookups clear the wait: the table tests the mark.
@@ -553,7 +550,7 @@ def _approval_differences() -> tuple[int, list[str]]:
             pending=pending,
             rights_change=rights,
         )
-        today = approve_right(approver, request)
+        today = approve_right(approver, request, policy=ApprovePolicy())
         allowed, rule = may_approve(asker_of(approver), approval_ask_of(approver, request))
         cases += 1
         if allowed:
@@ -575,12 +572,7 @@ def _approval_differences() -> tuple[int, list[str]]:
     return cases, differences
 
 
-@pytest.mark.parametrize("break_glass", [False, True])
-def test_every_approval_gets_todays_answer(
-    monkeypatch: pytest.MonkeyPatch, break_glass: bool
-) -> None:
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true" if break_glass else "false")
-    get_settings.cache_clear()
+def test_every_approval_gets_todays_answer() -> None:
     cases, differences = _approval_differences()
     assert cases == 5 * 6 * 2 * 5 * 2 * 2 * 2 * 2
     assert not differences, f"{len(differences)} of {cases} cases differ:\n" + "\n".join(

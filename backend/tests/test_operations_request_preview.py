@@ -1695,13 +1695,8 @@ async def test_preview_unknown_op_has_no_verdict(
 
 
 # ---------------------------------------------------------------------------
-# policy_rule and approvers, with POLICY_ENGINE_SHADOW on (#6045)
+# No policy_rule and no approvers
 # ---------------------------------------------------------------------------
-
-
-def _shadow(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true" if on else "false")
-    get_settings.cache_clear()
 
 
 async def _preview_gh_write(operator: Operator) -> dict[str, Any]:
@@ -1715,97 +1710,22 @@ async def _preview_gh_write(operator: Operator) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_preview_has_no_policy_rule_or_approvers_with_the_switch_off(
+@pytest.mark.parametrize("web_session", [False, True], ids=["waits", "runs"])
+async def test_preview_has_no_policy_rule_and_no_approvers(
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
+    web_session: bool,
 ) -> None:
-    """Off (the default), the preview answer is exactly as before."""
-    _shadow(monkeypatch, on=False)
+    """A preview that waits and one that runs hold neither field."""
     await _seed_ingested_write(
         session=session,
         stub_embedding_service=stub_embedding_service,
         safety_level="caution",
         requires_approval=False,
     )
-    envelope = await _preview_gh_write(_make_operator())
-    assert envelope["policy_verdict"] == "needs-approval"
+    operator = _make_operator().model_copy(update={"web_session": web_session})
+    envelope = await _preview_gh_write(operator)
+    await _assert_no_audit_rows(_GH_ISSUE_OP)
+    assert envelope["policy_verdict"] == ("auto-execute" if web_session else "needs-approval")
     assert "policy_rule" not in envelope
     assert "approvers" not in envelope
-
-
-@pytest.mark.asyncio
-async def test_preview_names_the_rule_and_who_may_approve_a_waiting_call(
-    stub_embedding_service: AsyncMock,
-    session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """A token call of a caution op waits: the rule says why, and the groups who approve."""
-    _shadow(monkeypatch, on=True)
-    await _seed_ingested_write(
-        session=session,
-        stub_embedding_service=stub_embedding_service,
-        safety_level="caution",
-        requires_approval=False,
-    )
-    envelope = await _preview_gh_write(_make_operator())
-    await _assert_no_audit_rows(_GH_ISSUE_OP)
-    assert envelope["policy_verdict"] == "needs-approval"
-    assert envelope["policy_rule"] == {
-        "source": "model",
-        "rule_id": "waits_for_person",
-        "text": envelope["policy_rule"]["text"],
-        "decided": True,
-    }
-    assert envelope["approvers"] == [
-        "MEHO-Operators",
-        "MEHO-Admins",
-    ]
-    # Advisory fields: the binding hash stays what it was.
-    _shadow(monkeypatch, on=False)
-    assert (await _preview_gh_write(_make_operator()))["preview_hash"] == envelope["preview_hash"]
-
-
-@pytest.mark.asyncio
-async def test_preview_of_a_call_that_runs_has_no_approvers(
-    stub_embedding_service: AsyncMock,
-    session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _shadow(monkeypatch, on=True)
-    await _seed_ingested_write(
-        session=session,
-        stub_embedding_service=stub_embedding_service,
-        safety_level="caution",
-        requires_approval=False,
-    )
-    envelope = await _preview_gh_write(_make_operator().model_copy(update={"web_session": True}))
-    assert envelope["policy_verdict"] == "auto-execute"
-    assert envelope["policy_rule"]["rule_id"] == "person_runs_caution"
-    assert envelope["approvers"] == []
-
-
-@pytest.mark.asyncio
-async def test_preview_policy_rule_does_not_depend_on_the_shadow_evaluator(
-    stub_embedding_service: AsyncMock,
-    session: AsyncSession,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The rule is the policy model's deciding rule, also when the shadow evaluator fails."""
-    from meho_backplane.policy import shadow
-
-    async def _broken(**_: Any) -> Any:
-        raise RuntimeError("evaluator broke")
-
-    _shadow(monkeypatch, on=True)
-    monkeypatch.setattr(shadow, "evaluate_call", _broken)
-    await _seed_ingested_write(
-        session=session,
-        stub_embedding_service=stub_embedding_service,
-        safety_level="caution",
-        requires_approval=False,
-    )
-    envelope = await _preview_gh_write(_make_operator())
-    assert envelope["policy_verdict"] == "needs-approval"
-    assert envelope["policy_rule"]["rule_id"] == "waits_for_person"
-    assert envelope["approvers"][0] == "MEHO-Operators"

@@ -226,6 +226,8 @@ def test_a_machine_login_never_approves() -> None:
     attempt = attempt_row(request_id, "rest")
     assert attempt is not None
     assert attempt.payload["approval_rule"] == "floor:agent_never_approves"
+    # The same row says that a machine login tried, next to the rule.
+    assert attempt.caller_kind == "service_agent"
 
 
 @pytest.mark.usefixtures("env")
@@ -296,7 +298,6 @@ def test_the_decision_row_records_the_role_and_the_relation_and_keeps_the_high_r
     assert row is not None
     assert row.payload["approver_role"] == role
     assert row.payload["approver_relation"] == "own_agent"
-    assert row.payload["approver_platform_admin"] is (role == "Platform Admin")
     assert row.payload["approver_may_approve_high_risk"] is high_risk
 
 

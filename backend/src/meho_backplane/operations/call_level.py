@@ -6,8 +6,8 @@
 :func:`call_level` gives the level of :func:`~meho_backplane.policy.level.level_in_force`
 for one call: the level the operation was registered with
 (:func:`as_registered`), the stored raises of the install and the tenant,
-the declared steps with their stored rows, the high-risk mark of the target
-and the preview fact of the server
+the declared steps as the step gate checks them, the high-risk mark of the
+target and the preview fact of the server
 (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`).
 
 A step row that the step gate builds in memory declares no fact itself:
@@ -21,6 +21,21 @@ that leaves out one of the nine facts. As before the policy model, its
 approval flag, an address parameter, and for an agent, a service login or a
 hosted run its credential call and the root shell mark make it at least
 ``dangerous``.
+A multi-step operation counts each declared step at the level the step gate
+checks that step at, on the target of the call (:func:`_declared_steps`).
+The one function :func:`~meho_backplane.operations.step_level.step_check`
+gives that level, and the step gate calls the same function when the step
+runs. So the approval card of the operation shows the level its steps are
+checked at, and one approval of that card covers them. This module reads no
+row, no mark and no classification of a step itself.
+
+Every list declared for the operation counts, and each step is checked on
+the connector of its list and on the connector of the call
+(:mod:`~meho_backplane.operations.governed_subops`).
+A step that waits for its own approval on every call does not count: no
+card covers it. Its
+own declared steps still count. A step that is an operation already on the
+way to it is a loop, not a step with no stored row.
 
 A call whose input makes it a delete counts at least as ``dangerous``. A
 call with a rule for the call itself waits for a person on every call, and
@@ -47,12 +62,13 @@ from meho_backplane.op_classes import (
     params_make_credential_call,
     waits_when_set,
 )
-from meho_backplane.operations._lookup import parse_connector_id
+from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import LEVELS, leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
 from meho_backplane.operations.governed_subops import governed_subops_for
-from meho_backplane.policy.level import LevelInForce, Step, level_in_force
+from meho_backplane.operations.write_steps import step_gate_row
+from meho_backplane.policy.level import LevelInForce, Step, level_in_force, of_a_package
 from meho_backplane.targets.high_risk import is_high_risk
 
 if TYPE_CHECKING:
@@ -60,7 +76,15 @@ if TYPE_CHECKING:
 
     from meho_backplane.db.models import OperationPolicyOverride
 
-__all__ = ["as_registered", "call_level", "is_open_row", "with_stored_facts"]
+__all__ = [
+    "LevelInForce",
+    "as_registered",
+    "call_level",
+    "is_open_row",
+    "raised_when_called",
+    "stored_row_of",
+    "with_stored_facts",
+]
 
 
 class _AsRegistered:
@@ -88,9 +112,12 @@ class _AsRegistered:
 
 
 #: What a step row built in memory takes from the stored row of its operation.
+#: ``handler_ref`` says whose code the operation is: the level code reads it
+#: for a declared step with no stored row.
 _STORED_FACTS = frozenset(
     {
         "source_kind",
+        "handler_ref",
         "op_class",
         "effect",
         "credential",
@@ -178,6 +205,11 @@ async def with_stored_facts(
     return cast("EndpointDescriptor", _WithStoredFacts(descriptor, stored))
 
 
+def stored_row_of(row: EndpointDescriptor) -> EndpointDescriptor | None:
+    """The stored row whose facts *row* reads (:func:`with_stored_facts`), or ``None``."""
+    return row._stored if isinstance(row, _WithStoredFacts) else None
+
+
 def is_open_row(row: EndpointDescriptor) -> bool:
     """True for a typed or multi-step operation that leaves out one of the nine facts."""
     return leaves_out_a_fact(row)
@@ -223,69 +255,108 @@ def _key(row: EndpointDescriptor) -> tuple[str, str, str, str]:
     return (row.product, row.version, row.impl_id, row.op_id)
 
 
-async def _step_rows(
-    session: AsyncSession, tenant_id: Any, op_id: str
-) -> tuple[list[str], dict[str, EndpointDescriptor]] | None:
-    """The declared step ids of *op_id* and the stored rows the tenant has for them."""
-    surface = governed_subops_for(op_id)
-    if surface is None:
-        return None
-    product, version, impl_id = parse_connector_id(surface.connector_id)
-    rows = (
-        await session.execute(
-            select(EndpointDescriptor).where(
-                EndpointDescriptor.product == product,
-                EndpointDescriptor.version == version,
-                EndpointDescriptor.impl_id == impl_id,
-                EndpointDescriptor.op_id.in_(surface.sub_op_ids),
-                or_(
-                    EndpointDescriptor.tenant_id.is_(None),
-                    EndpointDescriptor.tenant_id == tenant_id,
-                ),
-            )
-        )
-    ).scalars()
-    by_op: dict[str, EndpointDescriptor] = {}
-    for row in rows:
-        # A tenant's own row wins over the built-in one.
-        if row.op_id not in by_op or row.tenant_id is not None:
-            by_op[row.op_id] = row
-    return list(surface.sub_op_ids), by_op
-
-
-async def _steps(
+async def _declared_steps(
     session: AsyncSession,
     tenant_id: Any,
+    connector_id: str,
     op_id: str,
-    high_risk: bool,
+    target: Any,
+    machine: bool,
     seen: frozenset[str],
 ) -> list[tuple[str, Step | None]] | None:
-    """One step for each declared step of *op_id*, on the parent's target."""
-    found = await _step_rows(session, tenant_id, op_id)
-    if found is None:
+    """One step for each declared step of *op_id*, as the step gate checks it on *target*.
+
+    *connector_id* is the connector of the call. Every list declared for
+    *op_id* counts, by the stricter answer
+    (:mod:`~meho_backplane.operations.governed_subops`):
+    each step is checked on the connector its list names and on the
+    connector of the call, and the higher level counts. *seen* holds the
+    operations on the way to *op_id*. A step that is one of them is a loop
+    (:attr:`~meho_backplane.policy.level.Step.loops`). Every other step gets
+    the answer of :func:`~meho_backplane.operations.step_level.step_check`,
+    which reads the step's own declared steps too. A step that waits for its
+    own approval on every connector it is checked on does not count, and
+    its declared steps count as steps of *op_id*.
+    """
+    # Imported late: the step check imports this module.
+    from meho_backplane.operations.step_level import stricter_step_check
+
+    lists = governed_subops_for(op_id)
+    if not lists:
         return None
-    step_ids, by_op = found
-    overrides = await _overrides(session, tenant_id, list(by_op.values()))
+    high_risk = is_high_risk(target) if target is not None else False
     steps: list[tuple[str, Step | None]] = []
-    for step_id in step_ids:
-        row = by_op.get(step_id)
-        if row is None or step_id in seen:
-            steps.append((step_id, None))
+    for surface, step_id in ((s, step) for s in lists for step in s.sub_op_ids):
+        preview = has_blast_radius_preview(step_id)
+        if step_id in seen:
+            row = step_gate_row(surface.connector_id, step_id)
+            steps.append((step_id, Step(row, high_risk=high_risk, has_preview=preview, loops=True)))
             continue
-        inner = await _steps(session, tenant_id, step_id, high_risk, seen | {step_id})
-        steps.append(
-            (
-                step_id,
-                Step(
-                    row,
-                    high_risk=high_risk,
-                    overrides=overrides.get(_key(row), ()),
-                    steps=inner,
-                    has_preview=has_blast_radius_preview(step_id),
-                ),
-            )
+        checks, own_approval = await stricter_step_check(
+            tenant_id,
+            surface.connector_id,
+            connector_id,
+            step_id,
+            target,
+            machine=machine,
+            session=session,
+            seen=seen,
         )
+        # One entry per connector: the rule for a missing row applies to each,
+        # by the kind of the connector the check is made on.
+        for check in checks:
+            package = await _kind_on(session, check.row, connector_id, op_id)
+            steps.append(
+                (
+                    step_id,
+                    Step(
+                        check.row,
+                        high_risk=high_risk,
+                        has_preview=preview,
+                        stored=check.stored,
+                        own_approval=own_approval,
+                        checked=check.answer,
+                        package=package,
+                    ),
+                )
+            )
+        if own_approval:
+            inner = await _declared_steps(
+                session,
+                tenant_id,
+                connector_id,
+                step_id,
+                target,
+                machine,
+                seen | {step_id},
+            )
+            steps.extend(inner or ())
     return steps
+
+
+async def _kind_on(
+    session: AsyncSession, row: EndpointDescriptor, connector_id: str, op_id: str
+) -> bool | None:
+    """Whether the check of *row* is made on the connector of a connector package.
+
+    ``None`` on *connector_id*, the connector of the call: the kind of the
+    operation that runs the call counts. On another connector, the kind of
+    *op_id* as that connector registered it; ``None`` when it has no row there.
+    """
+    if connector_key(row.product, row.version, row.impl_id) == connector_id:
+        return None
+    stored = await session.scalar(
+        select(EndpointDescriptor)
+        .where(
+            EndpointDescriptor.tenant_id.is_(None),
+            EndpointDescriptor.product == row.product,
+            EndpointDescriptor.version == row.version,
+            EndpointDescriptor.impl_id == row.impl_id,
+            EndpointDescriptor.op_id == op_id,
+        )
+        .limit(1)
+    )
+    return None if stored is None else of_a_package(stored)
 
 
 async def call_level(
@@ -296,25 +367,34 @@ async def call_level(
     *,
     machine: bool = True,
     session: AsyncSession | None = None,
+    seen: frozenset[str] | None = None,
 ) -> LevelInForce:
     """The level in force of one call in *tenant_id* (see the module text, step 2).
 
     *machine* is true for an agent, a service login and a hosted agent run.
     Grant create asks it with the target the grant names, and no params.
     *session* is a database session to read with; without one the function
-    opens its own.
+    opens its own. *seen* holds the operations on the way to this one, when
+    the call is a declared step of a walk; the operation itself is always
+    one of them.
     """
     if session is None:
         async with get_sessionmaker()() as own:
             return await call_level(
-                tenant_id, descriptor, target, params, machine=machine, session=own
+                tenant_id, descriptor, target, params, machine=machine, session=own, seen=seen
             )
     descriptor = await with_stored_facts(tenant_id, descriptor, session=session)
     row = as_registered(descriptor)
     high_risk = is_high_risk(target) if target is not None else False
     overrides = (await _overrides(session, tenant_id, [descriptor])).get(_key(descriptor), [])
-    steps = await _steps(
-        session, tenant_id, descriptor.op_id, high_risk, frozenset({descriptor.op_id})
+    steps = await _declared_steps(
+        session,
+        tenant_id,
+        connector_key(descriptor.product, descriptor.version, descriptor.impl_id),
+        descriptor.op_id,
+        target,
+        machine,
+        (seen or frozenset()) | {descriptor.op_id},
     )
     answer = level_in_force(
         row,
@@ -325,8 +405,6 @@ async def call_level(
     )
     if is_open_row(row) and _open_row_floor(descriptor, machine=machine):
         answer = _at_least(answer, "dangerous", "open_row_floor")
-    if getattr(descriptor, "delete_call_reason", None) is not None:
-        answer = _at_least(answer, "dangerous", "delete_call")
     if _credential_call(descriptor, params):
         level = answer.level if answer.level == "destructive" else "dangerous"
         answer = LevelInForce(level, (*answer.reasons, "credential_call"), True)
@@ -335,6 +413,18 @@ async def call_level(
     if needs_per_call_approval(descriptor.op_id, descriptor.product, descriptor.impl_id):
         answer = LevelInForce(answer.level, (*answer.reasons, "per_call_approval"), True)
     return answer
+
+
+def raised_when_called(row: EndpointDescriptor) -> bool:
+    """True when a call of *row* counts at least as ``dangerous`` for every caller.
+
+    The floor of an open row, as for the call itself (:func:`call_level`):
+    the approval flag and an address parameter. The floor for an agent or a
+    service login (a credential call, the root shell mark) is left out. The
+    check of one step names it for a declared step
+    (:func:`~meho_backplane.operations.step_level.step_check`).
+    """
+    return is_open_row(row) and _open_row_floor(row, machine=False)
 
 
 def _credential_call(descriptor: EndpointDescriptor, params: dict[str, Any] | None) -> bool:

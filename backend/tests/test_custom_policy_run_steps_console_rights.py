@@ -12,11 +12,8 @@ realm) or a platform Admin approves that step in the web console
 it, and reaches the change of rights through the step gate and as a child
 call, against a stand-in of the identity system.
 
-With ``CUSTOM_POLICY`` on, the change waits for its own approval, and
-nothing is written to the identity system. With the switch off, the test
-asserts the fixed outcome of :data:`_OFF`: the step goes on under the
-approval of the run, as recorded from a run on main; the child call waits
-for its own approval, like every direct call of the change.
+The change waits for its own approval, and nothing is written to the
+identity system.
 
 All names and values are made up.
 """
@@ -85,17 +82,8 @@ class _Outcome:
     write_sent: bool
 
 
-#: Switch on: the change waits for its own approval and nothing is written.
+#: The change waits for its own approval and nothing is written.
 _ON = _Outcome(waits=True, write_sent=False)
-#: Switch off: the outcome per Admin and path. The step: recorded from a run of
-#: this test on main, where the step rule did not exist. The child call: it
-#: waits, as the change does when an Admin calls it in the web console.
-_OFF: dict[tuple[str, str], _Outcome] = {
-    ("admin-probe-5", "step"): _Outcome(waits=False, write_sent=True),
-    ("admin-probe-5", "child-call"): _Outcome(waits=True, write_sent=False),
-    ("platform-probe-6", "step"): _Outcome(waits=False, write_sent=True),
-    ("platform-probe-6", "child-call"): _Outcome(waits=True, write_sent=False),
-}
 
 
 async def _target() -> Any:
@@ -254,7 +242,6 @@ _ADMINS = pytest.mark.parametrize(
 
 
 @_ADMINS
-@pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
 @pytest.mark.parametrize("child", [False, True], ids=["step", "child-call"])
 @pytest.mark.usefixtures("keycloak")
 async def test_an_admin_s_console_approval_of_the_run_does_not_run_the_change_of_rights(
@@ -262,10 +249,8 @@ async def test_an_admin_s_console_approval_of_the_run_does_not_run_the_change_of
     session: AsyncSession,
     admin: Operator,
     login_realm: bool,
-    on: bool,
     child: bool,
 ) -> None:
-    c.switch(monkeypatch, on=on)
     c.console_env(monkeypatch)
     monkeypatch.setattr(_LOGIN_REALMS, lambda: {_REALM} if login_realm else {"other-realm"})
     run_op, handler = (_CHILD_RUN, "rights_child_run") if child else (_STEP_RUN, "rights_step_run")
@@ -280,8 +265,7 @@ async def test_an_admin_s_console_approval_of_the_run_does_not_run_the_change_of
         signed_in = {"sid": str(uuid.uuid4()), "auth_time": int(time.time()) - 5}
         await c.approve_in_console(request_id, admin.model_copy(update=signed_in))
 
-    path = "child-call" if child else "step"
-    expected = _ON if on else _OFF[(admin.sub, path)]
+    expected = _ON
     assert put.called is expected.write_sent
     if expected.waits:
         assert c.ran == [h.STEP_A]

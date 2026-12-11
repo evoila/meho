@@ -16,7 +16,7 @@ admin writes the rules in the tenant's file::
         connectors: [vmware-rest-9.0]     # optional
         rights_changes: allow             # optional, only with connectors
 
-The part is accepted with any state of the ``CUSTOM_POLICY`` switch.
+The part is accepted on every install.
 
 * The install's file never holds ``agents``: it sets only the outer limits
   (:mod:`meho_backplane.policy.limits`).

@@ -31,7 +31,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -50,8 +49,7 @@ def test_register_dedups_and_lookup() -> None:
         connector_id="x-rest-1.0",
         sub_op_ids=("POST:/a", "POST:/b", "POST:/a"),
     )
-    surface = governed_subops_for("x.composite.foo")
-    assert surface is not None
+    [surface] = governed_subops_for("x.composite.foo")
     assert surface.connector_id == "x-rest-1.0"
     assert surface.sub_op_ids == ("POST:/a", "POST:/b")
 
@@ -61,7 +59,7 @@ def test_register_empty_is_noop() -> None:
     register_governed_subops(
         composite_op_id="x.composite.bare", connector_id="x-1.0", sub_op_ids=()
     )
-    assert governed_subops_for("x.composite.bare") is None
+    assert governed_subops_for("x.composite.bare") == ()
 
 
 def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
@@ -72,7 +70,7 @@ def test_own_step_lists_start_empty_and_put_the_old_lists_back() -> None:
     kept = governed_subops_for("x.composite.kept")
 
     with own_step_lists():
-        assert governed_subops_for("x.composite.kept") is None
+        assert governed_subops_for("x.composite.kept") == ()
         register_governed_subops(
             composite_op_id="x.composite.own", connector_id="x-1.0", sub_op_ids=("POST:/b",)
         )
@@ -112,14 +110,3 @@ def test_classify_flags_vendor_delete_action_names() -> None:
     assert destroy.grantable is False
     assert "vendor action name 'Destroy_Task'" in (destroy.ungrantable_reason or "")
     assert classify_subop_grantability("POST:/VirtualMachine/{moId}/Reset_Task").grantable is True
-
-
-def test_classify_vendor_delete_action_name_ignores_pattern_setting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The action-name sign holds when SERVICE_GRANT_DELETE_SHAPED_PATTERNS is changed."""
-    monkeypatch.setenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", "acme.custom.nuke")
-    get_settings.cache_clear()
-    assert (
-        classify_subop_grantability("POST:/VirtualMachine/{moId}/Destroy_Task").grantable is False
-    )

@@ -35,6 +35,7 @@ from meho_backplane.operations._preview import PreviewContext, build_proposed_ef
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ApprovalRoleFloorError,
+    ApprovePolicy,
     approve_request,
     create_pending_request,
     refuse_resume_if_preview_changed,
@@ -46,6 +47,7 @@ from meho_backplane.operations.grant_approval import (
     GRANT_REASON_STRICTER,
     GRANT_REASON_UNREADABLE,
     RIGHTS_CHANGE_CONSOLE_ONLY,
+    RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL,
     RIGHTS_CHANGE_REFUSAL,
     grant_changed_since_request,
 )
@@ -295,7 +297,7 @@ async def test_an_sa_operator_cannot_approve_their_own_change_in_the_login_realm
             request_id, _person(_REQUESTER, role=TenantRole.OPERATOR, sa_operator=True), params
         )
 
-    assert exc.value.reason_text == RIGHTS_CHANGE_REFUSAL
+    assert exc.value.reason_text == RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL
     assert await _status(request_id) == ApprovalRequestStatus.PENDING.value
 
 
@@ -309,7 +311,7 @@ async def test_an_sa_operator_who_is_not_a_tenant_admin_cannot_approve_in_the_lo
             request_id, _person("person-sa", role=TenantRole.OPERATOR, sa_operator=True), params
         )
 
-    assert exc.value.reason_text == RIGHTS_CHANGE_REFUSAL
+    assert exc.value.reason_text == RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL
     assert await _status(request_id) == ApprovalRequestStatus.PENDING.value
 
 
@@ -433,15 +435,19 @@ async def test_the_approve_right_read_shows_the_same_answer() -> None:
     request_id = await _park(params, _grant())
     request = await _row(request_id)
 
-    in_console = approve_right(_person(_USER, platform_admin=True), request)
-    with_token = approve_right(_person(_USER, platform_admin=True, web=False), request)
-    not_admin = approve_right(_person(_USER, role=TenantRole.OPERATOR), request)
+    in_console = approve_right(_person(_USER, platform_admin=True), request, policy=ApprovePolicy())
+    with_token = approve_right(
+        _person(_USER, platform_admin=True, web=False), request, policy=ApprovePolicy()
+    )
+    not_admin = approve_right(
+        _person(_USER, role=TenantRole.OPERATOR), request, policy=ApprovePolicy()
+    )
 
     assert in_console.may_approve is True
     assert with_token.may_approve is False
     assert with_token.message == RIGHTS_CHANGE_CONSOLE_ONLY
     assert not_admin.may_approve is False
-    assert not_admin.message == RIGHTS_CHANGE_REFUSAL
+    assert not_admin.message == RIGHTS_CHANGE_PLATFORM_ADMIN_REFUSAL
 
 
 # ---------------------------------------------------------------------------

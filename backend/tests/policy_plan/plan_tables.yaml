@@ -7,7 +7,9 @@
 #   from this file, and checks the shape of this file;
 # - backend/tests/test_policy_level.py runs each cell of `imported_level`
 #   and each row of `imported_no_preview` through the level code
-#   (policy/level.py) and the run-or-wait code (policy/model.py).
+#   (policy/level.py) and the run-or-wait code (policy/model.py);
+# - backend/tests/test_policy_level_step_no_row.py runs each row of
+#   `step_no_stored_row` through the level code.
 #
 # After a change here, write the docs again. From backend/:
 #   uv run python -m scripts.write_policy_plan_tables
@@ -166,6 +168,30 @@ imported_no_preview:
     - {stored: below destructive, preview: false, level: dangerous, answer: wait, rule: "model:always_waits", grant_runs: false}
     - {stored: destructive, preview: false, level: destructive, answer: refused, rule: preview_binding_required, grant_runs: false}
   text: "Without a preview, every call of an operation stored below `destructive` and raised to `destructive` by its facts waits for a person, also when an admin lets agents run `dangerous` calls, and no standing grant or run approval lets it run. An Operator, an Admin or a Platform Admin approves it, as for any `dangerous` call. When the operation gets a preview, it is `destructive`. An operation stored as `destructive` stays `destructive`, and MEHO refuses its call without a preview."
+
+# A declared step with no stored row. A multi-step operation names the steps
+# it may run, and a tenant can have no stored row for one of them: a connector
+# package ships rows for its operations, not for each step. The operation gets
+# the highest of its own level and its steps. The project owner's decision of
+# 9 December 2026: in a multi-step operation of a connector package such a
+# step counts as `dangerous`. In an imported operation it counts as
+# `destructive`. `registered` is the level of the operation's own row.
+# `reason` is the id that the level in force names for the step; "none" where
+# the step does not set the level. policy/level.py gives these levels;
+# tests/test_policy_level_step_no_row.py runs every row through it, and
+# tests/test_step_with_no_stored_row.py runs a call and its approval.
+step_no_stored_row:
+  source: "The project owner's decision of 9 December 2026."
+  rows:
+    - {kind: package, registered: safe, level: dangerous, reason: step_row_missing_in_package}
+    - {kind: package, registered: caution, level: dangerous, reason: step_row_missing_in_package}
+    - {kind: package, registered: dangerous, level: dangerous, reason: step_row_missing_in_package}
+    - {kind: package, registered: destructive, level: destructive, reason: "none"}
+    - {kind: import, registered: safe, level: destructive, reason: unknown_is_destructive}
+    - {kind: import, registered: caution, level: destructive, reason: unknown_is_destructive}
+    - {kind: import, registered: dangerous, level: destructive, reason: unknown_is_destructive}
+    - {kind: import, registered: destructive, level: destructive, reason: "none"}
+  text: "In a multi-step operation of a connector package, a declared step that has no stored row counts as `dangerous`. The operation gets the highest of its own level and its steps, so an operation registered at `destructive` stays `destructive`. In an imported operation, a declared step that has no stored row counts as `destructive`. A Reader cannot run such an operation."
 
 # 4. The rule table: the attributes of an operation give its lowest risk
 # level. Every rule that fits counts, and the highest level wins. On a tie,

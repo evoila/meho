@@ -20,6 +20,7 @@ step check refuses nothing.
 
 from __future__ import annotations
 
+import sys
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
@@ -33,8 +34,8 @@ from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AgentPermission, ApprovalRequest
-from meho_backplane.operations import dispatch, register_typed_operation
+from meho_backplane.db.models import AgentPermission, ApprovalRequest, EndpointDescriptor
+from meho_backplane.operations import declared_effects, dispatch, register_typed_operation
 from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
@@ -44,7 +45,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.declared_effects import record_declared_effect
-from meho_backplane.operations.deny_reasons import AGENT_GRANT_DENIED, POLICY_DENIED
+from meho_backplane.operations.deny_reasons import AGENT_GRANT_DENIED
 from meho_backplane.operations.governed_subops import register_governed_subops
 from tests._composite_wait_audit_helpers import register_composite, store_step_rows
 from tests._people_behind_helpers import give_known_person
@@ -276,7 +277,7 @@ async def test_agent_call_with_no_record_on_the_card_is_refused_when_on(
     result = await _resume(request_id, _reviewer())
 
     assert result.status == "denied", result
-    assert result.extras["reason_code"] == POLICY_DENIED
+    assert result.extras["reason_code"] == "requester_record_missing"
     assert "The agent must ask again" in result.error
     assert _MULTI_RUNS == []
 
@@ -384,6 +385,18 @@ async def test_observe_logs_the_would_deny_line_once_per_call(
     """
     _switch(monkeypatch, "observe")
     await _register(stub_embedding_service, handler=_write_step_checking_handler)
+    # The handler checks the write step at ``dangerous``; its stored row says so too,
+    # so the step is on the card at the card's level. An Admin approves, so the
+    # approval covers a ``dangerous`` step and it goes ahead.
+    admin = _reviewer().model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN})
+    monkeypatch.setattr(sys.modules[__name__], "_reviewer", lambda: admin)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(EndpointDescriptor)
+            .where(EndpointDescriptor.op_id == _WRITE_STEP)
+            .values(safety_level="dangerous")
+        )
+        await session.commit()
     await _grant(_OP, "needs-approval")
     spy = MagicMock()
     monkeypatch.setattr(permissions, "_log", spy)
@@ -444,6 +457,9 @@ async def test_approved_step_is_checked_for_the_agent_before_it_clears(
     )
     # The step has a stored row: a step with none counts as destructive.
     await store_step_rows("vault-1.x", (_WAITING_STEP,))
+    # The step counts as a declared read on the parent's list. So the parent has no
+    # write step, keeps its level ``safe`` and runs at once; only the step waits.
+    monkeypatch.setitem(declared_effects._READS, ("vault-1.x", _WAITING_STEP), True)
     await _grant(_STEP_PARENT, "auto-execute")
     await _grant(_WAITING_STEP, "needs-approval")
     target = await _seed_vault_target()

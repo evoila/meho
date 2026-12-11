@@ -106,13 +106,12 @@ text below describes the gate before release 0.50.
 The policy gate (`_validate.py::_service_grant_verdict`) runs for a
 service principal whose call would wait for approval. First it asks
 `policy/fixed_rules.py::fixed_rule_for` which fixed rule holds for the
-call ([policy-evaluator.md](policy-evaluator.md)). Outside sandbox mode,
-when it names a rule (a credential call, a change of rights or of the
+call ([policy-evaluator.md](policy-evaluator.md)). When it names a rule (a credential call, a change of rights or of the
 policy, a destructive operation, a delete, a caller-address field), the
 gate looks up no standing grant and no run approval. It logs
 `policy_gate_fixed_rule_no_grant` with the rule id, and the call waits.
-The wait reason the caller reads stays the same. In the other cases, and
-in sandbox mode, it looks for a standing grant
+The wait reason the caller reads stays the same. In the other cases, it
+looks for a standing grant
 ([service-principal-grants.md](service-principal-grants.md)). When none
 covers the call, it calls `consult_and_record_run_approval`:
 
@@ -121,10 +120,9 @@ covers the call, it calls `consult_and_record_run_approval`:
 - It never covers an operation that `service_grants.never_covered_reason`
   names: one that reads, writes or makes a credential (see below), one a connector marks
   for per-call approval, one that connects to an address the caller
-  gives, one classified to always wait, or one with a delete sign (the
-  `destructive` level, the HTTP verb `DELETE`, the `destructive` tag, a
-  delete name or pattern, or, with the switch `CUSTOM_POLICY` on,
-  `hard_to_undo` on the operation's own definition). The standing grant
+  gives, one marked to wait on every call (`policy_always_wait`), or one
+  with a delete sign (the `destructive` level, the HTTP verb `DELETE`, the
+  `destructive` tag, or a name of the built-in delete list). The standing grant
   check uses the same
   function. On top of it, a run approval never covers an operation that
   runs a command as root on the host. Those wait for a person on each call.
@@ -188,32 +186,47 @@ the gateway, static route, alias, alias member and NAT deletes. A read with
 a fixed command, for example `linux.firewall.show` or `pfsense.diag.ping`,
 is not marked: it does not change the host.
 
-## The steps of an approved multi-step operation, with `CUSTOM_POLICY` on
+## The steps of an approved multi-step operation
 
 This is a different approval: a person approves one whole multi-step
-operation, and its steps go ahead under that approval. With the switch
-`CUSTOM_POLICY` off, a step keeps its own approval when it is
-`destructive`, marked `requires_approval`, "always wait" or a credential
-call. With the switch on, a step keeps its own approval also when one of
-these holds (`operations/run_step_rules.py`):
+operation once, for the steps on its approval card (the operation and the
+steps it declares, at every level), and those steps go ahead under that
+approval up to `dangerous` (`run_step_wait_reason` in
+`operations/run_step_rules.py`). The rule is the same on every install.
+These steps wait for their own approval:
 
-- a fixed rule (`policy/fixed_rules.fixed_rule_for`), asked as a caller
-  who is not in the web console: a change of rights or of the policy keeps
-  its own approval whoever approved the run;
-- a rule that no run approval covers (`never_covered_reason`, plus the
-  root shell mark above, the same check as `_never_covered` here).
-- the call changes MEHO's own login realm (`grant_cover_refusal`, the
-  same check a direct call gets), and the person who approved the run is
-  not a platform admin.
+- a step that is not on the card, for example a step the operation does
+  not declare or declared after the request, a listed operation under
+  another connector, a second call of an approved step (the approved call
+  counts once, with the same connector, target and params),
+  or a later step when the person approved only one earlier step. The card
+  lists its steps when the request is made; a card with no list covers no
+  step;
+- a `destructive` step, and a step whose every call waits (a credential
+  call, "wait when set", a per-call approval, a policy file rule that
+  makes it wait);
+- a step marked `requires_approval` for another reason than the plain
+  "always ask" mark (for example an override row). The step's own row
+  decides: the stored rows of the step's operation are not read;
+- a step that a fixed rule holds (`policy/fixed_rules.fixed_rule_for`),
+  asked as a caller who is not in the web console: a change of rights or
+  of the policy keeps its own approval whoever approved the run;
+- a step that no run approval covers (the root shell mark, the same check
+  as `_never_covered` here);
+- a Keycloak write in MEHO's own login realm, in `master` or in the
+  target's admin realm (`grant_cover_refusal`, the same check a direct call
+  gets). No run approval covers it, also not a Platform Admin's; the
+  direct call's checks decide its own request;
+- a step above the card's level, when the person who approved may not
+  approve that level;
+- a step whose own level the person who approved may not approve by the
+  one approve rule, with the stricter entries of the policy files.
 
-`fixed_rule_for` alone is not enough: it has no root-shell rule. A step
-with only the plain "always ask" mark goes ahead under the run's approval.
-These rules hold for a step of the step gate, which reads the stored facts
-of the step's operation (the built-in row and the caller's tenant's row
-both count), and for a child call. In a run after an approval they hold
-also when the step's policy answer lets it run at once, and the stored
-reason of the wait names the rule.
-Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation-with-custom_policy-on).
+In a run after an approval, each step and child call is judged as the one
+who asked for the run, whoever pressed the button. The rules of a step that
+keeps its own approval hold also when the step's policy answer lets it run
+at once, and the stored reason of the wait names the rule.
+Details: [approvals.md](approvals.md#steps-of-an-approved-multi-step-operation).
 
 ## Never covered: a call a person approves one by one
 
@@ -292,17 +305,9 @@ Secret or cannot be read. The rule is the one of the standing grants
 (`service_grants.credential_grant_reason`,
 [service-principal-grants.md](service-principal-grants.md#credential-calls)):
 
-- For a service login outside sandbox mode, `fixed_rule_for` names the
-  rule `credential_waits`. The gate then looks up no standing grant and no
-  run approval, and logs `policy_gate_fixed_rule_no_grant`. It does not
-  reach `_never_covered`.
-- In sandbox mode, `_never_covered` in `run_approval_gate.py` refuses it,
-  and logs `run_approval_refused_credential` with the reason "A standing
-  grant, an agent grant or a run approval never covers 'OP': it reads,
-  writes or makes a credential, so a person approves each call."
-- Either way the call gets the same answer as with no run approval. The
-  shadow evaluator (`policy/floors.py::run_approval_may_clear`) gives the
-  same answer.
+- `_never_covered` in `run_approval_gate.py` refuses it for an open row,
+  and logs `run_approval_refused_credential` with the reason.
+- The call gets the same answer as with no run approval.
 - When such a service call waits, its reason ends with "the operation
   reads, writes or makes a credential, so no standing grant, no agent
   grant and no run approval covers it; a person approves each call"
@@ -340,10 +345,11 @@ Secret or cannot be read. The rule is the one of the standing grants
 
 ## Who may approve the list
 
-`RunApprovalService.approve` asks the one approve rule (`may_approve` in
-`policy/approve_rule.py`) for each entry (`_check_approver_group` in
-`operations/run_approvals.py`), so the person needs the role for the
-highest level in force of the list:
+`RunApprovalService.approve` asks one function, `_check_may_decide` in
+`operations/run_approvals.py`. For each entry it asks the role the
+operation needs, the rule for a change of rights, and the one approve
+rule (`may_approve` in `policy/approve_rule.py`), so the person needs the
+role for the highest level in force of the list:
 
 - **The level in force of an entry.** An entry that names a target
   (`target_id`) is checked with that target, resolved in the tenant of
@@ -367,13 +373,25 @@ highest level in force of the list:
   person behind it (`rights_change_required`).
 
 **Who may turn a pending list down.** `RunApprovalService.revoke` on a
-`pending` list asks the same approve rule before the state changes
-(`_check_approve_rule`): a person who may not approve the list may not
-turn it down, the answer is 403 `approval_group_required: ...`, and the
-list stays pending. An entry whose operation or target MEHO cannot find
-counts as `destructive` here, so a person with the role for that level
-can still turn the list down. Revoking an `approved` list stays open to
-every person with approvals access.
+`pending` list asks the same function as the approve
+(`_check_may_decide`), for every entry, before the state changes: a
+person who may not approve the list may not turn it down, the answer is
+403 (`approval_group_required: ...`, `role_floor_required: ...` or
+`rights_change_required: ...`), and the list stays pending.
+
+Nobody can approve two kinds of list:
+
+- A list with a change of rights. Nobody can turn it down either, also
+  not an Admin or a Platform Admin: the turn-down gets the answer of the
+  approve (`rights_change_required`). The list stays pending and covers
+  no call. It ends when the add-on ends its run (`.../{id}/end`) or at
+  `expires_at`.
+- A list with an entry whose operation or target MEHO cannot find. That
+  entry counts as `destructive` in a turn-down, so only a person with the
+  role for the strictest level ends such a list.
+
+Revoking an `approved` list stays open to every person with approvals
+access.
 
 **When it is asked for.** An entry that names a target is checked with
 that target at the request too. A call that is `destructive` on its named
@@ -411,8 +429,7 @@ destructive, root commands, tenants, target kinds),
 who may turn a pending one down, the level in force of an entry with its
 named target, the note on the card before and after the approve),
 `tests/test_run_approval_credential_reads.py` (every registered credential
-read, from the registry; the gate and the shadow evaluator agree; the
-notes of show and approve), `tests/test_credential_calls_always_wait.py`
+read, from the registry; the notes of show and approve), `tests/test_credential_calls_always_wait.py`
 (every registered credential read, write and mint, from the registry;
 refusals at create time), `tests/test_api_v1_run_approvals.py`
 (REST rules), `tests/migrations/test_migration_0143_add_run_approval.py`,

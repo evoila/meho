@@ -8,8 +8,8 @@ admin or a platform admin) approves it, and only with a click in the web
 console. The admin may be the person who asked; that is recorded as a
 self-approval. The command line and REST are refused with "approve this
 change of rights in the web console", also for another admin's request.
-No other group approves it, at any risk level and with the break-glass
-switch on. The same check serves the approve and the "may I approve?" sign.
+No other group approves it, at any risk level. The same check serves the
+approve and the "may I approve?" sign.
 """
 
 from __future__ import annotations
@@ -26,6 +26,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
+    ApprovePolicy,
     RightsChangeApprovalError,
     UnauthorizedApprovalError,
     approve_request,
@@ -46,7 +47,7 @@ from tests.test_api_v1_approvals_fresh_sign_in import (
     _fake_resume,  # noqa: F401 -- fixture: records the re-dispatch after approval
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
 )
-from tests.test_approval_group_rules import _PARAMS, _REQUESTER, _break_glass_on, _post, _rest_token
+from tests.test_approval_group_rules import _PARAMS, _REQUESTER, _post, _rest_token
 
 _GRANT_OP = "demo.group.add"
 _LEVELS = ["safe", "caution", "dangerous", "destructive"]
@@ -196,25 +197,7 @@ async def test_an_admin_with_a_token_gets_the_console_sentence(group: str, own: 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("level", ["safe", "caution"])
-@pytest.mark.parametrize("group", list(_NOT_ADMINS))
-async def test_the_break_glass_switch_does_not_clear_the_mark(
-    group: str, level: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _break_glass_on(monkeypatch)
-    request_id = await _park(level)
-
-    with pytest.raises(UnauthorizedApprovalError):
-        await _approve(request_id, _NOT_ADMINS[group])
-
-    assert (await _row(request_id)).status == ApprovalRequestStatus.PENDING.value
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("level", ["safe", "caution"])
-async def test_the_break_glass_switch_does_not_clear_the_console_rule(
-    level: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _break_glass_on(monkeypatch)
+async def test_a_low_level_does_not_clear_the_console_rule(level: str) -> None:
     request_id = await _park(level)
 
     with pytest.raises(RightsChangeApprovalError) as exc:
@@ -350,7 +333,7 @@ def test_the_sign_says_who_must_approve(
         rights_change=True,
     )
 
-    right = approve_right(operator, row)
+    right = approve_right(operator, row, policy=ApprovePolicy())
 
     assert right.may_approve is False
     assert right.reason == reason
@@ -379,7 +362,7 @@ def test_the_sign_allows_an_admin_in_the_console(
         rights_change=True,
     )
 
-    right = approve_right(operator, row)
+    right = approve_right(operator, row, policy=ApprovePolicy())
 
     assert right.may_approve is True
     assert right.reason == reason

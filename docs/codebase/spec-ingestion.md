@@ -1434,9 +1434,8 @@ operation the same way, at the step gate and in the step preview
 only makes the step stricter: one with `requires_approval=false` leaves
 the step's own approval flag as it is.
 
-With the `POLICY_CLASSIFICATION` switch on, a classification entry for the
-connector, group or operation can raise the level further or add a wait,
-after the overrides and before the floors; see
+A classification entry for the connector, group or operation raises no
+level and adds no wait: no call reads it; see
 [policy-classification.md](policy-classification.md).
 
 `lookup_descriptor` (dispatch, preview, checks, gateway mint, governed
@@ -1474,7 +1473,6 @@ is in the service, so every way in gets it.
 | `requires_approval=false` on a destructive operation | anyone | - | always refused, `approval_off_destructive` |
 | `requires_approval=false` on an operation with a caller-address parameter | anyone | - | always refused, `approval_off_caller_address` |
 | `requires_approval=false` on an operation registered as a change of rights (`register_rights_change_op`, `register_grant_op`) | anyone | - | always refused, `approval_off_rights_change`; an older override row with approval off does not count either |
-| `requires_approval=false` on `targets.update` | anyone | - | with the switch `CUSTOM_POLICY` on: always refused, `approval_off_fixed_rule` (the fixed rule `target_rights_waits`); with the switch off, the rows above decide |
 
 For an operation that a connector marked with `declare_per_call_approval`,
 the edit "approval off" also ends the per-call wait. After it, a person in the
@@ -1538,11 +1536,15 @@ operation targets the install-wide override, so it cannot reach a row a
 tenant stored. `DELETE
 /api/v1/connectors/{id}/operation-overrides/{op_id}?tenant_id=<uuid>`
 (`meho connector remove-override <id> <op_id> --tenant <uuid> --reason
-<text>`) removes the named tenant's override; without `tenant_id` it
-removes the install-wide one. A platform admin can remove any tenant's;
-a tenant admin only their own (`404` for another tenant's, `403` for the
-install-wide one). When the removal ends approval in that scope, the
-approval-off checks apply (`403` / `400` / `401` as for an edit). `404`
+<text>`) asks to remove the named tenant's override; without `tenant_id`
+it asks for the install-wide one. The request answers `202` and waits
+until an admin approves it in the web console (see `policy.md`, "Risk
+level and approval edits"). The caller names only an override of the
+tenant they act in, or the install-wide one: a request that names
+another tenant's override gets `403`, also for a platform admin. When
+the removal ends approval in that scope, the request needs
+`platform_admin` (`403`) and a reason (`400`). It needs no fresh
+sign-in: the click in the web console is the proof. `404`
 when the scope has no override. The audit row is a
 `meho_connector_edit_op` row with `override_removed=true` and
 `override_tenant_id`.
@@ -1562,10 +1564,11 @@ safe|caution|dangerous|destructive --reason <text>`, and the MCP tool
 `meho_connector_edit_op`. The MCP tool passes `tighten_only=True`: it
 refuses `requires_approval=false` and any level below the current one
 (`edit_tool_cannot_loosen`), so an AI client can never loosen approval
-with an admin's token. REST maps refusals to `400`, a tenant admin
-turning approval off to `403`, and a missing fresh sign-in to `401` with
-`WWW-Authenticate: Bearer error="insufficient_user_authentication",
-max_age=<N>` (RFC 9470).
+with an admin's token. REST maps refusals to `400` and a tenant admin
+turning approval off to `403`. An edit of the risk level or approval
+answers `202` and waits until an admin approves it in the web console;
+it needs no fresh sign-in (see `policy.md`, "Risk level and approval
+edits").
 
 **Audit.** The `meho_connector_edit_op` row carries `changes`
 (`{field: {"old", "new"}}` for the risk level, approval and
@@ -1777,9 +1780,8 @@ the operation.
   the table; with no preview it is `dangerous` and waits on every call,
   and no grant covers it. On a target marked high risk such a call is
   refused. So confirm the groups of an imported connector. The step
-  rules that read `changes_rights` read it through
-  `changes_rights_in_force` in `policy/fixed_rules.py`, which counts an
-  imported row as no change of rights.
+  rules do not read `changes_rights`: a change of rights in a target
+  system adds no wait by itself.
 - **See which groups still wait.** `GET /api/v1/connectors/imported-groups`
   (`api/v1/connectors_imported_groups.py`), or the CLI verb
   `meho connector groups [connector_id] [--unconfirmed] [--json]`. One row

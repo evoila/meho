@@ -74,6 +74,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, RunApproval, Tenant
+from meho_backplane.delete_names import STANDING_GRANT_DELETE_PATTERNS
 from meho_backplane.op_classes import is_root_shell, needs_per_call_approval
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.grant_approval import is_rights_change_op
@@ -124,6 +125,13 @@ ROOT_SHELL_REFUSAL = "runs a command as root on the host; a person approves each
 RIGHTS_CHANGE_IN_LIST = (
     "This is a change of rights. A run approval list never covers it: "
     "a person approves each call in the web console."
+)
+
+#: Why a run approval list with a change of rights cannot be turned down.
+RIGHTS_CHANGE_TURN_DOWN = (
+    "This is a change of rights. A run approval list never covers it, so nobody "
+    "approves or turns down this list. It covers no call, and it ends when the "
+    "add-on ends its run or when it expires."
 )
 
 #: How long a run approval lasts when the request names no ``expires_at``.
@@ -227,7 +235,6 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     the class and mark checks below.
     """
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
-    from meho_backplane.settings import get_settings
 
     for field, value in (
         ("op_id", entry.op_id),
@@ -282,9 +289,7 @@ async def _entry_refusal(tenant_id: uuid.UUID, entry: RunApprovalEntry) -> str |
     reason = (
         caller_address_grant_reason(descriptor)
         or always_wait_grant_reason(descriptor)
-        or delete_grant_reason(
-            entry.op_id, get_settings().service_grant_delete_shaped_patterns, descriptor
-        )
+        or delete_grant_reason(entry.op_id, STANDING_GRANT_DELETE_PATTERNS, descriptor)
     )
     if reason is None:
         return None
@@ -374,29 +379,52 @@ async def _entry_target(
     return target
 
 
-async def _check_approver_group(
-    session: AsyncSession, operator: Operator, row: RunApproval
+async def _check_may_decide(
+    session: AsyncSession, operator: Operator, row: RunApproval, *, decision: str
 ) -> None:
-    """Refuse the list unless the one approve rule lets *operator* approve every entry.
+    """Refuse unless *operator* may decide every entry of the pending list *row*.
 
-    An entry that is a change of rights is refused: a run approval list
-    never covers one (a person approves each call in the web console), so
-    such a list cannot be approved. Then each entry is asked with
-    :func:`~meho_backplane.policy.approve_rule.may_approve`
-    (:func:`_check_approve_rule`): the approver's
-    role, the entry's level in force (:func:`_entry_level`), the approver's
-    relation to the login that asked (:func:`_relation`) and the stricter
-    entries of the stored policy files. So the person needs the role for
-    the highest level in force of the list.
+    The one function for the approve of a pending list and for its
+    turn-down (*decision* is ``approve`` or ``turn down``): a person who
+    may not approve the list may not turn it down. For every entry it
+    asks, in this order:
+
+    1. The role floor of the operation (:func:`_check_role_floors`).
+    2. The rule for a change of rights (:func:`_check_rights_changes`).
+    3. The one approve rule (:func:`_check_approve_rule`): the person's
+       role, the entry's level in force (:func:`_entry_level`), the
+       person's relation to the login that asked (:func:`_relation`) and
+       the stricter entries of the stored policy files. So the person
+       needs the role for the highest level in force of the list.
+
+    Nobody can approve a list with a change of rights, so nobody can turn
+    it down. It stays pending and covers no call, until the add-on ends its
+    run or the list expires. Nobody can approve a list with an entry whose
+    operation or target MEHO cannot find either. That entry counts as
+    ``destructive`` in a turn-down, so only a person with the role for the
+    strictest level ends such a list.
     """
+    _check_role_floors(operator, row)
+    _check_rights_changes(row, decision=decision)
+    await _check_approve_rule(session, operator, row, decision=decision)
+
+
+def _check_rights_changes(row: RunApproval, *, decision: str) -> None:
+    """Refuse the list when an entry is a change of rights.
+
+    A run approval list never covers a change of rights (a person approves
+    each call in the web console), so nobody approves such a list. The
+    turn-down gets the same answer, for every role: a person who may not
+    approve the list may not turn it down. *decision* sets only the words
+    of the refusal.
+    """
+    reason = RIGHTS_CHANGE_IN_LIST if decision == "approve" else RIGHTS_CHANGE_TURN_DOWN
     for index, raw in enumerate(row.entries):
         entry = RunApprovalEntry.model_validate(raw)
         if is_rights_change_op(entry.op_id):
             raise RunApprovalGroupError(
-                f"rights_change_required: entries[{index}] ({entry.op_id!r}): "
-                f"{RIGHTS_CHANGE_IN_LIST}"
+                f"rights_change_required: entries[{index}] ({entry.op_id!r}): {reason}"
             )
-    await _check_approve_rule(session, operator, row, decision="approve")
 
 
 async def _check_approve_rule(
@@ -404,7 +432,8 @@ async def _check_approve_rule(
 ) -> None:
     """Refuse unless the one approve rule lets *operator* decide every entry of *row*.
 
-    *decision* is ``approve``, or ``turn down`` for the turning down of a
+    The last part of :func:`_check_may_decide`. *decision* is ``approve``,
+    or ``turn down`` for the turning down of a
     pending list: a person who may not approve the list may not end it
     either. When a list is turned down, an entry whose operation or target
     MEHO cannot find counts as ``destructive``, the strictest level, so a
@@ -439,7 +468,7 @@ async def _check_approve_rule(
 def _check_role_floors(operator: Operator, row: RunApproval) -> None:
     """Refuse the list when *operator* is below the role floor of one of its entries.
 
-    The approve and the turn-down of a pending list both ask it.
+    The first part of :func:`_check_may_decide`.
     """
     for entry in row.entries:
         denial = role_floor_denial(str(entry["op_id"]), operator.effective_tenant_role)
@@ -624,8 +653,7 @@ class RunApprovalService:
                 raise RunApprovalConflictError(
                     f"run approval {row.id} is {status}; only a pending one can be approved"
                 )
-            _check_role_floors(operator, row)
-            await _check_approver_group(session, operator, row)
+            await _check_may_decide(session, operator, row, decision="approve")
             row.approved_at = now
             row.approved_by_sub = operator.sub
             await session.commit()
@@ -644,9 +672,10 @@ class RunApprovalService:
     ) -> RunApprovalRead:
         """A person revokes (or turns down) a ``pending`` or ``approved`` run approval.
 
-        Turning down a ``pending`` list asks the one approve rule before
-        the state changes (:func:`_check_approve_rule`): a person who may
-        not approve the list may not turn it down, and it stays pending.
+        Turning down a ``pending`` list asks the function that its approve
+        asks, for every entry, before the state changes
+        (:func:`_check_may_decide`): a person who may not approve the list
+        may not turn it down, and it stays pending.
         """
         now = datetime.now(UTC)
         sessionmaker = get_sessionmaker()
@@ -656,8 +685,7 @@ class RunApprovalService:
             if status not in ("pending", "approved"):
                 raise RunApprovalConflictError(f"run approval {row.id} is already {status}")
             if status == "pending":
-                _check_role_floors(operator, row)
-                await _check_approve_rule(session, operator, row, decision="turn down")
+                await _check_may_decide(session, operator, row, decision="turn down")
             row.revoked_at = now
             row.revoked_by_sub = operator.sub
             row.revoked_reason = reason

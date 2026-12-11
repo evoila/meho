@@ -46,6 +46,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._errors import _sanitize_free_text
 from meho_backplane.operations._param_errors import describe_violation
+from meho_backplane.operations.param_text_rule import nul_character_errors
 from meho_backplane.operations.role_floors import (
     reader_change_denial,
     requester_change_denial,
@@ -55,6 +56,7 @@ from meho_backplane.policy.stamp import RuleStamp, forget_rule, keep_rule
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
+    from meho_backplane.operations.call_level import LevelInForce
     from meho_backplane.operations.decide_call import CallDecision, CallFacts, PolicyDocuments
 
 # Read-class HTTP verbs.
@@ -391,7 +393,12 @@ def validate_params(
     approval), each map key the caller sent is named by its place
     (``<key 2>``), except a top-level name the schema declares.
 
-    Empty / missing schemas validate everything as ok -- typed ops
+    One rule comes first, also for an operation without a schema: a text or
+    a key name with a NUL character is refused, because the database cannot
+    store it (:mod:`~meho_backplane.operations.param_text_rule`). Its
+    entries are then the whole list: the schema is not checked.
+
+    Empty / missing schemas validate everything else as ok -- typed ops
     registered without a parameter_schema (or with ``{}``) accept any
     params; the dispatcher is permissive at the schema layer when the
     descriptor itself is.
@@ -405,14 +412,17 @@ def validate_params(
             lazily — jsonschema resolves refs while validating — which
             is why the ``iter_errors`` loop sits inside the guard.
     """
+    declared = parameter_schema.get("properties") if parameter_schema else None
+    fields = frozenset(declared) if isinstance(declared, dict) else frozenset()
+    unstorable = nul_character_errors(params, stored=stored, fields=fields)
+    if unstorable:
+        return unstorable
     if not parameter_schema:
         return []
     out: list[dict[str, Any]] = []
     try:
         validator = Draft202012Validator(parameter_schema)
         if stored:
-            declared = parameter_schema.get("properties")
-            fields = frozenset(declared) if isinstance(declared, dict) else frozenset()
             out.extend(
                 describe_violation(err, sent=params, fields=fields)
                 for err in validator.iter_errors(params)
@@ -591,8 +601,6 @@ async def _grant_or_run_approval(
         descriptor=descriptor,
         target=target,
         connector_id=connector_id,
-        preview_hash=preview_hash,
-        params=params,
         record=not decide_only,
     )
     if grant_id is not None and not decide_only:
@@ -742,6 +750,7 @@ async def policy_gate(
     params: dict[str, Any] | None = None,
     decide_only: bool = False,
     documents: PolicyDocuments | None = None,
+    level: LevelInForce | None = None,
 ) -> tuple[PermissionVerdict, str | None]:
     """The one policy gate of every call: run at once, wait for a person, or refuse.
 
@@ -756,7 +765,9 @@ async def policy_gate(
     would cover the call is reported but not used. ``preview_hash`` and
     ``params`` go to the decision; *params* also go to the requester check.
     *documents* are policy files to decide with in place of the stored ones
-    (``meho policy explain --file``). The kept rule also holds the level in
+    (``meho policy explain --file``). *level* is the level in force of this
+    same call when the asker has worked it out already: the step gate passes
+    the level of its step check. The kept rule also holds the level in
     force of the decision (:attr:`~meho_backplane.policy.stamp.RuleStamp.level`).
     """
     from meho_backplane.operations.decide_call import CallFacts
@@ -771,6 +782,7 @@ async def policy_gate(
             params=params,
             decide_only=decide_only,
             documents=documents,
+            level=level,
         )
     )
     return decision.verdict, decision.reason

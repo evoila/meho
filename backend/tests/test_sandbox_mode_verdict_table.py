@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The verdict table (#4622, "test 1" of ``docs/decisions/sandbox-mode.md``).
+"""The verdict table of the policy gate.
 
 For every cell of one table -- principal kind (person, agent, agent run
 hosted by MEHO, service principal, satellite runner) x safety level (safe,
@@ -10,28 +10,18 @@ delete sign at call time (none, HTTP ``DELETE``, tag ``destructive``,
 delete name only) x grant (none, ordinary, delete grant) x gate (a direct
 call, a step gate) -- the policy gate's verdict is recorded as ``runs``,
 ``waits`` or ``refused``. The person here calls with a token (no web
-session), so only ``safe`` runs at once for them (#3980).
+session), so only ``safe`` runs at once for them.
 
-* **Mode off:** every cell equals the checked-in table
-  (``tests/data/sandbox_mode_verdict_table_off.json``), a delete grant
-  counts as no grant, and the delete-grant table is never queried (the
-  test counts the queries: zero).
-* **Mode on:** every cell is equal to the same cell with the mode off
-  (release 0.50): a delete grant row covers nothing.
-* **``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` (#5251):** with the setting on,
-  every cell equals the same cell with it off, in both modes. The setting
-  changes only who may create a delete grant, not what a grant allows.
-
-A ``destructive`` direct call under a delete grant needs the right preview
-hash and a valid blast radius to run; the gate alone, with no hash, keeps
-it at ``waits`` (the park path then refuses it). The hash path is covered
-by ``test_sandbox_mode_calls.py``.
+Every cell equals the checked-in table
+(``tests/data/sandbox_mode_verdict_table_off.json``). A row in the old
+delete-grant table counts as no grant, and that table is never queried
+(the test counts the queries: zero).
 
 The step gate is modelled as the in-memory record
 ``enforce_subop_policy`` feeds the gate: the op id and its declared level,
 no method, no tags. So at a step gate only the name sign is visible.
 
-To re-generate the mode-off table after a deliberate change of today's
+To re-generate the table after a deliberate change of today's
 rules: ``MEHO_WRITE_VERDICT_TABLE=1 uv run pytest tests/test_sandbox_mode_verdict_table.py``.
 """
 
@@ -58,12 +48,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.settings import get_settings
-from tests._sandbox_mode_helpers import (
-    seed_grant_row,
-    soon,
-    turn_sandbox_mode_off,
-    turn_sandbox_mode_on,
-)
+from tests._grant_rows import seed_grant_row, soon
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000004623")
 _CONNECTOR = "vmware-rest-9.0"
@@ -96,7 +81,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -211,10 +195,9 @@ class _QueryCounter:
 
 
 @pytest.mark.asyncio
-async def test_verdict_table(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_verdict_table() -> None:
     await _seed_grants()
 
-    turn_sandbox_mode_off(monkeypatch)
     counter = _QueryCounter()
     sync_engine = get_engine().sync_engine
     event.listen(sync_engine, "before_cursor_execute", counter)
@@ -222,7 +205,7 @@ async def test_verdict_table(monkeypatch: pytest.MonkeyPatch) -> None:
         off = await _table()
     finally:
         event.remove(sync_engine, "before_cursor_execute", counter)
-    assert counter.hits == 0, "with the mode off, the delete-grant table must never be queried"
+    assert counter.hits == 0, "the delete-grant table must never be queried"
     assert len(off) == 5 * 4 * 2 * 4 * 3 * 2
 
     if os.environ.get("MEHO_WRITE_VERDICT_TABLE") == "1":
@@ -230,7 +213,7 @@ async def test_verdict_table(monkeypatch: pytest.MonkeyPatch) -> None:
     expected = json.loads(_TABLE_FILE.read_text(encoding="utf-8"))
     assert off == expected, "today's verdicts changed; see the module docstring"
 
-    # Mode off: a delete grant counts as no grant, for every kind and cell.
+    # A delete grant row counts as no grant, for every kind and cell.
     for kind in _KINDS:
         for level in _LEVELS:
             for ra in _REQUIRES_APPROVAL:
@@ -240,18 +223,3 @@ async def test_verdict_table(monkeypatch: pytest.MonkeyPatch) -> None:
                             off[_key(kind, level, ra, sign, "delete", gate)]
                             == off[_key(kind, level, ra, sign, "none", gate)]
                         )
-
-    turn_sandbox_mode_on(monkeypatch)
-    on = await _table()
-    # Sandbox mode changes no cell (release 0.50): a delete grant row covers
-    # nothing, and MEHO makes none.
-    assert on == off
-
-    # The setting that lets REST create delete grants changes no verdict.
-    monkeypatch.setenv("MEHO_SANDBOX_DELETE_GRANTS_FROM_API", "true")
-    turn_sandbox_mode_on(monkeypatch)
-    assert get_settings().sandbox_delete_grants_from_api is True
-    assert await _table() == on
-    turn_sandbox_mode_off(monkeypatch)
-    assert get_settings().sandbox_delete_grants_from_api is True
-    assert await _table() == off

@@ -292,26 +292,9 @@ async def test_a_stored_risk_level_above_safe_waits_for_approval(client: TestCli
 
 @pytest.mark.asyncio
 async def test_a_classification_rule_that_raises_the_level_changes_no_answer(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The policy model reads no classification entry: the read runs as before."""
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings.cache_clear()
-    await _add(
-        _row(),
-        TenantPolicy(
-            tenant_id=None,
-            document={"classifications": [{"match": {"op": _OP}, "risk": "caution"}]},
-            set_by_sub="admin",
-        ),
-    )
-    _assert_runs(client, _token())
-
-
-@pytest.mark.asyncio
-async def test_the_classification_is_not_read_while_its_switch_is_off(
     client: TestClient,
 ) -> None:
+    """The policy model reads no classification entry: the read runs as before."""
     await _add(
         _row(),
         TenantPolicy(

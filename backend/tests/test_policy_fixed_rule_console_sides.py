@@ -1,11 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The sentences of ``rights_change_waits`` and ``delete_waits`` have no exception.
+"""A change of rights and a delete wait for a person, for every kind of caller.
 
-The step reasons (``rule_sentence``) say that a change of rights and a
-delete wait for a person. These tests send ``keycloak.group.member.add``
-and ``keycloak.user.credential.delete`` (risk level ``dangerous``) through
+These tests send ``keycloak.group.member.add`` and
+``keycloak.user.credential.delete`` (risk level ``dangerous``) through
 ``dispatch`` against a respx-mocked Keycloak, for every kind of caller: an
 Admin in the web console with a fresh or an old sign-in (inside and
 outside MEHO's own login realm), an operator, an admin with a token, and a
@@ -26,7 +25,6 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations import dispatch
-from meho_backplane.policy.fixed_rules import DELETE_WAITS, RIGHTS_CHANGE_WAITS, rule_sentence
 from meho_backplane.targets.resolver import resolve_target
 from tests._keycloak_access_guard_helpers import platform_admins_not_counted
 from tests.test_rights_change_console_run import (
@@ -126,13 +124,6 @@ async def _assert_waits(result: dict[str, Any], write: respx.Route) -> None:
     assert result["status"] == "awaiting_approval", result
     assert not write.called
     assert len(await _requests()) == 1
-
-
-def test_the_sentences_name_no_caller_who_runs_at_once() -> None:
-    assert rule_sentence(RIGHTS_CHANGE_WAITS) == "A change of rights waits for a person."
-    assert rule_sentence(DELETE_WAITS) == (
-        "A delete waits for approval; in sandbox mode a delete grant may cover a delete."
-    )
 
 
 @pytest.mark.asyncio

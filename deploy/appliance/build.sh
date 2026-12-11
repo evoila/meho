@@ -525,7 +525,10 @@ harden_os() {
 }
 
 run_clean() {
-    local waited=0 state
+    local waited=0 state key_option=""
+    # The clean's check reads the key once more, right before the export.
+    [[ -z $OS_PACKAGES_KEY ]] ||
+        key_option="--os-packages-key-sha256 $(sha256sum "$OS_PACKAGES_KEY" | cut -d ' ' -f 1)"
     scp_build "$APPLIANCE_DIR/clean.sh" "$BUILD_USER@${MEHO_BUILD_ADDRESS%/*}:meho-clean.sh"
     # /run is a RAM disk, so the script is not in the OVA. systemd-run
     # starts it outside this SSH session, which the script cuts. Its lines
@@ -536,7 +539,7 @@ run_clean() {
     # mounts /run noexec, so bash reads the script; it is not run.
     ssh_build "sudo install -m 0700 meho-clean.sh /run/meho-clean.sh && rm meho-clean.sh &&
         sudo systemd-run --unit=$CLEAN_UNIT --collect -p TTYPath=/dev/tty1 -p StandardOutput=tty -p StandardError=tty \
-            /bin/bash /run/meho-clean.sh --build-user $BUILD_USER --build-hostname $MEHO_BUILD_HOSTNAME"
+            /bin/bash /run/meho-clean.sh --build-user $BUILD_USER --build-hostname $MEHO_BUILD_HOSTNAME $key_option"
     note "the clean script runs on the build VM; waiting for the power-off"
     until [[ $(vm_power_state) == poweredOff ]]; do
         ((waited += 15))

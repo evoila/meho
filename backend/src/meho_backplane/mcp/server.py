@@ -1573,7 +1573,7 @@ async def _dispatch_parsed(
         if is_notification:
             return Response(status_code=202)
         return _error_response(jrpc.id, INVALID_REQUEST, tenant_not_chosen_detail(operator))
-    # The MCP client name for the rows of a personal agent (CUSTOM_POLICY).
+    # The MCP client name for the rows of a personal agent.
     await bind_tool_name(jrpc.method, jrpc.params, operator)
     # Request usage (#3734): label this request with its JSON-RPC method.
     # ``tools/call`` / ``resources/read`` narrow it to the tool or the

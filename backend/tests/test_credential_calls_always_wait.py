@@ -91,6 +91,7 @@ from meho_backplane.policy.evaluate import Verdict
 from meho_backplane.policy.shadow import evaluate_call
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
+from tests._run_after_approval_helpers import as_the_asker
 
 _TENANT = uuid.uuid4()
 _SERVICE = "svc-credential-calls"
@@ -368,7 +369,8 @@ async def test_a_step_that_makes_a_credential_waits_under_a_grant_and_a_run_appr
 
     token = work_ref_var.set(_RUN)
     try:
-        result = await enforce_subop_policy(
+        result = await as_the_asker(
+            enforce_subop_policy,
             operator=operator,
             connector_id="vault-1.x",
             op_id=_MINT,
@@ -560,7 +562,8 @@ async def test_an_approved_run_does_not_cover_a_step_that_makes_a_credential(
 ) -> None:
     token = approved_run_var.set(True)
     try:
-        result = await enforce_subop_policy(
+        result = await as_the_asker(
+            enforce_subop_policy,
             operator=operator,
             connector_id="vault-1.x",
             op_id=_MINT,
@@ -576,10 +579,11 @@ async def test_an_approved_run_does_not_cover_a_step_that_makes_a_credential(
 
 
 @pytest.mark.asyncio
-async def test_an_approved_run_still_covers_a_plain_caution_step() -> None:
+async def test_a_run_flag_with_no_bound_approval_card_does_not_cover_a_caution_step() -> None:
     token = approved_run_var.set(True)
     try:
-        result = await enforce_subop_policy(
+        result = await as_the_asker(
+            enforce_subop_policy,
             operator=_service(),
             connector_id="vault-1.x",
             op_id="vault.sys.mount.tune",
@@ -590,7 +594,9 @@ async def test_an_approved_run_still_covers_a_plain_caution_step() -> None:
         )
     finally:
         approved_run_var.reset(token)
-    assert result is None
+    # A step is covered only by the card of a bound approval; here there is none.
+    assert result is not None
+    assert result.status == "awaiting_approval"
 
 
 class _VaultStub(Connector):
@@ -641,7 +647,9 @@ def vault_stub() -> Iterator[None]:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("vault_stub")
 @pytest.mark.parametrize(
-    ("op_id", "status"), [(_MINT, "awaiting_approval"), ("vault.sys.mount.tune", "ok")]
+    # With no bound approval card the plain child waits too.
+    ("op_id", "status"),
+    [(_MINT, "awaiting_approval"), ("vault.sys.mount.tune", "awaiting_approval")],
 )
 async def test_an_approved_run_does_not_cover_a_child_call_that_makes_a_credential(
     op_id: str, status: str, monkeypatch: pytest.MonkeyPatch
@@ -668,7 +676,8 @@ async def test_an_approved_run_does_not_cover_a_child_call_that_makes_a_credenti
     approved = approved_run_var.set(True)
     depth = composite_depth_var.set(1)
     try:
-        result = await dispatch(
+        result = await as_the_asker(
+            dispatch,
             operator=_service(),
             connector_id="vault-1.x",
             op_id=op_id,

@@ -397,14 +397,13 @@ def test_happy_path_returns_full_federation_response(
         "approval_custody",
         "vault_tenant_scope",
         "mcp",
-        "policy",
     ]
     assert all({"name", "configured", "missing_env"} == set(entry) for entry in features)
     # #4830: the approval key comes from the test env (conftest), so pin the
     # state words, not one value. The default postures are env-independent.
     approvals = body.pop("approvals")
     assert approvals["custody"] in {"configured", "missing"}
-    assert approvals["effective_posture"] == "four_eyes_enforced"
+    assert "effective_posture" not in approvals
     assert approvals["delegated_decision_posture"] == "production_own_hand_only"
 
     # #5019: the release that wrote the operation rows. This TestClient
@@ -449,8 +448,6 @@ def test_happy_path_returns_full_federation_response(
         "db": {"migrated": True, "revision": head, "head": head, "detail": f"revision={head}"},
         "mcp_session_id_capture": "when_negotiated",
         "mcp_protocol_version": PROTOCOL_VERSION,
-        # #4622: the instance's sandbox mode; off on every ordinary instance.
-        "sandbox_mode": "off",
         "yolo_mode": "off",
         # #5036: the plain image carries no connector packages.
         "connector_packages": [],

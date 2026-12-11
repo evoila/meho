@@ -21,6 +21,7 @@ from meho_backplane.delete_names import (
     DELETE_ACTION_QUERY,
     DELETE_SHAPED_OP_ID_PATTERNS,
     DESTRUCTIVE_ACTION_PREFIXES,
+    STANDING_GRANT_DELETE_PATTERNS,
     VENDOR_ACTION_PREFIXES,
     WRITE_WORDS,
     destructive_action_name_in_op_id,
@@ -142,13 +143,11 @@ def test_vendor_prefixes_are_the_vsan_ones() -> None:
     assert VENDOR_ACTION_PREFIXES == ("Vsan", "VsanCluster", "VsanPerf", "VsanVit")
 
 
-def test_delete_shaped_patterns_are_the_grant_check_defaults() -> None:
-    from meho_backplane.settings import _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
-
+def test_delete_shaped_patterns_are_the_grant_check_list() -> None:
     # The grant check adds the Hetzner Robot vSwitch writes sent as POST
-    # (#3973) on top of the shared delete signs.
-    grant_defaults = _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
-    assert grant_defaults == (*DELETE_SHAPED_OP_ID_PATTERNS, "POST:/vswitch/*")
+    # on top of the shared delete signs.
+    grant_list = STANDING_GRANT_DELETE_PATTERNS
+    assert grant_list == (*DELETE_SHAPED_OP_ID_PATTERNS, "POST:/vswitch/*")
     assert DELETE_SHAPED_OP_ID_PATTERNS == (
         "DELETE:*",
         "*.delete",

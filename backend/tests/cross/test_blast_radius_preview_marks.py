@@ -662,6 +662,15 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "pfsense.route.static.delete": BuilderCase(
         _pfsense, _target("pfsense"), {"network": "198.51.100.0/24"}
     ),
+    # The two builders read the stored target, like ``targets.update``.
+    "targets.mark_high_risk": BuilderCase(
+        _no_connector, _target("example"), {"target_id": str(_STORED_TARGET_ID)}
+    ),
+    "targets.unmark_high_risk": BuilderCase(
+        _no_connector,
+        _target("example"),
+        {"target_id": str(_STORED_TARGET_ID), "reason": "the system is a plain test box"},
+    ),
     "vault.kv.metadata.delete": BuilderCase(_no_connector, _target("vault"), {}),
     "windns.record.remove": BuilderCase(_windns, _target("windns"), {"type": "A"}),
 }
@@ -697,17 +706,16 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "keycloak.user.credential.delete": BuilderCase(
         _keycloak, _KC_TARGET, {"username": "old-user", "credential_type": "otp"}
     ),
-    # The four policy ops have no built-in row while the policy switches are
-    # off, so they run with a stand-in row and these params.
+    # The four policy ops run with a stand-in row and these params.
     "policy.apply": BuilderCase(
         _no_connector,
         _target("example"),
         {"scope": "tenant", "file": "policy: v1\nclassifications: []\n"},
     ),
     "policy.classify": BuilderCase(
-        _setting_on("POLICY_CLASSIFICATION"),
+        _no_connector,
         _target("example"),
-        {"match": {"op": _OVERRIDDEN_OP}, "always_wait": True},
+        {"match": {"op": _OVERRIDDEN_OP}, "category": "network"},
     ),
     "policy.op_edit": BuilderCase(
         _no_connector,
@@ -784,6 +792,7 @@ async def test_the_marked_ops_are_the_destructive_ops_and_each_gives_the_block(
         f"missing {sorted(marked - set(MARKED_CASES))}, extra {sorted(set(MARKED_CASES) - marked)}"
     )
 
+    await _store_records()
     problems: dict[str, str] = {}
     for op_id in sorted(marked):
         descriptor = descriptors[op_id]

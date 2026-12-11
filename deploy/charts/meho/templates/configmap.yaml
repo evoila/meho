@@ -205,15 +205,6 @@ data:
   {{- if .Values.config.ingestJobTimeoutSeconds }}
   INGEST_JOB_TIMEOUT_SECONDS: {{ .Values.config.ingestJobTimeoutSeconds | quote }}
   {{- end }}
-  # Self-approval audited break-glass switch (#1401, #2669). Rendered
-  # unconditionally: the fail-closed default `"false"` is a genuine no-op
-  # (`parse_bool_env` in settings.py reads it), and always emitting the key
-  # keeps the env-var contract stable + the flag first-class/discoverable.
-  # `"true"` lifts the requester != approver guard posture-wide — an
-  # emergency escape, not the single-operator answer (see
-  # `deploy/charts/meho/values.yaml` (`config.approvalAllowSelfApproval`)
-  # and `docs/codebase/approvals.md`).
-  APPROVAL_ALLOW_SELF_APPROVAL: {{ .Values.config.approvalAllowSelfApproval | quote }}
   {{- /* Test mode (YOLO_MODE): rendered only when on. The schema
        requires robotSub then; the backplane refuses to start without it. */}}
   {{- if .Values.config.yoloMode.enabled }}
@@ -251,20 +242,6 @@ data:
   MCP_CONNECTOR_PROFILES: {{ .Values.config.mcpConnectorProfiles | quote }}
   # Claude Code and Claude Desktop sign in with their own login client.
   MCP_CLIENT_PER_TOOL_KIND: {{ .Values.config.mcpClientPerToolKind | quote }}
-  # Category, labels and "always wait" on connectors, groups and
-  # operations. Off by default.
-  POLICY_CLASSIFICATION: {{ .Values.config.policy.classification | quote }}
-  # The policy evaluator runs next to today's checks and logs every
-  # difference. It also writes the rule it matched on audit rows and
-  # approval requests. It decides nothing. Off by default.
-  POLICY_ENGINE_SHADOW: {{ .Values.config.policy.engineShadow | quote }}
-  # A waiting request stores who may approve it, from the policy file's
-  # routing section, and the policy file's bindings give login groups a
-  # group kind and categories. Off by default.
-  POLICY_APPROVER_ROUTING: {{ .Values.config.policy.approverRouting | quote }}
-  # The one switch of the custom policy model. With it on, the three
-  # switches above count as on. Off by default.
-  CUSTOM_POLICY: {{ .Values.config.policy.customPolicy | quote }}
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).
@@ -300,26 +277,6 @@ data:
   {{- end }}
   {{- if $mcpResourceUri }}
   MCP_RESOURCE_URI: {{ $mcpResourceUri | quote }}
-  {{- end }}
-  {{- /* #4622 -- sandbox mode: rendered only when on. The confirm host
-       must be the instance's own host name (ingress.host); the backplane
-       checks it again at boot against the MCP resource URI, and refuses a
-       host without a `sandbox` label. With the default (off) no sandbox
-       key is rendered at all. */}}
-  {{- if .Values.sandboxMode.enabled }}
-  {{- if not .Values.ingress.enabled }}
-  {{- fail "sandboxMode.enabled is true but ingress is disabled: sandboxMode.confirmHost must equal ingress.host, the instance's public host name." }}
-  {{- end }}
-  {{- if ne .Values.sandboxMode.confirmHost .Values.ingress.host }}
-  {{- fail (printf "sandboxMode.confirmHost (%q) must equal ingress.host (%q). Sandbox mode is only for an instance that holds disposable test systems; the confirm host proves these values belong to this instance." .Values.sandboxMode.confirmHost .Values.ingress.host) }}
-  {{- end }}
-  MEHO_SANDBOX_MODE: "true"
-  MEHO_SANDBOX_MODE_CONFIRM: {{ .Values.sandboxMode.confirmHost | quote }}
-  {{- /* #5251 -- REST and the CLI may create delete grants too. Only with
-       sandbox mode on; outside it the setting is never rendered. */}}
-  {{- if .Values.sandboxMode.deleteGrantsFromApi }}
-  MEHO_SANDBOX_DELETE_GRANTS_FROM_API: "true"
-  {{- end }}
   {{- end }}
   # #3997 — most output tokens the agent asks the model for in one answer.
   # Rendered always; it only matters when the agent runtime is in use.

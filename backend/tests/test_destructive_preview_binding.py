@@ -69,7 +69,6 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.policy.level import LevelInForce, level_in_force
-from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_known_person
 
@@ -480,21 +479,17 @@ async def test_an_imported_delete_stored_as_destructive_with_no_preview_is_refus
     ("stored", "status", "approval_rows"),
     [("destructive", "denied", 0), ("dangerous", "awaiting_approval", 1)],
 )
-async def test_with_the_switch_off_both_imported_rows_get_the_answer_of_main(
+async def test_both_imported_rows_get_the_answer_of_main(
     embedding: list[float],
-    monkeypatch: pytest.MonkeyPatch,
     stored: str,
     status: str,
     approval_rows: int,
 ) -> None:
-    """``CUSTOM_POLICY`` off, no preview: the call path answers as on main.
+    """No preview: the call path answers as on main.
 
     Stored ``destructive``: refused. Stored ``dangerous`` (its facts give
     ``destructive``): waits for a person.
     """
-    monkeypatch.setenv("CUSTOM_POLICY", "false")
-    get_settings.cache_clear()
-    assert not custom_policy_on(get_settings())
     connector = _register_recording_connector()
     await _insert_destructive_descriptor(embedding=embedding, safety_level=stored)
 

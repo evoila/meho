@@ -435,7 +435,10 @@ async def _multi_step_handler(
 
 
 async def _register_multi_step_op(stub: AsyncMock) -> None:
-    """A safe op that lists one read step and one write step."""
+    """An op registered ``safe`` that lists one read step and one write step.
+
+    By the write step its level in force is ``dangerous``.
+    """
     _MULTI_RUNS.clear()
     register_connector_v2(product="vault", version="", impl_id="", cls=_NoOpVaultConnector)
     await register_typed_operation(
@@ -466,6 +469,7 @@ async def _register_multi_step_op(stub: AsyncMock) -> None:
     record_declared_effect(
         "vault-1.x", "GET:/v1/secret/data/{path}", "read", changes_rights=False, credential="read"
     )
+    record_declared_effect("vault-1.x", _WRITE_STEP, None, changes_rights=None, credential=None)
 
 
 async def _seed_vault_target() -> Target:
@@ -527,9 +531,13 @@ async def test_multi_step_op_with_an_uncovered_write_step_is_refused_up_front(
     assert result.error == f"denied: {preview['policy_reason']}"
 
 
-async def test_multi_step_op_runs_when_every_write_step_has_a_grant(
+async def test_multi_step_op_is_not_refused_when_every_write_step_has_a_grant(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
+    """The step check lets the call through; the call then waits for a person.
+
+    The operation has a write step, so its level in force is ``dangerous``.
+    """
     _switch(monkeypatch, "on")
     await _register_multi_step_op(stub_embedding_service)
     await _grant(_MULTI_OP, "auto-execute")
@@ -537,8 +545,8 @@ async def test_multi_step_op_runs_when_every_write_step_has_a_grant(
 
     result = await _dispatch(_operator(), _MULTI_OP)
 
-    assert result.status == "ok", result.error
-    assert len(_MULTI_RUNS) == 1
+    assert result.status == "awaiting_approval", result.error
+    assert _MULTI_RUNS == []
 
 
 async def test_multi_step_op_with_the_switch_off_is_not_checked_up_front(
@@ -549,7 +557,10 @@ async def test_multi_step_op_with_the_switch_off_is_not_checked_up_front(
 
     result = await _dispatch(_operator(), _MULTI_OP)
 
-    assert result.status == "ok", result.error
+    # Not refused for the step with no grant. The call waits for a person,
+    # because the operation is ``dangerous`` by its write step.
+    assert result.status == "awaiting_approval", result.error
+    assert _MULTI_RUNS == []
 
 
 async def test_expired_grant_does_not_count_when_on(

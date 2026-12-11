@@ -275,6 +275,10 @@ secret check and the CI check (below) catch secret-shaped values anywhere.
   `SATELLITE_WRITE_SIGNING_KEY`, `VCF_PAIF_OIDC_CLIENT_SECRET`,
   `MAIL_SMTP_PASSWORD`, `METRICS_AUTH_TOKEN`, `CORPUS_SERVICE_TOKEN`,
   `WEB_PUSH_VAPID_PRIVATE_KEY`.
+  `UI_KEYCLOAK_CLIENT_SECRET` and `UI_SESSION_ENCRYPTION_KEY` are also
+  held as `SecretStr` in the running backplane, so they print as
+  `**********` in a log line, an error or a dump of the settings; only the
+  code that uses the value reads it with `.get_secret_value()`.
 - Every generated `<release>-core-*` Kubernetes Secret (#4041, #4043, #4044).
 - The OpenBao unseal key and root token.
 - The TLS private key and the certificate chain. The certificate is a
@@ -289,7 +293,7 @@ secret check and the CI check (below) catch secret-shaped values anywhere.
 - Fields the server manages: `id` (of a target or convention), `tenant_id`,
   `fingerprint`, `created_at`, `updated_at`, `deleted_at`.
 - Settings that exist only as environment variables (the per-tenant maps,
-  `APPROVAL_ALLOW_SELF_APPROVAL`, and test mode: `YOLO_MODE` and
+  and test mode: `YOLO_MODE` and
   `YOLO_MODE_ROBOT_SUB`, see [test-mode.md](test-mode.md)). Test mode is an
   install variable on purpose: a file from a test install must never turn
   it on somewhere else.

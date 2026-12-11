@@ -51,7 +51,6 @@ from cryptography.fernet import Fernet
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane import op_classes
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import block_principal, reset_block_cache
 from meho_backplane.broadcast import reset_broadcast_client_for_testing
@@ -389,37 +388,6 @@ async def test_credential_read_whose_policy_now_waits_is_not_sent_again(
     assert len(await _requests()) == 1, "no approval request is made for the read"
 
 
-async def test_credential_read_whose_params_make_it_a_delete_is_not_sent_again(
-    stub_embedding_service: AsyncMock, session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The read needed no person; a delete check of its params, added since, makes it wait."""
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
-    await _setup(
-        stub_embedding_service,
-        session,
-        c.CREDENTIAL_READ_WAIT_CHANGE_OP_ID,
-        "credential_read_wait_change_composite",
-    )
-    first = await h.run(c.CREDENTIAL_READ_WAIT_CHANGE_OP_ID)
-    assert c.sent == [c.CREDENTIAL_READ_STEP]
-    monkeypatch.setitem(
-        op_classes._DELETE_CHECKS, c.CREDENTIAL_READ_STEP, lambda params: "it removes the value"
-    )
-
-    # With the switch on the waiting step's card says ``dangerous``: an Admin approves it.
-    request = await h.approve(
-        UUID(first.extras["approval_request_id"]), role=TenantRole.TENANT_ADMIN
-    )
-    second = await resume_dispatch_after_approval(
-        operator=h.operator(sub="op-approver"), request=request, params=None
-    )
-
-    assert second.status == "error", second
-    assert second.extras["error_code"] == "composite_resume_read_not_sent"
-    assert c.sent == [c.CREDENTIAL_READ_STEP], "the read is not sent again"
-
-
 async def test_credential_read_a_person_approved_is_sent_once(
     stub_embedding_service: AsyncMock, session: AsyncSession
 ) -> None:
@@ -471,7 +439,7 @@ async def test_credential_read_that_stores_a_value_is_not_sent_again(
 async def test_child_credential_read_under_the_approval_of_the_run_is_sent_once(
     stub_embedding_service: AsyncMock, session: AsyncSession
 ) -> None:
-    """A child read the run's approval let go ahead is not sent again under a later approval."""
+    """The child read is not on the card of the first step's approval: it waits, and is not sent."""
     await _setup(
         stub_embedding_service,
         session,
@@ -486,13 +454,11 @@ async def test_child_credential_read_under_the_approval_of_the_run_is_sent_once(
 
     second = await _approve_and_resume(first)
 
-    assert second.status == "error", second
-    assert second.extras["error_code"] == "composite_resume_read_not_sent"
-    assert second.extras["blocked_op_id"] == c.CREDENTIAL_READ_STEP
-    assert c.SECOND_WAIT_STEP in (second.error or "")
-    assert c.sent == [c.WAIT_STEP, c.CREDENTIAL_READ_STEP], "the read reaches the target once"
-    (only,) = await _requests()
-    assert only.op_id == c.WAIT_STEP, "no approval is asked for the second wait"
+    assert second.status == "awaiting_approval", second
+    assert c.sent == [c.WAIT_STEP], "the read is not sent"
+    first_request, read_request = await _requests()
+    assert first_request.op_id == c.WAIT_STEP
+    assert read_request.op_id == c.CREDENTIAL_READ_STEP
 
 
 async def test_child_credential_read_is_sent_again_and_the_run_finishes(

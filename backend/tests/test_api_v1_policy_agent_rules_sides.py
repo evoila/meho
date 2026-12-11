@@ -12,7 +12,7 @@ the rules nor what waits lists none.
 Each case asks for the plan with a tenant admin's token
 (``POST /api/v1/policy/import?preview=true``), then asks for the import,
 and reads the approval card in the web console
-(``GET /ui/approvals/{request_id}``). ``CUSTOM_POLICY`` is on and the
+(``GET /ui/approvals/{request_id}``). The
 install's outer limit is ``dangerous``. ``inslim.vm.restart`` is
 ``caution`` and ``inslim.vm.list`` is ``safe``; both declare all their facts.
 """

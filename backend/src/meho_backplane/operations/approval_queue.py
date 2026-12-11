@@ -2185,8 +2185,8 @@ class ResumeRequester(NamedTuple):
     #: The requester's ``client`` block from the stored effect
     #: (AUDIT_CLIENT_IDENTITY). ``None`` when the request has none.
     client: dict[str, Any] | None = None
-    #: The requester record on the card (``permission_preflight["requester"]``),
-    #: so a re-park keeps it (#6314). ``None`` when the card has none.
+    #: MEHO's own record of who asked (:func:`requester_of`), so a re-park
+    #: keeps it (#6314). ``None`` when the card has none.
     subject: dict[str, Any] | None = None
     #: The people behind the requester (:mod:`~meho_backplane.operations.people_behind`),
     #: so a re-park keeps the list of the first request. ``None`` for a person.
@@ -4300,23 +4300,28 @@ async def _refuse_resume_params_unavailable(
 def requester_of(request: ApprovalRequest) -> ResumeRequester:
     """The requester saved on *request*, with its ``client`` block and record.
 
-    The record is the one a person's or a service login's request keeps
-    under :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`,
-    else the card's requester record of an agent. MEHO's own record comes
-    first: an operation can put a ``requester`` block of its own on the
-    card (``permission_preflight``), and that block is not this record.
-    It is kept only when its ``sub`` is the row's, as
+    The record is MEHO's own record of who asked, the one record: a person's
+    or a service login's request keeps it under
+    :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`, an
+    agent's under
+    :data:`~meho_backplane.operations._preview.AGENT_REQUESTER_RECORD_KEY`.
+    A ``requester`` block that an operation puts on the card
+    (``permission_preflight``) is never read here. The record is kept only
+    when its ``sub`` is the row's, as
     :func:`~meho_backplane.operations.secondary_target_policy.bind_approved_requester`
     does; else the requester has no record.
     """
-    from meho_backplane.operations._preview import REQUESTER_RECORD_KEY, stored_requester_record
+    from meho_backplane.operations._preview import (
+        AGENT_REQUESTER_RECORD_KEY,
+        REQUESTER_RECORD_KEY,
+    )
 
     effect = request.proposed_effect or {}
     client = effect.get(CLIENT_PAYLOAD_KEY)
     subject = effect.get(REQUESTER_RECORD_KEY)
     kind = effect.get(CALLER_KIND_KEY)
     if not isinstance(subject, dict):
-        subject = stored_requester_record(effect)
+        subject = effect.get(AGENT_REQUESTER_RECORD_KEY)
     if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
         subject = None
     return ResumeRequester(

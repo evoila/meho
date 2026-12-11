@@ -552,6 +552,11 @@ async def _edit_card(request_id: uuid.UUID, change: dict[str, Any]) -> None:
             id="the own record and the block are gone",
         ),
         pytest.param(
+            {REQUESTER_RECORD_KEY: None, AGENT_REQUESTER_RECORD_KEY: None},
+            "requester_record_missing",
+            id="the own record is gone",
+        ),
+        pytest.param(
             {REQUESTER_RECORD_KEY: _OWN_RECORD_AS_AGENT},
             CLASSIFY_NEEDS_PERSON,
             id="the own record says an agent",

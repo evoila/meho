@@ -86,9 +86,12 @@ _log = structlog.get_logger(__name__)
 
 #: How many near-miss targets a ``no_target`` answer names at most.
 _NEAR_MISS_LIMIT = 5
-#: How many candidate rows a near-miss lookup reads at most when the view can
-#: leave out rows, so a short name never reads every target of a tenant.
-_NEAR_MISS_READ_LIMIT = 200
+#: When the view can leave out rows, a near-miss lookup reads candidate rows
+#: in pages of this size, until it has 5 rows inside the view or the rows end.
+_NEAR_MISS_PAGE_ROWS = 50
+#: The most pages a near-miss lookup reads, so a short name never reads every
+#: target of a tenant: 10 pages of 50 rows.
+_NEAR_MISS_PAGES = 10
 
 
 class TargetNotFoundError(HTTPException):
@@ -371,45 +374,43 @@ async def _near_misses(
     suggestions to live targets only so an operator typo-correcting
     against a recent deletion is not pointed at the tombstone.
 
-    When the view can leave out rows, up to :data:`_NEAR_MISS_READ_LIMIT`
-    candidates are read and checked one by one against the view, and the
-    first 5 inside it are kept, so a target outside the view never takes
-    the place of one inside it.
+    When the view can leave out rows, the candidates are read in pages of
+    :data:`_NEAR_MISS_PAGE_ROWS`, by name, and checked one by one against
+    the view, until 5 are inside it, the rows end, or
+    :data:`_NEAR_MISS_PAGES` pages are read. So a target outside the view
+    never takes the place of one inside it.
     """
-    limit = _NEAR_MISS_READ_LIMIT if view_hides_rows() else _NEAR_MISS_LIMIT
     conn = await session.connection()
     prefix = f"{query}%"
     if conn.dialect.name == "postgresql":
-        stmt = (
-            select(TargetORM)
-            .where(
-                TargetORM.tenant_id == tenant_id,
-                TargetORM.deleted_at.is_(None),
-                or_(
-                    TargetORM.name.ilike(prefix),
-                    text("EXISTS (SELECT 1 FROM unnest(aliases) AS a WHERE a ILIKE :p)").bindparams(
-                        p=prefix
-                    ),
+        stmt = select(TargetORM).where(
+            TargetORM.tenant_id == tenant_id,
+            TargetORM.deleted_at.is_(None),
+            or_(
+                TargetORM.name.ilike(prefix),
+                text("EXISTS (SELECT 1 FROM unnest(aliases) AS a WHERE a ILIKE :p)").bindparams(
+                    p=prefix
                 ),
-            )
-            .limit(limit)
+            ),
         )
     else:
         # SQLite: name ILIKE only (no unnest).
-        stmt = (
-            select(TargetORM)
-            .where(
-                TargetORM.tenant_id == tenant_id,
-                TargetORM.deleted_at.is_(None),
-                TargetORM.name.ilike(prefix),
-            )
-            .limit(limit)
+        stmt = select(TargetORM).where(
+            TargetORM.tenant_id == tenant_id,
+            TargetORM.deleted_at.is_(None),
+            TargetORM.name.ilike(prefix),
         )
-    result = await session.execute(stmt)
+    if not view_hides_rows():
+        return list((await session.execute(stmt.limit(_NEAR_MISS_LIMIT))).scalars().all())
+    stmt = stmt.order_by(TargetORM.name, TargetORM.id).limit(_NEAR_MISS_PAGE_ROWS)
     kept: list[TargetORM] = []
-    for row in result.scalars().all():
-        if await rows_in_view([row]):
-            kept.append(row)
-            if len(kept) == _NEAR_MISS_LIMIT:
-                break
+    for page in range(_NEAR_MISS_PAGES):
+        rows = (await session.execute(stmt.offset(page * _NEAR_MISS_PAGE_ROWS))).scalars().all()
+        for row in rows:
+            if await rows_in_view([row]):
+                kept.append(row)
+                if len(kept) == _NEAR_MISS_LIMIT:
+                    return kept
+        if len(rows) < _NEAR_MISS_PAGE_ROWS:
+            break
     return kept

@@ -264,7 +264,11 @@ async def _probe_stored(target: Any, *, store_target_errors: bool) -> Any:
     """The probe of the stored *target*, as the operator, in a real session."""
     async with stored_probe_session(target, _operator()) as session:
         return await targets_api.probe_and_store_fingerprint(
-            session, target, operator=_operator(), store_target_errors=store_target_errors
+            session,
+            target,
+            operator=_operator(),
+            asked_as=target.name,
+            store_target_errors=store_target_errors,
         )
 
 
@@ -489,7 +493,11 @@ def test_a_failed_probe_stores_and_shows_its_reason(
         async def _store() -> Any:
             async with stored_probe_session(target, _operator()) as session:
                 return await targets_api.probe_and_store_fingerprint(
-                    session, target, operator=_operator(), store_target_errors=True
+                    session,
+                    target,
+                    operator=_operator(),
+                    asked_as=target.name,
+                    store_target_errors=True,
                 )
 
         asyncio.run(asyncio.wait_for(_store(), 60))

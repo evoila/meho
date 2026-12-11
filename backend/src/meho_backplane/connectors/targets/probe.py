@@ -96,6 +96,7 @@ __all__ = [
     "TARGETS_PROBE_PARAMETER_SCHEMA",
     "TARGETS_PROBE_RESPONSE_SCHEMA",
     "TARGETS_PROBE_RESPONSE_SCHEMA_WITH_REASON",
+    "gone_target_answer",
     "probe_policy_refusal",
     "probe_reason_on",
     "register_targets_probe_operation",
@@ -286,16 +287,18 @@ async def _seen_target(session: AsyncSession, operator: Operator, name: str) -> 
     raise _not_seen(name)
 
 
-async def _gone_answer(operator: Operator, name: str) -> TargetNotFoundError:
+async def gone_target_answer(operator: Operator, name: str) -> TargetNotFoundError:
     """The answer for *name* when its target left the view, or was removed, during a probe.
 
     The resolver's own answer of a fresh lookup, with the near-miss names
     the caller may see, so it is the answer of a name that no target has.
+    :func:`~meho_backplane.api.v1.targets.finish_probe` raises it.
     """
     async with get_sessionmaker()() as session:
         try:
             await _seen_target(session, operator, name)
         except TargetNotFoundError as gone:
+            structlog.contextvars.unbind_contextvars("target_id", "target_name")
             return gone
     return _not_seen(name)
 
@@ -346,14 +349,13 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
             # With the switch off, an error of the target that v0.49.0
             # answered as an error is that error, and nothing is stored.
-            # A target that left the view while MEHO waited for the system
-            # gets the answer of a target that is not there.
-            try:
-                fp = await probe_and_store_fingerprint(
-                    session, row, operator=operator, store_target_errors=probe_reason_on()
-                )
-            except TargetNotFoundError:
-                raise await _gone_answer(operator, str(params["name"])) from None
+            fp = await probe_and_store_fingerprint(
+                session,
+                row,
+                operator=operator,
+                asked_as=str(params["name"]),
+                store_target_errors=probe_reason_on(),
+            )
             target_id, name = str(row.id), row.name
     except HTTPException as exc:
         detail = exc.detail

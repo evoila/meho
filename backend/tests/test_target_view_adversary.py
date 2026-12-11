@@ -188,21 +188,18 @@ async def test_the_near_miss_names_hold_only_visible_targets_when_hidden_ones_co
     assert len(names) == 5, names
 
 
-async def test_past_the_read_bound_the_near_miss_names_are_empty_not_hidden() -> None:
+async def test_past_the_read_bound_the_near_miss_names_are_empty_not_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """More hidden candidates than the read bound: no visible name is reached, none is hidden."""
-    import meho_backplane.targets.resolver as resolver
-
     for index in range(8):
         await _seed(f"nb-a{index:02d}", _OUTSIDE)
     await _seed("nb-z00", _INSIDE)
     caller = _login(profile=_PROFILE)
+    monkeypatch.setattr("meho_backplane.targets.resolver._NEAR_MISS_PAGE_ROWS", 2)
+    monkeypatch.setattr("meho_backplane.targets.resolver._NEAR_MISS_PAGES", 2)
 
-    before = resolver._NEAR_MISS_READ_LIMIT
-    resolver._NEAR_MISS_READ_LIMIT = 5
-    try:
-        answer = await call_operation(caller, _args("nb-"))
-    finally:
-        resolver._NEAR_MISS_READ_LIMIT = before
+    answer = await call_operation(caller, _args("nb-"))
 
     assert answer["extras"]["matches"] == [], answer
 

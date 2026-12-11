@@ -122,7 +122,7 @@ class _Requester(NamedTuple):
     """The requester of an approved request.
 
     ``sub``, ``act`` and ``kind`` come from the approval row. ``subject`` is
-    the record of who asked, read in the one order of
+    MEHO's own record of who asked, read with
     :func:`~meho_backplane.operations.approval_queue.requester_of`, or
     ``None`` when the card has none or its ``sub`` does not match the row.
     ``caller_kind`` is the kind of session the request records.
@@ -457,10 +457,10 @@ def bind_approved_requester(request: ApprovalRequest) -> Iterator[None]:
     """Bind *request*'s requester while a reviewer runs it.
 
     Who asked comes from the row (``principal_sub`` / ``principal_act``).
-    The record of who asked is read in the one order of
-    :func:`~meho_backplane.operations.approval_queue.requester_of`, and kept
-    only when its ``sub`` matches the row. Operations that
-    call :func:`secondary_target_refusal` read the binding, and so does the
+    The record of who asked is read with
+    :func:`~meho_backplane.operations.approval_queue.requester_of`.
+    Operations that call :func:`secondary_target_refusal` read the binding,
+    and so does the
     step check of an agent's approved multi-step call
     (:func:`approved_agent_requester`, #6314).
     """
@@ -543,7 +543,9 @@ def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Op
     """Rebuild the requester as an :class:`Operator` for the policy gate.
 
     With the MCP profile of the session that asked, so the gate and every
-    target lookup see what that session saw.
+    target lookup see what that session saw. Only a person comes back as a
+    Platform Admin, and only when the record says so; a record with no such
+    key is not a Platform Admin.
     """
     kind = PrincipalKind(subject["principal_kind"])
     return Operator(
@@ -551,6 +553,7 @@ def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Op
         raw_jwt="",
         tenant_id=requester.tenant_id,
         tenant_role=TenantRole(subject["tenant_role"]),
+        platform_admin=kind is PrincipalKind.USER and subject.get("platform_admin") is True,
         principal_kind=kind,
         client_id=subject.get("client_id"),
         mcp_tool_profile=_recorded_profile(subject),

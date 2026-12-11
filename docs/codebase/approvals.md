@@ -355,10 +355,15 @@ is the row that was checked.
 One function rebuilds the login for every reader of the record
 (`_rebuilt_asker`): the run, the step checks, the re-run and the check of
 the one who asked on a second target. It gives the login the kind of
-session the request records. The record of who asked is read in one order
-(`requester_of`): MEHO's own record first, then the card's record of an
-agent. A step of the run that the profile of the one who asked refuses
-gets a refusal text that names no profile (`text_for_others`).
+session the request records, and the Platform Admin flag of a person's
+record; an agent or service record and a record with no flag give no
+Platform Admin. So a step or a child call of a Platform Admin's approved
+run is judged as a call of an Admin of the tenant. The record of who asked
+is MEHO's own record, the one record (`requester_of`): `requester_record`
+for a person or a service login, `agent_requester_record` for an agent. A
+`requester` block that an operation puts on the card is never read as it.
+A step of the run that the profile of the one who asked refuses gets a
+refusal text that names no profile (`text_for_others`).
 
 `seen_by_caller` applies the whole view of the caller. Next to the
 profile, that is the connector list of a hosted agent
@@ -7045,11 +7050,10 @@ Because the request names the caller who started the run:
   login that runs the re-run. An agent's request keeps its record under
   `agent_requester_record`; a person's or a service login's request, and
   the child request of a run they started, keep it only under
-  `requester_record`, which only `requester_of` reads. `requester_of`
-  reads `requester_record` first, so a `requester` block that an operation
-  puts on the card itself (for example the policy operations) never
-  stands in for it. Both keys are internal: the REST and MCP approval
-  tools leave them out.
+  `requester_record`. `requester_of` reads only these two keys, so a
+  `requester` block that an operation puts on the card itself (for example
+  the policy operations) is never the record of who asked. Both keys are
+  internal: the REST and MCP approval tools leave them out.
 
 **The risk, and the two checks that limit it.** With the guard relaxed, safety
 depends on the composite: its re-run must really skip every earlier write.

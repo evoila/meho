@@ -188,7 +188,10 @@ resolver (`targets/resolver.py`) uses it in every step:
 - a hit of the name or alias step outside the view is no hit, so the
   next step runs as for a name that no target has;
 - the near-miss names of a `no_target` answer and the targets of an
-  `ambiguous_target` answer are only targets inside the view;
+  `ambiguous_target` answer are only targets inside the view. When the view
+  can leave out targets, MEHO reads the candidates in pages of 50, by name,
+  and stops at 5 names inside the view, at the end of the rows, or after
+  10 pages;
 - `resolve_target_by_id` gives `None` for a target outside the view, also
   after a row lock: the view is checked on the values the lock loaded.
 
@@ -1071,7 +1074,10 @@ and each register path says so and names the probe:
   caller's tenant) and then call `probe_and_store_fingerprint`, both in
   `api/v1/targets.py`. It picks the connector, asks the system, and stores
   the answer in `targets.fingerprint`. When something fails, nothing is
-  stored and the last answer stays.
+  stored and the last answer stays. When the connection settings of the
+  target, or the fields that choose its connector (`preferred_impl_id`,
+  `version`), changed while the probe ran, the probe stores nothing and
+  answers 409: probe the target again.
 - **Policy on the named target.** The op is targetless: the dispatcher's
   policy gate runs with no target, so a grant that names one target does
   not match there. The handler checks MEHO's policy for `targets.probe` on

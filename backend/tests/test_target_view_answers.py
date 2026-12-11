@@ -338,19 +338,24 @@ async def test_through_mcp_a_hidden_target_with_a_connector_of_the_profile_says_
 async def test_a_near_miss_lookup_reads_a_bounded_number_of_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A short name with a view: MEHO reads at most the bound of candidate rows."""
+    """A short name with a view: MEHO reads pages past hidden rows, up to a fixed number of pages.
+
+    Four hidden names come first by name. With pages of 2 rows, the third
+    page holds the visible name; with 2 pages at most, MEHO stops before it.
+    """
     for index in range(4):
         await _seed(f"bound-hidden-{index}", _OUTSIDE)
     await _seed("bound-seen", _INSIDE)
     caller = _login(profile=_PROFILE)
+    monkeypatch.setattr("meho_backplane.targets.resolver._NEAR_MISS_PAGE_ROWS", 2)
 
     wide = await call_operation(caller, _args("bound-zz"))
-    near = await call_operation(caller, _args("bound-"))
-    monkeypatch.setattr("meho_backplane.targets.resolver._NEAR_MISS_READ_LIMIT", 3)
+    paged = await call_operation(caller, _args("bound-"))
+    monkeypatch.setattr("meho_backplane.targets.resolver._NEAR_MISS_PAGES", 2)
     bounded = await call_operation(caller, _args("bound-"))
 
     assert wide["extras"]["matches"] == []
-    assert [match["name"] for match in near["extras"]["matches"]] == ["bound-seen"]
+    assert [match["name"] for match in paged["extras"]["matches"]] == ["bound-seen"]
     assert bounded["extras"]["matches"] == []
 
 

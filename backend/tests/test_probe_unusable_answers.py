@@ -387,7 +387,11 @@ def test_an_unusable_answer_is_stored_with_a_reason(
         # The stored result, as with the switch ``TARGETS_PROBE_REASON`` on.
         async with stored_probe_session(target, operator) as session:
             await targets_api.probe_and_store_fingerprint(
-                session, target, operator=operator, store_target_errors=True
+                session,
+                target,
+                operator=operator,
+                asked_as=target.name,
+                store_target_errors=True,
             )
 
     with capture_logs() as logs:

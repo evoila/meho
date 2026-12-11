@@ -699,6 +699,65 @@ class _FenceConnector(Connector):
         raise NotImplementedError
 
 
+async def _fence_profile_caller(world: _World, monkeypatch: pytest.MonkeyPatch) -> Operator:
+    """A session whose profile has Spaces and ``fence``; the operations are registered."""
+    profiles = {
+        "spaces-fence": {"tools": "operate", "connectors": ["spaces", "fence"], "read_only": True}
+    }
+    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
+    monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
+    get_settings.cache_clear()
+    service = AsyncMock()
+    service.encode_one.return_value = [0.1] * 384
+    service.encode.return_value = [[0.1] * 384]
+    service.dimension = 384
+    await register_spaces_operations(embedding_service=service)
+    return _operator(world.tenant_a).model_copy(
+        update={"mcp_tool_profile": "spaces-fence", "web_session": False}
+    )
+
+
+async def _fence_drift(caller: Operator) -> dict[str, Any]:
+    """The report through ``call_operation``, with the ``fence`` connector registered."""
+    register_connector_v2(product="fence", version="1.0", impl_id="fence", cls=_FenceConnector)
+    try:
+        return await call_operation(
+            caller, {"connector_id": SPACES_CONNECTOR_ID, "op_id": "spaces.drift", "params": {}}
+        )
+    finally:
+        deregister_connector_v2(product="fence", version="1.0", impl_id="fence")
+
+
+@pytest.mark.asyncio
+async def test_a_removed_target_outside_the_view_is_not_in_the_report(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A removed target is not in the view of a restricted caller; the whole tenant sees it missing.
+
+    Also a removed target of a connector of the profile is left out.
+    """
+    caller = await _fence_profile_caller(world, monkeypatch)
+    hidden_id = await _add_target(world.tenant_a, "demo-hidden-gone", deleted=True)
+    await _assign(world.tenant_a, world.space_a, target_id=hidden_id, name="demo-hidden-gone")
+    seen_id = await _add_target(world.tenant_a, "fence-seen-gone", product="fence", deleted=True)
+    await _assign(world.tenant_a, world.space_a, target_id=seen_id, name="fence-seen-gone")
+
+    answer = await _fence_drift(caller)
+    whole = await _drift(world)
+
+    assert answer["status"] == "ok", answer
+    report = answer["result"]
+    assert report["missing_targets"] == []
+    assert report["counts"]["missing_targets"] == 0
+    for gone_id, gone_name in ((hidden_id, "demo-hidden-gone"), (seen_id, "fence-seen-gone")):
+        assert gone_name not in json.dumps(answer)
+        assert str(gone_id) not in json.dumps(answer)
+    assert sorted(row["name"] for row in whole["missing_targets"]) == [
+        "demo-hidden-gone",
+        "fence-seen-gone",
+    ]
+
+
 @pytest.mark.asyncio
 async def test_the_report_holds_only_targets_inside_the_view_of_the_caller(
     world: _World, monkeypatch: pytest.MonkeyPatch

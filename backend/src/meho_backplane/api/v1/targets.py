@@ -260,8 +260,11 @@ from meho_backplane.targets.ssrf_guard import (
 from meho_backplane.targets.vault_login_extras import enforce_vault_login_extras_platform_admin
 
 __all__ = [
+    "PROBE_SETTINGS_CHANGED",
     "count_graph_node_refs",
+    "finish_probe",
     "probe_and_store_fingerprint",
+    "probe_facts",
     "resolve_route_target",
     "router",
     "soft_delete_target",
@@ -562,9 +565,56 @@ async def resolve_route_target(
     return t
 
 
-def _connection_settings_hash(target: TargetORM) -> str:
-    """The hash of the connection settings of *target*, as an approval request stores it."""
-    return compute_target_hash({field: getattr(target, field) for field in TARGET_HASH_FIELDS})
+#: The 409 answer of a probe whose target changed while MEHO probed it.
+PROBE_SETTINGS_CHANGED: Final[str] = (
+    "The target changed while MEHO probed it. Nothing was stored. Probe the target again."
+)
+
+#: The fields that pick the connector of a probe, beside the product.
+_PROBE_CONNECTOR_FIELDS: Final[tuple[str, ...]] = ("preferred_impl_id", "version")
+
+
+def probe_facts(target: TargetORM) -> tuple[str, tuple[Any, ...]]:
+    """The settings hash an approval request stores, and the :data:`_PROBE_CONNECTOR_FIELDS`."""
+    settings = compute_target_hash({field: getattr(target, field) for field in TARGET_HASH_FIELDS})
+    return settings, tuple(getattr(target, field) for field in _PROBE_CONNECTOR_FIELDS)
+
+
+async def finish_probe(
+    session: AsyncSession,
+    target: TargetORM,
+    facts: tuple[str, tuple[Any, ...]],
+    fp: FingerprintResult,
+    *,
+    operator: Operator,
+    asked_as: str,
+) -> None:
+    """End a probe of *target*: store *fp* on it, or store nothing and raise the one answer.
+
+    Every probe ends here: the REST route, the ``targets.probe`` operation,
+    the console connection check and the console re-probe. *facts* are the
+    :func:`probe_facts` read before the probe; *asked_as* is the name, alias
+    or id the caller typed. In this order:
+
+    1. The target is read again under a row lock, through the bound view of
+       the caller. A target that is gone or outside the view gets the answer
+       of a new lookup of *asked_as*, as a first call with it gets, also
+       when it changed too. The audit row then names no target.
+    2. A target in the view whose facts changed gets the 409
+       :data:`PROBE_SETTINGS_CHANGED`.
+    """
+    # Imported here: the targets connector package imports this module.
+    from meho_backplane.connectors.targets.probe import gone_target_answer
+
+    locked = await resolve_target_by_id(session, target.tenant_id, target.id, for_update=True)
+    if locked is None:
+        raise await gone_target_answer(operator, asked_as)
+    if probe_facts(locked) != facts:
+        raise HTTPException(status_code=409, detail=PROBE_SETTINGS_CHANGED)
+    # A JSON-safe dict for the JSON column; ``updated_at`` moves as with every write.
+    locked.fingerprint = fp.model_dump(mode="json")
+    locked.updated_at = datetime.now(UTC)
+    await session.flush()
 
 
 def _bind_tls_audit(
@@ -1656,7 +1706,7 @@ async def probe_target(
         # With the switch off, an error of the target that v0.49.0 answered as
         # an error raises the ``fingerprint_failed`` 500 and stores nothing.
         fp = await probe_and_store_fingerprint(
-            session, t, operator=operator, store_target_errors=switch_on
+            session, t, operator=operator, asked_as=name, store_target_errors=switch_on
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         _raise_target_secret_error(secret_exc, operator=operator)
@@ -1671,6 +1721,7 @@ async def probe_and_store_fingerprint(
     t: TargetORM,
     *,
     operator: Operator,
+    asked_as: str,
     store_target_errors: bool,
 ) -> FingerprintResult:
     """Detect a target's product and version and store it on the target row.
@@ -1699,13 +1750,10 @@ async def probe_and_store_fingerprint(
     500 carries the unstored result as ``probe_result``, so the card can
     show its reason.
 
-    To store, it reads the row a second time under a row lock and checks
-    the bound view of the caller on the locked values
-    (:func:`~meho_backplane.targets.resolver.resolve_target_by_id`). A
-    target that left the view, or was removed, while MEHO waited for the
-    system raises :class:`TargetNotFoundError` and nothing is stored.
+    It stores through :func:`finish_probe`, with *asked_as*: the name,
+    alias or id the caller typed.
     """
-    settings_probed = _connection_settings_hash(t)
+    facts = probe_facts(t)
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
         raise HTTPException(
@@ -1763,37 +1811,7 @@ async def probe_and_store_fingerprint(
     if caught and not store_target_errors:
         # The answer of v0.49.0: the error, and the stored result stays.
         _raise_fingerprint_failed(caught[0], cls=cls, t=t, operator=operator, result=fp)
-    # While MEHO waited for the system, the target may have left the view
-    # of the caller, or been removed. Read it a second time under a row lock,
-    # check the view on the locked values, and store nothing when it is gone.
-    locked = await resolve_target_by_id(session, t.tenant_id, t.id, for_update=True)
-    if locked is None:
-        raise TargetNotFoundError(str(t.id), [])
-    if _connection_settings_hash(locked) != settings_probed:
-        raise HTTPException(
-            status_code=409,
-            detail="The connection settings of the target changed while MEHO probed it. "
-            "Nothing was stored. Probe the target again.",
-        )
-    t = locked
-    # ``model_dump(mode='json')`` produces a JSONB-safe dict (datetime
-    # → ISO string, enum → value, UUID → str). Plain ``model_dump()``
-    # would leak Python-native types into the JSON column, breaking
-    # round-tripping through PG's JSONB binary representation.
-    t.fingerprint = fp.model_dump(mode="json")
-    # Refresh ``updated_at`` on every successful probe persist so the
-    # row's write-tracking matches the sibling ``update_target`` path
-    # (L274) — both routes are the only writers to the row and both
-    # must bump the timestamp on every successful mutation. The 501
-    # no-connector branch and an error of MEHO's own secret path both
-    # leave the row untouched (no flush), so the previously-cached
-    # fingerprint and its ``updated_at`` survive.
-    t.updated_at = datetime.now(UTC)
-    # The outer ``async with session.begin()`` in ``get_session``
-    # commits on clean exit; ``flush`` makes the write visible to any
-    # follow-up SELECT in this request without forcing an explicit
-    # commit (which would close the outer transaction mid-handler).
-    await session.flush()
+    await finish_probe(session, t, facts, fp, operator=operator, asked_as=asked_as)
     return fp
 
 

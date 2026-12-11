@@ -19,8 +19,9 @@ approved call runs. Only targets of the caller's tenant are found. The
 row found by id is locked and changed; MEHO does not look it up again
 by name.
 
-For an MCP session with a profile, a target of a connector outside the
-profile counts as not there, as in ``list_targets``: in the preview and
+For a hosted agent with a connector list, a target of another connector
+counts as not there. For an MCP session with a profile, so does a target of
+a connector outside the profile, as in ``list_targets``: in the preview and
 when the call runs. In the run of an approved request that is the profile
 of the session that asked, whoever runs the request
 (:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`).
@@ -498,8 +499,9 @@ async def build_targets_update_preview(ctx: PreviewContext) -> dict[str, Any] | 
     fields = sorted(k for k in ctx.params if k != "target_id")
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        row = await resolve_target_by_id(session, ctx.operator.tenant_id, target_id)
-    row = await seen_by_caller(ctx.operator, row)
+        row = await seen_by_caller(
+            ctx.operator, await resolve_target_by_id(session, ctx.operator.tenant_id, target_id)
+        )
     if row is None:
         return {
             "action": TARGETS_UPDATE_OP_ID,
@@ -537,8 +539,9 @@ async def targets_update_card_warnings(ctx: PreviewContext) -> list[str]:
     target_id = _parse_target_id(ctx.params)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        row = await resolve_target_by_id(session, ctx.operator.tenant_id, target_id)
-    row = await seen_by_caller(ctx.operator, row)
+        row = await seen_by_caller(
+            ctx.operator, await resolve_target_by_id(session, ctx.operator.tenant_id, target_id)
+        )
     if row is None:
         return []
     extras = ctx.params.get("extras", row.extras)

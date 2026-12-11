@@ -18,13 +18,14 @@ Who is checked
 * **The caller that runs the operation**
   (:func:`secondary_target_refusal`). ``deny`` refuses. ``needs-approval``
   is satisfied only by this operation's own approval.
-* **The requester, when a reviewer runs an approved request.** The
+* **The requester, when an approved request runs.** The
   operator approval surfaces (REST ``/approve`` and ``/decide``, the MCP
   by-id approve) run the approved call *as the reviewer*. Without a second
   check, an agent's ``deny`` on the second target would never be looked
   at. So the resume binds the requester from the approval row
   (:func:`bind_approved_requester`), and :func:`secondary_target_refusal`
-  checks the requester too. The rest of what the policy gate needs about
+  checks the requester too, from the saved record, also when the one who
+  asked runs the request. The rest of what the policy gate needs about
   the requester (kind, role, client id) comes from the record the park
   stores on the approval card (:func:`requester_policy_preflight`, in
   ``permission_preflight``). That record is used only when its ``sub``
@@ -85,6 +86,9 @@ __all__ = [
 #: reads it. No answer shows it (:func:`card_without_asker_profile`).
 MCP_PROFILE_KEY = "mcp_profile"
 
+#: What others read when the MCP profile of the session that asked refuses a call.
+_ASKER_PROFILE_REFUSES = "the MCP profile of the session that asked does not allow it"
+
 _log = structlog.get_logger(__name__)
 
 
@@ -130,11 +134,17 @@ async def _refusal(
     *,
     approved: bool,
     decide_only: bool = False,
+    for_others: bool = False,
 ) -> str | None:
-    """The first op in *write* that *operator* may not run on *target*; ``None`` = allowed."""
+    """The first op in *write* that *operator* may not run on *target*; ``None`` = allowed.
+
+    *for_others* is for a text that another login reads (an approval card,
+    the answer to the one who approved): a refusal by the MCP profile of
+    *operator*'s session then does not name that profile.
+    """
     from meho_backplane.db.models import PermissionVerdict
     from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
-    from meho_backplane.operations._validate import policy_gate
+    from meho_backplane.operations._validate import _profile_denial, policy_gate
 
     product, version, impl_id = parse_connector_id(write.connector_id)
     for op_id in write.op_ids:
@@ -159,6 +169,9 @@ async def _refusal(
             continue
         if verdict is PermissionVerdict.NEEDS_APPROVAL and approved:
             continue  # satisfied by this operation's own approval
+        if for_others and reason is not None:
+            profile_reason = await _profile_denial(operator, descriptor, write.connector_id, target)
+            reason = _ASKER_PROFILE_REFUSES if reason == profile_reason else reason
         if verdict is PermissionVerdict.NEEDS_APPROVAL:
             return (
                 f"policy_denied: {where} needs approval ({reason}), but this dispatch was "
@@ -238,7 +251,9 @@ async def requester_policy_preflight(
         operator, act = starter
         with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: act}):
             return await requester_policy_preflight(operator, write, target)
-    reason = await _refusal(operator, write, target, approved=True, decide_only=True)
+    reason = await _refusal(
+        operator, write, target, approved=True, decide_only=True, for_others=True
+    )
     return {
         "requester": requester_subject(operator),
         "requester_denied": reason is not None,
@@ -372,14 +387,20 @@ async def seen_by_caller(operator: Operator, target: Any) -> Any:
     """*target* as a call of *operator* may see it: ``None`` for a target it cannot see.
 
     For an operation that finds its target from its params: the row it
-    loaded, or ``None`` when the row is hidden from the one whose view
-    counts (:func:`target_viewer`, :func:`hidden_from_asker`). In the run of
-    an approved request that is the one who asked, with the MCP profile the
-    request records, whoever runs the request. ``None`` also when the
-    request has no readable record of who asked, and for no *target*. So a
-    hidden target gets the answer of a target that is not there.
+    loaded, or ``None`` when the row is outside the view of the caller. The
+    view has two parts. A hosted agent with a connector list sees only the
+    targets of those connectors (``targets_within_limit``; the run of an
+    approved request binds the list its request stored). And the row is
+    hidden from the one whose MCP profile counts (:func:`target_viewer`,
+    :func:`hidden_from_asker`): in the run of an approved request the one
+    who asked, with the profile the request records, whoever runs it.
+    ``None`` also when the request has no readable record of who asked, and
+    for no *target*. So a hidden target gets the answer of a target that is
+    not there.
     """
-    if target is None:
+    from meho_backplane.operations._target_connector_limit import targets_within_limit
+
+    if target is None or not await targets_within_limit([target]):
         return None
     viewer = target_viewer(operator)
     if viewer is None or await hidden_from_asker(viewer, target):
@@ -504,10 +525,15 @@ def _requester_operator(requester: _Requester, subject: Mapping[str, Any]) -> Op
 async def _approved_requester_refusal(
     operator: Operator, write: SecondaryTargetWrite, target: Any
 ) -> str | None:
-    """Check the bound requester of the approved request; ``None`` = allowed or none bound."""
+    """Check the bound requester of the approved request; ``None`` = allowed or none bound.
+
+    Always from the saved record, also when the one who asked runs the
+    request: the same person in the web console has another view than
+    their MCP session had.
+    """
     requester = _approved_requester_var.get()
-    if requester is None or requester.sub == operator.sub:
-        return None  # not a reviewer's run, or the requester runs it (checked as the caller)
+    if requester is None:
+        return None  # not the run of an approved request
     cannot_check = (
         f"policy_denied: the requester's policy for the write on {write.target_label} "
         f"{target.name!r} cannot be checked"
@@ -522,7 +548,9 @@ async def _approved_requester_refusal(
     except (KeyError, TypeError, ValueError):
         return f"{cannot_check} (the approval card's requester record is unreadable)"
     with structlog.contextvars.bound_contextvars(**{ACTOR_SUB_KEY: requester.act}):
-        reason = await _refusal(principal, write, target, approved=True, decide_only=True)
+        reason = await _refusal(
+            principal, write, target, approved=True, decide_only=True, for_others=True
+        )
     if reason is None:
         return None
     _log.info(
@@ -549,9 +577,9 @@ async def secondary_target_refusal(
       service principal whose standing grant covers the operation but not
       the write on that target -- is refused.
 
-    Then, when a reviewer runs an approved request
+    Then, in the run of an approved request
     (:func:`bind_approved_requester`), checks the requester the same way,
-    live: a requester ``deny`` refuses.
+    live, whoever runs it: a requester ``deny`` refuses.
 
     Returns the refusal reason (naming the target), or ``None``.
     """

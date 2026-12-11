@@ -341,13 +341,39 @@ holds for a request with no target too, because its steps and its handler
 look at targets the same way: a step and a child call are judged as the
 rebuilt login with its profile (`run_step_caller`), and an operation that
 finds its target from its params looks it up with that profile
-(`seen_by_caller`, which asks `target_viewer`). Four operations of the
+(`seen_by_caller`, which asks `target_viewer`). Five operations of the
 target registry do that: `targets.update` and `targets.remove` (the
-handler, the preview and the card warnings), and
-`targets.mark_high_risk` and `targets.unmark_high_risk` (`_find` in
+handler, the preview and the card warnings), `targets.probe` (the handler
+and the check when the call starts to wait, `_seen_target` in
+`connectors/targets/probe.py`), and `targets.mark_high_risk` and
+`targets.unmark_high_risk` (`_find` in
 `connectors/targets/high_risk_ops.py`). A target outside the profile gets
-the answer of a missing target there, and the row is not changed.
+the answer of a missing target there. The row is not changed, no probe is
+sent and no probe result is stored. `targets.update` and `targets.remove`
+read the row with a lock (`for_update=True`), so the row that is changed
+is the row that was checked.
 One function rebuilds the login for all of them (`_asker`).
+
+`seen_by_caller` applies the whole view of the caller. Next to the
+profile, that is the connector list of a hosted agent
+(`targets_within_limit` in `operations/_target_connector_limit.py`; the run
+of an approved request binds the list its request stored). A hosted agent
+that may use only the target registry gets, for the id or name of a target
+of another connector, the preview and the answer of a missing target, with
+no name and no host of that target.
+
+A test reads the source and keeps this true
+(`tests/cross/test_target_lookups_use_the_caller_view.py`). Every call that
+loads a target by id or name in `connectors/targets/` and in
+`operations/secondary_target_policy.py` is inside `seen_by_caller`, or it
+is on the reviewed list of that test with its reason.
+
+The saved record counts whoever runs the request. An operation that
+checks the policy of the one who asked on a second target
+(`secondary_target_refusal`, for example `targets.probe` on its named
+target) reads the saved record also when the person who asked approves
+the own request: that person has another view in the web console than
+their MCP session had.
 
 The checks that run right before the run build the preview and the card
 again (`refuse_resume_if_preview_changed`, and the same checks of the
@@ -360,9 +386,16 @@ The profile is part of the stored record only. No approvals read shows
 it: `card_for_reader` (`operations/platform_admin_card.py`), the one place
 that shapes a stored card for the REST routes, the MCP approval tools and
 the web console, takes `mcp_profile` out of each record of who asked
-(`card_without_asker_profile`).
-Tests: `tests/test_approved_run_asker_mcp_profile.py`, and for the four
-operations `tests/test_targets_high_risk_ops.py`.
+(`card_without_asker_profile`). No text that another login reads names
+the profile either. When the profile of the one who asked refuses a
+second target, the reason on the card
+(`permission_preflight.requester_reason`) and the answer of the approved
+run to the one who approved say "the MCP profile of the session that asked
+does not allow it" (`_refusal` with `for_others` in
+`operations/secondary_target_policy.py`).
+Tests: `tests/test_approved_run_asker_mcp_profile.py`, and for the
+operations of the target registry `tests/test_targets_high_risk_ops.py`
+and `tests/test_targets_probe_caller_view.py`.
 
 Both resume paths call the check through
 `refuse_resume_if_target_changed`, which records a refusal the same way as

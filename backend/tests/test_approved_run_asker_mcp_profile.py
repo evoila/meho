@@ -45,7 +45,12 @@ from meho_backplane.flight_recorder.config import reset_flight_recorder_config_c
 from meho_backplane.mcp.tools.approvals import _get_handler
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._errors import result_target_gone_since_approval
-from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY
+from meho_backplane.operations._preview import (
+    AGENT_REQUESTER_RECORD_KEY,
+    REQUESTER_RECORD_KEY,
+    PreviewContext,
+    register_permission_preflight,
+)
 from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
@@ -60,8 +65,11 @@ from meho_backplane.operations.composite import approved_run_var
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.secondary_target_policy import (
     MCP_PROFILE_KEY,
+    SecondaryTargetWrite,
+    requester_policy_preflight,
     requester_subject,
     run_step_caller,
+    secondary_target_refusal,
 )
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.routes.approvals.render import project_request_to_view
@@ -364,6 +372,187 @@ async def test_no_approvals_read_shows_the_recorded_profile(
     assert MCP_PROFILE_KEY not in json.dumps(card)
     assert _PROFILE not in json.dumps(card)
     assert (await _record_of(request_id))[MCP_PROFILE_KEY] == _PROFILE
+
+
+# ---------------------------------------------------------------------------
+# No text that another login reads names the profile
+# ---------------------------------------------------------------------------
+
+#: An operation that writes to a second target, named by its own check.
+_COPY_OP = "fence.items.copy"
+#: The write on the second target; it belongs to the connector outside the profile.
+_STORE_OP = "fence.items.store"
+_SECOND_TARGET = "fence-second-target"
+_STORE_ON_SECOND = SecondaryTargetWrite(
+    connector_id=f"{_OUTSIDE}-1.0", op_ids=(_STORE_OP,), target_label="second target"
+)
+
+
+async def _second_target(tenant_id: uuid.UUID) -> TargetORM:
+    async with get_sessionmaker()() as session:
+        found = await session.execute(
+            select(TargetORM).where(
+                TargetORM.tenant_id == tenant_id, TargetORM.name == _SECOND_TARGET
+            )
+        )
+        return found.scalar_one()
+
+
+async def _copy_items(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """Check MEHO's policy for the write on the second target, as such an operation does."""
+    second = await _second_target(operator.tenant_id)
+    refusal = await secondary_target_refusal(operator, _STORE_ON_SECOND, second)
+    if refusal is not None:
+        raise ValueError(refusal)
+    _SENT.append(second.name)
+    return {"copied": True}
+
+
+async def _copy_card_check(ctx: PreviewContext) -> dict[str, Any] | None:
+    second = await _second_target(ctx.operator.tenant_id)
+    return await requester_policy_preflight(ctx.operator, _STORE_ON_SECOND, second)
+
+
+async def _store_items(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    raise AssertionError("the copy checks the policy of this write; it never calls it")
+
+
+async def _seed_copy() -> uuid.UUID:
+    """The seed, and an operation that writes to a second target outside the profile."""
+    tenant_id, _ = await _seed()
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TargetORM(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                name=_SECOND_TARGET,
+                aliases=[],
+                product="fence",
+                host="fence-second.example.test",
+                port=443,
+                secret_ref="targets/fixture",
+                auth_model="shared_service_account",
+                preferred_impl_id=_OUTSIDE,
+            )
+        )
+    embedding = AsyncMock()
+    embedding.encode_one.return_value = [0.1] * 384
+    embedding.encode.return_value = [[0.1] * 384]
+    embedding.dimension = 384
+    for impl_id, op_id, handler in (
+        (_INSIDE, _COPY_OP, _copy_items),
+        (_OUTSIDE, _STORE_OP, _store_items),
+    ):
+        await register_typed_operation(
+            product="fence",
+            version="1.0",
+            impl_id=impl_id,
+            op_id=op_id,
+            handler=handler,
+            summary="Copy or store the items.",
+            description="Copies or stores the items.",
+            parameter_schema={"type": "object"},
+            safety_level="caution",
+            requires_approval=True,
+            when_to_use=None,
+            embedding_service=embedding,
+        )
+    register_permission_preflight(_COPY_OP, _copy_card_check)
+    return tenant_id
+
+
+async def _ask_for_a_copy(asker: Operator) -> uuid.UUID:
+    """The asker's copy waits for a person; give the id of the request."""
+    await give_known_person(asker)
+    call = await call_operation(asker, {**_ARGS, "op_id": _COPY_OP})
+    assert call["status"] == "awaiting_approval", call
+    return uuid.UUID(str(call["extras"]["approval_request_id"]))
+
+
+@pytest.mark.parametrize(
+    "surface", ["rest as a person", "rest as the agent", "meho_approvals_get", "web console"]
+)
+async def test_no_approvals_read_names_the_profile_in_a_refusal_reason(surface: str) -> None:
+    """The profile of the one who asked refuses the second target; the card says so with no name."""
+    tenant_id = await _seed_copy()
+    request_id = await _ask_for_a_copy(_asker(tenant_id, PrincipalKind.AGENT))
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+    assert row is not None
+    stored = (row.proposed_effect or {})["permission_preflight"]
+    assert stored["requester_denied"] is True
+    # The stored record that the run uses is as it was.
+    assert stored["requester"][MCP_PROFILE_KEY] == _PROFILE
+
+    card = await _card_as_read(surface, request_id, tenant_id)
+
+    shown = card["permission_preflight"]
+    assert shown["requester_denied"] is True
+    assert "the MCP profile of the session that asked" in shown["requester_reason"]
+    assert _SECOND_TARGET in shown["requester_reason"]
+    assert _PROFILE not in json.dumps(card)
+
+
+async def test_the_answer_to_the_one_who_approved_names_no_profile() -> None:
+    """The approved run checks the one who asked again; its refusal names no profile."""
+    tenant_id = await _seed_copy()
+    asker = _asker(tenant_id, PrincipalKind.AGENT)
+    request_id = await _ask_for_a_copy(asker)
+    approver = _console_admin(tenant_id)
+
+    request = await _approve(request_id, approver)
+    ran = await resume_dispatch_after_approval(operator=approver, request=request)
+
+    answer = json.dumps(ran.model_dump(mode="json"))
+    assert ran.status == "error", ran
+    assert f"policy_denied: requester {asker.sub!r}" in answer
+    assert "the MCP profile of the session that asked" in answer
+    assert _PROFILE not in answer
+    assert _SENT == []
+
+
+def _admin_asker(tenant_id: uuid.UUID, profile: str | None) -> Operator:
+    """A tenant Admin in an MCP session of *profile*; ``None`` is a session with no profile."""
+    return _asker(tenant_id, PrincipalKind.USER).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "mcp_tool_profile": profile}
+    )
+
+
+async def _approve_the_own_request_in_the_web_console(asker: Operator) -> Any:
+    """The person who asked approves the own request in the web console, with no profile there."""
+    request_id = await _ask_for_a_copy(asker)
+    in_console = asker.model_copy(update={"web_session": True, "mcp_tool_profile": None})
+    request = await _approve(request_id, in_console)
+    return await resume_dispatch_after_approval(operator=in_console, request=request)
+
+
+async def test_the_one_who_asked_runs_the_own_request_with_the_saved_record() -> None:
+    """The same person has another view in the web console than their MCP session had.
+
+    The saved record of the request counts: the profile of the session that
+    asked refuses the second target, so the run is refused and nothing is
+    sent.
+    """
+    tenant_id = await _seed_copy()
+    asker = _admin_asker(tenant_id, _PROFILE)
+
+    ran = await _approve_the_own_request_in_the_web_console(asker)
+
+    answer = json.dumps(ran.model_dump(mode="json"))
+    assert ran.status == "error", ran
+    assert f"policy_denied: requester {asker.sub!r}" in answer
+    assert _PROFILE not in answer
+    assert _SENT == []
+
+
+async def test_the_one_who_asked_with_no_profile_runs_the_own_request() -> None:
+    """The control: the session that asked had no profile, so the approved copy runs."""
+    tenant_id = await _seed_copy()
+
+    ran = await _approve_the_own_request_in_the_web_console(_admin_asker(tenant_id, None))
+
+    assert ran.status == "ok", ran
+    assert _SENT == [_SECOND_TARGET]
 
 
 # ---------------------------------------------------------------------------

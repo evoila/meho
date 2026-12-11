@@ -1362,6 +1362,55 @@ async def test_the_preview_shows_no_target_outside_the_profile_of_the_session(
     assert _shown(preview) == _shown(no_target)
 
 
+def _with_one_target_id(answer: Any, target_id: uuid.UUID) -> dict[str, Any]:
+    """The answer of a run, with the id of its target and the fields of the one run cut out."""
+    shown = answer.model_dump(mode="json")
+    for key in ("audit_id", "duration_ms"):
+        shown.pop(key, None)
+    text = json.dumps(shown, sort_keys=True).replace(str(target_id), "<target>")
+    cut: dict[str, Any] = json.loads(text)
+    return cut
+
+
+@_FOUND_FROM_PARAMS
+@pytest.mark.usefixtures("_update_and_remove")
+async def test_a_hosted_agent_sees_and_changes_no_target_outside_its_connector_list(
+    op_id: str, params: dict[str, Any]
+) -> None:
+    """A hosted agent that may use only the target registry, in a session with no MCP profile.
+
+    For the id of a target of another connector, the preview and the run
+    are those of an id that names no target. Nothing of the target is
+    shown, and the row is unchanged.
+    """
+    row = await _seed(f"listed-out-{op_id}", product="fence", notes=_OLD_NOTE)
+    await _set(row.id, "preferred_impl_id", "fence-rest")
+    agent = _agent(TenantRole.TENANT_ADMIN)
+    assert agent.mcp_tool_profile is None
+    await give_known_person(agent)
+    args, no_id = _args(op_id, row.id, **params), uuid.uuid4()
+
+    seen = await preview_operation(agent, args)
+    with connector_limit(_REGISTRY_ONLY):
+        preview = await preview_operation(agent, args)
+        no_target = await preview_operation(agent, _args(op_id, no_id, **params))
+        ran = await _run_approved(agent, op_id, row.id, **params)
+        no_target_ran = await _run_approved(agent, op_id, no_id, **params)
+
+    # Without the list the agent sees the target.
+    assert row.name in json.dumps(seen)
+    assert row.host in json.dumps(seen)
+    # With it: the preview of an id with no target, with no name and no host.
+    assert _shown(preview)["target"] is None
+    assert _shown(preview) == _shown(no_target)
+    for value in (row.name, row.host):
+        assert value not in json.dumps(preview)
+        assert value not in json.dumps(ran.model_dump(mode="json"))
+    # The run: the answer for an id with no target, and the row as it was.
+    assert _with_one_target_id(ran, row.id) == _with_one_target_id(no_target_ran, no_id)
+    assert await _unchanged(row)
+
+
 # ---------------------------------------------------------------------------
 # A call that names two targets
 # ---------------------------------------------------------------------------

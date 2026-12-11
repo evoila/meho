@@ -1472,7 +1472,13 @@ What such a profile does (`mcp/profiles.py`):
   is answered like a target that no longer exists; see "The view of the
   one who asked" in `docs/codebase/approvals.md`. Two sessions of one
   login with different profiles never share one waiting request. No
-  approvals read shows the recorded profile.
+  approvals read shows the recorded profile, and no reason text on an
+  approval card names it.
+- The operations of the target registry that name their target in their
+  params (`targets.update`, `targets.remove`, `targets.probe` and the two
+  "high risk" mark operations) find it with the same view, in a direct
+  call too: a target of a connector outside the profile gets the answer of
+  a missing target.
 - MEHO applies the stricter of the person's rules and the profile's
   rules. The policy gate (`policy_gate` in `operations/_validate.py`)
   denies a connector outside the profile, and in a read-only profile

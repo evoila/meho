@@ -28,6 +28,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from sqlalchemy import select
 
 from meho_backplane.auth.addon_routes import (
     CLOSED_CODE,
@@ -39,7 +40,7 @@ from meho_backplane.auth.addon_routes import (
 )
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ServicePrincipalGrant, Tenant
+from meho_backplane.db.models import AddonPairing, ServicePrincipalGrant, Tenant
 from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations.addon_pairing_contract import BACKPLANE_CONTRACT_VERSION
 from tests._grant_rows import seed_grant_row
@@ -386,26 +387,48 @@ async def _unpair(client: tuple[httpx.AsyncClient, Any], name: str) -> None:
     assert gone.status_code == 204, gone.text
 
 
+async def _refused_everywhere(ac: httpx.AsyncClient, headers: dict[str, str]) -> None:
+    """*headers* get 403 addon_login_not_paired on a closed, an open and an operations route."""
+    for method, path in (
+        ("GET", "/api/v1/memory"),
+        ("GET", "/api/v1/health/live"),
+        ("GET", "/api/v1/targets"),
+    ):
+        refused = await ac.request(method, path, headers=headers)
+        assert refused.status_code == 403, refused.text
+        assert refused.json() == _UNPAIRED
+
+
 async def test_an_old_addon_login_reaches_nothing_after_the_unpair(
     client: tuple[httpx.AsyncClient, Any],
 ) -> None:
     ac, _ = client
     _, old = await _pair(client, "ops", operations=True)
     await _unpair(client, "ops")
+    await _refused_everywhere(ac, old)
 
-    for method, path in (("GET", "/api/v1/memory"), ("GET", "/api/v1/health/live")):
-        refused = await ac.request(method, path, headers=old)
-        assert refused.status_code == 403, refused.text
-        assert refused.json() == _UNPAIRED
-    targets = await ac.get("/api/v1/targets", headers=old)
-    assert targets.json() == _UNPAIRED, targets.text
-
-    # The same name paired anew: its pairing record holds the old token too.
-    await _pair(client, "ops", operations=False, sub="sa-ops-new")
-    assert (await ac.get("/api/v1/health/live", headers=old)).status_code == 200
-    assert (await ac.get("/api/v1/memory", headers=old)).json() == _CLOSED
-    assert (await ac.get("/api/v1/targets", headers=old)).json() == _NO_OPERATIONS
+    # The same name paired anew keeps the client id, with a new login: only the new token works.
+    _, new = await _pair(client, "ops", operations=True, sub="sa-ops-new")
+    await _refused_everywhere(ac, old)
+    assert (await ac.get("/api/v1/health/live", headers=new)).status_code == 200
+    assert (await ac.get("/api/v1/targets", headers=new)).status_code == 200
     assert _RUNS == []
+
+
+async def test_the_client_id_counts_only_for_a_pairing_with_no_login_id(
+    client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    """A pairing row from before the login id was kept: its client id finds it."""
+    ac, _ = client
+    _, headers = await _pair(client, "legacy", operations=False)
+    async with get_sessionmaker()() as session:
+        row = (
+            await session.execute(select(AddonPairing).where(AddonPairing.name == "legacy"))
+        ).scalar_one()
+        row.service_account_sub = None
+        await session.commit()
+    assert (await ac.get("/api/v1/health/live", headers=headers)).status_code == 200
+    assert (await ac.get("/api/v1/memory", headers=headers)).json() == _CLOSED
 
 
 async def test_the_two_health_routes_answer_each_choice(

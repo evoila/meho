@@ -55,9 +55,12 @@ or make a grant: those routes are for people only.
 
 To change the choice, unpair the add-on and pair it with the other choice.
 There is no change in place. The new login has a new sub, so its read limits
-and standing grants are set anew. The steps, in order, are in the add-ons
-guide (`docs-site/guides/add-ons.md`, "Operations access"). To go back to an
-older release, first unpair every add-on that has operations access.
+and standing grants are set for it. The steps, in order, are in the add-ons
+guide (`docs-site/guides/add-ons.md`, "Operations access"); the pair command
+takes `--owner-sub` so the owner stays the same. To go back to an older
+release, first unpair every add-on that has operations access: an older
+release does not know the short list and gives an add-on login with the
+Operator role every route of that role.
 
 ### The short list of routes
 
@@ -67,11 +70,14 @@ default-deny: every route that is not on the list answers 403, also a route
 that is added later.
 
 MEHO knows a paired add-on from its pairing record: a service login whose
-`sub` or client id belongs to a row of `addon_pairing`. A token whose client
-id has the add-on form (`addon:<name>`, the form the pairing code makes) and
-that has no pairing record reaches no route: 403 `addon_login_not_paired`.
-After an unpair, a token of the old login is refused this way until it
-expires; when the same name is paired anew, the new pairing record holds it. The check runs in the
+`sub` is the login id (`service_account_sub`) of a row of `addon_pairing`.
+The client id counts only for a row with no recorded login id (a pairing
+from before that column). A token whose client id has the add-on form
+(`addon:<name>`, the form the pairing code makes) and that has no pairing
+record reaches no route: 403 `addon_login_not_paired`. A new pairing of the
+same name keeps the client id and gets a new login, so a token of the old
+login is refused this way after the unpair and after the new pairing; only
+the new login works. The check runs in the
 sign-in step of every REST route (`_bind_operator` in `middleware.py`),
 before the role check of the route. It changes nothing for a person, an agent
 login, a runner or a service login with no pairing.

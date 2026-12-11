@@ -5,9 +5,11 @@
 
 A paired add-on is a service login with a pairing record
 (:class:`~meho_backplane.db.models.AddonPairing`). MEHO finds the record by
-the login's ``sub`` or its client id. A token whose client id has the add-on
-form (``addon:<name>``, :data:`ADDON_CLIENT_ID_PREFIX`) and that has no
-pairing record reaches no route: MEHO cannot tell its rights, so it refuses.
+the login's ``sub``; the client id counts only for a record with no login id.
+A token whose client id has the add-on form (``addon:<name>``,
+:data:`ADDON_CLIENT_ID_PREFIX`) and that has no pairing record reaches no
+route: MEHO cannot tell its rights, so it refuses. This also holds for the
+token of an old login after the same name is paired anew.
 
 * Every paired add-on reaches :data:`ADDON_ROUTES`: its own pairing routes
   and ``GET /api/v1/health/live``.
@@ -29,7 +31,7 @@ from typing import Final
 
 import structlog
 from fastapi import Request
-from sqlalchemy import or_, select
+from sqlalchemy import and_, or_, select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.role_refusal import RoleRefusedError
@@ -116,10 +118,20 @@ CLOSED_MESSAGE: Final[str] = (
 
 
 async def _pairing_of(operator: Operator) -> AddonPairing | None:
-    """The pairing record of *operator*, by its ``sub`` or its client id."""
+    """The current pairing record of *operator*: the row whose login id is the token's ``sub``.
+
+    The client id counts only for a row with no recorded login id. A new
+    pairing of the same name keeps the client id and gets a new login, so a
+    token of the old login matches no row.
+    """
     match = [AddonPairing.service_account_sub == operator.sub]
     if operator.client_id:
-        match.append(AddonPairing.keycloak_client_id == operator.client_id)
+        match.append(
+            and_(
+                AddonPairing.keycloak_client_id == operator.client_id,
+                AddonPairing.service_account_sub.is_(None),
+            )
+        )
     async with get_sessionmaker()() as session:
         return (
             (await session.execute(select(AddonPairing).where(or_(*match)).limit(1)))

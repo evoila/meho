@@ -257,7 +257,14 @@ def approvals_mistakes(
     mistakes = _level_mistakes(part.get("levels") or {})
     mistakes.extend(_operation_mistakes(list(part.get("operations") or []), known_op_ids))
     if scope == "tenant" and not mistakes:
-        mistakes.extend(_looser_than_install(part, _part(install_document)))
+        if isinstance(_readable(install_document, "install:approvals"), NotReadable):
+            mistakes.append(
+                "The install's stored approvals part cannot be read, so MEHO cannot check "
+                "this file against it. A Platform Admin imports a readable install policy "
+                "first."
+            )
+        else:
+            mistakes.extend(_looser_than_install(part, _part(install_document)))
     return mistakes
 
 

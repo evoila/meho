@@ -1178,6 +1178,7 @@ async def _gate_subop(
     )
     from meho_backplane.operations.approval_handoff import ApprovalHandoffKeyError
     from meho_backplane.operations.approval_queue import (
+        NoPersonWaitsError,
         create_pending_request,
         record_approval_step_event,
         resume_requester_var,
@@ -1506,6 +1507,16 @@ async def _gate_subop(
                         op_class=descriptor_op_class(descriptor),
                     )
                     await session.commit()
+            except NoPersonWaitsError as exc:
+                return await _audit_denied_and_return(
+                    result_denied(op_id, str(exc), duration_ms, reason_code=exc.code),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
             except ApprovalHandoffKeyError:
                 # The step gets its own ``denied`` decision row, like the
                 # other refusals of a step that cannot wait.

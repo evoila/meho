@@ -272,6 +272,7 @@ __all__ = [
     "DelegatedReasonInvalidError",
     "Delegation",
     "IdempotencyKeyConflictError",
+    "NoPersonWaitsError",
     "NonHumanApprovalError",
     "ParamsMismatchError",
     "PreviewBindingMissingError",
@@ -455,6 +456,54 @@ class ParamsMismatchError(ApprovalError):
             f"params hash mismatch on approval_request {request_id}; "
             "original params must be supplied unchanged"
         )
+
+
+class NoPersonWaitsError(ApprovalError):
+    """No person and no agent session waits for this call, and the stored policy cannot be read.
+
+    Raised by :func:`create_pending_request` for a call of a login that
+    MEHO's own code builds with no person behind it, or of a runner login,
+    that waits by ``model:policy_not_readable_waits``. Such a caller would
+    store a new request on every run while the policy cannot be read, so the
+    call is refused instead and nothing is stored.
+    """
+
+    #: The reason code of the refusal.
+    code = "policy_not_readable"
+
+
+#: The answer to a call that no person waits for while the stored policy cannot be read.
+NO_PERSON_WAITS_TEXT: Final[str] = (
+    "the stored policy cannot be read, and no person waits for this call: MEHO stores no "
+    "approval request; the call runs when a Platform Admin has stored a readable policy"
+)
+
+
+def _no_person_waits(operator: Operator) -> bool:
+    """True when the call waits by the unreadable policy and no person or agent session waits.
+
+    A login that MEHO's own code builds for a caller with no person
+    (:attr:`~meho_backplane.auth.operator.Operator.in_code_kind` ``system``
+    or ``runner``: a Sensor tick, a scheduled topology refresh, a
+    connector's own call), a runner login and a scheduled agent run. A
+    person, a person's tool and a hosted agent run that a person started wait.
+    """
+    from meho_backplane.agent.invoke import scheduled_agent_run_var
+    from meho_backplane.auth.delegation import resolve_actor_sub
+    from meho_backplane.operations._audit import policy_rule_var
+    from meho_backplane.policy.model import POLICY_NOT_READABLE_WAITS
+
+    rule = policy_rule_var.get()
+    if rule is None or f"{rule.source}:{rule.rule_id}" != POLICY_NOT_READABLE_WAITS:
+        return False
+    if scheduled_agent_run_var.get():
+        return True
+    if resolve_actor_sub() is not None:
+        return False
+    return (
+        operator.in_code_kind in ("system", "runner")
+        or operator.principal_kind is PrincipalKind.RUNNER
+    )
 
 
 class IdempotencyKeyConflictError(ApprovalError):
@@ -2263,7 +2312,11 @@ async def create_pending_request(
     Raises:
         IdempotencyKeyConflictError: *idempotency_key* is held by a live
             request for a different call.
+        NoPersonWaitsError: the stored policy cannot be read and no person
+            or agent session waits for this call; nothing is stored.
     """
+    if _no_person_waits(operator):
+        raise NoPersonWaitsError(NO_PERSON_WAITS_TEXT)
     target_id: uuid.UUID | None = None
     raw_tid = getattr(target, "id", None) if target is not None else None
     if isinstance(raw_tid, uuid.UUID):

@@ -611,6 +611,9 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
         # a BaseException, so cooperative cancellation still propagates.)
         return _raised_outcome(snap, exc)
 
+    if (result.extras or {}).get("reason_code") == "policy_not_readable":
+        # The stored policy cannot be read: the call stored no approval request.
+        return _unknown_outcome("stored_policy_not_readable", dispatch_status=result.status)
     if result.status != "ok":
         extra: dict[str, object] = {}
         if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:

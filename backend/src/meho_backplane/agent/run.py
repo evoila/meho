@@ -159,6 +159,7 @@ __all__ = [
     "ModelFactory",
     "PydanticAgentRun",
     "ScheduledRunNoInputError",
+    "ScheduledRunPolicyNotReadableError",
     "UnexecutableRunbookReferenceError",
     "default_model_factory",
     "find_runbook_instruction",
@@ -493,6 +494,14 @@ class BudgetExceededError(AgentRunError):
     def __init__(self, reason: str) -> None:
         self.reason = reason
         super().__init__(reason)
+
+
+class ScheduledRunPolicyNotReadableError(AgentRunError):
+    """A call of a scheduled run met a stored policy that cannot be read; the run ends.
+
+    No person waits for the run, so MEHO stores no approval request and the
+    run's record names the reason ``policy_not_readable``.
+    """
 
 
 class ScheduledRunNoInputError(AgentRunError):

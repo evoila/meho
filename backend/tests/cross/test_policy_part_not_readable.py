@@ -35,9 +35,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from sqlalchemy import select
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.agent.invocation import AgentInvoker
+from meho_backplane.agent.invoke import scheduled_agent_run_var
+from meho_backplane.agent.run import ScheduledRunPolicyNotReadableError
+from meho_backplane.auth.delegation import actor_delegation
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.checks.runner import _run_evaluation, _SensorSnapshot
 from meho_backplane.connectors.policy.apply import register_policy_apply_operation
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, TenantPolicy
@@ -51,6 +57,7 @@ from meho_backplane.operations.approved_run_rights import (
     bind_approved_run,
 )
 from meho_backplane.operations.dispatcher import dispatch
+from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.approvals_part import (
     NOT_READABLE,
@@ -60,6 +67,7 @@ from meho_backplane.policy.approvals_part import (
     operation_rule_for,
     stricter_approvals,
 )
+from meho_backplane.web_push import send as web_push_send
 from tests._approve_rule_helpers import (
     CONNECTOR,
     OP_ID,
@@ -506,6 +514,7 @@ _READER_CALLERS: dict[tuple[str, str], str] = {
     ("policy/model.py", "cells_of"): "Stricter.not_readable",
     ("policy/service.py", "_not_readable"): "a repair of the part is a change",
     ("policy/agent_rules_plan.py", "_approvals_change"): "a repair changes what runs at once",
+    ("policy/approvals_part.py", "approvals_mistakes"): "an unreadable install part: a mistake",
 }
 
 
@@ -550,3 +559,177 @@ def test_no_caller_of_the_reader_takes_cannot_be_read_for_no_part() -> None:
                 f"{func.name} reads the stored part but never checks for NotReadable"
             )
     assert isinstance(NOT_READABLE, NotReadable)
+
+
+# ---------------------------------------------------------------------------
+# A caller with no person stores no approval request
+# ---------------------------------------------------------------------------
+
+
+def _stored_requests() -> int:
+    async def _do() -> int:
+        async with get_sessionmaker()() as session:
+            return len((await session.execute(select(ApprovalRequest))).scalars().all())
+
+    return asyncio.run(_do())
+
+
+def _pushes(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The push messages of approval steps, recorded instead of sent."""
+    sent: list[str] = []
+
+    def _record(*, tenant_id: uuid.UUID, request: ApprovalRequest, decision: str) -> None:
+        sent.append(decision)
+
+    monkeypatch.setattr(web_push_send, "notify_approval_step", _record)
+    return sent
+
+
+@pytest.mark.usefixtures("env")
+def test_two_sensor_ticks_store_no_request_and_send_no_push(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _damage(_DAMAGED["unknown_role"])
+    pushes = _pushes(monkeypatch)
+    snap = _SensorSnapshot(
+        id=uuid.uuid4(),
+        tenant_id=TENANT,
+        name="sensor-of-the-test",
+        connector_id=CONNECTOR,
+        op_id=_READ_OP,
+        target=None,
+        params=dict(PARAMS),
+        assertion={},
+        identity_sub="__sensor__",
+    )
+
+    outcomes = [asyncio.run(_run_evaluation(snap)) for _ in range(2)]
+
+    for outcome in outcomes:
+        assert outcome.state == "unknown"
+        assert outcome.evidence["reason"] == "stored_policy_not_readable"
+    assert _stored_requests() == 0
+    assert pushes == []
+
+
+@pytest.mark.usefixtures("env")
+@pytest.mark.parametrize("login", ["code_built", "runner"])
+def test_a_call_of_meho_s_own_code_or_a_runner_stores_no_request(login: str) -> None:
+    _damage(_DAMAGED["refused_by_the_model"])
+    caller = (
+        Operator(
+            sub="system:policy-test",
+            tenant_id=TENANT,
+            tenant_role=TenantRole.OPERATOR,
+            raw_jwt="",
+            in_code_kind="system",
+        )
+        if login == "code_built"
+        else Operator(
+            sub="runner-policy-test",
+            tenant_id=TENANT,
+            tenant_role=TenantRole.OPERATOR,
+            raw_jwt="header.payload.signature",
+            principal_kind=PrincipalKind.RUNNER,
+        )
+    )
+
+    async def _do() -> Any:
+        return await dispatch(
+            operator=caller, connector_id=CONNECTOR, op_id=_READ_OP, target=None, params=PARAMS
+        )
+
+    result = asyncio.run(_do())
+
+    assert result.status != "awaiting_approval", result
+    assert _stored_requests() == 0
+    if login == "code_built":
+        assert (result.extras or {}).get("reason_code") == "policy_not_readable", result
+
+
+@pytest.mark.usefixtures("env")
+def test_a_persons_call_still_waits_and_a_platform_admin_approves_it() -> None:
+    _damage(_DAMAGED["unknown_role"])
+
+    request_id = _waiting_call(_READ_OP)
+    ran = _run_as_platform_admin(request_id)
+
+    assert _stored_requests() == 1
+    assert ran.status == "ok", ran
+
+
+@pytest.mark.usefixtures("env")
+def test_a_tenant_import_while_the_install_part_cannot_be_read_gets_a_plain_mistake() -> None:
+    _damage({"approvals": {"levels": "Admin"}}, install=True)
+
+    plan = _preview_import(_STRICTER_FILE)
+
+    assert any("install's stored approvals part cannot be read" in m for m in plan["mistakes"])
+
+
+def _agent_call(caller: Operator) -> dict[str, Any]:
+    async def _do() -> dict[str, Any]:
+        return await call_operation(
+            caller,
+            {"connector_id": CONNECTOR, "op_id": _READ_OP, "params": dict(PARAMS), "target": None},
+        )
+
+    return asyncio.run(_do())
+
+
+@pytest.mark.usefixtures("env")
+def test_a_scheduled_agent_run_stores_no_request_and_ends_with_the_reason() -> None:
+    _damage(_DAMAGED["unknown_role"])
+    agent = Operator(
+        sub="agent-scheduled-policy-test",
+        tenant_id=TENANT,
+        tenant_role=TenantRole.OPERATOR,
+        raw_jwt="header.payload.signature",
+        principal_kind=PrincipalKind.AGENT,
+    )
+    token = scheduled_agent_run_var.set(True)
+    try:
+        with pytest.raises(ScheduledRunPolicyNotReadableError, match=r"^policy_not_readable"):
+            _agent_call(agent)
+    finally:
+        scheduled_agent_run_var.reset(token)
+
+    assert _stored_requests() == 0
+
+
+@pytest.mark.usefixtures("env")
+def test_a_hosted_run_that_a_person_started_waits_for_a_person() -> None:
+    _damage(_DAMAGED["unknown_role"])
+
+    with actor_delegation("agent-hosted-policy-test"):
+        result = _agent_call(_operator())
+
+    assert result["status"] == "awaiting_approval", result
+    assert _stored_requests() == 1
+
+
+@pytest.mark.usefixtures("env")
+def test_the_scheduler_marks_its_runs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The run that the scheduler starts carries the mark; a run outside it does not."""
+    seen: list[bool] = []
+
+    async def _authenticate(self: Any, name: str, **_: Any) -> tuple[Any, Any]:
+        return _operator(), object()
+
+    async def _launch(self: Any, name: str, inputs: str, **_: Any) -> None:
+        seen.append(scheduled_agent_run_var.get())
+
+    monkeypatch.setattr(AgentInvoker, "_authenticate_scheduled_agent", _authenticate)
+    monkeypatch.setattr(AgentInvoker, "_launch_scheduled_run", _launch)
+
+    asyncio.run(
+        AgentInvoker().run_scheduled(
+            "agent-of-the-test",
+            "check",
+            agent_client_id="c",
+            agent_client_secret=SecretStr("s"),
+        )
+    )
+
+    assert seen == [True]
+    assert scheduled_agent_run_var.get() is False

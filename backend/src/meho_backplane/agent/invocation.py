@@ -86,7 +86,7 @@ import structlog
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.agent.invoke import current_agent_run_id_var
+from meho_backplane.agent.invoke import current_agent_run_id_var, scheduled_agent_run_var
 from meho_backplane.agent.models import (
     agent_tier_for,
     settings_model_id,
@@ -1430,11 +1430,14 @@ class AgentInvoker:
         # value (or None). reset() in finally restores the prior binding.
         cleaned_work_ref = work_ref.strip() if work_ref else None
         work_ref_token = work_ref_var.set(cleaned_work_ref)
+        # The run's calls know that no person waits for them.
+        scheduled_token = scheduled_agent_run_var.set(True)
         try:
             return await self._launch_scheduled_run(
                 name, inputs, operator=operator, entry=entry, settings=settings
             )
         finally:
+            scheduled_agent_run_var.reset(scheduled_token)
             work_ref_var.reset(work_ref_token)
 
     async def _refuse_scheduled_no_input(

@@ -31,7 +31,9 @@ The order:
    fact (:func:`~meho_backplane.operations._preview.has_blast_radius_preview`).
    The fact "has a preview" comes from what the server registered, never
    from the call.
-3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`): the level,
+3. **Run or wait** (:func:`~meho_backplane.policy.model.decide`). Its first
+   step: while a stored ``approvals`` part cannot be read, every call waits
+   (``model:policy_not_readable_waits``). Then the level,
    the caller column, the role, the agent rules, the outer limits and the
    operation rules of the policy files. They are the stored files, or the
    files the asker gives (:attr:`CallFacts.documents`): ``meho policy

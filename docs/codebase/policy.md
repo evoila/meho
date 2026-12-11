@@ -348,8 +348,8 @@ on every install.
   `policy_approvals_not_readable`. The readers say so on their own
   (`Stricter.not_readable`, `OperationRule.not_readable`: "the install",
   "this tenant", or both), never as "no part". `not_readable_in` gives
-  only that fact, for a caller that needs nothing else (the policy page,
-  explain). Every call of every
+  only that fact, for a caller that needs nothing else: the web console's
+  policy page is its one caller. Every call of every
   operation of the install, or of that tenant, waits
   (`model:policy_not_readable_waits`). Only a Platform Admin may approve,
   reject or turn down (`approve:policy_not_readable`); the lists and views
@@ -360,7 +360,17 @@ on every install.
   cannot be read, an approved call goes ahead only on a Platform Admin's
   approval: the check before an approved call goes ahead asks the same
   approve rule (`approved_run_rights`). The way out: a Platform Admin imports a readable policy and
-  approves the import. `backend/tests/cross/test_policy_part_not_readable.py`
+  approves the import. A call that no person and no agent session waits
+  for (a login that MEHO's own code builds with `in_code_kind` `system` or
+  `runner`: a Sensor tick, a scheduled topology refresh, a connector's own
+  call; and a runner login) stores no approval request while a
+  stored part cannot be read: `create_pending_request` refuses it with the
+  reason code `policy_not_readable`, the call gets a `denied` audit row,
+  and a Sensor records `unknown` with the reason
+  `stored_policy_not_readable`. So nothing fills the approval queue on
+  every run. A person, a person's tool and an agent session (also a
+  scheduled agent run) wait for a person's approval.
+  `backend/tests/cross/test_policy_part_not_readable.py`
   checks the call, the approve, the reject, a view, explain, the way out
   and that no reader takes "cannot be read" for "no part".
 

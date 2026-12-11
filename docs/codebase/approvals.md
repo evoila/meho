@@ -2355,7 +2355,8 @@ interface only show it.
   cannot decide (`no_approval_access`), only a `pending` request can be
   approved (`not_pending`), the role rules and the one approve rule
   (`rights_change`, `own_change`, `wrong_group`), and the role floor of
-  the operation (`role_too_low`). The caller loads the stored policy
+  the operation (`role_too_low`). While a stored approvals part cannot be
+  read, everybody but a Platform Admin gets `policy_not_readable`. The caller loads the stored policy
   files once per request (`load_approve_policy`) and passes them, so the
   stricter entries count in the list as at the click.
   Otherwise the answer is `ok`. For the person's own request or their

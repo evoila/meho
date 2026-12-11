@@ -11,6 +11,8 @@ version.
 
 The grid, in this order (the first step that fits decides):
 
+0. A stored ``approvals`` part that cannot be read makes every call wait
+   (``model:policy_not_readable_waits``), also a ``safe`` read.
 1. ``destructive`` waits (``model:destructive_waits``). Nothing below
    changes it.
    A call whose level in force always waits (*always_waits*, an imported

@@ -1447,19 +1447,22 @@ What such a profile does (`mcp/profiles.py`):
   says "is not in your profile", with `reason: connector_not_in_profile`.
   The check compares the `connector_id` argument, so it also covers a
   raw `METHOD:/path` operation. A value that is not text is refused too.
+  This refusal comes first, whatever the target: through MCP, a
+  connector outside the profile is refused by the profile also with a
+  target the session cannot see.
 - `meho_connector_list` shows only the profile's connectors. The filter
   runs before the list becomes a result handle. It is the same filter the
   hosted agents use for their connector list (`keep_connector_rows` in
   `mcp/tools/connector_admin.py`).
-- A call runs on the connector that its target resolves to, and that
-  can differ from the `connector_id` argument. So the policy gate also
-  refuses a target whose connector is outside the profile, or whose
-  connector cannot be found (`profile_target_denial` in
-  `mcp/profiles.py`). This holds for a call, a preview, the steps of a
-  multi-step operation and the checks of a runbook, because they all ask
-  the policy gate. A preview on such a target is refused before it shows
-  the request (`denied`), and nothing is sent and no approval request is
-  made.
+- With a `connector_id` of the profile, a target whose connector is
+  outside the profile, or whose connector cannot be found
+  (`profile_target_denial` in `mcp/profiles.py`), is outside the view of
+  the session. The target lookup answers it like a name that no target
+  has (`no_target`), and the near-miss names come only from targets the
+  session can see; see "The view of the targets that every lookup uses"
+  in `docs/codebase/targets.md`. Nothing is sent and no approval request
+  is made. The policy gate also refuses such a target for the steps of a
+  multi-step operation and the checks of a runbook.
 - `list_targets` shows only the targets whose connector is in the
   profile, with and without a `connector_id` argument. Such a page can
   hold fewer targets than `limit` and still have a `next_cursor`.

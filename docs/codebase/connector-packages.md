@@ -126,7 +126,9 @@ job "Connector package template" (`.github/workflows/ci.yml`) copies the
 sample into the checkout, runs its tests and the operation contract check,
 and runs the overlay wheel checks on its wheel. It runs on every pull
 request that is not docs-only, so a kit change that breaks the sample fails
-in the same pull request.
+in the same pull request. From MEHO 0.50.0, a package test that looks up its
+own target binds the view of its operator around that lookup only, as
+the template's test helpers do (see its README).
 
 The folder's `__init__.py` can do five things when MEHO imports it. The
 first two are always needed:

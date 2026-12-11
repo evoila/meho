@@ -407,6 +407,7 @@ async def test_a_target_that_leaves_the_profile_during_the_probe_stores_nothing(
     is the one of a name with no target.
     """
     row = await _seed("probe-leaves")
+    twin = await _seed("probe-leaves-twin")
     asker = _asker()
 
     async def leave() -> None:
@@ -426,11 +427,15 @@ async def test_a_target_that_leaves_the_profile_during_the_probe_stores_nothing(
     hidden = await run(row.name)
     _WHILE_PROBING.clear()
     no_target = await run("no-such-target")
+    # The same name, asked again now that the target is outside the view.
+    asked_again = await run(row.name)
 
     assert [row.name] == _PROBED
     assert hidden.status == "error", hidden
     assert "no_target" in _error_text(hidden)
-    assert _cut(hidden, value=row.name) == _cut(no_target, value="no-such-target")
+    assert _cut(hidden, value=row.name) == _cut(asked_again, value=row.name)
+    assert twin.name in _error_text(hidden)
+    assert "no_target" in _error_text(no_target)
     assert row.host not in json.dumps(hidden.model_dump(mode="json"))
     assert await _stored_result(row.id) is None
 
@@ -456,3 +461,30 @@ async def test_a_target_that_stays_in_the_profile_during_the_probe_stores_the_re
     stored = await _stored_result(row.id)
     assert stored is not None
     assert stored["version"] == "2.4.1"
+
+
+async def test_a_host_change_during_the_probe_stores_nothing_and_asks_to_probe_again() -> None:
+    """The target's host changes while MEHO waits for the system: the answer is for the old host.
+
+    MEHO compares the connection settings it probed with the locked row and
+    stores nothing; the answer says to probe the target again.
+    """
+    row = await _seed("probe-moves-host")
+
+    async def move() -> None:
+        await _set(row.id, "host", "other-host.example.test")
+
+    _WHILE_PROBING.append(move)
+    ran = await dispatch(
+        operator=_asker(),
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        op_id=TARGETS_PROBE_OP_ID,
+        target=None,
+        params={"name": row.name},
+        _approved=True,
+    )
+
+    assert [row.name] == _PROBED
+    assert ran.status == "error", ran
+    assert "Probe the target again" in _error_text(ran)
+    assert await _stored_result(row.id) is None

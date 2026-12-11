@@ -608,6 +608,14 @@ Test against the MEHO release you build for:
 Your tests may use MEHO's own test setup inside the checkout. That setup
 is not part of the kit: it can change in any release.
 
+From MEHO 0.50.0, a test that looks up its own target (with
+`resolve_target`) binds the view of its own operator around that lookup,
+with `caller_view(operator)` from `meho_backplane.targets.caller_view`.
+Without it the lookup raises `NoTargetViewError`. Bind it around your own
+lookup only, never around the call of your operation: MEHO's dispatcher
+binds the caller's view for the handler. The test helpers of the template
+folder show both.
+
 ## 8. Build an image
 
 **Tier 1.** Build an overlay image from the public MEHO image, pinned by

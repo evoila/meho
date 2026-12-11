@@ -286,6 +286,20 @@ async def _seen_target(session: AsyncSession, operator: Operator, name: str) -> 
     raise _not_seen(name)
 
 
+async def _gone_answer(operator: Operator, name: str) -> TargetNotFoundError:
+    """The answer for *name* when its target left the view, or was removed, during a probe.
+
+    The resolver's own answer of a fresh lookup, with the near-miss names
+    the caller may see, so it is the answer of a name that no target has.
+    """
+    async with get_sessionmaker()() as session:
+        try:
+            await _seen_target(session, operator, name)
+        except TargetNotFoundError as gone:
+            return gone
+    return _not_seen(name)
+
+
 def _not_seen(name: str) -> TargetNotFoundError:
     """The ``no_target`` error for *name*: the one of a name, alias or id with no target.
 
@@ -339,7 +353,7 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
                     session, row, operator=operator, store_target_errors=probe_reason_on()
                 )
             except TargetNotFoundError:
-                raise _not_seen(str(params["name"])) from None
+                raise await _gone_answer(operator, str(params["name"])) from None
             target_id, name = str(row.id), row.name
     except HTTPException as exc:
         detail = exc.detail

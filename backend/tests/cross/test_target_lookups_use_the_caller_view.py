@@ -72,9 +72,7 @@ _REVIEWED: dict[str, str] = {
         "Reads only the stored secret paths of the tenant, to refuse a path that "
         "belongs to a target. The answer names only the path the caller sent."
     ),
-    "connectors/spaces/drift.py::find_drift": (
-        "The spaces connector: an admin's view of the targets of a space. Not changed here."
-    ),
+    "connectors/spaces/drift.py::find_drift": ("The rows go through rows_in_view first."),
     "connectors/spaces/import_plan.py::_context": (
         "The spaces connector: an admin's view of the targets of a space. Not changed here."
     ),

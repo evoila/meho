@@ -32,6 +32,7 @@ NO_ENTRANCE_FILES: Final[frozenset[str]] = frozenset(
         "tests/test_keycloak_managed_realm_check.py",
         "tests/test_keycloak_platform_admin_facts_agent_view.py",
         "tests/test_policy_explain_own_approval_card.py",
+        "tests/test_recall.py",
         "tests/test_targets_resolver.py",
     }
 )

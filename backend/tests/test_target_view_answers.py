@@ -39,7 +39,7 @@ from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.mcp.handlers import handle_tools_call
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
-from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.server import McpInvalidParamsError, McpPermissionDeniedError
 from meho_backplane.mcp.tools.connector_admin import CONNECTOR_LIST_NAME
 from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._target_connector_limit import connector_id_of, connector_limit
@@ -295,3 +295,99 @@ async def test_the_topology_refresh_of_a_hosted_agent_says_no_target(
 
     assert for_hidden.replace(hidden, "<value>") == for_none.replace(none, "<value>")
     assert "edge-hidden" not in for_hidden.replace(hidden, "<value>")
+
+
+@pytest.mark.parametrize("tool", ["call_operation", "preview_operation"])
+async def test_through_mcp_a_connector_outside_the_profile_is_refused_for_any_target(
+    tool: str,
+) -> None:
+    """The MCP tool call refuses a connector outside the profile, also with a hidden target."""
+    await _seed_targets()
+    caller = _login(profile=_PROFILE)
+    outside = {"connector_id": f"{_OUTSIDE}-1.0", "op_id": _OP_ID, "params": {}}
+
+    answers = []
+    for target in ("edge-hidden-one", "edge-seen"):
+        with pytest.raises(McpPermissionDeniedError) as refused:
+            await handle_tools_call(
+                caller, {"name": tool, "arguments": {**outside, "target": target}}
+            )
+        answers.append(refused.value.data)
+
+    assert answers == [{"reason": "connector_not_in_profile", "profile": _PROFILE}] * 2
+
+
+@pytest.mark.parametrize("tool", ["call_operation", "preview_operation"])
+async def test_through_mcp_a_hidden_target_with_a_connector_of_the_profile_says_no_target(
+    tool: str,
+) -> None:
+    """The MCP tool call with a connector of the profile: a hidden target is no target."""
+    await _seed_targets()
+    caller = _login(profile=_PROFILE)
+
+    async def answer(target: str) -> Any:
+        response = await handle_tools_call(caller, {"name": tool, "arguments": _args(target)})
+        return json.loads(response["content"][0]["text"])
+
+    hidden, none = await answer("edge-hidden-one"), await answer("edge-nothing-here")
+
+    assert hidden["extras"]["error_code"] == "no_target", hidden
+    assert _cut(hidden, "edge-hidden-one") == _cut(none, "edge-nothing-here")
+
+
+async def test_a_near_miss_lookup_reads_a_bounded_number_of_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A short name with a view: MEHO reads at most the bound of candidate rows."""
+    import meho_backplane.targets.resolver as resolver
+
+    for index in range(4):
+        await _seed(f"bound-hidden-{index}", _OUTSIDE)
+    await _seed("bound-seen", _INSIDE)
+    caller = _login(profile=_PROFILE)
+
+    wide = await call_operation(caller, _args("bound-zz"))
+    near = await call_operation(caller, _args("bound-"))
+    monkeypatch.setattr(resolver, "_NEAR_MISS_READ_LIMIT", 3)
+    bounded = await call_operation(caller, _args("bound-"))
+
+    assert wide["extras"]["matches"] == []
+    assert [match["name"] for match in near["extras"]["matches"]] == ["bound-seen"]
+    assert bounded["extras"]["matches"] == []
+
+
+async def test_a_preview_with_recall_and_no_bound_view_fails_loudly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The recall step reads the target: with no view it raises, it does not say ``unavailable``."""
+    from meho_backplane.mcp.tools.operations import _preview_operation_handler
+    from meho_backplane.targets.caller_view import caller_view
+
+    monkeypatch.setenv("TEAM_KNOWLEDGE_RECALL", "true")
+    get_settings.cache_clear()
+    await _seed_targets()
+    caller = _login()
+
+    with pytest.raises(NoTargetViewError):
+        await _preview_operation_handler(caller, _args("edge-seen"))
+    with caller_view(caller):
+        answer = await _preview_operation_handler(caller, _args("edge-seen"))
+    assert isinstance(answer, dict)
+
+
+async def test_a_call_inside_a_whole_tenant_binding_uses_the_callers_own_view() -> None:
+    """Nesting: the entrance of the call binds the caller's view over an outer one.
+
+    A signed-in REST call binds the whole tenant; ``call_operation`` and
+    ``dispatch`` inside it bind the caller's own view, and that view holds
+    for the lookup and the handler.
+    """
+    await _seed_targets()
+    caller = _login(profile=_PROFILE)
+
+    with bound_target_view(WHOLE_TENANT):
+        inside = await call_operation(caller, _args("edge-hidden-one"))
+    alone = await call_operation(caller, _args("edge-hidden-one"))
+
+    assert inside["extras"]["error_code"] == "no_target", inside
+    assert _cut(inside, "x") == _cut(alone, "x")

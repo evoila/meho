@@ -209,6 +209,7 @@ def requester_subject(operator: Operator) -> dict[str, Any]:
         "principal_kind": operator.principal_kind.value,
         "client_id": operator.client_id,
         "tenant_role": operator.tenant_role.value,
+        "platform_admin": operator.platform_admin,
         "act": resolve_actor_sub(),
         MCP_PROFILE_KEY: operator.mcp_tool_profile,
     }

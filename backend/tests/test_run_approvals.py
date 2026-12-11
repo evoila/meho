@@ -62,6 +62,7 @@ from meho_backplane.operations.run_approvals import (
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from tests._confirmed_facts import confirmed_facts
 from tests._people_behind_helpers import give_service_a_known_person
 
@@ -214,12 +215,14 @@ async def _tenant(tenant_id: uuid.UUID, *, target_kinds: bool) -> None:
 
 async def _approved(*entries: RunApprovalEntry, tenant_id: uuid.UUID = _TENANT_A) -> uuid.UUID:
     service = RunApprovalService()
-    read = await service.request(
-        _operator(tenant_id=tenant_id),
-        RunApprovalCreate(work_ref=_RUN, entries=list(entries), reason="build one VM"),
-    )
+    with bound_target_view(WHOLE_TENANT):
+        read = await service.request(
+            _operator(tenant_id=tenant_id),
+            RunApprovalCreate(work_ref=_RUN, entries=list(entries), reason="build one VM"),
+        )
     assert read.status == "pending"
-    approved = await service.approve(_person(tenant_id), read.id)
+    with bound_target_view(WHOLE_TENANT):
+        approved = await service.approve(_person(tenant_id), read.id)
     assert approved.status == "approved"
     return read.id
 

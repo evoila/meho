@@ -224,6 +224,7 @@ from meho_backplane.operations._handler_resolve import (
     forget_target_in_connectors,
     get_or_create_connector_instance,
 )
+from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS, compute_target_hash
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
 from meho_backplane.targets.high_risk import (
@@ -559,6 +560,11 @@ async def resolve_route_target(
     structlog.contextvars.bind_contextvars(target_id=str(t.id), target_name=t.name)
     _log.info("target_resolved_by_id", target_id=str(t.id), name=t.name)
     return t
+
+
+def _connection_settings_hash(target: TargetORM) -> str:
+    """The hash of the connection settings of *target*, as an approval request stores it."""
+    return compute_target_hash({field: getattr(target, field) for field in TARGET_HASH_FIELDS})
 
 
 def _bind_tls_audit(
@@ -1699,6 +1705,7 @@ async def probe_and_store_fingerprint(
     target that left the view, or was removed, while MEHO waited for the
     system raises :class:`TargetNotFoundError` and nothing is stored.
     """
+    settings_probed = _connection_settings_hash(t)
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
         raise HTTPException(
@@ -1762,6 +1769,12 @@ async def probe_and_store_fingerprint(
     locked = await resolve_target_by_id(session, t.tenant_id, t.id, for_update=True)
     if locked is None:
         raise TargetNotFoundError(str(t.id), [])
+    if _connection_settings_hash(locked) != settings_probed:
+        raise HTTPException(
+            status_code=409,
+            detail="The connection settings of the target changed while MEHO probed it. "
+            "Nothing was stored. Probe the target again.",
+        )
     t = locked
     # ``model_dump(mode='json')`` produces a JSONB-safe dict (datetime
     # → ISO string, enum → value, UUID → str). Plain ``model_dump()``

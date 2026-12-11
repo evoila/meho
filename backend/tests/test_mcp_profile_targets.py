@@ -299,10 +299,12 @@ async def test_a_call_that_names_a_connector_outside_the_profile_is_refused_by_t
 async def test_a_call_that_names_a_connector_outside_the_profile_and_its_target_says_no_target(
     embedding: AsyncMock,
 ) -> None:
-    """The target is outside the profile: the answer of a name that no target has.
+    """At function level, a target outside the profile is a name that no target has.
 
     Also when the call names that target's own connector, which is outside
-    the profile too. The lookup of the target decides what the caller sees.
+    the profile too: ``call_operation`` looks up the target first. Through
+    MCP the tool call refuses the connector by the profile first, whatever
+    the target (``test_target_view_answers.py``).
     """
     tenant_id = await _seed(embedding)
     await register_typed_operation(

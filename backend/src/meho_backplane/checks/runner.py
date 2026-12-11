@@ -188,6 +188,7 @@ from meho_backplane.scheduler.cron import (
     InvalidTimezoneError,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import SYSTEM, NoTargetViewError, bound_target_view
 
 __all__ = [
     "run_one_sensor_tick",
@@ -604,6 +605,10 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             "evaluation_timeout",
             timeout_seconds=_EVAL_TIMEOUT_SECONDS,
         )
+    except NoTargetViewError:
+        # A path that binds no view of the targets is a fault of MEHO: loud,
+        # not an ``unknown`` check result.
+        raise
     except Exception as exc:
         # Never-raises contract: dispatch() is contracted not to raise, but a
         # connector/transport bug must not strand the sensor's projection --
@@ -929,8 +934,14 @@ async def run_one_sensor_tick() -> int:
     loop still reads alive. A tick that raises deliberately does not stamp: a
     loop that fails every tick is a stalled evaluation plane and must trip the
     watchdog.
+
+    The tick binds the view of MEHO's own work
+    (:data:`~meho_backplane.targets.caller_view.SYSTEM`) itself, so every
+    evaluation it spawns reads targets with that view, also when the tick
+    runs outside the runner loop.
     """
-    lock_acquired, dispatched = await _claim_and_spawn_due()
+    with bound_target_view(SYSTEM):
+        lock_acquired, dispatched = await _claim_and_spawn_due()
     await note_tick_completed(lock_acquired=lock_acquired)
     return dispatched
 

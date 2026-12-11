@@ -86,6 +86,9 @@ _log = structlog.get_logger(__name__)
 
 #: How many near-miss targets a ``no_target`` answer names at most.
 _NEAR_MISS_LIMIT = 5
+#: How many candidate rows a near-miss lookup reads at most when the view can
+#: leave out rows, so a short name never reads every target of a tenant.
+_NEAR_MISS_READ_LIMIT = 200
 
 
 class TargetNotFoundError(HTTPException):
@@ -368,11 +371,12 @@ async def _near_misses(
     suggestions to live targets only so an operator typo-correcting
     against a recent deletion is not pointed at the tombstone.
 
-    When the view can leave out rows, every candidate is read and cut to
-    the view, and then the first 5 are kept, so a target outside the view
-    never takes the place of one inside it.
+    When the view can leave out rows, up to :data:`_NEAR_MISS_READ_LIMIT`
+    candidates are read and checked one by one against the view, and the
+    first 5 inside it are kept, so a target outside the view never takes
+    the place of one inside it.
     """
-    limit = None if view_hides_rows() else _NEAR_MISS_LIMIT
+    limit = _NEAR_MISS_READ_LIMIT if view_hides_rows() else _NEAR_MISS_LIMIT
     conn = await session.connection()
     prefix = f"{query}%"
     if conn.dialect.name == "postgresql":
@@ -402,4 +406,10 @@ async def _near_misses(
             .limit(limit)
         )
     result = await session.execute(stmt)
-    return (await rows_in_view(result.scalars().all()))[:_NEAR_MISS_LIMIT]
+    kept: list[TargetORM] = []
+    for row in result.scalars().all():
+        if await rows_in_view([row]):
+            kept.append(row)
+            if len(kept) == _NEAR_MISS_LIMIT:
+                break
+    return kept

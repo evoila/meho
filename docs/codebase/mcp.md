@@ -1463,6 +1463,19 @@ What such a profile does (`mcp/profiles.py`):
 - `list_targets` shows only the targets whose connector is in the
   profile, with and without a `connector_id` argument. Such a page can
   hold fewer targets than `limit` and still have a `next_cursor`.
+- A request that waits for approval records the profile of the session
+  that asked. The run after the approval looks at its target with that
+  profile, whoever runs it. A target that is outside the profile by then
+  is answered like a target that no longer exists; see "The view of the
+  one who asked" in `docs/codebase/approvals.md`. Two sessions of one
+  login with different profiles never share one waiting request. No
+  approvals read shows the recorded profile, and no reason text on an
+  approval card names it.
+- The operations of the target registry that name their target in their
+  params (`targets.update`, `targets.remove`, `targets.probe` and the two
+  "high risk" mark operations) find it with the same view, in a direct
+  call too: a target of a connector outside the profile gets the answer of
+  a missing target.
 - MEHO applies the stricter of the person's rules and the profile's
   rules. The policy gate (`policy_gate` in `operations/_validate.py`)
   denies a connector outside the profile, and in a read-only profile

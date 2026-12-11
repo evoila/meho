@@ -192,7 +192,15 @@ async def test_resume_refuses_when_pinned_target_no_longer_resolves(
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
     from meho_backplane.operations._validate import compute_params_hash
+    from tests._run_after_approval_helpers import with_asker_record
 
+    asker = Operator(
+        sub="svc-parker",
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.SERVICE,
+    )
     request_id = uuid.uuid4()
     async with get_sessionmaker()() as session, session.begin():
         session.add(
@@ -200,13 +208,15 @@ async def test_resume_refuses_when_pinned_target_no_longer_resolves(
                 id=request_id,
                 tenant_id=_TENANT_A,
                 run_id=None,
-                principal_sub="svc-parker",
+                principal_sub=asker.sub,
                 op_id="vault.kv.put",
                 connector_id="vault-1.x",
                 target_id=target_id,
                 params_hash=compute_params_hash({"path": "secret/x", "value": "s3cr3t"}),
                 params=None,
-                proposed_effect={"op_id": "vault.kv.put", "connector_id": "vault-1.x"},
+                proposed_effect=with_asker_record(
+                    {"op_id": "vault.kv.put", "connector_id": "vault-1.x"}, asker
+                ),
                 status=ApprovalRequestStatus.APPROVED.value,
             )
         )

@@ -553,6 +553,7 @@ async def test_after_main_effect_step_may_wait_during_a_resume(session: AsyncSes
                 "principal_kind": "service",
                 "tenant_role": "operator",
                 "client_id": None,
+                "mcp_profile": None,
             },
             caller_kind="service_agent",
         )

@@ -109,7 +109,6 @@ from meho_backplane.operations._preview import (
     register_preview_builder,
 )
 from meho_backplane.operations._preview_steps import agent_acts
-from meho_backplane.operations._target_connector_limit import targets_within_limit
 from meho_backplane.operations._validate import (
     params_problem,
     policy_gate,
@@ -127,7 +126,10 @@ from meho_backplane.operations.grant_approval import (
     register_rights_change_op,
 )
 from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
-from meho_backplane.operations.secondary_target_policy import approved_requester_sub
+from meho_backplane.operations.secondary_target_policy import (
+    approved_requester_sub,
+    seen_by_caller,
+)
 from meho_backplane.operations.typed_register import (
     register_typed_op_registrar,
     register_typed_operation,
@@ -400,20 +402,17 @@ async def _find(
 
     The row is found by id in the operator's tenant only. A hosted agent
     with a list of connectors sees only the targets of those connectors, as
-    in every other call (``targets_within_limit``); a target outside the
-    list counts as not there. So does a target of a connector outside the
-    profile of an MCP session, as in ``list_targets``. *lock* locks the row
-    until the transaction ends.
+    in every other call; a target outside the list counts as not there. So
+    does a target of a connector outside the profile of an MCP session, as
+    in ``list_targets``. In the run of an approved request that is the
+    profile of the session that asked, whoever runs the request
+    (:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`).
+    *lock* locks the row until the transaction ends.
     """
-    # Imported here: the ``mcp`` package imports the connectors.
-    from meho_backplane.mcp.profiles import profile_target_denial
-
-    row = await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock)
-    if row is None or not await targets_within_limit([row]):
-        return None
-    if await profile_target_denial(operator.mcp_tool_profile, row) is not None:
-        return None
-    return row
+    return await seen_by_caller(
+        operator,
+        await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=lock),
+    )
 
 
 def _names_other_target(target: Any, row: Any) -> bool:

@@ -289,6 +289,7 @@ __all__ = [
     "approve_rule_refusal",
     "approver_role",
     "check_may_decide",
+    "checks_as_the_asker",
     "claim_resume",
     "composite_resume_binding",
     "consume_remote_write_approval",
@@ -1160,9 +1161,14 @@ class _Asker:
     *kind* is the kind of login, *people* the casefolded subs of the people
     behind it (:func:`behind_subs`, the compare of the self-approval rule),
     *reveal_secret* the choice to reveal secret values, *act* the acting
-    agent (``principal_act``, ``None`` for a call with none) and *run_id*
-    the agent run (``None`` for a call outside a run). A waiting request is
-    given back to a call only when all five are the same.
+    agent (``principal_act``, ``None`` for a call with none), *run_id*
+    the agent run (``None`` for a call outside a run) and *profile* the MCP
+    profile of the session (``None`` for a session with none). A waiting
+    request is given back to a call only when all six are the same.
+
+    The run of a request looks at targets with the profile the request
+    records. So two sessions of one login with different profiles never
+    share a request (:func:`_records_profile`).
     """
 
     kind: str | None
@@ -1170,16 +1176,35 @@ class _Asker:
     reveal_secret: bool
     act: str | None
     run_id: uuid.UUID | None
+    profile: str | None
 
     def asked(self, request: ApprovalRequest) -> bool:
-        """True when *request* was asked by the same login, people, choice, agent and run."""
+        """True when *request* was asked the same way: all six values are the same."""
         return (
             request.principal_kind == self.kind
             and bool(request.reveal_secret) == self.reveal_secret
             and behind_subs(request.people_behind) == self.people
             and request.principal_act == self.act
             and request.run_id == self.run_id
+            and _records_profile(request, self.profile)
         )
+
+
+def _records_profile(request: ApprovalRequest, profile: str | None) -> bool:
+    """True when *request* records *profile* as the MCP profile of the session that asked.
+
+    Read from the record of who asked (:func:`requester_of`), the record the
+    run of the request uses. A request with no such record, or whose record
+    holds no profile (made before the profile was recorded), is the request
+    of no session: a call never gets it back.
+    """
+    from meho_backplane.operations.secondary_target_policy import MCP_PROFILE_KEY
+
+    record = requester_of(request).subject
+    if record is None or MCP_PROFILE_KEY not in record:
+        return False
+    recorded: object = record[MCP_PROFILE_KEY]
+    return recorded == profile
 
 
 async def _key_holders(
@@ -1240,7 +1265,8 @@ async def _find_idempotent_request(
 
     A request of :func:`_key_holders` counts only when *asker* asked it: the
     same kind of login, the same people behind the login, the same choice
-    to reveal secret values, the same acting agent and the same agent run
+    to reveal secret values, the same acting agent, the same agent run and
+    the same MCP profile of the session
     (:meth:`_Asker.asked`). A request asked otherwise is not returned, so
     the call gets its own request.
     """
@@ -1425,6 +1451,22 @@ async def _reuse_for_key_retry(
     return reused
 
 
+def _session_profile(operator: Operator, requester: ResumeRequester | None) -> str | None:
+    """The MCP profile the new request will record for the session that asked.
+
+    *operator*'s own profile, or for a request made for an earlier requester
+    the profile of that requester's record (``None`` when it holds none).
+    The same value :func:`_with_requester_record` stores, so the compare of
+    :class:`_Asker` and the stored request never differ.
+    """
+    from meho_backplane.operations.secondary_target_policy import MCP_PROFILE_KEY
+
+    if requester is None:
+        return operator.mcp_tool_profile
+    recorded = (requester.subject or {}).get(MCP_PROFILE_KEY)
+    return recorded if isinstance(recorded, str) else None
+
+
 def _is_composite_step() -> bool:
     """True when this call is a step a multi-step operation sent through ``dispatch_child``."""
     from meho_backplane.operations.composite import COMPOSITE_DEPTH_TOP_LEVEL, composite_depth_var
@@ -1497,7 +1539,8 @@ async def _find_same_call_pending_request(
     never counts either. The match
     is the same as for a retry key: same operation, connector, target, params,
     ``preview_hash`` and ``work_ref``, plus the same *asker*: the kind of
-    login, the people behind it and the ``reveal_secret`` choice
+    login, the people behind it, the ``reveal_secret`` choice and the MCP
+    profile of the session
     (:class:`_Asker`). The approval checks read only the kind and the list
     stored on the request. The acting agent (*principal_act*, ``None`` for a
     direct call) must be the same too.
@@ -2167,7 +2210,8 @@ async def create_pending_request(
             ``approved`` request with this key, and that request was asked
             the same way as this call (:class:`_Asker`: the kind of login,
             the people behind it, the ``reveal_secret`` choice, the acting
-            agent and the agent run), that request is returned instead of
+            agent, the agent run and the MCP profile of the session), that
+            request is returned instead of
             a new one, with no new request row. Otherwise the call gets its
             own request, and the key is kept for it in
             ``approval_request_key``. When
@@ -2254,7 +2298,14 @@ async def create_pending_request(
     principal_act: str | None = resolve_actor_sub()
     if requester is not None:
         principal_act = requester.act
-    asker = _Asker(principal_kind, behind_subs(people_behind), reveal_secret, principal_act, run_id)
+    asker = _Asker(
+        principal_kind,
+        behind_subs(people_behind),
+        reveal_secret,
+        principal_act,
+        run_id,
+        _session_profile(operator, requester),
+    )
 
     if idempotency_key is not None:
         await _take_idempotency_key_lock(
@@ -3796,12 +3847,11 @@ async def refuse_resume_if_target_changed(
     resolved_target, denied = await rehydrate_resume_target(operator, request)
     if denied is None:
         return resolved_target, None
-    refusal = await _refuse_resume(
-        operator,
-        request,
-        denied,
-        audit_payload={"target_id": str(request.target_id)},
-    )
+    audit_payload = {"target_id": str(request.target_id)}
+    reason_code = (denied.extras or {}).get("reason_code")
+    if reason_code is not None:
+        audit_payload["reason_code"] = str(reason_code)
+    refusal = await _refuse_resume(operator, request, denied, audit_payload=audit_payload)
     return None, refusal
 
 
@@ -3904,9 +3954,22 @@ async def refuse_resume_if_preview_changed(
     Shared by both resume paths: the operator surfaces
     (:func:`resume_dispatch_after_approval`) and the in-process agent
     waiter (:mod:`meho_backplane.agent.approval_wait`).
+
+    The checks build the preview and the card again as the one who asked
+    (:func:`checks_as_the_asker`), so they find a target the same way the
+    run does.
     """
     refusal: OperationResult
-    if await preview_changed_since_request(operator, request, target, params):
+    reason: str | None = None
+    with checks_as_the_asker(request):
+        preview_changed = await preview_changed_since_request(operator, request, target, params)
+        if not preview_changed:
+            reason = await object_changed_since_request(operator, request, target, params)
+            if reason is None:
+                reason = await grant_changed_since_request(operator, request, target, params)
+            if reason is None:
+                reason = await state_changed_since_request(operator, request, target, params)
+    if preview_changed:
         refusal = result_preview_changed_since_approval(
             request.op_id, approval_request_id=request.id
         )
@@ -3917,14 +3980,9 @@ async def refuse_resume_if_preview_changed(
             connector_id=request.connector_id,
             operator_sub=operator.sub,
         )
+    elif reason is None:
+        return None
     else:
-        reason = await object_changed_since_request(operator, request, target, params)
-        if reason is None:
-            reason = await grant_changed_since_request(operator, request, target, params)
-        if reason is None:
-            reason = await state_changed_since_request(operator, request, target, params)
-        if reason is None:
-            return None
         refusal = result_object_changed_since_approval(
             request.op_id, approval_request_id=request.id, reason=reason
         )
@@ -4119,9 +4177,11 @@ async def _refuse_resume_params_unavailable(
 def requester_of(request: ApprovalRequest) -> ResumeRequester:
     """The requester saved on *request*, with its ``client`` block and record.
 
-    The record is the card's requester record, else the record a person's
-    or a service login's request keeps under
-    :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`.
+    The record is the one a person's or a service login's request keeps
+    under :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`,
+    else the card's requester record of an agent. MEHO's own record comes
+    first: an operation can put a ``requester`` block of its own on the
+    card (``permission_preflight``), and that block is not this record.
     It is kept only when its ``sub`` is the row's, as
     :func:`~meho_backplane.operations.secondary_target_policy.bind_approved_requester`
     does; else the requester has no record.
@@ -4130,10 +4190,10 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
 
     effect = request.proposed_effect or {}
     client = effect.get(CLIENT_PAYLOAD_KEY)
-    subject = stored_requester_record(effect)
+    subject = effect.get(REQUESTER_RECORD_KEY)
     kind = effect.get(CALLER_KIND_KEY)
     if not isinstance(subject, dict):
-        subject = effect.get(REQUESTER_RECORD_KEY)
+        subject = stored_requester_record(effect)
     if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
         subject = None
     return ResumeRequester(
@@ -4146,6 +4206,25 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         request.people_behind,
         kind if isinstance(kind, str) else None,
     )
+
+
+@contextmanager
+def checks_as_the_asker(request: ApprovalRequest) -> Iterator[None]:
+    """Bind who asked for *request* for the checks that run right before its run.
+
+    Those checks build the preview and the card of the request again. An
+    operation that finds its target from its params looks the target up
+    there as it does in the run: as the one who asked, with the MCP profile
+    the request records (:data:`resume_requester_var`,
+    :func:`~meho_backplane.operations.secondary_target_policy.target_viewer`),
+    whoever runs the request. So a target outside that profile gets the
+    answer of a target that is gone, in the checks and in the run.
+    """
+    token = resume_requester_var.set(requester_of(request))
+    try:
+        yield
+    finally:
+        resume_requester_var.reset(token)
 
 
 def _with_caller_kind(
@@ -4536,7 +4615,35 @@ async def rehydrate_resume_target(
     credentials. A target that no longer resolves gives the
     ``target_gone_since_approval`` error code. This function only checks;
     it records nothing.
+
+    The target is looked at as the one who asked, with the MCP profile that
+    the request records for that session
+    (:func:`~meho_backplane.operations.secondary_target_policy.request_asker`),
+    whoever runs the request. A target outside that profile is answered like
+    a target that no longer resolves. A request with no readable record of
+    who asked does not run (``requester_record_missing``), also a request
+    with no target: its steps and its handler look at targets the same way.
     """
+    from meho_backplane.operations.approved_run_rights import REQUESTER_RECORD_MISSING
+    from meho_backplane.operations.secondary_target_policy import (
+        NO_ASKER_FOR_THE_TARGET,
+        hidden_from_asker,
+        request_asker,
+    )
+
+    asker = request_asker(request)
+    if asker is None:
+        _log().warning(
+            "approval_resume_asker_not_recorded",
+            approval_request_id=str(request.id),
+            op_id=request.op_id,
+            operator_sub=operator.sub,
+        )
+        why = (
+            f"approval request {request.id} did not run: {NO_ASKER_FOR_THE_TARGET}. "
+            "Ask again with a new request."
+        )
+        return None, result_denied(request.op_id, why, 0.0, reason_code=REQUESTER_RECORD_MISSING)
     if request.target_id is None:
         return None, None
 
@@ -4546,6 +4653,8 @@ async def rehydrate_resume_target(
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         resolved_target = await resolve_target_by_id(session, operator.tenant_id, request.target_id)
+    if resolved_target is not None and await hidden_from_asker(asker, resolved_target):
+        resolved_target = None
     if resolved_target is not None and target_changed_since_request(request, resolved_target):
         _log().warning(
             "approval_resume_target_changed",

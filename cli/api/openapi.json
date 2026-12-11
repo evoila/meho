@@ -2500,7 +2500,7 @@
           "policy"
         ],
         "summary": "Explain",
-        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the risk\nlevel of the operation, and the roles that may approve. No\naudit row for a call, no approval request, no call to an outside system.\nA caller who is not a tenant admin or a platform admin gets the answer\nwithout the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`).",
+        "description": "Why a call runs, waits or is denied, and who may approve it. Runs nothing.\n\nThe answer is today's answer (the policy gate, decide-only), the risk\nlevel of the operation, and the roles that may approve. No\naudit row for a call, no approval request, no call to an outside system.\nA caller who is not a tenant admin or a platform admin gets the answer\nwithout the policy's entries\n(:func:`~meho_backplane.policy.explain.without_policy`). A paired\nadd-on asks only for itself (``me``).",
         "operationId": "explain_api_v1_policy_explain_post",
         "parameters": [
           {
@@ -4663,7 +4663,7 @@
           "operations"
         ],
         "summary": "Get Operation Run Status",
-        "description": "Poll an async operation run's durable state by handle (the run id).\n\nReads the durable ``operation_run`` row, so it works after the request\nthat submitted the run has returned \u2014 the dropped-response-class fix: the\nfull result envelope is retrievable here even if the submit response was\nlost in transit. An unknown / cross-tenant handle is 404.\n\nWith ``wait_seconds`` the answer comes as soon as the run ends, or when\nthe time is up with the run still ``pending`` or ``running``. The wait\nholds no database connection.",
+        "description": "Poll an async operation run's durable state by handle (the run id).\n\nReads the durable ``operation_run`` row, so it works after the request\nthat submitted the run has returned \u2014 the dropped-response-class fix: the\nfull result envelope is retrievable here even if the submit response was\nlost in transit. An unknown / cross-tenant handle is 404. A paired\nadd-on reads only its own runs: another login's run is 404 too.\n\nWith ``wait_seconds`` the answer comes as soon as the run ends, or when\nthe time is up with the run still ``pending`` or ``running``. The wait\nholds no database connection.",
         "operationId": "get_operation_run_status_api_v1_operations_runs__handle__get",
         "parameters": [
           {
@@ -14710,7 +14710,7 @@
           "service-principal-run-approvals"
         ],
         "summary": "Show Run Approval",
-        "description": "Show one run approval; the add-on reads its status here while it waits.",
+        "description": "Show one run approval; the add-on reads its status here while it waits.\n\nA paired add-on reads only its own run approvals; another one is 404.",
         "operationId": "show_run_approval_api_v1_service_principals_run_approvals__run_approval_id__get",
         "parameters": [
           {
@@ -42540,6 +42540,12 @@
             "type": "integer",
             "minimum": 1.0,
             "title": "Addon Min Backplane Version"
+          },
+          "operations_access": {
+            "type": "boolean",
+            "title": "Operations Access",
+            "description": "True: the add-on may use operations (its login gets the Operator role). False (default): no operations; it sends its heartbeat and reads its events.",
+            "default": false
           }
         },
         "additionalProperties": false,
@@ -42572,6 +42578,11 @@
           "negotiated_contract_version": {
             "type": "integer",
             "title": "Negotiated Contract Version"
+          },
+          "access": {
+            "type": "string",
+            "title": "Access",
+            "description": "One plain line: what the operations choice means."
           }
         },
         "type": "object",
@@ -42580,7 +42591,8 @@
           "client_id",
           "client_secret",
           "backplane_contract_version",
-          "negotiated_contract_version"
+          "negotiated_contract_version",
+          "access"
         ],
         "title": "PairAddonResult",
         "description": "One-time pairing response carrying the add-on's fresh credentials.\n\n``client_secret`` is repr-hidden so it never lands in a log line or an\nexception render; it is serialised in the HTTP body once (the handshake\nresponse) and is unrecoverable afterwards."
@@ -42647,6 +42659,10 @@
             "type": "string",
             "title": "Created By Sub"
           },
+          "operations_access": {
+            "type": "boolean",
+            "title": "Operations Access"
+          },
           "paired_at": {
             "type": "string",
             "format": "date-time",
@@ -42675,6 +42691,7 @@
           "addon_contract_version",
           "addon_min_backplane_version",
           "created_by_sub",
+          "operations_access",
           "paired_at",
           "last_seen_at",
           "updated_at"

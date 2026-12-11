@@ -755,6 +755,7 @@ async def test_the_person_who_asked_clicks_and_the_record_is_checked(
                 "client_id": None,
                 "tenant_role": TenantRole.TENANT_ADMIN.value,
                 "act": None,
+                "mcp_profile": None,
             }
         await _change_requester_record(request_id, changed)
         await h.console_approve(client, key, request_id, sub="admin-a", platform_admin=False)

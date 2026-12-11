@@ -163,9 +163,13 @@ def _session_ctx() -> Any:
 
 def _requester(kind: PrincipalKind) -> Operator:
     requester = _Requester(tenant_id=_TENANT, sub="requester-1", act=None, subject=None)
-    return _requester_operator(
-        requester, {"tenant_role": "operator", "principal_kind": kind.value, "client_id": None}
-    )
+    record = {
+        "tenant_role": "operator",
+        "principal_kind": kind.value,
+        "client_id": None,
+        "mcp_profile": None,
+    }
+    return _requester_operator(requester, record)
 
 
 def _runner_item() -> Operator:

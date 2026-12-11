@@ -100,6 +100,7 @@ import structlog
 from fastapi import Depends, HTTPException, Request, status
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from meho_backplane.auth.addon_routes import reject_paired_addon_off_its_routes
 from meho_backplane.auth.caller_record import bind_request_caller
 from meho_backplane.auth.client_identity import bind_request_client
 from meho_backplane.auth.conventions_drift_login import reject_conventions_drift_only_elsewhere
@@ -609,6 +610,7 @@ async def _bind_operator(request: Request, operator: Operator) -> Operator:
     _reject_runner_outside_gateway(operator, request)
     _reject_kb_limited_login_elsewhere(operator, request)
     reject_conventions_drift_only_elsewhere(operator, request)
+    await reject_paired_addon_off_its_routes(operator, request)
     async with get_sessionmaker()() as session, session.begin():
         await ensure_tenant(operator.tenant_id, session)
         await note_machine_login(session, operator)

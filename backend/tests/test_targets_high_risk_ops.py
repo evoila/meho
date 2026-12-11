@@ -37,6 +37,7 @@ from __future__ import annotations
 import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
+from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -46,6 +47,9 @@ from sqlalchemy import select
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.registry import deregister_connector_v2, register_connector_v2
+from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
 from meho_backplane.connectors.targets.high_risk_ops import (
     MARK_CAN_BE_TAKEN_OFF,
     MARK_CHANGE,
@@ -58,7 +62,15 @@ from meho_backplane.connectors.targets.high_risk_ops import (
     UNMARK_CHANGE,
     register_targets_high_risk_operations,
 )
-from meho_backplane.connectors.targets.ops import TARGETS_REGISTRY_CONNECTOR_ID
+from meho_backplane.connectors.targets.ops import (
+    TARGETS_REGISTRY_CONNECTOR_ID,
+    TARGETS_REMOVE_OP_ID,
+    register_targets_registry_operations,
+)
+from meho_backplane.connectors.targets.update import (
+    TARGETS_UPDATE_OP_ID,
+    register_targets_update_operation,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     AgentPermission,
@@ -1128,6 +1140,275 @@ async def test_an_mcp_profile_without_the_connector_gets_the_answer_of_a_missing
     assert ran.status == "error", ran
     assert "no live target" in str(ran.extras.get("exception_message") or ran.error)
     assert await _mark_of(row.id) == (True, "admin")
+
+
+class _FenceConnector(Connector):
+    """A connector of the made-up product ``fence``; nothing is sent to it."""
+
+    product = "fence"
+    version = "1.0"
+
+    async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
+        raise NotImplementedError
+
+    async def probe(self, target: Any) -> ProbeResult:
+        raise NotImplementedError
+
+    async def execute(self, target: Any, op_id: str, params: dict[str, Any]) -> OperationResult:
+        raise NotImplementedError
+
+
+class _FenceRest(_FenceConnector):
+    impl_id = "fence-rest"
+
+
+class _FenceSoap(_FenceConnector):
+    impl_id = "fence-soap"
+
+
+@pytest.fixture
+def _two_fence_connectors(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """Two connectors of one product, and a profile that has only the first."""
+    connectors = ["targets-registry", "fence-rest"]
+    profiles = {_PROFILE: {"tools": "operate", "connectors": connectors, "read_only": False}}
+    monkeypatch.setenv("MCP_PROFILE_CONNECTOR_LISTS", "true")
+    monkeypatch.setenv("MCP_CONNECTOR_PROFILES", json.dumps(profiles))
+    get_settings.cache_clear()
+    for cls in (_FenceRest, _FenceSoap):
+        register_connector_v2(product="fence", version="1.0", impl_id=cls.impl_id, cls=cls)
+    yield
+    for cls in (_FenceRest, _FenceSoap):
+        deregister_connector_v2(product="fence", version="1.0", impl_id=cls.impl_id)
+
+
+def _without_ids(ran: Any, request_id: uuid.UUID, target_id: uuid.UUID) -> dict[str, Any]:
+    """The answer of a run, with the ids of the request, the target and the audit row cut out."""
+    answer = ran.model_dump(mode="json")
+    for key in ("audit_id", "duration_ms"):
+        answer.pop(key, None)
+    text = json.dumps(answer, sort_keys=True)
+    for value, name in ((request_id, "<request>"), (target_id, "<target>")):
+        text = text.replace(str(value), name)
+    shown: dict[str, Any] = json.loads(text)
+    return shown
+
+
+_OLD_NOTE = "the old note"
+
+
+def _in_profile_session(sub: str = "p-asker") -> Operator:
+    """A tenant Admin in an MCP session of the profile."""
+    return _admin(sub, web_session=False).model_copy(update={"mcp_tool_profile": _PROFILE})
+
+
+async def _approved_call_on(
+    op_id: str, name: str, change: str, *, previewed: bool = True, **params: Any
+) -> tuple[Any, TargetORM, uuid.UUID]:
+    """A call of *op_id* that a session of the profile asked for; *change* happens while it waits.
+
+    *previewed* sends the hash of a preview with the call, as a set of the
+    mark must. Gives the answer of the run, the target and the id of the
+    request.
+    """
+    row = await _seed(name, product="fence", notes=_OLD_NOTE)
+    await _set(row.id, "preferred_impl_id", "fence-rest")
+    asker = _in_profile_session()
+    if previewed:
+        request_id = await _park(asker, op_id, row.id, **params)
+    else:
+        call = await call_operation(asker, _args(op_id, row.id, **params))
+        assert call["status"] == "awaiting_approval", call
+        request_id = uuid.UUID(str(call["extras"]["approval_request_id"]))
+    if change == "outside the profile":
+        await _set(row.id, "preferred_impl_id", "fence-soap")
+    elif change == "deleted":
+        await _set(row.id, "deleted_at", datetime.now(UTC))
+    return await _approve(request_id, _admin("p-approver")), row, request_id
+
+
+async def _approved_set_on(name: str, change: str) -> tuple[Any, TargetORM, uuid.UUID]:
+    """A set of the mark that a session of the profile asked for (:func:`_approved_call_on`)."""
+    return await _approved_call_on(_MARK, name, change)
+
+
+async def test_an_approved_set_on_a_target_inside_the_profile_of_the_one_who_asked_runs(
+    _two_fence_connectors: None,
+) -> None:
+    """The control: a person in the web console runs the request, and the target is marked."""
+    ran, row, _ = await _approved_set_on("profile-control", "none")
+
+    assert ran.status == "ok", ran
+    assert (await _row(row.id)).high_risk is True
+
+
+async def test_a_target_outside_the_profile_and_a_deleted_target_give_the_same_answer(
+    _two_fence_connectors: None,
+) -> None:
+    """Every lookup of the approved run is the asker's, also the ones before the handler.
+
+    The preferred connector of one target moves outside the profile of the
+    one who asked while the request waits; another target is deleted. A
+    person in the web console approves both. The two answers are the same,
+    and neither target gets the mark.
+    """
+    hidden, hidden_row, hidden_request = await _approved_set_on(
+        "profile-hidden", "outside the profile"
+    )
+    gone, gone_row, gone_request = await _approved_set_on("profile-gone", "deleted")
+
+    assert hidden.status != "ok", hidden
+    assert _without_ids(hidden, hidden_request, hidden_row.id) == _without_ids(
+        gone, gone_request, gone_row.id
+    )
+    assert hidden_row.name not in json.dumps(hidden.model_dump(mode="json"))
+    assert (await _row(hidden_row.id)).high_risk is False
+
+
+# ---------------------------------------------------------------------------
+# The other operations that find their target from their params
+# ---------------------------------------------------------------------------
+
+
+@pytest_asyncio.fixture
+async def _update_and_remove(_two_fence_connectors: None) -> None:
+    """``targets.update`` and ``targets.remove``, next to the two fence connectors."""
+    service = AsyncMock()
+    service.encode_one.return_value = [0.1] * 384
+    service.encode.return_value = [[0.1] * 384]
+    service.dimension = 384
+    await register_targets_update_operation(embedding_service=service)
+    await register_targets_registry_operations(embedding_service=service)
+
+
+_NEW_NOTE = "a new note"
+_FOUND_FROM_PARAMS = pytest.mark.parametrize(
+    ("op_id", "params"),
+    [(TARGETS_UPDATE_OP_ID, {"notes": _NEW_NOTE}), (TARGETS_REMOVE_OP_ID, {})],
+    ids=["update", "remove"],
+)
+_PREVIEWED = pytest.mark.parametrize(
+    "previewed", [False, True], ids=["no-preview-hash", "with-preview-hash"]
+)
+
+
+async def _unchanged(row: TargetORM) -> bool:
+    """True when the stored target has its old note and is not removed."""
+    stored = await _row(row.id)
+    return stored.notes == _OLD_NOTE and stored.deleted_at is None
+
+
+@_FOUND_FROM_PARAMS
+@_PREVIEWED
+@pytest.mark.usefixtures("_update_and_remove")
+async def test_an_approved_change_leaves_a_target_outside_the_askers_profile_as_it_is(
+    op_id: str, params: dict[str, Any], previewed: bool
+) -> None:
+    """The target moves outside the profile while the request waits; a person approves.
+
+    The run answers as for a deleted target, and the row is unchanged.
+    """
+    name = f"moved-{op_id}-{previewed}"
+    hidden, hidden_row, hidden_request = await _approved_call_on(
+        op_id, name, "outside the profile", previewed=previewed, **params
+    )
+    gone, gone_row, gone_request = await _approved_call_on(
+        op_id, f"gone-{op_id}-{previewed}", "deleted", previewed=previewed, **params
+    )
+
+    assert await _unchanged(hidden_row), hidden
+    assert _without_ids(hidden, hidden_request, hidden_row.id) == _without_ids(
+        gone, gone_request, gone_row.id
+    )
+    assert name not in json.dumps(hidden.model_dump(mode="json"))
+
+
+@_FOUND_FROM_PARAMS
+@_PREVIEWED
+@pytest.mark.usefixtures("_update_and_remove")
+async def test_an_approved_change_runs_on_a_target_inside_the_askers_profile(
+    op_id: str, params: dict[str, Any], previewed: bool
+) -> None:
+    """The control: with no change of the target, the approved call changes the row."""
+    ran, row, _ = await _approved_call_on(
+        op_id, f"kept-{op_id}-{previewed}", "none", previewed=previewed, **params
+    )
+
+    assert ran.status == "ok", ran
+    stored = await _row(row.id)
+    if op_id == TARGETS_UPDATE_OP_ID:
+        assert stored.notes == _NEW_NOTE
+    else:
+        assert stored.deleted_at is not None
+
+
+@_FOUND_FROM_PARAMS
+@pytest.mark.usefixtures("_update_and_remove")
+async def test_the_preview_shows_no_target_outside_the_profile_of_the_session(
+    op_id: str, params: dict[str, Any]
+) -> None:
+    """A session of the profile gets the preview of an id that names no target."""
+    row = await _seed(f"outside-{op_id}", product="fence", notes=_OLD_NOTE)
+    await _set(row.id, "preferred_impl_id", "fence-soap")
+    limited = _in_profile_session()
+
+    seen = await preview_operation(_admin(), _args(op_id, row.id, **params))
+    preview = await preview_operation(limited, _args(op_id, row.id, **params))
+    no_target = await preview_operation(limited, _args(op_id, uuid.uuid4(), **params))
+
+    assert row.name in json.dumps(seen)
+    assert row.name not in json.dumps(preview)
+    assert row.host not in json.dumps(preview)
+    assert _shown(preview)["target"] is None
+    assert _shown(preview) == _shown(no_target)
+
+
+def _with_one_target_id(answer: Any, target_id: uuid.UUID) -> dict[str, Any]:
+    """The answer of a run, with the id of its target and the fields of the one run cut out."""
+    shown = answer.model_dump(mode="json")
+    for key in ("audit_id", "duration_ms"):
+        shown.pop(key, None)
+    text = json.dumps(shown, sort_keys=True).replace(str(target_id), "<target>")
+    cut: dict[str, Any] = json.loads(text)
+    return cut
+
+
+@_FOUND_FROM_PARAMS
+@pytest.mark.usefixtures("_update_and_remove")
+async def test_a_hosted_agent_sees_and_changes_no_target_outside_its_connector_list(
+    op_id: str, params: dict[str, Any]
+) -> None:
+    """A hosted agent that may use only the target registry, in a session with no MCP profile.
+
+    For the id of a target of another connector, the preview and the run
+    are those of an id that names no target. Nothing of the target is
+    shown, and the row is unchanged.
+    """
+    row = await _seed(f"listed-out-{op_id}", product="fence", notes=_OLD_NOTE)
+    await _set(row.id, "preferred_impl_id", "fence-rest")
+    agent = _agent(TenantRole.TENANT_ADMIN)
+    assert agent.mcp_tool_profile is None
+    await give_known_person(agent)
+    args, no_id = _args(op_id, row.id, **params), uuid.uuid4()
+
+    seen = await preview_operation(agent, args)
+    with connector_limit(_REGISTRY_ONLY):
+        preview = await preview_operation(agent, args)
+        no_target = await preview_operation(agent, _args(op_id, no_id, **params))
+        ran = await _run_approved(agent, op_id, row.id, **params)
+        no_target_ran = await _run_approved(agent, op_id, no_id, **params)
+
+    # Without the list the agent sees the target.
+    assert row.name in json.dumps(seen)
+    assert row.host in json.dumps(seen)
+    # With it: the preview of an id with no target, with no name and no host.
+    assert _shown(preview)["target"] is None
+    assert _shown(preview) == _shown(no_target)
+    for value in (row.name, row.host):
+        assert value not in json.dumps(preview)
+        assert value not in json.dumps(ran.model_dump(mode="json"))
+    # The run: the answer for an id with no target, and the row as it was.
+    assert _with_one_target_id(ran, row.id) == _with_one_target_id(no_target_ran, no_id)
+    assert await _unchanged(row)
 
 
 # ---------------------------------------------------------------------------

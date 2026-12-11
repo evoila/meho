@@ -1038,6 +1038,16 @@ and each register path says so and names the probe:
   target (`targets_probe_preflight`, through `requester_policy_preflight`),
   and the approved run checks the requester again. A deny for the target
   added while the request waited still stops it; nothing is stored then.
+  The approved run reads the saved record of who asked also when that
+  person approves the own request.
+- **The view of the caller.** The handler and the check when the call
+  starts to wait find the target as the caller may see it (`_seen_target`,
+  through `seen_by_caller`). A hosted agent with a connector list sees only
+  the targets of those connectors, and an MCP session with a profile only
+  the targets of the profile's connectors. In the run of an approved
+  request the profile is the one of the session that asked, whoever runs
+  the request. A target outside that view gets the `no_target` answer of a
+  name with no target: no probe is sent and nothing is stored.
 - **Result.** `{target_id, name, vendor, product, version, build, edition,
   reachable, probed_at, probe_method}`. The connector's `extras` are not in
   the result. An unreachable system that the connector reports as

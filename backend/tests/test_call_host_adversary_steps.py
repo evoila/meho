@@ -374,7 +374,7 @@ async def test_a_parent_record_that_points_at_the_step_target_never_runs(
 
 def _preview_of(params: dict[str, Any]) -> dict[str, Any]:
     """A preview of the step that names its params, so it depends on them."""
-    from meho_backplane.operations._request_preview import compute_preview_hash
+    import meho_backplane.operations._request_preview as preview_module
 
     envelope: dict[str, Any] = {
         "status": "ok",
@@ -383,7 +383,7 @@ def _preview_of(params: dict[str, Any]) -> dict[str, Any]:
         "query": {},
         "redacted_body": None,
     }
-    envelope["preview_hash"] = compute_preview_hash(envelope)
+    envelope["preview_hash"] = preview_module.compute_preview_hash(envelope)
     return envelope
 
 
@@ -501,3 +501,108 @@ async def test_a_hidden_target_answers_like_a_gone_target(
     await _store_profile(own.id, _HIDE)
     await _go(path, service, call, waiting, own)
     assert hosts == [], hosts
+
+
+async def _set_own_record(request_id: uuid.UUID, field: str, value: Any) -> None:
+    """Change one field of the step's own record: its target id, its hash or its call record."""
+    async with get_sessionmaker()() as s, s.begin():
+        row = await s.get(ApprovalRequest, request_id)
+        assert row is not None
+        if field == "call_target":
+            effect = dict(row.proposed_effect or {})
+            effect["call_target"] = value
+            row.proposed_effect = effect
+            flag_modified(row, "proposed_effect")
+        else:
+            setattr(row, field, value)
+
+
+def _code(answer: Any) -> Any:
+    if isinstance(answer, dict):
+        return (answer.get("extras") or {}).get("error_code")
+    return (getattr(answer, "extras", None) or {}).get("error_code")
+
+
+# --- A step of an approved run: the step's own record and its parent's ---
+
+
+_STEP_PATHS = pytest.mark.parametrize("path", ["wait", "console"])
+
+
+@_STEP_PATHS
+@pytest.mark.parametrize(
+    "change",
+    [
+        "no-hash",
+        {"hash": None},
+        {"hash": 5},
+        {"hash": ""},
+        {"id": None},
+        {"id": 5},
+        {"fqdn": 5},
+        {"fqdn": ""},
+    ],
+)
+async def test_a_broken_parent_record_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    path: str,
+    change: Any,
+) -> None:
+    service, call, waiting, own = await _waiting(
+        monkeypatch, session, stub_embedding_service, step_on="box-b"
+    )
+    if change == "no-hash":
+        async with get_sessionmaker()() as s, s.begin():
+            row = await s.get(ApprovalRequest, own.id)
+            assert row is not None and isinstance(row.resume_parent, dict)
+            parent = dict(row.resume_parent)
+            target = dict(parent["target"])
+            target.pop("hash")
+            parent["target"] = target
+            row.resume_parent = parent
+            flag_modified(row, "resume_parent")
+    else:
+        await _set_parent_record(own.id, change)
+    answer = await _go(path, service, call, waiting, own)
+    assert hosts == [], hosts
+    assert _code(answer) == "target_not_recorded", answer
+
+
+@_STEP_PATHS
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [("target_hash", None), ("target_id", None), ("target_hash", ""), ("call_target", {})],
+    ids=["id-without-hash", "hash-without-id", "empty-hash", "call-target-empty"],
+)
+async def test_a_broken_record_of_the_step_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    path: str,
+    field: str,
+    value: Any,
+) -> None:
+    service, call, waiting, own = await _waiting(
+        monkeypatch, session, stub_embedding_service, step_on="box-b"
+    )
+    await _set_own_record(own.id, field, value)
+    answer = await _go(path, service, call, waiting, own)
+    assert hosts == [], hosts
+    assert _code(answer) == "target_not_recorded", answer
+
+
+@_STEP_PATHS
+async def test_a_complete_step_record_still_runs(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    path: str,
+) -> None:
+    service, call, waiting, own = await _waiting(
+        monkeypatch, session, stub_embedding_service, step_on="box-b"
+    )
+    await _go(path, service, call, waiting, own)
+    assert ("step", _B_STORED) in hosts, hosts
+    assert ("parent", _H) in hosts, hosts

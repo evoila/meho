@@ -267,6 +267,8 @@ async def test_approved_resume_is_refused_when_the_stop_comes_during_the_target_
         reveal_secret=False,
         tenant_id=_TENANT,
         resume_parent=None,
+        target_id=None,
+        target_hash=None,
         proposed_effect={"call_target": {"fqdn": None}},
     )
 
@@ -293,6 +295,8 @@ async def test_agent_approved_resume_is_refused_when_the_stop_comes_during_the_t
         params={},
         execution_handle=None,
         resume_parent=None,
+        target_id=None,
+        target_hash=None,
         proposed_effect={"call_target": {"fqdn": None}},
     )
 

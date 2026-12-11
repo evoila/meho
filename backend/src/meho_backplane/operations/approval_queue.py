@@ -192,15 +192,16 @@ from meho_backplane.operations.approval_parent_check import (
     row_parent,
 )
 from meho_backplane.operations.approval_resume_checks import (
+    BROKEN,
     CALL_TARGET_KEY,
+    RecordedTarget,
     apply_recorded_host,
-    call_target_record_ok,
     named_host,
-    parent_target_record_ok,
     park_time_target_hash,
     preview_changed_since_request,
+    recorded_parent_target,
+    recorded_request_target,
     target_changed_since_record,
-    target_changed_since_request,
 )
 from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
@@ -1552,7 +1553,8 @@ async def _find_same_call_pending_request(
     (:class:`_Asker`). The approval checks read only the kind and the list
     stored on the request. The acting agent (*principal_act*, ``None`` for a
     direct call) must be the same too, and so must the per-call host the
-    call named for its target (:func:`_asked_for_host`).
+    call named for its target, read from a record of an allowed shape
+    (:func:`_asked_for_target`).
     """
     stmt = (
         select(ApprovalRequest)
@@ -1583,7 +1585,7 @@ async def _find_same_call_pending_request(
             and params_hash_matches(params, existing.params_hash)
             and existing.preview_hash == preview_hash
             and existing.work_ref == work_ref_var.get()
-            and _asked_for_host(existing, call_host)
+            and _asked_for_target(existing, target_id, call_host)
             and asker.asked(existing)
             and not _is_overdue_pending(existing)
             # A request whose card cannot run now is not given out again.
@@ -1635,10 +1637,18 @@ def _reuse_idempotent_request(
     return existing
 
 
-def _asked_for_host(existing: ApprovalRequest, call_host: str | None) -> bool:
-    """True when *existing* records the per-call host *call_host* (``None``: no host named)."""
-    record = (existing.proposed_effect or {}).get(CALL_TARGET_KEY)
-    return call_target_record_ok(record) and record["fqdn"] == call_host
+def _asked_for_target(
+    existing: ApprovalRequest, target_id: uuid.UUID | None, call_host: str | None
+) -> bool:
+    """True when the target record of *existing* names *target_id* and the host *call_host*.
+
+    Read through :func:`~meho_backplane.operations.approval_resume_checks.recorded_target`:
+    a broken record is never given back to a call.
+    """
+    record = recorded_request_target(existing)
+    if record is None:
+        return target_id is None and call_host is None
+    return record is not BROKEN and (record.id, record.fqdn) == (target_id, call_host)
 
 
 def _is_same_keyed_call(
@@ -1654,13 +1664,13 @@ def _is_same_keyed_call(
     """True when *existing* was asked for this call: what a retry key compares.
 
     The same operation, connector, target, params (:func:`params_hash_matches`),
-    ``preview_hash``, ``work_ref`` and per-call host (:func:`_asked_for_host`).
+    ``preview_hash``, ``work_ref`` and per-call host; the target and the
+    host from a record of an allowed shape (:func:`_asked_for_target`).
     """
     return (
-        _asked_for_host(existing, call_host)
+        _asked_for_target(existing, target_id, call_host)
         and existing.op_id == op_id
         and existing.connector_id == connector_id
-        and existing.target_id == target_id
         and params_hash_matches(params, existing.params_hash)
         and existing.preview_hash == preview_hash
         and existing.work_ref == work_ref_var.get()
@@ -4640,11 +4650,12 @@ async def _dispatch_resume_with_bound_context(
 async def rehydrate_resume_target(
     operator: Operator,
     request: ApprovalRequest,
+    record: RecordedTarget | None,
 ) -> tuple[Any, Any]:
-    """Re-load the stored target by id for a resume re-dispatch (G11.7-T1 #1401).
+    """Re-load the recorded target *record* by id for a resume re-dispatch (G11.7-T1 #1401).
 
     Returns ``(resolved_target, None)`` on success — ``resolved_target``
-    is ``None`` for a tenant-wide op (no ``target_id`` pinned) and the
+    is ``None`` for a tenant-wide op (*record* is ``None``) and the
     live :class:`Target` otherwise. Returns ``(None, denied_result)`` when
     a concrete ``target_id`` was pinned at request time but no live target
     resolves it now (soft-deleted / revoked between request and approval,
@@ -4663,7 +4674,7 @@ async def rehydrate_resume_target(
     request waited can never receive the approved write.
 
     A target whose connection settings changed since the request was made
-    (``request.target_hash``, see
+    (the hash of *record*, see
     :mod:`meho_backplane.operations.approval_resume_checks`) is refused the
     same way, with the ``target_changed_since_approval`` error code: the
     approval covers the target as the person saw it, not a new host or new
@@ -4699,7 +4710,7 @@ async def rehydrate_resume_target(
             "Ask again with a new request."
         )
         return None, result_denied(request.op_id, why, 0.0, reason_code=REQUESTER_RECORD_MISSING)
-    if request.target_id is None:
+    if record is None:
         return None, None
 
     from meho_backplane.db.engine import get_sessionmaker
@@ -4707,22 +4718,21 @@ async def rehydrate_resume_target(
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        resolved_target = await resolve_target_by_id(session, operator.tenant_id, request.target_id)
+        resolved_target = await resolve_target_by_id(session, operator.tenant_id, record.id)
     if resolved_target is not None and await hidden_from_asker(asker, resolved_target):
         resolved_target = None
-    record = (request.proposed_effect or {}).get(CALL_TARGET_KEY)
-    apply_recorded_host(resolved_target, record.get("fqdn") if isinstance(record, dict) else None)
-    if resolved_target is not None and target_changed_since_request(request, resolved_target):
+    apply_recorded_host(resolved_target, record.fqdn)
+    if resolved_target is not None and target_changed_since_record(resolved_target, record):
         _log().warning(
             "approval_resume_target_changed",
             approval_request_id=str(request.id),
             op_id=request.op_id,
             connector_id=request.connector_id,
-            target_id=str(request.target_id),
+            target_id=str(record.id),
             operator_sub=operator.sub,
         )
         return None, result_target_changed_since_approval(
-            request.op_id, approval_request_id=request.id, target_id=request.target_id
+            request.op_id, approval_request_id=request.id, target_id=record.id
         )
     if resolved_target is not None:
         return resolved_target, None
@@ -4732,11 +4742,11 @@ async def rehydrate_resume_target(
         approval_request_id=str(request.id),
         op_id=request.op_id,
         connector_id=request.connector_id,
-        target_id=str(request.target_id),
+        target_id=str(record.id),
         operator_sub=operator.sub,
     )
     return None, result_target_gone_since_approval(
-        request.op_id, approval_request_id=request.id, target_id=request.target_id
+        request.op_id, approval_request_id=request.id, target_id=record.id
     )
 
 
@@ -4764,29 +4774,24 @@ async def rehydrate_run_target(
     """The targets of an approved run, or the refusal of the run.
 
     The one rule of a target record
-    (:mod:`~meho_backplane.operations.approval_resume_checks`): a request
-    whose record of its target and its per-call host is missing or not of
-    its shape (:func:`~meho_backplane.operations.approval_resume_checks.call_target_record_ok`;
-    for a step also the parent's ``target``,
-    :func:`~meho_backplane.operations.approval_resume_checks.parent_target_record_ok`)
-    is refused with ``target_not_recorded``: the requester sends a new
-    request. The request's own target is loaded and checked against its
-    own record (:func:`rehydrate_resume_target`). A step's parent is loaded
-    by its own recorded id, gets its own recorded host only when its call
-    named one, and must have the recorded hash; else the run is refused the
-    same way. A parent recorded with no target runs with no target.
+    (:func:`~meho_backplane.operations.approval_resume_checks.recorded_target`):
+    a request whose record of its own target, or for a step of its parent's
+    ``target``, is of neither allowed shape is refused with
+    ``target_not_recorded``: the requester sends a new request. The
+    request's own target is loaded and checked against its own record
+    (:func:`rehydrate_resume_target`). A step's parent is loaded by its own
+    recorded id, gets its own recorded host only when its call named one,
+    and must have the recorded hash; else the run is refused the same way.
+    A parent recorded with no target runs with no target.
     """
     parent = request.resume_parent
-    record: object = parent.get("target", _NO_RECORD) if parent is not None else None
-    # A request on a target always records the hash of that target.
-    no_hash = request.target_id is not None and not request.target_hash
-    if (
-        no_hash
-        or not call_target_record_ok((request.proposed_effect or {}).get(CALL_TARGET_KEY))
-        or not parent_target_record_ok(record)
-    ):
+    own_record = recorded_request_target(request)
+    record = (
+        recorded_parent_target(parent.get("target", _NO_RECORD)) if parent is not None else None
+    )
+    if own_record is BROKEN or record is BROKEN:
         return None, result_target_not_recorded(request.op_id, approval_request_id=request.id)
-    own, denied = await rehydrate_resume_target(operator, request)
+    own, denied = await rehydrate_resume_target(operator, request, own_record)
     if denied is not None:
         return None, denied
     if parent is None:
@@ -4801,7 +4806,7 @@ async def rehydrate_run_target(
     )
     from meho_backplane.targets.resolver import resolve_target_by_id
 
-    parent_id = uuid.UUID(record["id"])
+    parent_id = record.id
     async with get_sessionmaker()() as session:
         parent_target = await resolve_target_by_id(session, operator.tenant_id, parent_id)
     # The parent's target is looked at as the one who asked, as the request's
@@ -4815,7 +4820,7 @@ async def rehydrate_run_target(
         return None, result_target_gone_since_approval(
             request.op_id, approval_request_id=request.id, target_id=parent_id
         )
-    apply_recorded_host(parent_target, record["fqdn"])
+    apply_recorded_host(parent_target, record.fqdn)
     if target_changed_since_record(parent_target, record):
         return None, result_target_changed_since_approval(
             request.op_id, approval_request_id=request.id, target_id=parent_id

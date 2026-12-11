@@ -631,6 +631,52 @@ async def test_rerun_checks_the_target_settings_again(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case", ["id-without-hash", "hash-without-id", "host-without-target", "target-deleted"]
+)
+async def test_rerun_of_a_broken_target_record_runs_nothing(
+    fake_dispatch: _FakeDispatch, case: str
+) -> None:
+    """A record of neither allowed shape is refused; a deleted target is gone, never no target."""
+    from meho_backplane.db.models import Target
+    from meho_backplane.operations.approval_resume_checks import target_hash_of
+
+    request_id = await _park_failed()
+    async with get_sessionmaker()() as s:
+        row = await get_request(s, tenant_id=_TENANT_ID, request_id=request_id)
+        if case == "host-without-target":
+            row.proposed_effect = {
+                **(row.proposed_effect or {}),
+                "call_target": {"fqdn": "one.invalid"},
+            }
+        else:
+            target = Target(
+                id=uuid.uuid4(),
+                tenant_id=_TENANT_ID,
+                name=f"vc-{case}",
+                product="vmware",
+                host="first.invalid",
+                aliases=[],
+            )
+            s.add(target)
+            await s.flush()
+            row.target_id = None if case == "hash-without-id" else target.id
+            row.target_hash = None if case == "id-without-hash" else target_hash_of(target)
+            if case == "target-deleted":
+                target.deleted_at = datetime.now(UTC)
+        await s.commit()
+
+    with pytest.raises(RerunNeedsNewApprovalError) as exc_info:
+        await rerun_failed_request(operator=_operator(), request_id=request_id)
+
+    reason = (
+        RerunRefusal.TARGET_GONE if case == "target-deleted" else RerunRefusal.TARGET_NOT_RECORDED
+    )
+    assert exc_info.value.reason is reason
+    await _assert_refused_and_nothing_ran(request_id, fake_dispatch, reason.value)
+
+
+@pytest.mark.asyncio
 async def test_credential_write_needs_the_params_sent_again(
     fake_dispatch: _FakeDispatch,
 ) -> None:

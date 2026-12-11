@@ -717,6 +717,133 @@ async def test_agent_resume_of_tenant_wide_request_has_no_target(
 
 
 # ---------------------------------------------------------------------------
+# The two shapes of a target record
+# ---------------------------------------------------------------------------
+
+#: Records of neither allowed shape, as a row changed outside MEHO holds them.
+_BROKEN_RECORDS = ["id-without-hash", "hash-without-id", "host-without-target"]
+
+
+async def _write_row(request_id: uuid.UUID, **fields: Any) -> ApprovalRequest:
+    """Write *fields* straight into the stored request; return it as stored."""
+    async with get_sessionmaker()() as s:
+        row = await s.get(ApprovalRequest, request_id)
+        assert row is not None
+        for key, value in fields.items():
+            setattr(row, key, value)
+        await s.commit()
+    return await _row(request_id)
+
+
+async def _broken_record(case: str) -> ApprovalRequest:
+    """An approved request whose target record is the broken *case*."""
+    if case == "host-without-target":
+        request = await _park_approved(None)
+        effect = {**(request.proposed_effect or {}), "call_target": {"fqdn": "one.invalid"}}
+        return await _write_row(request.id, proposed_effect=effect)
+    request = await _park_approved(await _persist_target(f"vc-{case}"))
+    if case == "id-without-hash":
+        return await _write_row(request.id, target_hash=None)
+    return await _write_row(request.id, target_id=None)
+
+
+@pytest.mark.parametrize("case", _BROKEN_RECORDS)
+async def test_operator_resume_of_a_broken_target_record_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    request = await _broken_record(case)
+    calls = _spy_dispatch(monkeypatch)
+
+    result = await resume_dispatch_after_approval(
+        operator=_operator("op-approver"), request=request
+    )
+
+    assert calls == [], "the vendor must get no call"
+    assert result.status == "denied"
+    assert (result.extras or {})["error_code"] == "target_not_recorded"
+    stored = await _row(request.id)
+    assert stored.resumed_at is not None, "the request can never run later"
+    assert stored.resume_result is not None
+    assert stored.resume_result["extras"]["error_code"] == "target_not_recorded"
+
+
+@pytest.mark.parametrize("case", _BROKEN_RECORDS)
+async def test_agent_wait_on_a_broken_target_record_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    request = await _broken_record(case)
+    seen = _spy_agent_dispatch(monkeypatch)
+
+    resumed = await _agent_resume(request, f"vc-{case}")
+
+    assert seen == [], "the vendor must get no call"
+    assert resumed["status"] == "denied"
+    assert resumed["extras"]["error_code"] == "target_not_recorded"
+
+
+async def _with_levels(request: ApprovalRequest) -> ApprovalRequest:
+    """*request* with the levels of its card, so the final check reaches the target."""
+    levels = {"safety_level": "caution", "registered_level": "caution"}
+    return await _write_row(
+        request.id, proposed_effect={**(request.proposed_effect or {}), **levels}
+    )
+
+
+async def _final_check(request: ApprovalRequest, target: Any) -> str | None:
+    """The code of the final check of the approved call on *target*; ``None``: it goes ahead."""
+    from meho_backplane.operations.approved_run_rights import (
+        CallUnderApproval,
+        bind_approved_run,
+        may_go_ahead,
+    )
+
+    call = CallUnderApproval(
+        connector_id=_CONNECTOR_ID,
+        op_id=_OP_ID,
+        target=target,
+        params=dict(_PARAMS),
+        row_level="caution",
+        level="caution",
+        approved_call=True,
+    )
+    with bind_approved_run(request):
+        stop = await may_go_ahead(call)
+    return None if stop is None else stop.code
+
+
+async def _stored_target(target_id: uuid.UUID) -> TargetORM:
+    async with get_sessionmaker()() as s:
+        target = await s.get(TargetORM, target_id)
+        assert target is not None
+        return target
+
+
+async def test_the_final_check_refuses_a_call_of_the_other_shape() -> None:
+    """A call with a target against no target, and a call with none against a target."""
+    target_id = await _persist_target("vc-final-check")
+    target = await _stored_target(target_id)
+    on_target = await _with_levels(await _park_approved(target_id))
+    no_target = await _with_levels(await _park_approved(None))
+
+    assert await _final_check(no_target, target) == "not_the_approved_call"
+    assert await _final_check(on_target, None) == "not_the_approved_call"
+    # The call of each record's own shape passes the target compare.
+    assert await _final_check(no_target, None) != "not_the_approved_call"
+    assert await _final_check(on_target, target) != "not_the_approved_call"
+
+
+async def test_the_final_check_refuses_a_hash_without_an_id() -> None:
+    """A record with its id cleared and its hash kept covers no call, with or without a target."""
+    target_id = await _persist_target("vc-final-cleared")
+    target = await _stored_target(target_id)
+    request = await _with_levels(await _park_approved(target_id))
+    cleared = await _write_row(request.id, target_id=None)
+
+    assert await _final_check(cleared, None) == "not_the_approved_call"
+    assert await _final_check(cleared, target) == "not_the_approved_call"
+
+
+# ---------------------------------------------------------------------------
 # The preview
 # ---------------------------------------------------------------------------
 

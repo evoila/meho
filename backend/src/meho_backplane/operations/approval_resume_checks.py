@@ -29,9 +29,8 @@ and the compare of the call itself in
 :func:`~meho_backplane.operations.approved_run_rights.may_go_ahead`). A
 step uses its own record, and its parent its own. When the call named no
 host, the stored host at the run is compared, so a changed stored host is
-refused. A record that is missing or not of this shape
-(:func:`call_target_record_ok`, :func:`parent_target_record_ok`) does
-not run.
+refused. Every reader of a record reads it through :func:`recorded_target`,
+and a record that is missing or not of this shape does not run.
 * :func:`preview_changed_since_request` builds the preview again and
   compares its hash with the one the request stored.
 * :func:`~meho_backplane.operations.approval_object_check.object_changed_since_request`
@@ -50,7 +49,9 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final, TypeGuard
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard
 
 from sqlalchemy import select
 
@@ -62,17 +63,21 @@ if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
 
 __all__ = [
+    "BROKEN",
     "CALL_TARGET_KEY",
     "TARGET_HASH_FIELDS",
+    "RecordedTarget",
+    "TargetShape",
     "apply_recorded_host",
     "call_target_record_ok",
     "compute_target_hash",
     "named_host",
-    "parent_target_record_ok",
     "park_time_target_hash",
     "preview_changed_since_request",
+    "recorded_parent_target",
+    "recorded_request_target",
+    "recorded_target",
     "target_changed_since_record",
-    "target_changed_since_request",
     "target_hash_of",
     "target_record",
 ]
@@ -140,32 +145,62 @@ def call_target_record_ok(record: Any) -> TypeGuard[Mapping[str, Any]]:
     return isinstance(record, Mapping) and set(record) == {"fqdn"} and _host_or_none(record["fqdn"])
 
 
-def parent_target_record_ok(record: Any) -> TypeGuard[Mapping[str, Any] | None]:
-    """True for ``None`` (a parent with no target) or exactly ``{"id", "fqdn", "hash"}``.
+@dataclass(frozen=True)
+class RecordedTarget:
+    """The target a record names: its id, the host its call named or ``None``, and its hash."""
 
-    The id is the text of a UUID and the hash is not empty.
+    id: uuid.UUID
+    fqdn: str | None
+    hash: str
+
+
+class _Broken(Enum):
+    BROKEN = "broken"
+
+
+#: A record of neither allowed shape: the run is refused with ``target_not_recorded``.
+BROKEN: Final = _Broken.BROKEN
+
+#: A record read by :func:`recorded_target`: no target, a target, or broken.
+type TargetShape = RecordedTarget | Literal[_Broken.BROKEN] | None
+
+
+def recorded_target(target_id: Any, target_hash: Any, call_target: Any) -> TargetShape:
+    """The one reading of a target record; every reader of a target id or hash uses it.
+
+    A record has exactly two allowed shapes. ``None``: no target, so no id,
+    no hash, and a *call_target* of ``{"fqdn": None}``. A
+    :class:`RecordedTarget`: an id, a hash that is not empty, and a
+    *call_target* of exactly ``{"fqdn": host or None}``. Every other
+    combination is :data:`BROKEN`, and nothing runs. No product path writes
+    a broken record; the rule is for a row changed outside MEHO.
     """
-    if record is None:
-        return True
-    return (
-        isinstance(record, Mapping)
-        and set(record) == {"id", "fqdn", "hash"}
-        and _is_uuid(record["id"])
-        and isinstance(record["hash"], str)
-        and bool(record["hash"])
-        and _host_or_none(record["fqdn"])
-    )
-
-
-def _is_uuid(value: Any) -> bool:
-    """True for the text of a UUID."""
-    if not isinstance(value, str):
-        return False
+    if not call_target_record_ok(call_target):
+        return BROKEN
+    if target_id is None and target_hash is None and call_target["fqdn"] is None:
+        return None
     try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True
+        record_id = target_id if isinstance(target_id, uuid.UUID) else uuid.UUID(target_id)
+    except (TypeError, ValueError, AttributeError):
+        return BROKEN
+    if not isinstance(target_hash, str) or not target_hash:
+        return BROKEN
+    return RecordedTarget(record_id, call_target["fqdn"], target_hash)
+
+
+def recorded_request_target(request: ApprovalRequest) -> TargetShape:
+    """The target record of *request*'s own call (:func:`recorded_target`)."""
+    call_target = (request.proposed_effect or {}).get(CALL_TARGET_KEY)
+    return recorded_target(request.target_id, request.target_hash, call_target)
+
+
+def recorded_parent_target(record: Any) -> TargetShape:
+    """A step's record of its parent's target: ``None``, or exactly ``{"id", "fqdn", "hash"}``."""
+    if record is None:
+        return None
+    if not isinstance(record, Mapping) or set(record) != {"id", "fqdn", "hash"}:
+        return BROKEN
+    return recorded_target(record["id"], record["hash"], {"fqdn": record["fqdn"]}) or BROKEN
 
 
 async def park_time_target_hash(
@@ -218,20 +253,9 @@ def target_record(target: Any) -> dict[str, Any] | None:
     return {"id": str(target.id), "fqdn": named_host(target), "hash": target_hash_of(target)}
 
 
-def target_changed_since_record(target: Any, record: Mapping[str, Any]) -> bool:
+def target_changed_since_record(target: Any, record: RecordedTarget) -> bool:
     """True when *target*, with its recorded host, no longer has the hash of *record*."""
-    return compute_target_hash(_target_values(target)) != record.get("hash")
-
-
-def target_changed_since_request(request: ApprovalRequest, target: Any) -> bool:
-    """True when *target* no longer has the connection settings of the request.
-
-    ``False`` when the request stored no hash (no target, or a row saved
-    before the hash existed).
-    """
-    if request.target_hash is None or target is None:
-        return False
-    return compute_target_hash(_target_values(target)) != request.target_hash
+    return target_hash_of(target) != record.hash
 
 
 async def preview_changed_since_request(

@@ -253,8 +253,12 @@ async def test_the_exact_call_that_was_used_does_not_go_ahead_as_a_listed_step()
 
 
 def _request_in_memory(card_steps: list[list[str]] | None = None) -> ApprovalRequest:
-    """An approved ``caution`` request of the made-up operation, never stored."""
-    effect: dict[str, Any] = {"safety_level": "caution", "registered_level": "caution"}
+    """An approved ``caution`` request of the made-up operation on no target, never stored."""
+    effect: dict[str, Any] = {
+        "safety_level": "caution",
+        "registered_level": "caution",
+        "call_target": {"fqdn": None},
+    }
     if card_steps is not None:
         effect["card_steps"] = card_steps
     return ApprovalRequest(

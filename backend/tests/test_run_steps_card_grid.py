@@ -39,6 +39,7 @@ All names and values are made up.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -58,6 +59,7 @@ from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, TenantPolicy
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.mcp.handlers import handle_tools_call
 from meho_backplane.operations import _preview, declared_effects, dispatch, governed_subops
 from meho_backplane.operations._errors import READ_SCOPE_DENIED_CODE
 from meho_backplane.operations._validate import compute_params_hash
@@ -66,6 +68,7 @@ from meho_backplane.operations.approval_queue import (
     UnauthorizedApprovalError,
     approve_request,
     create_pending_request,
+    rehydrate_run_target,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.composite import (
@@ -955,6 +958,11 @@ async def host_step_run(
                 await s.execute(select(TargetORM).where(TargetORM.name == params["step_on"]))
             ).scalar_one()
 
+    if resume_as.get("again") and resume_as.get("step_fqdn"):
+        # The step is built again with the same target, operation and params,
+        # but another host.
+        step_target.fqdn = resume_as["step_fqdn"]
+
     async def _call() -> dict[str, Any]:
         hosts.append(("step", getattr(step_target, "fqdn", None)))
         return {"ok": True}
@@ -1015,19 +1023,36 @@ async def _register_host_run(session: AsyncSession, stub: AsyncMock) -> None:
 
 
 _HOST_DIRECT = "hostbox.direct"
+_H = "agent-call.invalid"
 
 
 async def _host_direct(target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    hosts.append(("direct", getattr(target, "fqdn", None)))
+    hosts.append(("direct", getattr(target, "name", None), getattr(target, "fqdn", None)))
     return {"ok": True}
 
 
-async def test_a_direct_call_by_an_alias_keeps_the_per_call_host_after_the_approval(
-    session: AsyncSession, stub_embedding_service: AsyncMock
-) -> None:
-    """A real park, approval, wait and run of a call that names its target by an alias."""
-    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+async def _direct_call_waits(stub: AsyncMock, call_name: str) -> tuple[Operator, Any, Any]:
+    """box-a (alias ``box-alias``) and box-b (alias ``box-a``); a direct call with host H waits.
 
+    Returns the service login, the call, and its waiting answer with its approved request.
+    """
+    service = await _register_direct(stub)
+    call = {
+        "connector_id": _HOST_CONNECTOR,
+        "op_id": _HOST_DIRECT,
+        "params": {},
+        "target": {"name": call_name, "fqdn": _H},
+    }
+    hosts.clear()
+    waiting = await call_operation(service, call)
+    assert waiting["status"] == "awaiting_approval", waiting
+    [own] = await _requests()
+    assert (own.proposed_effect or {})["call_target"] == {"fqdn": _H}
+    return service, call, (waiting, await _approve(own, TenantRole.TENANT_ADMIN))
+
+
+async def _register_direct(stub: AsyncMock) -> Operator:
+    """The direct operation, box-a and box-b; the service login that calls it."""
     register_connector_v2(product="hostbox", version="", impl_id="", cls=h.NoOpVaultConnector)
     await register_typed_operation(
         product="hostbox",
@@ -1041,38 +1066,134 @@ async def test_a_direct_call_by_an_alias_keeps_the_per_call_host_after_the_appro
         when_to_use=None,
         safety_level="dangerous",
         requires_approval=True,
-        embedding_service=stub_embedding_service,
+        embedding_service=stub,
     )
-    await _insert_target(
-        tenant_id=h.TENANT_ID,
-        name="box-a",
-        aliases=["box-alias"],
-        product="hostbox",
-        fqdn="a-stored.invalid",
-    )
+    for name, alias in (("box-a", "box-alias"), ("box-b", "box-a")):
+        await _insert_target(
+            tenant_id=h.TENANT_ID,
+            name=name,
+            aliases=[alias],
+            product="hostbox",
+            fqdn=f"{name[-1]}-stored.invalid",
+        )
     service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
     await give_service_a_known_person(h.TENANT_ID, _SERVICE)
-    call = {
-        "connector_id": _HOST_CONNECTOR,
-        "op_id": _HOST_DIRECT,
-        "params": {},
-        "target": {"name": "box-alias", "fqdn": "agent-call.invalid"},
-    }
-    hosts.clear()
-    waiting = await call_operation(service, call)
-    assert waiting["status"] == "awaiting_approval", waiting
-    [own] = await _requests()
-    await _approve(own, TenantRole.TENANT_ADMIN)
+    return service
+
+
+@pytest.mark.parametrize(
+    ("call_name", "wait_host", "runs"),
+    [
+        ("box-a", _H, [("direct", "box-a", _H)]),
+        ("box-alias", _H, [("direct", "box-a", _H)]),
+        ("box-a", None, [("direct", "box-a", _H)]),
+        ("box-a", "other-host.invalid", []),
+    ],
+)
+async def test_the_agents_wait_runs_a_direct_call_with_the_recorded_host(
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    call_name: str,
+    wait_host: str | None,
+    runs: list[tuple[str, str, str]],
+) -> None:
+    """A real park, approval, wait and run; another host in the wait is refused.
+
+    box-a is a name of one target and an alias of another: the call goes to
+    the target with that name, and so does its run.
+    """
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    service, call, (waiting, own) = await _direct_call_waits(stub_embedding_service, call_name)
+    target = {"name": call_name, **({"fqdn": wait_host} if wait_host else {})}
 
     result = await _resume_approved_or_already_resumed(
         operator=service,
-        call_arguments=call,
+        call_arguments={**call, "target": target},
         awaiting_envelope=waiting,
         approval_request_id=own.id,
     )
 
-    assert result["status"] == "ok", result
-    assert hosts == [("direct", "agent-call.invalid")]
+    assert result["status"] == ("ok" if runs else "denied"), result
+    assert hosts == runs
+
+
+async def test_a_per_call_host_with_a_user_part_is_refused_and_stored_nowhere(
+    session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """The value is refused before anything waits; no request, card or audit row holds it.
+
+    The call goes through the ``call_operation`` tool, whose audit row says
+    that the host was refused (``target_host``).
+    """
+    service = await _register_direct(stub_embedding_service)
+    value = "@".join((":".join(("someone", "x" * 6)), "box-a.example.test"))
+    call = {
+        "connector_id": _HOST_CONNECTOR,
+        "op_id": _HOST_DIRECT,
+        "params": {},
+        "target": {"name": "box-a", "fqdn": value},
+    }
+
+    tool_answer = await handle_tools_call(service, {"name": "call_operation", "arguments": call})
+    answer = json.loads(tool_answer["content"][0]["text"])
+
+    assert answer["extras"]["error_code"] == "target_host_invalid", answer
+    assert value not in str(answer)
+    assert await _requests() == []
+    async with get_sessionmaker()() as s:
+        rows = (await s.execute(select(AuditLog))).scalars().all()
+    assert all(value not in str(row.payload) for row in rows)
+    (tool_row,) = [row for row in rows if row.path == "/mcp/tools/call/call_operation"]
+    assert tool_row.payload["target_host"] == "refused"
+    assert hosts == []
+
+
+@pytest.mark.parametrize("resume", ["wait", "console"])
+async def test_a_request_with_no_record_of_its_target_is_refused(
+    session: AsyncSession, stub_embedding_service: AsyncMock, resume: str
+) -> None:
+    """A request that records no target and host does not run; the answer asks for a new one."""
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    service, call, (waiting, own) = await _direct_call_waits(stub_embedding_service, "box-a")
+    effect = {k: v for k, v in dict(own.proposed_effect or {}).items() if k != "call_target"}
+    async with get_sessionmaker()() as s:
+        await s.execute(
+            update(ApprovalRequest)
+            .where(ApprovalRequest.id == own.id)
+            .values(proposed_effect=effect)
+        )
+        await s.commit()
+    own = await h.request(own.id)
+
+    if resume == "wait":
+        answer = await _resume_approved_or_already_resumed(
+            operator=service,
+            call_arguments=call,
+            awaiting_envelope=waiting,
+            approval_request_id=own.id,
+        )
+        code, audit_id = answer["extras"]["error_code"], answer["audit_id"]
+    else:
+        result = await _go_on(own, TenantRole.TENANT_ADMIN)
+        code, audit_id = (result.extras or {})["error_code"], result.audit_id
+
+    assert code == "target_not_recorded"
+    row = await h.row(UUID(str(audit_id)))
+    assert row is not None and row.payload["result_status"] == "target_not_recorded"
+    assert hosts == []
+
+
+async def test_the_console_resume_runs_a_direct_call_with_the_recorded_host(
+    session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    own = (await _direct_call_waits(stub_embedding_service, "box-a"))[2][1]
+
+    result = await _go_on(own, TenantRole.TENANT_ADMIN)
+
+    assert result.status == "ok", result
+    assert hosts == [("direct", "box-a", _H)]
 
 
 @pytest.mark.parametrize(
@@ -1087,8 +1208,9 @@ async def test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_t
 ) -> None:
     """A real park, approval, wait and run: no part of the run is replaced.
 
-    The agent's call names box-a with a per-call host. A step on box-a runs,
-    like its parent, with that host; a step on box-b runs with box-b's stored host.
+    The agent's call names box-a with a per-call host. The parent runs again
+    on box-a with that host. A step on box-a runs with that host too; a step
+    on box-b runs with box-b's stored host.
     """
     from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
 
@@ -1123,9 +1245,112 @@ async def test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_t
     )
 
     assert result["status"] == "ok", result
-    assert ("step", step_host) in hosts
-    if step_on is None:
-        assert hosts == [("parent", "agent-call.invalid"), ("step", "agent-call.invalid")]
+    assert hosts == [("parent", "agent-call.invalid"), ("step", step_host)]
+
+
+async def _host_step_waits(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub: AsyncMock,
+    *,
+    step_on: str | None,
+    call_host: str | None,
+) -> tuple[Operator, dict[str, Any], Any, ApprovalRequest]:
+    """box-a and box-b; a run on box-a whose step waits, approved by an Admin."""
+    declare_steps(monkeypatch, _HOST_RUN, _HOST_CONNECTOR, (_HOST_CHILD,))
+    await _register_safe_run(session, stub)
+    await _register_host_run(session, stub)
+    for name in ("box-a", "box-b"):
+        await _insert_target(
+            tenant_id=h.TENANT_ID, name=name, product="hostbox", fqdn=f"{name[-1]}-stored.invalid"
+        )
+    service = h.operator(sub=_SERVICE, principal_kind=PrincipalKind.SERVICE)
+    await give_service_a_known_person(h.TENANT_ID, _SERVICE)
+    target: dict[str, Any] = {"name": "box-a", **({"fqdn": call_host} if call_host else {})}
+    call = {
+        "connector_id": _HOST_CONNECTOR,
+        "op_id": _HOST_RUN,
+        "params": {"step_on": step_on} if step_on else {},
+        "target": target,
+    }
+    hosts.clear()
+    waiting = await call_operation(service, call)
+    assert waiting["status"] == "awaiting_approval", waiting
+    [own] = await _requests()
+    approved = await _approve(own, TenantRole.TENANT_ADMIN)
+    hosts.clear()
+    return service, call, waiting, approved
+
+
+async def test_a_step_is_checked_on_its_own_target_and_its_parent_runs_on_its_own(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """The step on box-b: its checks read box-b; its parent runs on box-a with the named host."""
+    waits = await _host_step_waits(
+        monkeypatch, session, stub_embedding_service, step_on="box-b", call_host=_H
+    )
+    service, own = waits[0], waits[3]
+
+    targets, refusal = await rehydrate_run_target(service, own)
+
+    assert refusal is None and targets is not None
+    assert (targets.own.name, targets.own.fqdn) == ("box-b", "b-stored.invalid")
+    assert (targets.run.name, targets.run.fqdn) == ("box-a", _H)
+
+
+@pytest.mark.parametrize("resume", ["wait", "console"])
+async def test_a_changed_stored_host_of_a_parent_that_named_none_stops_the_run(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    resume: str,
+) -> None:
+    """The call named no host: the stored host of now is compared, and a changed one stops it."""
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    service, call, waiting, own = await _host_step_waits(
+        monkeypatch, session, stub_embedding_service, step_on="box-b", call_host=None
+    )
+    async with get_sessionmaker()() as s:
+        await s.execute(
+            update(TargetORM).where(TargetORM.name == "box-a").values(fqdn="moved.invalid")
+        )
+        await s.commit()
+
+    if resume == "wait":
+        answer = await _resume_approved_or_already_resumed(
+            operator=service,
+            call_arguments=call,
+            awaiting_envelope=waiting,
+            approval_request_id=own.id,
+        )
+        code = answer["extras"]["error_code"]
+    else:
+        result = await _go_on(await h.request(own.id), TenantRole.TENANT_ADMIN)
+        code = (result.extras or {})["error_code"]
+
+    assert code == "target_changed_since_approval"
+    assert hosts == []
+
+
+async def test_a_step_built_again_with_another_host_is_not_the_approved_call(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """The same target, operation and params, but another host: the step does not run."""
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    service, call, waiting, own = await _host_step_waits(
+        monkeypatch, session, stub_embedding_service, step_on=None, call_host=_H
+    )
+    monkeypatch.setitem(resume_as, "again", True)
+    monkeypatch.setitem(resume_as, "step_fqdn", "other.invalid")
+
+    result = await _resume_approved_or_already_resumed(
+        operator=service, call_arguments=call, awaiting_envelope=waiting, approval_request_id=own.id
+    )
+
+    assert result["status"] != "ok", result
+    assert [entry for entry in hosts if entry[0] == "step"] == []
 
 
 async def test_the_parent_of_an_approved_step_does_not_start_without_a_recorded_decision(

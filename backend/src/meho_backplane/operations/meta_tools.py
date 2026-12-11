@@ -98,6 +98,7 @@ from meho_backplane.operations._contract import UnknownOperationError, build_ope
 from meho_backplane.operations._errors import (
     result_ambiguous_target,
     result_no_target,
+    result_target_host_invalid,
     result_target_invalid_type,
     result_target_required,
     unknown_connector_message,
@@ -143,6 +144,7 @@ from meho_backplane.operations.addon_orchestration import (
     bound_parent_linkage,
     resolve_or_open_orchestration_run,
 )
+from meho_backplane.operations.approval_resume_checks import apply_recorded_host
 from meho_backplane.operations.delivery_budget import (
     bound_complete_response,
     refuse_undeliverable_receipt,
@@ -161,6 +163,7 @@ from meho_backplane.operations.switch_params import (
 )
 from meho_backplane.retrieval.retriever import RRF_K
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.host_name import is_plain_host_name
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -1830,6 +1833,12 @@ async def _resolve_target_or_error(
         )
     if target_arg is None:
         return None, None
+    if not is_plain_host_name(target_arg.get("fqdn")):
+        # The audit row of the call says that the host was refused; the
+        # value itself is stored nowhere.
+        if bind_audit_target:
+            structlog.contextvars.bind_contextvars(audit_target_host="refused")
+        return None, result_target_host_invalid(op_id).model_dump(mode="json")
 
     name = target_arg["name"]
     sessionmaker = get_sessionmaker()
@@ -1871,17 +1880,17 @@ def apply_target_fqdn_override(resolved_target: Any, target_arg: Any) -> None:
     shape carries no override; a non-string or empty value falls through
     silently, and so does a missing target.
 
-    Shared by the name lookup of every call (:func:`_resolve_target_or_error`)
-    and by the agent waiter's resume after approval, which loads the target
-    by the id the approval row saved. The waiter applies the override of the
-    agent's original call to the agent's own call, and to a step whose
-    target has the call's target name as its name or one of its aliases.
+    Called by the name lookup of every call (:func:`_resolve_target_or_error`).
+    A call that waits for approval records the host on its request; every
+    run after the approval uses that record
+    (:func:`~meho_backplane.operations.approval_queue.rehydrate_run_target`).
     """
     if resolved_target is None or not isinstance(target_arg, dict):
         return
-    fqdn_override = target_arg.get("fqdn")
-    if isinstance(fqdn_override, str) and fqdn_override:
-        resolved_target.fqdn = fqdn_override
+    # The target remembers that the call named this host, also when it is
+    # the stored one, so a request records it (the one rule of a target
+    # record in :mod:`~meho_backplane.operations.approval_resume_checks`).
+    apply_recorded_host(resolved_target, target_arg.get("fqdn"))
 
 
 async def _call_operation_impl(

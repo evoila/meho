@@ -64,6 +64,7 @@ from tests._stored_op_class_harness import (
     ingest,
     operator,
 )
+from tests._target_hash_helpers import record_target_hash
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000065a1")
 _PRINCIPAL = "svc-sub-stored-class"
@@ -282,13 +283,13 @@ async def test_approved_run_of_a_stored_credential_mint_keeps_no_copy(
     admin = operator(tenant_id=tenant_id).model_copy(
         update={"tenant_role": TenantRole.TENANT_ADMIN}
     )
+    target = Target()
+    target.id = request.target_id
     async with get_sessionmaker()() as session:
         await approve_request(session, request.id, operator=admin, params={})
         await session.commit()
-        approved = await session.get(ApprovalRequest, request.id)
-    assert approved is not None
-    target = Target()
-    target.id = approved.target_id
+    # The target is a stand-in, not a stored row (record_target_hash).
+    approved = await record_target_hash(request.id, target)
     Clients.answer = [{"name": "client-1", "token": MADE_UP_VALUE}]
     _RecordingReducer.contexts = []
     monkeypatch.setattr(dispatcher, "_DEFAULT_REDUCER", _RecordingReducer())

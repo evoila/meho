@@ -818,7 +818,10 @@ async def test_a_waiting_plain_step_keeps_the_parent_params_off_the_row(op_class
     (request,) = [r for r in await _requests() if r.id not in approved_ids]
     assert request.op_id == _PLAIN_STEP
     assert request.params is None
-    assert request.resume_parent == {"op_id": _PARENTS[op_class]}
+    assert request.resume_parent is not None
+    assert request.resume_parent["op_id"] == _PARENTS[op_class]
+    assert set(request.resume_parent) == {"op_id", "target"}
+    assert request.resume_parent["target"]["id"] == str(request.target_id)
     assert request.execution_handle is not None
     stored = {
         column.name: getattr(request, column.name) for column in ApprovalRequest.__table__.columns

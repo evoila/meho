@@ -7154,31 +7154,54 @@ What the agent waiter does:
   end).
 - **Per-call `fqdn`.** The agent's call may name a `fqdn` in its `target`
   dict: the virtual host the connector sends as the HTTP Host header and
-  the TLS server name. The park ran with it. The waiter loads the
-  request's target by its saved id. Nothing is looked up by name.
-  - The agent's own call (a request with no recorded parent) runs with the
-    call's `fqdn`, also when the call names its target by an alias. The
-    waiter applies it to the loaded target (`apply_target_fqdn_override`
-    in `operations/meta_tools.py`), in memory only, after the checks above
-    and before the preview is built again and before the run.
-  - A step with a recorded parent runs with the call's `fqdn` when its
-    target has the call's target name as its name or one of its aliases:
-    the parent runs again with that host, and so does its step. Any other
-    step runs with the stored `fqdn` of its own target.
-  - A bare target name has no override, so the stored `fqdn` is used.
+  the TLS server name. It must be a plain host name: labels of letters,
+  digits and hyphens (an IPv4 address is one), or an IPv6 address with no scope suffix in
+  brackets (`is_plain_host_name` in `targets/host_name.py`, checked
+  where every call, preview and check takes the target). Any other value,
+  also one with a port, a user part, a path or a query, is refused with
+  `target_host_invalid` before anything runs; the audit row says
+  `target_host: refused`, and the value is stored nowhere. A call that
+  waits for approval records the host.
+  - Every request records its target's host on its card
+    (`call_target: {"fqdn": <the host the call named, or null>}`; the host
+    is recorded also when it is the stored one), and the target hash of the
+    request (`target_hash`) is made with that host. The card shows it as
+    "Host".
+  - A step's request also records the target of its parent
+    (`resume_parent["target"]`: its id, the host its call named or null,
+    and its hash), inside the check value of the parent.
+  - THE ONE RULE (the module text of `operations/approval_resume_checks.py`):
+    every run after the approval (the agent's wait, the console resume, the
+    re-run, and a step) loads each target by its recorded id, gives it the
+    recorded host only when the call named one, and runs only when the
+    hash of that target is the recorded hash. A step is checked with its
+    own record and runs its checks on its own target; its parent runs again
+    on the parent's own recorded target. When the call named no host, the
+    stored host at the run is compared, so a changed stored host is refused
+    (`target_changed_since_approval`). The check of the approved call itself
+    (`_is_the_call` in `operations/approved_run_rights.py`) compares the
+    same hash, so the same target with another host is not the call.
+  - A waiting request is given back to a new call (the same-call reuse and
+    the retry key) only when the call names the same host, or none as it
+    did.
+  - The agent's wait compares no names. A host in the agent's call that is
+    not the recorded one is refused with `not_the_approved_call`.
+  - A request whose record is missing or not of its shape (`call_target`
+    that is not exactly `{"fqdn": host or null}`, or a step whose parent
+    `target` is missing or not exactly `{id, fqdn, hash}` or null) does not
+    run: every run refuses it with `target_not_recorded`, and the answer
+    asks for a new request. A re-run answers 409 with the same reason. A
+    request made on an older release is refused first, on every path, for
+    its release: `release_changed_while_waiting` (the agent's wait and the
+    console), `release_changed` (the re-run, 409).
   - A step's request (`composite_step`) with no recorded parent is not the
     agent's own call. The waiter refuses it with `not_the_approved_call`,
-    on the target of the call and on any other target, and nothing runs.
-  Covered by `test_direct_park_resume_keeps_the_per_call_fqdn`,
-  `test_a_step_on_the_target_of_the_agents_call_runs_with_the_per_call_host`,
-  `test_a_step_resume_keeps_the_host_of_its_own_target` and
-  `test_a_step_request_with_no_recorded_parent_is_refused_by_the_agents_wait`
-  (they replace the run with a spy), and by
-  `test_the_agents_wait_runs_the_approved_step_with_the_host_of_its_own_target`
-  and `test_a_direct_call_by_an_alias_keeps_the_per_call_host_after_the_approval`
-  (a real park, approval, wait and run).
-  The operator surfaces run with the stored `fqdn`: the request row keeps
-  no per-call value.
+    and nothing runs.
+  - A stored check that runs on a remote runner gets the same host rule:
+    a stored `fqdn` that is not a plain host name is not sent to the
+    runner (`target_host_invalid`).
+  Covered by the tests in `test_run_steps_card_grid.py` and
+  `test_agent_approval_resume.py` that name the host.
 - **Direct request (no `resume_parent`).** It runs the agent's original
   `call_arguments` again with two changes: the target is the one the row
   saved by id (the target name is not looked up again), and the

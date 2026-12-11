@@ -40,6 +40,7 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
 )
+from tests._target_hash_helpers import record_target_hash
 from tests.conftest import MehoLogs
 from tests.test_k8s_apply_card_through_dispatch import (
     _CONNECTOR_ID,
@@ -120,10 +121,9 @@ def _approve_and_run(monkeypatch: pytest.MonkeyPatch, row: ApprovalRequest) -> A
         async with get_sessionmaker()() as session:
             await approve_request(session, row.id, operator=approver)
             await session.commit()
-        async with get_sessionmaker()() as session:
-            stored = await session.get(ApprovalRequest, row.id)
-            assert stored is not None
-            return await resume_dispatch_after_approval(operator=approver, request=stored)
+        # The target is a stand-in, not a stored row (record_target_hash).
+        stored = await record_target_hash(row.id, target)
+        return await resume_dispatch_after_approval(operator=approver, request=stored)
 
     return asyncio.run(_do())
 

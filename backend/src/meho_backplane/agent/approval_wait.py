@@ -450,13 +450,6 @@ async def _lost_claim_envelope(
     )
 
 
-def _is_the_call_target(resolved_target: Any, target_arg: Any) -> bool:
-    """True when the target name in the agent's call is *resolved_target*'s name or an alias."""
-    name = target_arg.get("name") if isinstance(target_arg, dict) else target_arg
-    aliases = getattr(resolved_target, "aliases", None) or ()
-    return bool(name) and name in (getattr(resolved_target, "name", None), *aliases)
-
-
 # code-quality-allow: about 65 of the lines are the docstring that records the
 # one-resumer claim, audit lineage and composite re-entry contracts; the body
 # is one linear load -> claim -> consume handoff -> re-dispatch -> store flow.
@@ -518,13 +511,13 @@ async def _resume_approved_or_already_resumed(
     request was made, fails closed with a ``denied`` envelope: the refusal
     takes the one-resumer claim, drops the stored run input, writes one
     audit row and is stored as the run result, like the release refusal.
-    A per-call ``fqdn`` in the agent's original ``target`` dict is applied
-    to that loaded target
-    (:func:`~meho_backplane.operations.meta_tools.apply_target_fqdn_override`)
-    for the agent's own call, and for a step whose target has the call's
-    target name as its name or one of its aliases; any other step runs with
-    the stored host of its own target. The stored settings are checked
-    first, and the row is never changed. A request with a preview hash must
+    The loaded target carries the per-call host the request recorded, and a
+    step's parent runs again on its own recorded target
+    (:func:`~meho_backplane.operations.approval_queue.rehydrate_run_target`).
+    A per-call ``fqdn`` in the agent's call that is not the recorded host is
+    refused
+    (:func:`~meho_backplane.operations.approval_queue.refuse_resume_if_call_host_differs`).
+    The row is never changed. A request with a preview hash must
     still build the same preview
     (:func:`~meho_backplane.operations.approval_queue.refuse_resume_if_preview_changed`);
     else the run is refused and the refusal is stored as its result.
@@ -539,17 +532,18 @@ async def _resume_approved_or_already_resumed(
     from meho_backplane.operations.approval_handoff import consume as consume_handoff
     from meho_backplane.operations.approval_handoff import discard as discard_handoff
     from meho_backplane.operations.approval_queue import (
+        RunTargets,
         claim_resume,
         get_request,
         persist_resume_result,
         refuse_resume_if_asker_blocked,
+        refuse_resume_if_call_host_differs,
         refuse_resume_if_parent_changed,
         refuse_resume_if_preview_changed,
         refuse_resume_if_release_changed,
         refuse_resume_if_step_has_no_parent,
         refuse_resume_if_target_changed,
     )
-    from meho_backplane.operations.meta_tools import apply_target_fqdn_override
     from meho_backplane.operations.op_class_of import request_op_class
     from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 
@@ -604,8 +598,9 @@ async def _resume_approved_or_already_resumed(
     # like the release refusal above, so the request never runs later. A
     # lost claim returns what the claim winner stored: its own refusal, or
     # the result of its run.
-    resolved_target, target_refusal = await refuse_resume_if_target_changed(operator, request)
-    if target_refusal is not None:
+    targets = await refuse_resume_if_target_changed(operator, request)
+    if not isinstance(targets, RunTargets):
+        target_refusal = targets
         if target_refusal.status == "already_resumed":
             return await _lost_claim_envelope(
                 operator=operator,
@@ -624,16 +619,19 @@ async def _resume_approved_or_already_resumed(
                 approval_request_id=approval_request_id,
             )
         return step_refusal.model_dump(mode="json")
-    # The agent's call may name a per-call ``fqdn`` (the virtual host the
-    # connector sends in the HTTP Host header and the TLS server name). It
-    # applies, in memory only, to the agent's own call (a request with no
-    # recorded parent), and to a step whose target, loaded by its saved id,
-    # has the name of the target in the agent's call as its name or as one of
-    # its aliases. Any other step runs with the stored host of its own target.
-    target_arg = call_arguments.get("target")
-    own_call = request.resume_parent is None and not request.resume_parent_params_hash
-    if own_call or _is_the_call_target(resolved_target, target_arg):
-        apply_target_fqdn_override(resolved_target, target_arg)
+    # The target carries the host the request recorded. A per-call ``fqdn``
+    # in the agent's call that is not that host is refused.
+    host_refusal = await refuse_resume_if_call_host_differs(
+        operator, request, targets.run, call_arguments.get("target")
+    )
+    if host_refusal is not None:
+        if host_refusal.status == "already_resumed":
+            return await _lost_claim_envelope(
+                operator=operator,
+                original_envelope=awaiting_envelope,
+                approval_request_id=approval_request_id,
+            )
+        return host_refusal.model_dump(mode="json")
 
     # #5024, checked again: the stop may have come during the lookups
     # above. The claim and the custody row come next, so this is the last
@@ -653,6 +651,14 @@ async def _resume_approved_or_already_resumed(
     # A composite sub-op park whose row only names the parent consumes it,
     # because the parent's params live only in the encrypted copy. The
     # decrypted parent stays in a local and is never written to the ORM row.
+    # The params the checks of the request read: the agent's own call has the
+    # params of the call; a step has its own saved params, on the row or in
+    # the one-time store.
+    own_params: dict[str, Any] = (
+        call_arguments.get("params") or {}
+        if request.resume_parent is None
+        else dict(request.params or {})
+    )
     async with get_sessionmaker()() as session:
         resume_parent = request.resume_parent
         parent_from_store = False
@@ -662,6 +668,7 @@ async def _resume_approved_or_already_resumed(
                 session, request.execution_handle, request.id, request.tenant_id
             )
             resume_parent = cast("dict[str, Any] | None", handoff.get("resume_parent"))
+            own_params = dict(cast("dict[str, Any]", handoff.get("params") or {}))
         else:
             await discard_handoff(session, approval_request_id, operator.tenant_id)
         await session.commit()
@@ -674,7 +681,7 @@ async def _resume_approved_or_already_resumed(
         return parent_refusal.model_dump(mode="json")
 
     preview_refusal = await refuse_resume_if_preview_changed(
-        operator, request, resolved_target, call_arguments.get("params") or {}
+        operator, request, targets.own, own_params
     )
     if preview_refusal is not None:
         return preview_refusal.model_dump(mode="json")
@@ -686,7 +693,7 @@ async def _resume_approved_or_already_resumed(
         request=request,
         call_arguments=call_arguments,
         resume_parent=resume_parent,
-        resolved_target=resolved_target,
+        resolved_target=targets.run,
     )
     # #3486: store the outcome, as the operator resume does, so the list and
     # show views move the request from ``started`` to ``executed`` or
@@ -716,8 +723,8 @@ async def _redispatch_approved(
     re-enters its parent composite with the approved sub-op cleared; a direct
     park (``resume_parent IS NULL``) re-dispatches the agent's original call
     with two changes: the target is *resolved_target*, the one the row saved
-    by id (with the per-call ``fqdn`` of the agent's call applied again by
-    the caller), and ``connector_id`` is the catalog the row stored. The park
+    by id with the host the request recorded, and ``connector_id`` is the
+    catalog the row stored. A parent runs again on its own recorded target. The park
     may have run on a sibling catalog of the one the agent named (#3600), and
     that stored catalog is the one policy checked and the approver saw. The
     dispatcher never switches catalogs on an approved call, so the resume

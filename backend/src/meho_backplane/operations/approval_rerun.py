@@ -81,6 +81,7 @@ from meho_backplane.operations.approval_queue import (
     ApprovalError,
     ApprovalNotFoundError,
     ApprovalResultState,
+    RunTargets,
     _deadline_has_passed,
     _dispatch_resume_with_bound_context,
     _now,
@@ -92,7 +93,7 @@ from meho_backplane.operations.approval_queue import (
     checks_as_the_asker,
     get_request,
     persist_resume_result,
-    rehydrate_resume_target,
+    rehydrate_run_target,
 )
 from meho_backplane.operations.approval_resume_checks import preview_changed_since_request
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
@@ -162,6 +163,7 @@ class RerunRefusal(StrEnum):
     APPROVED_CALL_USED = "approved_call_used"
     REQUESTER_RECORD_MISSING = "requester_record_missing"
     OPERATION_NOT_FOUND = "operation_not_found"
+    TARGET_NOT_RECORDED = "target_not_recorded"
 
 
 _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
@@ -202,6 +204,9 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
         "the approval request has no readable record of who asked"
     ),
     RerunRefusal.OPERATION_NOT_FOUND: "MEHO does not find the operation of the request",
+    RerunRefusal.TARGET_NOT_RECORDED: (
+        "the request has no record of its target and its per-call host; send a new request"
+    ),
 }
 
 
@@ -338,10 +343,12 @@ async def _object_changed(
 
 
 def _target_refusal(denied: OperationResult) -> RerunRefusal:
-    """Map the target refusal of :func:`rehydrate_resume_target` to a reason."""
+    """Map the target refusal of :func:`rehydrate_run_target` to a reason."""
     extras = denied.extras or {}
     if extras.get("error_code") == "target_changed_since_approval":
         return RerunRefusal.TARGET_CHANGED
+    if extras.get("error_code") == "target_not_recorded":
+        return RerunRefusal.TARGET_NOT_RECORDED
     if extras.get("reason_code") == RerunRefusal.REQUESTER_RECORD_MISSING.value:
         return RerunRefusal.REQUESTER_RECORD_MISSING
     return RerunRefusal.TARGET_GONE
@@ -658,32 +665,34 @@ async def _check_rerun(
             status=_PARAMS_REQUIRED_STATUS_CODE,
         )
     reason = _static_refusal(request, effective)
-    target: Any = None
+    # The request's own target for its checks, and the target the run sends
+    # to (a step's parent target): each checked against its own record.
+    targets: RunTargets | None = None
     if reason is None:
-        target, denied = await rehydrate_resume_target(operator, request)
-        if denied is not None:
+        targets, denied = await rehydrate_run_target(operator, request)
+        if denied is not None or targets is None:
             reason = _target_refusal(denied)
         else:
             # The checks find a target as the run does: as the one who asked.
             with checks_as_the_asker(request):
-                if await preview_changed_since_request(operator, request, target, effective):
+                if await preview_changed_since_request(operator, request, targets.own, effective):
                     reason = RerunRefusal.PREVIEW_CHANGED
-                elif await _object_changed(operator, request, target, effective):
+                elif await _object_changed(operator, request, targets.own, effective):
                     reason = RerunRefusal.OBJECT_CHANGED
-    if reason is not None:
+    if reason is not None or targets is None:
         raise await _refuse(
             operator,
             request,
-            RerunNeedsNewApprovalError(request.id, reason),
-            code=reason.value,
+            RerunNeedsNewApprovalError(request.id, reason or RerunRefusal.TARGET_NOT_RECORDED),
+            code=(reason or RerunRefusal.TARGET_NOT_RECORDED).value,
             status=_CONFLICT_STATUS_CODE,
         )
     rights = await _rights_refusal(
-        operator, request, target, effective, reveal_secret=reveal_secret
+        operator, request, targets.own, effective, reveal_secret=reveal_secret
     )
     if rights is not None:
         raise rights
-    return effective, target, reveal_secret
+    return effective, targets.run, reveal_secret
 
 
 async def _check_caller(

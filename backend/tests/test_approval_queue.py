@@ -409,7 +409,7 @@ async def test_credential_composite_resume_never_flushes_decrypted_parent(
 
     secret = "test-only-credential-value"
     params = {"value": secret}
-    parent = {"op_id": "composite.rotate", "params": {"password": secret}}
+    parent = {"op_id": "composite.rotate", "params": {"password": secret}, "target": None}
     request = await create_pending_request(
         session,
         operator=_make_operator(sub="requester"),
@@ -440,12 +440,12 @@ async def test_credential_composite_resume_never_flushes_decrypted_parent(
     await session.flush()
     await session.commit()
     assert request.params is None
-    assert request.resume_parent == {"op_id": "composite.rotate"}
+    assert request.resume_parent == {"op_id": "composite.rotate", "target": None}
     async with get_sessionmaker()() as fresh:
         parked = await fresh.get(ApprovalRequest, request.id)
         assert parked is not None
         assert parked.params is None
-        assert parked.resume_parent == {"op_id": "composite.rotate"}
+        assert parked.resume_parent == {"op_id": "composite.rotate", "target": None}
         assert secret not in repr(parked)
 
 

@@ -1151,6 +1151,23 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 `level_above_the_approval`, `card_has_no_level`,
 `approver_role_not_recorded` and `no_approval_of_the_run`.
 
+**The note on the approval card of a run.** When MEHO makes the card of a
+multi-step operation, it lists the steps of the card that ask for their
+own approval (`card_steps_ask_again` of `proposed_effect`,
+`operations/card_ask_again.py`): `will` when the step's row and the caller
+make the step keep its own approval (`own_approval_by_row`), `may` when
+some values of the call decide (a param rule, or a check that no grant
+may clear the call). Each entry has a reason a person reads, for example
+"deletes an object". With one entry or more, the card also carries one
+sentence (`card_ask_again_note`): after a step asked for its own approval,
+each later write step of the run asks for a new approval as well, because the run goes
+on under that step's request. The REST and MCP approval reads and the web
+console show both. The note covers the rules known when the card is made;
+the gate can also ask for other reasons that come from the level in force
+(`always_waits`, `operation_waits`, `protected_realm_waits`). A card made
+in a run that goes on after an approval gets no note, and a card stored
+without the list shows none.
+
 The step gate builds the step's row in memory from the level and the
 approval flag that the handler passes for the step. It does not read the
 stored rows of the step's operation. The override rows of the step's

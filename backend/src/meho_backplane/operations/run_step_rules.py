@@ -72,6 +72,7 @@ __all__ = [
     "checked_level",
     "highest_level",
     "is_credential_step",
+    "own_approval_by_row",
     "run_step_wait_reason",
 ]
 
@@ -164,6 +165,17 @@ def is_credential_step(rows: Sequence[EndpointDescriptor]) -> bool:
     from meho_backplane.operations.service_grants import descriptor_credential_waits
 
     return any(descriptor_credential_waits(row) for row in rows)
+
+
+async def own_approval_by_row(row: EndpointDescriptor, caller: Operator) -> str | None:
+    """The rule by which a step keeps its own approval, read from *row* and *caller* alone.
+
+    The rules of :func:`_keeps_own_approval` that need no value of the call:
+    a credential step, then :func:`_own_approval_reason`. ``None`` when none holds.
+    """
+    if is_credential_step([row]):
+        return "every_call_waits"
+    return await _own_approval_reason(row, caller)
 
 
 async def _own_approval_reason(descriptor: EndpointDescriptor, caller: Operator) -> str | None:

@@ -739,6 +739,19 @@
         <p class="mt-2 text-xs" data-testid="approval-credential-wait">{{ effect.get("credential_wait") }}</p>
       {% endif %}
 
+      {#- The steps of this run that ask for their own approval
+          (``card_steps_ask_again``). A card stored without the list shows nothing. -#}
+      {% set ask_again = effect.get("card_steps_ask_again") %}
+      {% if ask_again is sequence and ask_again is not string and ask_again %}
+        <p class="mt-2 text-xs" data-testid="approval-ask-again">These steps of the run ask for their own approval:</p>
+        {% for step in ask_again if step is sequence and step is not string and step | length == 4 %}
+          <p class="mt-2 text-xs" data-testid="approval-ask-again-step">{{ step[1] }} {{ "will ask" if step[2] == "will" else "may ask" }}: it {{ step[3] }}.</p>
+        {% endfor %}
+        {% if effect.get("card_ask_again_note") %}
+          <p class="mt-2 text-xs" data-testid="approval-ask-again-note">{{ effect.get("card_ask_again_note") }}</p>
+        {% endif %}
+      {% endif %}
+
       {#- A ``vault.kv.put`` replaces the whole secret: the same sentence as on
           the credential card of a target. -#}
       {% if request.op_id == "vault.kv.put" %}

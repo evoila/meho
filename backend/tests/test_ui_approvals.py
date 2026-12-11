@@ -4971,3 +4971,41 @@ def test_approval_modal_target_id_is_tenant_isolated(
     assert resp.status_code == 200, resp.text
     assert 'data-testid="approval-topology-impact"' not in resp.text
     assert "vc-tenant-b" not in resp.text
+
+
+def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> None:
+    from meho_backplane.operations.card_ask_again import ASK_AGAIN_NOTE
+
+    effect: dict[str, object] = {
+        "op_id": "cardpack.composite.vm_deploy",
+        "connector_id": "cardpack-1.x",
+        "safety_level": "dangerous",
+        "registered_level": "caution",
+        "card_steps": [["cardpack-1.x", "cardpack.vm.delete"], ["cardpack-1.x", "cardpack.vm.tag"]],
+    }
+    body = _render_modal(
+        {
+            **effect,
+            "card_steps_ask_again": [
+                ["cardpack-1.x", "cardpack.vm.delete", "will", "deletes an object"],
+                [
+                    "cardpack-1.x",
+                    "cardpack.vm.tag",
+                    "may",
+                    "can wait for a person, by the values of the call",
+                ],
+            ],
+            "card_ask_again_note": ASK_AGAIN_NOTE,
+        }
+    )
+    steps = [
+        part.split("</p>")[0] for part in body.split('data-testid="approval-ask-again-step">')[1:]
+    ]
+    assert steps == [
+        "cardpack.vm.delete will ask: it deletes an object.",
+        "cardpack.vm.tag may ask: it can wait for a person, by the values of the call.",
+    ]
+    note = body.split('data-testid="approval-ask-again-note">')[1].split("</p>")[0]
+    assert note == ASK_AGAIN_NOTE
+    old = _render_modal_of(_seed_request(tenant_id=_TENANT_A, proposed_effect=effect))
+    assert 'data-testid="approval-ask-again' not in old

@@ -5,10 +5,12 @@
 
 A paired add-on is a service login with a pairing record
 (:class:`~meho_backplane.db.models.AddonPairing`). MEHO finds the record by
-the login's ``sub`` or its client id, never by a name pattern.
+the login's ``sub`` or its client id. A token whose client id has the add-on
+form (``addon:<name>``, :data:`ADDON_CLIENT_ID_PREFIX`) and that has no
+pairing record reaches no route: MEHO cannot tell its rights, so it refuses.
 
 * Every paired add-on reaches :data:`ADDON_ROUTES`: its own pairing routes
-  and health.
+  and ``GET /api/v1/health/live``.
 * An add-on paired with operations access also reaches
   :data:`ADDON_OPERATIONS_ROUTES`.
 * Every other route answers 403. The list is default-deny: a route added
@@ -35,15 +37,21 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AddonPairing
 
 __all__ = [
+    "ADDON_CLIENT_ID_PREFIX",
     "ADDON_OPERATIONS_ROUTES",
     "ADDON_ROUTES",
     "CLOSED_CODE",
     "CLOSED_MESSAGE",
     "NO_OPERATIONS_CODE",
     "NO_OPERATIONS_MESSAGE",
+    "UNPAIRED_CODE",
+    "UNPAIRED_MESSAGE",
     "is_paired_addon",
     "reject_paired_addon_off_its_routes",
 ]
+
+#: The client id of every add-on login starts with this text: ``addon:<name>``.
+ADDON_CLIENT_ID_PREFIX: Final[str] = "addon:"
 
 #: Routes every paired add-on reaches, as (method, route path).
 ADDON_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
@@ -51,7 +59,6 @@ ADDON_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
         ("POST", "/api/v1/addons/pairings/{name}/heartbeat"),
         ("GET", "/api/v1/addons/pairings/{name}/events"),
         ("PUT", "/api/v1/addons/pairings/{name}/capabilities"),
-        ("GET", "/api/v1/health"),
         ("GET", "/api/v1/health/live"),
     }
 )
@@ -59,6 +66,8 @@ ADDON_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
 #: Routes only an add-on paired with operations access reaches.
 ADDON_OPERATIONS_ROUTES: Final[frozenset[tuple[str, str]]] = frozenset(
     {
+        # Health with the secret store check; the role check of the route stays.
+        ("GET", "/api/v1/health"),
         ("GET", "/api/v1/operations/groups"),
         ("GET", "/api/v1/operations/search"),
         ("GET", "/api/v1/operations/governed-subops"),
@@ -96,6 +105,10 @@ NO_OPERATIONS_CODE: Final[str] = "insufficient_role"
 NO_OPERATIONS_MESSAGE: Final[str] = (
     "This login has no access to operations. Pair the add-on again with operations access."
 )
+UNPAIRED_CODE: Final[str] = "addon_login_not_paired"
+UNPAIRED_MESSAGE: Final[str] = (
+    "This add-on login has no pairing. Pair the add-on to get a new login."
+)
 CLOSED_CODE: Final[str] = "addon_route_closed"
 CLOSED_MESSAGE: Final[str] = (
     "This route is not open to an add-on. A paired add-on reaches only a short list of routes."
@@ -121,11 +134,23 @@ def is_paired_addon(request: Request) -> bool:
 
 
 async def reject_paired_addon_off_its_routes(operator: Operator, request: Request) -> None:
-    """Refuse a paired add-on on every route that is not on its short list."""
-    if operator.principal_kind is not PrincipalKind.SERVICE:
+    """Refuse a paired add-on on every route that is not on its short list.
+
+    A token with an add-on client id and no pairing record is refused on
+    every route.
+    """
+    addon_form = (operator.client_id or "").startswith(ADDON_CLIENT_ID_PREFIX)
+    if operator.principal_kind is not PrincipalKind.SERVICE and not addon_form:
         return
     pairing = await _pairing_of(operator)
     if pairing is None:
+        if addon_form:
+            structlog.get_logger(__name__).warning(
+                "addon_login_without_pairing",
+                operator_sub=operator.sub,
+                client_id=operator.client_id,
+            )
+            raise RoleRefusedError(UNPAIRED_CODE, UNPAIRED_MESSAGE)
         return
     request.state.paired_addon = True
     route = (request.method.upper(), getattr(request.scope.get("route"), "path", ""))

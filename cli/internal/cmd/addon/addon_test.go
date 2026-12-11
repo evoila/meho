@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -676,6 +677,45 @@ func TestPairWithOperationsSendsTheChoice(t *testing.T) {
 	}
 	if seen.OperationsAccess == nil || !*seen.OperationsAccess {
 		t.Errorf("--operations must send operations_access true; got %+v", seen.OperationsAccess)
+	}
+}
+
+// upgradeRowFile is the upgrade row that tells an admin how to pair an
+// add-on with operations access.
+const upgradeRowFile = "../../../../docs/upgrade-rows/v0.50.0/addon-pairing-operations-choice.md"
+
+// TestUpgradeRowPairCommandIsAccepted runs the pair command line of the
+// upgrade row, with its placeholders filled in, and checks that the CLI
+// accepts it and sends operations_access true.
+func TestUpgradeRowPairCommandIsAccepted(t *testing.T) {
+	text, err := os.ReadFile(upgradeRowFile)
+	if err != nil {
+		t.Fatalf("read the upgrade row: %v", err)
+	}
+	found := regexp.MustCompile("`meho addon (pair [^`]*--contract-version[^`]*)`").FindStringSubmatch(string(text))
+	if found == nil || !strings.Contains(found[1], "--operations") {
+		t.Fatalf("the upgrade row has no full `meho addon pair ... --operations` command")
+	}
+	line := strings.NewReplacer("<name>", "automation", "<v>", "1").Replace(found[1])
+	var seen api.PairAddonRequest
+	srv := mockBackplane(t, map[string]mockHandler{
+		"POST /api/v1/addons/pairings": func(w http.ResponseWriter, r *http.Request) {
+			seen = readJSONBody[api.PairAddonRequest](t, r)
+			writeJSON(t, w, http.StatusCreated, newPairResult(t, seen.Name))
+		},
+	})
+	defer srv.Close()
+	primeConfig(t, srv)
+	root := NewRootCmd()
+	stdout, stderr := &bytes.Buffer{}, &bytes.Buffer{}
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetArgs(strings.Fields(line))
+	if err := root.Execute(); err != nil {
+		t.Fatalf("%q: %v; stderr %q", line, err, stderr.String())
+	}
+	if seen.Name != "automation" || seen.OperationsAccess == nil || !*seen.OperationsAccess {
+		t.Errorf("%q sent %+v", line, seen)
 	}
 }
 

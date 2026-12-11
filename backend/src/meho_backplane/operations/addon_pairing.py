@@ -64,6 +64,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.addon_routes import ADDON_CLIENT_ID_PREFIX
 from meho_backplane.auth.keycloak_admin import (
     KeycloakAdminClient,
     KeycloakClientConflictError,
@@ -91,8 +92,9 @@ __all__ = [
 #: the agent / runner principal name discipline.
 _NAME_PATTERN: re.Pattern[str] = re.compile(r"^[A-Za-z0-9_\-\.]+$")
 
-#: Convention: the Keycloak clientId for a paired add-on.
-_CLIENT_ID_PREFIX: str = "addon:"
+#: Convention: the Keycloak clientId for a paired add-on. The route check of
+#: add-ons reads the same prefix.
+_CLIENT_ID_PREFIX: str = ADDON_CLIENT_ID_PREFIX
 
 #: The one plain line of the pairing answer, by the operations choice.
 _ACCESS_LINES: dict[bool, str] = {

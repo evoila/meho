@@ -73,20 +73,43 @@ When you pair an add-on, you choose whether it may use operations.
 
 - `meho addon pair <name>`: **no operations** (the default). The add-on
   login has the Reader role. The add-on can send its heartbeat, declare
-  what it offers, read its own events and read health. Nothing else.
+  what it offers, read its own events and call `GET /api/v1/health/live`.
+  Nothing else.
 - `meho addon pair <name> --operations`: **operations**. The add-on login
   has the Operator role. The add-on can also search, preview and call
-  operations, read stored results, read targets and topology, and ask for
-  a run approval. A read runs inside its read scope. Every change waits
+  operations, read stored results, read targets and topology, call
+  `GET /api/v1/health`, and ask for a run approval. A read runs inside its read scope. Every change waits
   for a person unless a standing grant or a run approval covers it. The
   add-on can never approve, reject or make a grant.
 
 A paired add-on reaches only a short list of routes. Every other route
 answers 403, also with operations access. `meho addon show` and
-`meho addon list` show the choice.
+`meho addon list` show the choice. A login with an add-on client id
+(`addon:<name>`) and no pairing reaches no route.
 
-To change the choice, unpair the add-on and pair it again with the other
-choice. The add-on then gets a new client secret.
+There is no change of the choice in place. To change it, follow these
+steps in this order:
+
+1. Read the two contract versions of the add-on: `meho addon show <name>`
+   (`addon_contract_version` and `addon_min_backplane_version`).
+2. Read the sub of the add-on's login in Keycloak: client `addon:<name>`,
+   the id of its service-account user. Then read its read limits
+   (`meho service-principals read-scope show <principal-sub>`) and its
+   standing grants (`meho service-principals grants list --principal <sub>`),
+   and write them down.
+3. Let the add-on finish its open work and read its results.
+4. Unpair it: `meho addon unpair <name>`.
+5. Pair it with the other choice, with the two values of step 1, for example
+   `meho addon pair <name> --operations --contract-version <v> --min-backplane-version <v>`.
+6. Read the sub of the new login in Keycloak the same way. Set the read
+   limits (`meho service-principals read-scope set <principal-sub>`) and the
+   standing grants (`meho service-principals grants create --principal <sub>`)
+   for the new sub.
+7. Give the add-on its new client secret. The client id stays
+   `addon:<name>`.
+
+To go back to an older MEHO release, first unpair every add-on that has
+operations access.
 
 ## The two add-ons
 

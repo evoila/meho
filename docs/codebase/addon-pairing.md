@@ -46,15 +46,18 @@ the REST answers).
 
 | Choice | How to pair | Role of the add-on login | What the add-on may do |
 |---|---|---|---|
-| No operations (default) | `meho addon pair <name>` | Reader | Send its heartbeat, declare its capabilities, read its events, read health. |
-| Operations | `meho addon pair <name> --operations` (REST: `"operations_access": true`) | Operator | Also search, preview and call operations and read stored results. A read runs inside its read scope. Every change waits for a person unless a standing grant or a run approval covers it. |
+| No operations (default) | `meho addon pair <name>` | Reader | Send its heartbeat, declare its capabilities, read its events, call `GET /api/v1/health/live`. |
+| Operations | `meho addon pair <name> --operations` (REST: `"operations_access": true`) | Operator | Also call `GET /api/v1/health`, search, preview and call operations and read stored results. A read runs inside its read scope. Every change waits for a person unless a standing grant or a run approval covers it. |
 
 The answer of pairing has the field `access`: one plain line that says what
 the choice means. An add-on with operations access can never approve, reject
 or make a grant: those routes are for people only.
 
-To change the choice, unpair the add-on and pair it again. There is no change
-in place. The new pairing gets a new client secret.
+To change the choice, unpair the add-on and pair it with the other choice.
+There is no change in place. The new login has a new sub, so its read limits
+and standing grants are set anew. The steps, in order, are in the add-ons
+guide (`docs-site/guides/add-ons.md`, "Operations access"). To go back to an
+older release, first unpair every add-on that has operations access.
 
 ### The short list of routes
 
@@ -64,14 +67,19 @@ default-deny: every route that is not on the list answers 403, also a route
 that is added later.
 
 MEHO knows a paired add-on from its pairing record: a service login whose
-`sub` or client id belongs to a row of `addon_pairing`. The check runs in the
+`sub` or client id belongs to a row of `addon_pairing`. A token whose client
+id has the add-on form (`addon:<name>`, the form the pairing code makes) and
+that has no pairing record reaches no route: 403 `addon_login_not_paired`.
+After an unpair, a token of the old login is refused this way until it
+expires; when the same name is paired anew, the new pairing record holds it. The check runs in the
 sign-in step of every REST route (`_bind_operator` in `middleware.py`),
 before the role check of the route. It changes nothing for a person, an agent
 login, a runner or a service login with no pairing.
 
 - **Every paired add-on** (`ADDON_ROUTES`): heartbeat, events, the
-  capability declaration, `GET /api/v1/health` and `GET /api/v1/health/live`.
+  capability declaration and `GET /api/v1/health/live`.
 - **With operations access** (`ADDON_OPERATIONS_ROUTES`), also:
+  - `GET /api/v1/health` (its role check stays: it reads the secret store);
   - operations: groups, search, governed sub-operations, preview, call,
     result query, the state of its own run and the cancel of its own run;
     `POST /api/v1/policy/explain` asking for itself (`me`) only;
@@ -89,6 +97,7 @@ The answers:
 |---|---|---|
 | Add-on without operations | on the operations list | 403 `{"detail": "insufficient_role", "message": "This login has no access to operations. Pair the add-on again with operations access."}` |
 | Any paired add-on | on no list | 403 `{"detail": "addon_route_closed", "message": "This route is not open to an add-on. ..."}` |
+| Add-on login with no pairing record | every route | 403 `{"detail": "addon_login_not_paired", "message": "This add-on login has no pairing. ..."}` |
 | Add-on with operations | the state of another login's run, another login's run approval | 404 |
 
 A new route is closed to add-ons. The guard test

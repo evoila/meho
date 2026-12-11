@@ -34,6 +34,8 @@ from meho_backplane.auth.addon_routes import (
     CLOSED_MESSAGE,
     NO_OPERATIONS_CODE,
     NO_OPERATIONS_MESSAGE,
+    UNPAIRED_CODE,
+    UNPAIRED_MESSAGE,
 )
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -52,6 +54,7 @@ from tests._hard_to_undo_helpers import (
     start,
 )
 from tests._oidc_jwt_helpers import mint_token
+from tests._vault_fakes import install_fake_vault
 
 _PRODUCT = {"product": "pairbox", "version": "1.x", "impl_id": "pairbox"}
 _CONNECTOR = "pairbox-1.x"
@@ -62,6 +65,7 @@ _KC_PATCH = "meho_backplane.operations.addon_pairing.KeycloakAdminClient.from_se
 _REQUEST = "0000000a-dd00-4000-8000-0000000000aa"
 _NO_OPERATIONS = {"detail": NO_OPERATIONS_CODE, "message": NO_OPERATIONS_MESSAGE}
 _CLOSED = {"detail": CLOSED_CODE, "message": CLOSED_MESSAGE}
+_UNPAIRED = {"detail": UNPAIRED_CODE, "message": UNPAIRED_MESSAGE}
 
 #: The op ids of every run of a stand-in operation.
 _RUNS: list[str] = []
@@ -138,18 +142,25 @@ def _person(key: Any, role: TenantRole, sub: str = "person-admin") -> dict[str, 
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _pair(
-    client: tuple[httpx.AsyncClient, Any], name: str, *, operations: bool
-) -> tuple[dict[str, Any], dict[str, str]]:
-    """Pair *name* as a person; return the answer and the add-on's own headers."""
-    ac, key = client
-    sub = f"sa-{name}"
+def _keycloak(name: str, sub: str) -> AsyncMock:
+    """The stand-in Keycloak admin client: it records the role MEHO asks for."""
     keycloak = AsyncMock()
     keycloak.create_client = AsyncMock(return_value=f"kc-{name}")
     keycloak.get_client_secret = AsyncMock(return_value="made-up-" + "value")
     keycloak.get_service_account_user_id = AsyncMock(return_value=sub)
     keycloak.__aenter__ = AsyncMock(return_value=keycloak)
     keycloak.__aexit__ = AsyncMock(return_value=None)
+    keycloak.delete_client = AsyncMock(return_value=None)
+    return keycloak
+
+
+async def _pair(
+    client: tuple[httpx.AsyncClient, Any], name: str, *, operations: bool, sub: str = ""
+) -> tuple[dict[str, Any], dict[str, str]]:
+    """Pair *name* as a person; return the answer and the add-on's own headers."""
+    ac, key = client
+    sub = sub or f"sa-{name}"
+    keycloak = _keycloak(name, sub)
     body: dict[str, Any] = {
         "name": name,
         "addon_contract_version": BACKPLANE_CONTRACT_VERSION,
@@ -364,3 +375,51 @@ async def test_a_person_reader_and_an_unpaired_service_reader_keep_their_answers
         memory = await ac.get("/api/v1/memory", headers=headers)
         assert memory.status_code == 200, memory.text
     assert _RUNS == []
+
+
+async def _unpair(client: tuple[httpx.AsyncClient, Any], name: str) -> None:
+    ac, key = client
+    with patch(_KC_PATCH, MagicMock(return_value=_keycloak(name, ""))):
+        gone = await ac.delete(
+            f"/api/v1/addons/pairings/{name}", headers=_person(key, TenantRole.TENANT_ADMIN)
+        )
+    assert gone.status_code == 204, gone.text
+
+
+async def test_an_old_addon_login_reaches_nothing_after_the_unpair(
+    client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    ac, _ = client
+    _, old = await _pair(client, "ops", operations=True)
+    await _unpair(client, "ops")
+
+    for method, path in (("GET", "/api/v1/memory"), ("GET", "/api/v1/health/live")):
+        refused = await ac.request(method, path, headers=old)
+        assert refused.status_code == 403, refused.text
+        assert refused.json() == _UNPAIRED
+    targets = await ac.get("/api/v1/targets", headers=old)
+    assert targets.json() == _UNPAIRED, targets.text
+
+    # The same name paired anew: its pairing record holds the old token too.
+    await _pair(client, "ops", operations=False, sub="sa-ops-new")
+    assert (await ac.get("/api/v1/health/live", headers=old)).status_code == 200
+    assert (await ac.get("/api/v1/memory", headers=old)).json() == _CLOSED
+    assert (await ac.get("/api/v1/targets", headers=old)).json() == _NO_OPERATIONS
+    assert _RUNS == []
+
+
+async def test_the_two_health_routes_answer_each_choice(
+    client: tuple[httpx.AsyncClient, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    ac, _ = client
+    install_fake_vault(monkeypatch)
+    _, plain = await _pair(client, "plain", operations=False)
+    _, ops = await _pair(client, "ops", operations=True)
+
+    assert (await ac.get("/api/v1/health/live", headers=plain)).status_code == 200
+    assert (await ac.get("/api/v1/health/live", headers=ops)).status_code == 200
+    refused = await ac.get("/api/v1/health", headers=plain)
+    assert refused.status_code == 403, refused.text
+    assert refused.json() == _NO_OPERATIONS
+    health = await ac.get("/api/v1/health", headers=ops)
+    assert health.status_code == 200, health.text

@@ -78,34 +78,74 @@ func addonDocCommands(t *testing.T) []string {
 	return lines
 }
 
-// splitCommand splits a command line into words, with double quotes as in a shell.
+// splitCommand splits a command line into words the way a shell does: single quotes keep
+// everything, double quotes keep everything but a backslash escape, and a word with an unquoted
+// glob character (* ? [) is expanded against the files of the current folder. A line with an
+// unquoted glob character fails the test, also when the folder has no matching file: a saved
+// name pattern such as lab-* must reach the CLI as it is.
 func splitCommand(t *testing.T, line string) []string {
 	t.Helper()
 	var words []string
 	var cur strings.Builder
-	in, started := false, false
+	quote := rune(0)
+	started, glob, escaped := false, false, false
+	flush := func() {
+		if !started {
+			return
+		}
+		word := cur.String()
+		if glob {
+			t.Errorf("%q: the word %q has an unquoted glob character; quote it", line, word)
+			if matches, err := filepath.Glob(word); err == nil && len(matches) > 0 {
+				words = append(words, matches...)
+			} else {
+				words = append(words, word)
+			}
+		} else {
+			words = append(words, word)
+		}
+		cur.Reset()
+		started, glob = false, false
+	}
 	for _, r := range line {
 		switch {
-		case r == '"':
-			in = !in
-			started = true
-		case r == ' ' && !in:
-			if started {
-				words = append(words, cur.String())
-				cur.Reset()
-				started = false
+		case escaped:
+			cur.WriteRune(r)
+			escaped = false
+		case quote == '\'':
+			if r == '\'' {
+				quote = 0
+			} else {
+				cur.WriteRune(r)
 			}
+		case quote == '"':
+			switch r {
+			case '"':
+				quote = 0
+			case '\\':
+				escaped = true
+			default:
+				cur.WriteRune(r)
+			}
+		case r == '\'' || r == '"':
+			quote = r
+			started = true
+		case r == '\\':
+			escaped, started = true, true
+		case r == ' ' || r == '\t':
+			flush()
 		default:
+			if r == '*' || r == '?' || r == '[' {
+				glob = true
+			}
 			cur.WriteRune(r)
 			started = true
 		}
 	}
-	if in {
+	if quote != 0 || escaped {
 		t.Fatalf("an open quote in %q", line)
 	}
-	if started {
-		words = append(words, cur.String())
-	}
+	flush()
 	return words
 }
 
@@ -191,6 +231,15 @@ func TestAddonDocCommandsRunThroughTheCLI(t *testing.T) {
 		t.Fatalf("store.Save: %v", err)
 	}
 	t.Cleanup(setDynamicRegistrar(func(*cobra.Command) {}))
+	// The commands run in a folder that holds files a saved name pattern matches, as a shell would
+	// see them.
+	work := t.TempDir()
+	for _, name := range []string{"lab-one", "lab-two", "vault-x"} {
+		if err := os.WriteFile(filepath.Join(work, name), nil, 0o600); err != nil {
+			t.Fatalf("write %s: %v", name, err)
+		}
+	}
+	t.Chdir(work)
 	seenPair := false
 	for _, line := range lines {
 		words := splitCommand(t, addonPlaceholders.Replace(line))
@@ -213,5 +262,15 @@ func TestAddonDocCommandsRunThroughTheCLI(t *testing.T) {
 	}
 	if !seenPair {
 		t.Error("the texts name no meho addon pair command")
+	}
+	// The guide skips read-scope set for a login with no read limit: the CLI refuses a scope with
+	// no entry.
+	args := []string{"service-principals", "read-scope", "set", "sa-new"}
+	root := newRootCmdFor(args)
+	root.SetOut(&bytes.Buffer{})
+	root.SetErr(&bytes.Buffer{})
+	root.SetArgs(args)
+	if err := root.Execute(); err == nil {
+		t.Error("read-scope set with no entry: the CLI took it; the guide says it is refused")
 	}
 }

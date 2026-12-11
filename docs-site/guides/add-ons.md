@@ -100,11 +100,15 @@ steps 4 to 8 after it.
 1. Read the pairing: `meho addon show <name> --json`. Write down
    `owner_sub`, `addon_contract_version` and `addon_min_backplane_version`.
 2. Read the sub of the add-on's login in Keycloak: client `addon:<name>`,
-   the id of its service-account user. Then keep the answers of
-   `meho service-principals read-scope show <old-sub> --json` and
-   `meho service-principals grants list --principal <old-sub> --json`:
-   each scope entry, and for each grant its operation, connector, reason,
-   target limits and end time.
+   the id of its service-account user. Then keep the answer of
+   `meho service-principals read-scope show <old-sub> --json`: each scope
+   entry, or `"status": "not_set"` when the login has no read limit. Keep
+   the standing grants too. One call gives one page of at most 100 grants:
+   `meho service-principals grants list --principal <old-sub> --json --limit 100 --offset 0`.
+   Then run it with `--offset 100`, `--offset 200` and so on, and keep
+   every page; the last page is the first one with fewer than 100 grants.
+   For each grant keep
+   its operation, connector, reason, target limits and end time.
 3. Let the add-on finish its open work and read its results.
 4. Unpair it: `meho addon unpair <name>`. From here the old login reaches
    no route.
@@ -116,12 +120,18 @@ steps 4 to 8 after it.
 7. Set the read limits for the new sub, with one `--target` for each target
    entry, one `--selector` for each selector entry, and `--no-target` when
    the old scope has it:
-   `meho service-principals read-scope set <new-sub> --target <target-id> --selector product=<product>,name=<name-pattern> --no-target`.
-   Then make each standing grant for the new sub, with its own limits. A
-   grant on one target:
-   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason "<reason>" --target <target-id> --expires <expires-at>`.
+   `meho service-principals read-scope set <new-sub> --target <target-id> --selector 'product=<product>,name=<name-pattern>' --no-target`.
+   When step 2 showed `not_set`, skip this command: the new login has the
+   same default (it reads every target of its tenant), and a
+   `read-scope set` with no entry is refused.
+   Then make each standing grant for the new sub, with its own limits. Put
+   each value in single quotes as shown, so the shell keeps a `*` of a name
+   pattern as it is. A grant for calls with no target limit:
+   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason '<reason>' --expires <expires-at>`.
+   A grant on one target:
+   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason '<reason>' --target <target-id> --expires <expires-at>`.
    A grant with selectors:
-   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason "<reason>" --target-product <product> --target-name-pattern <name-pattern> --expires <expires-at>`.
+   `meho service-principals grants create --principal <new-sub> --op-id <op-id> --connector-id <connector-id> --reason '<reason>' --target-product '<product>' --target-name-pattern '<name-pattern>' --expires <expires-at>`.
    Leave out `--expires` for a grant with no end time.
 8. Give the add-on its new client secret. The client id stays
    `addon:<name>`.

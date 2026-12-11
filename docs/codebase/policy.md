@@ -569,7 +569,9 @@ with a file that is not stored.
 What `decide_call` reads, in this order:
 
 1. **Refusals.** A person below the operation's role floor is refused, in
-   the web console and with a token (`model:role_floor`). An agent login,
+   the web console and with a token (`model:role_floor`). The role is
+   `Operator.effective_tenant_role`: a Platform Admin counts as an Admin
+   in every tenant, so no floor refuses them. An agent login,
    a service login and a hosted agent run below that role are not refused:
    for them no rule lets the call run (no agent rule, no standing grant,
    no run approval, and not the rule that runs a `safe` call), so the call

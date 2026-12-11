@@ -545,7 +545,13 @@ module registers the floor at import (`register_role_floor`). The
 non-agent branch of `policy_gate` checks it first for a person
 (`is_human_principal`): a role below the floor is `deny`, so the call is
 refused on every path (`call_operation`, the REST dispatch route, the
-CLI, `preview_operation`) and the audit row says `denied`. Agents and
+CLI, `preview_operation`) and the audit row says `denied`. The role is
+the one every role check reads, `Operator.effective_tenant_role`
+(`asker_floor_denial`): a Platform Admin counts as an Admin in every
+tenant, whatever their role group there is, so no floor refuses a
+Platform Admin who asks. It is one rule for every operation with a
+floor. A machine login with the platform admin claim keeps its own
+role. Agents and
 service logins are not checked here; they park or run under a grant, and
 a person decides. The approval queue (`approve_request`,
 `_check_approver_role_floor`) checks that person against the same floor

@@ -548,9 +548,11 @@ class Operator(BaseModel):
         shared role check of the REST routes
         (:func:`~meho_backplane.auth.rbac.require_role`), the role check of
         the web console, the approve and the reject of a waiting request,
-        the run after an approval, and the check that refuses a Reader who
+        the run after an approval, the check that refuses a Reader who
         asks for a change
-        (:func:`~meho_backplane.operations.role_floors.reader_change_denial`)
+        (:func:`~meho_backplane.operations.role_floors.reader_change_denial`),
+        and the role floor of an operation for the person who asks
+        (:func:`~meho_backplane.operations.role_floors.asker_floor_denial`)
         all read it. A person's own request still follows the approve rule
         for one's own request.
         """

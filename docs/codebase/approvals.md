@@ -1403,8 +1403,11 @@ model, or resume endpoint):
      `auth/rbac.py`), the role check of the web console
      (`_require_ui_role`, so also the passkey step
      `/ui/approvals/{id}/touch`), the route check of the approvals pages,
-     the Reader check and the role floor of an approve and a reject, and
-     the role check of the run after the approval (`dispatcher.py`). So a
+     the Reader check and the role floor of an approve and a reject,
+     the role check of the run after the approval (`dispatcher.py`), and
+     the check that refuses a Reader who asks for a change
+     (`reader_change_denial` in `operations/role_floors.py`, for a new
+     call and for a re-run of one's own approved request). So a
      platform admin in a tenant's Operator group approves a waiting
      `policy.apply` request there, and the approved operation runs;
    - the level in force of the call (`approval_risk_level`: the card's

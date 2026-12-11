@@ -380,6 +380,13 @@ rule holds for every kind of login with the Reader role: a person in the
 web console, a person's token (MCP, the command line, REST), a service
 login, an agent login, and a hosted agent run that a Reader started.
 
+The role is the one every role check reads,
+`Operator.effective_tenant_role`. A Platform Admin counts as an Admin in
+every tenant, also when their group in the tenant is Readers. So the rule
+does not refuse a Platform Admin who asks for a change themselves, in a
+new call and in a re-run of their own approved request. A machine login
+with the platform admin claim keeps its own role.
+
 "A change" is every call that would not run at once as a plain read
 (`asks_for_change`):
 

@@ -197,10 +197,7 @@ def test_page_has_no_save_and_no_form(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_default_install_shows_the_page_and_its_menu_entry(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With no policy setting at all, a tenant admin has the page and its menu entry."""
-    for name in ("CUSTOM_POLICY", "POLICY_CLASSIFICATION"):
-        monkeypatch.delenv(name, raising=False)
-    get_settings_cache_clear()
+    """On a default install, a tenant admin has the page and its menu entry."""
     _seed_tenant(_TENANT_A, "tenant-a")
     page_status, page_text, other_status, other_text, missing_status, _missing = _get_as(
         monkeypatch,

@@ -86,7 +86,6 @@ def approve_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
     monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
-    monkeypatch.delenv("APPROVAL_ALLOW_SELF_APPROVAL", raising=False)
 
     async def _resume(**_kwargs: Any) -> Any:
         return SimpleNamespace(status="ok", op_id=OP_ID, result=None, error=None)

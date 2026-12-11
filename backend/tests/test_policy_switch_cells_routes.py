@@ -46,6 +46,7 @@ from meho_backplane.db.models import AuditLog, RunApproval, ServicePrincipalGran
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.settings import get_settings
+from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import (
     TENANT,
     add_connector,
@@ -55,7 +56,6 @@ from tests._hard_to_undo_helpers import (
     start,
 )
 from tests._oidc_jwt_helpers import mint_token
-from tests._sandbox_mode_helpers import seed_grant_row
 from tests.test_policy_switch_cells import (
     _CONNECTOR,
     _FACTS,

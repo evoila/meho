@@ -18,11 +18,9 @@ through ``POST /mcp`` (``meho_approvals_get`` and ``meho_approvals_list``).
   approval card.
 * The policy history (``GET /api/v1/policy/history``) gives its entries in
   the same way: a person gets the whole list, a service login the short
-  form. An entry's ``diff`` is the same with the old switch ``CUSTOM_POLICY``
-  off and on, and the stored revision stays as it is.
-* Every view shows the same card with the old switch off and on: the card
-  as it is stored, without the record of the install's policy. A card asked
-  with the switch off is planned the same way.
+  form. The stored revision stays as it is.
+* Every view shows the card as it is stored, without the record of the
+  install's policy.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -71,14 +69,9 @@ _FILE_BIG = (
 )
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
     monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_URI)
-    if on:
-        monkeypatch.setenv("CUSTOM_POLICY", "true")
-    else:
-        monkeypatch.delenv("CUSTOM_POLICY", raising=False)
     get_settings.cache_clear()
 
 
@@ -188,7 +181,7 @@ async def test_a_person_gets_the_whole_list_and_another_caller_a_short_one(
     count: int,
     more: str | None,
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
     await _big_connector(count)
@@ -230,7 +223,7 @@ async def test_a_person_gets_the_whole_list_and_another_caller_a_short_one(
 
 
 # ---------------------------------------------------------------------------
-# A card read with the switch off
+# The card in every view
 # ---------------------------------------------------------------------------
 
 
@@ -245,10 +238,10 @@ def _as_shown(card: dict[str, Any]) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_every_view_shows_the_same_card_with_the_old_switch_off_and_on(
+async def test_every_view_shows_the_card_as_stored(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
     with respx.mock as r:
@@ -258,16 +251,12 @@ async def test_every_view_shows_the_same_card_with_the_old_switch_off_and_on(
         assert "planned_with_custom_policy" not in stored
         assert "planned_with_install_limits" in stored
         assert "runs_at_once" in stored["diff"]
-        on_views = _every_view(client, request_id)
-
-        _switch(monkeypatch, False)
-        off_views = _every_view(client, request_id)
+        views = _every_view(client, request_id)
         page = await a.console_get(client, _KEYPAIR, f"/ui/approvals/{request_id}", sub="rev-b")
 
-    assert off_views == on_views
     whole = stored["diff"]["runs_at_once"]
     shown = _as_shown(stored)
-    for card in off_views:
+    for card in views:
         # A person gets the whole list, every other reader the short form.
         assert card["diff"]["runs_at_once"] in (whole, _short_form(whole, None))
         assert {**card, "diff": {**card["diff"], "runs_at_once": whole}} == shown
@@ -280,23 +269,20 @@ async def test_every_view_shows_the_same_card_with_the_old_switch_off_and_on(
 
 
 @pytest.mark.asyncio
-async def test_a_card_asked_with_the_old_switch_off_is_planned_the_same_way(
+async def test_a_card_with_no_rules_is_shown_as_stored(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _switch(monkeypatch, False)
+    _settings(monkeypatch)
     await h.setup_ops(embedding)
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(_KEYPAIR))
         request_id = _ask(client, a.FILE_NO_RULES)
         stored = await _stored_card()
-        before = _every_view(client, request_id)
-        _switch(monkeypatch, True)
-        after = _every_view(client, request_id)
+        views = _every_view(client, request_id)
 
     assert "planned_with_custom_policy" not in stored
     assert "planned_with_install_limits" in stored
-    assert before == after
-    for card in before:
+    for card in views:
         assert card == _as_shown(stored)
 
 
@@ -320,7 +306,7 @@ async def test_preview_operation_gives_a_person_the_short_form(
     count: int,
     more: str | None,
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
     await _big_connector(count)
@@ -375,10 +361,10 @@ async def _revision_diffs() -> list[Any]:
 
 
 @pytest.mark.asyncio
-async def test_the_history_gives_a_service_login_the_short_form_with_the_old_switch_off_and_on(
+async def test_the_history_gives_a_service_login_the_short_form(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
     await _big_connector(120)
@@ -392,14 +378,11 @@ async def test_the_history_gives_a_service_login_the_short_form_with_the_old_swi
         (stored_diff,) = await _revision_diffs()
         person = _history(client, a.tenant_admin(_KEYPAIR))
         service = _history(client, _token("service"))
-        _switch(monkeypatch, False)
-        person_off = _history(client, a.tenant_admin(_KEYPAIR))
 
     whole = stored_diff["runs_at_once"]
     assert len(whole["Admin"]) == 120
-    ((entry,), (service_entry,), (off_entry,)) = (person, service, person_off)
+    ((entry,), (service_entry,)) = (person, service)
     assert entry["diff"] == stored_diff
     assert service_entry["diff"]["runs_at_once"] == _short_form(whole, "70 more")
     assert {**service_entry["diff"], "runs_at_once": whole} == stored_diff
-    assert off_entry["diff"] == stored_diff
     assert await _revision_diffs() == [stored_diff]

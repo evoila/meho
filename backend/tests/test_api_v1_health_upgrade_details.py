@@ -50,7 +50,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.delenv("APPROVAL_HANDOFF_ENCRYPTION_KEY", raising=False)
-    monkeypatch.delenv("APPROVAL_ALLOW_SELF_APPROVAL", raising=False)
     monkeypatch.delenv("YOLO_MODE", raising=False)
     monkeypatch.delenv("APPROVAL_SIGN_IN_LEVEL", raising=False)
     get_settings.cache_clear()
@@ -245,7 +244,6 @@ async def test_approvals_follow_the_settings_and_never_carry_the_key(
 ) -> None:
     key = Fernet.generate_key().decode("ascii")
     monkeypatch.setenv("APPROVAL_HANDOFF_ENCRYPTION_KEY", key)
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
     monkeypatch.setenv("YOLO_MODE", "true")
     monkeypatch.setenv("YOLO_MODE_ROBOT_SUB", "robot-sub")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "required")

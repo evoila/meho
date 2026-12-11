@@ -10,10 +10,7 @@ warning each. A platform admin who reads as a person reads the card as
 stored. Every other reader gets the same keys without the other tenant's
 data, in every view: REST get and list, ``meho_approvals_get`` and
 ``meho_approvals_list``, the console detail page and the bell panel. The
-stored card stays whole, and the click runs the file. With the old switch
-``CUSTOM_POLICY`` off, each reader sees what it sees with it on. With a slow write of the
-policy compare result, the REST views still answer at once: the shared test
-setup drops that write.
+stored card stays whole, and the click runs the file.
 """
 
 from __future__ import annotations
@@ -36,7 +33,6 @@ from meho_backplane.mcp.tools.approvals import _effect_for
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.settings import get_settings
 
-from ._compare_write_helpers import TEST_LIMIT_SECONDS, approval_compares, slow_compare_write
 from ._install_card_readers_helpers import (
     PLATFORM_ADMIN,
     as_reader_fixture,  # noqa: F401
@@ -192,25 +188,6 @@ async def test_every_other_reader_gets_the_keys_without_the_other_tenant(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switches")
-@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
-async def test_the_rest_views_start_no_compare_write(
-    client: TestClient, embedding: AsyncMock, as_reader: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await setup_ops(embedding)
-    key = make_rsa_keypair("kid-agents-card-no-write")
-    request_id, _stored = await _ask(client, key)
-    as_reader(reader(TenantRole.TENANT_ADMIN))
-    started = slow_compare_write(monkeypatch)
-    compares = approval_compares()
-    (got_status, _g), (list_status, _l) = rest_cards(client, request_id)
-
-    assert (got_status, list_status) == (200, 200)
-    assert approval_compares() > compares
-    assert started == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("switches")
 async def test_a_reader_is_refused_and_a_tenant_b_admin_finds_nothing(
     client: TestClient, embedding: AsyncMock, as_reader: Any
 ) -> None:
@@ -273,14 +250,12 @@ async def test_a_platform_admin_under_an_acting_agent_gets_the_shaped_card(
 
 
 @pytest.mark.asyncio
-async def test_with_the_old_switch_off_each_reader_sees_what_it_sees_with_it_on(
+async def test_each_reader_sees_its_own_form_of_the_card(
     client: TestClient,
     embedding: AsyncMock,
     as_reader: Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
     get_settings.cache_clear()
     await setup_ops(embedding)
@@ -295,13 +270,7 @@ async def test_with_the_old_switch_off_each_reader_sees_what_it_sees_with_it_on(
             seen.append(_views(client, request_id))
         return seen
 
-    with_it_on = _all_views()
-    monkeypatch.delenv("CUSTOM_POLICY")
-    get_settings.cache_clear()
-    with_it_off = _all_views()
-
-    assert with_it_off == with_it_on
-    (admin_cards, _admin_answers), (operator_cards, operator_answers) = with_it_off
+    (admin_cards, _admin_answers), (operator_cards, operator_answers) = _all_views()
     for card in admin_cards:
         assert "planned_with_custom_policy" not in card
     assert any("agents_above_limit" in card["diff"] for card in admin_cards)

@@ -47,7 +47,6 @@ from ._own_approval_cases import (
     op,
     register,
     row_of,
-    switches,
 )
 from ._targets_helpers import (
     _empty_connector_registry,  # noqa: F401
@@ -108,7 +107,6 @@ async def test_case_f_a_change_of_rights_for_every_call_is_not_routed(
     client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, caller: Caller
 ) -> None:
     """Only an admin in the web console approves it; the routing entry plays no part."""
-    switches(monkeypatch, CUSTOM_POLICY="true", APPROVAL_ALLOW_SELF_APPROVAL="false")
     isolate_registries(monkeypatch)
     register_rights_change_op("demo.rights.write")
     await register(embedding, "demo.rights.write", "caution")
@@ -138,7 +136,6 @@ def _parts_with_a_place() -> dict[str, ExplainOwnApproval]:
 def test_a_part_without_a_text_without_the_place_never_shows_the_place(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, built: str
 ) -> None:
-    switches(monkeypatch, CUSTOM_POLICY="true")
     part = _parts_with_a_place()[built]
     answer = PolicyExplainResponse(status="ok", answer="wait", own_approval=part)
     monkeypatch.setattr(policy_api, "_explain", AsyncMock(return_value=answer))

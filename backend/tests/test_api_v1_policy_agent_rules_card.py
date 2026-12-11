@@ -6,12 +6,8 @@
 * The card in the web console (``GET /ui/approvals/{request_id}``) shows, for
   each role, the operations that start to run at once.
 * The card of a tenant import does not record a switch.
-* The gate does not read the rules yet: with rules stored and the switch
-  on, a personal agent's call gets the same answer as before, and every row
-  of the approval table is the same as with the switch on and no rules
-  stored.
-* With a slow write of the policy compare result, the card still answers at
-  once: the shared test setup drops that write.
+* With rules stored, every row of the approval table is the same as with
+  no rules stored.
 * A file whose only change is an ``approvals.operations`` entry still lists
   the operations that start to run at once.
 * A card that lists an operation holds one sentence next to the list: the
@@ -44,7 +40,6 @@ from tests.approval_table import build_rows, register_all_descriptors
 
 from . import _agent_rules_helpers as a
 from . import _install_limits_helpers as h
-from ._compare_write_helpers import TEST_LIMIT_SECONDS, approval_compares, slow_compare_write
 from ._install_limits_helpers import (
     client_fixture,  # noqa: F401
     embedding_fixture,  # noqa: F401
@@ -81,28 +76,6 @@ async def test_the_card_in_the_web_console_shows_what_starts_to_run_at_once(
     assert "planned_with_custom_policy" not in card
     assert a.inslim(card["diff"]["runs_at_once"]["Admin"]) == ["inslim.vm.restart"]
     assert a.inslim(card["diff"]["runs_at_once"]["Reader"]) == []
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("switch_on")
-@pytest.mark.timeout(TEST_LIMIT_SECONDS, func_only=True)
-async def test_the_card_in_the_web_console_starts_no_compare_write(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    await h.setup_ops(embedding)
-    await a.set_limit("dangerous")
-    key = make_rsa_keypair("kid-agents-card-no-write")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        asked = h.post(client, "import", a.tenant_admin(key), a.FILE_A)
-        assert asked.status_code == 202, asked.text
-        request_id = asked.json()["approval_request_id"]
-        started = slow_compare_write(monkeypatch)
-        compares = approval_compares()
-        page = await a.console_get(client, key, f"/ui/approvals/{request_id}", sub="reviewer-b")
-    assert page.status_code == 200, page.text
-    assert approval_compares() > compares
-    assert started == []
 
 
 async def _answers() -> list[tuple[str, str, str]]:
@@ -143,14 +116,12 @@ async def test_with_rules_stored_a_personal_agent_runs_what_the_card_listed(
 
 
 @pytest.mark.asyncio
-async def test_with_rules_stored_and_the_switch_on_the_approval_table_is_the_same(
+async def test_with_rules_stored_the_approval_table_is_the_same(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
-    monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
     get_settings.cache_clear()
     clear_typed_op_snapshot()
     rule = {"name": "helper", "caller": "personal_agent", "roles": ["Admin"], "up_to": "dangerous"}

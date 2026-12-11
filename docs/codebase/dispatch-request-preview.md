@@ -291,9 +291,9 @@ plan with the `plan_note`. The policy gate (dispatch Step 4) runs in **decide-on
 mode (#4923): it returns the verdict and writes nothing — no audit row, no
 approval request, and no standing-grant use. A service principal whose
 standing grant would clear the call sees `auto-execute`, but the grant is
-not used until the real call. Since release 0.50 MEHO makes no sandbox
-delete grant, so no grant covers a `destructive` call, and its preview
-says that it waits for approval.
+not used until the real call. MEHO makes no delete grant, so no grant
+covers a `destructive` call, and its preview says that it waits for
+approval.
 
 **Steps (#5492).** A multi-step operation checks MEHO policy again before
 each write step, so a grant on the operation alone does not let it run.
@@ -318,7 +318,7 @@ would wait makes it `needs-approval`, and the reason names those steps.
 A step that is itself a multi-step operation with its own list is
 checked the same way, at every level, and each operation only once, so
 a list that loops back cannot run forever. The step check runs on every
-instance, not only in sandbox mode.
+instance.
 The list has every step the operation may run, also reads sent as `POST`
 and the steps of every way the connector can do the work. The preview
 cannot tell which ones the call will run, because it never contacts the

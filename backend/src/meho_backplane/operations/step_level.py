@@ -18,11 +18,10 @@ The check, in the order of the step gate:
 
 1. the row of the step, built in memory
    (:func:`~meho_backplane.operations.write_steps.step_gate_row`);
-2. the override rows and the classification of the step's operation
+2. the override rows of the step's operation
    (:func:`~meho_backplane.operations.op_policy.apply_step_policy`), and
    the rules of the params, when there are params;
-3. the rows the step rule reads
-   (:func:`~meho_backplane.operations.run_step_rules.step_rule_rows`);
+3. the rows the step rule reads: the row of the step itself;
 4. the level in force of the row, with the stored facts of the step's
    operation (:func:`~meho_backplane.operations.call_level.call_level`).
 
@@ -181,10 +180,7 @@ async def step_check(
     if params is not None:
         # Some params make a step wait for a person, as for a called operation.
         raise_descriptor_for_params(row, params)
-    if session is None:
-        rule_rows = await run_step_rules.step_rule_rows(row, tenant_id)
-    else:
-        rule_rows = await run_step_rules.step_rule_rows(row, tenant_id, session=session)
+    rule_rows = [row]
     in_force = await call_level(
         tenant_id,
         resolved,

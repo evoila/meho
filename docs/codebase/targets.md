@@ -968,16 +968,20 @@ params={"target_id": "<target-uuid>"})`. It is the opposite of
   `unchanged`.
 - **What stays.** Only MEHO's record goes. The system, its Vault secret and
   its checks stay.
-- **Role.** Only a login with the `tenant_admin` role can remove a target,
-  the same rule as the REST route. Any other role gets an error and the
-  target stays. A call that waits for approval runs, once approved, under
-  the login of the person who approved it, so that person's role counts.
+- **Who may ask.** An Operator or an Admin, as a person, an agent login
+  or a service login. A Reader is refused.
+- **Role at the run.** Only a login with the `tenant_admin` role can
+  remove a target, the same rule as the REST route. Any other role gets
+  an error and the target stays. The call runs, once approved, under the
+  login of the person who approved it, so that person's role counts.
   The sandbox exception of #5480 (a service login under a live delete
   grant) no longer happens: since release 0.50 MEHO makes no delete
   grant.
 - **Approval.** `dangerous` with `requires_approval=True`; the name ends in
-  `.remove`, so the delete rules apply. A second person must approve every
-  call. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
+  `.remove`, so the delete rules apply. Every call waits until an Admin
+  or a Platform Admin approves it (the level in force is `destructive`).
+  An Admin may approve their own request; an Operator's request needs an
+  Admin. See [`mcp.md`](mcp.md#admin-registry-writes-route-through-the-dispatcher).
 - **A change of rights.** A removal counts as a change of rights inside
   MEHO (`changes_rights=True`): a target's address and sign-in settings
   decide where MEHO sends its logins. Since release 0.50 it is

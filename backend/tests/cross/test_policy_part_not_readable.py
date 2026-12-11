@@ -60,7 +60,6 @@ from meho_backplane.policy.approvals_part import (
     operation_rule_for,
     stricter_approvals,
 )
-from meho_backplane.settings import get_settings
 from tests._approve_rule_helpers import (
     CONNECTOR,
     OP_ID,
@@ -138,8 +137,6 @@ async def _register() -> None:
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     with approve_env(monkeypatch):
-        monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-        get_settings.cache_clear()
         asyncio.run(_register())
         yield
 

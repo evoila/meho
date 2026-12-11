@@ -312,8 +312,8 @@ steps for an admin are in the guide
 ### Team groups for the policy file's bindings
 
 The `bindings` of a tenant's policy file give a team group a group kind
-and categories (switch `POLICY_APPROVER_ROUTING`,
-[policy-bindings.md](../codebase/policy-bindings.md)). MEHO matches the
+and categories ([policy-bindings.md](../codebase/policy-bindings.md)).
+MEHO stores and checks them at import, but the login path applies none. MEHO matches the
 group by its full path or by a group attribute, never by its short name.
 The realm sends one of the two:
 

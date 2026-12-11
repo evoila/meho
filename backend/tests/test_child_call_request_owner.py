@@ -9,15 +9,12 @@ approval (``resume_dispatch_after_approval``). Then a child call
 (``dispatch_child``) waits for its own approval request.
 
 * The child's request names the caller who started the run, for a service
-  login, a person and a hosted agent run that a person started, with
-  ``CUSTOM_POLICY`` off and on. An Admin approves it; the caller reads the
-  result, and the first approver may not read it.
+  login, a person and a hosted agent run that a person started. An Admin
+  approves it; the caller reads the result, and the first approver may not
+  read it.
 * Who may approve the child's request is checked against the caller who
-  started the run: the starter may not approve their own run's child call
-  (unless they are an Admin), and the first approver may approve it like
-  any other approver of that risk level.
-* A child call that waits after a re-run made with a token carries no
-  "token call" reason, so its starter may not approve it with a click.
+  started the run: the first approver may approve it like any other
+  approver of that risk level.
 * The permission check of a child call with a write on a second target
   names and checks the caller who started the run, and the child runs to
   the end after an Admin approves it.
@@ -60,7 +57,6 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.operations.composite import (
     DispatchChild,
-    composite_resume_state,
     enforce_subop_policy,
 )
 from meho_backplane.operations.secondary_target_policy import (
@@ -75,19 +71,14 @@ from tests._people_behind_helpers import give_service_a_known_person
 
 pytestmark = pytest.mark.asyncio
 
-#: A child call that waits with the switch off only: the plain "always ask" mark.
+#: A child call that waits: it has the "always ask" mark.
 _CAUTION_CHILD = Step("probe.things.label", "caution", True)
-#: A child call that waits with the switch on: a fixed rule covers a delete name.
-_DANGEROUS_CHILD = Step("probe.things.delete", "dangerous", False)
-#: The child call that waits in each switch state.
-_CHILD_FOR = {False: _CAUTION_CHILD, True: _DANGEROUS_CHILD}
 
 _PERSON_SUB = "person-starter-5"
 _AGENT_SUB = "agent:probe-hosted"
 _ADMIN_SUB = "admin-probe-8"
 _OTHER_SUB = "person-other-9"
 _STARTERS = ("service", "person", "hosted")
-_BOTH_STATES = pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
 
 
 @pytest.fixture(autouse=True)
@@ -139,7 +130,6 @@ async def _child_waits(
     session: AsyncSession,
     stub: AsyncMock,
     *,
-    on: bool,
     starter: str = "service",
     role: TenantRole = TenantRole.OPERATOR,
     step: Step | None = None,
@@ -149,8 +139,7 @@ async def _child_waits(
 
     Returns the caller who started the run and the child's own request.
     """
-    c.switch(monkeypatch, on=on)
-    step = step or _CHILD_FOR[on]
+    step = step or _CAUTION_CHILD
     await c.register(session, stub, step, child=True)
     caller, binding = await _starter(starter, role)
     with binding:
@@ -179,18 +168,14 @@ async def _read_result(request_id: UUID, who: Operator) -> ApprovalRequest:
 
 
 @pytest.mark.parametrize("starter", _STARTERS)
-@_BOTH_STATES
 async def test_child_request_belongs_to_the_caller_who_started_the_run(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     starter: str,
-    on: bool,
 ) -> None:
     """The child's request names the starter; after an Admin approves it, the starter reads it."""
-    caller, own = await _child_waits(
-        monkeypatch, session, stub_embedding_service, on=on, starter=starter
-    )
+    caller, own = await _child_waits(monkeypatch, session, stub_embedding_service, starter=starter)
 
     assert own.principal_sub == caller.sub
     assert own.principal_kind == caller.principal_kind.value
@@ -202,7 +187,7 @@ async def test_child_request_belongs_to_the_caller_who_started_the_run(
         operator=admin, request=approved, params=None
     )
     assert ran.status == "ok", ran.error
-    assert c.ran == [h.STEP_A, _CHILD_FOR[on].op_id]
+    assert c.ran == [h.STEP_A, _CAUTION_CHILD.op_id]
 
     read = await _read_result(own.id, caller)
     assert read.resume_result is not None
@@ -215,47 +200,17 @@ async def test_child_request_belongs_to_the_caller_who_started_the_run(
 
 
 @pytest.mark.parametrize("approver", [c.APPROVER_SUB, _OTHER_SUB])
-async def test_off_the_first_approver_or_another_operator_may_approve_the_caution_child(
+async def test_the_first_approver_or_another_operator_may_approve_the_caution_child(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     approver: str,
 ) -> None:
     """The first approver is not the owner; like any Operator they may approve a caution child."""
-    _, own = await _child_waits(
-        monkeypatch, session, stub_embedding_service, on=False, starter="person"
-    )
+    _, own = await _child_waits(monkeypatch, session, stub_embedding_service, starter="person")
 
     approved = await _approve(own.id, _person(approver))
     assert approved.reviewed_by == approver
-
-
-async def test_on_an_admin_who_did_not_start_the_run_may_approve_the_dangerous_child(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
-) -> None:
-    _, own = await _child_waits(
-        monkeypatch, session, stub_embedding_service, on=True, starter="person"
-    )
-
-    approved = await _approve(own.id, _person(_ADMIN_SUB, TenantRole.TENANT_ADMIN))
-    assert approved.reviewed_by == _ADMIN_SUB
-
-
-async def test_on_an_admin_who_started_the_run_may_approve_its_dangerous_child(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
-) -> None:
-    """An Admin's self-approval rule covers the child call of their own run."""
-    caller, own = await _child_waits(
-        monkeypatch,
-        session,
-        stub_embedding_service,
-        on=True,
-        starter="person",
-        role=TenantRole.TENANT_ADMIN,
-    )
-
-    approved = await _approve(own.id, caller)
-    assert approved.reviewed_by == caller.sub
 
 
 # -- a run approved as a whole ------------------------------------------------------
@@ -315,7 +270,6 @@ async def test_child_of_a_run_approved_as_a_whole_belongs_to_its_starter(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
 ) -> None:
     """The run waits as a whole; after its approval the child's request names the starter."""
-    c.switch(monkeypatch, on=False)
     await c.register(session, stub_embedding_service, _CAUTION_CHILD, child=True)
     await h.register_composite(session, _WHOLE_RUN, "whole_run", module=__name__)
     await _require_whole_approval(_WHOLE_RUN)
@@ -331,7 +285,6 @@ async def test_child_of_a_run_approved_as_a_whole_with_a_waiting_step_belongs_to
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
 ) -> None:
     """The run waits as a whole; a step that waits in the re-run names the starter."""
-    c.switch(monkeypatch, on=False)
     await h.register_child(stub_embedding_service)
     await h.register_composite(session, _WHOLE_STEP_RUN, "whole_step_run", module=__name__)
     await _require_whole_approval(_WHOLE_STEP_RUN)
@@ -361,51 +314,6 @@ async def whole_step_run(
     )
 
 
-# -- a child call that waits after a re-run made with a token -----------------------
-
-#: A delete name at ``caution`` without the approval flag: with the switch on,
-#: a fixed rule makes it wait.
-_CAUTION_DELETE = Step("probe.things.delete", "caution", False)
-
-
-async def _dangerous_first_step(operator: Operator, target: Any, composite_op_id: str) -> Any:
-    """A first step at ``dangerous``: it waits also for a person in the web console."""
-    if composite_resume_state(composite_op_id) is not None:
-        return None
-    gated = await enforce_subop_policy(
-        operator=operator,
-        connector_id=h.STEP_CONNECTOR_ID,
-        op_id=h.STEP_A,
-        safety_level="dangerous",
-        requires_approval=False,
-        target=target,
-        params={"name": "vm-1"},
-    )
-    if gated is None:
-        c.ran.append(h.STEP_A)
-    return gated
-
-
-async def test_on_an_admin_who_did_not_start_the_run_runs_the_child_after_a_token_rerun(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, session: AsyncSession
-) -> None:
-    _, own = await _child_waits(
-        monkeypatch,
-        session,
-        stub_embedding_service,
-        on=True,
-        starter="person",
-        step=_CAUTION_DELETE,
-    )
-
-    admin = _person(_ADMIN_SUB, TenantRole.TENANT_ADMIN)
-    approved = await _approve(own.id, admin)
-    ran = await resume_dispatch_after_approval(operator=admin, request=approved, params=None)
-
-    assert ran.status == "ok", ran.error
-    assert c.ran == [h.STEP_A, _CAUTION_DELETE.op_id]
-
-
 # -- the permission check of a child call with a write on a second target -----------
 
 _SECOND_TARGET = SimpleNamespace(id=None, name="probe-second-target")
@@ -431,23 +339,19 @@ async def second_target_child(target: Any, params: dict[str, Any]) -> dict[str, 
 
 
 @pytest.mark.parametrize("starter", ["person", "service"])
-@_BOTH_STATES
 async def test_child_permission_check_names_and_checks_the_caller_who_started_the_run(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     starter: str,
-    on: bool,
 ) -> None:
     """The child's record names the starter; it runs to the end after an Admin approves it."""
-    step = _CHILD_FOR[on]
+    step = _CAUTION_CHILD
     admin = _person(_ADMIN_SUB, TenantRole.TENANT_ADMIN)
     _REFUSALS.clear()
     monkeypatch.setattr(c, "child_handler", second_target_child)
     monkeypatch.setitem(_preview._PERMISSION_PREFLIGHTS, step.op_id, _second_target_preflight)
-    caller, own = await _child_waits(
-        monkeypatch, session, stub_embedding_service, on=on, starter=starter
-    )
+    caller, own = await _child_waits(monkeypatch, session, stub_embedding_service, starter=starter)
 
     record = own.proposed_effect["permission_preflight"]["requester"]
     assert record["sub"] == caller.sub
@@ -463,22 +367,18 @@ async def test_child_permission_check_names_and_checks_the_caller_who_started_th
 
 
 @pytest.mark.parametrize("starter", ["person", "service"])
-@_BOTH_STATES
 async def test_child_record_of_a_person_or_service_starter_stays_internal(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     starter: str,
-    on: bool,
 ) -> None:
     """The starter's record stays under the internal key; the approval reads show no check."""
     from meho_backplane.api.v1.approvals import _proposed_effect_for
     from meho_backplane.mcp.tools.approvals import _effect_for
 
     monkeypatch.setenv("AGENT_GRANT_REQUIRED", "observe")
-    caller, own = await _child_waits(
-        monkeypatch, session, stub_embedding_service, on=on, starter=starter
-    )
+    caller, own = await _child_waits(monkeypatch, session, stub_embedding_service, starter=starter)
 
     stored = own.proposed_effect
     assert stored[_preview.REQUESTER_RECORD_KEY]["sub"] == caller.sub
@@ -527,7 +427,6 @@ async def test_further_child_of_an_old_first_request_is_never_checked_with_anoth
     from meho_backplane.operations import secondary_target_policy as stp
     from meho_backplane.operations.typed_register import register_typed_operation
 
-    c.switch(monkeypatch, on=False)
     _REFUSALS.clear()
     roles: list[tuple[str, str]] = []
     rebuild = stp._requester_operator

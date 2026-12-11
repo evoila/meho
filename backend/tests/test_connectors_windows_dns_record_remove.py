@@ -563,20 +563,16 @@ async def test_agent_principal_is_denied() -> None:
 # ===========================================================================
 
 
-async def test_service_grant_refuses_via_single_source_not_pattern_list(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_service_grant_refuses_via_single_source_not_pattern_list() -> None:
     """The grant is refused by ``safety_level="destructive"`` on the resolved
     descriptor, not by an op-id pattern list.
 
-    Blank out the delete-shaped op-id glob list so the pattern check cannot
-    fire, register the descriptor, and prove the grant is STILL refused — the
-    #3213 single-source guard. ``record.remove`` has no ``delete``-verb suffix,
-    so without the tier fold a blanked pattern list would let it through.
+    ``record.remove`` has no ``delete``-verb suffix, so the delete-name list
+    does not match it. The grant is still refused, because the descriptor's
+    level is ``destructive``.
     """
     recorder = _RecordingWindowsDnsConnector()
     await _bootstrap(recorder)
-    monkeypatch.setattr(get_settings(), "service_grant_delete_shaped_patterns", (), raising=False)
 
     svc = ServicePrincipalGrantService()
     payload = ServiceGrantCreate(
@@ -593,11 +589,11 @@ async def test_service_grant_refuses_via_single_source_not_pattern_list(
 
 
 # ===========================================================================
-# No self-approval, even under APPROVAL_ALLOW_SELF_APPROVAL
+# No self-approval
 # ===========================================================================
 
 
-async def test_no_self_approval_even_under_break_glass(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_self_approval() -> None:
     recorder = _RecordingWindowsDnsConnector()
     await _bootstrap(recorder)
     await _seed_target()
@@ -608,9 +604,6 @@ async def test_no_self_approval_even_under_break_glass(monkeypatch: pytest.Monke
     call = await call_operation(requester, {**args, "preview_hash": preview["preview_hash"]})
     request_id = UUID(call["extras"]["approval_request_id"])
 
-    # Break-glass ON — it does NOT reach the destructive tier.
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
     async with get_sessionmaker()() as s:
         with pytest.raises(SelfApprovalForbiddenError):
             await approve_request(s, request_id, operator=requester, params=None)

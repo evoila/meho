@@ -64,6 +64,7 @@ from meho_backplane.connectors.registry import all_connectors_v2, register_conne
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.delete_names import STANDING_GRANT_DELETE_PATTERNS
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS
@@ -1016,8 +1017,7 @@ def test_ops_classification() -> None:
 
 
 def test_delete_folds_into_default_delete_shaped_pattern() -> None:
-    patterns = get_settings().service_grant_delete_shaped_patterns
-    assert _delete_shaped_reason_by_pattern(_DELETE_OP, patterns) is not None
+    assert _delete_shaped_reason_by_pattern(_DELETE_OP, STANDING_GRANT_DELETE_PATTERNS) is not None
 
 
 async def test_response_schemas_accept_handler_outputs() -> None:

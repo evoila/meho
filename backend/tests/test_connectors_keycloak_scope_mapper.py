@@ -805,10 +805,8 @@ def test_op_is_a_change_of_rights_approved_call_by_call() -> None:
     ids=["tenant-admin", "sa-operator"],
 )
 async def test_the_requester_cannot_approve_their_own_request_with_a_token(
-    kc: KeycloakConnector, requester: Operator, monkeypatch: pytest.MonkeyPatch
+    kc: KeycloakConnector, requester: Operator
 ) -> None:
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
     with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
         put = _mount_all(mock)
         call = await _call(requester, _BY_NAMES)

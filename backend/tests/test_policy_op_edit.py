@@ -12,8 +12,8 @@
 * An agent login, a service login and a hosted agent run are refused
   before anything waits; an Operator is refused by the role, as today.
 * An agent, a service login and a runner never approve.
-* On a default install (no policy switch set) the edit waits in the same
-  way, and nothing is written before the click.
+* On a default install the edit waits in the same way, and nothing is
+  written before the click.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -843,29 +843,6 @@ async def test_a_removal_of_another_tenants_override_is_refused_before_it_waits(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_a_removal_that_ends_approval_held_by_a_fixed_rule_is_refused_at_the_ask(
-    client: TestClient, embedding: AsyncMock
-) -> None:
-    """The install-wide approval reached a tenant copy that a fixed rule holds: nothing waits."""
-    await _setup(embedding)
-    await ReviewService(h.person("platform-c")).edit_op(
-        _CONNECTOR, _RESTART, tenant_id=None, requires_approval=True
-    )
-    await _tenant_copy(_RESTART, tags=["destructive"])
-    key = make_rsa_keypair("kid-opedit-fixed-rule-removal")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        bearer = _token(key, sub="platform-a", platform_admin=True, **_fresh())
-        refused = _delete(client, bearer, _RESTART, reason="back to the code's value")
-    assert refused.status_code == 400, refused.text
-    assert "the fixed rule delete_waits holds" in refused.json()["detail"]
-    assert await h.requests() == []
-    (override,) = await _overrides(_RESTART)
-    assert (override.tenant_id, override.safety_level) == (None, "destructive")
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("switch_on")
 async def test_a_reason_that_looks_like_a_secret_is_refused_before_anything_waits(
     client: TestClient, embedding: AsyncMock, meho_logs: MehoLogs
 ) -> None:
@@ -890,20 +867,13 @@ async def test_a_reason_that_looks_like_a_secret_is_refused_before_anything_wait
 
 
 # ---------------------------------------------------------------------------
-# A default install: no policy switch is set
+# A default install
 # ---------------------------------------------------------------------------
 
 
 @pytest.fixture(name="default_install")
 def default_install_fixture(monkeypatch: pytest.MonkeyPatch) -> None:
-    """No policy switch is set. Only the approval sign-in check is eased, for the click."""
-    for name in (
-        "CUSTOM_POLICY",
-        "POLICY_CLASSIFICATION",
-        "POLICY_ENGINE_SHADOW",
-        "POLICY_APPROVER_ROUTING",
-    ):
-        monkeypatch.delenv(name, raising=False)
+    """Only the approval sign-in check is eased, for the click."""
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
     get_settings.cache_clear()
 

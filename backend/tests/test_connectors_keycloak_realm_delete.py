@@ -41,7 +41,6 @@ from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import httpx
 import pytest
@@ -69,6 +68,7 @@ from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
 from meho_backplane.operations._preview import (
     PreviewContext,
+    approved_preview_var,
     blast_radius_missing_reason,
     build_proposed_effect,
 )
@@ -175,17 +175,15 @@ async def _target() -> Any:
 async def _run(params: dict[str, Any], *, shown_id: str | None = _REALM_ID) -> dict[str, Any]:
     """Run the op as an already-approved call (the handler path).
 
-    *shown_id* is the realm id on the preview bound to the call; ``None`` binds none.
+    *shown_id* is the realm id on the approval card bound to the call; ``None`` binds none.
     """
-    preview = (
+    card = (
         None
         if shown_id is None
-        else {"blast_radius": {"object": {"id": shown_id, "kind": "keycloak_realm"}}}
+        else (_OP, {"blast_radius": {"object": {"id": shown_id, "kind": "keycloak_realm"}}})
     )
-    with patch(
-        "meho_backplane.connectors.keycloak.ops_write_realm_delete.grant_preview",
-        return_value=preview,
-    ):
+    bound = approved_preview_var.set(card)
+    try:
         result = await dispatch(
             operator=_operator(),
             connector_id=_CONNECTOR_ID,
@@ -194,6 +192,8 @@ async def _run(params: dict[str, Any], *, shown_id: str | None = _REALM_ID) -> d
             params=params,
             _approved=True,
         )
+    finally:
+        approved_preview_var.reset(bound)
     dumped: dict[str, Any] = result.model_dump(mode="json")
     return dumped
 

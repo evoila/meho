@@ -296,11 +296,6 @@ async def test_agent_principal_waits_for_a_person() -> None:
 
 
 # ===========================================================================
-# No self-approval, even under APPROVAL_ALLOW_SELF_APPROVAL
-# ===========================================================================
-
-
-# ===========================================================================
 # No satellite mint — dangerous → EXCLUDED, the gateway refuses OP_NOT_SAFE
 # ===========================================================================
 

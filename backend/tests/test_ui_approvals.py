@@ -16,10 +16,10 @@ Acceptance criteria on issue #1778:
 * **Approve** -> ``POST /ui/approvals/{id}/approve`` (session + CSRF) calls
   ``approve_request`` in-process and re-dispatches the parked op; **Deny**
   -> ``POST /ui/approvals/{id}/reject`` calls ``reject_request``.
-* Self-approval: when ``operator.sub == request.principal_sub`` the Approve
+* Self-approval: when ``operator.sub == request.principal_sub`` and the
+  one approve rule does not let the person approve the request, the Approve
   button is disabled in the UI **and** the BFF rejects a forced
-  self-approve (403) unless ``APPROVAL_ALLOW_SELF_APPROVAL``; Deny stays
-  allowed.
+  self-approve (403); Deny stays allowed.
 * Tenant isolation: the bell + modal only surface the session tenant's
   requests; a cross-tenant id is a 404 on the read surfaces **and** on the
   approve/reject decision POST, so an operator can only see and decide
@@ -1272,12 +1272,8 @@ def test_self_deny_is_allowed_server_side() -> None:
     assert _request_status(rid) == ApprovalRequestStatus.REJECTED.value
 
 
-def test_self_approve_allowed_when_break_glass_enabled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With ``APPROVAL_ALLOW_SELF_APPROVAL=true`` a self-approve succeeds."""
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
+def test_self_approve_allowed_when_the_approve_rule_lets_the_person_approve() -> None:
+    """An Operator approves the own request at a level the one approve rule allows."""
     _seed_tenant(_TENANT_A, "tenant-a")
     rid = _seed_request(tenant_id=_TENANT_A, principal_sub=_REVIEWER_SUB)
     session_id = _seed_session_sync(tenant_id=_TENANT_A, operator_sub=_REVIEWER_SUB)
@@ -2664,34 +2660,6 @@ def test_modal_says_in_one_line_why_a_credential_call_waits() -> None:
         )
     )
     assert 'data-testid="approval-credential-wait"' not in plain
-
-
-def test_modal_says_in_one_line_why_a_call_that_deletes_waits() -> None:
-    from meho_backplane.connectors.argocd.op_classes import SYNC_PRUNE_LINE
-
-    body = _render_modal(
-        {
-            "op_id": "argocd.app.sync",
-            "connector_id": "argocd-api-3.x",
-            "safety_level": "dangerous",
-            "registered_level": "dangerous",
-            "delete_wait": SYNC_PRUNE_LINE,
-        }
-    )
-    line = body.split('data-testid="approval-delete-wait">')[1].split("</p>")[0]
-    assert line == SYNC_PRUNE_LINE
-    plain = _render_modal_of(
-        _seed_request(
-            tenant_id=_TENANT_A,
-            proposed_effect={
-                "op_id": "argocd.app.sync",
-                "connector_id": "argocd-api-3.x",
-                "safety_level": "dangerous",
-                "registered_level": "dangerous",
-            },
-        )
-    )
-    assert 'data-testid="approval-delete-wait"' not in plain
 
 
 def test_modal_names_what_each_container_runs_after_a_failed_dry_run() -> None:
@@ -4490,17 +4458,9 @@ def _badge_count_of(body: str) -> int:
     return int(match.group(1))
 
 
-@pytest.mark.parametrize(
-    ("routing", "tabs"),
-    [(False, ("pending",))],
-    ids=["routing-off"],
-)
-def test_list_baseline_is_the_bell_count_for_the_same_session(
-    monkeypatch: pytest.MonkeyPatch, routing: bool, tabs: tuple[str, ...]
-) -> None:
+def test_list_baseline_is_the_bell_count_for_the_same_session() -> None:
     """The Pending list carries the bell's count as ``data-baseline``."""
-    monkeypatch.setenv("POLICY_APPROVER_ROUTING", "true" if routing else "false")
-    get_settings.cache_clear()
+    tabs = ("pending",)
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_request(tenant_id=_TENANT_A, op_id="pending.one")
     _seed_request(tenant_id=_TENANT_A, op_id="pending.two")
@@ -4519,7 +4479,7 @@ def test_list_baseline_is_the_bell_count_for_the_same_session(
         ]
         bodies.append(client.get(f"/ui/approvals?tab={tabs[-1]}").text)
 
-    assert badge == (2 if routing else 3)
+    assert badge == 3
     for body in bodies:
         assert _new_notice_baseline(body) == badge
         # "Show" fetches the same list a tab does; nothing is polled for it.

@@ -1211,10 +1211,8 @@ def test_overrides_report_page_lists_no_reduced_approval_after_an_approval_off_e
     assert f'data-op-id="{_OP_ID}"' not in report.text
 
 
-def test_overrides_report_page_shows_the_category_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _classification_on(monkeypatch)
+def test_overrides_report_page_shows_the_category() -> None:
+    _register_classify_operation()
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A, safety_level="caution", requires_approval=True)
     client, mock, csrf = _client_with_role(
@@ -1243,13 +1241,11 @@ def test_overrides_report_page_shows_the_category_with_the_switch_on(
 # ---------------------------------------------------------------------------
 
 
-def _classification_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def _register_classify_operation() -> None:
     from unittest.mock import AsyncMock
 
     from meho_backplane.connectors.policy.classify import register_policy_classify_operation
 
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings_cache_clear()
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.25] * 384
     embedding.encode.return_value = [[0.25] * 384]
@@ -1267,32 +1263,8 @@ def _approval_request_count() -> int:
     return asyncio.run(_do())
 
 
-def test_group_body_shows_the_category_and_classify_links(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """With the switch on, each op row shows its category and links to the classify page."""
-    _classification_on(monkeypatch)
-    _seed_tenant(_TENANT_A, "tenant-a")
-    _seed_connector(tenant_id=_TENANT_A)
-    client, mock, _csrf = _client_with_role(
-        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
-    )
-    try:
-        response = client.get(
-            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
-            headers={"HX-Request": "true"},
-        )
-    finally:
-        mock.stop()
-    assert response.status_code == 200, response.text
-    assert "data-op-category" in response.text
-    assert ">other<" in response.text
-    assert "data-op-classify-link" in response.text
-    assert 'data-group-classify-link="resources"' in response.text
-
-
-def test_group_body_has_no_category_with_the_switch_off() -> None:
-    """With the switch off, the review drawer is as before."""
+def test_group_body_has_no_category() -> None:
+    """The review drawer shows no category and no link to the classify page."""
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A)
     client, mock, _csrf = _client_with_role(
@@ -1326,8 +1298,8 @@ def test_classify_page_shows_the_form_on_a_default_install() -> None:
     assert "Classification is off" not in response.text
 
 
-def test_classify_page_needs_tenant_admin(monkeypatch: pytest.MonkeyPatch) -> None:
-    _classification_on(monkeypatch)
+def test_classify_page_needs_tenant_admin() -> None:
+    _register_classify_operation()
     _seed_tenant(_TENANT_A, "tenant-a")
     client, mock, csrf = _client_with_role(
         tenant_id=_TENANT_A, operator_sub=_OP_OPERATOR, role=TenantRole.OPERATOR
@@ -1347,9 +1319,9 @@ def test_classify_page_needs_tenant_admin(monkeypatch: pytest.MonkeyPatch) -> No
     assert "re-probe" not in page.text
 
 
-def test_classify_page_dry_run_then_request(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_classify_page_dry_run_then_request() -> None:
     """The dry run writes nothing; a tenant admin's change in the console waits for approval."""
-    _classification_on(monkeypatch)
+    _register_classify_operation()
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_connector(tenant_id=_TENANT_A)
     client, mock, csrf = _client_with_role(

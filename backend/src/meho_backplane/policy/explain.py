@@ -11,14 +11,15 @@ the call uses:
   which call :func:`~meho_backplane.operations._validate.policy_gate` with
   ``decide_only=True``. No audit row, no approval request, no grant use.
   The policy gate alone gives the answer.
-* **The classification**: every classification entry that matches the
-  operation, with its place in the policy (``tenant:classifications[2]``).
+* **The classification**: the risk level and the approval flag of the
+  operation. No call reads the classification entries of a policy file,
+  so the answer lists none.
 * **Who may approve**: the roles of the one list of who may decide
   (:func:`~meho_backplane.operations.approval_deciders.deciders_of`), for
   the request the call would store, at the level in force of the call. The
   web console shows the same list for the same request.
-* **May the person who asked approve their own request** (only with
-  ``CUSTOM_POLICY`` on): :mod:`meho_backplane.policy.explain_own_approval`.
+* **May the person who asked approve their own request**:
+  :mod:`meho_backplane.policy.explain_own_approval`.
 
 Who asks:
 
@@ -30,9 +31,8 @@ Who asks:
 
 A policy file that is not imported (``file``) takes the place of the
 stored policy of its scope: the policy gate decides with it (its agent
-rules, its limits and its approvals part), the classification is read
-from it, and its stricter approve entries set who may approve. Nothing of
-the file is stored. A stored approval
+rules, its limits and its approvals part), and its stricter approve
+entries set who may approve. Nothing of the file is stored. A stored approval
 request (``request_id``) answers with the rule stored on it.
 
 The checks after the policy gate that can still refuse the call are asked
@@ -47,7 +47,7 @@ and that can still refuse the call is named in ``not_checked``.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from typing import Any, Final
 from uuid import UUID
 
@@ -68,21 +68,14 @@ from meho_backplane.operations.approval_queue import ApprovePolicy, load_approve
 from meho_backplane.operations.decide_call import PolicyDocuments
 from meho_backplane.operations.grant_approval import deciders_read_call_facts
 from meho_backplane.policy.classification import (
-    ClassificationEntry,
-    OpCoordinates,
     Scope,
-    classify,
-    entries_from_document,
-    label_text_ok,
-    taxonomy_from_documents,
 )
-from meho_backplane.policy.explain_asker import ExplainInputError, asker_view
+from meho_backplane.policy.explain_asker import asker_view
 from meho_backplane.policy.explain_checks import not_checked, refusal_after_gate
 from meho_backplane.policy.explain_models import (
     Answer,
     ExplainApprovers,
     ExplainClassification,
-    ExplainEntry,
     ExplainStoredRequest,
     ExplainToday,
     PolicyExplainResponse,
@@ -96,33 +89,15 @@ from meho_backplane.policy.service import builtin_install_document
 from meho_backplane.policy.stamp import forget_rule, keep_preview_rule, preview_rule_level
 from meho_backplane.policy.store import (
     _documents,
-    _group_keys,
-    _override_entries,
-    _stored_entries,
-    classification_enabled,
-    connector_id_of,
 )
 
 __all__ = [
-    "FILE_NEEDS_CLASSIFICATION",
     "CallQuestion",
     "explain_call",
     "explain_request",
     "without_policy",
 ]
 
-#: The answer to ``file`` while classification is off: both
-#: ``POLICY_CLASSIFICATION`` and ``CUSTOM_POLICY`` are off.
-FILE_NEEDS_CLASSIFICATION: Final[str] = (
-    "A policy file counts only while classification is on. Classification is off, so "
-    "the file would change no answer. An admin can turn it on in one of two ways. The "
-    "POLICY_CLASSIFICATION setting turns on classification only. The CUSTOM_POLICY "
-    "setting turns on all three policy parts: classification, the policy evaluator and "
-    "approver routing."
-)
-
-#: The label of the entries of a file that is not imported.
-FILE_LABEL: Final[str] = "file"
 
 _FROM_TODAY: Final[dict[PermissionVerdict, Answer]] = {
     PermissionVerdict.AUTO_EXECUTE: "run",
@@ -150,128 +125,41 @@ class CallQuestion:
 
 
 # ---------------------------------------------------------------------------
-# The classification, from the stored policy or from a file
+# The policy files explain decides with
 # ---------------------------------------------------------------------------
 
 
-class _PolicyView:
-    """The classification entries and the taxonomy that apply to one tenant."""
+async def _file_documents(
+    *, tenant_id: UUID, file_document: Mapping[str, Any] | None, file_scope: Scope
+) -> PolicyDocuments | None:
+    """The pair of policy files the gate decides with when a file was given.
 
-    def __init__(
-        self,
-        entries: list[ClassificationEntry],
-        documents: tuple[Mapping[str, Any] | None, Mapping[str, Any] | None],
-    ) -> None:
-        self.entries = entries
-        self.documents = documents
-        self.taxonomy = taxonomy_from_documents(*documents)
-
-
-def _file_entries(document: Mapping[str, Any], scope: Scope) -> list[ClassificationEntry]:
-    return [
-        replace(entry, ref=entry.ref.replace(f"{scope}:", f"{FILE_LABEL}:", 1))
-        for entry in entries_from_document(document, scope=scope)
-    ]
-
-
-async def _policy_view(
-    session: AsyncSession,
-    *,
-    tenant_id: UUID,
-    file_document: Mapping[str, Any] | None,
-    file_scope: Scope,
-) -> _PolicyView:
-    """The stored policy of the tenant and the install; *file_document* replaces one of them."""
-    install, tenant = await _documents(session, tenant_id)
-    install_doc = install.document if install is not None else None
-    tenant_doc = tenant.document if tenant is not None else None
-    if file_document is None:
-        install_entries = _stored_entries(install_doc, "install", "The install's stored policy")
-        tenant_entries = _stored_entries(
-            tenant_doc, "tenant", f"The stored policy of tenant {tenant_id}"
-        )
-    elif file_scope == "install":
-        install_doc = dict(file_document)
-        install_entries = _file_entries(file_document, "install")
-        tenant_entries = _stored_entries(
-            tenant_doc, "tenant", f"The stored policy of tenant {tenant_id}"
-        )
-    else:
-        tenant_doc = dict(file_document)
-        install_entries = _stored_entries(install_doc, "install", "The install's stored policy")
-        tenant_entries = _file_entries(file_document, "tenant")
-    return _PolicyView([*install_entries, *tenant_entries], (install_doc, tenant_doc))
-
-
-async def _coords(session: AsyncSession, row: EndpointDescriptor) -> OpCoordinates:
-    keys = await _group_keys(session, [row], {})
-    return OpCoordinates(connector_id_of(row), keys.get(row.id), row.op_id)
-
-
-async def _apply_file(
-    session: AsyncSession,
-    *,
-    tenant_id: UUID,
-    descriptor: EndpointDescriptor,
-    view: _PolicyView,
-    coords: OpCoordinates,
-) -> list[ClassificationEntry]:
-    """Set the values *descriptor* would have with the file imported; return the override entries.
-
-    The same order as dispatch: the code's value, the overrides, the
-    classification, then the floors (:func:`~meho_backplane.operations.op_policy.policy_in_force`).
+    The file takes the place of the stored policy of its scope. ``None``
+    without a file: the gate then reads the stored files.
     """
-    from meho_backplane.operations.op_policy import (
-        OpKey,
-        _set_classification,
-        load_overrides,
-        policy_in_force,
-    )
-
-    stored = await session.get(EndpointDescriptor, descriptor.id)
-    if stored is None:  # the row went away after the lookup
-        raise ExplainInputError("The operation is not registered. Ask again.")
-    overrides = (await load_overrides(session, tenant_id=tenant_id, keys=[OpKey.of(stored)])).get(
-        OpKey.of(stored), []
-    )
-    override_entries = _override_entries(overrides, coords.connector_id)
-    classified = classify(coords, [*view.entries, *override_entries], view.taxonomy)
-    policy = policy_in_force(stored, overrides, classified)
-    descriptor.safety_level = policy.safety_level
-    descriptor.requires_approval = policy.requires_approval
-    _set_classification(descriptor, policy)
-    return override_entries
-
-
-async def _override_entries_of(
-    session: AsyncSession, tenant_id: UUID, row: EndpointDescriptor, connector_id: str
-) -> list[ClassificationEntry]:
-    from meho_backplane.operations.op_policy import OpKey, load_overrides
-
-    found = await load_overrides(session, tenant_id=tenant_id, keys=[OpKey.of(row)])
-    return _override_entries(found.get(OpKey.of(row), []), connector_id)
-
-
-def _entry_view(entry: ClassificationEntry) -> ExplainEntry:
-    return ExplainEntry(
-        path=entry.ref,
-        category=entry.category,
-        labels={k: v for k, v in entry.labels.items() if label_text_ok(k, v)},
-        risk=entry.risk,
-        always_wait=entry.always_wait,
+    if file_document is None:
+        return None
+    async with get_sessionmaker()() as session:
+        install, tenant = await _documents(session, tenant_id)
+    install_document = install.document if install is not None else None
+    tenant_document = tenant.document if tenant is not None else None
+    if file_scope == "install":
+        install_document = dict(file_document)
+    else:
+        tenant_document = dict(file_document)
+    return PolicyDocuments(
+        builtin_install_document() if install_document is None else install_document,
+        tenant_document,
     )
 
 
-def _classification_view(
-    descriptor: EndpointDescriptor, matched: Sequence[ClassificationEntry]
-) -> ExplainClassification:
-    ordered = sorted(matched, key=lambda entry: entry.rank)
+def _classification_view(descriptor: EndpointDescriptor) -> ExplainClassification:
     return ExplainClassification(
         risk_level=descriptor.safety_level,
         requires_approval=bool(descriptor.requires_approval),
         category=descriptor.policy_category,
         labels=dict(descriptor.policy_labels or {}),
-        entries=[_entry_view(entry) for entry in ordered],
+        entries=[],
     )
 
 
@@ -288,45 +176,6 @@ def _error(envelope: Mapping[str, Any], *, connector_id: str, op_id: str) -> Pol
         error=str(envelope.get("error") or "The operation could not be resolved."),
         extras=dict(envelope.get("extras") or {}),
     )
-
-
-async def _classify_for_explain(
-    *,
-    tenant_id: UUID,
-    descriptor: EndpointDescriptor,
-    file_document: Mapping[str, Any] | None,
-    file_scope: Scope,
-) -> tuple[list[ClassificationEntry], PolicyDocuments | None]:
-    """The matching classification entries; with a file, also its values.
-
-    The second value is the pair of policy files the gate decides with when
-    a file was given: the file in the place of the stored policy of its
-    scope. ``None`` without a file: the gate then reads the stored files.
-    """
-    if file_document is None and not classification_enabled():
-        return [], None
-    async with get_sessionmaker()() as session:
-        view = await _policy_view(
-            session, tenant_id=tenant_id, file_document=file_document, file_scope=file_scope
-        )
-        coords = await _coords(session, descriptor)
-        if file_document is not None:
-            overrides = await _apply_file(
-                session, tenant_id=tenant_id, descriptor=descriptor, view=view, coords=coords
-            )
-        else:
-            overrides = await _override_entries_of(
-                session, tenant_id, descriptor, coords.connector_id
-            )
-    matched = [entry for entry in [*view.entries, *overrides] if entry.matches(coords)]
-    documents = None
-    if file_document is not None:
-        install_document, tenant_document = view.documents
-        documents = PolicyDocuments(
-            builtin_install_document() if install_document is None else install_document,
-            tenant_document,
-        )
-    return matched, documents
 
 
 async def _resolve(
@@ -434,15 +283,12 @@ def _approvers_of_call(request: ApprovalRequest, policy: ApprovePolicy) -> Expla
 
 async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
     """Explain one call. Runs nothing and writes nothing."""
-    if question.file_document is not None and not classification_enabled():
-        raise ExplainInputError(FILE_NEEDS_CLASSIFICATION)
     resolved = await _resolve(question)
     if isinstance(resolved, PolicyExplainResponse):
         return resolved
     descriptor, connector_id, target = resolved
-    matched, documents = await _classify_for_explain(
+    documents = await _file_documents(
         tenant_id=question.asker.tenant_id,
-        descriptor=descriptor,
         file_document=question.file_document,
         file_scope=question.file_scope,
     )
@@ -484,7 +330,7 @@ async def explain_call(question: CallQuestion) -> PolicyExplainResponse:
             policy_verdict=today_verdict.value,
             reason=reason,
         ),
-        classification=_classification_view(descriptor, matched),
+        classification=_classification_view(descriptor),
         not_checked=not_checked(descriptor=descriptor, answer=answer),
     )
 

@@ -226,7 +226,7 @@ async def test_an_operation_off_for_the_install_and_on_for_the_tenant_is_listed(
         ("inslim.vm.grant", {"rights_change": True}),
         ("inslim.vm.addmember", {"per_call": True}),
         ("inslim.vm.batch", {"composite": True}),
-        ("inslim.vm.pinned", {"always_wait": True}),
+        ("inslim.vm.pinned", {"waits_by_policy": True}),
         ("inslim.vm.delete", {}),
     ],
     ids=lambda value: value if isinstance(value, str) else None,
@@ -241,11 +241,14 @@ async def test_an_operation_that_always_waits_is_in_no_list(
     await h.setup_ops(embedding)
     await a.set_limit("dangerous")
     level = extra.get("level", "caution")
+    # Without its policy entry, the operation of this case would be listed.
+    declared = {"effect": "change", **h.DECLARED_FACTS} if extra.get("waits_by_policy") else {}
     await _register(
         op_id,
         level,
         hard_to_undo=extra.get("hard_to_undo"),
         requires_approval=level == "destructive",
+        **declared,
     )
     if extra.get("root_shell"):
         monkeypatch.setattr(op_classes, "_ROOT_SHELL", {op_id})
@@ -260,12 +263,9 @@ async def test_an_operation_that_always_waits_is_in_no_list(
                 .where(EndpointDescriptor.op_id == op_id)
                 .values(source_kind="composite")
             )
-    pinned = (
-        f"  - {{match: {{op: {op_id}}}, always_wait: true}}\n" if extra.get("always_wait") else ""
-    )
-    content = _file(roles="Reader, Operator, Admin").replace(
-        "category: network}\n", "category: network}\n" + pinned
-    )
+    content = _file(roles="Reader, Operator, Admin")
+    if extra.get("waits_by_policy"):
+        content += f"approvals:\n  operations:\n    - {{op_id: {op_id}, approver: Admin}}\n"
 
     lists = _preview(client, content)
 

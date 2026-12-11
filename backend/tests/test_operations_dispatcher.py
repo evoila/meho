@@ -3636,7 +3636,7 @@ async def test_audit_row_stamps_policy_decision_per_verdict(
     assert by_path["vault.kv.deny"].event_class == "policy_decision"
     assert by_path["approval.request"].event_class == "policy_decision"
 
-    # Every row names the rule of the policy model that decided, with no switch.
+    # Every row names the rule of the policy model that decided.
     assert by_path["vault.kv.autoexec"].policy_rule == "model:safe_runs"
     assert by_path["vault.kv.deny"].policy_rule == "model:agent_grant_refused"
     assert by_path["approval.request"].policy_rule == "model:waits_for_person"
@@ -3645,76 +3645,6 @@ async def test_audit_row_stamps_policy_decision_per_verdict(
     rule = parked_request.policy_rule
     assert rule is not None
     assert (rule["source"], rule["rule_id"], rule["decided"]) == ("model", "waits_for_person", True)
-    assert parked_request.policy_version is None
-
-
-@pytest.mark.asyncio
-async def test_audit_rows_name_the_deciding_rule_also_with_the_shadow_switch_on(
-    stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """With POLICY_ENGINE_SHADOW on, each row names the rule of the policy model that decided.
-
-    The switch changes no stamp: the rule is marked as deciding on the audit
-    row and on the approval request.
-    """
-    from meho_backplane.db.models import ApprovalRequest
-
-    monkeypatch.setenv("POLICY_ENGINE_SHADOW", "true")
-    get_settings.cache_clear()
-    register_connector_v2(product="vault", version="", impl_id="", cls=_NoOpVaultConnector)
-    for op_id, safety in (("vault.kv.autoexec", "safe"), ("vault.kv.needsapproval", "caution")):
-        await register_typed_operation(
-            product="vault",
-            version="1.x",
-            impl_id="vault",
-            op_id=op_id,
-            handler=_module_handler_returning_dict,
-            summary=f"{safety} op.",
-            description=f"A {safety} operation.",
-            parameter_schema={"type": "object"},
-            safety_level=safety,
-            when_to_use=None,
-            embedding_service=stub_embedding_service,
-            # A high-risk target: the made-up operation declares no change of rights.
-            changes_rights=False,
-        )
-    target = _FakeTarget(product="vault")
-
-    auto = await dispatch(
-        operator=_make_operator(),
-        connector_id="vault-1.x",
-        op_id="vault.kv.autoexec",
-        target=target,
-        params={},
-    )
-    assert auto.status == "ok", auto.error
-    parked = await dispatch(
-        operator=_make_operator(principal_kind=PrincipalKind.AGENT),
-        connector_id="vault-1.x",
-        op_id="vault.kv.needsapproval",
-        target=target,
-        params={},
-    )
-    assert parked.status == "awaiting_approval", parked.error
-
-    async with get_sessionmaker()() as fresh:
-        by_path = {row.path: row for row in (await fresh.execute(select(AuditLog))).scalars().all()}
-        parked_request = await fresh.get(
-            ApprovalRequest, UUID(parked.extras["approval_request_id"])
-        )
-        assert parked_request is not None
-
-    auto_row = by_path["vault.kv.autoexec"]
-    assert auto_row.policy_decision == "auto-execute"
-    assert auto_row.policy_rule == "model:safe_runs"
-    assert auto_row.policy_version is None
-    request_row = by_path["approval.request"]
-    assert request_row.policy_decision == "needs-approval"
-    assert request_row.policy_rule == "model:waits_for_person"
-    rule = parked_request.policy_rule
-    assert rule is not None
-    assert rule["decided"] is True
-    assert request_row.policy_rule == f"{rule['source']}:{rule['rule_id']}"
     assert parked_request.policy_version is None
 
 
@@ -4582,21 +4512,16 @@ async def test_composite_parent_row_keeps_its_own_verdict_after_step_gate(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("switch", ["POLICY_ENGINE_SHADOW", "CUSTOM_POLICY"])
 async def test_composite_step_row_names_the_step_rule_and_the_parent_keeps_its_own(
     stub_embedding_service: AsyncMock,
-    monkeypatch: pytest.MonkeyPatch,
-    switch: str,
 ) -> None:
     """The step gate binds the step's rule only for its own rows.
 
     The step's ``denied`` row names the rule of the policy model that decided
-    the step; the parent's row names the parent's. Neither switch changes that.
+    the step; the parent's row names the parent's.
     """
     from meho_backplane.operations._preview import _PERMISSION_PREFLIGHTS
 
-    monkeypatch.setenv(switch, "true")
-    get_settings.cache_clear()
     register_connector_v2(product="vault", version="", impl_id="", cls=_NoOpVaultConnector)
     await _seed_gated_composite(
         stub_embedding_service.encode_one.return_value,

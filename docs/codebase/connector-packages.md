@@ -867,11 +867,9 @@ it on to the core. Only the core's own function, which the built-in
 operations call, has the default `None` ("not declared"), so a built-in
 operation that leaves it out is left out at registration.
 
-The decisions that read `changes_rights` read an empty value of a pack
-operation as no: `changes_rights_in_force` (`policy/fixed_rules.py`), and
-through it the fixed rules, the rules for personal agents and the step
-rules of a run. `level_in_force` (`policy/level.py`) reads an empty value
-as yes for the high-risk raise. Since release 0.50 the decision of every
+`level_in_force` (`policy/level.py`) reads an empty `changes_rights` of a
+pack operation as yes for the high-risk raise. A change of rights in a
+target system adds no wait by itself. Since release 0.50 the decision of every
 call uses it (`decide_call`). A pack operation that leaves out a fact is
 an open row: no agent rule counts for it, and its approval mark, a
 credential class, an address parameter or the root shell mark make it at

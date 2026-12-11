@@ -245,10 +245,6 @@ from meho_backplane.policy.approve_rule import (
     roles_that_may_approve,
 )
 from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
-from meho_backplane.policy.routing import (
-    ROUTING_INVALID_RULE,
-    stamp_approver_set,
-)
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
 from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
@@ -355,8 +351,6 @@ _DECISION_STATUS_CODE_EXPIRED: int = 410
 #: MEHO was updated while the request waited (#5030), or the target changed
 #: or no longer resolves (:func:`refuse_resume_if_target_changed`).
 _RESUME_REFUSED_STATUS_CODE: int = 409
-#: The audit status of a park refused because the stored routing is not valid.
-_ROUTING_REFUSED_STATUS_CODE: int = 409
 
 
 @dataclass(frozen=True)
@@ -1932,19 +1926,17 @@ async def _write_audit_row(
     # #5239: the role of a platform admin without a group in this tenant.
     payload.update(tenant_role_source_payload(operator))
     # The group kind the policy file's bindings gave the person who acted on
-    # this row (POLICY_APPROVER_ROUTING), so a decision row says where the
-    # approver's right came from.
+    # this row. The login path sets none, so the key is left out.
     if operator.bound_kind is not None:
         payload["bound_kind"] = operator.bound_kind.value
     # The login client of the person who acted on this row (the requester on
     # a "request" row, the reviewer on a "decision" row), when
     # AUDIT_CLIENT_IDENTITY is on.
     apply_client_block(payload, operator)
-    # The login client and tool of a personal agent who acted (CUSTOM_POLICY).
+    # The login client and tool of a personal agent who acted.
     apply_caller_block(payload, operator)
-    # Approver routing: the group kinds that may approve the request and
-    # the routing entry that set them. Only on a request routed while the
-    # POLICY_APPROVER_ROUTING switch was on.
+    # The group kinds and the routing entry that an older request stores.
+    # MEHO stamps neither on a new request.
     if request.approver_rule is not None:
         payload["approver_rule"] = request.approver_rule
         payload["approver_roles"] = request.approver_roles
@@ -2047,7 +2039,7 @@ async def _write_audit_row(
         run_id=run_id,
         step_id=step_id,
         **policy_kwargs,
-        # The kind of caller of who acted on this row (CUSTOM_POLICY).
+        # The kind of caller of who acted on this row.
         **caller_columns(operator),
     )
     session.add(row)
@@ -2077,7 +2069,7 @@ class ResumeRequester(NamedTuple):
     #: so a re-park keeps the list of the first request. ``None`` for a person.
     people_behind: list[dict[str, Any]] | None = None
     #: The requester's kind of caller from the stored effect
-    #: (``proposed_effect["caller_kind"]``, CUSTOM_POLICY). ``None`` when the
+    #: (``proposed_effect["caller_kind"]``). ``None`` when the
     #: request has none.
     caller_kind: str | None = None
 
@@ -2119,9 +2111,7 @@ async def create_pending_request(
     requester: ResumeRequester | None = None,
     reveal_secret: bool = False,
     rights_change: bool = False,
-    category: str | None = None,
     wait_reason: str | None = None,
-    install_category: str | None = None,
     allow_same_call_reuse: bool = True,
     op_class: str | None = None,
 ) -> ApprovalRequest:
@@ -2213,17 +2203,8 @@ async def create_pending_request(
             run deleted the payload. It is not part of *params_hash*, so
             the retry check and the approval surfaces compare the call
             without it.
-        category: The category the classification gave the operation
-            (the looked-up row's ``policy_category``). Approver routing
-            matches a tenant's ``category`` entry on it
-            (:func:`~meho_backplane.policy.routing.stamp_approver_set`).
         wait_reason: Why the policy gate made the call wait. The
             ``approval.request`` audit row keeps it as ``wait_reason``.
-        install_category: The category the install's policy alone gives
-            the operation (the looked-up row's
-            ``policy_install_category``). The install's routing entries
-            match on it, so a tenant that moves the operation to another
-            category cannot take it away from the install's routing.
 
         allow_same_call_reuse: ``False`` for the check of a step of a
             multi-step operation (``enforce_subop_policy``): the step then
@@ -2350,7 +2331,7 @@ async def create_pending_request(
     # The steps the card shows: one approval covers these steps and no other.
     from meho_backplane.operations.approved_run_rights import with_card_steps
 
-    proposed_effect = with_card_steps(proposed_effect, op_id)
+    proposed_effect = with_card_steps(proposed_effect, op_id, connector_id)
     # The connection settings of the call's target, with the per-call host
     # of the call when it named one. The card records that host, and every
     # run after the approval uses it.
@@ -2467,13 +2448,6 @@ async def create_pending_request(
             **(request.proposed_effect or {}),
             ASKED_IN_WEB_CONSOLE: asked_in_console,
         }
-    try:
-        await stamp_approver_set(
-            session, request, category=category, install_category=install_category
-        )
-    except ValueError as exc:
-        await _audit_routing_refusal(operator, request, request_audit_id, str(exc))
-        raise
     if idempotency_key is None:
         session.add(request)
         await session.flush()
@@ -2560,42 +2534,6 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
     except Exception:
         _log().warning("rights_change_note_failed", request_id=str(request.id), exc_info=True)
         return None
-
-
-async def _audit_routing_refusal(
-    operator: Operator, request: ApprovalRequest, audit_id: uuid.UUID, routing_error: str
-) -> None:
-    """Write the audit row of a park refused because the stored routing is not valid.
-
-    The caller's transaction rolls back with the refusal, so the row is
-    written in its own session. Its id *audit_id* is the request's
-    ``request_audit_id``, the id the "request" row would have had. A failed
-    write is logged; the park is refused either way.
-    """
-    from meho_backplane.db.engine import get_sessionmaker
-
-    try:
-        async with get_sessionmaker()() as session:
-            await _write_audit_row(
-                session,
-                audit_id=audit_id,
-                event_class=AuditEventClass.POLICY_DECISION,
-                operator=operator,
-                request=request,
-                path="approval.request",
-                status_code=_ROUTING_REFUSED_STATUS_CODE,
-                duration_ms=0.0,
-                extra_payload={
-                    "result_status": "routing_invalid",
-                    "approver_rule": ROUTING_INVALID_RULE,
-                    "routing_error": routing_error,
-                },
-            )
-            await session.commit()
-    except Exception:
-        _log().exception(
-            "approval_routing_refusal_audit_failed", approval_request_id=str(request.id)
-        )
 
 
 def _approval_lock_key(scope: str, key: str) -> int:
@@ -2890,9 +2828,6 @@ async def approve_request(
         # meaning until the steps and the run after approval ask the approve
         # rule (#7981): the approver is an admin.
         "approver_may_approve_high_risk": _approver_is_admin(operator),
-        # Read when a step of the approved run changes MEHO's own login realm
-        # (:mod:`~meho_backplane.operations.run_step_rules`).
-        "approver_platform_admin": operator.platform_admin,
         **grant_audit_fields(request, operator),
         **_behind_audit_fields(operator.sub, request),
     }
@@ -4249,7 +4184,7 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
 def _with_caller_kind(
     proposed_effect: dict[str, Any], operator: Operator, requester: ResumeRequester | None
 ) -> dict[str, Any]:
-    """Store the requester's kind of caller on the card (``CUSTOM_POLICY``).
+    """Store the requester's kind of caller on the card.
 
     The approval card shows it. A re-park on behalf of an earlier requester
     keeps that requester's kind: *operator* is then the reviewer. In the run
@@ -5368,26 +5303,6 @@ def _check_approver_role_floor(
         )
 
 
-def _shadow_approval(
-    session: AsyncSession,
-    operator: Operator,
-    request: ApprovalRequest,
-    policy: ApprovePolicy,
-    *,
-    today: bool,
-) -> None:
-    """Compare the policy evaluator with today's answer, when ``POLICY_ENGINE_SHADOW`` is on.
-
-    The evaluator gets the stricter entries of *policy*, the files the
-    decision read. The result is stored only after *session* is closed.
-    """
-    from meho_backplane.policy.shadow import shadow_approval
-
-    shadow_approval(
-        operator, request, today=today, after=session, stricter=policy.stricter(request.op_id)
-    )
-
-
 async def _load_pending(
     session: AsyncSession, request_id: uuid.UUID, operator: Operator
 ) -> ApprovalRequest:
@@ -5453,13 +5368,8 @@ async def _load_pending_for_approval(
             reason=cannot_run,
         )
     policy = await load_approve_policy(operator.tenant_id, session)
-    try:
-        with refusal_rule_on_audit_row():
-            decision = check_may_decide(operator, request, policy)
-    except (UnauthorizedApprovalError, SelfApprovalForbiddenError):
-        _shadow_approval(session, operator, request, policy, today=False)
-        raise
-    _shadow_approval(session, operator, request, policy, today=True)
+    with refusal_rule_on_audit_row():
+        decision = check_may_decide(operator, request, policy)
     if params is not None and not params_hash_matches(params, request.params_hash):
         raise ParamsMismatchError(request_id)
     _check_destructive_preview_binding(request)

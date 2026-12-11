@@ -43,6 +43,7 @@ from meho_backplane.operations.secondary_target_policy import (
     SecondaryTargetWrite,
     secondary_target_refusal,
 )
+from meho_backplane.operations.write_steps import WriteStep
 from meho_backplane.policy.stamp import take_rule
 from tests._hard_to_undo_helpers import TENANT, add_connector, finish, seed_target, start
 from tests.test_policy_switch_cells import (
@@ -96,8 +97,7 @@ async def test_the_step_pre_check_cell(target: Target) -> None:
     """The preview asks the gate for each write step: the step waits for a service login."""
     verdict, reason = await _step_verdict(
         operator=_service(),
-        step_op_id=_op_id("caution"),
-        connector_id=_CONNECTOR,
+        step=WriteStep(_CONNECTOR, _op_id("caution")),
         target=target,
     )
     assert verdict is PermissionVerdict.NEEDS_APPROVAL, reason

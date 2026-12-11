@@ -23,7 +23,6 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.policy.bulk import (
     ClassificationEditError,
-    ClassificationOffError,
     one_thing_refusal,
     request_classification_edit,
 )
@@ -73,7 +72,7 @@ async def request_from_tool(
     Refused with ``-32602`` when it is mixed with *other_fields*, when it
     comes with ``tenant_id`` (the change is always for the caller's
     tenant), when an id in *match* holds a wildcard (the tool edits one
-    thing), when classification is off, or when the edit is refused (unknown
+    thing), or when the edit is refused (unknown
     category, no matching operation, a conflict).
     """
     category = arguments.get("category")
@@ -102,12 +101,8 @@ async def request_from_tool(
     edit = ClassificationEdit(match=match, category=category, labels=labels, always_wait=None)
     try:
         result = await request_classification_edit(operator, edit)
-    except (ClassificationOffError, ClassificationEditError) as exc:
-        code = (
-            "classification_off"
-            if isinstance(exc, ClassificationOffError)
-            else "classification_refused"
-        )
+    except ClassificationEditError as exc:
+        code = "classification_refused"
         raise McpInvalidParamsError(f"{tool}: {code}: {exc}", data={"error_code": code}) from exc
     extras = result.get("extras") or {}
     return {

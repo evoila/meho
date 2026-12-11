@@ -254,10 +254,11 @@ checks:
     of the preview. MEHO may pick another version of a connector than
     the stand-in file names, and it looks for a grant of the version it
     picked.
-  - **The kind of grant.** For a `destructive` operation MEHO reads only
-    a delete grant (`delete_grant: true` in the grants read). An
-    ordinary grant never counts, also one that was made while the
-    operation had a lower level.
+  - **The kind of grant.** No grant covers a `destructive` operation:
+    MEHO makes and reads no delete grant. The runner counts only a grant
+    with `delete_grant: true` there, and MEHO lists no such grant, so
+    such a case is "not covered". An ordinary grant never counts, also
+    one that was made while the operation had a lower level.
   - **The target.** The same target ID, or a target selector that fits
     the target's product and name. Without a target, only a grant
     without a target counts.
@@ -348,12 +349,10 @@ caller, when its login has the same role. The rule itself is still
 proven at a level the role can reach, for an Operator at `caution`.
 
 **Which build the two kinds of cases need.** Both kinds of cases need a
-build in which the new policy model decides each call: the policy switch
-must be on in the test install. Only then does MEHO name the rule of an
-agent rule (`model:agent_cell_runs`) on the audit row, and only then do
-the result lines show the rule names that the cases file expects. In a
-build where the switch is off, no call decision reads agent rules, so the
-agent-rule cases are "not covered".
+build in which the policy model decides each call. Every build of release
+0.50 and later does, with no switch: MEHO names the rule of an agent rule
+(`model:agent_cell_runs`) on the audit row, and the result lines show the
+rule names that the cases file expects.
 
 **A cases file from an older version.** The agent-rule cases of the
 cases file say how the runner proves the rule (`proof`). A cases file
@@ -604,15 +603,10 @@ on with the next case, and ends with exit code 1.
 login. A cell whose request can wait, but that lacks a login or a way in,
 stays "not covered" with its reason.
 
-One limit: the rule code that these tests check decides calls only after
-the policy switch. Until every way in uses the new policy model, these
-tests prove the plan's rule, not yet what every way in of an install
-answers.
-
 ## Rules
 
-- It starts only on a test install: `/api/v1/health` says `yolo_mode: on`,
-  or `sandbox_mode: on` while that field exists. Else it stops with exit
+- It starts only on a test install: `/api/v1/health` says `yolo_mode: on`.
+  The health answer has no `sandbox_mode` field. Else it stops with exit
   code 2 before any other call.
 - The install address must be `https://`. Plain `http://` is only for
   `localhost` and the loopback address.

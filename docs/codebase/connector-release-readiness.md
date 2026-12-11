@@ -278,8 +278,8 @@ The fourteen rules (the rule name is in brackets):
     effect `read` and its id has no write word. The write words
     (`create`, `delete`, `set`, `start`, `power`, `save`, ...) are
     `WRITE_WORDS` in `backend/src/meho_backplane/delete_names.py`, the
-    same module that holds the delete signs the standing-grant check and
-    the sandbox-mode decision use. The test
+    same module that holds the delete signs the standing-grant check
+    uses. The test
     `backend/tests/test_delete_names.py` proves that every delete sign is
     also a write word. The rule matches whole words between `.`, `_` and
     `-`, so "set" inside "settings" does not count. A real read whose id

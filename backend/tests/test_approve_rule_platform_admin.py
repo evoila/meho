@@ -95,7 +95,6 @@ def test_a_platform_admin_with_a_lower_group_approves_every_cell(
     assert row.payload["approver_role"] == "Platform Admin"
     assert row.payload["approval_rule"] == "approve:admin_all"
     assert row.payload["approver_relation"] == relation
-    assert row.payload["approver_platform_admin"] is True
     assert row.payload["approver_may_approve_high_risk"] is True
 
 
@@ -125,7 +124,6 @@ def test_the_high_risk_key_is_true_for_a_platform_admin_and_keeps_its_value_for_
     row = decision_row(request_id)
     assert row is not None
     assert row.payload["approver_may_approve_high_risk"] is high_risk
-    assert row.payload["approver_platform_admin"] is high_risk
 
 
 def _person(tenant_role: TenantRole, *, platform_admin: bool) -> Operator:

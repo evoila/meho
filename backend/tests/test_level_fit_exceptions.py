@@ -77,8 +77,6 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    # The policy operations register only while this switch is on.
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
     # The suite keeps the rows of its first registration pass; run a fresh one.
     clear_typed_op_snapshot()
@@ -213,26 +211,6 @@ async def test_a_package_operation_with_a_missing_fact_is_not_counted_as_built_i
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000007749")
 
-#: The operations with an input that holds an address the target connects to:
-#: the SQL Server backup path (it can be a network share), the DNS forwarders,
-#: the time servers, and the issuer URL of a Google identity provider. The
-#: input carries the address mark. The address rule keeps every call waiting
-#: for a person, also with an override that turns approval off, and the
-#: waiting call gets the agent preview. Each names the stored overrides and
-#: the ``CUSTOM_POLICY`` values where the mark opens its preview with the
-#: switch off and main gave none: an override that turns approval off, with
-#: ``CUSTOM_POLICY`` off. The SQL Server backup and restore are the same kind
-#: of case as the other three.
-_APPROVAL_OFF = (("tenant_false", "false"), ("install_false", "false"))
-_ADDRESS_FROM_CALLER: dict[str, tuple[tuple[str, str], ...]] = {
-    "gcloud-rest-1.0 gcloud.iam.workload_identity_pools.providers.create": _APPROVAL_OFF,
-    "mssql-tds-2022.x mssql.backup.database": _APPROVAL_OFF,
-    "mssql-tds-2022.x mssql.backup.restore": _APPROVAL_OFF,
-    "windns-ssh-2016.x windns.forwarder.set": _APPROVAL_OFF,
-    "winsrv-ssh-2022.x winsrv.time.set": _APPROVAL_OFF,
-}
-
-
 #: The operation that previews with ``PREVIEW_TYPED_WRITES`` on and did
 #: not on main: it was a ``safe`` operation there and waits after the move.
 _NEW_PREVIEW_WITH_SWITCH_ON = [
@@ -251,7 +229,6 @@ _NEW_PREVIEW_WITH_SWITCH_ON = [
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("custom_policy", ["false", "true"])
 @pytest.mark.parametrize(
     ("connector_id", "op_id", "target", "params"),
     _NEW_PREVIEW_WITH_SWITCH_ON,
@@ -259,7 +236,6 @@ _NEW_PREVIEW_WITH_SWITCH_ON = [
 )
 async def test_the_new_preview_with_the_switch_on_sends_nothing_to_the_target(
     monkeypatch: pytest.MonkeyPatch,
-    custom_policy: str,
     connector_id: str,
     op_id: str,
     target: Any,
@@ -267,7 +243,6 @@ async def test_the_new_preview_with_the_switch_on_sends_nothing_to_the_target(
 ) -> None:
     await register_all_descriptors()
     monkeypatch.setenv("PREVIEW_TYPED_WRITES", "true")
-    monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
     get_settings.cache_clear()
     agent = _make_operator(
         sub="agent:preview", principal_kind=PrincipalKind.AGENT, client_id="agent:preview"
@@ -306,25 +281,20 @@ async def _store_overrides(
 
 
 #: The agent preview of ``msad.ou.move``, called with its params, for each
-#: pair of ``CUSTOM_POLICY`` and ``PREVIEW_TYPED_WRITES`` and no stored
-#: override. With ``PREVIEW_TYPED_WRITES`` on, it opens. With both switches
-#: off, it is ``unavailable``. With ``CUSTOM_POLICY`` on, every call waits for
-#: a person, and the waiting call gets the preview (``_CHANGES_RIGHTS``).
+#: value of ``PREVIEW_TYPED_WRITES`` and no stored override. With
+#: ``PREVIEW_TYPED_WRITES`` on, it opens. With it off, it is ``unavailable``.
 _AD_MOVE_PREVIEW_OPENS = [
-    ("false", "false", False),
-    ("true", "false", True),
-    ("false", "true", True),
-    ("true", "true", True),
+    ("false", False),
+    ("true", True),
 ]
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("custom_policy", "switch", "opens"), _AD_MOVE_PREVIEW_OPENS)
+@pytest.mark.parametrize(("switch", "opens"), _AD_MOVE_PREVIEW_OPENS)
 async def test_the_ad_move_preview_opens_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, custom_policy: str, switch: str, opens: bool
+    monkeypatch: pytest.MonkeyPatch, switch: str, opens: bool
 ) -> None:
     await register_all_descriptors()
-    monkeypatch.setenv("CUSTOM_POLICY", custom_policy)
     monkeypatch.setenv("PREVIEW_TYPED_WRITES", switch)
     get_settings.cache_clear()
     reset_dispatcher_caches()

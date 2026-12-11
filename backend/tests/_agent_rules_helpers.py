@@ -27,8 +27,6 @@ from meho_backplane.db.models import TenantPolicy
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.policy.document import file_sha256
 from meho_backplane.policy.service import build_plan
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import create_session
 
@@ -88,7 +86,7 @@ def inslim(items: list[dict[str, str]]) -> list[str]:
 
 
 async def dispatch_tenant_apply(operator: Operator, content: str) -> Any:
-    """Call ``policy.apply`` for the tenant's file, planned with the switch as it is now.
+    """Call ``policy.apply`` for the tenant's file, planned as the REST route plans it.
 
     A console Admin also approves the own request, so the answer is the one of the run.
     """
@@ -98,7 +96,7 @@ async def dispatch_tenant_apply(operator: Operator, content: str) -> Any:
             scope="tenant",
             tenant_id=TENANT,
             content=content.encode(),
-            custom_policy=custom_policy_on(get_settings()),
+            custom_policy=True,
         )
     result = await dispatch(
         operator=operator,

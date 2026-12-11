@@ -3484,7 +3484,7 @@ behind a single dispatch — one level below the audit row — see the
 </tr>
 <tr>
 <td><code>sandbox_mode</code></td>
-<td><code>true</code> when MEHO ran in sandbox mode when it wrote the row, else <code>false</code></td>
+<td>The meaning depends on when the row was written. A row written since release 0.50: <code>true</code> when test mode (<code>YOLO_MODE</code>) was on when MEHO wrote the row, else <code>false</code>. A row written by an older release: <code>true</code> when the old sandbox mode was on, whether test mode was on or not. The upgrade changes no stored row. So a report that counts test-mode events reads only the rows written after the upgrade to release 0.50 (filter on <code>ts</code>)</td>
 </tr>
 <tr>
 <td><code>actor_sub</code> / <code>actor_name</code></td>

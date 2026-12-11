@@ -4596,8 +4596,13 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>The Helm chart no longer has the keys <code>config.approvalAllowSelfApproval</code> and <code>sandboxMode.deleteGrantsFromApi</code>. MEHO reads neither setting for a decision, so without them every call gets the same answer and MEHO starts as before. Helm refuses a values file that still sets one of them ("additional properties ... not allowed"), and the upgrade does not run. Every other key stays and works as before, also <code>config.policy.classification</code>, <code>config.policy.engineShadow</code>, <code>config.policy.approverRouting</code>, <code>config.policy.customPolicy</code>, <code>sandboxMode.enabled</code>, <code>sandboxMode.confirmHost</code>, <code>config.freshSignInMaxAgeSeconds</code> and <code>config.approvalSignInLevel</code>.</td>
-<td>Remove <code>config.approvalAllowSelfApproval</code> and <code>sandboxMode.deleteGrantsFromApi</code> from your values file before the upgrade. Leave the other keys as they are.</td>
+<td>The Helm chart no longer has the keys <code>config.policy.classification</code>, <code>config.policy.engineShadow</code>, <code>config.policy.approverRouting</code>, <code>config.policy.customPolicy</code>, <code>sandboxMode.enabled</code> and <code>sandboxMode.confirmHost</code>. MEHO reads none of these settings. Helm refuses a values file that still sets one of them ("additional properties ... not allowed"), and the upgrade does not run.</td>
+<td>Remove these keys from your values file before the upgrade. If you had <code>config.policy.customPolicy</code>, <code>config.policy.classification</code> or <code>config.policy.approverRouting</code> set to <code>true</code>, first read the row of <code>CUSTOM_POLICY</code>, <code>POLICY_CLASSIFICATION</code> or <code>POLICY_APPROVER_ROUTING</code> on this page: it says what changes and what to add to the policy file so that the same calls keep waiting. If you had <code>sandboxMode.enabled: true</code> on a test install, set <code>config.yoloMode.enabled: true</code> and <code>config.yoloMode.robotSub</code> instead. An install that set none of them to <code>true</code> only removes the keys: no call gets another answer.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>The Helm chart no longer has the keys <code>config.approvalAllowSelfApproval</code> and <code>sandboxMode.deleteGrantsFromApi</code>. MEHO reads neither setting for a decision, so without them every call gets the same answer and MEHO starts as before. Helm refuses a values file that still sets one of them ("additional properties ... not allowed"), and the upgrade does not run. The keys <code>config.freshSignInMaxAgeSeconds</code> and <code>config.approvalSignInLevel</code> stay and work as before.</td>
+<td>Remove <code>config.approvalAllowSelfApproval</code> and <code>sandboxMode.deleteGrantsFromApi</code> from your values file before the upgrade. The row about the keys <code>config.policy.*</code> and <code>sandboxMode.*</code> on this page says what to do with those.</td>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
@@ -4776,6 +4781,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td><code>meho policy explain</code> (<code>POST /api/v1/policy/explain</code>) accepts a policy file (<code>--file</code>) on every install: a valid file gets the explanation, no longer HTTP 422. For a call that waits, the answer now holds the part <code>own_approval</code> (may the person who asked approve the request of their own call) on every install. The fields <code>classification.entries</code>, <code>category</code> and <code>labels</code> of the answer stay empty: no call reads the classification.</td>
+<td>No action. A script that expected HTTP 422 for <code>--file</code> now gets the explanation.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>The answer of <code>POST /api/v1/policy/explain</code> (<code>meho policy explain --json</code>) no longer has the field <code>engine</code>. The policy gate alone gives the answer.</td>
 <td>If a script reads the field <code>engine</code>, remove that read.</td>
 </tr>
@@ -4926,6 +4936,66 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>APPROVAL_ALLOW_DELEGATED_DECISION</code>. A delegated decision is allowed only while test mode (<code>YOLO_MODE</code>) is on. An install that still sets the variable starts and writes one warning.</td>
+<td>Take <code>APPROVAL_ALLOW_DELEGATED_DECISION</code> out of the install settings.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>APPROVAL_ALLOW_SELF_APPROVAL</code>. The one approve rule decides whether a person may approve their own request. An install that still sets the variable starts and writes one warning.</td>
+<td>Take <code>APPROVAL_ALLOW_SELF_APPROVAL</code> out of the install settings.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>CUSTOM_POLICY</code>: the policy model is the only model and has no switch. Every install answers like an install that never set it. <strong>MEHO does not start while <code>CUSTOM_POLICY</code> is set to a true value</strong>; the start message names the variable. With any other value MEHO starts and writes one warning. What changes on an install that had it on, when the variable is taken out: some calls wait less. A standing grant and a run approval can cover these 26 built-in operations, which they could not cover while the variable was on: <code>bind9.config.apply_file</code>, <code>bind9.config.apply_views</code>, <code>freeipa.hbacrule.disable</code>, <code>freeipa.user.disable</code>, <code>gcloud.iam.workload_identity_pools.providers.update_keys</code>, <code>gcloud.storage.buckets.update_settings</code>, <code>hyperv.checkpoints.revert</code>, <code>keycloak.user.logout</code>, <code>linux.firewall.confirm</code>, <code>linux.firewall.load</code>, <code>mssql.databases.drop</code>, <code>phpipam.address.release</code>, <code>spaces.import</code>, <code>spaces.member.disable</code>, <code>tools.sign_out</code>, <code>topology.delete_node</code>, <code>vault.auth.approle.write</code>, <code>vault.auth.jwt.role.write</code>, <code>vault.auth.userpass.disable</code>, <code>vault.identity.entity.write</code>, <code>vault.identity.entity_alias.write</code>, <code>vault.identity.group.write</code>, <code>vault.sys.policy.write</code>, <code>vault.token.role.write</code>, <code>winsrv.power.shutdown</code> and <code>wsfc.nodes.evict</code>. An operation of a connector package that is marked as hard to undo can be covered the same way. The extra check of <code>argocd.app.sync</code> and <code>argocd.app.rollback</code> with <code>prune: true</code> is gone, with its line on the approval card. Every call of these two built-in operations still waits for a person, with <code>prune</code> or without: they cannot be undone and have no preview of what else is affected, so no standing grant and no run approval covers them. An operation that changes rights in a target system no longer waits for that reason alone; its risk level decides. No call of a default install gets another answer.</td>
+<td>Before the upgrade, take <code>CUSTOM_POLICY</code> out of the install settings (Helm: remove <code>config.policy.customPolicy</code> from your values file). If one of the listed operations must wait for a person on every call, name it under <code>approvals.operations</code> of the policy file, or end the standing grants that cover it. <code>argocd.app.sync</code> and <code>argocd.app.rollback</code> need no entry: every call of them waits for a person.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>An install that still sets <code>MCP_REVEAL_FETCH</code> starts and writes one warning: the person who asked reads an approved secret value on the value page of the web console.</td>
+<td>Take <code>MCP_REVEAL_FETCH</code> out of the install settings.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>An install that still sets <code>MEHO_SANDBOX_DELETE_GRANTS_FROM_API</code> starts and writes one warning: MEHO makes no delete grant, and a standing grant covers a call up to <code>dangerous</code>.</td>
+<td>Take <code>MEHO_SANDBOX_DELETE_GRANTS_FROM_API</code> out of the install settings.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>MEHO_SANDBOX_MODE</code>: sandbox mode is gone, and MEHO no longer checks the stored mode at the start. Test mode (<code>YOLO_MODE</code> with <code>YOLO_MODE_ROBOT_SUB</code>) is the one switch for a test install. An install that still sets the variable starts and writes one warning. The audit column <code>sandbox_mode</code> keeps its name. In a row written after the upgrade it records whether test mode was on when the row was written. A row written before the upgrade keeps its value: whether sandbox mode was on. The upgrade changes no stored row. <code>targets.remove</code> runs only under a login with the <code>tenant_admin</code> role, for every caller: every call waits, and it runs under the login of the Admin who approves it.</td>
+<td>Take <code>MEHO_SANDBOX_MODE</code> out of the install settings. On a test install, turn on test mode instead (Helm <code>config.yoloMode.enabled: true</code> and <code>config.yoloMode.robotSub</code>), see https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md. A report that reads <code>audit_log.sandbox_mode</code> reads test mode only in the rows written after the upgrade: give it the time of the upgrade as its start, or it counts old sandbox mode rows as test mode.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>MEHO_SANDBOX_MODE_CONFIRM</code>: sandbox mode is gone, and no host name confirms a mode. An install that still sets the variable starts and writes one warning.</td>
+<td>Take <code>MEHO_SANDBOX_MODE_CONFIRM</code> out of the install settings.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>POLICY_APPROVER_ROUTING</code>. The one approve rule and the <code>approvals</code> part of the policy file decide who may approve. <strong>MEHO does not start while <code>POLICY_APPROVER_ROUTING</code> is set to a true value</strong>; the start message names the variable. With any other value MEHO starts and writes one warning. What changes on an install that had it on, when the variable is taken out: the <code>routing</code> section of a policy file no longer limits who may approve, and no binding of a policy file changes the role of a login. So more people may approve a request than before, for example an Operator approves a <code>dangerous</code> change that the routing gave only to Admins.</td>
+<td>Before the upgrade, take <code>POLICY_APPROVER_ROUTING</code> out of the install settings (Helm: remove <code>config.policy.approverRouting</code> from your values file). To ask for a higher role at a level, add an entry under <code>approvals.levels</code> of the policy file (for example <code>dangerous: Admin</code>). To ask for a higher role for one operation, name it under <code>approvals.operations</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>POLICY_CLASSIFICATION</code>. The category and the labels of a stored policy file are stored as data and decide nothing, on every install. <strong>MEHO does not start while <code>POLICY_CLASSIFICATION</code> is set to a true value</strong>; the start message names the variable. With any other value MEHO starts and writes one warning. What changes on an install that had it on, when the variable is taken out: an "always wait" entry or a risk level in the classification part of a stored policy file no longer makes a call wait. A policy file import and a classification edit work on every install, and both refuse a new entry that sets a risk level or "always wait", with the message "use a raise of the operation's level". An entry that is already stored stays as data.</td>
+<td>Before the upgrade, take <code>POLICY_CLASSIFICATION</code> out of the install settings (Helm: remove <code>config.policy.classification</code> from your values file). For each operation whose level you raised in the classification part, make a raise of that operation instead (<code>meho connector edit-op</code>). For each operation that must wait on every call, name it under <code>approvals.operations</code> of the policy file.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>POLICY_ENGINE_SHADOW</code>. The old policy evaluator never runs, so MEHO stores no new shadow result and writes no <code>policy_shadow_mismatch</code> log line. <code>GET /api/v1/audit/policy-shadow</code> still answers the rows that an earlier release stored, until they are 30 days old. An install that still sets the variable starts and writes one warning.</td>
+<td>Take <code>POLICY_ENGINE_SHADOW</code> out of the install settings (Helm: remove <code>config.policy.engineShadow</code> from your values file before the upgrade). Use <code>meho policy explain</code> to see the rule of a call.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>MEHO no longer reads the install variable <code>SERVICE_GRANT_DELETE_SHAPED_PATTERNS</code>. MEHO uses its built-in list of delete names (<code>DELETE:*</code>, <code>*.delete</code>, <code>*.destroy</code>, <code>*.remove</code>, <code>*.purge</code> and <code>POST:/vswitch/*</code>); an install cannot change it. An install that still sets the variable starts and writes one warning. A pattern that the variable added no longer counts as a delete name, so a standing grant can cover an operation that only that pattern matched.</td>
+<td>Take <code>SERVICE_GRANT_DELETE_SHAPED_PATTERNS</code> out of the install settings. If an operation that only your own pattern matched must wait for a person on every call, name it under <code>approvals.operations</code> of the policy file.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>At the start, MEHO now reads a short list of install variables that it removed: <code>CUSTOM_POLICY</code>, <code>POLICY_CLASSIFICATION</code>, <code>POLICY_ENGINE_SHADOW</code>, <code>POLICY_APPROVER_ROUTING</code>, <code>APPROVAL_ALLOW_SELF_APPROVAL</code>, <code>APPROVAL_ALLOW_DELEGATED_DECISION</code>, <code>SERVICE_GRANT_DELETE_SHAPED_PATTERNS</code>, <code>MEHO_SANDBOX_MODE</code>, <code>MEHO_SANDBOX_MODE_CONFIRM</code>, <code>MEHO_SANDBOX_DELETE_GRANTS_FROM_API</code> and <code>MCP_REVEAL_FETCH</code>. For each one that is still set, it writes one warning line (<code>removed_install_variable</code>) that names the variable and what replaces it. Three of them stop the start while they are set to a true value (<code>1</code>, <code>true</code>, <code>yes</code> or <code>on</code>): <code>CUSTOM_POLICY</code>, <code>POLICY_CLASSIFICATION</code> and <code>POLICY_APPROVER_ROUTING</code>. The stop message names the variable and says: take the variable out, then start again.</td>
+<td>Before the upgrade, take these variables out of the install settings. First read the row of each of the three stopping variables on this page: it says what changes when the variable is taken out.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>MEHO returns secret values only on the value pages of the web console (the Operations page, the Vault page and the value page of an approved request), to a person who is signed in there. A call with <code>reveal_secret: true</code> from anywhere else does not run, makes no approval request and returns no secret value. An operation that takes the flag answers <code>status: "denied"</code> with its reason code. A person's token (command line, REST or MCP) and a service login get the reason code <code>reveal_console_only</code>, one sentence and the address of the web console; a service login's call with the flag is refused and does not wait for approval. An agent and a hosted agent run keep the agent refusal of v0.49.0: the reason code <code>agent_reveal_refused</code> with the same text. An operation that does not take the flag (for example <code>vault.kv.read_hidden</code>) answers <code>status: "error"</code> with <code>invalid_params</code>. An approved request with <code>reveal_secret</code> runs only on its value page; no REST route and no MCP input fetches its value. A <code>run_approved_request</code> call and a re-run (<code>POST /api/v1/approvals/&lt;id&gt;/rerun</code>) that send <code>reveal_secret: true</code> are refused and run nothing. An upgrade ends the approval requests that still wait, also a request to see a secret value: it expires. A person asks again from a value page of the web console after the upgrade. A service login cannot ask again, because MEHO shows a secret value only to a person: a person reads the value there. A call without <code>reveal_secret</code> keeps its answer. See https://github.com/evoila/meho/blob/main/docs/codebase/redaction.md.</td>
 <td>A person who used a token to read a secret value reads it in the web console. Change scripts that send <code>reveal_secret: true</code>: take the flag out. A script of a service login gets no secret value from MEHO any more, so a person reads the value in the web console. No schema action.</td>
 </tr>
@@ -4996,6 +5066,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>The shipped policy file <code>deploy/policy-profiles/separated-duties.yaml</code> has no <code>routing</code> section any more: a <code>routing</code> section limits nobody. The file now has <code>approvals.levels</code> with <code>dangerous: Admin</code>, so an Operator cannot approve a <code>dangerous</code> change and an Admin approves it. Its categories are names for people and decide nothing. The shipped file <code>deploy/policy-profiles/small-team.yaml</code> no longer shows an "always wait" example entry: MEHO refuses a new such entry.</td>
+<td>If you imported the old "separated duties" file and want its rule, import the new file. To ask for an Admin for one operation only, name it under <code>approvals.operations</code> of your policy file.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>A step of a multi-step operation that is waiting for approval, or approved and not yet run, while <code>PARAMS_HASH_KEY</code> is set or changed does not run after the change: MEHO answers with <code>approval_resume_params_unavailable</code>.</td>
 <td>After you set or change <code>PARAMS_HASH_KEY</code>, ask again for each such step.</td>
 </tr>
@@ -5041,7 +5116,12 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>Test mode <code>YOLO_MODE</code> (Helm <code>config.yoloMode.enabled</code>, with <code>config.yoloMode.robotSub</code>) is the one switch for a test install, off by default. It replaces sandbox mode (<code>MEHO_SANDBOX_MODE</code>), which goes in a later step of this release. With test mode on, one robot login, named by <code>YOLO_MODE_ROBOT_SUB</code>, approves every waiting request in the web console without the approval sign-in, also its own change of rights or of the policy. It keeps its role. Every other login keeps every sign-in rule. MEHO refuses to start when <code>YOLO_MODE</code> is on and <code>YOLO_MODE_ROBOT_SUB</code> is empty. The console shows a red banner, <code>meho status</code> and <code>meho login</code> print a warning, MCP sessions get a warning block, and <code>/api/v1/health</code> shows <code>yolo_mode</code>. See https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md.</td>
+<td><code>targets.remove</code> needs the <code>tenant_admin</code> role for every caller. The exception for a service login with a delete grant in sandbox mode is gone, with sandbox mode.</td>
+<td>Give the login that removes targets the <code>tenant_admin</code> role, or let a tenant admin approve the call.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
+<td>Test mode <code>YOLO_MODE</code> (Helm <code>config.yoloMode.enabled</code>, with <code>config.yoloMode.robotSub</code>) is the one switch for a test install, off by default. It replaces sandbox mode (<code>MEHO_SANDBOX_MODE</code>), which is gone in this release. With test mode on, one robot login, named by <code>YOLO_MODE_ROBOT_SUB</code>, approves every waiting request in the web console without the approval sign-in, also its own change of rights or of the policy. It keeps its role. Every other login keeps every sign-in rule. MEHO refuses to start when <code>YOLO_MODE</code> is on and <code>YOLO_MODE_ROBOT_SUB</code> is empty. The console shows a red banner, <code>meho status</code> and <code>meho login</code> print a warning, MCP sessions get a warning block, and <code>/api/v1/health</code> shows <code>yolo_mode</code>. See https://github.com/evoila/meho/blob/main/docs/codebase/test-mode.md.</td>
 <td>None on an ordinary install: test mode is off. On a test install that used sandbox mode, set <code>config.yoloMode.enabled: true</code> and <code>config.yoloMode.robotSub</code> to the <code>sub</code> of the robot's Keycloak user.</td>
 </tr>
 <tr>

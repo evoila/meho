@@ -2373,10 +2373,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#no-break-glass-flag-since-release-050" class="md-nav__link">
+  <a href="#no-break-glass-flag" class="md-nav__link">
     <span class="md-ellipsis">
       
-        No break-glass flag since release 0.50
+        No break-glass flag
       
     </span>
   </a>
@@ -2411,10 +2411,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#sandbox-mode-one-exception-for-disposable-test-systems-only" class="md-nav__link">
+  <a href="#no-delete-grant" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Sandbox mode: one exception, for disposable test systems only
+        No delete grant
       
     </span>
   </a>
@@ -3545,10 +3545,10 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
-  <a href="#no-break-glass-flag-since-release-050" class="md-nav__link">
+  <a href="#no-break-glass-flag" class="md-nav__link">
     <span class="md-ellipsis">
       
-        No break-glass flag since release 0.50
+        No break-glass flag
       
     </span>
   </a>
@@ -3583,10 +3583,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#sandbox-mode-one-exception-for-disposable-test-systems-only" class="md-nav__link">
+  <a href="#no-delete-grant" class="md-nav__link">
     <span class="md-ellipsis">
       
-        Sandbox mode: one exception, for disposable test systems only
+        No delete grant
       
     </span>
   </a>
@@ -3716,13 +3716,12 @@ place to approve. On the command line you can approve too, after a fresh
 sign-in (see <a href="#approve-on-the-command-line">Approve on the command line</a>).
 AI tools and agents never approve. Approve and reject have no MCP tool.</p>
 <div class="admonition note">
-<p class="admonition-title">No break-glass switch since release 0.50</p>
-<p>One approve rule decides who may approve. The switch
-<code>APPROVAL_ALLOW_SELF_APPROVAL</code>
-no longer changes who may approve, and the Helm chart no longer has
-the key <code>config.approvalAllowSelfApproval</code>. An Operator approves their own
-<code>safe</code>, <code>caution</code> and <code>dangerous</code> change; an Admin also their own
-<code>destructive</code> change.</p>
+<p class="admonition-title">One approve rule, no break-glass switch</p>
+<p>One approve rule decides who may approve. MEHO does not read the
+install variable <code>APPROVAL_ALLOW_SELF_APPROVAL</code>: when it is still set,
+MEHO writes a warning at start. The Helm chart has no key for it. An
+Operator approves their own <code>safe</code>, <code>caution</code> and <code>dangerous</code> change;
+an Admin also their own <code>destructive</code> change.</p>
 </div>
 <p>This guide also covers the case where <strong>you are the only operator.</strong> A
 solo deploy still has to be able to make changes that wait. This page
@@ -4007,8 +4006,7 @@ manages, not only in MEHO's own login realm:</p>
 a change that reads, writes or makes a credential (for example a new
 password, a new user, or the realm settings with the mail password), a
 change whose values carry a credential (for example a client update
-with a new client secret), a <code>destructive</code> change, a change with the "always wait" mark (from an
-override or a classification rule), a <code>secret.move</code> with a
+with a new client secret), a <code>destructive</code> change, a <code>secret.move</code> with a
 <code>keycloak:</code> side, and, outside MEHO's own login realm, a Keycloak write
 that does not change one login or group (for example a new client scope
 or protocol mapper, a change of a realm or a client, or turning a login
@@ -4174,11 +4172,11 @@ makes the change by hand in the Keycloak admin console.</p>
 file with an <code>approvals.levels</code> entry. A stricter role does not ask for
 a second person: a person who has that role, for example an Admin, can
 still approve their own request.</p>
-<h3 id="no-break-glass-flag-since-release-050">No break-glass flag since release 0.50<a class="headerlink" href="#no-break-glass-flag-since-release-050" title="Permanent link">&para;</a></h3>
-<p>The flag <code>APPROVAL_ALLOW_SELF_APPROVAL</code> no longer changes who may approve,
-and the Helm chart no longer has the key
-<code>config.approvalAllowSelfApproval</code>. The
-approve rule above lets one person approve their own change.</p>
+<h3 id="no-break-glass-flag">No break-glass flag<a class="headerlink" href="#no-break-glass-flag" title="Permanent link">&para;</a></h3>
+<p>MEHO does not read the install variable <code>APPROVAL_ALLOW_SELF_APPROVAL</code>,
+and the Helm chart has no key for it. The approve rule above lets one
+person approve their own change. Take the variable out of your install
+settings: MEHO writes a warning at each start while it is set.</p>
 <h2 id="a-segregated-approver">A segregated approver<a class="headerlink" href="#a-segregated-approver" title="Permanent link">&para;</a></h2>
 <p>A different need is <strong>separation of duties</strong> — someone who may approve
 other people's changes but may never run an operation. MEHO expresses
@@ -4238,11 +4236,14 @@ written to the audit log. Concretely:</p>
   <code>GET /api/v1/approvals/{id}/result</code>. Only the caller that started the
   delete can read that result.</li>
 </ul>
-<h2 id="sandbox-mode-one-exception-for-disposable-test-systems-only">Sandbox mode: one exception, for disposable test systems only<a class="headerlink" href="#sandbox-mode-one-exception-for-disposable-test-systems-only" title="Permanent link">&para;</a></h2>
-<p>Since release 0.50, MEHO makes no delete grant, also in sandbox mode. At
-the first start of 0.50, every delete grant ended. A delete waits by its
-risk level, like every other call. For a test install, use test mode
-(below).</p>
+<h2 id="no-delete-grant">No delete grant<a class="headerlink" href="#no-delete-grant" title="Permanent link">&para;</a></h2>
+<p>MEHO makes no delete grant. A delete waits by its risk level, like every
+other call, and no standing grant covers a <code>destructive</code> call. MEHO does
+not read the install variables of the old sandbox mode
+(<code>MEHO_SANDBOX_MODE</code>, <code>MEHO_SANDBOX_MODE_CONFIRM</code>,
+<code>MEHO_SANDBOX_DELETE_GRANTS_FROM_API</code>): take them out of your install
+settings, MEHO writes a warning at each start while one is set. For a
+test install, use test mode (below).</p>
 <h2 id="test-mode-one-switch-for-a-test-install">Test mode: one switch for a test install<a class="headerlink" href="#test-mode-one-switch-for-a-test-install" title="Permanent link">&para;</a></h2>
 <p>Test mode is for a test install only. It is off by default and holds for
 the whole install. With it on, one robot login approves waiting requests
@@ -4288,9 +4289,7 @@ refuses to start when test mode is on and no robot login is named.</p>
 <li>Each start writes one <code>test_mode.on</code> audit row and one warning log line.</li>
 </ul>
 <p>To turn test mode off, set <code>config.yoloMode.enabled: false</code> and restart.
-Nothing is stored, so you can turn it on again the same way. Test mode
-replaces the sandbox mode described above, which goes away in this
-release.</p>
+Nothing is stored, so you can turn it on again the same way.</p>
 <h2 id="proving-who-approved">Proving who approved<a class="headerlink" href="#proving-who-approved" title="Permanent link">&para;</a></h2>
 <p>On the audit ledger, every approval is an <code>approval.decision</code> row with:</p>
 <ul>

@@ -177,6 +177,55 @@ Only these four routes take an id. The `target` argument of
 `call_operation` and every other caller of `resolve_target` still take
 a name or an alias only. Tests: `tests/test_api_v1_targets_by_id.py`.
 
+## The view of the targets that every lookup uses
+
+A caller may see only some targets of its tenant. An MCP session with a
+profile that has a connector list sees only the targets of those
+connectors. A hosted agent with a connector list sees only the targets of
+its connectors. `targets/caller_view.py` holds this view, and the
+resolver (`targets/resolver.py`) uses it in every step:
+
+- a hit of the name or alias step outside the view is no hit, so the
+  next step runs as for a name that no target has;
+- the near-miss names of a `no_target` answer and the targets of an
+  `ambiguous_target` answer are only targets inside the view;
+- `resolve_target_by_id` gives `None` for a target outside the view, also
+  after a row lock: the view is checked on the values the lock loaded.
+
+So a target outside the view gets the same answer, field by field, as a
+name or id that no target has. The view is applied first, and every
+answer or error text is built from the rows inside it.
+
+Each entrance binds one view on purpose:
+
+| Entrance | View |
+|---|---|
+| `dispatch`, `call_operation`, `preview_operation` (`binds_caller_view`) | The caller's: the MCP profile of the session, and a hosted agent's connector list. In the run of an approved request, the profile of the session that asked. |
+| The MCP tool call (`handle_tools_call`) and a hosted agent's tool | The caller's. |
+| The checks that open an approved run, the target the run loads, and the run (`asker_view`) | The view the request saved: the recorded profile and the connector list the request stored. |
+| A signed-in REST call (after the sign-in step, `_bind_operator`) | The whole tenant. REST has no MCP profile. |
+| A signed-in console page in a chosen tenant (`UISessionMiddleware`) | The whole tenant. |
+| MEHO's own background loops (`_start_background_tasks_or_none`) | MEHO's own work: the whole tenant. |
+
+A read of a target row with no bound view raises `NoTargetViewError`:
+MEHO cannot tell whose view counts, so it reads nothing. A request with
+no sign-in binds no view.
+
+Code that reads the target table itself, outside the resolver, is in a
+folder whose readers see the whole tenant (REST routes, console pages,
+MEHO's own jobs, the audit query, the topology graph) or on a reviewed
+list with its reason. `tests/cross/test_target_lookups_use_the_caller_view.py`
+reads every module of the package and fails on a read on no list. A few
+such reads keep only the rows inside the view themselves
+(`rows_in_view`): the Azure subscription set and the Azure inventory read,
+and the certificate pin of an HTTP probe.
+
+In tests, a test file that reads targets with no entrance is on one list,
+`tests/_target_view_test_default.py`, and gets the view of the whole
+tenant. Every other test gets no view, so a missing binding at an entrance
+fails its test. `tests/cross/test_target_view_test_default.py` keeps that list
+short. Tests: `tests/test_target_view_answers.py`.
+
 ## Key types
 
 | Symbol | Where | Role |
@@ -1047,7 +1096,11 @@ and each register path says so and names the probe:
   the targets of the profile's connectors. In the run of an approved
   request the profile is the one of the session that asked, whoever runs
   the request. A target outside that view gets the `no_target` answer of a
-  name with no target: no probe is sent and nothing is stored.
+  name with no target: no probe is sent and nothing is stored. To store
+  the result, MEHO reads the target a second time under a row lock and
+  checks the view on the locked values. A target that left the
+  view, or was removed, while MEHO waited for the system gets the same
+  `no_target` answer, and nothing is stored.
 - **Result.** `{target_id, name, vendor, product, version, build, edition,
   reachable, probed_at, probe_method}`. The connector's `extras` are not in
   the result. An unreachable system that the connector reports as

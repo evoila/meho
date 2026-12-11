@@ -25,6 +25,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.keycloak import KeycloakConnector
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations import dispatch
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
 from tests._keycloak_access_guard_helpers import platform_admins_not_counted
 from tests.test_rights_change_console_run import (
@@ -103,7 +104,8 @@ def _mount_delete(mock: respx.MockRouter) -> respx.Route:
 
 async def _delete(operator: Operator) -> dict[str, Any]:
     async with get_sessionmaker()() as session:
-        target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
     result = await dispatch(
         operator=operator,
         connector_id=_CONNECTOR_ID,

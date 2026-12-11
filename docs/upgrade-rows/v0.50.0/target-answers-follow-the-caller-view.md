@@ -1,0 +1,5 @@
+## Note
+For a session with an MCP profile that has a connector list, and for a hosted agent with a connector list, a target outside that list answers like a name that no target has, in every lookup: `call_operation`, `preview_operation`, the MCP tools that take a target, and the run of an approved request. The near-miss names of a `no_target` answer, and the targets of an `ambiguous_target` answer, come only from targets the session can see. A name or alias that also fits a target the session can see finds that target. A call that names a target the session cannot see answers like a name that no target has, also when the call names a connector outside the session's profile. A call that names a connector outside the profile and a target the session can see is refused by the profile. A probe stores its result only when its target is inside the view at the moment of the store. An approval card or a step refusal that another login reads names no MCP profile of the session that asked.
+
+## Action
+None. A script that read the names of targets outside its profile or connector list from a `no_target` or `ambiguous_target` answer gets only the targets it can see.

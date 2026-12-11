@@ -1692,6 +1692,12 @@ async def probe_and_store_fingerprint(
     as it stored nothing for such an error before this change. The raised
     500 carries the unstored result as ``probe_result``, so the card can
     show its reason.
+
+    To store, it reads the row a second time under a row lock and checks
+    the bound view of the caller on the locked values
+    (:func:`~meho_backplane.targets.resolver.resolve_target_by_id`). A
+    target that left the view, or was removed, while MEHO waited for the
+    system raises :class:`TargetNotFoundError` and nothing is stored.
     """
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
@@ -1750,6 +1756,13 @@ async def probe_and_store_fingerprint(
     if caught and not store_target_errors:
         # The answer of v0.49.0: the error, and the stored result stays.
         _raise_fingerprint_failed(caught[0], cls=cls, t=t, operator=operator, result=fp)
+    # While MEHO waited for the system, the target may have left the view
+    # of the caller, or been removed. Read it a second time under a row lock,
+    # check the view on the locked values, and store nothing when it is gone.
+    locked = await resolve_target_by_id(session, t.tenant_id, t.id, for_update=True)
+    if locked is None:
+        raise TargetNotFoundError(str(t.id), [])
+    t = locked
     # ``model_dump(mode='json')`` produces a JSONB-safe dict (datetime
     # → ISO string, enum → value, UUID → str). Plain ``model_dump()``
     # would leak Python-native types into the JSON column, breaking

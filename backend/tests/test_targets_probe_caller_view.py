@@ -17,14 +17,17 @@ rows and two connectors of one made-up product:
   name with no target, no probe is sent and no result is stored;
 * the control: with no change of the target the probe runs;
 * a hosted agent that may use only the target registry gets the answer of
-  a name with no target for a target of another connector.
+  a name with no target for a target of another connector;
+* the target leaves the profile while MEHO waits for the system: MEHO reads
+  it a second time under a row lock and only then stores, so nothing is
+  stored and the answer is the one of a name with no target.
 """
 
 from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from datetime import UTC, datetime
 from typing import Any
 from unittest.mock import AsyncMock
@@ -71,6 +74,8 @@ _REGISTRY_ONLY = frozenset({TARGETS_REGISTRY_CONNECTOR_ID})
 
 #: The name of every target a connector was asked to detect.
 _PROBED: list[str] = []
+#: What happens while a connector detects a target, as another login would do it.
+_WHILE_PROBING: list[Callable[[], Awaitable[None]]] = []
 
 
 class _FenceConnector(Connector):
@@ -81,6 +86,8 @@ class _FenceConnector(Connector):
 
     async def fingerprint(self, target: Any, operator: Operator | None = None) -> FingerprintResult:
         _PROBED.append(str(target.name))
+        for change in _WHILE_PROBING:
+            await change()
         return FingerprintResult(
             vendor="example-vendor",
             product="fence",
@@ -120,6 +127,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_jwks_cache()
     reset_dispatcher_caches()
     _PROBED.clear()
+    _WHILE_PROBING.clear()
     for cls in (_FenceRest, _FenceSoap):
         register_connector_v2(product="fence", version="1.0", impl_id=cls.impl_id, cls=cls)
     yield
@@ -383,3 +391,68 @@ async def test_a_hosted_agent_probes_no_target_outside_its_connector_list(by: st
     assert row.host not in json.dumps(hidden.model_dump(mode="json"))
     assert _PROBED == []
     assert await _stored_result(row.id) is None
+
+
+# ---------------------------------------------------------------------------
+# A change while MEHO waits for the system
+# ---------------------------------------------------------------------------
+
+
+async def test_a_target_that_leaves_the_profile_during_the_probe_stores_nothing() -> None:
+    """The target moves outside the profile while MEHO waits for the system's answer.
+
+    MEHO reads the target a second time under a row lock, checks the view of
+    the caller on the locked values, and only then stores the result. The
+    target is outside the view then, so nothing is stored, and the answer
+    is the one of a name with no target.
+    """
+    row = await _seed("probe-leaves")
+    asker = _asker()
+
+    async def leave() -> None:
+        await _set(row.id, "preferred_impl_id", _OUTSIDE)
+
+    async def run(name: str) -> Any:
+        return await dispatch(
+            operator=asker,
+            connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+            op_id=TARGETS_PROBE_OP_ID,
+            target=None,
+            params={"name": name},
+            _approved=True,
+        )
+
+    _WHILE_PROBING.append(leave)
+    hidden = await run(row.name)
+    _WHILE_PROBING.clear()
+    no_target = await run("no-such-target")
+
+    assert [row.name] == _PROBED
+    assert hidden.status == "error", hidden
+    assert "no_target" in _error_text(hidden)
+    assert _cut(hidden, value=row.name) == _cut(no_target, value="no-such-target")
+    assert row.host not in json.dumps(hidden.model_dump(mode="json"))
+    assert await _stored_result(row.id) is None
+
+
+async def test_a_target_that_stays_in_the_profile_during_the_probe_stores_the_result() -> None:
+    """The control: a change that keeps the target inside the profile, and the result is stored."""
+    row = await _seed("probe-stays")
+
+    async def touch() -> None:
+        await _set(row.id, "notes", "changed while probing")
+
+    _WHILE_PROBING.append(touch)
+    ran = await dispatch(
+        operator=_asker(),
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        op_id=TARGETS_PROBE_OP_ID,
+        target=None,
+        params={"name": row.name},
+        _approved=True,
+    )
+
+    assert ran.status == "ok", ran
+    stored = await _stored_result(row.id)
+    assert stored is not None
+    assert stored["version"] == "2.4.1"

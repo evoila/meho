@@ -1197,7 +1197,11 @@ async def _gate_subop(
         stamp_card_levels,
     )
     from meho_backplane.operations.run_step_rules import highest_level, run_step_wait_reason
-    from meho_backplane.operations.secondary_target_policy import act_binding, run_step_caller
+    from meho_backplane.operations.secondary_target_policy import (
+        act_binding,
+        run_step_caller,
+        text_for_others,
+    )
     from meho_backplane.operations.step_level import step_check
     from meho_backplane.policy.stamp import take_rule
 
@@ -1310,7 +1314,8 @@ async def _gate_subop(
         )
         if step_refusal is None:
             return _GoAhead.PERSON
-        return await _refuse_step(step_refusal.text, step_refusal.code)
+        # Another login reads the refusal: it names no MCP profile of who asked.
+        return await _refuse_step(text_for_others(step_refusal.text) or "", step_refusal.code)
 
     # In every run the gate decides at the one level of this step
     # (``step_level``).
@@ -1323,6 +1328,10 @@ async def _gate_subop(
             params=params,
             level=step_level,
         )
+        if runs_after_approval():
+            # The step is judged as the one who asked, and another login reads
+            # the answer: it names no MCP profile of who asked.
+            reason = text_for_others(reason)
         step_rule = take_rule()
         # The reason MEHO stores when a step of a run after an approval waits
         # for its own approval; ``None`` for every other wait.

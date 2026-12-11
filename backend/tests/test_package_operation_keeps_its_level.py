@@ -36,6 +36,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
 from meho_backplane.operations import dispatch, register_typed_operation
 from meho_backplane.operations.ingest.schemas import SafetyLevel
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
 from tests._hard_to_undo_helpers import (
     RUNS,
@@ -207,7 +208,8 @@ async def _in_the_console(op_id: str) -> str:
         web_session=True,
     )
     async with get_sessionmaker()() as session:
-        target = await resolve_target(session, TENANT, _TARGET)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, TENANT, _TARGET)
     result = await dispatch(
         operator=operator, connector_id=_CONNECTOR, op_id=op_id, target=target, params={}
     )

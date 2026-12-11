@@ -283,12 +283,20 @@ async def _seen_target(session: AsyncSession, operator: Operator, name: str) -> 
     )
     if row is not None:
         return row
+    raise _not_seen(name)
+
+
+def _not_seen(name: str) -> TargetNotFoundError:
+    """The ``no_target`` error for *name*: the one of a name, alias or id with no target.
+
+    The audit row names no target then.
+    """
     structlog.contextvars.unbind_contextvars("target_id", "target_name")
     try:
         uuid.UUID(name)
     except ValueError:
-        raise TargetNotFoundError(name, []) from None
-    raise TargetNotFoundError(name, [], message=_NO_TARGET_BY_ID_MESSAGE)
+        return TargetNotFoundError(name, [])
+    return TargetNotFoundError(name, [], message=_NO_TARGET_BY_ID_MESSAGE)
 
 
 @logs_without_store_text  # the whole probe: no log line holds store text
@@ -324,9 +332,14 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
             # With the switch off, an error of the target that v0.49.0
             # answered as an error is that error, and nothing is stored.
-            fp = await probe_and_store_fingerprint(
-                session, row, operator=operator, store_target_errors=probe_reason_on()
-            )
+            # A target that left the view while MEHO waited for the system
+            # gets the answer of a target that is not there.
+            try:
+                fp = await probe_and_store_fingerprint(
+                    session, row, operator=operator, store_target_errors=probe_reason_on()
+                )
+            except TargetNotFoundError:
+                raise _not_seen(str(params["name"])) from None
             target_id, name = str(row.id), row.name
     except HTTPException as exc:
         detail = exc.detail

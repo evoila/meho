@@ -322,13 +322,14 @@ target, and a row saved before the column, has no hash and is not checked.
 connectors. The request records the profile of the session that asked, in
 its record of who asked (`mcp_profile` in `requester_subject`,
 `operations/secondary_target_policy.py`; `null` for a session with no
-profile). `rehydrate_resume_target` looks at the loaded target as that
-login, with that profile (`request_asker`, `hidden_from_asker`), whoever
+profile). `rehydrate_resume_target` loads the target with the view the
+request saved (`asker_view` in `targets/caller_view.py`: the recorded
+profile and the connector list a hosted agent's request stored), whoever
 runs the request: a person in the web console, the agent's own wait or
-the re-run. A target whose connector is now outside that profile (for
-example its preferred connector changed while the request waited) is
-answered like a target that no longer resolves
-(`target_gone_since_approval`), and nothing is sent. A request with no
+the re-run. A target whose connector is outside that view (for example
+its preferred connector changed while the request waited) is answered
+like a target that does not resolve (`target_gone_since_approval`), and
+nothing is sent. A request with no
 readable record of who asked, or whose record has no `mcp_profile` (a
 request made before v0.50.0), does not run: the answer has
 `reason_code = "requester_record_missing"` and asks for a new request. So
@@ -351,7 +352,13 @@ the answer of a missing target there. The row is not changed, no probe is
 sent and no probe result is stored. `targets.update` and `targets.remove`
 read the row with a lock (`for_update=True`), so the row that is changed
 is the row that was checked.
-One function rebuilds the login for all of them (`_asker`).
+One function rebuilds the login for every reader of the record
+(`_rebuilt_asker`): the run, the step checks, the re-run and the check of
+the one who asked on a second target. It gives the login the kind of
+session the request records. The record of who asked is read in one order
+(`requester_of`): MEHO's own record first, then the card's record of an
+agent. A step of the run that the profile of the one who asked refuses
+gets a refusal text that names no profile (`text_for_others`).
 
 `seen_by_caller` applies the whole view of the caller. Next to the
 profile, that is the connector list of a hosted agent
@@ -361,11 +368,10 @@ that may use only the target registry gets, for the id or name of a target
 of another connector, the preview and the answer of a missing target, with
 no name and no host of that target.
 
-A test reads the source and keeps this true
-(`tests/test_target_lookups_use_the_caller_view.py`). Every call that
-loads a target by id or name in `connectors/targets/` and in
-`operations/secondary_target_policy.py` is inside `seen_by_caller`, or it
-is on the reviewed list of that test with its reason.
+Every lookup of a target uses the bound view of the caller; see "The view
+of the targets that every lookup uses" in `docs/codebase/targets.md`. A
+test reads the source and keeps this true
+(`tests/cross/test_target_lookups_use_the_caller_view.py`).
 
 The saved record counts whoever runs the request. An operation that
 checks the policy of the one who asked on a second target

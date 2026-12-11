@@ -1466,11 +1466,11 @@ What such a profile does (`mcp/profiles.py`):
 - A request that waits for approval records the profile of the session
   that asked. The run after the approval looks at its target with that
   profile, whoever runs it. A target that is outside the profile by then
-  is answered like a target that no longer exists; see "The view of the
+  is answered like a target that does not resolve; see "The view of the
   one who asked" in `docs/codebase/approvals.md`. Two sessions of one
   login with different profiles never share one waiting request. No
   approvals read shows the recorded profile, and no reason text on an
-  approval card names it.
+  approval card or in the refusal of a step of the run names it.
 - The operations of the target registry that name their target in their
   params (`targets.update`, `targets.remove`, `targets.probe` and the two
   "high risk" mark operations) find it with the same view, in a direct
@@ -1500,9 +1500,11 @@ What such a profile does (`mcp/profiles.py`):
   (`operation_run.mcp_profile`, migration `0174`). Reading it with the
   `run_id` under another profile, or without a profile, gives
   `unknown_run` (`poll_call` in `mcp/tools/_call_operation_async.py`).
-- After a person approves a waiting request, the approved run is not
-  checked against the profile again. The approval runs outside the MCP
-  session, so its result is stored without the profile.
+- After a person approves a waiting request, the approved run is checked
+  as the one who asked, with the view that the request saved: the
+  recorded profile and the connector list a hosted agent's request
+  stored. The approval runs outside the MCP session, so its result is
+  stored without the profile.
 - `/ready` says only whether `MCP_PROFILE_CONNECTOR_LISTS` is on
   (`profile_connector_lists`). It needs no login, so it does not name
   the profiles.

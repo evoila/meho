@@ -241,6 +241,7 @@ from meho_backplane.policy.approve_rule import (
     roles_that_may_approve,
 )
 from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
+from meho_backplane.targets.caller_view import asker_view
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
 from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
@@ -4216,10 +4217,16 @@ def checks_as_the_asker(request: ApprovalRequest) -> Iterator[None]:
     :func:`~meho_backplane.operations.secondary_target_policy.target_viewer`),
     whoever runs the request. So a target outside that profile gets the
     answer of a target that is gone, in the checks and in the run.
+
+    The checks read targets with the view the request saved
+    (:func:`~meho_backplane.targets.caller_view.asker_view`): the recorded
+    profile and the connector list a hosted agent's request stored, as
+    the run does.
     """
     token = resume_requester_var.set(requester_of(request))
     try:
-        yield
+        with asker_view(request):
+            yield
     finally:
         resume_requester_var.reset(token)
 
@@ -4533,6 +4540,8 @@ async def _dispatch_resume_with_bound_context(
             bind_approved_requester(request),
             bind_approved_run(request, parent=resume_parent),
             restored_connector_limit(request.allowed_connectors),
+            # The run reads targets with the view the request saved.
+            asker_view(request),
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),
             composite_resume_binding(
@@ -4616,7 +4625,9 @@ async def rehydrate_resume_target(
     The target is looked at as the one who asked, with the MCP profile that
     the request records for that session
     (:func:`~meho_backplane.operations.secondary_target_policy.request_asker`),
-    whoever runs the request. A target outside that profile is answered like
+    whoever runs the request. A target outside that profile, or outside the
+    connector list a hosted agent's request stored
+    (:func:`~meho_backplane.targets.caller_view.asker_view`), is answered like
     a target that no longer resolves. A request with no readable record of
     who asked does not run (``requester_record_missing``), also a request
     with no target: its steps and its handler look at targets the same way.
@@ -4624,7 +4635,6 @@ async def rehydrate_resume_target(
     from meho_backplane.operations.approved_run_rights import REQUESTER_RECORD_MISSING
     from meho_backplane.operations.secondary_target_policy import (
         NO_ASKER_FOR_THE_TARGET,
-        hidden_from_asker,
         request_asker,
     )
 
@@ -4648,10 +4658,11 @@ async def rehydrate_resume_target(
     from meho_backplane.targets.resolver import resolve_target_by_id
 
     sessionmaker = get_sessionmaker()
-    async with sessionmaker() as session:
-        resolved_target = await resolve_target_by_id(session, operator.tenant_id, request.target_id)
-    if resolved_target is not None and await hidden_from_asker(asker, resolved_target):
-        resolved_target = None
+    with asker_view(request):
+        async with sessionmaker() as session:
+            resolved_target = await resolve_target_by_id(
+                session, operator.tenant_id, request.target_id
+            )
     if resolved_target is not None and target_changed_since_request(request, resolved_target):
         _log().warning(
             "approval_resume_target_changed",

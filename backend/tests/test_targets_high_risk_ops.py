@@ -83,7 +83,7 @@ from meho_backplane.db.models import (
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._preview import has_blast_radius_preview
-from meho_backplane.operations._target_connector_limit import connector_limit
+from meho_backplane.operations._target_connector_limit import connector_id_of, connector_limit
 from meho_backplane.operations.approval_queue import (
     ApprovalGroupForbiddenError,
     ApprovalRoleFloorError,
@@ -1255,6 +1255,61 @@ async def test_a_target_outside_the_profile_and_a_deleted_target_give_the_same_a
         "profile-hidden", "outside the profile"
     )
     gone, gone_row, gone_request = await _approved_set_on("profile-gone", "deleted")
+
+    assert hidden.status != "ok", hidden
+    assert _without_ids(hidden, hidden_request, hidden_row.id) == _without_ids(
+        gone, gone_request, gone_row.id
+    )
+    assert hidden_row.name not in json.dumps(hidden.model_dump(mode="json"))
+    assert (await _row(hidden_row.id)).high_risk is False
+
+
+#: A hosted agent with this list may use the target registry and the first fence connector.
+_REGISTRY_AND_FENCE_REST = frozenset({TARGETS_REGISTRY_CONNECTOR_ID, connector_id_of(_FenceRest)})
+
+
+async def _agent_set_on(name: str, change: str) -> tuple[Any, TargetORM, uuid.UUID]:
+    """A set of the mark that a hosted agent with a connector list asked for.
+
+    *change* happens while the request waits. A person in the web console
+    approves it. Gives the answer of the run, the target and the id of the
+    request.
+    """
+    row = await _seed(name, product="fence", notes=_OLD_NOTE)
+    await _set(row.id, "preferred_impl_id", "fence-rest")
+    with connector_limit(_REGISTRY_AND_FENCE_REST):
+        request_id = await _park(_agent(TenantRole.OPERATOR), _MARK, row.id)
+    if change == "outside the list":
+        await _set(row.id, "preferred_impl_id", "fence-soap")
+    elif change == "deleted":
+        await _set(row.id, "deleted_at", datetime.now(UTC))
+    return await _approve(request_id, _admin("p-approver")), row, request_id
+
+
+async def test_an_approved_set_on_a_target_inside_the_agents_connector_list_runs(
+    _two_fence_connectors: None,
+) -> None:
+    """The control: the target stays inside the list, and the approved set marks it."""
+    ran, row, _ = await _agent_set_on("agent-list-control", "none")
+
+    assert ran.status == "ok", ran
+    assert (await _row(row.id)).high_risk is True
+
+
+async def test_a_target_outside_the_agents_connector_list_and_a_deleted_target_answer_alike(
+    _two_fence_connectors: None,
+) -> None:
+    """The checks that open the run read targets with the connector list the request stored.
+
+    The preferred connector of one target moves outside the hosted agent's
+    connector list while the request waits; another target is deleted. A
+    person in the web console approves both. The two answers are the same,
+    and neither target gets the mark.
+    """
+    hidden, hidden_row, hidden_request = await _agent_set_on(
+        "agent-list-hidden", "outside the list"
+    )
+    gone, gone_row, gone_request = await _agent_set_on("agent-list-gone", "deleted")
 
     assert hidden.status != "ok", hidden
     assert _without_ids(hidden, hidden_request, hidden_row.id) == _without_ids(

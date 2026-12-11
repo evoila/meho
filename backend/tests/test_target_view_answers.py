@@ -339,8 +339,6 @@ async def test_a_near_miss_lookup_reads_a_bounded_number_of_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A short name with a view: MEHO reads at most the bound of candidate rows."""
-    import meho_backplane.targets.resolver as resolver
-
     for index in range(4):
         await _seed(f"bound-hidden-{index}", _OUTSIDE)
     await _seed("bound-seen", _INSIDE)
@@ -348,7 +346,7 @@ async def test_a_near_miss_lookup_reads_a_bounded_number_of_rows(
 
     wide = await call_operation(caller, _args("bound-zz"))
     near = await call_operation(caller, _args("bound-"))
-    monkeypatch.setattr(resolver, "_NEAR_MISS_READ_LIMIT", 3)
+    monkeypatch.setattr("meho_backplane.targets.resolver._NEAR_MISS_READ_LIMIT", 3)
     bounded = await call_operation(caller, _args("bound-"))
 
     assert wide["extras"]["matches"] == []

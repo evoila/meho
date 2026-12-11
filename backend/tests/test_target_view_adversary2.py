@@ -71,8 +71,8 @@ async def _toolset(tool: str, target: str) -> Any:
     wrapped = _make_meta_tool(spec, allowed_connectors=allowed)
     agent = _login(kind=PrincipalKind.AGENT)
     # The tool reads only ``deps`` of its context: a stand-in with the agent as deps.
-    context = cast("RunContext[Operator]", SimpleNamespace(deps=agent))
-    run = cast("Callable[..., Awaitable[dict[str, Any]]]", wrapped.function)
+    context = cast(RunContext[Operator], SimpleNamespace(deps=agent))
+    run = cast(Callable[..., Awaitable[dict[str, Any]]], wrapped.function)
     return await run(context, **_args(target))
 
 

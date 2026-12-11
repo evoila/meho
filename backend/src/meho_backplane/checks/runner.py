@@ -582,7 +582,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
             # #4117: ask the dispatcher for the full redacted payload beside
             # the shortened result, so the rule runs over every row.
             capture = FullResultCapture()
-            token = full_result_capture_var.set(capture)
+            capture_reset = full_result_capture_var.set(capture)
             failed = FailedCallCapture()
             failed_token = failed_call_capture_var.set(failed)
             # A Sensor always reads the default view, with secret values
@@ -599,7 +599,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
                 )
             finally:
                 failed_call_capture_var.reset(failed_token)
-                full_result_capture_var.reset(token)
+                full_result_capture_var.reset(capture_reset)
     except TimeoutError:
         return _unknown_outcome(
             "evaluation_timeout",

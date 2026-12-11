@@ -53,7 +53,7 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools.connector_admin import _edit_op_handler
-from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY
+from meho_backplane.operations._preview import AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY
 from meho_backplane.operations.approval_queue import UnauthorizedApprovalError
 from meho_backplane.operations.ingest import ReviewService
 from meho_backplane.operations.typed_register import (
@@ -719,49 +719,98 @@ async def test_a_removal_after_an_approved_raise_of_the_same_override_is_refused
     _refused_as_changed(next(r for r in await h.requests() if r.id == removal))
 
 
-async def _change_requester_record(request_id: uuid.UUID, record: dict[str, Any] | None) -> None:
-    """Replace the card's record of who asked; ``None`` removes it."""
+#: Marks the change "MEHO's own record of who asked, with the kind ``agent``".
+_OWN_RECORD_AS_AGENT = "own record as agent"
+
+_AGENT_RECORD: dict[str, Any] = {
+    "sub": "admin-a",
+    "principal_kind": PrincipalKind.AGENT.value,
+    "client_id": None,
+    "tenant_role": TenantRole.TENANT_ADMIN.value,
+    "act": None,
+    "mcp_profile": None,
+}
+
+
+async def _edit_card(request_id: uuid.UUID, change: dict[str, Any]) -> None:
+    """Write *change* into the stored card; a ``None`` value removes the key."""
     async with get_sessionmaker()() as session, session.begin():
         request = await session.get(ApprovalRequest, request_id)
         assert request is not None
         effect = dict(request.proposed_effect)
-        effect.pop(AGENT_REQUESTER_RECORD_KEY, None)
-        preflight = dict(effect.get("permission_preflight") or {})
-        preflight.pop("requester", None)
-        if record is not None:
-            effect[AGENT_REQUESTER_RECORD_KEY] = record
-            preflight["requester"] = record
-            request.principal_kind = record["principal_kind"]
-        effect["permission_preflight"] = preflight
+        for key, value in change.items():
+            if value is None:
+                effect.pop(key, None)
+            elif value == _OWN_RECORD_AS_AGENT:
+                effect[key] = {**effect[key], "principal_kind": "agent"}
+            else:
+                effect[key] = value
         request.proposed_effect = effect
+
+
+async def _own_click_on_a_changed_card(
+    client: TestClient, embedding: AsyncMock, kid: str, change: dict[str, Any]
+) -> uuid.UUID:
+    """The person who asked clicks Approve on their own request after *change* of its card."""
+    await _setup(embedding)
+    key = make_rsa_keypair(kid)
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        request_id = _waits(_patch(client, _token(key), _RESTART, {"safety_level": "dangerous"}))
+        await _edit_card(request_id, change)
+        await h.console_approve(client, key, request_id, sub="admin-a", platform_admin=False)
+    return request_id
 
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-@pytest.mark.parametrize("record", ["missing", "agent"])
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        pytest.param(
+            {
+                "permission_preflight": None,
+                REQUESTER_RECORD_KEY: None,
+                AGENT_REQUESTER_RECORD_KEY: None,
+            },
+            "requester_record_missing",
+            id="the own record and the block are gone",
+        ),
+        pytest.param(
+            {REQUESTER_RECORD_KEY: _OWN_RECORD_AS_AGENT},
+            EDIT_NEEDS_PERSON,
+            id="the own record says an agent",
+        ),
+    ],
+)
 async def test_the_person_who_asked_clicks_and_the_record_is_checked(
-    client: TestClient, embedding: AsyncMock, record: str
+    client: TestClient, embedding: AsyncMock, change: dict[str, Any], reason: str
 ) -> None:
-    await _setup(embedding)
-    key = make_rsa_keypair(f"kid-opedit-own-click-{record}")
-    with respx.mock as r:
-        mock_discovery_and_jwks(r, public_jwks(key))
-        request_id = _waits(_patch(client, _token(key), _RESTART, {"safety_level": "dangerous"}))
-        changed = None
-        if record == "agent":
-            changed = {
-                "sub": "admin-a",
-                "principal_kind": PrincipalKind.AGENT.value,
-                "client_id": None,
-                "tenant_role": TenantRole.TENANT_ADMIN.value,
-                "act": None,
-                "mcp_profile": None,
-            }
-        await _change_requester_record(request_id, changed)
-        await h.console_approve(client, key, request_id, sub="admin-a", platform_admin=False)
+    await _own_click_on_a_changed_card(client, embedding, "kid-opedit-own-click-refused", change)
     assert await _overrides(_RESTART) == []
     (request,) = await h.requests()
-    assert EDIT_NEEDS_PERSON in json.dumps(request.resume_result)
+    assert reason in json.dumps(request.resume_result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize(
+    "change",
+    [
+        pytest.param({"permission_preflight": None}, id="the block of the operation is gone"),
+        pytest.param(
+            {"permission_preflight": {"requester": _AGENT_RECORD}},
+            id="the block of the operation says an agent",
+        ),
+    ],
+)
+async def test_a_card_whose_own_record_says_a_person_applies_the_edit(
+    client: TestClient, embedding: AsyncMock, change: dict[str, Any]
+) -> None:
+    """MEHO's own record of who asked decides; the block of the operation does not."""
+    await _own_click_on_a_changed_card(client, embedding, "kid-opedit-own-click-runs", change)
+    (override,) = await _overrides(_RESTART)
+    assert (override.tenant_id, override.safety_level) == (h.TENANT, "dangerous")
 
 
 @pytest.mark.asyncio

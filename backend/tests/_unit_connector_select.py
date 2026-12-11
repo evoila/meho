@@ -165,6 +165,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_topology_populator_and_rule_guards.py",
     # Places that let a call go ahead under an approval, read from every module in the package.
     "tests/cross/test_go_ahead_under_an_approval.py",
+    # The approve rule and the policy part read from every module in the package.
+    "tests/cross/test_policy_part_not_readable.py",
     # Every REST route of the app, called as a paired add-on.
     "tests/cross/test_addon_routes_guard.py",
 )

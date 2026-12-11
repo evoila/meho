@@ -342,8 +342,57 @@ on every install.
   stricter roles by level of both files (the higher role wins), and
   `operation_rule_for(op_id, install_document, tenant_document)` the rule
   of one operation (the higher role; a preview when either file asks for
-  one). A stored part MEHO cannot read adds nothing and logs one warning
-  `policy_approvals_not_readable`.
+  one). A stored part MEHO cannot read (the model refuses it, or it names
+  a level, a role or an approver MEHO does not know) counts as the
+  strictest part there could be, and logs one warning
+  `policy_approvals_not_readable`. The readers say so on their own
+  (`Stricter.not_readable`, `OperationRule.not_readable`: "the install",
+  "this tenant", or both), never as "no part". `not_readable_in` gives
+  only that fact, for a caller that needs nothing else. Its callers: the
+  plan of an import (`policy/service.py` `_not_readable`: a repair is a
+  change; `policy/agent_rules_plan.py` `_approvals_change`), and through
+  `ApprovePolicy.not_readable_in` (`load_approve_policy`) the web console's
+  policy page and the three starters of unattended work below. Every call of every
+  operation of the install, or of that tenant, waits
+  (`model:policy_not_readable_waits`). Only a Platform Admin may approve,
+  reject or turn down (`approve:policy_not_readable`); the lists and views
+  show such a request as not approvable (`may_approve_reason`
+  `policy_not_readable`), `meho policy explain` names the Platform Admins,
+  and the web console's policy page says that the stored policy cannot be
+  read and that a Platform Admin must store it again. While a stored part
+  cannot be read, an approved call goes ahead only on a Platform Admin's
+  approval: the check before an approved call goes ahead asks the same
+  approve rule (`approved_run_rights`). The way out: a Platform Admin imports a readable policy and
+  approves the import.
+
+  While a stored part cannot be read, MEHO starts no unattended work for
+  that tenant: every call would wait for a person. The three starters ask
+  `load_approve_policy(...).not_readable_in()` first:
+
+  - a Sensor tick records `unknown` with the reason
+    `stored_policy_not_readable` and makes no call; the count of failed
+    logins of the Sensor stays as it is;
+  - a satellite runner gets no work items on its poll, and each Sensor
+    bound to it is left off with the reason `stored_policy_not_readable`;
+  - a scheduled agent run (from the scheduler or from the Sensor
+    investigator) is not started: its record ends `failed` with
+    `policy_not_readable`.
+
+  As a backstop, a call that no person and no agent session waits for (a
+  login that MEHO's own code builds with `in_code_kind` `system` or
+  `runner`, and a runner login) stores no approval request:
+  `create_pending_request` refuses it with the reason code
+  `policy_not_readable`, and the call gets a `denied` audit row. A person,
+  a person's tool and an agent session wait for a person's approval. A
+  scheduled agent run that is already running when a part becomes
+  unreadable behaves like a hosted run that a person started: each call
+  that waits stores one request, bounded by its turn budget and its wait
+  timeouts; the next scheduled start is not started. The scheduled
+  topology refresh reads its systems directly through the connector, not
+  through the policy gate, and this rule does not stop it.
+  `backend/tests/cross/test_policy_part_not_readable.py`
+  checks the call, the approve, the reject, a view, explain, the way out
+  and that no reader takes "cannot be read" for "no part".
 
 ## The policy model
 

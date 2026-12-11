@@ -231,10 +231,12 @@ from meho_backplane.operations.uncertain_outcome import envelope_is_uncertain
 from meho_backplane.policy.approvals_part import (
     Role,
     Stricter,
+    not_readable_in,
     operation_rule_for,
     stricter_approvals,
 )
 from meho_backplane.policy.approve_rule import (
+    POLICY_NOT_READABLE_RULE,
     Relation,
     may_approve,
     roles_in_words,
@@ -249,6 +251,7 @@ __all__ = [
     "EXPIRED_REASON_MESSAGES",
     "EXPIRY_OPERATOR_SUB",
     "MAX_REASON_LENGTH",
+    "POLICY_NOT_READABLE_RULE",
     "ROLE_FLOOR_RULE",
     "ApprovalError",
     "ApprovalExpiredReason",
@@ -269,6 +272,7 @@ __all__ = [
     "DelegatedReasonInvalidError",
     "Delegation",
     "IdempotencyKeyConflictError",
+    "NoPersonWaitsError",
     "NonHumanApprovalError",
     "ParamsMismatchError",
     "PreviewBindingMissingError",
@@ -452,6 +456,53 @@ class ParamsMismatchError(ApprovalError):
             f"params hash mismatch on approval_request {request_id}; "
             "original params must be supplied unchanged"
         )
+
+
+class NoPersonWaitsError(ApprovalError):
+    """No person and no agent session waits for this call, and the stored policy cannot be read.
+
+    Raised by :func:`create_pending_request` for a call of a login that
+    MEHO's own code builds with no person behind it, or of a runner login,
+    that waits by ``model:policy_not_readable_waits``. Such a caller would
+    store a new request on every run while the policy cannot be read, so the
+    call is refused instead and nothing is stored.
+    """
+
+    #: The reason code of the refusal.
+    code = "policy_not_readable"
+
+
+#: The answer to a call that no person waits for while the stored policy cannot be read.
+NO_PERSON_WAITS_TEXT: Final[str] = (
+    "the stored policy cannot be read, and no person waits for this call: MEHO stores no "
+    "approval request; the call runs when a Platform Admin has stored a readable policy"
+)
+
+
+def _no_person_waits(operator: Operator) -> bool:
+    """True when the call waits by the unreadable policy and no person or agent session waits.
+
+    A login that MEHO's own code builds for a caller with no person
+    (:attr:`~meho_backplane.auth.operator.Operator.in_code_kind` ``system``
+    or ``runner``, for example a connector's own call) and a runner login.
+    A person, a person's tool and an agent session wait. The starters of
+    unattended work (the Sensor tick, the work for a satellite runner, a
+    scheduled agent run) start nothing while the stored policy cannot be
+    read; this refusal is the backstop.
+    """
+    from meho_backplane.auth.delegation import resolve_actor_sub
+    from meho_backplane.operations._audit import policy_rule_var
+    from meho_backplane.policy.model import POLICY_NOT_READABLE_WAITS
+
+    rule = policy_rule_var.get()
+    if rule is None or f"{rule.source}:{rule.rule_id}" != POLICY_NOT_READABLE_WAITS:
+        return False
+    if resolve_actor_sub() is not None:
+        return False
+    return (
+        operator.in_code_kind in ("system", "runner")
+        or operator.principal_kind is PrincipalKind.RUNNER
+    )
 
 
 class IdempotencyKeyConflictError(ApprovalError):
@@ -2260,7 +2311,11 @@ async def create_pending_request(
     Raises:
         IdempotencyKeyConflictError: *idempotency_key* is held by a live
             request for a different call.
+        NoPersonWaitsError: the stored policy cannot be read and no person
+            or agent session waits for this call; nothing is stored.
     """
+    if _no_person_waits(operator):
+        raise NoPersonWaitsError(NO_PERSON_WAITS_TEXT)
     target_id: uuid.UUID | None = None
     raw_tid = getattr(target, "id", None) if target is not None else None
     if isinstance(raw_tid, uuid.UUID):
@@ -5060,6 +5115,10 @@ class ApprovePolicy:
             self._found[op_id] = found
         return found
 
+    def not_readable_in(self) -> str:
+        """The stored policies whose approvals part cannot be read, in words, or ``""``."""
+        return not_readable_in(self.install, self.tenant)
+
 
 async def load_approve_policy(
     tenant_id: uuid.UUID, session: AsyncSession | None = None
@@ -5184,8 +5243,14 @@ def approve_rule_refusal(
     """
     whose = "your own" if relation in _OWN_RELATIONS else "this"
     may = _MAY_DECIDE.get(decision, "approve it")
+    why = ""
+    if stricter.not_readable_in:
+        why = (
+            f"The stored policy of {stricter.not_readable_in} cannot be read, so every call "
+            "waits until a Platform Admin has stored the policy again. "
+        )
     return (
-        f"You cannot {decision} {whose} {level} change (rule {rule}). Only "
+        f"{why}You cannot {decision} {whose} {level} change (rule {rule}). Only "
         f"{_who_may_approve(level, relation, stricter)} may {may}. They find it on the "
         "Approvals page of the web interface."
     )

@@ -65,7 +65,7 @@ from meho_backplane.policy.agent_rules import (
     rules_above_limit,
     rules_from_document,
 )
-from meho_backplane.policy.approvals_part import approvals_diff
+from meho_backplane.policy.approvals_part import approvals_diff, not_readable_in
 from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB
 from meho_backplane.policy.limits import personal_agent_limit
@@ -270,6 +270,12 @@ async def agents_plan(
 
 
 def _approvals_change(before: dict[str, Any] | None, document: dict[str, Any]) -> bool:
-    """True when the file adds, changes or removes an entry of its ``approvals`` part."""
+    """True when the file adds, changes or removes an entry of its ``approvals`` part.
+
+    A file whose part can be read where the stored one cannot (or the other
+    way) changes it too: every call waits while it cannot be read.
+    """
+    if bool(not_readable_in(None, before)) != bool(not_readable_in(None, document)):
+        return True
     changes = approvals_diff(before, document).get("approvals") or {}
     return any(changes.get(key) for key in ("added", "changed", "removed"))

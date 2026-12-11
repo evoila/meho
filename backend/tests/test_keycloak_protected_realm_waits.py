@@ -55,6 +55,7 @@ from meho_backplane.connectors.keycloak.session import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
+    ApprovalRequest,
     AuditLog,
     PermissionVerdict,
     ServicePrincipalGrant,
@@ -370,6 +371,53 @@ async def test_a_keycloak_write_in_a_protected_realm_waits_for_a_person(
     if protected:
         assert writes == []
         assert set(await _rules(op_id)) == {"model:protected_realm_waits"}
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_policy_keeps_its_rule_for_a_write_in_a_protected_realm(
+    keycloak: None,
+) -> None:
+    """The unreadable-policy rule names the call; the protected realm is named beside it."""
+    del keycloak
+    extras, protected = _REALMS["master"]
+    assert protected
+    await _seed_target("kc-unreadable", extras, lowered=True)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(
+                tenant_id=TENANT,
+                document={"approvals": {"levels": {"dangerous": 42}}},
+                set_by_sub="fixture",
+            )
+        )
+    op_id = "keycloak.group.create"
+    body = {
+        "connector_id": _CONNECTOR,
+        "op_id": op_id,
+        "target": "kc-unreadable",
+        "params": dict(_WRITES[op_id]),
+    }
+    with respx.mock(assert_all_called=False) as mock:
+        route = mock.route(host=_HOST).mock(side_effect=_keycloak)
+        answer = await call_operation(_person(web=True), body)
+
+    assert answer["status"] == "awaiting_approval", answer
+    assert set(await _rules(op_id)) == {"model:policy_not_readable_waits"}
+    # The stored request carries the rule and its text, as the approval card shows them.
+    async with get_sessionmaker()() as session:
+        request = await session.get(
+            ApprovalRequest, uuid.UUID(answer["extras"]["approval_request_id"])
+        )
+    assert request is not None and request.policy_rule is not None
+    assert request.policy_rule["rule_id"] == "policy_not_readable_waits"
+    assert "cannot be read" in request.policy_rule["text"]
+    assert "a Keycloak write in a protected realm" in request.policy_rule["text"]
+    writes = [
+        call.request.url.path
+        for call in route.calls
+        if call.request.method != "GET" and not call.request.url.path.endswith("/token")
+    ]
+    assert writes == []
 
 
 @pytest.mark.asyncio

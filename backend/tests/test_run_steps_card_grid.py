@@ -712,6 +712,34 @@ async def _approved_step(
     return await _approve(own, TenantRole.TENANT_ADMIN)
 
 
+async def test_a_step_waits_for_its_own_approval_while_the_stored_policy_cannot_be_read(
+    monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
+) -> None:
+    """A Platform Admin approved the run; its declared caution step waits for its own approval."""
+    await _register(monkeypatch, session, stub_embedding_service, "caution")
+    request = await _start([_step(_STEP["caution"], "caution")])
+    platform_admin = _approver(TenantRole.TENANT_ADMIN).model_copy(update={"platform_admin": True})
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request.id, operator=platform_admin, params=None)
+        await s.commit()
+    async with get_sessionmaker()() as s, s.begin():
+        s.add(
+            TenantPolicy(
+                tenant_id=h.TENANT_ID,
+                document={"approvals": {"levels": {"dangerous": 42}}},
+                set_by_sub="fixture",
+            )
+        )
+
+    result = await resume_dispatch_after_approval(
+        operator=platform_admin, request=await h.request(request.id), params=None
+    )
+
+    assert result.status == "awaiting_approval", result
+    assert result.op_id == _STEP["caution"]
+    assert ran == []
+
+
 @pytest.mark.parametrize("approved", ["the-run", "a-step-of-the-run"])
 async def test_a_decision_with_no_recorded_role_lets_nothing_go_ahead(
     monkeypatch: pytest.MonkeyPatch,

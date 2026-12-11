@@ -238,10 +238,15 @@ async def materialize_assignment(
     An older runner would run them on every poll, so it gets none of them
     and a warning is logged.
 
+    While a stored policy part of the tenant cannot be read, the assignment
+    is empty (:func:`_stored_policy_not_readable`).
+
     When *left_off* is given, it gets one entry for each bound Sensor that is
     not in the assignment: the Sensor id and the reason. The caller records
     the reason on the Sensor (:func:`~meho_backplane.gateway.runner_checks.mark_left_off_sensors`).
     """
+    if await _stored_policy_not_readable(session, tenant_id, runner_name, left_off):
+        return wire.RunnerAssignment(assignment_version=compute_assignment_version([]), items=[])
     row = await repository.get_assignment_row(session, tenant_id=tenant_id, runner_name=runner_name)
     raw_items: list[dict[str, Any]] = list(row.items) if row is not None else []
 
@@ -284,6 +289,27 @@ async def materialize_assignment(
         assignment_version=compute_assignment_version(work_items),
         items=work_items,
     )
+
+
+async def _stored_policy_not_readable(
+    session: AsyncSession, tenant_id: UUID, runner_name: str, left_off: dict[UUID, str] | None
+) -> bool:
+    """True when a stored policy part of *tenant_id* cannot be read: the runner gets no work.
+
+    Every call of the tenant waits for a person then, so MEHO issues no
+    recurring work. Each bound Sensor is left off with the reason
+    ``stored_policy_not_readable``.
+    """
+    from meho_backplane.checks.runner import STORED_POLICY_NOT_READABLE
+    from meho_backplane.operations.approval_queue import load_approve_policy
+
+    if not (await load_approve_policy(tenant_id, session)).not_readable_in():
+        return False
+    _log.warning("assignment_withheld", reason=STORED_POLICY_NOT_READABLE, runner=runner_name)
+    if left_off is not None and get_settings().runner_checks_enabled:
+        sensors = await _active_runner_sensors(session, tenant_id, runner_name)
+        left_off.update({sensor.id: STORED_POLICY_NOT_READABLE for sensor in sensors})
+    return True
 
 
 async def _active_runner_sensors(

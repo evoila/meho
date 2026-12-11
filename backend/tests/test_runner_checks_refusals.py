@@ -39,6 +39,7 @@ from meho_backplane.db.models import (
     RunnerAssignmentRow,
     SensorStatus,
     Target,
+    TenantPolicy,
 )
 from meho_backplane.gateway.deadman import _run_one_tick
 from meho_backplane.runner import wire
@@ -442,3 +443,32 @@ async def test_a_failed_commit_counts_and_sends_nothing_and_the_retry_does_each_
     assert second.json() == {"accepted": 1, "duplicates": 0}
     assert _outcome("counted") - counted_before == 1
     assert len(notices) == 1
+
+
+# ---------------------------------------------------------------------------
+# Point: a stored policy part that cannot be read
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("switch_on", "notices")
+async def test_a_poll_while_the_stored_policy_cannot_be_read_gives_no_item(
+    client: TestClient,
+) -> None:
+    """Every call of the tenant waits for a person, so MEHO issues no runner work."""
+    await _seed_runnable_world()
+    sensor_id = await _seed_sensor()
+    assert _get_assignment(client).json()["items"] != []
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(
+                tenant_id=(await _sensor(sensor_id)).tenant_id,
+                document={"approvals": {"levels": {"dangerous": 42}}},
+                set_by_sub="fixture",
+            )
+        )
+
+    assert _get_assignment(client).json()["items"] == []
+    evidence = await _evidence(sensor_id)
+    assert evidence["reason"] == "not_on_runner_list"
+    assert evidence["why"] == "stored_policy_not_readable"

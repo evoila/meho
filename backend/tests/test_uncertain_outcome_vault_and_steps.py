@@ -42,12 +42,12 @@ from meho_backplane.operations.approval_queue import (
     create_pending_request,
 )
 from meho_backplane.operations.approval_rerun import RerunNotAllowedError, rerun_failed_request
-from meho_backplane.operations.approval_resume_checks import target_hash_of
 from meho_backplane.operations.approved_run_rights import bind_approved_run
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.uncertain_outcome import connection_lost_after_send
 from tests._run_after_approval_helpers import asked_by
 from tests._step_lists import declare_steps
+from tests._target_hash_helpers import record_target_hash
 from tests.test_uncertain_outcome_any_connection import (
     _CONNECTOR_ID,
     _PARAMS,
@@ -310,9 +310,6 @@ async def _approved_multi_run(target: Any) -> ApprovalRequest:
             params_hash=compute_params_hash(params),
             proposed_effect={"safety_level": "dangerous", "registered_level": "dangerous"},
         )
-        # The target is not a stored row here: the request records its hash
-        # as a park on a stored target does.
-        request.target_hash = target_hash_of(target)
         await session.commit()
         request_id = request.id
     admin = _operator().model_copy(
@@ -321,9 +318,8 @@ async def _approved_multi_run(target: Any) -> ApprovalRequest:
     async with get_sessionmaker()() as session:
         await approve_request(session, request_id, operator=admin, params=params)
         await session.commit()
-        found = await session.get(ApprovalRequest, request_id)
-    assert found is not None
-    return found
+    # The target is a stand-in, not a stored row (record_target_hash).
+    return await record_target_hash(request_id, target)
 
 
 async def _ok_handler(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:

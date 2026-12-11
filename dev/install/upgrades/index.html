@@ -4561,6 +4561,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>An approval request records the per-call host (<code>fqdn</code>) that the call named for its target, and the approval card shows it as "Host". Every run after the approval uses that host: the agent's wait, the console resume and the re-run. A host in the agent's call that is not the recorded one is refused with <code>not_the_approved_call</code>. A step's request also records the target of its parent, so the parent runs again on its own target. A per-call <code>fqdn</code> must be a plain host name; a value with a port, a user part, a path or a query is refused with the answer that says so (<code>target_host_invalid</code>).</td>
+<td>Fix every stored check (sensor) whose target names an <code>fqdn</code> that is not a plain host name, for example one with a port: after the upgrade such a check reads <code>unknown</code> with the reason <code>target_host_invalid</code> until its target holds a plain host name. A stored check whose host field is empty (<code>"fqdn": ""</code>) also reads <code>unknown</code> after the upgrade; set a host or take the field out.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>A new approval request of a hand-written operation stores the class <code>read</code> or <code>write</code> (the class of its run), not <code>other</code>, so an audit filter on the class finds it under the new class. A connector floor may now set the class <code>credential_write</code> or <code>credential_mint</code> on an imported operation; no floor that ships with MEHO sets them.</td>
 <td>If you filter approval requests or audit rows by class, add <code>read</code> and <code>write</code> to the filter for hand-written operations.</td>
 </tr>
@@ -4811,7 +4816,7 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>A request approved on v0.49 whose decision records no role of the person who approved it, or whose approval card has no level (<code>safety_level</code> and <code>registered_level</code>), does not go ahead after the upgrade. A request made on v0.49 whose approval card has no readable record of who asked does not let the later steps of its run go ahead. A request made on v0.49 has no <code>registered_level</code> on its approval card, so it needs a new request, also when a person approves it after the upgrade. A request made on v0.49 does not record the MCP profile of the session that asked, so it does not run after the upgrade.</td>
+<td>A request approved on v0.49 whose decision records no role of the person who approved it, or whose approval card has no level (<code>safety_level</code> and <code>registered_level</code>), does not go ahead after the upgrade. A request made on v0.49 whose approval card has no readable record of who asked does not let the later steps of its run go ahead. A request made on v0.49 has no <code>registered_level</code> on its approval card, so it needs a new request, also when a person approves it after the upgrade. A request made on v0.49 does not run after the upgrade, also when a person approves it then: every path checks the release first: the agent's wait and the web console answer <code>release_changed_while_waiting</code>, and the re-run answers 409 with the reason <code>release_changed</code>. A request of this release with no record of its target and its per-call host answers <code>target_not_recorded</code>. A request made on v0.49 does not record the MCP profile of the session that asked, so it does not run after the upgrade.</td>
 <td>Ask for it with a new request.</td>
 </tr>
 <tr>

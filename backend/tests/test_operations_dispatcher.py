@@ -4079,6 +4079,7 @@ async def test_park_without_builder_uses_identifier_default(
             "preview_populated": False,
             "preview_reason": "connector_did_not_populate",
             "caller_kind": "service_agent",
+            "call_target": {"fqdn": None},
         }
         assert "preview" not in row.proposed_effect
 
@@ -4137,6 +4138,7 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
             "preview_populated": False,
             "preview_failed": True,
             "caller_kind": "service_agent",
+            "call_target": {"fqdn": None},
         }
 
 

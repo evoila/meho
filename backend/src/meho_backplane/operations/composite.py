@@ -112,6 +112,7 @@ from meho_backplane.auth.principal_block_run import (
 from meho_backplane.auth.secret_read_as import track_secret_read_as
 from meho_backplane.connectors import OperationResult
 from meho_backplane.operations._principal_block_gate import refuse_step_if_blocked
+from meho_backplane.operations.approval_resume_checks import target_record
 from meho_backplane.operations.composite_steps import (
     STEP_DONE,
     STEP_DONE_NO_RESULT,
@@ -143,6 +144,7 @@ __all__ = [
     "composite_resume_state",
     "composite_resume_state_var",
     "composite_resume_var",
+    "composite_target_var",
     "enforce_subop_policy",
     "get_dispatch_child",
     "run_governed_subop",
@@ -236,6 +238,11 @@ composite_dispatch_var: ContextVar[tuple[str, dict[str, Any]] | None] = ContextV
     "composite_dispatch",
     default=None,
 )
+
+#: The target the parent composite runs on (with the per-call host of its
+#: call), bound with :data:`composite_dispatch_var`. A step's request records
+#: it, so the parent runs again on its own target after the approval.
+composite_target_var: ContextVar[Any] = ContextVar("composite_target", default=None)
 
 
 #: ContextVar set only on the approval-resume re-dispatch of a parked
@@ -694,15 +701,22 @@ def _resume_parent_for_current_composite(
     the steps this run of the composite went through, with their results
     (:class:`~meho_backplane.operations.composite_steps.StepJournal`), so the
     re-entry does not send them again; the key is left out when there are
-    none. ``request_sent: true`` says that this run sent a step or a request
-    before the wait. ``None`` when no composite is on the stack, so the park keeps the
-    unchanged generic re-dispatch of its ``op_id``.
+    none. ``target`` records the parent's own target
+    (:func:`~meho_backplane.operations.approval_resume_checks.target_record`),
+    or ``None`` when the parent runs with no target. ``request_sent: true``
+    says that this run sent a step or a request before the wait. ``None``
+    when no composite is on the stack, so the park keeps the unchanged
+    generic re-dispatch of its ``op_id``.
     """
     ctx = composite_dispatch_var.get()
     if ctx is None:
         return None
     parent_op_id, parent_params = ctx
-    resume_parent: dict[str, Any] = {"op_id": parent_op_id, "params": parent_params}
+    resume_parent: dict[str, Any] = {
+        "op_id": parent_op_id,
+        "params": parent_params,
+        "target": target_record(composite_target_var.get()),
+    }
     if resume_state is not None:
         resume_parent["state"] = resume_state
     if after_main_effect:

@@ -91,7 +91,7 @@ from meho_backplane.operations.approval_queue import (
     approval_result_state,
     get_request,
     persist_resume_result,
-    rehydrate_resume_target,
+    rehydrate_run_target,
 )
 from meho_backplane.operations.approval_resume_checks import preview_changed_since_request
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
@@ -161,6 +161,7 @@ class RerunRefusal(StrEnum):
     APPROVED_CALL_USED = "approved_call_used"
     REQUESTER_RECORD_MISSING = "requester_record_missing"
     OPERATION_NOT_FOUND = "operation_not_found"
+    TARGET_NOT_RECORDED = "target_not_recorded"
 
 
 _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
@@ -201,6 +202,9 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
         "the approval request has no readable record of the agent that asked"
     ),
     RerunRefusal.OPERATION_NOT_FOUND: "MEHO does not find the operation of the request",
+    RerunRefusal.TARGET_NOT_RECORDED: (
+        "the request has no record of its target and its per-call host; send a new request"
+    ),
 }
 
 
@@ -337,10 +341,12 @@ async def _object_changed(
 
 
 def _target_refusal(denied: OperationResult) -> RerunRefusal:
-    """Map the target refusal of :func:`rehydrate_resume_target` to a reason."""
+    """Map the target refusal of :func:`rehydrate_run_target` to a reason."""
     extras = denied.extras or {}
     if extras.get("error_code") == "target_changed_since_approval":
         return RerunRefusal.TARGET_CHANGED
+    if extras.get("error_code") == "target_not_recorded":
+        return RerunRefusal.TARGET_NOT_RECORDED
     return RerunRefusal.TARGET_GONE
 
 
@@ -657,7 +663,7 @@ async def _check_rerun(
     reason = _static_refusal(request, effective)
     target: Any = None
     if reason is None:
-        target, denied = await rehydrate_resume_target(operator, request)
+        target, denied = await rehydrate_run_target(operator, request)
         if denied is not None:
             reason = _target_refusal(denied)
         elif await preview_changed_since_request(operator, request, target, effective):

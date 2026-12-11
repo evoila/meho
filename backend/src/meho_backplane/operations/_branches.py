@@ -621,7 +621,7 @@ async def dispatch_composite(
     from meho_backplane.auth.principal_block import checking_logins_for_steps
     from meho_backplane.auth.principal_block_run import mark_request_sent
     from meho_backplane.operations._audit import parent_audit_id_var
-    from meho_backplane.operations.composite import composite_dispatch_var
+    from meho_backplane.operations.composite import composite_dispatch_var, composite_target_var
     from meho_backplane.operations.composite_steps import composite_step_journal
 
     param_names = set(inspect.signature(handler).parameters)
@@ -646,6 +646,7 @@ async def dispatch_composite(
     # Bind this composite's identity for approval-resume of a parked sub-op
     # (#3351; see the ``composite_dispatch_var`` docstring).
     composite_token = composite_dispatch_var.set((op_id, params))
+    target_token = composite_target_var.set(target)
     try:
         # The steps this run goes through, so a resume after an approval
         # does not send them again (``composite_steps``).
@@ -659,5 +660,6 @@ async def dispatch_composite(
                 mark_request_sent()
             return await handler(**call_kwargs)
     finally:
+        composite_target_var.reset(target_token)
         composite_dispatch_var.reset(composite_token)
         parent_audit_id_var.reset(audit_token)

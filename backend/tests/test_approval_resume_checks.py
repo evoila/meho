@@ -273,13 +273,27 @@ async def test_target_hash_covers_connection_fields_only() -> None:
 async def test_request_stores_the_hash_of_the_stored_target_row() -> None:
     target_id = await _persist_target("vc-hash")
 
-    request = await _park_approved(target_id, fqdn="per-call.invalid")
+    request = await _park_approved(target_id)
 
     async with get_sessionmaker()() as s:
         stored = await s.get(TargetORM, target_id)
         assert stored is not None
         expected = compute_target_hash({f: getattr(stored, f) for f in TARGET_HASH_FIELDS})
-    assert request.target_hash == expected, "the per-call fqdn must not count"
+    assert request.target_hash == expected
+    assert (request.proposed_effect or {})["call_target"] == {"fqdn": None}
+
+
+async def test_request_records_the_per_call_host_in_its_hash_and_on_its_card() -> None:
+    target_id = await _persist_target("vc-host")
+
+    request = await _park_approved(target_id, fqdn="per-call.invalid")
+
+    async with get_sessionmaker()() as s:
+        stored = await s.get(TargetORM, target_id)
+        assert stored is not None
+        values = {f: getattr(stored, f) for f in TARGET_HASH_FIELDS}
+    assert request.target_hash == compute_target_hash({**values, "fqdn": "per-call.invalid"})
+    assert (request.proposed_effect or {})["call_target"] == {"fqdn": "per-call.invalid"}
 
 
 async def test_request_without_target_stores_no_hash() -> None:

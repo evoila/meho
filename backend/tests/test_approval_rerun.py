@@ -49,6 +49,7 @@ from meho_backplane.operations.approval_queue import (
     approve_request,
     create_pending_request,
     get_request,
+    rehydrate_run_target,
 )
 from meho_backplane.operations.approval_rerun import (
     RERUN_AUDIT_PATH,
@@ -58,7 +59,6 @@ from meho_backplane.operations.approval_rerun import (
     RerunParamsRequiredError,
     RerunRefusal,
     RerunRoleTooLowError,
-    rehydrate_resume_target,
     rerun_failed_request,
 )
 from meho_backplane.operations.typed_register import register_typed_operation
@@ -372,7 +372,7 @@ async def test_rerun_that_read_the_old_failure_is_refused_after_a_failed_rerun(
     monkeypatch.setattr(dispatcher_module, "dispatch", failing)
     request_id = await _park_failed()
 
-    real_rehydrate = rehydrate_resume_target
+    real_rehydrate = rehydrate_run_target
     both_read = asyncio.Event()
     first_done = asyncio.Event()
     counts_read: list[int] = []
@@ -390,7 +390,7 @@ async def test_rerun_that_read_the_old_failure_is_refused_after_a_failed_rerun(
         return await real_rehydrate(operator, request)
 
     monkeypatch.setattr(
-        "meho_backplane.operations.approval_rerun.rehydrate_resume_target", _gated_rehydrate
+        "meho_backplane.operations.approval_rerun.rehydrate_run_target", _gated_rehydrate
     )
 
     async def _attempt() -> Any:

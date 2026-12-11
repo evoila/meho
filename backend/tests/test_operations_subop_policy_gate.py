@@ -325,7 +325,7 @@ async def test_subop_park_captures_parent_composite_for_resume(
     row = await session.get(ApprovalRequest, request_id)
     assert row is not None
     # The parent composite is captured verbatim so the resume re-enters it.
-    assert row.resume_parent == {"op_id": parent_op_id, "params": parent_params}
+    assert row.resume_parent == {"op_id": parent_op_id, "params": parent_params, "target": None}
 
 
 @pytest.mark.asyncio
@@ -483,6 +483,7 @@ async def test_after_main_effect_park_saves_its_state_on_the_row(session: AsyncS
         "params": _PARENT_PARAMS,
         "state": _SAVED_STATE,
         "after_main_effect": True,
+        "target": None,
     }
 
 

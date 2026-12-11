@@ -182,9 +182,10 @@ class ApprovedRun:
     #: (:func:`~meho_backplane.operations.approval_queue.approval_risk_level`).
     approver_level: str = "destructive"
     #: The parent the resume re-enters (the request's ``resume_parent``, after
-    #: its check value matched): its operation and the hash of its params.
-    #: ``None`` when the run re-enters no parent.
-    parent: tuple[str, str] | None = None
+    #: its check value matched): its operation, the hash of its params and the
+    #: id of its own recorded target (the request's target when the parent
+    #: records none). ``None`` when the run re-enters no parent.
+    parent: tuple[str, str, str | None] | None = None
     #: Holds ``True`` once the approved call itself went ahead in this run (:func:`_claim`).
     spent: list[bool] = field(default_factory=list, compare=False, repr=False)
 
@@ -208,6 +209,14 @@ class RightsRefusal:
 _approved_run_var: ContextVar[ApprovedRun | None] = ContextVar("approved_run", default=None)
 
 
+def _parent_target_id(request: ApprovalRequest, parent: dict[str, Any]) -> str | None:
+    """The id of the parent's own recorded target; the request's target when it records none."""
+    if "target" not in parent:
+        return str(request.target_id) if request.target_id is not None else None
+    record = parent["target"]
+    return str(record["id"]) if isinstance(record, dict) and record.get("id") else None
+
+
 def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) -> ApprovedRun:
     """The fields of *request* the rights check reads, with the *parent* the run re-enters."""
     from meho_backplane.operations._validate import compute_params_hash
@@ -218,7 +227,11 @@ def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) ->
     if isinstance(parent, dict):
         parent_op, parent_params = parent.get("op_id"), parent.get("params")
         if isinstance(parent_op, str) and isinstance(parent_params, dict):
-            reentered = (parent_op, compute_params_hash(parent_params))
+            reentered = (
+                parent_op,
+                compute_params_hash(parent_params),
+                _parent_target_id(request, parent),
+            )
     listed = (request.proposed_effect or {}).get(CARD_STEPS_KEY)
     # The row's level at the request: the check compares it with the row's level now.
     return ApprovedRun(
@@ -403,7 +416,7 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
         return None if call.approved_call else Stop(NO_APPROVAL_OF_THE_RUN, _NO_APPROVAL_TEXT)
     if not _card_has_levels(run):
         return Stop(CARD_HAS_NO_LEVEL, "the approval card has no level, so it covers no call")
-    exact = _is_the_call(run, call, run.op_id, run.params_hash)
+    exact = _is_the_call(run, call, run.op_id, run.params_hash, run.target_id)
     if call.approved_call and not exact:
         return Stop(NOT_THE_APPROVED_CALL, "the call is not the one the person approved")
     listed = run.card_steps is not None and (call.connector_id, call.op_id) in run.card_steps
@@ -422,15 +435,19 @@ def _card_has_levels(run: ApprovedRun) -> bool:
 
 
 def _is_the_call(
-    run: ApprovedRun, call: CallUnderApproval, op_id: str, params_hash: str | None
+    run: ApprovedRun,
+    call: CallUnderApproval,
+    op_id: str,
+    params_hash: str | None,
+    approved_target_id: str | None,
 ) -> bool:
-    """True when *call* is *op_id* with the params of *params_hash*, on the approved target."""
+    """True when *call* is *op_id* with the params of *params_hash*, on *approved_target_id*."""
     from meho_backplane.operations._validate import params_hash_matches
 
     target_id = getattr(call.target, "id", None)  # as the request stores it: a UUID, else none
     if (call.op_id, call.connector_id) != (op_id, run.connector_id):
         return False
-    if (str(target_id) if isinstance(target_id, uuid.UUID) else None) != run.target_id:
+    if (str(target_id) if isinstance(target_id, uuid.UUID) else None) != approved_target_id:
         return False
     return params_hash is not None and params_hash_matches(call.params, params_hash)
 

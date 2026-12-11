@@ -366,6 +366,7 @@ _MAIN_ANSWER: dict[str, Any] = {
         "safety_level": "caution",
         "registered_level": "caution",
         "caller_kind": "service_agent",
+        "call_target": {"fqdn": None},
     },
     "reveal_secret": False,
     "waits_for_requester": False,

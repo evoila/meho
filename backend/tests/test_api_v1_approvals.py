@@ -206,7 +206,11 @@ async def test_resume_refuses_when_pinned_target_no_longer_resolves(
                 target_id=target_id,
                 params_hash=compute_params_hash({"path": "secret/x", "value": "s3cr3t"}),
                 params=None,
-                proposed_effect={"op_id": "vault.kv.put", "connector_id": "vault-1.x"},
+                proposed_effect={
+                    "op_id": "vault.kv.put",
+                    "connector_id": "vault-1.x",
+                    "call_target": {"fqdn": None},
+                },
                 status=ApprovalRequestStatus.APPROVED.value,
             )
         )

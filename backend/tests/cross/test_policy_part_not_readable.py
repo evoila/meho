@@ -35,12 +35,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
 from sqlalchemy import select
 
-from meho_backplane.agent.invocation import AgentInvoker
-from meho_backplane.agent.invoke import scheduled_agent_run_var
-from meho_backplane.agent.run import ScheduledRunPolicyNotReadableError
 from meho_backplane.auth.delegation import actor_delegation
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.checks.runner import _run_evaluation, _SensorSnapshot
@@ -515,6 +511,9 @@ _READER_CALLERS: dict[tuple[str, str], str] = {
     ("policy/service.py", "_not_readable"): "a repair of the part is a change",
     ("policy/agent_rules_plan.py", "_approvals_change"): "a repair changes what runs at once",
     ("policy/approvals_part.py", "approvals_mistakes"): "an unreadable install part: a mistake",
+    ("checks/runner.py", "_safe_tier_floor"): "no Sensor tick starts",
+    ("gateway/assignment_service.py", "_stored_policy_not_readable"): "no runner work is issued",
+    ("agent/invocation.py", "_stored_policy_not_readable"): "no scheduled run starts",
 }
 
 
@@ -570,6 +569,22 @@ def _stored_requests() -> int:
     async def _do() -> int:
         async with get_sessionmaker()() as session:
             return len((await session.execute(select(ApprovalRequest))).scalars().all())
+
+    return asyncio.run(_do())
+
+
+def _denied_audit_rows(op_id: str) -> int:
+    """The ``denied`` audit rows of *op_id*: the store's refusal writes one per call."""
+
+    async def _do() -> int:
+        async with get_sessionmaker()() as session:
+            rows = (await session.execute(select(AuditLog))).scalars().all()
+        return sum(
+            1
+            for row in rows
+            if (row.payload or {}).get("op_id") == op_id
+            and (row.payload or {}).get("result_status") == "denied"
+        )
 
     return asyncio.run(_do())
 
@@ -641,10 +656,10 @@ def test_a_call_of_meho_s_own_code_or_a_runner_stores_no_request(login: str) -> 
 
     result = asyncio.run(_do())
 
-    assert result.status != "awaiting_approval", result
+    assert result.status == "denied", result
+    assert (result.extras or {}).get("reason_code") == "policy_not_readable", result
     assert _stored_requests() == 0
-    if login == "code_built":
-        assert (result.extras or {}).get("reason_code") == "policy_not_readable", result
+    assert _denied_audit_rows(_READ_OP) == 1
 
 
 @pytest.mark.usefixtures("env")
@@ -659,10 +674,15 @@ def test_a_persons_call_still_waits_and_a_platform_admin_approves_it() -> None:
 
 
 @pytest.mark.usefixtures("env")
-def test_a_tenant_import_while_the_install_part_cannot_be_read_gets_a_plain_mistake() -> None:
+@pytest.mark.parametrize(
+    "text", [_STRICTER_FILE, "policy: v1\ndescription: Changed\n"], ids=["part", "no_part"]
+)
+def test_a_tenant_import_while_the_install_part_cannot_be_read_gets_a_plain_mistake(
+    text: str,
+) -> None:
     _damage({"approvals": {"levels": "Admin"}}, install=True)
 
-    plan = _preview_import(_STRICTER_FILE)
+    plan = _preview_import(text)
 
     assert any("install's stored approvals part cannot be read" in m for m in plan["mistakes"])
 
@@ -678,26 +698,6 @@ def _agent_call(caller: Operator) -> dict[str, Any]:
 
 
 @pytest.mark.usefixtures("env")
-def test_a_scheduled_agent_run_stores_no_request_and_ends_with_the_reason() -> None:
-    _damage(_DAMAGED["unknown_role"])
-    agent = Operator(
-        sub="agent-scheduled-policy-test",
-        tenant_id=TENANT,
-        tenant_role=TenantRole.OPERATOR,
-        raw_jwt="header.payload.signature",
-        principal_kind=PrincipalKind.AGENT,
-    )
-    token = scheduled_agent_run_var.set(True)
-    try:
-        with pytest.raises(ScheduledRunPolicyNotReadableError, match=r"^policy_not_readable"):
-            _agent_call(agent)
-    finally:
-        scheduled_agent_run_var.reset(token)
-
-    assert _stored_requests() == 0
-
-
-@pytest.mark.usefixtures("env")
 def test_a_hosted_run_that_a_person_started_waits_for_a_person() -> None:
     _damage(_DAMAGED["unknown_role"])
 
@@ -706,30 +706,3 @@ def test_a_hosted_run_that_a_person_started_waits_for_a_person() -> None:
 
     assert result["status"] == "awaiting_approval", result
     assert _stored_requests() == 1
-
-
-@pytest.mark.usefixtures("env")
-def test_the_scheduler_marks_its_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The run that the scheduler starts carries the mark; a run outside it does not."""
-    seen: list[bool] = []
-
-    async def _authenticate(self: Any, name: str, **_: Any) -> tuple[Any, Any]:
-        return _operator(), object()
-
-    async def _launch(self: Any, name: str, inputs: str, **_: Any) -> None:
-        seen.append(scheduled_agent_run_var.get())
-
-    monkeypatch.setattr(AgentInvoker, "_authenticate_scheduled_agent", _authenticate)
-    monkeypatch.setattr(AgentInvoker, "_launch_scheduled_run", _launch)
-
-    asyncio.run(
-        AgentInvoker().run_scheduled(
-            "agent-of-the-test",
-            "check",
-            agent_client_id="c",
-            agent_client_secret=SecretStr("s"),
-        )
-    )
-
-    assert seen == [True]
-    assert scheduled_agent_run_var.get() is False

@@ -251,20 +251,20 @@ def approvals_mistakes(
     *known_op_ids* are the op ids of the operations the file can match. For
     a tenant's file, *install_document* is the install's stored policy.
     """
+    if scope == "tenant" and isinstance(
+        _readable(install_document, "install:approvals"), NotReadable
+    ):
+        return [
+            "The install's stored approvals part cannot be read, so MEHO cannot check "
+            "this file against it. A Platform Admin imports a readable install policy first."
+        ]
     if "approvals" not in document:
         return []
     part = _part(document)
     mistakes = _level_mistakes(part.get("levels") or {})
     mistakes.extend(_operation_mistakes(list(part.get("operations") or []), known_op_ids))
     if scope == "tenant" and not mistakes:
-        if isinstance(_readable(install_document, "install:approvals"), NotReadable):
-            mistakes.append(
-                "The install's stored approvals part cannot be read, so MEHO cannot check "
-                "this file against it. A Platform Admin imports a readable install policy "
-                "first."
-            )
-        else:
-            mistakes.extend(_looser_than_install(part, _part(install_document)))
+        mistakes.extend(_looser_than_install(part, _part(install_document)))
     return mistakes
 
 

@@ -126,7 +126,6 @@ __all__ = [
     "agent_invoke_depth_var",
     "current_agent_run_id_var",
     "make_invoke_agent_tool",
-    "scheduled_agent_run_var",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -164,11 +163,6 @@ current_agent_run_id_var: ContextVar[uuid.UUID | None] = ContextVar(
     "current_agent_run_id",
     default=None,
 )
-
-
-#: True for the calls of an agent run that the scheduler started: no person
-#: waits for them (:class:`~meho_backplane.agent.invocation.AgentInvoker.run_scheduled`).
-scheduled_agent_run_var: ContextVar[bool] = ContextVar("scheduled_agent_run", default=False)
 
 
 class AgentInvocationDepthExceeded(RuntimeError):  # noqa: N818 -- parallels CompositeRecursionLimitExceeded

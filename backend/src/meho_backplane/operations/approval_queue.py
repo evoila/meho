@@ -484,11 +484,12 @@ def _no_person_waits(operator: Operator) -> bool:
 
     A login that MEHO's own code builds for a caller with no person
     (:attr:`~meho_backplane.auth.operator.Operator.in_code_kind` ``system``
-    or ``runner``: a Sensor tick, a scheduled topology refresh, a
-    connector's own call), a runner login and a scheduled agent run. A
-    person, a person's tool and a hosted agent run that a person started wait.
+    or ``runner``, for example a connector's own call) and a runner login.
+    A person, a person's tool and an agent session wait. The starters of
+    unattended work (the Sensor tick, the work for a satellite runner, a
+    scheduled agent run) start nothing while the stored policy cannot be
+    read; this refusal is the backstop.
     """
-    from meho_backplane.agent.invoke import scheduled_agent_run_var
     from meho_backplane.auth.delegation import resolve_actor_sub
     from meho_backplane.operations._audit import policy_rule_var
     from meho_backplane.policy.model import POLICY_NOT_READABLE_WAITS
@@ -496,8 +497,6 @@ def _no_person_waits(operator: Operator) -> bool:
     rule = policy_rule_var.get()
     if rule is None or f"{rule.source}:{rule.rule_id}" != POLICY_NOT_READABLE_WAITS:
         return False
-    if scheduled_agent_run_var.get():
-        return True
     if resolve_actor_sub() is not None:
         return False
     return (

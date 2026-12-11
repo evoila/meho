@@ -174,6 +174,7 @@ from meho_backplane.metrics import note_loop_tick
 from meho_backplane.op_classes import call_always_waits, is_safe_write
 from meho_backplane.operations._lookup import lookup_descriptor, parse_connector_id
 from meho_backplane.operations._secret_values import split_reveal_secret
+from meho_backplane.operations.approval_queue import load_approve_policy
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.failed_call import (
     FailedCall,
@@ -363,8 +364,12 @@ async def _sensor_operator(snap: _SensorSnapshot) -> Operator:
 #: succeed (or did not run, for example because it waits for a person). A
 #: target that does not resolve also has no successful call; its outcome
 #: carries ``dispatch_error`` in the evidence.
+#: The reason of a tick that MEHO does not start: a stored policy part cannot be read.
+STORED_POLICY_NOT_READABLE: Final = "stored_policy_not_readable"
+
 _NO_DISPATCH_OK_REASONS = frozenset(
     {
+        STORED_POLICY_NOT_READABLE,
         "op_descriptor_missing",
         "op_not_safe_at_dispatch",
         "op_is_write_at_dispatch",
@@ -508,6 +513,10 @@ async def _safe_tier_floor(snap: _SensorSnapshot) -> AssertionOutcome | None:
     forgiving (never raises); a descriptor read that errors rides
     :func:`_run_evaluation`'s never-raises contract to ``unknown`` as well.
     """
+    # While a stored policy part of the tenant cannot be read, MEHO starts no
+    # tick: every call would wait for a person.
+    if (await load_approve_policy(snap.tenant_id)).not_readable_in():
+        return _unknown_outcome(STORED_POLICY_NOT_READABLE)
     product, version, impl_id = parse_connector_id(snap.connector_id)
     descriptor = await lookup_descriptor(
         tenant_id=snap.tenant_id,
@@ -613,7 +622,7 @@ async def _run_evaluation(snap: _SensorSnapshot) -> AssertionOutcome:
 
     if (result.extras or {}).get("reason_code") == "policy_not_readable":
         # The stored policy cannot be read: the call stored no approval request.
-        return _unknown_outcome("stored_policy_not_readable", dispatch_status=result.status)
+        return _unknown_outcome(STORED_POLICY_NOT_READABLE, dispatch_status=result.status)
     if result.status != "ok":
         extra: dict[str, object] = {}
         if (result.extras or {}).get("error_code") == AUTH_FAILED_ERROR_CODE:

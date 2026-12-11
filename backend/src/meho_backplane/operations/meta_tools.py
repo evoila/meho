@@ -2044,22 +2044,9 @@ async def call_operation(
     console (:mod:`~meho_backplane.operations.reveal_console_only`). It is
     an argument of this one call, never a field of ``arguments``.
     """
-    result = await _call_operation_impl(
+    return await _call_operation_impl(
         operator, arguments, approved=False, console_value_page=console_value_page
     )
-    if _scheduled_run_stops(result):
-        from meho_backplane.agent.run import ScheduledRunPolicyNotReadableError
-
-        raise ScheduledRunPolicyNotReadableError(f"policy_not_readable: {result.get('error')}")
-    return result
-
-
-def _scheduled_run_stops(result: dict[str, Any]) -> bool:
-    """True when a scheduled agent run met a stored policy that cannot be read."""
-    from meho_backplane.agent.invoke import scheduled_agent_run_var
-
-    reason = (result.get("extras") or {}).get("reason_code")
-    return scheduled_agent_run_var.get() and reason == "policy_not_readable"
 
 
 async def call_operation_with_approval(

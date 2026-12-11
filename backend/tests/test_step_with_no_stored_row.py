@@ -32,7 +32,8 @@ and values are made up.
 from __future__ import annotations
 
 import uuid
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID
@@ -49,8 +50,10 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor, Target
 from meho_backplane.operations import dispatch, governed_subops
 from meho_backplane.operations._preview import (
+    _BLAST_RADIUS_PREVIEWS,
     _PREVIEW_BUILDERS,
     PreviewContext,
+    has_blast_radius_preview,
     register_preview_builder,
 )
 from meho_backplane.operations._request_preview import preview_dispatch
@@ -148,14 +151,41 @@ async def _what_else_is_affected(ctx: PreviewContext) -> dict[str, Any]:
 def _state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ran.clear()
     sent.clear()
-    builders = dict(_PREVIEW_BUILDERS)
     declare_steps(monkeypatch, _RUN, _CONNECTOR, (_STEP,))
     declare_steps(monkeypatch, _API_OP, _API_CONNECTOR, (_API_STEP,))
     yield from c.reset(monkeypatch)
-    _PREVIEW_BUILDERS.clear()
-    _PREVIEW_BUILDERS.update(builders)
     ran.clear()
     sent.clear()
+
+
+@contextmanager
+def _own_block_builders() -> Iterator[Callable[[str], None]]:
+    """Give a call that registers the block builder for a made-up operation of this file.
+
+    At the end, also after an error, the builder and its mark are taken out
+    again: exactly the op ids registered through the call, and nothing else.
+    """
+    registered: list[str] = []
+
+    def register(op_id: str) -> None:
+        assert op_id not in _PREVIEW_BUILDERS, f"{op_id} has a builder that is not of this test"
+        assert op_id not in _BLAST_RADIUS_PREVIEWS, f"{op_id} has a mark that is not of this test"
+        registered.append(op_id)
+        register_preview_builder(op_id, _what_else_is_affected, blast_radius=True)
+
+    try:
+        yield register
+    finally:
+        for op_id in registered:
+            _PREVIEW_BUILDERS.pop(op_id, None)
+            _BLAST_RADIUS_PREVIEWS.discard(op_id)
+
+
+@pytest.fixture
+def register_block_builder() -> Iterator[Callable[[str], None]]:
+    """The call of :func:`_own_block_builders`, for the time of one test."""
+    with _own_block_builders() as register:
+        yield register
 
 
 @pytest.fixture
@@ -334,7 +364,7 @@ async def test_a_reader_may_not_approve_the_package_call(session: AsyncSession) 
 
 
 async def test_a_package_operation_registered_destructive_stays_destructive(
-    session: AsyncSession,
+    session: AsyncSession, register_block_builder: Callable[[str], None]
 ) -> None:
     plan = _PLAN["package", "destructive"]
     await _register_run(session, "destructive")
@@ -347,7 +377,7 @@ async def test_a_package_operation_registered_destructive_stays_destructive(
     assert no_hash.extras["error_code"] == "preview_binding_required"
     assert await _requests() == []
 
-    register_preview_builder(_RUN, _what_else_is_affected, blast_radius=True)
+    register_block_builder(_RUN)
     preview = await preview_dispatch(operator=_service(), **call)
     assert preview["status"] == "ok", preview
     first = await dispatch(operator=_service(), **call, preview_hash=preview["preview_hash"])
@@ -369,10 +399,12 @@ async def test_a_package_operation_registered_destructive_stays_destructive(
 # ---------------------------------------------------------------------------
 
 
-async def test_an_imported_call_waits_at_destructive_and_only_an_admin_approves_it() -> None:
+async def test_an_imported_call_waits_at_destructive_and_only_an_admin_approves_it(
+    register_block_builder: Callable[[str], None],
+) -> None:
     plan = _PLAN["import", "dangerous"]
     await _store_imported("dangerous")
-    register_preview_builder(_API_OP, _what_else_is_affected, blast_radius=True)
+    register_block_builder(_API_OP)
     requester = _person(TenantRole.OPERATOR, web=False, sub="norow-requester")
     args = {"connector_id": _API_CONNECTOR, "op_id": _API_OP, "target": _API_TARGET, "params": {}}
 
@@ -487,3 +519,41 @@ async def test_a_step_that_is_a_package_operation_is_checked_as_one(
         f"highest_step:{_STEP}",
         "step_row_missing_in_package",
     )
+
+
+# ---------------------------------------------------------------------------
+# The made-up operations do not stay registered
+# ---------------------------------------------------------------------------
+
+
+def test_the_block_builders_of_this_file_are_taken_out_also_after_an_error() -> None:
+    """The builder table and the mark set are as they were; nothing else is taken out."""
+    builders_before = dict(_PREVIEW_BUILDERS)
+    marks_before = set(_BLAST_RADIUS_PREVIEWS)
+    assert builders_before, "no builder of MEHO is registered; the check would pass without a test"
+
+    def fail_inside_the_block() -> None:
+        with _own_block_builders() as register:
+            register(_RUN)
+            register(_API_OP)
+            assert has_blast_radius_preview(_RUN) and has_blast_radius_preview(_API_OP)
+            raise RuntimeError("the test failed")
+
+    with pytest.raises(RuntimeError, match="the test failed"):
+        fail_inside_the_block()
+
+    assert dict(_PREVIEW_BUILDERS) == builders_before
+    assert set(_BLAST_RADIUS_PREVIEWS) == marks_before
+
+
+def test_a_builder_of_meho_is_never_registered_again_or_taken_out() -> None:
+    """The call refuses an op id that already has a builder, and leaves it as it is."""
+    op_of_meho = next(iter(_PREVIEW_BUILDERS))
+    builder_of_meho = _PREVIEW_BUILDERS[op_of_meho]
+    had_mark = has_blast_radius_preview(op_of_meho)
+
+    with pytest.raises(AssertionError, match="not of this test"), _own_block_builders() as register:
+        register(op_of_meho)
+
+    assert _PREVIEW_BUILDERS[op_of_meho] is builder_of_meho
+    assert has_blast_radius_preview(op_of_meho) is had_mark

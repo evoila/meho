@@ -551,14 +551,19 @@ async def targets_remove(operator: Operator, target: Any, params: dict[str, Any]
     """Remove one target of the operator's tenant, named by its id.
 
     Op-id: ``targets.remove``. Targetless typed op. The row is looked up in
-    the operator's tenant only (a target of another tenant is not found)
-    and handed to :func:`~meho_backplane.api.v1.targets.soft_delete_target`,
+    the operator's tenant only (a target of another tenant is not found),
+    locked until the removal commits, and handed to
+    :func:`~meho_backplane.api.v1.targets.soft_delete_target`,
     which owns the ``graph_node`` check. A missing target returns
     ``unchanged`` instead of an error, so a retry is safe. So does a target
-    the caller cannot see: for an MCP session with a profile a target of a
-    connector outside the profile, and in the run of an approved request
-    one outside the profile of the session that asked, whoever runs it
+    the caller cannot see: for a hosted agent with a connector list a
+    target of another connector, for an MCP session with a profile a target
+    of a connector outside the profile, and in the run of an approved
+    request one outside the profile of the session that asked, whoever
+    runs it
     (:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`).
+    The lock makes a change of the target in another transaction wait, so
+    the row that is removed is the row that was checked.
     Service
     exceptions are re-raised as :class:`ValueError`, like
     :func:`targets_register`.
@@ -578,7 +583,8 @@ async def targets_remove(operator: Operator, target: Any, params: dict[str, Any]
     try:
         async with sessionmaker() as session, session.begin():
             row = await seen_by_caller(
-                operator, await resolve_target_by_id(session, operator.tenant_id, target_id)
+                operator,
+                await resolve_target_by_id(session, operator.tenant_id, target_id, for_update=True),
             )
             if row is None:
                 return {"status": "unchanged", "target_id": str(target_id), "name": None}

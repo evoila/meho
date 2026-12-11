@@ -486,7 +486,7 @@ async def handle_tools_call(
                 "mcp_tool_call_forbidden",
                 tool=name,
                 required=defn.required_role,
-                actual=operator.tenant_role,
+                actual=operator.effective_tenant_role,
             )
             status_code = 403
             raise McpInvalidParamsError(
@@ -989,7 +989,7 @@ def _operator_meets_required_role(
     """
     if isinstance(defn, ToolDefinition):
         return tool_role_gate_met(operator, defn)
-    return role_at_least(operator.tenant_role, defn.required_role)
+    return role_at_least(operator.effective_tenant_role, defn.required_role)
 
 
 # ---------------------------------------------------------------------------
@@ -1119,7 +1119,7 @@ async def handle_resources_read(
                 "mcp_resource_read_forbidden",
                 uri=uri,
                 required=defn.required_role,
-                actual=operator.tenant_role,
+                actual=operator.effective_tenant_role,
             )
             status_code = 403
             raise McpInvalidParamsError(

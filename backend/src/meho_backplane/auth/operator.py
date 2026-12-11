@@ -551,10 +551,12 @@ class Operator(BaseModel):
         the run after an approval, the check that refuses a Reader who
         asks for a change
         (:func:`~meho_backplane.operations.role_floors.reader_change_denial`),
-        and the role floor of an operation for the person who asks
-        (:func:`~meho_backplane.operations.role_floors.asker_floor_denial`)
-        all read it. A person's own request still follows the approve rule
-        for one's own request.
+        the role floor of an operation for the person who asks
+        (:func:`~meho_backplane.operations.role_floors.asker_floor_denial`),
+        and the role checks of the MCP door
+        (:func:`~meho_backplane.mcp.registry.tool_role_gate_met`) all read
+        it. A person's own request still follows the approve rule for
+        one's own request.
         """
         if self.platform_admin and self.tenant_chosen and is_human_principal(self):
             return TenantRole.TENANT_ADMIN

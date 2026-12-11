@@ -632,7 +632,8 @@ async def test_rerun_checks_the_target_settings_again(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "case", ["id-without-hash", "hash-without-id", "host-without-target", "target-deleted"]
+    "case",
+    ["id-without-hash", "hash-without-id", "host-without-target", "list-card", "target-deleted"],
 )
 async def test_rerun_of_a_broken_target_record_runs_nothing(
     fake_dispatch: _FakeDispatch, case: str
@@ -644,7 +645,9 @@ async def test_rerun_of_a_broken_target_record_runs_nothing(
     request_id = await _park_failed()
     async with get_sessionmaker()() as s:
         row = await get_request(s, tenant_id=_TENANT_ID, request_id=request_id)
-        if case == "host-without-target":
+        if case == "list-card":
+            row.proposed_effect = [row.proposed_effect]
+        elif case == "host-without-target":
             row.proposed_effect = {
                 **(row.proposed_effect or {}),
                 "call_target": {"fqdn": "one.invalid"},

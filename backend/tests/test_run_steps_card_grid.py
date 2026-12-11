@@ -39,6 +39,7 @@ All names and values are made up.
 from __future__ import annotations
 
 import asyncio
+import json
 from collections.abc import AsyncIterator, Iterator
 from types import SimpleNamespace
 from typing import Any
@@ -58,6 +59,7 @@ from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, EndpointDescriptor, TenantPolicy
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.mcp.handlers import handle_tools_call
 from meho_backplane.operations import _preview, declared_effects, dispatch, governed_subops
 from meho_backplane.operations._errors import READ_SCOPE_DENIED_CODE
 from meho_backplane.operations._validate import compute_params_hash
@@ -1091,7 +1093,11 @@ async def test_the_agents_wait_runs_a_direct_call_with_the_recorded_host(
 async def test_a_per_call_host_with_a_user_part_is_refused_and_stored_nowhere(
     session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
-    """The value is refused before anything waits; no request, card or audit row holds it."""
+    """The value is refused before anything waits; no request, card or audit row holds it.
+
+    The call goes through the ``call_operation`` tool, whose audit row says
+    that the host was refused (``target_host``).
+    """
     service = await _register_direct(stub_embedding_service)
     value = "@".join((":".join(("someone", "x" * 6)), "box-a.example.test"))
     call = {
@@ -1101,7 +1107,8 @@ async def test_a_per_call_host_with_a_user_part_is_refused_and_stored_nowhere(
         "target": {"name": "box-a", "fqdn": value},
     }
 
-    answer = await call_operation(service, call)
+    tool_answer = await handle_tools_call(service, {"name": "call_operation", "arguments": call})
+    answer = json.loads(tool_answer["content"][0]["text"])
 
     assert answer["extras"]["error_code"] == "target_host_invalid", answer
     assert value not in str(answer)
@@ -1109,6 +1116,8 @@ async def test_a_per_call_host_with_a_user_part_is_refused_and_stored_nowhere(
     async with get_sessionmaker()() as s:
         rows = (await s.execute(select(AuditLog))).scalars().all()
     assert all(value not in str(row.payload) for row in rows)
+    (tool_row,) = [row for row in rows if row.path == "/mcp/tools/call/call_operation"]
+    assert tool_row.payload["target_host"] == "refused"
     assert hosts == []
 
 

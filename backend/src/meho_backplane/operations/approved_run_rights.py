@@ -454,13 +454,13 @@ def _is_the_call(
 
     if (call.op_id, call.connector_id) != (op_id, run.connector_id):
         return False
-    target_id = getattr(call.target, "id", None)  # as the request stores it: a UUID, else none
-    if not isinstance(target_id, uuid.UUID):
-        target_id = None
     if record is None:
-        on_target = target_id is None
+        # No target: the call has no target object at all, whatever its id.
+        on_target = call.target is None
     elif isinstance(record, RecordedTarget):
-        on_target = target_id == record.id and not target_changed_since_record(call.target, record)
+        on_target = getattr(call.target, "id", None) == record.id and not (
+            target_changed_since_record(call.target, record)
+        )
     else:
         on_target = False
     return on_target and params_hash is not None and params_hash_matches(call.params, params_hash)

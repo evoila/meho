@@ -196,6 +196,7 @@ from meho_backplane.operations.approval_resume_checks import (
     CALL_TARGET_KEY,
     RecordedTarget,
     apply_recorded_host,
+    card_of,
     named_host,
     park_time_target_hash,
     preview_changed_since_request,
@@ -1978,7 +1979,7 @@ async def _write_audit_row(
         payload["requester_name"] = request.principal_name
     # The class of the operation that waits, as the approval request stores
     # it (the stored class of an ingested row counts). Only on the "request" row.
-    op_class = (request.proposed_effect or {}).get("op_class")
+    op_class = card_of(request).get("op_class")
     if path == "approval.request" and isinstance(op_class, str):
         payload["op_class"] = op_class
     # Hoist the acting operator's display name so the name-aware audit views
@@ -3890,7 +3891,8 @@ async def refuse_resume_if_target_changed(
     targets, denied = await rehydrate_run_target(operator, request)
     if denied is None and targets is not None:
         return targets
-    audit_payload = {"target_id": str(request.target_id)}
+    # A record with no id writes no ``target_id`` field, not the text "None".
+    audit_payload = {} if request.target_id is None else {"target_id": str(request.target_id)}
     reason_code = (denied.extras or {}).get("reason_code")
     if reason_code is not None:
         audit_payload["reason_code"] = str(reason_code)

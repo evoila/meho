@@ -24,8 +24,7 @@ the approval (the agent's wait, the console resume, the re-run, and a
 step) loads each target by its recorded id, gives it the recorded host
 only when the call named one (:func:`apply_recorded_host`), and runs only
 when the hash of that target is the recorded hash
-(:func:`target_changed_since_request`, :func:`target_changed_since_record`,
-and the compare of the call itself in
+(:func:`target_changed_since_record`, and the compare of the call itself in
 :func:`~meho_backplane.operations.approved_run_rights.may_go_ahead`). A
 step uses its own record, and its parent its own. When the call named no
 host, the stored host at the run is compared, so a changed stored host is
@@ -56,6 +55,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal, TypeGuard
 from sqlalchemy import select
 
 from meho_backplane.db.models import ApprovalRequest, Target
+from meho_backplane.targets.host_name import is_plain_host_name
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -70,6 +70,7 @@ __all__ = [
     "TargetShape",
     "apply_recorded_host",
     "call_target_record_ok",
+    "card_of",
     "compute_target_hash",
     "named_host",
     "park_time_target_hash",
@@ -130,10 +131,6 @@ def target_hash_of(target: Any) -> str:
     return compute_target_hash(_target_values(target))
 
 
-def _host_or_none(value: Any) -> bool:
-    return value is None or (isinstance(value, str) and bool(value))
-
-
 def named_host(target: Any) -> str | None:
     """The per-call host a call named for *target* (:func:`apply_recorded_host`), or ``None``."""
     host = getattr(target, _NAMED_HOST, None)
@@ -141,8 +138,12 @@ def named_host(target: Any) -> str | None:
 
 
 def call_target_record_ok(record: Any) -> TypeGuard[Mapping[str, Any]]:
-    """True for a record of the call's target of this shape: exactly ``{"fqdn": host or None}``."""
-    return isinstance(record, Mapping) and set(record) == {"fqdn"} and _host_or_none(record["fqdn"])
+    """True for exactly ``{"fqdn": None or a plain host name}`` (:func:`is_plain_host_name`)."""
+    return (
+        isinstance(record, Mapping)
+        and set(record) == {"fqdn"}
+        and is_plain_host_name(record["fqdn"])
+    )
 
 
 @dataclass(frozen=True)
@@ -165,32 +166,53 @@ BROKEN: Final = _Broken.BROKEN
 type TargetShape = RecordedTarget | Literal[_Broken.BROKEN] | None
 
 
+def _record_id(value: Any) -> uuid.UUID | None:
+    """The id of a record: a UUID, or the exact text of one; ``None`` for any other value."""
+    if isinstance(value, uuid.UUID):
+        return value
+    if not isinstance(value, str):
+        return None
+    try:
+        parsed = uuid.UUID(value)
+    except ValueError:
+        return None
+    return parsed if str(parsed) == value else None
+
+
 def recorded_target(target_id: Any, target_hash: Any, call_target: Any) -> TargetShape:
     """The one reading of a target record; every reader of a target id or hash uses it.
 
     A record has exactly two allowed shapes. ``None``: no target, so no id,
     no hash, and a *call_target* of ``{"fqdn": None}``. A
-    :class:`RecordedTarget`: an id, a hash that is not empty, and a
-    *call_target* of exactly ``{"fqdn": host or None}``. Every other
-    combination is :data:`BROKEN`, and nothing runs. No product path writes
-    a broken record; the rule is for a row changed outside MEHO.
+    :class:`RecordedTarget`: an id (a UUID or its text), a hash that is a
+    string and not empty, and a *call_target* of exactly ``{"fqdn": None or
+    a plain host name}``. Every other combination is :data:`BROKEN`, and
+    nothing runs. It answers for any value of any field and never raises.
+    No product path writes a broken record; the rule is for a row changed
+    outside MEHO.
     """
     if not call_target_record_ok(call_target):
         return BROKEN
     if target_id is None and target_hash is None and call_target["fqdn"] is None:
         return None
-    try:
-        record_id = target_id if isinstance(target_id, uuid.UUID) else uuid.UUID(target_id)
-    except (TypeError, ValueError, AttributeError):
-        return BROKEN
-    if not isinstance(target_hash, str) or not target_hash:
+    record_id = _record_id(target_id)
+    if record_id is None or not isinstance(target_hash, str) or not target_hash:
         return BROKEN
     return RecordedTarget(record_id, call_target["fqdn"], target_hash)
 
 
+def card_of(request: ApprovalRequest) -> Mapping[str, Any]:
+    """The approval card (``proposed_effect``) of *request*; empty when it is not an object."""
+    card = request.proposed_effect
+    return card if isinstance(card, Mapping) else {}
+
+
 def recorded_request_target(request: ApprovalRequest) -> TargetShape:
-    """The target record of *request*'s own call (:func:`recorded_target`)."""
-    call_target = (request.proposed_effect or {}).get(CALL_TARGET_KEY)
+    """The target record of *request*'s own call (:func:`recorded_target`).
+
+    A card that is not an object has no ``call_target``, so it is broken.
+    """
+    call_target = card_of(request).get(CALL_TARGET_KEY)
     return recorded_target(request.target_id, request.target_hash, call_target)
 
 

@@ -721,7 +721,7 @@ async def test_agent_resume_of_tenant_wide_request_has_no_target(
 # ---------------------------------------------------------------------------
 
 #: Records of neither allowed shape, as a row changed outside MEHO holds them.
-_BROKEN_RECORDS = ["id-without-hash", "hash-without-id", "host-without-target"]
+_BROKEN_RECORDS = ["id-without-hash", "hash-without-id", "host-without-target", "list-card"]
 
 
 async def _write_row(request_id: uuid.UUID, **fields: Any) -> ApprovalRequest:
@@ -741,6 +741,9 @@ async def _broken_record(case: str) -> ApprovalRequest:
         request = await _park_approved(None)
         effect = {**(request.proposed_effect or {}), "call_target": {"fqdn": "one.invalid"}}
         return await _write_row(request.id, proposed_effect=effect)
+    if case == "list-card":
+        request = await _park_approved(None)
+        return await _write_row(request.id, proposed_effect=[request.proposed_effect])
     request = await _park_approved(await _persist_target(f"vc-{case}"))
     if case == "id-without-hash":
         return await _write_row(request.id, target_hash=None)
@@ -765,6 +768,12 @@ async def test_operator_resume_of_a_broken_target_record_sends_nothing(
     assert stored.resumed_at is not None, "the request can never run later"
     assert stored.resume_result is not None
     assert stored.resume_result["extras"]["error_code"] == "target_not_recorded"
+    # The audit row names the recorded id, and a record with no id names none.
+    (audit,) = await _resume_audit_rows(request.id)
+    assert audit.payload["result_status"] == "target_not_recorded"
+    recorded_id = None if stored.target_id is None else str(stored.target_id)
+    assert audit.payload.get("target_id") == recorded_id
+    assert "None" not in audit.payload.values()
 
 
 @pytest.mark.parametrize("case", _BROKEN_RECORDS)
@@ -841,6 +850,64 @@ async def test_the_final_check_refuses_a_hash_without_an_id() -> None:
 
     assert await _final_check(cleared, None) == "not_the_approved_call"
     assert await _final_check(cleared, target) == "not_the_approved_call"
+
+
+async def test_the_final_check_refuses_any_target_object_on_a_record_with_none() -> None:
+    """A rebuilt target whose id is the text of a UUID is a target, not "no target"."""
+    request = await _with_levels(await _park_approved(None))
+    text_id = SimpleNamespace(id=str(uuid.uuid4()), fqdn=None)
+
+    assert await _final_check(request, text_id) == "not_the_approved_call"
+    assert await _final_check(request, SimpleNamespace(id=None)) == "not_the_approved_call"
+
+
+async def test_a_host_with_a_port_in_the_record_sends_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A stored host with a port, copied into the record, gives the same hash: it is refused."""
+    target_id = await _persist_target("vc-port-host")
+    await _update_target(target_id, fqdn="first.invalid:8443")
+    request = await _park_approved(target_id)
+    effect = {**(request.proposed_effect or {}), "call_target": {"fqdn": "first.invalid:8443"}}
+    changed = await _write_row(request.id, proposed_effect=effect)
+    calls = _spy_dispatch(monkeypatch)
+
+    approver = _operator("op-approver")
+    result = await resume_dispatch_after_approval(operator=approver, request=changed)
+
+    assert calls == [], "the vendor must get no call"
+    assert result.status == "denied"
+    assert (result.extras or {})["error_code"] == "target_not_recorded"
+
+
+async def test_a_waiting_request_with_a_list_card_is_not_given_to_a_new_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The same call gets a new request; the lookup reads the broken card and does not fail."""
+    monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "true")
+    get_settings.cache_clear()
+
+    async def _park() -> ApprovalRequest:
+        async with get_sessionmaker()() as s:
+            request = await create_pending_request(
+                s,
+                operator=_operator(),
+                connector_id=_CONNECTOR_ID,
+                op_id=_OP_ID,
+                target=None,
+                params=dict(_PARAMS),
+                params_hash=compute_params_hash(_PARAMS),
+            )
+            await s.commit()
+        return request
+
+    first = await _park()
+    assert (await _park()).id == first.id, "a waiting request of the same call is given back"
+    await _write_row(first.id, proposed_effect=[{"call_target": {"fqdn": None}}])
+
+    fresh = await _park()
+
+    assert fresh.id != first.id
 
 
 # ---------------------------------------------------------------------------

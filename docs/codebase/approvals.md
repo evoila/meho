@@ -1404,10 +1404,16 @@ model, or resume endpoint):
      (`_require_ui_role`, so also the passkey step
      `/ui/approvals/{id}/touch`), the route check of the approvals pages,
      the Reader check and the role floor of an approve and a reject,
-     the role check of the run after the approval (`dispatcher.py`), and
+     the role check of the run after the approval (`dispatcher.py`),
      the check that refuses a Reader who asks for a change
      (`reader_change_denial` in `operations/role_floors.py`, for a new
-     call and for a re-run of one's own approved request). So a
+     call and for a re-run of one's own approved request), and the role
+     floor of an operation for the person who asks for it
+     (`asker_floor_denial` in `operations/role_floors.py`). So the role
+     floor of `targets.register` refuses no platform admin who asks, also
+     one in a tenant's Operator or Readers group: the request waits for
+     approval like an Admin's. A person's own request still follows the
+     approve rule for one's own request. And a
      platform admin in a tenant's Operator group approves a waiting
      `policy.apply` request there, and the approved operation runs;
    - the level in force of the call (`approval_risk_level`: the card's

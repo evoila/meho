@@ -472,6 +472,13 @@ async def _materialize_sensor(
         descriptor=descriptor,
         principal=principal,
     )
+    # The per-call host the check names (a plain host name, checked above)
+    # goes onto the assignment, as a central check run applies it to the target.
+    host = sensor.target.get("fqdn") if isinstance(sensor.target, dict) else None
+    if item.target_descriptor is not None and isinstance(host, str) and host:
+        item = item.model_copy(
+            update={"target_descriptor": item.target_descriptor.model_copy(update={"fqdn": host})}
+        )
     return item.model_copy(update=_sensor_schedule(sensor))
 
 

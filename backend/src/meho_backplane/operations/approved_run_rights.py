@@ -464,8 +464,12 @@ def _is_the_call(
         return False
     if (str(target_id) if isinstance(target_id, uuid.UUID) else None) != approved_target_id:
         return False
-    if approved_target_hash is not None and (
-        call.target is None or target_hash_of(call.target) != approved_target_hash
+    # A call on a target always has the recorded hash of that target: with no
+    # hash there is nothing to compare, so it is not the approved call.
+    if approved_target_id is not None and (
+        approved_target_hash is None
+        or call.target is None
+        or target_hash_of(call.target) != approved_target_hash
     ):
         return False
     return params_hash is not None and params_hash_matches(call.params, params_hash)

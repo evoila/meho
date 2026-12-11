@@ -1151,7 +1151,7 @@ async def test_a_request_with_no_record_of_its_target_is_refused(
 async def test_the_console_resume_runs_a_direct_call_with_the_recorded_host(
     session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
-    _service, _call, (_waiting, own) = await _direct_call_waits(stub_embedding_service, "box-a")
+    own = (await _direct_call_waits(stub_embedding_service, "box-a"))[2][1]
 
     result = await _go_on(own, TenantRole.TENANT_ADMIN)
 
@@ -1249,9 +1249,10 @@ async def test_a_step_is_checked_on_its_own_target_and_its_parent_runs_on_its_ow
     monkeypatch: pytest.MonkeyPatch, session: AsyncSession, stub_embedding_service: AsyncMock
 ) -> None:
     """The step on box-b: its checks read box-b; its parent runs on box-a with the named host."""
-    service, _call, _waiting, own = await _host_step_waits(
+    waits = await _host_step_waits(
         monkeypatch, session, stub_embedding_service, step_on="box-b", call_host=_H
     )
+    service, own = waits[0], waits[3]
 
     targets, refusal = await rehydrate_run_target(service, own)
 

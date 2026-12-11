@@ -27,7 +27,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 
 from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -407,6 +407,35 @@ async def test_an_old_record_with_no_call_target_and_no_hash_does_not_run(
     assert _RUNS == []
 
 
+@pytest.mark.parametrize(
+    "change",
+    [
+        None,
+        {"host": "moved.invalid"},
+        {"port": 9200},
+        {"extras": {"tls_server_name": "moved.invalid"}},
+    ],
+)
+@pytest.mark.parametrize("path", ["console", "agent"])
+async def test_a_request_on_a_target_with_no_recorded_hash_does_not_run(
+    world: dict[str, uuid.UUID], change: dict[str, Any] | None, path: str
+) -> None:
+    """The record of the call stays; only the hash is gone. Then the target may change too."""
+    request_id = await _park({"name": "box-one", "fqdn": _CARD})
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(ApprovalRequest).where(ApprovalRequest.id == request_id).values(target_hash=None)
+        )
+        if change is not None:
+            await session.execute(update(Target).where(Target.id == world["one"]).values(**change))
+        await session.commit()
+    assert (await _row(request_id)).proposed_effect.get("call_target") is not None
+    answer = await _run(path, request_id, {"name": "box-one", "fqdn": _CARD})
+    extras = answer["extras"] if isinstance(answer, dict) else (answer.extras or {})
+    assert extras.get("error_code") == "target_not_recorded", answer
+    assert _RUNS == []
+
+
 async def _run(path: str, request_id: uuid.UUID, target: Any = None) -> Any:
     if target is None:
         target = {"name": "box-one", "fqdn": "evil.invalid"}
@@ -518,3 +547,44 @@ async def test_a_runner_gets_no_stored_check_whose_host_is_not_plain(
 
     assert _get_assignment(client).json()["items"] == []
     assert (await _evidence(sensor_id))["why"] == "target_host_invalid"
+
+
+# --- A remote runner gets the host the check names, and nothing else changes ---
+
+
+@pytest.mark.parametrize("named", ["vhost.example.test", "VHOST.Example.Test", "a.b"])
+async def test_a_runner_gets_the_named_host_and_the_rest_as_stored(
+    client: TestClient, switch_on: None, notices: list[Any], named: str
+) -> None:
+    """The assignment differs from the one with no named host in its fqdn only; the row stays."""
+    await _seed_runnable_world()
+    sensor_id = await _seed_sensor()
+    await _seed_dashboard(sensor_id, memo="ok")
+
+    async def _stored() -> dict[str, Any]:
+        async with get_sessionmaker()() as session:
+            row = (
+                await session.execute(select(Target).where(Target.name == _TARGET_NAME))
+            ).scalar_one()
+            return {c.name: getattr(row, c.name) for c in Target.__table__.columns}
+
+    async def _name_host(host: str | None) -> None:
+        target: dict[str, Any] = {"name": _TARGET_NAME, **({"fqdn": host} if host else {})}
+        async with get_sessionmaker()() as session:
+            await session.execute(
+                update(Sensor).where(Sensor.id == sensor_id).values(target=target)
+            )
+            await session.commit()
+
+    await _name_host(None)
+    [plain] = _get_assignment(client).json()["items"]
+    before = await _stored()
+    await _name_host(named)
+    [item] = _get_assignment(client).json()["items"]
+
+    assert item["target_descriptor"]["fqdn"] == named
+    assert {**item["target_descriptor"], "fqdn": None} == {
+        **plain["target_descriptor"],
+        "fqdn": None,
+    }
+    assert await _stored() == before

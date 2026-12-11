@@ -4778,9 +4778,13 @@ async def rehydrate_run_target(
     """
     parent = request.resume_parent
     record: object = parent.get("target", _NO_RECORD) if parent is not None else None
-    if not call_target_record_ok(
-        (request.proposed_effect or {}).get(CALL_TARGET_KEY)
-    ) or not parent_target_record_ok(record):
+    # A request on a target always records the hash of that target.
+    no_hash = request.target_id is not None and not request.target_hash
+    if (
+        no_hash
+        or not call_target_record_ok((request.proposed_effect or {}).get(CALL_TARGET_KEY))
+        or not parent_target_record_ok(record)
+    ):
         return None, result_target_not_recorded(request.op_id, approval_request_id=request.id)
     own, denied = await rehydrate_resume_target(operator, request)
     if denied is not None:

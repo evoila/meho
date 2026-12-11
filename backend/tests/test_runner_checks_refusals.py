@@ -26,7 +26,7 @@ from typing import Any
 import pytest
 import respx
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 import meho_backplane.checks.investigate as inv
@@ -158,6 +158,31 @@ async def test_a_change_of_reason_is_recorded_again(
 
     assert (await _evidence(sensor_id))["why"] == "target_unresolved"
     assert len(notices) == 1  # the Dashboard state is the same: no second notice
+
+
+@pytest.mark.asyncio
+async def test_a_runner_gets_the_host_the_check_names(
+    client: TestClient, switch_on: None, notices: list[Any]
+) -> None:
+    await _seed_runnable_world()
+    sensor_id = await _seed_sensor()
+    await _seed_dashboard(sensor_id, memo="ok")
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(Sensor)
+            .where(Sensor.id == sensor_id)
+            .values(target={"name": _TARGET_NAME, "fqdn": "vhost.example.test"})
+        )
+        await session.commit()
+
+    items = _get_assignment(client).json()["items"]
+
+    assert [item["target_descriptor"]["fqdn"] for item in items] == ["vhost.example.test"]
+    async with get_sessionmaker()() as session:
+        stored = (
+            await session.execute(select(Target).where(Target.name == _TARGET_NAME))
+        ).scalar_one()
+    assert stored.fqdn != "vhost.example.test"
 
 
 @pytest.mark.parametrize("fqdn", ["box.example.test:8443", "[fe80::1%eth0]"])

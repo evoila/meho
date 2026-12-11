@@ -141,16 +141,31 @@ def call_target_record_ok(record: Any) -> TypeGuard[Mapping[str, Any]]:
 
 
 def parent_target_record_ok(record: Any) -> TypeGuard[Mapping[str, Any] | None]:
-    """True for ``None`` (a parent with no target) or exactly ``{"id", "fqdn", "hash"}``."""
+    """True for ``None`` (a parent with no target) or exactly ``{"id", "fqdn", "hash"}``.
+
+    The id is the text of a UUID and the hash is not empty.
+    """
     if record is None:
         return True
     return (
         isinstance(record, Mapping)
         and set(record) == {"id", "fqdn", "hash"}
-        and isinstance(record["id"], str)
+        and _is_uuid(record["id"])
         and isinstance(record["hash"], str)
+        and bool(record["hash"])
         and _host_or_none(record["fqdn"])
     )
+
+
+def _is_uuid(value: Any) -> bool:
+    """True for the text of a UUID."""
+    if not isinstance(value, str):
+        return False
+    try:
+        uuid.UUID(value)
+    except ValueError:
+        return False
+    return True
 
 
 async def park_time_target_hash(

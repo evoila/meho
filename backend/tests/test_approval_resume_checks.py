@@ -365,6 +365,52 @@ async def test_a_record_of_the_wrong_shape_does_not_run(record: Any) -> None:
     assert refusal is not None and refusal.extras["error_code"] == "target_not_recorded"
 
 
+def test_the_card_shows_the_host_the_call_named_also_the_stored_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The console card of a call that names its target's own stored host has the Host line."""
+    import asyncio
+
+    from tests._approve_rule_helpers import TENANT, Approver, approve_env
+
+    async def _park() -> uuid.UUID:
+        target_id = uuid.uuid4()
+        async with get_sessionmaker()() as s:
+            s.add(
+                TargetORM(
+                    id=target_id,
+                    tenant_id=TENANT,
+                    name="vc-card-host",
+                    product="resumecheck",
+                    host="first.invalid",
+                    fqdn="own.invalid",
+                    aliases=[],
+                )
+            )
+            await s.commit()
+        async with get_sessionmaker()() as s:
+            request = await create_pending_request(
+                s,
+                operator=_operator().model_copy(update={"tenant_id": TENANT}),
+                connector_id=_CONNECTOR_ID,
+                op_id=_OP_ID,
+                target=_named(SimpleNamespace(id=target_id, fqdn="own.invalid"), "own.invalid"),
+                params=dict(_PARAMS),
+                params_hash=compute_params_hash(dict(_PARAMS)),
+            )
+            await s.commit()
+            return request.id
+
+    with approve_env(monkeypatch):
+        request_id = asyncio.run(_park())
+        window = Approver("Admin").open(request_id)
+
+    assert window.status_code == 200, window.text
+    host_row = window.text.split("data-call-host", 1)[1].split("</div>", 1)[0]
+    assert ">Host</dt>" in host_row
+    assert "own.invalid" in host_row
+
+
 async def test_request_without_target_stores_no_hash() -> None:
     request = await _park_approved(None)
 
@@ -516,7 +562,7 @@ async def test_operator_resume_runs_when_only_the_name_changed(
     assert calls[0]["target"].id == target_id
 
 
-async def test_operator_resume_of_row_without_hash_runs_as_before(
+async def test_operator_resume_of_a_row_without_a_target_hash_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     target_id = await _persist_target("vc-old-row")
@@ -533,8 +579,9 @@ async def test_operator_resume_of_row_without_hash_runs_as_before(
         operator=_operator("op-approver"), request=await _row(request.id)
     )
 
-    assert result.status == "ok"
-    assert len(calls) == 1
+    assert result.status == "denied"
+    assert (result.extras or {})["error_code"] == "target_not_recorded"
+    assert calls == []
 
 
 # ---------------------------------------------------------------------------

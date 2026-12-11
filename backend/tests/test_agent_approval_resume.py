@@ -1266,6 +1266,7 @@ async def _park_approved(
     resume_parent: dict[str, Any] | None = None,
     target_id: uuid.UUID | None = None,
     fqdn: str | None = None,
+    preview_hash: str | None = None,
 ) -> ApprovalRequest:
     """Park one request and flip it to ``approved`` (what a reviewer decision does).
 
@@ -1288,6 +1289,7 @@ async def _park_approved(
             params_hash=compute_params_hash(params),
             run_id=uuid.uuid4(),
             resume_parent=resume_parent,
+            preview_hash=preview_hash,
         )
         request.status = ApprovalRequestStatus.APPROVED.value
         request.decided_at = datetime.now(UTC)
@@ -1459,18 +1461,99 @@ async def _resume_with_host_spy(
     return resumed, seen
 
 
-async def test_a_step_whose_parent_records_no_target_is_refused(
-    monkeypatch: pytest.MonkeyPatch,
+def _preview_of(params: dict[str, Any]) -> dict[str, Any]:
+    """The preview of the test operation: it names the ``name`` param, so it depends on it."""
+    import meho_backplane.operations._request_preview as preview_module
+
+    envelope: dict[str, Any] = {
+        "status": "ok",
+        "connector_id": "apprestest-1.x",
+        "op_id": "apprestest.op",
+        "method": "POST",
+        "resolved_path": f"/api/things/{params.get('name')}",
+        "query": {},
+        "redacted_body": None,
+    }
+    envelope["preview_hash"] = preview_module.compute_preview_hash(envelope)
+    return envelope
+
+
+@pytest.mark.parametrize(
+    "step_params",
+    [{"name": "step-own"}, {"name": "step-own", "password": "x" * 6}],
+    ids=["on-the-row", "in-the-one-time-store"],
+)
+async def test_the_check_of_a_step_in_the_agents_wait_reads_the_steps_own_params(
+    monkeypatch: pytest.MonkeyPatch, step_params: dict[str, Any]
 ) -> None:
-    """A step's request whose parent has no record of its target does not run."""
+    """The step's preview check reads the step's saved params, not those of the agent's call.
+
+    The real check runs: the request recorded the preview of the step's own
+    params, and the parent call has other params. With the step's params the
+    preview is the same and the step runs; with the parent's params it would
+    differ and the check would refuse the run. The test operation's preview
+    depends on its params.
+    """
+    import meho_backplane.operations._request_preview as preview_module
+    from meho_backplane.operations.approval_resume_checks import target_record
+
+    async def _preview(**kwargs: Any) -> dict[str, Any]:
+        return _preview_of(kwargs.get("params") or {})
+
+    monkeypatch.setattr(preview_module, "preview_dispatch", _preview)
+    target_id = await _persist_target("check-box", fqdn="check-stored.invalid")
+    async with get_sessionmaker()() as s:
+        parent_target = await s.get(TargetORM, target_id)
+    parent_params = {"name": "parent-call"}
+    assert _preview_of(parent_params)["preview_hash"] != _preview_of(step_params)["preview_hash"]
+    request = await _park_approved(
+        requester=_make_operator(sub="agent-host-rule"),
+        connector_id="apprestest-1.x",
+        op_id="apprestest.op",
+        params=step_params,
+        resume_parent={
+            "op_id": "apprestest.op",
+            "params": parent_params,
+            "target": target_record(parent_target),
+        },
+        target_id=target_id,
+        preview_hash=_preview_of(step_params)["preview_hash"],
+    )
+
+    resumed, seen = await _resume_with_host_spy(monkeypatch, request, {"name": "check-box"})
+
+    assert resumed == {"status": "ok"}, resumed
+    assert [target for target, _host in seen] == [target_id]
+
+
+@pytest.mark.parametrize(
+    "parent_target",
+    [
+        "no-key",
+        {"id": "", "fqdn": None, "hash": "a" * 64},
+        {"id": "not-a-uuid", "fqdn": None, "hash": "a" * 64},
+        {"id": str(uuid.uuid4()), "fqdn": None, "hash": ""},
+    ],
+    ids=["no-key", "empty-id", "id-not-a-uuid", "empty-hash"],
+)
+async def test_a_step_whose_parent_records_no_target_is_refused(
+    monkeypatch: pytest.MonkeyPatch, parent_target: Any
+) -> None:
+    """A step's request whose parent has no usable record of its target does not run.
+
+    The refusal is the audited one: its audit row names the code.
+    """
     step_target_id = await _persist_target("step-box", fqdn="step-stored.invalid")
     params = {"name": "same"}
+    parent: dict[str, Any] = {"op_id": "apprestest.op", "params": params}
+    if parent_target != "no-key":
+        parent["target"] = parent_target
     request = await _park_approved(
         requester=_make_operator(sub="agent-host-rule"),
         connector_id="apprestest-1.x",
         op_id="apprestest.op",
         params=params,
-        resume_parent={"op_id": "apprestest.op", "params": params},
+        resume_parent=parent,
         target_id=step_target_id,
     )
 
@@ -1479,6 +1562,10 @@ async def test_a_step_whose_parent_records_no_target_is_refused(
     assert seen == []
     assert resumed["status"] == "denied", resumed
     assert resumed["extras"]["error_code"] == "target_not_recorded"
+    async with get_sessionmaker()() as s:
+        row = await s.get(AuditLog, uuid.UUID(str(resumed["audit_id"])))
+    assert row is not None and row.path == "approval.resume"
+    assert row.payload["result_status"] == "target_not_recorded"
 
 
 @pytest.mark.parametrize(

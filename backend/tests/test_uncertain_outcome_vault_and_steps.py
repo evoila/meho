@@ -42,6 +42,7 @@ from meho_backplane.operations.approval_queue import (
     create_pending_request,
 )
 from meho_backplane.operations.approval_rerun import RerunNotAllowedError, rerun_failed_request
+from meho_backplane.operations.approval_resume_checks import target_hash_of
 from meho_backplane.operations.approved_run_rights import bind_approved_run
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.uncertain_outcome import connection_lost_after_send
@@ -309,6 +310,9 @@ async def _approved_multi_run(target: Any) -> ApprovalRequest:
             params_hash=compute_params_hash(params),
             proposed_effect={"safety_level": "dangerous", "registered_level": "dangerous"},
         )
+        # The target is not a stored row here: the request records its hash
+        # as a park on a stored target does.
+        request.target_hash = target_hash_of(target)
         await session.commit()
         request_id = request.id
     admin = _operator().model_copy(

@@ -369,6 +369,121 @@ async def test_a_parent_record_that_points_at_the_step_target_never_runs(
     assert [entry for entry in hosts if entry[0] == "parent" and entry[1] == _B_STORED] == [], hosts
 
 
+# --- The checks of a step read the step's own params ---
+
+
+def _preview_of(params: dict[str, Any]) -> dict[str, Any]:
+    """A preview of the step that names its params, so it depends on them."""
+    from meho_backplane.operations._request_preview import compute_preview_hash
+
+    envelope: dict[str, Any] = {
+        "status": "ok",
+        "method": "POST",
+        "resolved_path": "/things/" + json.dumps(params, sort_keys=True),
+        "query": {},
+        "redacted_body": None,
+    }
+    envelope["preview_hash"] = compute_preview_hash(envelope)
+    return envelope
+
+
+@_PATHS
+@pytest.mark.parametrize("recorded", ["step", "agent-call"])
+async def test_the_preview_check_of_a_step_reads_its_own_params_not_the_agents(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    path: str,
+    recorded: str,
+) -> None:
+    """The step's params differ from the params of the agent's call. The real check runs.
+
+    The request records the preview of the step's own params (it runs) or of
+    the agent's call params (the check refuses it). The step's preview names
+    its params: that is the input of the test, not a change of the check.
+    """
+    import meho_backplane.operations._request_preview as preview_module
+
+    service, call, waiting, own = await _waiting(
+        monkeypatch, session, stub_embedding_service, step_on="box-b"
+    )
+    step_params = dict(own.params or {})
+    assert _preview_of(step_params)["preview_hash"] != _preview_of(call["params"])["preview_hash"]
+
+    async def _preview(**kwargs: Any) -> dict[str, Any]:
+        return _preview_of(kwargs.get("params") or {})
+
+    monkeypatch.setattr(preview_module, "preview_dispatch", _preview)
+    params = step_params if recorded == "step" else call["params"]
+    async with get_sessionmaker()() as s, s.begin():
+        await s.execute(
+            update(ApprovalRequest)
+            .where(ApprovalRequest.id == own.id)
+            .values(preview_hash=_preview_of(params)["preview_hash"])
+        )
+    await _go(path, service, call, waiting, own)
+    if recorded == "step":
+        assert ("step", _B_STORED) in hosts, hosts
+        _ran_on(_H, _B_STORED)
+    else:
+        assert [entry for entry in hosts if entry[0] == "step"] == [], hosts
+
+
+# --- A parent id that is empty or not the text of a UUID ---
+
+
+@_PATHS
+@pytest.mark.parametrize(
+    "bad_id", ["", " ", "not-a-uuid", 5, None, "00000000-0000-0000-0000-00000000000g"]
+)
+async def test_a_parent_id_that_is_not_a_uuid_is_refused_and_audited(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    path: str,
+    bad_id: Any,
+) -> None:
+    service, call, waiting, own = await _waiting(
+        monkeypatch, session, stub_embedding_service, step_on="box-b"
+    )
+    await _set_parent_record(own.id, {"id": bad_id})
+    answer = await _go(path, service, call, waiting, own)
+    if isinstance(answer, dict):
+        code, audit_id = answer["extras"]["error_code"], answer["audit_id"]
+    else:
+        code, audit_id = (answer.extras or {})["error_code"], answer.audit_id
+    assert code == "target_not_recorded", answer
+    row = await h.row(uuid.UUID(str(audit_id)))
+    assert row is not None and row.payload["result_status"] == "target_not_recorded"
+    assert hosts == [], hosts
+
+
+@_PATHS
+@pytest.mark.parametrize("form", ["upper", "braces", "urn", "hex"])
+async def test_another_spelling_of_the_parent_id_never_runs_elsewhere(
+    monkeypatch: pytest.MonkeyPatch,
+    session: AsyncSession,
+    stub_embedding_service: AsyncMock,
+    path: str,
+    form: str,
+) -> None:
+    """uuid.UUID reads these spellings: the run is refused or runs on the card hosts, no error."""
+    service, call, waiting, own = await _waiting(
+        monkeypatch, session, stub_embedding_service, step_on="box-b"
+    )
+    assert isinstance(own.resume_parent, dict)
+    real = uuid.UUID(own.resume_parent["target"]["id"])
+    spelled = {
+        "upper": str(real).upper(),
+        "braces": "{" + str(real) + "}",
+        "urn": real.urn,
+        "hex": real.hex,
+    }[form]
+    await _set_parent_record(own.id, {"id": spelled})
+    await _go(path, service, call, waiting, own)
+    _ran_on(_H, _B_STORED)
+
+
 # --- A target that the profile of the one who asked hides ---
 
 

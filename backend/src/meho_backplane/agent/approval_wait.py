@@ -651,6 +651,14 @@ async def _resume_approved_or_already_resumed(
     # A composite sub-op park whose row only names the parent consumes it,
     # because the parent's params live only in the encrypted copy. The
     # decrypted parent stays in a local and is never written to the ORM row.
+    # The params the checks of the request read: the agent's own call has the
+    # params of the call; a step has its own saved params, on the row or in
+    # the one-time store.
+    own_params: dict[str, Any] = (
+        call_arguments.get("params") or {}
+        if request.resume_parent is None
+        else dict(request.params or {})
+    )
     async with get_sessionmaker()() as session:
         resume_parent = request.resume_parent
         parent_from_store = False
@@ -660,6 +668,7 @@ async def _resume_approved_or_already_resumed(
                 session, request.execution_handle, request.id, request.tenant_id
             )
             resume_parent = cast("dict[str, Any] | None", handoff.get("resume_parent"))
+            own_params = dict(cast("dict[str, Any]", handoff.get("params") or {}))
         else:
             await discard_handoff(session, approval_request_id, operator.tenant_id)
         await session.commit()
@@ -672,7 +681,7 @@ async def _resume_approved_or_already_resumed(
         return parent_refusal.model_dump(mode="json")
 
     preview_refusal = await refuse_resume_if_preview_changed(
-        operator, request, targets.own, call_arguments.get("params") or {}
+        operator, request, targets.own, own_params
     )
     if preview_refusal is not None:
         return preview_refusal.model_dump(mode="json")

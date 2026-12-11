@@ -214,6 +214,8 @@ async def test_resume_refuses_when_pinned_target_no_longer_resolves(
                 target_id=target_id,
                 params_hash=compute_params_hash({"path": "secret/x", "value": "s3cr3t"}),
                 params=None,
+                # A request on a target records the hash of that target.
+                target_hash="a" * 64,
                 proposed_effect=with_asker_record(
                     {
                         "op_id": "vault.kv.put",

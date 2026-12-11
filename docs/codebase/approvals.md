@@ -1162,8 +1162,8 @@ and a parameter marked "wait when set" can make it wait
 When a person approved a step's own request and the run goes on, the step
 is checked again before it runs (`approved_step_refusal_now`). Its level
 then is the level of that same in-memory row. The same risk check as for a
-child call of the same operation decides (`_risk_refusal` in
-`operations/approved_run_rights.py`):
+child call of the same operation decides (`_rise_stop` in
+`operations/approved_run_rights.py`, called by `may_go_ahead`):
 
 - A level of `destructive` above the level on the step's approval card
   stops the step.
@@ -1173,7 +1173,7 @@ child call of the same operation decides (`_risk_refusal` in
 - A higher level that the approval covers lets the step run, as it lets a
   child call run.
 
-The level in force of the approved step is also worked out again, as for a single call (`_level_in_force_refusal`): the
+The level in force of the approved step is also worked out when the step runs, as for a single call (`_rise_stop`): the
 same function as for a new call, with the target's "high risk" mark. When
 it is above the `safety_level` on the step's approval card, the step stops
 (rule `level_rose_since_approval`), with the same two rules as above: a

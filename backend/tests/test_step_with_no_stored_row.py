@@ -532,11 +532,15 @@ def test_the_block_builders_of_this_file_are_taken_out_also_after_an_error() -> 
     marks_before = set(_BLAST_RADIUS_PREVIEWS)
     assert builders_before, "no builder of MEHO is registered; the check would pass without a test"
 
-    with pytest.raises(RuntimeError, match="the test failed"), _own_block_builders() as register:
-        register(_RUN)
-        register(_API_OP)
-        assert has_blast_radius_preview(_RUN) and has_blast_radius_preview(_API_OP)
-        raise RuntimeError("the test failed")
+    def fail_inside_the_block() -> None:
+        with _own_block_builders() as register:
+            register(_RUN)
+            register(_API_OP)
+            assert has_blast_radius_preview(_RUN) and has_blast_radius_preview(_API_OP)
+            raise RuntimeError("the test failed")
+
+    with pytest.raises(RuntimeError, match="the test failed"):
+        fail_inside_the_block()
 
     assert dict(_PREVIEW_BUILDERS) == builders_before
     assert set(_BLAST_RADIUS_PREVIEWS) == marks_before

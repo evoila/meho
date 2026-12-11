@@ -1411,8 +1411,10 @@ model, or resume endpoint):
      floor of an operation for the person who asks for it
      (`asker_floor_denial` in `operations/role_floors.py`). So the role
      floor of `targets.register` refuses no platform admin who asks, also
-     one in a tenant's Operator or Readers group: the request waits for
-     approval like an Admin's. A person's own request still follows the
+     one in a tenant's Operator or Readers group. The usual approval
+     policy then decides whether the call runs at once or waits: over
+     REST, a `targets.register` request waits for approval like an
+     Admin's. A person's own request still follows the
      approve rule for one's own request. And a
      platform admin in a tenant's Operator group approves a waiting
      `policy.apply` request there, and the approved operation runs;

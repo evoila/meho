@@ -5665,9 +5665,9 @@ class AddonPairing(Base):
       minimum-version pinning; see
       :mod:`meho_backplane.operations.addon_pairing_contract`), provisions a
       confidential Keycloak client-credentials client tagged
-      ``kind=service`` (``principal_kind=service``, ``tenant_role=read_only``
-      — no blanket admin; the service-principal gate parks every mutating op
-      by default), and inserts this row.
+      ``kind=service`` (``principal_kind=service``; ``tenant_role`` is
+      ``read_only``, or ``operator`` when the person chose operations
+      access; never admin), and inserts this row.
     * **unpair** deletes the Keycloak client (the authoritative kill switch)
       then hard-deletes this row. The row is intentionally *not* soft-kept:
       an unpaired backplane is byte-identical to a never-paired one, so the
@@ -5703,6 +5703,8 @@ class AddonPairing(Base):
       re-evaluate skew against the current backplane version without a
       re-handshake.
     * ``created_by_sub`` -- Text NOT NULL. Operator ``sub`` who paired.
+    * ``operations_access`` -- Boolean NOT NULL, default false. Whether the
+      add-on may use operations (the choice made at pairing).
     * ``paired_at`` / ``updated_at`` -- ``timestamptz`` NOT NULL. PG server
       defaults; ORM ``lambda: datetime.now(UTC)`` for SQLite.
     * ``last_seen_at`` -- ``timestamptz`` NULL. Stamped by the add-on's
@@ -5750,6 +5752,15 @@ class AddonPairing(Base):
     addon_contract_version: Mapped[int] = mapped_column(Integer, nullable=False)
     addon_min_backplane_version: Mapped[int] = mapped_column(Integer, nullable=False)
     created_by_sub: Mapped[str] = mapped_column(Text, nullable=False)
+    # The choice made at pairing: ``True`` gives the add-on login the
+    # Operator role and the operations part of its short list of routes
+    # (:mod:`meho_backplane.auth.addon_routes`). Migration ``0208``.
+    operations_access: Mapped[bool] = mapped_column(
+        sa.Boolean(),
+        nullable=False,
+        default=False,
+        server_default=sa.false(),
+    )
     paired_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,

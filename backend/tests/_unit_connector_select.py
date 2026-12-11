@@ -165,6 +165,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_topology_populator_and_rule_guards.py",
     # Places that let a call go ahead under an approval, read from every module in the package.
     "tests/cross/test_go_ahead_under_an_approval.py",
+    # Every REST route of the app, called as a paired add-on.
+    "tests/cross/test_addon_routes_guard.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

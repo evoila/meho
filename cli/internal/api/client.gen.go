@@ -9382,10 +9382,13 @@ type OutsideTenantFolderList struct {
 // add-on will accept. Both drive the bidirectional negotiation in
 // :mod:`meho_backplane.operations.addon_pairing_contract`.
 type PairAddonRequest struct {
-	AddonContractVersion     int     `json:"addon_contract_version"`
-	AddonMinBackplaneVersion int     `json:"addon_min_backplane_version"`
-	Name                     string  `json:"name"`
-	OwnerSub                 *string `json:"owner_sub"`
+	AddonContractVersion     int    `json:"addon_contract_version"`
+	AddonMinBackplaneVersion int    `json:"addon_min_backplane_version"`
+	Name                     string `json:"name"`
+
+	// OperationsAccess True: the add-on may use operations (its login gets the Operator role). False (default): no operations; it sends its heartbeat and reads its events.
+	OperationsAccess *bool   `json:"operations_access,omitempty"`
+	OwnerSub         *string `json:"owner_sub"`
 }
 
 // PairAddonResult One-time pairing response carrying the add-on's fresh credentials.
@@ -9394,6 +9397,8 @@ type PairAddonRequest struct {
 // exception render; it is serialised in the HTTP body once (the handshake
 // response) and is unrecoverable afterwards.
 type PairAddonResult struct {
+	// Access One plain line: what the operations choice means.
+	Access                    string `json:"access"`
 	BackplaneContractVersion  int    `json:"backplane_contract_version"`
 	ClientId                  string `json:"client_id"`
 	ClientSecret              string `json:"client_secret"`
@@ -9419,6 +9424,7 @@ type PairedAddonRead struct {
 	KeycloakClientId         string             `json:"keycloak_client_id"`
 	LastSeenAt               *time.Time         `json:"last_seen_at"`
 	Name                     string             `json:"name"`
+	OperationsAccess         bool               `json:"operations_access"`
 	OwnerSub                 string             `json:"owner_sub"`
 	PairedAt                 time.Time          `json:"paired_at"`
 	TenantId                 openapi_types.UUID `json:"tenant_id"`

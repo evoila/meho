@@ -991,7 +991,6 @@ async def test_approve_and_reject_reason_payloads_are_symmetric(
         "approver_role",
         "approver_relation",
         "approver_may_approve_high_risk",
-        "approver_platform_admin",
     }
 
 
@@ -1464,10 +1463,9 @@ async def test_approver_still_cannot_self_approve(session: AsyncSession) -> None
 
 @pytest.mark.asyncio
 async def test_self_approval_forbidden_by_default(session: AsyncSession) -> None:
-    """The requester may not approve their own request (default fail-closed).
+    """The requester may not approve their own request.
 
-    ``approval_allow_self_approval`` defaults to ``False`` — the operator
-    who parked the request (``principal_sub``) gets
+    The person who asked (``principal_sub``) gets
     :class:`SelfApprovalForbiddenError` (mapped to 403 at the route
     layer) when they try to approve it. The role check passes (the
     requester is an OPERATOR), so this isolates the requester != approver
@@ -1500,53 +1498,6 @@ async def test_self_approval_forbidden_by_default(session: AsyncSession) -> None
 
 
 @pytest.mark.asyncio
-async def test_self_approval_allowed_under_break_glass(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Break-glass config lets a single operator self-approve, still audited.
-
-    ``APPROVAL_ALLOW_SELF_APPROVAL=true`` opts into the audited
-    single-operator mode: the self-approval succeeds (status flips) AND
-    still writes its decision audit row, so the break-glass use is
-    forensically visible.
-    """
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
-
-    requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
-    params = {"name": "test"}
-    params_hash = compute_params_hash(params)
-
-    pending = await create_pending_request(
-        session,
-        operator=requester,
-        connector_id="vault-1.x",
-        op_id="vault.kv.put",
-        target=None,
-        params=params,
-        params_hash=params_hash,
-        proposed_effect={"safety_level": "caution", "registered_level": "caution"},
-    )
-    await session.commit()
-
-    async with get_sessionmaker()() as s2:
-        row = await approve_request(s2, pending.id, operator=requester, params=params)
-        await s2.commit()
-    assert row.status == ApprovalRequestStatus.APPROVED.value
-    assert row.reviewed_by == requester.sub
-
-    # Decision audit row still landed — break-glass is not silent.
-    async with get_sessionmaker()() as s3:
-        decision_rows = (
-            (await s3.execute(select(AuditLog).where(AuditLog.path == "approval.decision")))
-            .scalars()
-            .all()
-        )
-    assert len(decision_rows) == 1
-    assert decision_rows[0].payload["decision"] == "approved"
-
-
-@pytest.mark.asyncio
 async def test_a_person_rejects_their_own_request_that_they_may_approve(
     session: AsyncSession,
 ) -> None:
@@ -1571,48 +1522,6 @@ async def test_a_person_rejects_their_own_request_that_they_may_approve(
         row = await reject_request(s2, pending.id, operator=requester, reason="changed my mind")
         await s2.commit()
     assert row.status == ApprovalRequestStatus.REJECTED.value
-
-
-# ---------------------------------------------------------------------------
-# Break-glass tier scoping (#3198 destructive, #3290 dangerous)
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("tier", ["caution", "safe"])
-async def test_self_approval_still_honours_break_glass_for_low_tiers(
-    session: AsyncSession, monkeypatch: pytest.MonkeyPatch, tier: str
-) -> None:
-    """``caution`` / ``safe`` self-approval still succeeds under break-glass.
-
-    #3290 widened the unconditional refusal to ``dangerous`` + ``destructive``
-    only; the audited single-operator break-glass mode
-    (``APPROVAL_ALLOW_SELF_APPROVAL=true``) is unchanged for the lower tiers.
-    """
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
-
-    requester = _make_operator(sub="solo-operator", role=TenantRole.OPERATOR)
-    params = {"name": "test"}
-    params_hash = compute_params_hash(params)
-
-    pending = await create_pending_request(
-        session,
-        operator=requester,
-        connector_id="vault-1.x",
-        op_id="vault.kv.put",
-        target=None,
-        params=params,
-        params_hash=params_hash,
-        proposed_effect={"op_id": "vault.kv.put", "safety_level": tier, "registered_level": tier},
-    )
-    await session.commit()
-
-    async with get_sessionmaker()() as s2:
-        row = await approve_request(s2, pending.id, operator=requester, params=params)
-        await s2.commit()
-    assert row.status == ApprovalRequestStatus.APPROVED.value
-    assert row.reviewed_by == requester.sub
 
 
 async def _park_own_caution(
@@ -1646,7 +1555,7 @@ async def test_different_sub_approval_on_dangerous_tier_passes(
 
     The guard keys on the stable ``sub`` claim: a distinct reviewer clears
     the self-approval check. An admin may approve another person's
-    ``dangerous`` change (#3328). Break-glass is irrelevant here (default off).
+    ``dangerous`` change.
     """
     requester = _make_operator(sub="requester-sub", role=TenantRole.OPERATOR)
     params = {"name": "test"}

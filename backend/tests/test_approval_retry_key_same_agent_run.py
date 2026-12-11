@@ -55,7 +55,6 @@ def _settings_env(
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "true" if request.param == "on" else "false")
-    monkeypatch.delenv("APPROVAL_ALLOW_SELF_APPROVAL", raising=False)
     get_settings.cache_clear()
     reset_dispatcher_caches()
     clear_registry()

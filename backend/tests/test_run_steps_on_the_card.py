@@ -24,9 +24,6 @@ the rule the dispatcher's child-call block asks):
   ``destructive`` step with no bound preview gets;
 * a step that is not on the card waits for its own approval, and its
   stored reason names the rule ``not_on_the_approval_card``;
-* a ``safe`` step whose stored row changes rights in a target system
-  waits for its own approval, also on the card
-  (``floor:target_rights_waits``);
 * the waiting step's own request names the kind of caller and the rule.
 
 A declared step with no stored row makes the whole operation
@@ -86,7 +83,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
     declare_steps(monkeypatch, _RUN, _CONNECTOR, (*_STEPS.values(), _RIGHTS_STEP))
     declare_steps(monkeypatch, _NO_ROW_RUN, _CONNECTOR, (_NO_ROW_STEP,))
     get_settings.cache_clear()
@@ -316,17 +312,6 @@ async def test_a_step_not_on_the_card_waits_for_its_own_approval(approver: str) 
     assert result is not None
     assert result.status == "awaiting_approval"
     await _assert_waits_with_rule(_OFF_CARD, "not_on_the_approval_card")
-
-
-async def test_a_step_that_changes_rights_in_a_target_system_waits_also_on_the_card() -> None:
-    await _store_row(_RIGHTS_STEP, "safe", changes_rights=True)
-    run = await _approved_run("admin")
-
-    result = await _step(run, _RIGHTS_STEP, "safe")
-
-    assert result is not None
-    assert result.status == "awaiting_approval"
-    await _assert_waits_with_rule(_RIGHTS_STEP, "floor:target_rights_waits")
 
 
 # ---------------------------------------------------------------------------

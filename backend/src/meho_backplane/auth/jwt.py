@@ -1982,11 +1982,6 @@ async def verify_jwt_for_audience(
     ``tenant_not_chosen`` or 403 ``tenant_not_member`` /
     ``tenant_not_found``. *allow_unchosen* is for the status answers only.
 
-    Bindings (``POLICY_APPROVER_ROUTING``): after the tenant is chosen,
-    :func:`~meho_backplane.policy.bindings.bind_current_tenant` matches the
-    login's groups against the bindings of that tenant. Two group kinds
-    give 401 ``multiple_bound_kinds``. With the switch off it does nothing.
-
     Block list: after the tenant is chosen, a login that an admin blocked
     (everywhere or in that tenant) gets 403 ``principal_blocked``
     (:mod:`meho_backplane.auth.principal_block`). Without a chosen tenant,
@@ -2021,13 +2016,7 @@ async def verify_jwt_for_audience(
     )
     way_back = platform_admin_own_way_back and operator.platform_admin
     await refuse_blocked_principal(operator, check_tenant=check_tenant_block and not way_back)
-    # Imported here: the policy package imports ``meho_backplane.auth``.
-    from meho_backplane.policy.bindings import BoundKindConflictError, bind_current_tenant
-
-    try:
-        return await bind_current_tenant(operator, claims)
-    except BoundKindConflictError as exc:
-        raise _http_401(str(exc)) from exc
+    return operator
 
 
 def header_value(value: object) -> str | None:

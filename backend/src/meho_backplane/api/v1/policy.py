@@ -469,8 +469,8 @@ async def explain(
 ) -> PolicyExplainResponse:
     """Why a call runs, waits or is denied, and who may approve it. Runs nothing.
 
-    The answer is today's answer (the policy gate, decide-only), the
-    classification entries that match, and the groups that may approve. No
+    The answer is today's answer (the policy gate, decide-only), the risk
+    level of the operation, and the roles that may approve. No
     audit row for a call, no approval request, no call to an outside system.
     A caller who is not a tenant admin or a platform admin gets the answer
     without the policy's entries

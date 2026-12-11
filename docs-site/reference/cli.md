@@ -1352,13 +1352,13 @@ meho connector catalog list [flags]
 
 ### `meho connector classify`
 
-Set the category, labels or "always wait" of operations, one at a time or by pattern
+Set the category or labels of operations, one at a time or by pattern
 
 ```
 meho connector classify [flags]
 ```
 
-- `--always-wait` — every call of a matched operation waits for approval
+- `--always-wait` — keep the stored "always wait" mark of the entry; it makes no call wait, and a new mark is refused (use `approvals.operations` of the policy file)
 - `--apply` — ask for the change (without it: dry run only)
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--category` — a category of the taxonomy, for example network
@@ -1366,7 +1366,7 @@ meho connector classify [flags]
 - `--group` — operation group key pattern
 - `--json` — emit machine-readable JSON to stdout instead of the human summary
 - `--label` — a key=value label (repeat for more); replaces the labels of this entry
-- `--no-always-wait` — back to the operation's own approval value (never below it); refused when the install's policy makes a matched operation always wait
+- `--no-always-wait` — take the stored "always wait" mark off the entry; refused when the install's policy sets the mark on a matched operation
 - `--op` — operation id pattern, for example 'k8s.deployment.*'
 
 ### `meho connector confirm-group`

@@ -1,16 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Classification "always wait" against standing grants and run approvals.
+"""Classification "always wait" entries against standing grants and run approvals.
 
-* An operation that a classification entry makes always wait (or that two
-  entries give a conflict) is never cleared by a standing grant, also one
-  made before the entry, and never by a run approval.
+* A classification entry is data: no call reads it. A standing grant still
+  clears an operation that an entry marks "always wait".
 * The same holds for a write step of a multi-step operation, at the step
-  gate and in the step preview, also when the step has no stored row.
+  gate and in the step preview. A run flag with no bound approval card
+  still makes the step wait.
 * ``policy.classify`` is approved call by call: no grant covers it.
-* With the ``POLICY_CLASSIFICATION`` switch turned off after a start with
-  it on, ``policy.classify`` is no longer found, listed or parked.
+* A second start keeps ``policy.classify`` found and listed.
 """
 
 from __future__ import annotations
@@ -71,14 +70,6 @@ _OP = "clsgrant.vm.restart"
 _SERVICE_SUB = "svc:classified"
 
 _ALWAYS_WAIT = {"classifications": [{"match": {"group": "compute"}, "always_wait": True}]}
-#: The same mark by operation id: it matches a step that has no stored row.
-_ALWAYS_WAIT_BY_OP = {"classifications": [{"match": {"op": _OP}, "always_wait": True}]}
-_CONFLICT = {
-    "classifications": [
-        {"match": {"op": "clsgrant.vm.*"}, "category": "compute"},
-        {"match": {"op": "clsgrant.vm.?estart"}, "category": "storage"},
-    ]
-}
 
 
 @pytest.fixture(autouse=True)
@@ -88,11 +79,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     yield
-    get_settings.cache_clear()
-
-
-def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true" if on else "false")
     get_settings.cache_clear()
 
 
@@ -189,54 +175,18 @@ def _grant_payload(op_id: str = _OP, connector_id: str = _CONNECTOR) -> ServiceG
 
 
 @pytest.mark.asyncio
-async def test_existing_grant_clears_the_operation_while_the_switch_is_off(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+async def test_existing_grant_clears_an_operation_with_an_always_wait_entry(
+    embedding: AsyncMock,
 ) -> None:
-    """The control case: the same grant and entry, but nothing reads the entry."""
-    _switch(monkeypatch, False)
+    """The grant clears the call: nothing reads the entry."""
     await _register(embedding)
     await _store_policy(_ALWAYS_WAIT)
     await _seed_grant()
     assert await _gate() is PermissionVerdict.AUTO_EXECUTE
 
 
-@pytest.mark.parametrize("document", [_ALWAYS_WAIT, _CONFLICT], ids=["always_wait", "conflict"])
 @pytest.mark.asyncio
-async def test_existing_grant_does_not_clear_an_always_wait_operation(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, document: dict[str, Any]
-) -> None:
-    _switch(monkeypatch, True)
-    await _register(embedding)
-    await _seed_grant()
-    await _store_policy(document)
-
-    descriptor = await lookup_descriptor(tenant_id=_TENANT, op_id=_OP, **_FIX)
-    assert descriptor is not None
-    assert (descriptor.requires_approval, descriptor.policy_always_wait) == (True, True)
-    assert await _gate() is PermissionVerdict.NEEDS_APPROVAL
-
-
-@pytest.mark.parametrize("document", [_ALWAYS_WAIT, _CONFLICT], ids=["always_wait", "conflict"])
-@pytest.mark.asyncio
-async def test_no_new_grant_and_no_run_approval_for_an_always_wait_operation(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, document: dict[str, Any]
-) -> None:
-    _switch(monkeypatch, True)
-    await _register(embedding)
-    await _store_policy(document)
-
-    with pytest.raises(GrantValidationError, match="classified to always wait"):
-        await ServicePrincipalGrantService().create(_TENANT, "fixture-admin", _grant_payload())
-    refusal = await _entry_refusal(_TENANT, RunApprovalEntry(connector_id=_CONNECTOR, op_id=_OP))
-    assert refusal is not None
-    assert "classified to always wait" in refusal
-
-
-@pytest.mark.asyncio
-async def test_policy_classify_is_approved_call_by_call(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    _switch(monkeypatch, True)
+async def test_policy_classify_is_approved_call_by_call(embedding: AsyncMock) -> None:
     await register_policy_classify_operation(embedding_service=embedding)
     assert needs_per_call_approval(POLICY_CLASSIFY_OP_ID)
 
@@ -282,19 +232,15 @@ async def _policy_rows() -> list[Any]:
 
 
 @pytest.mark.asyncio
-async def test_a_start_with_the_old_switch_off_keeps_policy_classify(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """A start with the switch on, then one with it off, on the same database."""
-    _switch(monkeypatch, True)
+async def test_a_second_start_keeps_policy_classify(embedding: AsyncMock) -> None:
+    """Two starts on the same database."""
     await register_policy_classify_operation(embedding_service=embedding)
     groups = await list_operation_groups(_admin(), {"connector_id": POLICY_REGISTRY_CONNECTOR_ID})
     assert [g["group_key"] for g in groups["groups"]] == ["policy"]
     before = await _policy_rows()
     assert before != []
 
-    _switch(monkeypatch, False)
-    # The start-up registration keeps the rows: the operation has no switch.
+    # The start-up registration keeps the rows.
     async with get_sessionmaker()() as session:
         async with _bind_catalog_session(session):
             await register_policy_classify_operation(embedding_service=embedding)
@@ -354,55 +300,39 @@ async def _seed_run_approval() -> None:
         await session.commit()
 
 
-async def _setup_step(embedding: AsyncMock, *, stored_row: bool) -> None:
-    """Store the "always wait" mark: by group with a stored row, else by op id."""
-    if stored_row:
-        await _register(embedding)
-    await _store_policy(_ALWAYS_WAIT if stored_row else _ALWAYS_WAIT_BY_OP)
+async def _setup_step(embedding: AsyncMock) -> None:
+    """Store the operation row and the "always wait" mark of its group."""
+    await _register(embedding)
+    await _store_policy(_ALWAYS_WAIT)
 
 
-_STEP_CASES = pytest.mark.parametrize(
-    ("stored_row", "switch_on"),
-    [(True, False), (True, True), (False, True)],
-    ids=["switch_off", "group_entry", "op_entry_no_stored_row"],
-)
-
-
-@_STEP_CASES
 @pytest.mark.asyncio
-async def test_existing_grant_does_not_clear_an_always_wait_step(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, stored_row: bool, switch_on: bool
+async def test_existing_grant_clears_a_step_with_an_always_wait_entry(
+    embedding: AsyncMock,
 ) -> None:
-    _switch(monkeypatch, switch_on)
-    await _setup_step(embedding, stored_row=stored_row)
+    await _setup_step(embedding)
     await _seed_grant()
-    assert await _step_status() == (None if not switch_on else "awaiting_approval")
+    assert await _step_status() is None
 
 
-@_STEP_CASES
 @pytest.mark.asyncio
-async def test_run_approval_does_not_clear_an_always_wait_step(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, stored_row: bool, switch_on: bool
-) -> None:
-    _switch(monkeypatch, switch_on)
-    await _setup_step(embedding, stored_row=stored_row)
+async def test_run_approval_clears_a_step_with_an_always_wait_entry(embedding: AsyncMock) -> None:
+    await _setup_step(embedding)
     await _seed_run_approval()
     token = work_ref_var.set(_RUN)
     try:
         status = await _step_status()
     finally:
         work_ref_var.reset(token)
-    assert status == (None if not switch_on else "awaiting_approval")
+    assert status is None
 
 
-@_STEP_CASES
 @pytest.mark.asyncio
-async def test_approval_of_the_run_does_not_clear_an_always_wait_step(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, stored_row: bool, switch_on: bool
+async def test_approval_of_the_run_does_not_clear_a_step_without_a_bound_card(
+    embedding: AsyncMock,
 ) -> None:
-    """The run flag is set with no bound approval card: the marked step waits in both states."""
-    _switch(monkeypatch, switch_on)
-    await _setup_step(embedding, stored_row=stored_row)
+    """The run flag is set with no bound approval card: the step waits."""
+    await _setup_step(embedding)
     token = approved_run_var.set(True)
     try:
         status = await _step_status()
@@ -411,22 +341,15 @@ async def test_approval_of_the_run_does_not_clear_an_always_wait_step(
     assert status == "awaiting_approval"
 
 
-@_STEP_CASES
 @pytest.mark.usefixtures("_no_step_lists")
 @pytest.mark.asyncio
-async def test_preview_says_an_always_wait_step_waits_despite_a_grant(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, stored_row: bool, switch_on: bool
+async def test_preview_says_a_granted_step_with_an_always_wait_entry_runs(
+    embedding: AsyncMock,
 ) -> None:
-    _switch(monkeypatch, switch_on)
-    await _setup_step(embedding, stored_row=stored_row)
+    await _setup_step(embedding)
     await _seed_grant()
     register_governed_subops(composite_op_id=_COMPOSITE, connector_id=_CONNECTOR, sub_op_ids=(_OP,))
     verdict = await preview_step_verdict(
         operator=_service(), op_id=_COMPOSITE, connector_id=_CONNECTOR, target=None
     )
-    if not switch_on:
-        assert verdict is None
-    else:
-        assert verdict is not None
-        assert verdict[0] is PermissionVerdict.NEEDS_APPROVAL
-        assert _OP in verdict[1]
+    assert verdict is None

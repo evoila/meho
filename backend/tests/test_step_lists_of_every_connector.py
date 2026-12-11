@@ -1,13 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Every declared step list counts, and the step gate decides at the final step level.
+"""Every declared step list counts.
 
-* **The level of a step.** The step gate decides at the level of the shared
-  step check (:func:`~meho_backplane.operations.step_level.step_check`): the
-  highest of the step's rows and its level in force. A step declared at
-  ``caution`` whose built-in row says ``destructive`` is not run at once,
-  also when the run itself went ahead with no approval.
 * **Two connectors, one operation id.** When two connectors declare steps
   for the same operation id, the stricter answer counts
   (:mod:`~meho_backplane.operations.governed_subops`):
@@ -51,10 +46,8 @@ from meho_backplane.operations.governed_subops import (
     register_governed_subops,
     steps_declared,
 )
-from meho_backplane.operations.step_level import step_check
 from meho_backplane.operations.typed_register import register_composite_operation
 from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL, WriteStep, declared_write_steps
-from meho_backplane.settings import get_settings
 from tests import test_card_level_is_the_step_gate_level as g
 from tests._people_behind_helpers import give_service_a_known_person
 from tests.test_card_level_is_the_step_gate_level import (
@@ -189,107 +182,6 @@ async def _run_row(connector_id: str) -> EndpointDescriptor:
         assert row is not None
         session.expunge(row)
         return row
-
-
-# ---------------------------------------------------------------------------
-# The step gate decides at the final level of the step check
-# ---------------------------------------------------------------------------
-
-
-async def _tidy_at_caution(
-    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: Any
-) -> Any:
-    """One step on ``sidepack`` that the handler declares at ``caution``."""
-    del params, dispatch_child
-    gated = await enforce_subop_policy(
-        operator=operator,
-        connector_id=g._OTHER_CONNECTOR,
-        op_id=_STEP,
-        safety_level="caution",
-        requires_approval=False,
-        target=target,
-        params={"name": "disk-1"},
-    )
-    if gated is not None:
-        return gated
-    _RUNS.append((g._OTHER_CONNECTOR, _STEP))
-    return {"done": True}
-
-
-async def _store_row(
-    connector_id: str, op_id: str, level: str, *, tenant_id: uuid.UUID | None = None
-) -> None:
-    """A stored row that declares every fact: built in, or of one tenant."""
-    product, version, impl_id = parse_connector_id(connector_id)
-    row = EndpointDescriptor(
-        tenant_id=tenant_id,
-        product=product,
-        version=version,
-        impl_id=impl_id,
-        op_id=op_id,
-        source_kind="typed",
-        summary="Made-up operation.",
-        description="Made-up operation.",
-        parameter_schema={"type": "object"},
-        safety_level=level,
-        requires_approval=level == "destructive",
-        **g._FACTS,
-    )
-    async with get_sessionmaker()() as session, session.begin():
-        session.add(row)
-
-
-async def test_the_step_gate_decides_at_the_final_level_of_the_step_check(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
-) -> None:
-    """The run goes ahead at once; its step is checked at ``destructive`` and does not run.
-
-    The handler declares the step at ``caution`` and the tenant's row says
-    ``caution``, but the built-in row of the step says ``destructive``. The
-    run declares no step list, so its own level stays ``caution`` and the
-    person runs it with no approval: only the step gate decides the step.
-    """
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
-    await register_composite_operation(
-        product="cardpack",
-        version="1.x",
-        impl_id="cardpack",
-        op_id=_RUN,
-        handler=_tidy_at_caution,
-        summary="Made-up multi-step operation.",
-        description="Runs one step.",
-        parameter_schema={"type": "object"},
-        when_to_use=None,
-        safety_level="caution",
-        requires_approval=False,
-        embedding_service=stub_embedding_service,
-        **g._FACTS,
-    )
-    # The step is on ``sidepack``: the tenant's own row there does not hide the run on ``cardpack``.
-    await _store_row(g._OTHER_CONNECTOR, _STEP, "destructive")
-    await _store_row(g._OTHER_CONNECTOR, _STEP, "caution", tenant_id=g._TENANT)
-    person = g._person("tidier", TenantRole.OPERATOR)
-
-    check = await step_check(
-        g._TENANT,
-        g._OTHER_CONNECTOR,
-        _STEP,
-        None,
-        machine=False,
-        declared=("caution", False),
-        params={"name": "disk-1"},
-    )
-    assert (check.in_force.level, check.level) == ("caution", "destructive")
-
-    result = await dispatch(
-        operator=person, connector_id=g._CONNECTOR, op_id=_RUN, target=None, params={}
-    )
-
-    # A ``destructive`` step has no preview binding here, so it is refused, not held.
-    assert result.status == "denied", result.error
-    assert _RUNS == []
-    assert [r.op_id for r in await g._requests() if r.op_id == _STEP] == []
 
 
 # ---------------------------------------------------------------------------

@@ -57,7 +57,6 @@ from meho_backplane.operations.approval_queue import (
     _check_reviewer_role,
     check_may_decide,
 )
-from meho_backplane.policy.shadow import shadow_approval
 
 __all__ = [
     "WEB_APPROVAL_HINT",
@@ -179,16 +178,9 @@ def approve_right(
     either. *policy* is the stored policy files
     (:func:`~meho_backplane.operations.approval_queue.load_approve_policy`),
     loaded once by the caller, so the answer matches the click. The caller
-    must pass it: the files can hold stricter entries. With the
-    ``POLICY_ENGINE_SHADOW`` switch on, the policy evaluator gives its own
-    answer next to it and logs a difference
-    (:func:`~meho_backplane.policy.shadow.shadow_approval`).
+    must pass it: the files can hold stricter entries.
     """
-    right = _right(operator, request, policy, check_pending=True)
-    shadow_approval(
-        operator, request, today=right.may_approve, stricter=policy.stricter(request.op_id)
-    )
-    return right
+    return _right(operator, request, policy, check_pending=True)
 
 
 def approve_right_any_status(

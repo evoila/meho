@@ -823,13 +823,11 @@ async def test_dispatched_run_audit_rows_name_a_service_agent(
     _stub_embedding_service: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With ``CUSTOM_POLICY`` on, a scheduled run's rows are ``service_agent``.
+    """A scheduled run's rows are ``service_agent``.
 
     The run uses the agent's own login (a client credentials grant), so its
     tool call rows name the kind of an agent login.
     """
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
     # The shared token check reads an agent's client credentials token as
     # an agent login (``test_token_checked_whole_path.py``).
     monkeypatch.setattr(

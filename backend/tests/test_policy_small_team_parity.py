@@ -14,7 +14,7 @@
   who may approve it, and the answer of the real policy check
   (``policy_gate``: run, wait or refuse, and the reason) for seven kinds of
   caller, with grants and a run approval, also with ``AGENT_GRANT_REQUIRED=on``.
-  A file with one more entry or a stricter approve entry fails this check. A
+  A file with a stricter approve entry or a named operation fails this check. A
   binding in the file fails the ``validate`` check: an install's file may not
   hold bindings.
 """
@@ -73,6 +73,8 @@ _PACKAGED_COPY = (
 )
 _TENANT = uuid.UUID("00000000-0000-0000-0000-000000006040")
 _WORK_REF = "run-small-team"
+_RUNS = PermissionVerdict.AUTO_EXECUTE.value
+_WAITS = PermissionVerdict.NEEDS_APPROVAL.value
 
 
 @dataclass(frozen=True)
@@ -154,15 +156,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     get_settings.cache_clear()
     yield
-    get_settings.cache_clear()
-
-
-def _switch(monkeypatch: pytest.MonkeyPatch, on: bool, *, routing: bool | None = None) -> None:
-    """The switches that make MEHO read the policy file: classification and approver routing."""
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true" if on else "false")
-    monkeypatch.setenv(
-        "POLICY_APPROVER_ROUTING", "true" if (on if routing is None else routing) else "false"
-    )
     get_settings.cache_clear()
 
 
@@ -289,14 +282,6 @@ async def _answers(rows: list[EndpointDescriptor]) -> dict[tuple[str, str], dict
     return answers
 
 
-def _without_classification(answers: dict[Any, dict[str, Any]]) -> dict[Any, dict[str, Any]]:
-    """Everything but the category and the labels, which only exist with the switch on."""
-    return {
-        key: {k: v for k, v in value.items() if k not in ("category", "labels")}
-        for key, value in answers.items()
-    }
-
-
 # ---------------------------------------------------------------------------
 # The file
 # ---------------------------------------------------------------------------
@@ -335,8 +320,7 @@ def test_a_packaged_file_that_is_not_valid_names_the_file(
 
 
 @pytest.mark.asyncio
-async def test_the_file_passes_validate(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch(monkeypatch, True)
+async def test_the_file_passes_validate() -> None:
     await _register_all()
     async with get_sessionmaker()() as session:
         plan = await build_plan(session, scope="install", tenant_id=None, content=_small_team())
@@ -350,8 +334,7 @@ async def test_the_file_passes_validate(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 @pytest.mark.asyncio
-async def test_export_of_a_fresh_install_is_the_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch(monkeypatch, True)
+async def test_export_of_a_fresh_install_is_the_file() -> None:
     async with get_sessionmaker()() as session:
         text = await export_policy(session, scope="install", tenant_id=None)
     exported = parse_policy_file(text.encode())
@@ -361,10 +344,7 @@ async def test_export_of_a_fresh_install_is_the_file(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_diff_and_import_of_the_file_on_a_fresh_install_change_nothing(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, True)
+async def test_diff_and_import_of_the_file_on_a_fresh_install_change_nothing() -> None:
     await _register_all()
     async with get_sessionmaker()() as session:
         plan = await build_plan(session, scope="install", tenant_id=None, content=_small_team())
@@ -389,10 +369,7 @@ async def test_diff_and_import_of_the_file_on_a_fresh_install_change_nothing(
 
 
 @pytest.mark.asyncio
-async def test_an_install_file_without_taxonomy_waits_and_keeps_the_categories(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch(monkeypatch, True)
+async def test_an_install_file_without_taxonomy_waits_and_keeps_the_categories() -> None:
     await _register_all()
     async with get_sessionmaker()() as session:
         plan = await build_plan(
@@ -407,9 +384,8 @@ async def test_an_install_file_without_taxonomy_waits_and_keeps_the_categories(
 
 
 @pytest.mark.asyncio
-async def test_a_fresh_tenant_still_exports_an_empty_file(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A tenant does not get the install's file (with routing on it gets the shipped bindings)."""
-    _switch(monkeypatch, True, routing=False)
+async def test_a_fresh_tenant_still_exports_an_empty_file() -> None:
+    """A tenant does not get the install's file."""
     async with get_sessionmaker()() as session:
         text = await export_policy(session, scope="tenant", tenant_id=_TENANT)
     assert text == "policy: v1\nclassifications: []\n"
@@ -421,48 +397,53 @@ async def test_a_fresh_tenant_still_exports_an_empty_file(monkeypatch: pytest.Mo
 
 
 @pytest.mark.asyncio
-async def test_importing_the_file_changes_no_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_importing_the_file_changes_no_operation() -> None:
     """The real policy check gives every caller the same answer, with and without the file.
 
     The last part shows that the comparison sees a change: one stricter
-    approve entry and one "always wait" entry added to the file change the
-    answers.
+    approve entry and one operation named under ``approvals.operations``
+    change the answers.
     """
     await _register_all()
     rows = await _all_rows()
     assert len(rows) > 100, "the registrars registered too few operations"
     await _seed_grants(rows)
 
-    _switch(monkeypatch, False)
-    today = await _answers(rows)
-    _switch(monkeypatch, True)
     without_file = await _answers(rows)
 
     await _store_install_policy(_small_team())
     with_file = await _answers(rows)
 
     assert with_file == without_file
-    assert _without_classification(with_file) == _without_classification(today)
 
     gates = [answer["gate"] for answer in with_file.values()]
     assert any("standing grant" in (g["service with a standing grant"][1] or "") for g in gates)
     assert any("run approval" in (g["service with a run approval"][1] or "") for g in gates)
 
-    changed_file = _small_team().replace(
-        b"classifications: []\n",
-        b"classifications:\n"
-        b"  - match: {op: '*.list'}\n"
-        b"    always_wait: true\n"
-        b"approvals:\n"
-        b"  levels:\n"
-        b"    dangerous: Admin\n",
+    # An operation that a person in the console runs at once without a file.
+    waits_now = next(
+        key for key, answer in with_file.items() if answer["gate"][_CALLERS[0].name][0] == _RUNS
+    )
+    changed_file = (
+        _small_team()
+        + (
+            "approvals:\n"
+            "  levels:\n"
+            "    dangerous: Admin\n"
+            "  operations:\n"
+            f"    - op_id: {waits_now[1]}\n"
+            "      approver: Operator\n"
+        ).encode()
     )
     await _store_install_policy(changed_file)
     changed = await _answers(rows)
     assert any(changed[k]["approvers"] != with_file[k]["approvers"] for k in with_file)
-    assert any(changed[k]["always_wait"] != with_file[k]["always_wait"] for k in with_file)
-    # The gate reads no classification entry, so the changed file changes no gate answer.
-    assert all(changed[k]["gate"] == with_file[k]["gate"] for k in with_file)
+    # The named operation now waits for every caller; no other gate answer changes.
+    assert changed[waits_now]["gate"] != with_file[waits_now]["gate"]
+    assert changed[waits_now]["gate"][_CALLERS[0].name][0] == _WAITS
+    assert all(
+        changed[k]["gate"] == with_file[k]["gate"] for k in with_file if k[1] != waits_now[1]
+    )
 
 
 @pytest.mark.asyncio
@@ -476,32 +457,25 @@ async def test_importing_the_file_changes_no_operation_when_agents_need_a_grant(
     assert len(rows) > 100, "the registrars registered too few operations"
     await _seed_grants(rows)
 
-    _switch(monkeypatch, False)
-    today = await _answers(rows)
-    _switch(monkeypatch, True)
     without_file = await _answers(rows)
 
     await _store_install_policy(_small_team())
     with_file = await _answers(rows)
 
     assert with_file == without_file
-    assert _without_classification(with_file) == _without_classification(today)
 
 
 @pytest.mark.asyncio
-async def test_an_import_planned_before_the_policy_changed_is_stopped(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_an_import_planned_before_the_policy_changed_is_stopped() -> None:
     """The plan is made, then the stored policy moves: the approved import writes nothing."""
-    _switch(monkeypatch, True)
     await _register_all()
     content = _small_team().replace(
         b"classifications: []\n",
-        b"classifications:\n  - match: {op: '*.list'}\n    always_wait: true\n",
+        b"classifications:\n  - match: {op: '*.list'}\n    category: network\n",
     )
     other = _small_team().replace(
         b"classifications: []\n",
-        b"classifications:\n  - match: {op: '*.delete'}\n    always_wait: true\n",
+        b"classifications:\n  - match: {op: '*.delete'}\n    category: storage\n",
     )
     async with get_sessionmaker()() as session:
         plan = await build_plan(session, scope="install", tenant_id=None, content=content)

@@ -9,10 +9,6 @@ is replaced, so a call that gets there counts as ``run``. Only the
 multi-step operation really runs: its step check decides if it waits.
 Explain and the call must agree, except for a check that explain names in
 ``not_checked``.
-
-Sandbox mode is on, so the service login's delete grant lets the
-``destructive`` operation run at once. A call without a preview hash is
-then refused, and explain must name that check.
 """
 
 from __future__ import annotations
@@ -63,7 +59,6 @@ from meho_backplane.policy.explain_checks import (
     PERMISSION_PREFLIGHT,
 )
 from meho_backplane.settings import get_settings
-from tests._sandbox_mode_helpers import seed_delete_grant, turn_sandbox_mode_on
 from tests._step_lists import own_step_lists
 
 _TENANT = UUID("00000000-0000-0000-0000-000000006540")
@@ -374,12 +369,6 @@ async def _seed(embedding: AsyncMock, *, announce_rule: bool) -> None:
                 )
             )
         await session.commit()
-    await seed_delete_grant(
-        tenant_id=_TENANT,
-        principal_sub="svc-a",
-        op_id=_DESTROY.op_id,
-        connector_id=_DESTROY.connector_id,
-    )
     reset_announce_gate_cache_for_testing()
 
 
@@ -445,10 +434,7 @@ async def _mismatches(embedding: AsyncMock, *, announce_rule: bool) -> tuple[lis
 
 
 @pytest.mark.parametrize("announce_rule", [True, False], ids=["announce-on", "announce-off"])
-async def test_explain_agrees_with_the_real_call(
-    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, announce_rule: bool
-) -> None:
-    turn_sandbox_mode_on(monkeypatch)
+async def test_explain_agrees_with_the_real_call(embedding: AsyncMock, announce_rule: bool) -> None:
     mismatches, answers = await _mismatches(embedding, announce_rule=announce_rule)
     assert mismatches == [], "\n".join(mismatches)
     # The matrix reaches every answer, so it checks each path of the call.

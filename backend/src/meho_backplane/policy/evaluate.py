@@ -20,7 +20,7 @@ The schema is fixed. There is no rule language. The order is fixed too:
 4. **Per-principal steps**, in today's order: agent grants, a hosted
    agent run (the stricter of the caller and the agent), the read scope
    of a service login, a standing grant or a run approval that clears a
-   service login's wait (never a floor, except a sandbox delete grant).
+   service login's wait (never a floor).
 
 Some steps stay in the dispatcher and are not here: the children of an
 approved run, the wait of a secret reveal, the announce gate (it never
@@ -28,9 +28,8 @@ asks a person for a claim, and asks every other caller), the role floor
 check when an approved call resumes, and the satellite ladder.
 
 The function is pure: no database, no settings, no log line. The caller
-does the lookups (:mod:`meho_backplane.policy.shadow`). While the
-``POLICY_ENGINE_SHADOW`` switch is on, the evaluator runs next to today's
-checks and decides nothing.
+does the lookups (:mod:`meho_backplane.policy.shadow`). This is the old
+evaluator: no code of MEHO calls it, and it decides nothing.
 """
 
 from __future__ import annotations
@@ -147,8 +146,7 @@ class Asked:
     ``root_shell``, ``credential`` (the call reads, writes or makes a
     credential), ``credential_waits`` (such a call waits for a person),
     ``per_call_approval``, ``delete_shaped``, ``classified_always_wait``,
-    ``sandbox_delete_grant`` (in sandbox mode a delete grant may still clear
-    the call), ``rights_change`` (the operation is a change of rights) and
+    ``rights_change`` (the operation is a change of rights) and
     ``asks_for_change`` (the call would not run at once as a plain read).
     ``target`` is the target id, or ``None``.
     """
@@ -175,8 +173,8 @@ class Lookups:
     the agent of a hosted run (:func:`~meho_backplane.auth.permissions.matched_grant`).
     ``standing_grant`` and ``run_approval`` are the ids of a live grant or
     run approval that covers a service login's call. ``read_scope_denial``
-    is the refusal text of a service login's read scope. ``sandbox`` and
-    ``agent_grant_required`` are the settings at the time of the call.
+    is the refusal text of a service login's read scope.
+    ``agent_grant_required`` is the setting at the time of the call.
     ``rights_change_refusal`` is the refusal text of the checks of who may
     make a change of rights, for an admin's call in the web console, and
     ``rights_change_waits`` is ``True`` when that call waits all the same
@@ -188,7 +186,6 @@ class Lookups:
     standing_grant: str | None = None
     run_approval: str | None = None
     read_scope_denial: str | None = None
-    sandbox: bool = False
     agent_grant_required: str = "off"
     rights_change_refusal: str | None = None
     rights_change_waits: bool = False
@@ -360,24 +357,9 @@ def _non_agent_default(asker: Asker, asked: Asked) -> _Steps:
 
 def _service_clear(steps: _Steps, hits: list[FloorHit], asked: Asked, found: Lookups) -> None:
     """A standing grant or a run approval clears a service login's wait, never a floor."""
-    floor_waits = [hit for hit in hits if hit.verdict == "wait"]
-    if floor_waits:
-        if (
-            all(hit.sandbox_delete_grant_clears for hit in floor_waits)
-            and found.sandbox
-            and found.standing_grant is not None
-            and grant_may_clear(asked, sandbox=True)
-        ):
-            steps.set(
-                Verdict.RUN,
-                RuleRef(
-                    source="standing_grant",
-                    rule_id="sandbox_delete_grant",
-                    text=f"sandbox delete grant {found.standing_grant}",
-                ),
-            )
+    if any(hit.verdict == "wait" for hit in hits):
         return
-    if found.standing_grant is not None and grant_may_clear(asked, sandbox=found.sandbox):
+    if found.standing_grant is not None and grant_may_clear(asked):
         steps.set(
             Verdict.RUN,
             RuleRef(

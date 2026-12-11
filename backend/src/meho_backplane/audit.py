@@ -1053,7 +1053,7 @@ class AuditMiddleware:
         # The ``client`` block of an earlier request on this task must not
         # reach this request's row (AUDIT_CLIENT_IDENTITY).
         reset_request_client()
-        # Nor the login of an earlier request (the kind of caller, CUSTOM_POLICY).
+        # Nor the login of an earlier request (the kind of caller).
         reset_request_caller()
 
         # work_ref I1-T2 (#1657), widened by #3804: bind the inbound

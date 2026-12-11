@@ -79,6 +79,7 @@ from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
 from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER, has_caller_address
+from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import TENANT, add_connector, seed_target
 from tests._policy_doors_helpers import (
     CALLER_KIND,
@@ -91,7 +92,6 @@ from tests._policy_doors_helpers import (
     doors_env,
     seed_tenant,
 )
-from tests._sandbox_mode_helpers import seed_grant_row
 from tests.test_policy_switch_cells import _CONNECTOR, _PRODUCT
 
 _PLAN = yaml.safe_load((Path(__file__).parent / "policy_plan" / "plan_tables.yaml").read_text())

@@ -40,6 +40,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ServicePrincipalGrant, Tenant
 from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations.addon_pairing_contract import BACKPLANE_CONTRACT_VERSION
+from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import (
     SERVICE,
     TENANT,
@@ -51,7 +52,6 @@ from tests._hard_to_undo_helpers import (
     start,
 )
 from tests._oidc_jwt_helpers import mint_token
-from tests._sandbox_mode_helpers import seed_grant_row
 
 _PRODUCT = {"product": "pairbox", "version": "1.x", "impl_id": "pairbox"}
 _CONNECTOR = "pairbox-1.x"

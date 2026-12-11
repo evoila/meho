@@ -4916,6 +4916,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>A platform admin whose role group in a tenant is Readers is no longer refused as a Reader when they ask for a change in that tenant themselves. Before, MEHO refused such a call with <code>insufficient_role</code> and the Reader sentence, and it refused the re-run of the person's own approved request after a failed run for the same reason. Only this one refusal is gone: every other check of the call and of the re-run decides as before. A Reader who is not a platform admin is refused as before. A machine login with the platform admin claim keeps its own role.</td>
+<td>None. Check who is in the platform admin group: the Reader rule refuses none of its members when they ask for a change themselves.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>A caller with the Reader role is refused at once, with the code <code>insufficient_role</code>, for every operation whose stored facts say that it changes rights, or that it stores or makes a credential. This holds at every risk level, also at <code>safe</code>, and also when the operation declares its effect as a read. For an imported operation, MEHO takes the credential kind from the operation's class. MEHO stores no approval request for such a call. A plain read runs for a Reader as before. See https://github.com/evoila/meho/blob/main/docs/codebase/agent-permission-model.md.</td>
 <td>Give a person the role that the change needs: Operator, or Admin for an operation that needs the Admin role. No schema action.</td>
 </tr>

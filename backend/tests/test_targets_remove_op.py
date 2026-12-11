@@ -41,6 +41,7 @@ from sqlalchemy import select
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.targets import ops as ops_module
 from meho_backplane.connectors.targets.ops import (
     TARGETS_REGISTRY_CONNECTOR_ID,
     TARGETS_REMOVE_OP_ID,
@@ -262,6 +263,32 @@ async def test_a_second_run_gives_unchanged() -> None:
     second = await _run_approved(_operator("op-person"), row.id)
     assert first.result["status"] == "removed"
     assert second.result["status"] == "unchanged"
+
+
+async def test_the_removal_locks_the_row_it_checks(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The row is read with a lock, so the row that is checked is the row that is removed.
+
+    With the lock a change of the target in another transaction waits until
+    the removal commits. The statement of the locked read is checked in
+    ``test_targets_extras_changes.py`` (``FOR UPDATE`` on PostgreSQL).
+    """
+    row = await _seed("locked")
+    real_lookup = ops_module.resolve_target_by_id
+    lock_flags: list[bool] = []
+
+    async def lookup(
+        session: Any, tenant_id: uuid.UUID, target_id: uuid.UUID, *, for_update: bool = False
+    ) -> TargetORM | None:
+        lock_flags.append(for_update)
+        return await real_lookup(session, tenant_id, target_id, for_update=for_update)
+
+    monkeypatch.setattr(ops_module, "resolve_target_by_id", lookup)
+
+    result = await _run_approved(_operator("op-person"), row.id)
+
+    assert lock_flags == [True]
+    assert result.result["status"] == "removed"
+    assert await _is_removed(row.id)
 
 
 async def test_a_bad_target_id_is_an_error() -> None:

@@ -62,6 +62,25 @@ def with_card_levels(effect: dict[str, Any] | None, level: str = "caution") -> d
     return {**(effect or {}), "safety_level": level, "registered_level": level}
 
 
+def with_asker_record(effect: dict[str, Any] | None, asker: Operator) -> dict[str, Any]:
+    """*effect* with the record of who asked and the kind of session, as a park stores them.
+
+    For a request row that a test builds by hand. The run of an approved
+    request looks at its target as the one who asked, so a row with no
+    such record does not run.
+    """
+    from meho_backplane.auth.caller_kind import caller_kind
+    from meho_backplane.auth.caller_record import CALLER_KIND_KEY
+    from meho_backplane.operations._preview import REQUESTER_RECORD_KEY
+    from meho_backplane.operations.secondary_target_policy import requester_subject
+
+    return {
+        **(effect or {}),
+        REQUESTER_RECORD_KEY: requester_subject(asker),
+        CALLER_KIND_KEY: caller_kind(asker, None),
+    }
+
+
 async def _never_called(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     raise AssertionError("the run goes through the stand-in for dispatch")
 

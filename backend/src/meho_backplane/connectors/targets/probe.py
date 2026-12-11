@@ -38,16 +38,32 @@ the requester's policy on the named target
 :func:`~meho_backplane.operations.secondary_target_policy.requester_policy_preflight`),
 and the approved run checks the requester again. A deny for the target
 added while the request waited still stops it.
+
+The target is found as the caller may see it
+(:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`):
+in the handler and in the check when the call starts to wait. A hosted
+agent with a connector list sees only the targets of those connectors, and
+an MCP session with a profile only the targets of the profile's connectors.
+In the run of an approved request the profile is the one of the session
+that asked, whoever runs the request, also the same person in the web
+console. A target outside that view gets the answer of a name with no
+target: nothing is probed and nothing is stored.
 """
 
 from __future__ import annotations
 
 import os
+import uuid
 from typing import TYPE_CHECKING, Any, Final, get_args
 
+import structlog
 from fastapi import HTTPException
 
-from meho_backplane.api.v1.targets import probe_and_store_fingerprint, resolve_route_target
+from meho_backplane.api.v1.targets import (
+    _NO_TARGET_BY_ID_MESSAGE,
+    probe_and_store_fingerprint,
+    resolve_route_target,
+)
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.fingerprint import SecretReadAnswer
@@ -62,11 +78,15 @@ from meho_backplane.operations.secondary_target_policy import (
     SecondaryTargetWrite,
     requester_policy_preflight,
     secondary_target_refusal,
+    seen_by_caller,
 )
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import parse_bool_env
+from meho_backplane.targets.resolver import TargetNotFoundError
 
 if TYPE_CHECKING:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
     from meho_backplane.auth.operator import Operator
     from meho_backplane.operations._preview import PreviewContext
     from meho_backplane.retrieval.embedding import EmbeddingService
@@ -249,6 +269,28 @@ async def probe_policy_refusal(operator: Operator, row: Any) -> str | None:
     return await secondary_target_refusal(operator, _PROBE_ON_TARGET, row)
 
 
+async def _seen_target(session: AsyncSession, operator: Operator, name: str) -> Any:
+    """The target that *name* names (name, alias or id), as *operator* may see it.
+
+    A target outside the view of the caller
+    (:func:`~meho_backplane.operations.secondary_target_policy.seen_by_caller`)
+    is the ``no_target`` error of a name, alias or id with no target, with
+    no close names, as the resolver answers a hosted agent for a target
+    outside its connector list. The audit row names no target then.
+    """
+    row = await seen_by_caller(
+        operator, await resolve_route_target(session, operator.tenant_id, name)
+    )
+    if row is not None:
+        return row
+    structlog.contextvars.unbind_contextvars("target_id", "target_name")
+    try:
+        uuid.UUID(name)
+    except ValueError:
+        raise TargetNotFoundError(name, []) from None
+    raise TargetNotFoundError(name, [], message=_NO_TARGET_BY_ID_MESSAGE)
+
+
 @logs_without_store_text  # the whole probe: no log line holds store text
 async def targets_probe(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Detect one target's product and version and store it on the row.
@@ -256,7 +298,8 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
     Op-id: ``targets.probe``. Targetless typed op; the target is named in
     *params*. Refuses a ``read_only`` login, as the REST route does. The
     target is looked up in the operator's tenant only, so a target of
-    another tenant is not found. MEHO's policy for ``targets.probe`` on
+    another tenant is not found; so is a target the caller cannot see
+    (:func:`_seen_target`). MEHO's policy for ``targets.probe`` on
     the found target is checked next; a refusal is a :class:`ValueError`
     and the system is not contacted. Service exceptions (unknown target,
     no connector, a connector that fails) are re-raised as
@@ -275,7 +318,7 @@ async def targets_probe(operator: Operator, target: Any, params: dict[str, Any])
     sessionmaker = get_sessionmaker()
     try:
         async with sessionmaker() as session, session.begin():
-            row = await resolve_route_target(session, operator.tenant_id, str(params["name"]))
+            row = await _seen_target(session, operator, str(params["name"]))
             refusal = await probe_policy_refusal(operator, row)
             if refusal is not None:
                 raise ValueError(f"{refusal}. Nothing was probed or stored.")
@@ -319,15 +362,14 @@ async def targets_probe_preflight(ctx: PreviewContext) -> dict[str, Any] | None:
     package ``__init__``). Runs as the requester. Returns the ``requester``,
     ``requester_denied`` and ``requester_reason`` keys of the approval card,
     so a reviewer sees a denied requester and the approved run can check the
-    requester again. ``None`` when the target is not found: the handler
-    refuses the run itself then.
+    requester again. ``None`` when the target is not found, or the caller
+    cannot see it (:func:`_seen_target`): the handler refuses the run itself
+    then.
     """
     sessionmaker = get_sessionmaker()
     try:
         async with sessionmaker() as session:
-            row = await resolve_route_target(
-                session, ctx.operator.tenant_id, str(ctx.params.get("name"))
-            )
+            row = await _seen_target(session, ctx.operator, str(ctx.params.get("name")))
     except HTTPException:
         return None
     return await requester_policy_preflight(ctx.operator, _PROBE_ON_TARGET, row)

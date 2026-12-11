@@ -90,6 +90,7 @@ from meho_backplane.operations.approval_queue import (
     _write_audit_row,
     approval_release_changed,
     approval_result_state,
+    checks_as_the_asker,
     get_request,
     persist_resume_result,
     rehydrate_run_target,
@@ -200,7 +201,7 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
     RerunRefusal.NOT_THE_APPROVED_CALL: "the call is not the one the person approved",
     RerunRefusal.APPROVED_CALL_USED: "the approval of this call was used in this run",
     RerunRefusal.REQUESTER_RECORD_MISSING: (
-        "the approval request has no readable record of the agent that asked"
+        "the approval request has no readable record of who asked"
     ),
     RerunRefusal.OPERATION_NOT_FOUND: "MEHO does not find the operation of the request",
     RerunRefusal.TARGET_NOT_RECORDED: (
@@ -348,6 +349,8 @@ def _target_refusal(denied: OperationResult) -> RerunRefusal:
         return RerunRefusal.TARGET_CHANGED
     if extras.get("error_code") == "target_not_recorded":
         return RerunRefusal.TARGET_NOT_RECORDED
+    if extras.get("reason_code") == RerunRefusal.REQUESTER_RECORD_MISSING.value:
+        return RerunRefusal.REQUESTER_RECORD_MISSING
     return RerunRefusal.TARGET_GONE
 
 
@@ -669,10 +672,13 @@ async def _check_rerun(
         targets, denied = await rehydrate_run_target(operator, request)
         if denied is not None or targets is None:
             reason = _target_refusal(denied)
-        elif await preview_changed_since_request(operator, request, targets.own, effective):
-            reason = RerunRefusal.PREVIEW_CHANGED
-        elif await _object_changed(operator, request, targets.own, effective):
-            reason = RerunRefusal.OBJECT_CHANGED
+        else:
+            # The checks find a target as the run does: as the one who asked.
+            with checks_as_the_asker(request):
+                if await preview_changed_since_request(operator, request, targets.own, effective):
+                    reason = RerunRefusal.PREVIEW_CHANGED
+                elif await _object_changed(operator, request, targets.own, effective):
+                    reason = RerunRefusal.OBJECT_CHANGED
     if reason is not None or targets is None:
         raise await _refuse(
             operator,

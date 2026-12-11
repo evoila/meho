@@ -368,8 +368,18 @@ async def test_rerun_of_a_hosted_agent_request_checks_the_acting_agent(
 # --- An agent's card with no readable record of the agent ----------------------------
 
 
-_UNREADABLE = {"sub": _operator().sub, "tenant_role": "no-such-role", "principal_kind": "agent"}
-_OTHER_SUB = {"sub": "someone-else", "tenant_role": "operator", "principal_kind": "agent"}
+_UNREADABLE = {
+    "sub": _operator().sub,
+    "tenant_role": "no-such-role",
+    "principal_kind": "agent",
+    "mcp_profile": None,
+}
+_OTHER_SUB = {
+    "sub": "someone-else",
+    "tenant_role": "operator",
+    "principal_kind": "agent",
+    "mcp_profile": None,
+}
 
 
 @pytest.mark.parametrize("record", ["none", "unreadable", "other_sub"])
@@ -392,9 +402,9 @@ async def test_agent_card_with_no_readable_record_is_refused(
     assert response.json()["dispatch_status"] == "denied", response.text
     error = response.json()["dispatch_error"]
     assert error.endswith(
-        f"approval request {request_id} did not run: the grants of the agent that asked for "
-        f"{_OP!r} cannot be checked, because the approval request has no record of the agent. "
-        "The agent must ask again with a new request."
+        f"approval request {request_id} did not run: MEHO cannot look at the target as the "
+        "one who asked, because the approval request has no readable record of who asked. "
+        "Ask again with a new request."
     ), error
     assert "would be refused" not in error
     assert "Run it again" not in error

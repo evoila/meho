@@ -5021,6 +5021,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
+<td>A platform admin passes the role check of the person who asks for an operation with a role floor, in every tenant, whatever their role group there is. Before, MEHO refused a platform admin whose group in a tenant is Operators or Readers when they asked there for an operation that needs the Admin role (for example <code>targets.register</code>, <code>targets.update</code>, <code>targets.mark_high_risk</code>, <code>tools.sign_out</code>, and the changes of spaces, topology and policy): the answer was <code>denied</code> and named the <code>tenant_admin</code> role. Now the role floor refuses no platform admin who asks. After that the usual approval policy decides whether the call runs at once or waits, as for an Admin of the tenant: for example, a <code>targets.register</code> request over REST waits for approval. Only this one refusal is gone: every other check of the call decides as before, and the approve rule for one's own request holds as before. So through MCP, a platform admin whose group in the tenant is Readers is still refused at the MCP door; the MCP door follows with a later change. A person who is not a platform admin is refused below the role as before. An agent login and a service login below the role wait for a person who has the role, as before, also with the platform admin claim.</td>
+<td>None. Check who is in the platform admin group: no role floor of an operation refuses one of its members who asks.</td>
+</tr>
+<tr>
+<td><strong>v0.50.0</strong></td>
 <td>On every install, a step of a multi-step operation keeps its own approval when it is a Keycloak write to MEHO's own login realm, to <code>master</code>, to the target's admin realm or to a realm that MEHO fails to read. The approval of the run does not cover such a step, also when a platform admin approved the run: the step waits as its own request, and only a platform admin approves that request. A write that the keycloak connector's own checks refuse stores no request: the step is refused at once, and nobody can approve it. No schema migration.</td>
 <td>When a run reaches such a step, a platform admin approves the step's own request in the web console. No schema action.</td>
 </tr>

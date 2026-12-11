@@ -81,6 +81,7 @@ from meho_backplane.operations.approval_queue import (
     ApprovalError,
     ApprovalNotFoundError,
     ApprovalResultState,
+    RunTargets,
     _deadline_has_passed,
     _dispatch_resume_with_bound_context,
     _now,
@@ -661,29 +662,31 @@ async def _check_rerun(
             status=_PARAMS_REQUIRED_STATUS_CODE,
         )
     reason = _static_refusal(request, effective)
-    target: Any = None
+    # The request's own target for its checks, and the target the run sends
+    # to (a step's parent target): each checked against its own record.
+    targets: RunTargets | None = None
     if reason is None:
-        target, denied = await rehydrate_run_target(operator, request)
-        if denied is not None:
+        targets, denied = await rehydrate_run_target(operator, request)
+        if denied is not None or targets is None:
             reason = _target_refusal(denied)
-        elif await preview_changed_since_request(operator, request, target, effective):
+        elif await preview_changed_since_request(operator, request, targets.own, effective):
             reason = RerunRefusal.PREVIEW_CHANGED
-        elif await _object_changed(operator, request, target, effective):
+        elif await _object_changed(operator, request, targets.own, effective):
             reason = RerunRefusal.OBJECT_CHANGED
-    if reason is not None:
+    if reason is not None or targets is None:
         raise await _refuse(
             operator,
             request,
-            RerunNeedsNewApprovalError(request.id, reason),
-            code=reason.value,
+            RerunNeedsNewApprovalError(request.id, reason or RerunRefusal.TARGET_NOT_RECORDED),
+            code=(reason or RerunRefusal.TARGET_NOT_RECORDED).value,
             status=_CONFLICT_STATUS_CODE,
         )
     rights = await _rights_refusal(
-        operator, request, target, effective, reveal_secret=reveal_secret
+        operator, request, targets.own, effective, reveal_secret=reveal_secret
     )
     if rights is not None:
         raise rights
-    return effective, target, reveal_secret
+    return effective, targets.run, reveal_secret
 
 
 async def _check_caller(

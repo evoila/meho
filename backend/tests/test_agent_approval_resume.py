@@ -1249,6 +1249,14 @@ async def test_post_approval_dispatch_outcome_is_returned_unchanged(
 # ---------------------------------------------------------------------------
 
 
+def _named(target: SimpleNamespace, fqdn: str | None) -> SimpleNamespace:
+    """*target* as the name lookup gives it when the call named *fqdn* (none for ``None``)."""
+    from meho_backplane.operations.approval_resume_checks import apply_recorded_host
+
+    apply_recorded_host(target, fqdn)
+    return target
+
+
 async def _park_approved(
     *,
     requester: Operator,
@@ -1273,7 +1281,9 @@ async def _park_approved(
             operator=requester,
             connector_id=connector_id,
             op_id=op_id,
-            target=SimpleNamespace(id=target_id, fqdn=fqdn) if target_id is not None else None,
+            target=_named(SimpleNamespace(id=target_id, fqdn=fqdn), fqdn)
+            if target_id is not None
+            else None,
             params=params,
             params_hash=compute_params_hash(params),
             run_id=uuid.uuid4(),
@@ -1483,6 +1493,8 @@ async def test_a_step_whose_parent_records_no_target_is_refused(
         ("192.0.2.10:443", False),
         ("[2001:db8::1]:443", False),
         ("[not-an-address]", False),
+        ("[fe80::1%eth0]", False),
+        ("[fe80::1%25x?y=1]", False),
         ("vhost.example.test/path", False),
         ("vhost.example.test?x=1", False),
         ("-vhost.example.test", False),

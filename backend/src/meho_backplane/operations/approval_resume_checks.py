@@ -10,16 +10,28 @@ resume and the re-run after a failure) compares that with the state now
 and refuses to run when it differs:
 
 * :func:`compute_target_hash` hashes the target's connection settings.
-  :func:`park_time_target_hash` stores it when the request is made, and
-  :func:`target_changed_since_request` compares it with the target as it
-  is now. A rename, a new alias, notes or a new detected version do not
-  count; only the fields that decide where and how MEHO connects do. A
-  per-call host (``fqdn``) of the call is part of the hash. Every request
-  records it on its card (:data:`CALL_TARGET_KEY`, with ``None`` for no
-  per-call host); every run applies it to the target it loads
-  (:func:`apply_recorded_host`) before the compare.
-* :func:`target_record` records the target of the parent of a step (its
-  id, its host and its hash), so the parent runs again on its own target.
+  A rename, a new alias, notes or a new detected version do not count;
+  only the fields that decide where and how MEHO connects do.
+
+THE ONE RULE OF A TARGET RECORD. Every request records the target of its
+own call when it is stored: the target's id (``target_id``), the per-call
+host the call NAMED for it, or ``None`` when the call named none
+(:data:`CALL_TARGET_KEY`), and the hash of its connection settings with
+that host (``target_hash``, :func:`park_time_target_hash`). A step's
+request also records the target of its parent the same way
+(:func:`target_record`, inside the parent's check value). Every run after
+the approval (the agent's wait, the console resume, the re-run, and a
+step) loads each target by its recorded id, gives it the recorded host
+only when the call named one (:func:`apply_recorded_host`), and runs only
+when the hash of that target is the recorded hash
+(:func:`target_changed_since_request`, :func:`target_changed_since_record`,
+and the compare of the call itself in
+:func:`~meho_backplane.operations.approved_run_rights.may_go_ahead`). A
+step uses its own record, and its parent its own. When the call named no
+host, the stored host at the run is compared, so a changed stored host is
+refused. A record that is missing or not of this shape
+(:func:`call_target_record_ok`, :func:`parent_target_record_ok`) does
+not run.
 * :func:`preview_changed_since_request` builds the preview again and
   compares its hash with the one the request stored.
 * :func:`~meho_backplane.operations.approval_object_check.object_changed_since_request`
@@ -38,7 +50,7 @@ import hashlib
 import json
 import uuid
 from collections.abc import Mapping
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, TypeGuard
 
 from sqlalchemy import select
 
@@ -53,18 +65,26 @@ __all__ = [
     "CALL_TARGET_KEY",
     "TARGET_HASH_FIELDS",
     "apply_recorded_host",
+    "call_target_record_ok",
     "compute_target_hash",
+    "named_host",
+    "parent_target_record_ok",
     "park_time_target_hash",
     "preview_changed_since_request",
     "target_changed_since_record",
     "target_changed_since_request",
+    "target_hash_of",
     "target_record",
 ]
 
 #: The key of the approval card that records the call's target:
-#: ``{"fqdn": <the per-call host, or None>}``. A request with no such record
-#: does not run.
+#: ``{"fqdn": <the per-call host the call named, or None>}``. A request with
+#: no such record does not run.
 CALL_TARGET_KEY: Final[str] = "call_target"
+
+#: The attribute of a target object, in memory only, that holds the per-call
+#: host a call named for it (:func:`named_host`).
+_NAMED_HOST: Final[str] = "_meho_named_host"
 
 #: The target fields that decide where and how MEHO connects. A change to
 #: any of them after a request was made means the approval no longer
@@ -100,18 +120,51 @@ def _target_values(target: Any) -> dict[str, Any]:
     return {field: getattr(target, field, None) for field in TARGET_HASH_FIELDS}
 
 
+def target_hash_of(target: Any) -> str:
+    """The hash of *target*'s connection settings as they are in memory."""
+    return compute_target_hash(_target_values(target))
+
+
+def _host_or_none(value: Any) -> bool:
+    return value is None or (isinstance(value, str) and bool(value))
+
+
+def named_host(target: Any) -> str | None:
+    """The per-call host a call named for *target* (:func:`apply_recorded_host`), or ``None``."""
+    host = getattr(target, _NAMED_HOST, None)
+    return host if isinstance(host, str) and host else None
+
+
+def call_target_record_ok(record: Any) -> TypeGuard[Mapping[str, Any]]:
+    """True for a record of the call's target of this shape: exactly ``{"fqdn": host or None}``."""
+    return isinstance(record, Mapping) and set(record) == {"fqdn"} and _host_or_none(record["fqdn"])
+
+
+def parent_target_record_ok(record: Any) -> TypeGuard[Mapping[str, Any] | None]:
+    """True for ``None`` (a parent with no target) or exactly ``{"id", "fqdn", "hash"}``."""
+    if record is None:
+        return True
+    return (
+        isinstance(record, Mapping)
+        and set(record) == {"id", "fqdn", "hash"}
+        and isinstance(record["id"], str)
+        and isinstance(record["hash"], str)
+        and _host_or_none(record["fqdn"])
+    )
+
+
 async def park_time_target_hash(
     session: AsyncSession,
     *,
     tenant_id: uuid.UUID,
     target: Any,
 ) -> tuple[str | None, str | None]:
-    """Hash the connection settings of the call's *target*, and its per-call host.
+    """Hash the connection settings of the call's *target*, and the host the call named.
 
-    Reads the stored columns from the database. When the call's target has
-    an ``fqdn`` in memory that is not the stored one (the per-call host of
-    the call), that host takes the place of the stored ``fqdn`` in the hash
-    and is returned as the second value; else the second value is ``None``.
+    Reads the stored columns from the database. When the call named a host
+    for *target* (:func:`named_host`), also one that is the stored host,
+    that host takes the place of the stored ``fqdn`` in the hash and is
+    returned as the second value; else the second value is ``None``.
     Selects plain columns, so a target object already in *session* is not
     touched. ``(None, None)`` when there is no target or no live row for it.
     """
@@ -130,27 +183,24 @@ async def park_time_target_hash(
     if row is None:
         return None, None
     values = dict(row._mapping)
-    host = getattr(target, "fqdn", None)
-    if not isinstance(host, str) or not host or host == values.get("fqdn"):
+    host = named_host(target)
+    if host is None:
         return compute_target_hash(values), None
     return compute_target_hash({**values, "fqdn": host}), host
 
 
 def apply_recorded_host(target: Any, host: Any) -> None:
-    """Give the loaded *target* the recorded per-call *host*, in memory only."""
+    """Give *target* the per-call *host* a call named, in memory only, and mark it as named."""
     if target is not None and isinstance(host, str) and host:
         target.fqdn = host
+        setattr(target, _NAMED_HOST, host)
 
 
 def target_record(target: Any) -> dict[str, Any] | None:
-    """The target of the parent of a step: its id, its ``fqdn`` and its hash; ``None``."""
+    """The target of the parent of a step: its id, the host its call named, its hash; ``None``."""
     if getattr(target, "id", None) is None:
         return None
-    return {
-        "id": str(target.id),
-        "fqdn": getattr(target, "fqdn", None),
-        "hash": compute_target_hash(_target_values(target)),
-    }
+    return {"id": str(target.id), "fqdn": named_host(target), "hash": target_hash_of(target)}
 
 
 def target_changed_since_record(target: Any, record: Mapping[str, Any]) -> bool:

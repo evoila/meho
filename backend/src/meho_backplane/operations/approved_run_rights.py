@@ -79,6 +79,10 @@ from sqlalchemy import select
 
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.operations.approval_resume_checks import (
+    parent_target_record_ok,
+    target_hash_of,
+)
 from meho_backplane.operations.composite import (
     COMPOSITE_DEPTH_TOP_LEVEL,
     composite_depth_var,
@@ -174,14 +178,17 @@ class ApprovedRun:
     #: The connector and the target of the approved call.
     connector_id: str | None = None
     target_id: str | None = None
+    #: The hash of the connection settings the request recorded for its
+    #: target, with the host its call named (``target_hash``).
+    target_hash: str | None = None
     #: The level that decides who may approve the card
     #: (:func:`~meho_backplane.operations.approval_queue.approval_risk_level`).
     approver_level: str = "destructive"
     #: The parent the resume re-enters (the request's ``resume_parent``, after
-    #: its check value matched): its operation, the hash of its params and the
-    #: id of its own recorded target (the request's target when the parent
-    #: records none). ``None`` when the run re-enters no parent.
-    parent: tuple[str, str, str | None] | None = None
+    #: its check value matched): its operation, the hash of its params, and
+    #: the id and the hash of its own recorded target. ``None`` when the run
+    #: re-enters no parent.
+    parent: tuple[str, str, str | None, str | None] | None = None
     #: Holds ``True`` once the approved call itself went ahead in this run (:func:`_claim`).
     spent: list[bool] = field(default_factory=list, compare=False, repr=False)
 
@@ -205,12 +212,12 @@ class RightsRefusal:
 _approved_run_var: ContextVar[ApprovedRun | None] = ContextVar("approved_run", default=None)
 
 
-def _parent_target_id(request: ApprovalRequest, parent: dict[str, Any]) -> str | None:
-    """The id of the parent's own recorded target; the request's target when it records none."""
-    if "target" not in parent:
-        return str(request.target_id) if request.target_id is not None else None
-    record = parent["target"]
-    return str(record["id"]) if isinstance(record, dict) and record.get("id") else None
+def _parent_target(parent: dict[str, Any]) -> tuple[str | None, str | None]:
+    """The id and the hash of the parent's own recorded target; ``(None, None)`` for none."""
+    record = parent.get("target")
+    if not parent_target_record_ok(record) or record is None:
+        return None, None
+    return str(record["id"]), str(record["hash"])
 
 
 def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) -> ApprovedRun:
@@ -223,11 +230,7 @@ def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) ->
     if isinstance(parent, dict):
         parent_op, parent_params = parent.get("op_id"), parent.get("params")
         if isinstance(parent_op, str) and isinstance(parent_params, dict):
-            reentered = (
-                parent_op,
-                compute_params_hash(parent_params),
-                _parent_target_id(request, parent),
-            )
+            reentered = (parent_op, compute_params_hash(parent_params), *_parent_target(parent))
     listed = (request.proposed_effect or {}).get(CARD_STEPS_KEY)
     # The row's level at the request: the check compares it with the row's level now.
     return ApprovedRun(
@@ -242,6 +245,7 @@ def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) ->
         params_hash=request.params_hash,
         connector_id=request.connector_id,
         target_id=str(request.target_id) if request.target_id is not None else None,
+        target_hash=request.target_hash,
         approver_level=approval_risk_level(request),
         card_steps=(
             frozenset((str(pair[0]), str(pair[1])) for pair in listed)
@@ -419,7 +423,7 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
         return None if call.approved_call else Stop(NO_APPROVAL_OF_THE_RUN, _NO_APPROVAL_TEXT)
     if not _card_has_levels(run):
         return Stop(CARD_HAS_NO_LEVEL, "the approval card has no level, so it covers no call")
-    exact = _is_the_call(run, call, run.op_id, run.params_hash, run.target_id)
+    exact = _is_the_call(run, call, run.op_id, run.params_hash, run.target_id, run.target_hash)
     if call.approved_call and not exact:
         return Stop(NOT_THE_APPROVED_CALL, "the call is not the one the person approved")
     listed = run.card_steps is not None and (call.connector_id, call.op_id) in run.card_steps
@@ -443,14 +447,26 @@ def _is_the_call(
     op_id: str,
     params_hash: str | None,
     approved_target_id: str | None,
+    approved_target_hash: str | None,
 ) -> bool:
-    """True when *call* is *op_id* with the params of *params_hash*, on *approved_target_id*."""
+    """True when *call* is *op_id* with the params of *params_hash*, on its recorded target.
+
+    The target must have *approved_target_id* and, when the record holds
+    one, the hash *approved_target_hash*: the same connection settings and
+    the same host as the call that waited (the one rule of a target record,
+    :mod:`~meho_backplane.operations.approval_resume_checks`). Another host
+    on the same target is not the call.
+    """
     from meho_backplane.operations._validate import params_hash_matches
 
     target_id = getattr(call.target, "id", None)  # as the request stores it: a UUID, else none
     if (call.op_id, call.connector_id) != (op_id, run.connector_id):
         return False
     if (str(target_id) if isinstance(target_id, uuid.UUID) else None) != approved_target_id:
+        return False
+    if approved_target_hash is not None and (
+        call.target is None or target_hash_of(call.target) != approved_target_hash
+    ):
         return False
     return params_hash is not None and params_hash_matches(call.params, params_hash)
 

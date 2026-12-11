@@ -37,7 +37,12 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequestStatus, AuditEventClass, AuditLog
+from meho_backplane.db.models import (
+    ApprovalRequest,
+    ApprovalRequestStatus,
+    AuditEventClass,
+    AuditLog,
+)
 from meho_backplane.main import app
 from meho_backplane.operations._audit import work_ref_var
 from meho_backplane.operations._errors import result_connector_auth_failed
@@ -493,6 +498,39 @@ async def test_rerun_after_a_meho_update_is_refused(
 
     assert exc_info.value.reason is RerunRefusal.RELEASE_CHANGED
     await _assert_refused_and_nothing_ran(request_id, fake_dispatch, "release_changed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("release_id", "reason"),
+    [("a" * 40, RerunRefusal.RELEASE_CHANGED), (None, RerunRefusal.TARGET_NOT_RECORDED)],
+    ids=["older-release", "this-release"],
+)
+async def test_rerun_of_a_card_with_no_target_record(
+    fake_dispatch: _FakeDispatch,
+    monkeypatch: pytest.MonkeyPatch,
+    release_id: str | None,
+    reason: RerunRefusal,
+) -> None:
+    """An older request answers its release first; one of this release, the missing record."""
+    request_id = await _park_failed(release_id=release_id)
+    async with get_sessionmaker()() as s:
+        row = await s.get(ApprovalRequest, request_id)
+        assert row is not None
+        row.proposed_effect = {
+            k: v for k, v in (row.proposed_effect or {}).items() if k != "call_target"
+        }
+        await s.commit()
+    if release_id is not None:
+        monkeypatch.setenv("GIT_SHA", "b" * 40)
+
+    with pytest.raises(RerunNeedsNewApprovalError) as exc_info:
+        await rerun_failed_request(operator=_operator(), request_id=request_id)
+
+    assert exc_info.value.reason is reason
+    await _assert_refused_and_nothing_ran(request_id, fake_dispatch, reason.value)
+    (audit,) = await _rerun_rows(request_id)
+    assert audit.status_code == 409
 
 
 @pytest.mark.asyncio

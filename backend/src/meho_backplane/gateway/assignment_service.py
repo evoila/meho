@@ -64,6 +64,7 @@ from meho_backplane.runner import wire
 from meho_backplane.runner.package_set import local_package_set, package_set_mismatch_message
 from meho_backplane.runner.satellite_tier import SatelliteMintTier, classify_satellite_tier
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.host_name import TARGET_HOST_INVALID, is_plain_host_name
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -413,6 +414,14 @@ async def _materialize_sensor(
     """
     target: TargetORM | None = None
     target_name = _sensor_target_name(sensor)
+    # The same host rule as a central check run: a per-call host that is not
+    # a plain host name never reaches a runner.
+    if isinstance(sensor.target, dict) and not is_plain_host_name(sensor.target.get("fqdn")):
+        dropped[sensor.id] = TARGET_HOST_INVALID
+        _log.warning(
+            "assignment_item_dropped", reason=TARGET_HOST_INVALID, sensor_id=str(sensor.id)
+        )
+        return None
     if sensor.target is not None:
         if target_name is None:
             dropped[sensor.id] = "sensor_target_unreadable"

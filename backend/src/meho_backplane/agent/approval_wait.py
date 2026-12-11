@@ -532,6 +532,7 @@ async def _resume_approved_or_already_resumed(
     from meho_backplane.operations.approval_handoff import consume as consume_handoff
     from meho_backplane.operations.approval_handoff import discard as discard_handoff
     from meho_backplane.operations.approval_queue import (
+        RunTargets,
         claim_resume,
         get_request,
         persist_resume_result,
@@ -597,8 +598,9 @@ async def _resume_approved_or_already_resumed(
     # like the release refusal above, so the request never runs later. A
     # lost claim returns what the claim winner stored: its own refusal, or
     # the result of its run.
-    resolved_target, target_refusal = await refuse_resume_if_target_changed(operator, request)
-    if target_refusal is not None:
+    targets = await refuse_resume_if_target_changed(operator, request)
+    if not isinstance(targets, RunTargets):
+        target_refusal = targets
         if target_refusal.status == "already_resumed":
             return await _lost_claim_envelope(
                 operator=operator,
@@ -620,7 +622,7 @@ async def _resume_approved_or_already_resumed(
     # The target carries the host the request recorded. A per-call ``fqdn``
     # in the agent's call that is not that host is refused.
     host_refusal = await refuse_resume_if_call_host_differs(
-        operator, request, resolved_target, call_arguments.get("target")
+        operator, request, targets.run, call_arguments.get("target")
     )
     if host_refusal is not None:
         if host_refusal.status == "already_resumed":
@@ -670,7 +672,7 @@ async def _resume_approved_or_already_resumed(
         return parent_refusal.model_dump(mode="json")
 
     preview_refusal = await refuse_resume_if_preview_changed(
-        operator, request, resolved_target, call_arguments.get("params") or {}
+        operator, request, targets.own, call_arguments.get("params") or {}
     )
     if preview_refusal is not None:
         return preview_refusal.model_dump(mode="json")
@@ -682,7 +684,7 @@ async def _resume_approved_or_already_resumed(
         request=request,
         call_arguments=call_arguments,
         resume_parent=resume_parent,
-        resolved_target=resolved_target,
+        resolved_target=targets.run,
     )
     # #3486: store the outcome, as the operator resume does, so the list and
     # show views move the request from ``started`` to ``executed`` or

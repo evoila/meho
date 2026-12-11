@@ -144,6 +144,7 @@ from meho_backplane.operations.addon_orchestration import (
     bound_parent_linkage,
     resolve_or_open_orchestration_run,
 )
+from meho_backplane.operations.approval_resume_checks import apply_recorded_host
 from meho_backplane.operations.delivery_budget import (
     bound_complete_response,
     refuse_undeliverable_receipt,
@@ -1886,9 +1887,10 @@ def apply_target_fqdn_override(resolved_target: Any, target_arg: Any) -> None:
     """
     if resolved_target is None or not isinstance(target_arg, dict):
         return
-    fqdn_override = target_arg.get("fqdn")
-    if isinstance(fqdn_override, str) and fqdn_override:
-        resolved_target.fqdn = fqdn_override
+    # The target remembers that the call named this host, also when it is
+    # the stored one, so a request records it (the one rule of a target
+    # record in :mod:`~meho_backplane.operations.approval_resume_checks`).
+    apply_recorded_host(resolved_target, target_arg.get("fqdn"))
 
 
 async def _call_operation_impl(

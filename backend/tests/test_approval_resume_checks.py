@@ -45,8 +45,10 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_handoff import ApprovalExecutionPayload
 from meho_backplane.operations.approval_queue import (
+    IdempotencyKeyConflictError,
     claim_resume,
     create_pending_request,
+    rehydrate_run_target,
     resume_dispatch_after_approval,
 )
 from meho_backplane.operations.approval_resume_checks import (
@@ -127,6 +129,14 @@ async def _update_target(target_id: uuid.UUID, **fields: Any) -> None:
         await s.commit()
 
 
+def _named(target: SimpleNamespace, fqdn: str | None) -> SimpleNamespace:
+    """*target* as the name lookup gives it when the call named *fqdn* (none for ``None``)."""
+    from meho_backplane.operations.approval_resume_checks import apply_recorded_host
+
+    apply_recorded_host(target, fqdn)
+    return target
+
+
 async def _park_approved(
     target_id: uuid.UUID | None,
     *,
@@ -139,7 +149,9 @@ async def _park_approved(
 
     The queue gets an in-memory target that may carry a per-call *fqdn*.
     """
-    target = SimpleNamespace(id=target_id, fqdn=fqdn) if target_id is not None else None
+    target = (
+        _named(SimpleNamespace(id=target_id, fqdn=fqdn), fqdn) if target_id is not None else None
+    )
     params = dict(_PARAMS) if params is None else params
     async with get_sessionmaker()() as s:
         request = await create_pending_request(
@@ -294,6 +306,63 @@ async def test_request_records_the_per_call_host_in_its_hash_and_on_its_card() -
         values = {f: getattr(stored, f) for f in TARGET_HASH_FIELDS}
     assert request.target_hash == compute_target_hash({**values, "fqdn": "per-call.invalid"})
     assert (request.proposed_effect or {})["call_target"] == {"fqdn": "per-call.invalid"}
+
+
+async def test_request_records_a_named_host_that_is_the_stored_one() -> None:
+    target_id = await _persist_target("vc-own-host")
+    await _update_target(target_id, fqdn="own.invalid")
+
+    request = await _park_approved(target_id, fqdn="own.invalid")
+
+    assert (request.proposed_effect or {})["call_target"] == {"fqdn": "own.invalid"}
+
+
+async def _keyed_park(target_id: uuid.UUID, fqdn: str | None) -> ApprovalRequest:
+    async with get_sessionmaker()() as s:
+        request = await create_pending_request(
+            s,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=_named(SimpleNamespace(id=target_id, fqdn=fqdn), fqdn),
+            params=dict(_PARAMS),
+            params_hash=compute_params_hash(dict(_PARAMS)),
+            idempotency_key="same-key",
+        )
+        await s.commit()
+    return request
+
+
+async def test_a_retry_key_gives_back_a_request_only_for_the_same_host() -> None:
+    target_id = await _persist_target("vc-retry-host")
+    first = await _keyed_park(target_id, "one.invalid")
+
+    again = await _keyed_park(target_id, "one.invalid")
+    assert again.id == first.id
+    with pytest.raises(IdempotencyKeyConflictError):
+        await _keyed_park(target_id, "two.invalid")
+    with pytest.raises(IdempotencyKeyConflictError):
+        await _keyed_park(target_id, None)
+
+
+@pytest.mark.parametrize(
+    "record",
+    [{}, {"fqdn": 5}, {"fqdn": ""}, {"fqdn": None, "extra": 1}, None, "one.invalid"],
+)
+async def test_a_record_of_the_wrong_shape_does_not_run(record: Any) -> None:
+    target_id = await _persist_target("vc-bad-record")
+    request = await _park_approved(target_id)
+    async with get_sessionmaker()() as s:
+        row = await s.get(ApprovalRequest, request.id)
+        assert row is not None
+        row.proposed_effect = {**(row.proposed_effect or {}), "call_target": record}
+        await s.commit()
+        await s.refresh(row)
+
+    targets, refusal = await rehydrate_run_target(_operator(), row)
+
+    assert targets is None
+    assert refusal is not None and refusal.extras["error_code"] == "target_not_recorded"
 
 
 async def test_request_without_target_stores_no_hash() -> None:

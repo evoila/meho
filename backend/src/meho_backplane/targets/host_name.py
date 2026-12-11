@@ -37,17 +37,21 @@ def is_plain_host_name(value: Any) -> bool:
     """True for no per-call host, and for a plain host name or an IP address.
 
     A plain host name is dot-separated labels of letters, digits and hyphens
-    (an IPv4 address is one); an IPv6 address is allowed in brackets. A
-    port, a user or password part, a path or a query is refused; the port of
-    a target is on its record.
+    (an IPv4 address is one); an IPv6 address is allowed in brackets, with
+    no scope suffix. A port, a user or password part, a path or a query is
+    refused; the port of a target is on its record.
     """
     if value is None:
         return True
     if not isinstance(value, str) or not value or len(value) > 253:
         return False
     if value.startswith("[") and value.endswith("]"):
+        inner = value[1:-1]
+        # A scope suffix (``%eth0``) may hold any text, so it is refused.
+        if "%" in inner:
+            return False
         try:
-            ipaddress.IPv6Address(value[1:-1])
+            ipaddress.IPv6Address(inner)
         except ValueError:
             return False
         return True

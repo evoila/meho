@@ -48,7 +48,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -246,13 +245,8 @@ async def test_create_allows_names_that_only_look_like_a_delete(op_id: str) -> N
 
 
 @pytest.mark.asyncio
-async def test_create_refuses_vendor_delete_action_name_without_pattern_setting(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The action-name sign does not depend on SERVICE_GRANT_DELETE_SHAPED_PATTERNS."""
-    monkeypatch.setenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", "acme.custom.nuke")
-    get_settings.cache_clear()
-    assert get_settings().service_grant_delete_shaped_patterns == ("acme.custom.nuke",)
+async def test_create_refuses_vendor_delete_action_name_that_no_pattern_lists() -> None:
+    """The action-name sign works without a list of delete names."""
     svc = ServicePrincipalGrantService()
     with pytest.raises(GrantValidationError) as exc:
         await svc.create(

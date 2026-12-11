@@ -601,8 +601,6 @@ async def _grant_or_run_approval(
         descriptor=descriptor,
         target=target,
         connector_id=connector_id,
-        preview_hash=preview_hash,
-        params=params,
         record=not decide_only,
     )
     if grant_id is not None and not decide_only:

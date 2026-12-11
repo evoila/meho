@@ -276,6 +276,7 @@ from meho_backplane.operations.stored_answer_retention import (
 )
 from meho_backplane.operations.stored_credential_values import clear_stored_credential_values
 from meho_backplane.operations.unpriced_model import warn_if_model_unpriced
+from meho_backplane.removed_variables import check_removed_variables
 from meho_backplane.request_body_limit import RequestBodyLimitMiddleware
 from meho_backplane.request_usage.retention import (
     start_request_usage_retention_sweeper,
@@ -286,7 +287,6 @@ from meho_backplane.retrieval.embedding_state import (
     check_embedding_model_at_start,
     embedding_model_probe,
 )
-from meho_backplane.sandbox_mode import assert_sandbox_mode_consistent
 from meho_backplane.scheduler import start_scheduler, stop_scheduler
 from meho_backplane.session_store.config import load_config as load_session_store_config
 from meho_backplane.session_store.retention import (
@@ -574,13 +574,10 @@ async def _run_lifespan_startup() -> None:
     # Eager engine construction (G2.3-T2 #258); validates ``DATABASE_URL``
     # at startup so first-request latency doesn't absorb the pool build.
     get_engine()
-    # Sandbox mode (#4622): check the two settings against the host name,
-    # then store or check the mode in the database, before MEHO serves a
-    # request or starts a background task. A wrong setting or a stored
-    # mode that differs from the setting refuses the start with a plain
-    # message. The first database step of the boot, so a mismatch is
-    # found before any other work writes to the database.
-    await assert_sandbox_mode_consistent(get_settings())
+    # Install variables MEHO no longer reads: one warning for each that is
+    # still set. Three of them stop the start while they are set to a true
+    # value, before MEHO serves a request or starts a background task.
+    check_removed_variables()
     # Test mode (YOLO_MODE): refuse an empty robot login, and with test mode
     # on write one audit row and one warning line. Nothing is stored.
     await start_yolo_mode(get_settings())

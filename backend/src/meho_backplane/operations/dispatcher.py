@@ -452,7 +452,6 @@ from meho_backplane.operations._preview import (
     build_permission_preflight,
     build_proposed_effect,
     describe_preview_provenance,
-    grant_preview_var,
     has_blast_radius_preview,
 )
 from meho_backplane.operations._preview_steps import agent_acts as _agent_acts
@@ -549,7 +548,6 @@ from meho_backplane.operations.op_class_of import (
     note_ran_op_class,
     write_note_op_class,
 )
-from meho_backplane.operations.op_policy import approval_classification
 from meho_backplane.operations.reducer import (
     SECRET_REVEAL_CONTEXT_KEY,
     PassThroughReducer,
@@ -3861,10 +3859,6 @@ async def _build_proposed_effect(
         # ``op_class`` / ``preview`` / fail-soft-marker envelope built by
         # :func:`build_proposed_effect` itself unchanged.
         base["safety_level"] = descriptor.safety_level
-        # #6041: the category, labels and classification rule, so an
-        # approver sees at once what kind of change waits. Nothing while
-        # the POLICY_CLASSIFICATION switch is off.
-        base.update(approval_classification(descriptor))
         # #3980: a person's ``caution`` call that waits only because it came
         # with a token says so on the request. The same person may then
         # approve it with a click in the web interface. Not in the re-run of
@@ -3877,10 +3871,6 @@ async def _build_proposed_effect(
         # The approval card says in one line why a credential call waits.
         if descriptor_credential_waits(descriptor):
             base["credential_wait"] = descriptor_credential_card_line(descriptor)
-        # With CUSTOM_POLICY on: why a call whose params delete something waits.
-        delete_reason = getattr(descriptor, "delete_call_reason", None)
-        if delete_reason is not None:
-            base["delete_wait"] = delete_reason
         # #3197: promote a destructive op's blast-radius block (object
         # identity, enumerated child objects, irreversibility class) from the
         # builder's ``preview`` sub-dict to the top level of the envelope, so
@@ -4065,53 +4055,6 @@ async def _destructive_binding_refusal(
             reason = _no_preview_text(op_id)
         return result_blast_radius_required(op_id, reason, duration_ms)
     return None
-
-
-async def destructive_binding_evidence(
-    *,
-    op_id: str,
-    connector_id: str,
-    operator: Operator,
-    descriptor: EndpointDescriptor,
-    target: Any,
-    params: dict[str, Any],
-    preview_hash: str,
-) -> dict[str, Any] | None:
-    """Run the destructive binding checks for a delete-grant use (#4622).
-
-    The same two checks the park path runs
-    (:func:`_destructive_binding_refusal`): the preview hash must match the
-    hash of a fresh server-side preview of the identical call, and the
-    proposed effect must carry a valid blast radius. Returns the evidence
-    the grant-use audit row stores (``preview_hash`` and ``blast_radius``)
-    when both pass, else ``None``. The caller then parks the call, and the
-    park path returns the exact refusal (``preview_hash_mismatch``,
-    ``blast_radius_required``), so a refused call writes no grant-use row.
-    """
-    proposed_effect = await _build_proposed_effect(
-        op_id=op_id,
-        connector_id=connector_id,
-        descriptor=descriptor,
-        operator=operator,
-        target=target,
-        params=params,
-    )
-    refusal = await _destructive_binding_refusal(
-        op_id=op_id,
-        connector_id=connector_id,
-        operator=operator,
-        target=target,
-        params=params,
-        preview_hash=preview_hash,
-        proposed_effect=proposed_effect,
-        duration_ms=0.0,
-    )
-    if refusal is not None or proposed_effect is None:
-        return None
-    blast_radius = proposed_effect[BLAST_RADIUS_KEY]
-    # The handler compares the object it reads right before the delete with this preview.
-    grant_preview_var.set((op_id, {BLAST_RADIUS_KEY: blast_radius}))
-    return {"preview_hash": preview_hash, BLAST_RADIUS_KEY: blast_radius}
 
 
 def _preflight_denied_refusal(
@@ -4440,9 +4383,7 @@ async def _handle_needs_approval(
                 # to the caller who started the run, like a step of the step
                 # gate. ``None`` outside such a run.
                 requester=resume_requester_var.get(),
-                category=descriptor.policy_category,
                 wait_reason=wait_reason,
-                install_category=descriptor.policy_install_category,
                 op_class=descriptor_op_class(descriptor),
             )
             await session.commit()
@@ -5049,8 +4990,6 @@ async def _dispatch_now(
     # (``composite.enforce_subop_policy``). A child dispatch inherits it and
     # reads it after its policy gate below.
     _approved_run_token = approved_run_var.set(True) if _approved else None
-    # The fresh preview that clears a delete grant belongs to this dispatch only.
-    _grant_preview_token = grant_preview_var.set(None)
     # #5211: ``audit_*`` keys the handler binds belong to this dispatch's
     # row only; the ``finally`` puts the caller's keys back.
     _audit_extras = snapshot_audit_extras()
@@ -5071,9 +5010,6 @@ async def _dispatch_now(
             # G11.2-T3: async, three-state verdict (auto-execute / needs-approval
             # / deny). The call site signature is unchanged; the function now
             # awaits a DB read to load the principal's AgentPermission rows.
-            # #4622: the preview hash and the params reach the gate so a
-            # delete grant (sandbox mode) can check the binding before it
-            # records the grant use. Every other path ignores them.
             # In a run after a person's approval, a child call is judged as the
             # one who asked for the run, whoever pressed the button.
             child = composite_depth_var.get() != COMPOSITE_DEPTH_TOP_LEVEL
@@ -5096,7 +5032,7 @@ async def _dispatch_now(
                         preview_hash=preview_hash,
                         params=params,
                     )
-            # Only while POLICY_ENGINE_SHADOW is on; marked as not deciding.
+            # The rule the gate kept for this call.
             kept_rule = take_rule()
             policy_rule_var.set(kept_rule)
             # The level in force the gate decided with; the approval card stores it.
@@ -5160,7 +5096,7 @@ async def _dispatch_now(
             policy_decision_var.set(
                 verdict.value if known_verdict else PermissionVerdict.DENY.value
             )
-            # With CUSTOM_POLICY on, the rule that decided this verdict.
+            # The rule that decided this verdict.
             policy_rule_var.set(row_rule(kept_rule, verdict))
             if verdict == PermissionVerdict.DENY:
                 duration_ms = _elapsed_ms(started)
@@ -5474,7 +5410,6 @@ async def _dispatch_now(
     finally:
         policy_decision_var.reset(_verdict_token)
         reveal_secret_var.reset(_reveal_token)
-        grant_preview_var.reset(_grant_preview_token)
         if _approved_run_token is not None:
             approved_run_var.reset(_approved_run_token)
         restore_audit_extras(_audit_extras)

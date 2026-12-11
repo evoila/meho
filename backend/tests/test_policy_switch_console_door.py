@@ -30,7 +30,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog, TenantPolicy
 from meho_backplane.policy.document import document_of, parse_policy_file
 from meho_backplane.policy.service import build_plan
-from meho_backplane.settings import get_settings
 from tests import test_ui_operations as ui
 from tests.test_ui_operations import _bff_env, _wait_for_the_answer  # noqa: F401
 
@@ -87,11 +86,7 @@ async def _state() -> tuple[list[ApprovalRequest], list[TenantPolicy], list[Audi
 
 
 @pytest.mark.parametrize("with_rule", [False, True], ids=["no-operation-rule", "operation-rule"])
-def test_an_admins_own_policy_import_in_the_console_waits(
-    monkeypatch: pytest.MonkeyPatch, with_rule: bool
-) -> None:
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
+def test_an_admins_own_policy_import_in_the_console_waits(with_rule: bool) -> None:
     ui._seed_tenant(ui._TENANT_A, "acme")
     params = asyncio.run(_set_up(with_rule=with_rule))
     client, mock, csrf = ui._client_with_role_and_csrf(

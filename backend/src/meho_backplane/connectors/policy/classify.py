@@ -4,9 +4,12 @@
 """The ``policy.classify`` operation: change one classification entry of a tenant.
 
 A classification entry gives connectors, operation groups or operations
-(matched by pattern) a category, labels or the "always wait" mark. A
-category decides who may approve, so every such change is a change of
-rights:
+(matched by pattern) a category or labels. An entry can also hold the
+"always wait" mark of an older release: it decides nothing, a new one is
+refused, and this operation can take it off. A category and labels are
+stored as data: who may approve a call comes from the one approve rule and
+the entries under ``approvals`` of the policy file. MEHO treats every such
+change as a change of rights:
 
 * every call waits, also an admin's own call in the web console: the
   operation is ``dangerous`` and always waits
@@ -56,7 +59,11 @@ from meho_backplane.policy.bulk import (
     preview_classification_edit,
 )
 from meho_backplane.policy.classification import has_wildcard
-from meho_backplane.policy.store import ClassificationEdit, set_classification
+from meho_backplane.policy.store import (
+    ALWAYS_WAIT_FIELD_TEXT,
+    ClassificationEdit,
+    set_classification,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -161,14 +168,7 @@ PARAMETER_SCHEMA: Final[dict[str, Any]] = {
                 "description": "The value of one label.",
             },
         },
-        "always_wait": {
-            "type": "boolean",
-            "description": (
-                "true: every call of a matched operation waits for approval. false: back "
-                "to the operation's own value, never below it. false is refused when the "
-                "install's policy makes a matched operation always wait."
-            ),
-        },
+        "always_wait": {"type": "boolean", "description": ALWAYS_WAIT_FIELD_TEXT},
     },
     "examples": [
         {
@@ -176,7 +176,7 @@ PARAMETER_SCHEMA: Final[dict[str, Any]] = {
             "category": "network",
             "labels": {"team": "<team-name>"},
         },
-        {"match": {"op": "<op-id-pattern>"}, "always_wait": True},
+        {"match": {"op": "<op-id-pattern>"}, "category": "storage"},
     ],
 }
 
@@ -199,23 +199,29 @@ RESPONSE_SCHEMA: Final[dict[str, Any]] = {
 
 GROUP_KEY = "policy"
 GROUP_WHEN_TO_USE = (
-    "Change how MEHO classifies operations for your tenant: the category, free "
-    "labels and the always-wait mark of connectors, operation groups and operations. "
-    "A category decides who may approve, so every change here is a change of rights: "
+    "Change how MEHO classifies operations for your tenant: the category and free "
+    "labels of connectors, operation groups and operations. "
+    "A category and labels are stored as data: who may approve a call comes from the "
+    "one approve rule and the entries under approvals of the policy file. "
+    "MEHO treats every change here as a change of rights: "
     "a call with a token waits until a tenant admin approves it in the web console. "
     "Run the dry run first."
 )
 
 _DESCRIPTION = (
-    "Set the category, labels or always-wait mark of one classification entry of "
+    "Set the category or labels of one classification entry of "
     "your tenant, matched by connector, group or operation pattern. A change of "
-    "rights: a call with a token waits until a tenant admin approves it in the web console."
+    "rights: a call with a token waits until a tenant admin approves it in the web console. "
+    "It makes no call wait."
 )
 
 _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
     "when_to_call": (
         "A tenant admin wants connectors, groups or operations in a category (for "
-        "example network), wants labels on them, or wants them to always wait."
+        "example network) or wants labels on them. Do not call it to make an "
+        "operation wait: a category, labels and the stored always-wait mark decide "
+        "nothing. For that, name the operation in the part approvals.operations of "
+        "the policy file, or raise its level."
     ),
     "preconditions": (
         "Needs the tenant_admin role. A call with a token waits for approval: a tenant "
@@ -356,7 +362,7 @@ async def register_policy_classify_operation(
         handler=policy_classify,
         group_key=GROUP_KEY,
         when_to_use=GROUP_WHEN_TO_USE,
-        summary="Set the category, labels or always-wait mark of a classification entry.",
+        summary="Set the category or labels of a classification entry.",
         description=_DESCRIPTION,
         parameter_schema=PARAMETER_SCHEMA,
         response_schema=RESPONSE_SCHEMA,

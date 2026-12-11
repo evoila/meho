@@ -298,7 +298,6 @@ _REASONS = (
     "no_approval_access",
     "not_a_person",
     "not_pending",
-    "not_routed",
 )
 
 

@@ -13,9 +13,8 @@ dispatch and approval code against a respx-mocked Robot and prove:
   lowered the approval flag by hand in between;
 * curation switches on only the two membership ops (with their agent
   guidance); the rename and cancel ops stay off;
-* a human waits; the requester cannot approve, not even with
-  ``APPROVAL_ALLOW_SELF_APPROVAL=true``; an agent without permission is
-  refused; a service login waits; a standing grant for either membership op
+* a human waits; the requester cannot approve; an agent without
+  permission is refused; a service login waits; a standing grant for either membership op
   is refused;
 * a parked change approved and resumed twice sends exactly one request to
   Robot, and the second resume returns ``already_resumed``;
@@ -96,7 +95,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("APPROVAL_ALLOW_SELF_APPROVAL", raising=False)
     get_settings.cache_clear()
     register_robot_connector()
     yield

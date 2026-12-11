@@ -3,9 +3,9 @@
 
 """Who sees what in ``POST /api/v1/policy/explain``, and what a what-if question reads.
 
-* Only a tenant admin or a platform admin sees the entries of the policy
-  and their places. An operator and an agent get the answer, the reason,
-  the risk level and who may approve.
+* No caller sees classification entries of the policy: no call reads
+  them. An operator and an agent get the answer, the reason, the risk
+  level and who may approve.
 * The made-up login of a what-if question: no grant can name it, and the
   question never reads the grants of the real caller or of a hosted agent
   that acts for the caller.
@@ -78,12 +78,6 @@ _INSTALL_POLICY: dict[str, Any] = {
     ],
     "routing": [{"match": {"category": "compute"}, "approvers": ["Admins"]}],
 }
-
-
-def _switches(monkeypatch: pytest.MonkeyPatch, *names: str) -> None:
-    for name in names:
-        monkeypatch.setenv(name, "true")
-    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -170,12 +164,9 @@ _BY_THE_APPROVE_RULE: dict[str, Any] = {
 
 
 @pytest.mark.asyncio
-async def test_only_an_admin_sees_the_policy_entries(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+async def test_no_caller_sees_classification_entries(
+    client: TestClient, embedding: AsyncMock
 ) -> None:
-    _switches(
-        monkeypatch, "POLICY_ENGINE_SHADOW", "POLICY_CLASSIFICATION", "POLICY_APPROVER_ROUTING"
-    )
     await _setup(embedding)
     await _store_policy(_INSTALL_POLICY)
     key = make_rsa_keypair("kid-explacc-see")
@@ -188,11 +179,9 @@ async def test_only_an_admin_sees_the_policy_entries(
             _token(key, sub="agent-a", tenant_role="operator", principal_kind="agent"),
             **_me(_CAUTION),
         )
-    assert admin["classification"]["category"] == "compute", admin
-    assert admin["classification"]["labels"] == {"team": "blue"}
-    assert [entry["path"] for entry in admin["classification"]["entries"]] == [
-        "install:classifications[0]"
-    ]
+    assert admin["classification"]["category"] is None, admin
+    assert admin["classification"]["labels"] == {}
+    assert _paths(admin) == []
     for resp in (operator, agent):
         assert resp.status_code == 200, resp.text
         body = resp.json()
@@ -307,15 +296,12 @@ async def _waiting_request(embedding: AsyncMock) -> str:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("routing", [False, True])
 async def test_a_request_shows_the_roles_the_approve_check_uses(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, routing: bool
+    client: TestClient, embedding: AsyncMock
 ) -> None:
     """The request holds stored group kinds (only Admins). They change nothing."""
     request_id = await _waiting_request(embedding)
-    if routing:
-        _switches(monkeypatch, "POLICY_APPROVER_ROUTING")
-    key = make_rsa_keypair(f"kid-explacc-request-{routing}")
+    key = make_rsa_keypair("kid-explacc-request")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         body = _ask(client, _token(key), request_id=request_id).json()
@@ -331,9 +317,8 @@ _BAD_ROUTING: dict[str, Any] = {"policy": "v1", "routing": "everyone"}
 
 @pytest.mark.asyncio
 async def test_a_stored_routing_that_is_not_valid_does_not_stop_explain(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, embedding: AsyncMock
 ) -> None:
-    _switches(monkeypatch, "POLICY_APPROVER_ROUTING")
     await _setup(embedding)
     await _store_policy(_BAD_ROUTING, _TENANT)
     key = make_rsa_keypair("kid-explacc-badroute")
@@ -347,10 +332,9 @@ async def test_a_stored_routing_that_is_not_valid_does_not_stop_explain(
 
 @pytest.mark.asyncio
 async def test_a_request_with_an_install_routing_that_is_not_valid_names_its_approvers(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, embedding: AsyncMock
 ) -> None:
     request_id = await _waiting_request(embedding)
-    _switches(monkeypatch, "POLICY_APPROVER_ROUTING")
     await _store_policy(_BAD_ROUTING, None)
     key = make_rsa_keypair("kid-explacc-request-badroute")
     with respx.mock as r:

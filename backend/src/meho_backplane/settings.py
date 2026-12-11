@@ -41,7 +41,6 @@ from uuid import UUID
 from pydantic import BaseModel, Field, HttpUrl, SecretStr, ValidationInfo, field_validator
 from pydantic.config import JsonDict
 
-from meho_backplane.delete_names import DELETE_SHAPED_OP_ID_PATTERNS
 from meho_backplane.mcp_profile_config import ConnectorProfile, parse_connector_profiles
 from meho_backplane.retrieval.embedding import (
     BAKED_MODEL_CACHE_DIR,
@@ -137,35 +136,6 @@ def parse_bool_env(value: str | None) -> bool:
     if value is None:
         return False
     return value.strip().lower() in _TRUTHY_ENV_VALUES
-
-
-#: Default delete-shaped op-id patterns a service-principal standing grant
-#: may never cover (#3151). The delete signs live in
-#: :mod:`meho_backplane.delete_names` so the contract check and the grant
-#: check read the same signs. ``POST:/vswitch/*`` (#3973) adds the Hetzner
-#: Robot vSwitch writes sent as POST (add servers, rename or change the
-#: VLAN): each changes a private network that several servers share, so it
-#: always waits for a human, like a delete. Overridable via
-#: ``SERVICE_GRANT_DELETE_SHAPED_PATTERNS`` (comma-separated); with
-#: ``CUSTOM_POLICY`` on, that setting only adds to these patterns.
-_DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS: tuple[str, ...] = (
-    *DELETE_SHAPED_OP_ID_PATTERNS,
-    "POST:/vswitch/*",
-)
-
-
-def _parse_service_grant_delete_shaped_patterns(raw: str, *, only_add: bool) -> tuple[str, ...]:
-    """Parse the comma-separated override, falling back to the default set.
-
-    An empty / whitespace-only value keeps the built-in default patterns so
-    the delete-shaped guardrail never silently disappears on a blank env var.
-    With *only_add* (the ``CUSTOM_POLICY`` switch on) the listed patterns
-    only add to the built-in ones: a built-in delete name is never removed.
-    """
-    parts = tuple(chunk.strip() for chunk in raw.split(",") if chunk.strip())
-    if only_add:
-        return tuple(dict.fromkeys((*_DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS, *parts)))
-    return parts or _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
 
 
 #: The five MEHO login groups (``docs/decisions/login-role-groups.md``).
@@ -407,14 +377,8 @@ class Settings(BaseModel):
         group paths. Upper and lower case do not count either:
         ``meho-operators`` is the same group as ``MEHO-Operators``.
         Override with ``JWT_ROLE_GROUPS`` (comma-separated) when a site
-        renames the groups; a blank value keeps the default. With
-        ``POLICY_APPROVER_ROUTING`` on, these groups are also the shipped
-        bindings of a tenant without stored bindings
-        (:func:`~meho_backplane.policy.bindings.shipped_bindings`): each
-        group, by its top-level full path, gets the group kind its name
-        ends with. A renamed group must end with its kind
-        (``Corp-Operators``); a name that ends with no kind gets no
-        shipped binding.
+        renames the groups; a blank value keeps the default. A renamed
+        group must end with its kind (``Corp-Operators``).
     jwt_principal_kind_claim_name:
         Name of the JWT claim that carries the principal-kind
         discriminator (``user`` / ``service`` / ``agent``) added by
@@ -500,10 +464,7 @@ class Settings(BaseModel):
         without a ``meho_tenants`` claim that names this group may still
         approve where a routing entry names the old kind ``SA-Operators``.
         The setting stays until the old group names are removed. A blank
-        value keeps the default. With ``POLICY_APPROVER_ROUTING`` on, this
-        group is also a shipped binding of a tenant without stored
-        bindings: by its top-level full path it gets the kind
-        ``Operators`` (:func:`~meho_backplane.policy.bindings.shipped_bindings`).
+        value keeps the default.
     jwt_runner_id_claim_name:
         Name of the JWT claim that carries a satellite runner principal's
         row UUID (Initiative #2415, #2502). Default ``runner_id`` matches
@@ -1339,25 +1300,6 @@ class Settings(BaseModel):
         Off by default. Turns on spaces (who owns which system inside a
         tenant, :mod:`meho_backplane.spaces`). The tables always exist; with
         this off, nothing in an install changes. Env ``SPACES_ENABLED``.
-    approval_allow_self_approval:
-        Self-approval **emergency break-glass** switch (G11.7-T1 #1401).
-        Default ``False`` (fail-closed): a person who is not an
-        Admin may not approve their own request — requester !=
-        approver is enforced in
-        :func:`~meho_backplane.operations.approval_queue.approve_request`,
-        so a compromised or careless single account cannot both ask for
-        and grant a privileged connector write. Set
-        ``APPROVAL_ALLOW_SELF_APPROVAL=true`` only for a genuine,
-        audited break-glass; it covers only ``safe`` and ``caution``
-        changes, and the self-approval still writes its decision audit
-        row, so the use is forensically visible. This is **not** the
-        single-operator answer — enabling it posture-wide re-opens, for
-        every ``safe`` and ``caution`` op, the single-account
-        request+grant hole #1401 closed. A single operator belongs in the
-        MEHO-Admins group instead; see the "Single-operator
-        tenants" section of ``docs/codebase/approvals.md``. Reject is
-        always allowed regardless of this flag — an operator withdrawing their own
-        pending request is never a privilege escalation.
     fresh_sign_in_max_age_seconds:
         The approval window (#5515): how old a person's sign-in may be
         to approve a waiting change on the command line or REST (#3979).
@@ -1430,22 +1372,6 @@ class Settings(BaseModel):
         (``YOLO_MODE_ROBOT_SUB``): a person-like Keycloak user that a robot
         uses in the web console. MEHO refuses to start when
         :attr:`yolo_mode` is on and this is empty.
-    sandbox_mode:
-        Sandbox mode (#4622, ``docs/decisions/sandbox-mode.md``). Only for
-        an instance that holds disposable test systems. When on, a tenant
-        admin may give a service principal a standing grant that also
-        covers deletes (a delete grant), made in the web console and
-        expiring within 30 days. Default ``False``: every other instance
-        keeps today's rules. Read at boot only, from ``MEHO_SANDBOX_MODE``.
-        The mode is stored in the database at the first start and checked
-        at every start; see :mod:`meho_backplane.sandbox_mode`.
-    sandbox_mode_confirm:
-        The host name that confirms sandbox mode, from
-        ``MEHO_SANDBOX_MODE_CONFIRM``. With the mode on, it must equal the
-        host of the MCP resource URI (the public address of the instance),
-        and one dot-separated part of that host must be exactly
-        ``sandbox``. Otherwise MEHO refuses to start. Ignored when the
-        mode is off.
     openai_api_key:
         Bearer token the OpenAI-compatible backend builder
         (G11.5-T3 #1077) authenticates with. Empty (the default) is
@@ -1768,45 +1694,6 @@ class Settings(BaseModel):
         links. When off, MEHO stores no new link and these answers are the
         same as before. It stays off until model tests show it helps. Env
         ``AUDIT_SESSION_LINKS``.
-    policy_classification:
-        Off by default. When on, each connector, operation group and
-        operation can carry a category, labels and an "always wait" mark,
-        and an operation takes the values of its group and connector
-        (:mod:`meho_backplane.policy.classification`). When off, MEHO reads
-        none of it and every operation keeps today's risk level and
-        approval. Env ``POLICY_CLASSIFICATION``; Helm
-        ``config.policy.classification``.
-    policy_engine_shadow:
-        Off by default. When on, the policy evaluator
-        (:mod:`meho_backplane.policy.evaluate`) works out its own answer
-        for every call and every approval, next to today's checks. It
-        logs ``policy_shadow_mismatch`` and counts a metric when the two
-        answers differ. It also writes the rule it matched and the policy
-        file version on the audit row and the approval request, marked
-        ``(shadow)``. A preview also shows the rule and the groups that
-        may approve (``policy_rule``, ``approvers``), and
-        ``meho policy explain`` lists every rule it matched. Today's
-        checks still decide. When off, the
-        evaluator does not run and nothing is written. Env ``POLICY_ENGINE_SHADOW``; Helm
-        ``config.policy.engineShadow``.
-    policy_approver_routing:
-        Off by default. When on, a request that starts to wait stores the
-        login group kinds that may approve it, from the ``routing``
-        section of the policy file (:mod:`meho_backplane.policy.routing`).
-        At the click MEHO checks the person against them, next to today's
-        checks. Also, the ``bindings`` of the tenant's policy file decide
-        which login group is which team: a group, matched by its full path
-        or its group attribute, gets one of the five group kinds and a set
-        of categories (:mod:`meho_backplane.policy.bindings`). When off,
-        nothing is stored or checked, MEHO reads no binding, and today's
-        rule decides who may approve. Env ``POLICY_APPROVER_ROUTING``; Helm
-        ``config.policy.approverRouting``.
-    custom_policy:
-        Off by default. The one switch of the custom policy model. When
-        on, the three switches above count as on
-        (:mod:`meho_backplane.policy.switches`); each of them still works
-        alone. When off, the three parts follow their own switches.
-        Env ``CUSTOM_POLICY``; Helm ``config.policy.customPolicy``.
     """
 
     keycloak_issuer_url: HttpUrl
@@ -2223,16 +2110,6 @@ class Settings(BaseModel):
     # elevation windows are typically hours, not days.
     grant_expiry_tick_interval_seconds: int = Field(default=300, ge=60, le=86400)
     grant_expiry_enabled: bool = True
-    # G11.7-T1 #1401 -- self-approval emergency break-glass. Default
-    # False is fail-closed: the operator who requested a parked approval
-    # may not also approve it (requester != approver, enforced in
-    # ``approval_queue.approve_request``). Set
-    # ``APPROVAL_ALLOW_SELF_APPROVAL=true`` only for a genuine, audited
-    # break-glass; every self-approval still writes its decision audit
-    # row, so the use is forensically visible. NOT the single-operator
-    # answer -- a single operator belongs in MEHO-Admins;
-    # see docs/codebase/approvals.md "Single-operator tenants".
-    approval_allow_self_approval: bool = False
     # Test mode for a test install: the named robot login approves in the
     # console without the approval sign-in. Both read at boot only.
     yolo_mode: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -2254,10 +2131,6 @@ class Settings(BaseModel):
     # #6281 -- does an approve on the command line or REST need the
     # approval level in ``acr``? off | observe | auto | required.
     approval_sign_in_level: str = "auto"
-    # #4622 -- sandbox mode: a standing grant may also cover deletes, only
-    # on an instance for disposable test systems. Both read at boot only.
-    sandbox_mode: bool = False
-    sandbox_mode_confirm: str = ""
     # #2322 (G0.31 #2364) -- approval-TTL lifecycle. Every parked approval
     # is stamped ``expires_at = created_at + APPROVAL_DEFAULT_TTL_SECONDS``
     # (default 14 days); an explicit caller override is honoured but capped
@@ -2280,12 +2153,6 @@ class Settings(BaseModel):
     # the value, once, and only within this many seconds after the approval
     # (``operations.approved_reveal``).
     approval_reveal_fetch_window_seconds: int = Field(default=900, ge=60, le=86400)
-    # #3151 — op-id patterns a service-principal standing grant may never
-    # cover (delete-shaped ops are the floor of what runs unattended, never
-    # grantable). See ``operations.service_grants``.
-    service_grant_delete_shaped_patterns: tuple[str, ...] = (
-        _DEFAULT_SERVICE_GRANT_DELETE_SHAPED_PATTERNS
-    )
     # G11.3-T4 #825 -- agent_run reaper knobs. Same opt-out shape as
     # GRANT_EXPIRY_ENABLED / MEMORY_EXPIRY_ENABLED so an operator
     # running an external lease-reclaim mechanism (DBOS Transact, a
@@ -2789,11 +2656,7 @@ class Settings(BaseModel):
     approval_same_call_reuse: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     approval_retry_own_audit_row: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     redirect_on_change_result: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    policy_classification: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    policy_engine_shadow: bool = False
-    policy_approver_routing: bool = False
-    custom_policy: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
     #: forwarded operator JWT. Empty ("") means the add-on is not
@@ -3458,9 +3321,6 @@ def get_settings() -> Settings:
     in code review. When the surface grows, switching to
     ``BaseSettings`` is a one-commit refactor.
     """
-    # Imported here: ``policy.switches`` imports this module.
-    from meho_backplane.policy.switches import custom_policy_on_in_environment
-
     vault_namespace_env = os.environ.get("VAULT_NAMESPACE")
     broadcast_redis_url = os.environ.get("BROADCAST_REDIS_URL", "redis://localhost:6379")
     # ``or None`` collapses an empty-string env to no-auth, so an
@@ -3803,11 +3663,6 @@ def get_settings() -> Settings:
         grant_expiry_enabled=parse_bool_env(
             os.environ.get("GRANT_EXPIRY_ENABLED", "true"),
         ),
-        # G11.7-T1 #1401 — fail-closed default: self-approval forbidden
-        # unless this break-glass switch is explicitly enabled.
-        approval_allow_self_approval=parse_bool_env(
-            os.environ.get("APPROVAL_ALLOW_SELF_APPROVAL", "false"),
-        ),
         # Test mode is off unless YOLO_MODE is set; the boot step in
         # ``meho_backplane.yolo_mode`` refuses an empty robot login.
         yolo_mode=parse_bool_env(os.environ.get("YOLO_MODE", "false")),
@@ -3836,12 +3691,6 @@ def get_settings() -> Settings:
         # #6281 -- does an approve need the approval level in acr?
         approval_sign_in_level=os.environ.get("APPROVAL_SIGN_IN_LEVEL", "").strip().lower()
         or "auto",
-        # #4622 -- sandbox mode is off unless both settings are set; the
-        # boot guards in ``meho_backplane.sandbox_mode`` check them.
-        sandbox_mode=parse_bool_env(
-            os.environ.get("MEHO_SANDBOX_MODE", "false"),
-        ),
-        sandbox_mode_confirm=os.environ.get("MEHO_SANDBOX_MODE_CONFIRM", "").strip(),
         # #2322 — approval-TTL default + sweeper knobs.
         approval_default_ttl_seconds=int(
             os.environ.get("APPROVAL_DEFAULT_TTL_SECONDS", str(14 * 24 * 3600)),
@@ -3855,13 +3704,6 @@ def get_settings() -> Settings:
         # #5026 -- when a started run with no result counts as outcome unknown.
         approval_outcome_unknown_after_minutes=int(
             os.environ.get("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", "15"),
-        ),
-        # #3151 — delete-shaped op-id patterns never grantable to a service
-        # principal. Comma-separated override; empty keeps the default set.
-        # With CUSTOM_POLICY on, the override only adds to the default set.
-        service_grant_delete_shaped_patterns=_parse_service_grant_delete_shaped_patterns(
-            os.environ.get("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", ""),
-            only_add=custom_policy_on_in_environment(),
         ),
         agent_run_reaper_enabled=parse_bool_env(
             os.environ.get("AGENT_RUN_REAPER_ENABLED", "true"),
@@ -4135,20 +3977,8 @@ def get_settings() -> Settings:
         redirect_on_change_result=parse_bool_env(
             os.environ.get("REDIRECT_ON_CHANGE_RESULT"),
         ),
-        policy_classification=parse_bool_env(
-            os.environ.get("POLICY_CLASSIFICATION"),
-        ),
         audit_session_links=parse_bool_env(
             os.environ.get("AUDIT_SESSION_LINKS"),
-        ),
-        policy_engine_shadow=parse_bool_env(
-            os.environ.get("POLICY_ENGINE_SHADOW"),
-        ),
-        policy_approver_routing=parse_bool_env(
-            os.environ.get("POLICY_APPROVER_ROUTING"),
-        ),
-        custom_policy=parse_bool_env(
-            os.environ.get("CUSTOM_POLICY"),
         ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),

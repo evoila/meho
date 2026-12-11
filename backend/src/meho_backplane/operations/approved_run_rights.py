@@ -88,9 +88,8 @@ from meho_backplane.operations.deny_reasons import LEVEL_ROSE_SINCE_APPROVAL, PO
 from meho_backplane.operations.secondary_target_policy import act_binding, approved_agent_requester
 
 if TYPE_CHECKING:
-    from collections.abc import Sequence
-
     from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
+    from meho_backplane.policy.level import LevelInForce
 
 __all__ = [
     "APPROVED_CALL_CODES",
@@ -794,31 +793,31 @@ async def approved_step_refusal_now(
     connector_id: str,
     target: Any,
     params: dict[str, Any],
-    level_rows: Sequence[EndpointDescriptor] = (),
+    level: LevelInForce,
 ) -> Stop | None:
     """Why the approved step of a multi-step operation may not run now, or ``None``.
 
     Read when MEHO runs the parent of an approved step again, before the
     step clears. *descriptor* is the step with its level now (after the
-    override rows and the classification). *params* are the step's params.
+    override rows). *params* are the step's params.
     Two checks, as for a single call:
 
     * **The approval** (:func:`may_go_ahead`). The row's level is the
-      highest of the step and of *level_rows* (with ``CUSTOM_POLICY`` on,
-      the rows of :func:`~meho_backplane.operations.run_step_rules.step_rule_rows`).
+      step's level.
     * **The rights of who asked**: the policy gate of *requester*, the one
       who asked for the run rebuilt from the request's record, with *act*,
-      the acting agent of a hosted run, and the step's params. A ``deny``
-      refuses the step.
+      the acting agent of a hosted run, and the step's params. The gate
+      decides at *level*, the level of the step check
+      (:func:`~meho_backplane.operations.step_level.step_check`), as the
+      step gate does. A ``deny`` refuses the step.
 
     The answer has the code of the refusal and the text for the caller.
     """
     from meho_backplane.db.models import PermissionVerdict
     from meho_backplane.operations._validate import policy_gate
-    from meho_backplane.operations.run_step_rules import highest_level
 
     run = _approved_run_var.get()
-    registered = highest_level((descriptor, *level_rows))
+    registered = descriptor.safety_level
     stop = await may_go_ahead(
         CallUnderApproval(
             connector_id=connector_id,
@@ -845,6 +844,7 @@ async def approved_step_refusal_now(
             connector_id=connector_id,
             params=params,
             decide_only=True,
+            level=level,
         )
     if verdict is not PermissionVerdict.DENY:
         return None

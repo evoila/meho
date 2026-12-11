@@ -14,9 +14,7 @@ So the approval card shows what each step is checked at:
   on both connectors: it is not left off the card, because it does not
   wait on every call on the other connector. In every order of
   registration.
-* **A built-in row and a tenant row.** With ``CUSTOM_POLICY`` on the step
-  check reads both rows of a step, and the card says the highest level.
-* **A policy rule for a step with no stored row.** A classification that
+* **An override row for a step with no stored row.** An override row that
   raises the step raises the card.
 * **A step on another connector.** The preview checks each step on the
   connector its list names and on the connector of the call.
@@ -37,7 +35,7 @@ from sqlalchemy import select
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict, TenantPolicy
+from meho_backplane.db.models import EndpointDescriptor, OperationPolicyOverride, PermissionVerdict
 from meho_backplane.op_classes import declare_per_call_approval
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._preview_steps import preview_step_verdict
@@ -53,7 +51,6 @@ from meho_backplane.operations.write_steps import (
     declared_write_steps,
 )
 from meho_backplane.policy.stamp import take_rule
-from meho_backplane.settings import get_settings
 from tests import test_card_level_is_the_step_gate_level as g
 from tests._people_behind_helpers import give_service_a_known_person
 from tests.test_card_level_is_the_step_gate_level import (
@@ -281,72 +278,30 @@ async def test_the_marked_step_waits_once_for_its_own_approval_on_its_connector(
 
 
 # ---------------------------------------------------------------------------
-# A built-in row and a tenant row of one step
+# An override row that raises a step with no stored row
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    ("built_in", "card_level"), [("destructive", "destructive"), ("caution", "dangerous")]
-)
-async def test_the_card_says_the_highest_level_of_the_rows_the_step_check_reads(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize(("raised", "card_level"), [(True, "destructive"), (False, "dangerous")])
+async def test_an_override_row_that_raises_a_step_with_no_stored_row_raises_the_card(
     stub_embedding_service: AsyncMock,
-    built_in: str,
+    raised: bool,
     card_level: str,
 ) -> None:
-    """The tenant's own row says ``caution``; the built-in row of the same step counts too.
-
-    The step is on ``sidepack``, so the tenant's own row there does not
-    hide the run on ``cardpack``.
-    """
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
-    register_governed_subops(
-        composite_op_id=_RUN, connector_id=g._OTHER_CONNECTOR, sub_op_ids=(_STEP,)
-    )
-    await _register_run(stub_embedding_service, "cardpack", steps_on="sidepack")
-    await _add_step_row("sidepack", built_in)
-    await _add_step_row("sidepack", "caution", g._TENANT)
-
-    run_id = await _start("cardpack")
-
-    card = (await g._request(run_id)).proposed_effect
-    assert card["safety_level"] == card_level
-    assert card["registered_level"] == "caution"
-    if card_level == "destructive":
-        # An Operator may not approve what the step is checked at.
-        with pytest.raises(ApprovalError):
-            await g._approve(run_id, TenantRole.OPERATOR)
-        assert _RUNS == []
-        return
-    await g._approve(run_id, TenantRole.OPERATOR)
-
-    second = await g._resume(run_id)
-
-    assert second.status == "ok", second.error
-    assert _RUNS == [(g._OTHER_CONNECTOR, _STEP)]
-    assert [r.id for r in await g._requests()] == [run_id]
-
-
-# ---------------------------------------------------------------------------
-# A policy rule that raises a step with no stored row
-# ---------------------------------------------------------------------------
-
-
-@pytest.mark.parametrize(("rule", "card_level"), [(True, "destructive"), (False, "dangerous")])
-async def test_a_policy_rule_that_raises_a_step_with_no_stored_row_raises_the_card(
-    monkeypatch: pytest.MonkeyPatch,
-    stub_embedding_service: AsyncMock,
-    rule: bool,
-    card_level: str,
-) -> None:
-    """A rule of the install that matches only the step sets it to ``destructive``."""
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings.cache_clear()
-    if rule:
-        document = {"classifications": [{"match": {"op": _STEP}, "risk": "destructive"}]}
+    """An override row of the install that names only the step sets it to ``destructive``."""
+    if raised:
         async with get_sessionmaker()() as session, session.begin():
-            session.add(TenantPolicy(tenant_id=None, document=document, set_by_sub="fixture"))
+            session.add(
+                OperationPolicyOverride(
+                    tenant_id=None,
+                    product="cardpack",
+                    version="1.x",
+                    impl_id="cardpack",
+                    op_id=_STEP,
+                    safety_level="destructive",
+                    set_by_sub="fixture",
+                )
+            )
     register_governed_subops(composite_op_id=_RUN, connector_id=g._CONNECTOR, sub_op_ids=(_STEP,))
     await _register_run(stub_embedding_service, "cardpack")
     target = await g._target(high_risk=False)
@@ -356,7 +311,7 @@ async def test_a_policy_rule_that_raises_a_step_with_no_stored_row_raises_the_ca
     card = (await g._request(run_id)).proposed_effect
     assert card["safety_level"] == card_level
     assert card["registered_level"] == "caution"
-    if rule:
+    if raised:
         with pytest.raises(ApprovalError):
             await g._approve(run_id, TenantRole.OPERATOR)
         assert _RUNS == []

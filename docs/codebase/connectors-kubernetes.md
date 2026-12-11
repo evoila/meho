@@ -51,7 +51,7 @@ facts. The list as it was
   sets no labels on it.
 
 Before release 0.50, grant create, agent grant create and run approval
-create refused all six. MEHO makes no sandbox delete grant any more.
+create refused all six. MEHO makes no delete grant.
 `k8s.scale`, `k8s.rollout.restart` and `k8s.cordon` (also with
 `uncordon: true`) keep their rules: a standing grant and a run approval
 still cover them.

@@ -9,8 +9,6 @@ or in the web console (``POST /ui/approvals/{id}/approve``). The route runs
 the rest of the run, which reaches the step under test as a step of the
 step gate or as a child call.
 
-In both states of ``CUSTOM_POLICY``:
-
 * a change of rights or of the policy waits for its own approval, whoever
   approved the run and wherever (token or web console);
 * in the run after the approval, a step that the step rule covers waits
@@ -18,7 +16,7 @@ In both states of ``CUSTOM_POLICY``:
   a root-shell step and a delete name, both ``safe``. A plain ``safe``
   step runs at once.
 
-With the switch off the answers are the same. Each waiting step's own
+Each waiting step's own
 ``approval.request`` audit row names the step and its request, and the
 stored reason of a wait the step rule makes names the rule. All names and
 values are made up.
@@ -49,7 +47,6 @@ pytestmark = pytest.mark.asyncio
 _DELETE_OLD = Step("probe.things.old.delete", "safe", False)
 _VIEW = Step("probe.things.view", "safe", False)
 _BOTH_PATHS = pytest.mark.parametrize("child", [False, True], ids=["step", "child-call"])
-_BOTH_STATES = pytest.mark.parametrize("on", [True, False], ids=["switch-on", "switch-off"])
 _RIGHTS_STEPS = pytest.mark.parametrize(
     "step", [c.RIGHTS, c.POLICY], ids=["change-of-rights", "change-of-the-policy"]
 )
@@ -104,13 +101,13 @@ async def _approved_with_token(
     return status
 
 
-def _expected_wait(route: str, step: Step, *, child: bool, on: bool, waits_on: bool) -> bool:
-    """*waits_on*, in both switch states, on both approve routes and both paths."""
-    return waits_on
+def _expected_wait(route: str, step: Step, *, child: bool, expected: bool) -> bool:
+    """*expected*, on both approve routes and both paths."""
+    return expected
 
 
-def _rule_reason(on: bool, rule: str) -> str:
-    """The stored reason of a wait the step rule makes, in both switch states."""
+def _rule_reason(rule: str) -> str:
+    """The stored reason of a wait the step rule makes."""
     return c.STEP_RULE_WAIT.format(rule)
 
 
@@ -125,42 +122,35 @@ async def _assert(step: Step, *, child: bool, waits: bool, wait_reason: str | No
 
 
 @_RIGHTS_STEPS
-@_BOTH_STATES
 @_BOTH_PATHS
 async def test_a_change_of_rights_after_an_approval_in_the_web_console(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     step: Step,
-    on: bool,
     child: bool,
 ) -> None:
-    c.switch(monkeypatch, on=on)
     c.console_env(monkeypatch)
     await c.register(session, stub_embedding_service, step, child=child)
     request_id = await c.start_run(c.run_op(child=child))
 
     await c.approve_in_console(request_id, c.console_person())
 
-    waits = _expected_wait("console", step, child=child, on=on, waits_on=True)
+    waits = _expected_wait("console", step, child=child, expected=True)
     await _assert(step, child=child, waits=waits)
 
 
 @_RIGHTS_STEPS
-@_BOTH_STATES
 @_BOTH_PATHS
 async def test_a_change_of_rights_after_an_approval_with_a_token(
-    monkeypatch: pytest.MonkeyPatch,
     client: tuple[httpx.AsyncClient, Any],
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     step: Step,
-    on: bool,
     child: bool,
 ) -> None:
-    c.switch(monkeypatch, on=on)
     status = await _approved_with_token(client, session, stub_embedding_service, step, child=child)
-    waits = _expected_wait("token", step, child=child, on=on, waits_on=True)
+    waits = _expected_wait("token", step, child=child, expected=True)
     assert status == ("awaiting_approval" if waits else "ok")
     await _assert(step, child=child, waits=waits)
 
@@ -169,7 +159,7 @@ async def test_a_change_of_rights_after_an_approval_with_a_token(
 
 
 @pytest.mark.parametrize(
-    ("step", "waits_on", "rule"),
+    ("step", "expected", "rule"),
     [
         (c.SNAPSHOT_SAVE, True, "no_run_approval_covers_it"),
         (_DELETE_OLD, True, "floor:delete_waits"),
@@ -177,23 +167,19 @@ async def test_a_change_of_rights_after_an_approval_with_a_token(
     ],
     ids=["root-shell", "delete-name", "plain"],
 )
-@_BOTH_STATES
 @_BOTH_PATHS
 async def test_a_safe_step_after_an_approval_with_a_token(
-    monkeypatch: pytest.MonkeyPatch,
     client: tuple[httpx.AsyncClient, Any],
     stub_embedding_service: AsyncMock,
     session: AsyncSession,
     step: Step,
-    waits_on: bool,
+    expected: bool,
     rule: str | None,
-    on: bool,
     child: bool,
 ) -> None:
-    c.switch(monkeypatch, on=on)
-    waits = _expected_wait("token", step, child=child, on=on, waits_on=waits_on)
+    waits = _expected_wait("token", step, child=child, expected=expected)
     status = await _approved_with_token(client, session, stub_embedding_service, step, child=child)
     assert status == ("awaiting_approval" if waits else "ok")
     # The step's own ``approval.request`` row names the step rule as the reason of the wait.
-    reason = _rule_reason(on, rule) if rule is not None else None
+    reason = _rule_reason(rule) if rule is not None else None
     await _assert(step, child=child, waits=waits, wait_reason=reason)

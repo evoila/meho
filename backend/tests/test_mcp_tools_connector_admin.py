@@ -2291,21 +2291,11 @@ def classified_review(monkeypatch: pytest.MonkeyPatch) -> Iterator[ConnectorRevi
     get_settings.cache_clear()
 
 
-@pytest.mark.parametrize("switch", ["false", None, "true"])
 async def test_review_answer_has_classification_fields_on_every_install(
-    monkeypatch: pytest.MonkeyPatch,
     classified_review: ConnectorReviewPayload,
-    switch: str | None,
 ) -> None:
-    """Each op carries its ``category`` and ``labels``, with the old switch off, unset and on."""
+    """Each op carries its ``category`` and ``labels``."""
     import meho_backplane.mcp.tools.connector_admin as ca_mod
-    from meho_backplane.settings import get_settings
-
-    if switch is None:
-        monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)
-    else:
-        monkeypatch.setenv("POLICY_CLASSIFICATION", switch)
-    get_settings.cache_clear()
 
     answer = await ca_mod._review_handler(
         build_operator(TenantRole.OPERATOR),

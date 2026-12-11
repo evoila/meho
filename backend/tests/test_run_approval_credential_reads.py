@@ -49,7 +49,6 @@ from meho_backplane.operations.service_grants import (
     credential_grant_reason,
 )
 from meho_backplane.operations.typed_register import (
-    clear_typed_op_snapshot,
     run_typed_op_registrars,
 )
 from meho_backplane.policy.evaluate import Verdict
@@ -348,23 +347,6 @@ async def _seed_ingested_rows() -> None:
                 },
             )
         )
-
-
-@pytest.fixture(params=[False, True], ids=["classification-off", "classification-on"])
-def classification(
-    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
-) -> Iterator[bool]:
-    """The ``POLICY_CLASSIFICATION`` switch, set by the test and not by the environment.
-
-    The policy operations register only with the switch on, and the suite
-    keeps the registered rows of its first run. So the kept rows are
-    dropped before and after the test.
-    """
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true" if request.param else "false")
-    get_settings.cache_clear()
-    clear_typed_op_snapshot()
-    yield bool(request.param)
-    clear_typed_op_snapshot()
 
 
 async def _decide(row: EndpointDescriptor, principal_sub: str) -> tuple[PermissionVerdict, str]:

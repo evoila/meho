@@ -10,10 +10,10 @@ fact, two declare all nine facts and sit below the rule table, and one is a
 control with all nine facts at the table.
 
 Each is called by a person in the web console (``dispatch``), a person's
-token and an agent's token (REST ``/api/v1/operations/call``), with the
-switch ``CUSTOM_POLICY`` off and on. A plain read runs; a write with the
-approval mark waits: the caller gets ``awaiting_approval``, one approval
-request is stored, and the handler does not run. The answers are the
+token and an agent's token (REST ``/api/v1/operations/call``). A plain
+read runs; a write with the approval mark waits: the caller gets
+``awaiting_approval``, one approval request is stored, and the handler
+does not run. The answers are the
 answers of the same calls without the level check.
 """
 
@@ -41,7 +41,6 @@ from tests._hard_to_undo_helpers import (
     RUNS,
     TENANT,
     _StubConnector,
-    custom_policy,
     finish,
     seed_target,
     service_client,
@@ -221,13 +220,11 @@ async def _requests() -> int:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("on", [False, True], ids=["switch-off", "switch-on"])
 @pytest.mark.parametrize("caller", _CALLERS)
 @pytest.mark.parametrize("name", list(_OPS))
 async def test_a_call_gets_the_answer_of_the_declared_level(
-    monkeypatch: pytest.MonkeyPatch, client: Any, name: str, caller: str, on: bool
+    client: Any, name: str, caller: str
 ) -> None:
-    custom_policy(monkeypatch, on=on)
     op = _OPS[name]
     row = await _register(op)
     assert row is not None

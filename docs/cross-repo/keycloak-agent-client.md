@@ -314,8 +314,7 @@ session lists them only when it asked for the `mcp:admin` scope
 - [`../codebase/approvals.md`](../codebase/approvals.md) §
   "Single-operator tenants" — a single operator in MEHO-Admins
   approves their own change; an `agent:<name>` principal (a distinct
-  `sub`) as the requester is the other way, instead of the
-  `APPROVAL_ALLOW_SELF_APPROVAL` break-glass
+  `sub`) as the requester is the other way
 - Issue [#815](https://github.com/evoila/meho/issues/815) — G11.2-T1
   implementation
 - Initiative [#803](https://github.com/evoila/meho/issues/803) — G11.2

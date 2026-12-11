@@ -5,7 +5,7 @@
 
 A waiting change of rights is stored with its approval card. Then the
 approve and the "may I approve?" sign run for each approver. The cases are
-every mix of 12 request kinds and 9 approvers:
+every mix of 12 request kinds and 8 approvers:
 
 * the request kinds: a member add in another realm (asked by a tenant Admin
   by token and in the web console, by an Operator, by an agent with an Admin
@@ -15,10 +15,10 @@ every mix of 12 request kinds and 9 approvers:
   flow of the approval client; ``policy.apply``; a password reset of the
   asker's own login in another realm; a ``secret.move`` into the asker's own
   password in MEHO's own login realm;
-* the approvers: the asker in the web console, by token, and in the web
-  console with the break-glass switch on; another tenant Admin and another
-  platform admin, each in the web console and by token; another platform
-  admin who also has an Operator group in the tenant; an Operator.
+* the approvers: the asker in the web console and by token; another tenant
+  Admin and another platform admin, each in the web console and by token;
+  another platform admin who also has an Operator group in the tenant; an
+  Operator.
 
 For each request kind the note of the waiting request is checked with one
 admin (the asker), two admins, and "not known". It shows only for a change
@@ -48,7 +48,6 @@ from meho_backplane.operations.approval_queue import (
     create_pending_request,
     rights_change_note,
 )
-from meho_backplane.settings import get_settings
 from tests import _install_limits_helpers as h
 from tests.test_people_behind_approve import (
     _AGENT_CLIENT,
@@ -249,7 +248,6 @@ class _Approver:
     name: str
     #: The approver for a request kind.
     who: Any
-    break_glass: bool = False
 
 
 def _as_asker(*, web: bool) -> Any:
@@ -259,7 +257,6 @@ def _as_asker(*, web: bool) -> Any:
 _APPROVERS = [
     _Approver("asker-web", _as_asker(web=True)),
     _Approver("asker-token", _as_asker(web=False)),
-    _Approver("asker-web-break-glass", _as_asker(web=True), break_glass=True),
     _Approver("tenant-admin-web", lambda _k: _person(_OTHER_TENANT_ADMIN)),
     _Approver("tenant-admin-token", lambda _k: _person(_OTHER_TENANT_ADMIN, web=False)),
     _Approver("platform-admin-web", lambda _k: _person(_OTHER_PLATFORM_ADMIN, platform_admin=True)),
@@ -273,15 +270,6 @@ _APPROVERS = [
     ),
     _Approver("operator-web", lambda _k: _person(_OTHER_TENANT_ADMIN, role=TenantRole.OPERATOR)),
 ]
-
-
-@pytest.fixture
-def break_glass(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
-    def _on() -> None:
-        monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-        get_settings.cache_clear()
-
-    yield _on
 
 
 async def _outcome(kind: _Kind, request_id: uuid.UUID, approver: Operator) -> str:
@@ -308,7 +296,7 @@ async def _self_approved() -> bool:
 
 _APPROVED = "approved"
 
-#: What the asker gets in the web console (also with the break-glass switch on).
+#: What the asker gets in the web console.
 _ASKER_GETS: dict[str, str] = {
     "member-add-other-realm-tenant-admin-token": _APPROVED,
     "member-add-other-realm-tenant-admin-web": _APPROVED,
@@ -330,7 +318,7 @@ _LOGIN_REALM_KINDS = {k.name for k in _KINDS if k.preview.get("grant", {}).get("
 
 def _expected(kind: _Kind, approver: _Approver) -> str:
     """``approved``, or a part of the refusal text."""
-    if approver.name in {"asker-web", "asker-web-break-glass"}:
+    if approver.name == "asker-web":
         return _ASKER_GETS[kind.name]
     if approver.name == "asker-token":
         return _ONLY_AN_ADMIN if _ASKER_GETS[kind.name] == _ONLY_AN_ADMIN else _CONSOLE_ONLY
@@ -351,15 +339,8 @@ def _expected(kind: _Kind, approver: _Approver) -> str:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("approver", _APPROVERS, ids=[a.name for a in _APPROVERS])
 @pytest.mark.parametrize("kind", _KINDS, ids=[k.name for k in _KINDS])
-async def test_who_may_approve(
-    kind: _Kind, approver: _Approver, break_glass: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    if kind.op_id == "policy.apply":  # a true import: the import is on, and its file has a plan
-        monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-        get_settings.cache_clear()
+async def test_who_may_approve(kind: _Kind, approver: _Approver) -> None:
     request_id = await _park(kind)
-    if approver.break_glass:
-        break_glass()
     operator = approver.who(kind)
     expected = _expected(kind, approver)
 
@@ -428,4 +409,4 @@ def test_the_note_shows_for_five_kinds() -> None:
         "approval-sign-in-flow-change-platform-admin-web",
         "secret-move-into-own-password-login-realm-platform-admin-web",
     ]
-    assert len(_KINDS) * len(_APPROVERS) == 108
+    assert len(_KINDS) * len(_APPROVERS) == 96

@@ -8,9 +8,8 @@ hash of the install's ``limits`` and ``classifications``. At the run after
 the click, MEHO compares the recorded value with the install's stored
 policy. When they differ, the run is refused with one sentence, nothing is
 stored, and the audit row of the run holds the sentence. When only other
-parts of the install's policy changed, the run stores the file.
-The old switch ``CUSTOM_POLICY`` changes none of this: off, the card has the
-same record and the run compares it.
+parts of the install's policy changed, the run stores the file. A file
+with no personal agent rules gets the same record, and the run compares it.
 
 A tenant admin asks for the import with a token; another admin of the
 tenant clicks Approve in the web console.
@@ -78,13 +77,8 @@ _CHANGES = [
 ]
 
 
-def _switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
+def _settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
-    if on:
-        monkeypatch.setenv("CUSTOM_POLICY", "true")
-    else:
-        monkeypatch.delenv("CUSTOM_POLICY", raising=False)
     get_settings.cache_clear()
 
 
@@ -128,7 +122,7 @@ async def test_a_tenant_import_is_refused_when_the_install_policy_differs_at_the
     change: Callable[[dict[str, Any]], None],
     runs: bool,
 ) -> None:
-    _switch(monkeypatch, True)
+    _settings(monkeypatch)
     await h.setup_ops(embedding)
     await h.store_install(copy.deepcopy(_INSTALL))
 
@@ -148,14 +142,14 @@ async def test_a_tenant_import_is_refused_when_the_install_policy_differs_at_the
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(("change", "runs"), _CHANGES)
-async def test_with_the_old_switch_off_the_run_reads_the_install_policy_too(
+async def test_a_file_with_no_rules_reads_the_install_policy_at_the_run_too(
     client: TestClient,
     embedding: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     change: Callable[[dict[str, Any]], None],
     runs: bool,
 ) -> None:
-    _switch(monkeypatch, False)
+    _settings(monkeypatch)
     await h.setup_ops(embedding)
     await h.store_install(copy.deepcopy(_INSTALL))
 

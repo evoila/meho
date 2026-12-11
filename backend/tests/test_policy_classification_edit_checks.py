@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Checks on the edit of operation classifications (``POLICY_CLASSIFICATION``).
+"""Checks on the edit of operation classifications.
 
 * The approval card of a ``policy.classify`` request shows how many
   operations the entry matches now, the first of them ("and N more"), and
@@ -11,7 +11,8 @@
 * The admin MCP edit tools refuse ``tenant_id`` next to ``category`` or
   ``labels``.
 * The dry run shows the values in force next to the classified values, so
-  a floor that keeps a wait still shows it.
+  a floor that keeps a wait still shows it. An entry changes neither the
+  level nor the wait in force.
 * Only a person asks for ``policy.classify``: the policy gate refuses an
   agent, a service login and a hosted agent run; the run checks the
   recorded requester again; the requester's own run changes nothing.
@@ -91,7 +92,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -366,7 +366,7 @@ async def test_dry_run_shows_that_a_floor_still_waits(embedding: AsyncMock) -> N
     assert (probe["before"]["always_wait"], probe["after"]["always_wait"]) == (True, False)
     assert probe["before"]["in_force"] == {"risk": "caution", "waits": True}
     assert probe["after"]["in_force"] == {"risk": "caution", "waits": True}
-    assert start["before"]["in_force"] == {"risk": "safe", "waits": True}
+    assert start["before"]["in_force"] == start["after"]["in_force"]
     assert start["after"]["in_force"] == {"risk": "safe", "waits": False}
 
     html = (
@@ -376,7 +376,7 @@ async def test_dry_run_shows_that_a_floor_still_waits(embedding: AsyncMock) -> N
     )
     assert "In force" in html
     assert "caution, waits &rarr; caution, waits" in html
-    assert "safe, waits &rarr; safe, runs at once" in html
+    assert "safe, runs at once &rarr; safe, runs at once" in html
 
 
 # ---------------------------------------------------------------------------

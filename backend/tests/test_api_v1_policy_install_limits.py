@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The outer limit in the install's policy file, with ``CUSTOM_POLICY`` on.
+"""The outer limit in the install's policy file.
 
 * A platform admin imports an install file with ``limits``: with a token it
   waits for a click in the web console (``POST /ui/approvals/{id}/approve``
@@ -23,7 +23,7 @@
 * A stored value that MEHO cannot read gives the strictest limit and one
   warning, and changes no call's answer.
 * With no ``limits`` part the limit is ``safe``, and the approval table is
-  the same as with the switch off.
+  the same as the stored snapshot.
 
 Drives the production ``meho_backplane.main:app``. DB is the autouse
 per-test SQLite + ``alembic upgrade head``.
@@ -78,7 +78,7 @@ from meho_backplane.operations.typed_register import (
 from meho_backplane.policy import service
 from meho_backplane.policy.limits import install_personal_agent_limit
 from meho_backplane.policy.service import NO_CHANGE, POLICY_CHANGED
-from meho_backplane.policy.store import connector_id_of, load_classification
+from meho_backplane.policy.store import load_classification
 from meho_backplane.settings import get_settings
 from tests.approval_table import build_rows, register_all_descriptors
 
@@ -201,15 +201,10 @@ async def test_the_audit_row_of_the_import_names_the_platform_admin(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-async def test_with_the_switch_turned_off_again_a_stored_limit_is_kept_and_shown(
-    client: TestClient, embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
-) -> None:
+async def test_a_stored_limit_is_kept_and_shown(client: TestClient, embedding: AsyncMock) -> None:
     await h.setup_ops(embedding)
     assert (await h.dispatch_apply(h.person("admin-a", web=True), h.FILE_L)).status == "ok"
 
-    monkeypatch.delenv("CUSTOM_POLICY")
-    monkeypatch.setenv("POLICY_CLASSIFICATION", "true")
-    get_settings.cache_clear()
     key = make_rsa_keypair("kid-inslim-off-again")
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
@@ -677,7 +672,7 @@ async def test_a_tenant_file_with_limits_is_refused_with_its_place(
 
 
 # ---------------------------------------------------------------------------
-# A wrong ``limits`` part, with the switch on
+# A wrong ``limits`` part
 # ---------------------------------------------------------------------------
 
 
@@ -788,8 +783,6 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
     from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
-    monkeypatch.delenv("POLICY_CLASSIFICATION", raising=False)
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
     get_settings.cache_clear()
     clear_typed_op_snapshot()
     try:
@@ -802,20 +795,6 @@ async def test_with_no_limits_part_the_limit_is_safe_and_the_table_is_the_same(
         get_settings.cache_clear()
     table = Path(__file__).parent / "snapshots" / "approval_table.json"
     expected = json.loads(table.read_text(encoding="utf-8"))
-    # The table holds both answers of "no grant can cover it": ``never_covered``
-    # with the switch off and ``never_covered_custom_policy`` with it on. With
-    # the switch on, an operation that is hard to undo has a delete sign.
-    hard_to_undo = {
-        (d.op_id, connector_id_of(d))
-        for d in descriptors
-        if d.tenant_id is None and d.hard_to_undo is not None
-    }
-    assert hard_to_undo
-    for row in expected:
-        switch_on = row["never_covered"]
-        if (row["op_id"], row["connector_id"]) in hard_to_undo and switch_on is None:
-            switch_on = "delete_shaped"
-        assert row["never_covered_custom_policy"] == switch_on, row["op_id"]
     # The risk level / approval edit operations are registered on every install,
     # so the table holds them too.
     assert {row["op_id"] for row in rows} >= {POLICY_OP_EDIT_OP_ID, POLICY_OP_REMOVE_OVERRIDE_OP_ID}

@@ -27,7 +27,9 @@ All names and values are made up.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
+from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
@@ -47,6 +49,7 @@ from meho_backplane.operations.composite import (
 from meho_backplane.operations.run_step_rules import LOGIN_REALM_REASON, run_step_wait_reason
 from tests._run_after_approval_helpers import as_the_asker
 from tests._step_lists import declare_steps
+from tests._target_hash_helpers import record_target_hash
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
 )
@@ -128,8 +131,17 @@ async def _approved_run(approver: str) -> ApprovalRequest:
     return await _row(request_id)
 
 
+@dataclass
+class _RunTarget:
+    """The run's target in a realm: a stand-in with the UUID id of a stored target."""
+
+    extras: dict[str, Any]
+    id: uuid.UUID = field(default_factory=uuid.uuid4)
+    tenant_id: str = "tenant-1"
+
+
 async def _step(
-    run: ApprovalRequest, op_id: str, realm: str, fake: _FakeKeycloak
+    run: ApprovalRequest, op_id: str, realm: str, fake: _FakeKeycloak, target: Any = None
 ) -> tuple[Any, dict[str, Any]]:
     """Run *op_id* as a step of *run* in *realm*; the gate's answer and the step's params."""
     connector_id, params = _STEPS[op_id]
@@ -144,7 +156,7 @@ async def _step(
                 op_id=op_id,
                 safety_level="dangerous",
                 requires_approval=True,
-                target=_FakeTarget(extras={"managed_realm": realm}),
+                target=target or _FakeTarget(extras={"managed_realm": realm}),
                 params=dict(params),
             )
     finally:
@@ -302,7 +314,9 @@ async def test_a_child_call_that_may_run_at_once_asks_the_login_realm_check(
         assert reason is None
 
 
-async def _gate(op_id: str, caller: Operator, fake: _FakeKeycloak) -> tuple[Any, dict[str, Any]]:
+async def _gate(
+    op_id: str, caller: Operator, fake: _FakeKeycloak, target: Any = None
+) -> tuple[Any, dict[str, Any]]:
     """Run *op_id* in the login realm through the step gate as *caller*; no binding."""
     connector_id, params = _STEPS[op_id]
     fake.realm = _REALM
@@ -313,7 +327,7 @@ async def _gate(op_id: str, caller: Operator, fake: _FakeKeycloak) -> tuple[Any,
         op_id=op_id,
         safety_level="dangerous",
         requires_approval=True,
-        target=_FakeTarget(extras={"managed_realm": _REALM}),
+        target=target or _FakeTarget(extras={"managed_realm": _REALM}),
         params=dict(params),
     )
     return result, dict(params)
@@ -336,20 +350,23 @@ async def test_the_direct_call_check_decides_the_step_s_own_request(fake: _FakeK
     its card: it waits for its own approval.
     """
     run = await _approved_run("platform-admin")
-    result, params = await _step(run, _GROUP_CREATE, _REALM, fake)
+    # The steps run on the run's target, which the step's own request records.
+    target = _RunTarget(extras={"managed_realm": _REALM})
+    result, params = await _step(run, _GROUP_CREATE, _REALM, fake, target)
     await _assert_waits_for_platform_admin(result, _GROUP_CREATE, params)
     own = await _own_request(_GROUP_CREATE)
 
     await _approve(own.id, _person("step-approver-pa", platform_admin=True), params)
     assert await _status(own.id) == "approved"
-    own = await _row(own.id)
+    # The target is a stand-in, not a stored row (record_target_hash).
+    own = await record_target_hash(own.id, target)
 
     approved = approved_run_var.set(True)
     cleared = composite_resume_var.set((_GROUP_CREATE, own.params_hash))
     try:
         with bind_approved_run(own):
-            ran, _ = await _gate(_GROUP_CREATE, _service(), fake)
-            later, later_params = await _gate(_USER_LOGOUT, _service(), fake)
+            ran, _ = await _gate(_GROUP_CREATE, _service(), fake, target)
+            later, later_params = await _gate(_USER_LOGOUT, _service(), fake, target)
     finally:
         composite_resume_var.reset(cleared)
         approved_run_var.reset(approved)

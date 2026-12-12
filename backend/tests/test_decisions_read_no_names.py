@@ -1,0 +1,527 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Code that decides "run, wait or refuse" reads no name (#7334).
+
+The policy model says: nothing is guessed from a name or an HTTP verb
+(``docs/decisions/2026-11-29-policy-model.md``, decision 1, "The double
+check"). This guard reads the source of every module in
+:data:`DECISION_MODULES` and fails when one of them:
+
+* matches an op id against a pattern, a name start or a name ending;
+* reads an HTTP verb, from an op id (``GET:``) or from the stored method;
+* imports or reads a list of names (``meho_backplane.delete_names``, the
+  lists of name endings of the class guess);
+* reads ``resolve_op_class`` or the functions it is built from, which
+  guess a class from the name of an operation;
+* reads ``hard_to_undo``.
+
+The reads that stay are in :data:`ALLOWED`, function by function, each
+with its reason. The list only gets shorter: an entry that no read needs
+any more fails the guard.
+
+**Your change fails this guard?** Do not add an entry. Declare the fact on
+the operation (its attributes, or a mark that its connector registers) and
+read that. An entry needs a decision of planning.
+
+The rules themselves are in ``tests/_decision_name_reads.py``.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Final
+
+import pytest
+
+import meho_backplane
+from tests._decision_name_reads import (
+    ALL_RULES,
+    GUESSED_CLASS,
+    HARD_TO_UNDO,
+    HTTP_VERB,
+    MODULE_SCOPE,
+    NAME_LIST,
+    NAME_PATTERN,
+    RULE_TEXT,
+    NameRead,
+    name_reads,
+)
+
+SOURCE_ROOT: Final[Path] = Path(meho_backplane.__file__).resolve().parent
+
+#: The modules that decide "run, wait or refuse", each with why it decides.
+#: The paths are under ``backend/src/meho_backplane/``.
+DECISION_MODULES: Final[dict[str, str]] = {
+    "auth/permissions.py": "gives the answer of an agent grant for one call",
+    "operations/_preview_steps.py": "checks the steps of a multi-step operation before it runs",
+    "operations/_validate.py": "the policy gate: its own refusals, then the decision of a call",
+    "operations/approval_deciders.py": "lists the roles that may decide a waiting request",
+    "operations/approval_queue.py": "checks who may approve or reject a waiting request",
+    "operations/approval_rights.py": "tells whether a person may approve a request",
+    "operations/approved_run_rights.py": "checks an approved request again when it runs",
+    "operations/attribute_rules.py": "the rule table: the declared facts give the lowest level",
+    "operations/call_level.py": "gives the level in force of one call",
+    "operations/composite.py": "the step gate: checks each step of a multi-step operation",
+    "operations/decide_call.py": "the one decision for a call: run, wait or refuse",
+    "operations/grant_cover_check.py": "tells whether a grant may cover one call, by its input",
+    "operations/role_floors.py": "refuses a caller below the role an operation needs",
+    "operations/run_approval_gate.py": "tells whether a run approval covers a waiting call",
+    "operations/run_step_rules.py": "tells which step goes ahead under an approval",
+    "operations/service_grants.py": "tells whether a standing grant covers a waiting call",
+    "operations/step_level.py": "gives the level one step is checked at",
+    "operations/write_steps.py": "tells which declared steps are write steps",
+    "policy/approve_rule.py": "the one rule for who may approve a request",
+    "policy/fixed_rules.py": "the rules in the code that no policy can lower",
+    "policy/level.py": "gives the level in force of one operation",
+    "policy/model.py": "run or wait: the answer of the policy model",
+}
+
+
+@dataclass(frozen=True)
+class Allowed:
+    """One read of a name that stays, with what it decides and why it stays."""
+
+    module: str
+    function: str
+    rule: str
+    reason: str
+
+    def covers(self, read: NameRead) -> bool:
+        return (self.module, self.function, self.rule) == (read.module, read.function, read.rule)
+
+
+_ADMIN_SETS_IT: Final = "An admin sets this pattern. MEHO guesses nothing from it."
+_OLD_ANSWER: Final = (
+    "An operation that leaves out a fact keeps the answer from before the "
+    "policy model (planning's decision of 8 December 2026)."
+)
+_GUESS_STAYS: Final = (
+    "This read of the guessed class stays (planning's decision of 8 December 2026)."
+)
+_PLANNING_DECIDES: Final = (
+    "Still reads a name. Planning decides this case (planning's note of 12 December 2026)."
+)
+_SERVICE_GRANTS: Final = "operations/service_grants.py"
+
+#: The reads that stay. One entry covers every read of one rule in one function.
+ALLOWED: Final[tuple[Allowed, ...]] = (
+    # Patterns an admin sets.
+    Allowed(
+        "auth/permissions.py",
+        "_matching_rows",
+        NAME_PATTERN,
+        "Matches an op id against the op pattern of an agent grant. " + _ADMIN_SETS_IT,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "_selector_matches",
+        NAME_PATTERN,
+        "Matches the name of a target against the target-name pattern of a "
+        "standing grant. " + _ADMIN_SETS_IT,
+    ),
+    # The guessed class.
+    Allowed(
+        "operations/attribute_rules.py",
+        MODULE_SCOPE,
+        GUESSED_CLASS,
+        "The import that class_credential uses. " + _GUESS_STAYS,
+    ),
+    Allowed(
+        "operations/attribute_rules.py",
+        "class_credential",
+        GUESSED_CLASS,
+        "Gives the credential fact of the rule table for an operation: read, "
+        "mint, write, use or none. " + _GUESS_STAYS,
+    ),
+    Allowed(
+        "operations/role_floors.py",
+        "asks_for_change",
+        GUESSED_CLASS,
+        "Tells whether a call of a safe operation asks for a change, so a "
+        "Reader may not ask for it. " + _GUESS_STAYS,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        MODULE_SCOPE,
+        GUESSED_CLASS,
+        "The import that the three credential checks below use. " + _GUESS_STAYS,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "credential_grant_reason",
+        GUESSED_CLASS,
+        "Tells whether a standing grant may cover a credential operation. It "
+        "gives the credential reason of the old answer. " + _GUESS_STAYS,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "only_uses_credential",
+        GUESSED_CLASS,
+        "Picks the text of a credential wait (the card line and the run "
+        "approval note). It changes no answer. " + _GUESS_STAYS,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "credential_call_waits",
+        GUESSED_CLASS,
+        "Tells whether every call of a credential operation waits for a "
+        "person. The level of a call, the step rules and the dispatcher read "
+        "it. " + _GUESS_STAYS,
+    ),
+    Allowed(
+        "operations/approval_queue.py",
+        MODULE_SCOPE,
+        GUESSED_CLASS,
+        "The import that create_pending_request uses. " + _PLANNING_DECIDES,
+    ),
+    Allowed(
+        "operations/approval_queue.py",
+        "create_pending_request",
+        GUESSED_CLASS,
+        "Picks where the input of a waiting step is stored: when the parent "
+        "operation is a credential operation, only in the encrypted handoff. "
+        "It hides a secret and changes no answer. " + _PLANNING_DECIDES,
+    ),
+    # The old answer for an operation that leaves out a fact.
+    Allowed(
+        "policy/fixed_rules.py",
+        MODULE_SCOPE,
+        NAME_LIST,
+        "The import of the delete names that _operation_rule uses. " + _OLD_ANSWER,
+    ),
+    Allowed(
+        "policy/fixed_rules.py",
+        "_operation_rule",
+        NAME_LIST,
+        'Gives the fixed rule "a delete waits" with the delete names. ' + _OLD_ANSWER,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        MODULE_SCOPE,
+        NAME_LIST,
+        "The import of the delete names that the delete checks below use. " + _OLD_ANSWER,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "never_covered_reason",
+        NAME_LIST,
+        "Tells why no standing grant and no run approval covers an operation; "
+        "it hands the delete names to the delete check. " + _OLD_ANSWER,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "ServicePrincipalGrantService._review",
+        NAME_LIST,
+        "Refuses to make a standing grant for a delete, with the delete names. " + _OLD_ANSWER,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "_delete_shaped_reason_by_action_name",
+        NAME_LIST,
+        "Finds a vendor action name that means delete at the end of an op id. " + _OLD_ANSWER,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "_delete_shaped_reason_by_pattern",
+        NAME_PATTERN,
+        "Matches an op id against the delete names. " + _OLD_ANSWER,
+    ),
+    Allowed(
+        _SERVICE_GRANTS,
+        "_delete_shaped_reason_by_descriptor",
+        HTTP_VERB,
+        "Counts the stored HTTP method DELETE as a delete sign. " + _OLD_ANSWER,
+    ),
+    # Still reads a name: planning decides.
+    Allowed(
+        "operations/_validate.py",
+        MODULE_SCOPE,
+        HTTP_VERB,
+        "The list of the HTTP verbs that count as a read, which _is_mutating "
+        "uses. " + _PLANNING_DECIDES,
+    ),
+    Allowed(
+        "operations/_validate.py",
+        "_is_mutating",
+        HTTP_VERB,
+        "Tells whether a call counts as a change, by the stored HTTP method of "
+        "an imported operation. A read-only MCP profile refuses a change, and "
+        "the request preview reads it. " + _PLANNING_DECIDES,
+    ),
+)
+
+
+def read_module(root: Path, module: str, rules: frozenset[str] = ALL_RULES) -> tuple[NameRead, ...]:
+    """Return the name reads of one decision module under *root*.
+
+    A module that is not there raises :class:`FileNotFoundError`, and one
+    that Python cannot parse raises :class:`SyntaxError`. A module the guard
+    could not read never counts as clean.
+    """
+    return name_reads((root / module).read_text(encoding="utf-8"), module, rules)
+
+
+def reads_not_allowed(
+    root: Path, modules: tuple[str, ...], rules: frozenset[str] = ALL_RULES
+) -> list[NameRead]:
+    """Return the name reads of *modules* under *root* that no entry of ALLOWED covers."""
+    return [
+        read
+        for module in modules
+        for read in read_module(root, module, rules)
+        if not any(entry.covers(read) for entry in ALLOWED)
+    ]
+
+
+def failure_text(reads: list[NameRead]) -> str:
+    lines = [read.message() for read in reads]
+    return (
+        "Code that decides reads a name. Declare the fact on the operation and "
+        "read that (see the top of tests/test_decisions_read_no_names.py):\n" + "\n".join(lines)
+    )
+
+
+def test_no_decision_reads_a_name() -> None:
+    found = reads_not_allowed(SOURCE_ROOT, tuple(DECISION_MODULES))
+    assert not found, failure_text(found)
+
+
+@pytest.mark.parametrize("module", sorted(DECISION_MODULES))
+def test_every_decision_module_is_there_and_has_its_why(module: str) -> None:
+    """A module that moved or went away leaves the list; it is never skipped."""
+    assert (SOURCE_ROOT / module).is_file(), (
+        f"{module} is in DECISION_MODULES but not in the source. "
+        "Name the module that decides now, or take the line out."
+    )
+    assert DECISION_MODULES[module].strip()
+
+
+@pytest.mark.parametrize("entry", ALLOWED, ids=lambda entry: f"{entry.module}:{entry.function}")
+def test_every_allowed_read_is_still_needed(entry: Allowed) -> None:
+    """The list only gets shorter: an entry with no read behind it goes."""
+    assert entry.module in DECISION_MODULES, f"{entry.module} is not a decision module"
+    assert entry.rule in ALL_RULES, f"{entry.rule!r} is not a rule of the guard"
+    assert any(entry.covers(read) for read in read_module(SOURCE_ROOT, entry.module)), (
+        f"{entry.module} in {entry.function} no longer breaks the rule {entry.rule!r}. "
+        "Take its entry out of ALLOWED."
+    )
+
+
+def test_every_allowed_read_is_named_once_with_a_reason() -> None:
+    keys = [(entry.module, entry.function, entry.rule) for entry in ALLOWED]
+    assert len(keys) == len(set(keys)), "an entry of ALLOWED is there twice"
+    for entry in ALLOWED:
+        assert len(entry.reason.split()) >= 8, f"{entry.module} in {entry.function}: no reason"
+        assert entry.reason.rstrip().endswith("."), f"{entry.module} in {entry.function}"
+
+
+def _copy_with(tmp_path: Path, module: str, added: str) -> tuple[Path, int]:
+    """Write a test copy of *module* with *added* at its end.
+
+    Returns the root of the copy and the number of the first added line.
+    """
+    source = (SOURCE_ROOT / module).read_text(encoding="utf-8")
+    if not source.endswith("\n"):
+        source += "\n"
+    copy = tmp_path / module
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(source + added, encoding="utf-8")
+    return tmp_path, source.count("\n") + 1
+
+
+#: One read added to a test copy of a decision module, one case for each rule.
+#: ``(module, added code, line of the read inside the added code, rule)``.
+ADDED_READS: Final[tuple[tuple[str, str, int, str], ...]] = (
+    (
+        "policy/model.py",
+        'def _added(op_id: str) -> bool:\n    if op_id.endswith(".delete"):\n'
+        "        return True\n    return False\n",
+        1,
+        NAME_PATTERN,
+    ),
+    (
+        "operations/decide_call.py",
+        "from meho_backplane import delete_names\n",
+        0,
+        NAME_LIST,
+    ),
+    (
+        "operations/call_level.py",
+        "from meho_backplane.broadcast.events import resolve_op_class\n",
+        0,
+        GUESSED_CLASS,
+    ),
+    (
+        "policy/level.py",
+        "def _added(descriptor: object) -> object:\n    return descriptor.hard_to_undo\n",
+        1,
+        HARD_TO_UNDO,
+    ),
+    (
+        "operations/_preview_steps.py",
+        '_ADDED_READ_PREFIX = "GET:"\n',
+        0,
+        HTTP_VERB,
+    ),
+)
+
+
+@pytest.mark.parametrize(
+    ("module", "added", "offset", "rule"),
+    ADDED_READS,
+    ids=[f"{module}:{rule}" for module, _added, _offset, rule in ADDED_READS],
+)
+def test_an_added_read_fails_the_guard_and_names_the_line(
+    tmp_path: Path, module: str, added: str, offset: int, rule: str
+) -> None:
+    root, first_new_line = _copy_with(tmp_path, module, added)
+    line = first_new_line + offset
+
+    found = [read for read in reads_not_allowed(root, (module,)) if read.rule == rule]
+
+    assert [read.line for read in found] == [line]
+    text = failure_text(found)
+    assert f"{module}:{line} " in text
+    assert RULE_TEXT[rule] in text
+
+
+@pytest.mark.parametrize(
+    ("module", "added", "offset", "rule"),
+    ADDED_READS,
+    ids=[f"{module}:{rule}" for module, _added, _offset, rule in ADDED_READS],
+)
+def test_an_added_read_passes_when_its_rule_is_taken_out(
+    tmp_path: Path, module: str, added: str, offset: int, rule: str
+) -> None:
+    """Each case above is caught by its own rule, and by no other."""
+    root, first_new_line = _copy_with(tmp_path, module, added)
+
+    without_rule = reads_not_allowed(root, (module,), ALL_RULES - {rule})
+
+    assert [read for read in without_rule if read.line >= first_new_line] == []
+
+
+def _rules_of(source: str, rules: frozenset[str] = ALL_RULES) -> list[tuple[int, str]]:
+    return [(read.line, read.rule) for read in name_reads(source, "made_up.py", rules)]
+
+
+_EVENTS: Final = "from meho_backplane.broadcast import events\n"
+_FROM_EVENTS: Final = "from meho_backplane.broadcast.events import "
+_FROM_GRANTS: Final = "from meho_backplane.operations.service_grants import "
+
+#: ``(source, line of the read, rule)``: one case for each form of a name read.
+FORMS: Final[tuple[tuple[str, int, str], ...]] = (
+    ("from fnmatch import fnmatchcase\nok = fnmatchcase(name, pattern)\n", 2, NAME_PATTERN),
+    ("import fnmatch\nok = fnmatch.fnmatch(row.op_id, '*.delete')\n", 2, NAME_PATTERN),
+    ("ok = descriptor.op_id.startswith('vault.')\n", 1, NAME_PATTERN),
+    ("ok = (step_op_id or '').lower().endswith('.purge')\n", 1, NAME_PATTERN),
+    ("name = descriptor.op_id\nok = name.endswith('.remove')\n", 2, NAME_PATTERN),
+    ("name: str = str(op_id)\nword = name.rpartition('.')[2]\n", 2, NAME_PATTERN),
+    ("ok = 'delete' in op_id\n", 1, NAME_PATTERN),
+    ("ok = 'destroy' not in child_op_id.lower()\n", 1, NAME_PATTERN),
+    ("ok = _DELETE_RE.search(op_id) is not None\n", 1, NAME_PATTERN),
+    ("verb = op_id[:4]\n", 1, NAME_PATTERN),
+    ("READS = ('GET:', 'HEAD:')\n", 1, HTTP_VERB),
+    ("ok = pattern == 'DELETE:*'\n", 1, HTTP_VERB),
+    ("ok = descriptor.method == other\n", 1, HTTP_VERB),
+    ("ok = verb in {'POST', 'PUT'}\n", 1, HTTP_VERB),
+    ("match verb:\n    case 'PATCH':\n        pass\n", 2, HTTP_VERB),
+    ("import meho_backplane.delete_names\n", 1, NAME_LIST),
+    ("from meho_backplane import delete_names as names\nwords = names.X\n", 2, NAME_LIST),
+    ("from meho_backplane.delete_names import is_destructive_action_name\n", 1, NAME_LIST),
+    (_FROM_GRANTS + "STANDING_GRANT_DELETE_PATTERNS\n", 1, NAME_LIST),
+    (_FROM_EVENTS + "_WRITE_SUFFIXES\n", 1, NAME_LIST),
+    (_EVENTS + "words = events._READ_SUFFIXES\n", 2, NAME_LIST),
+    (_EVENTS + "kind = events.resolve_op_class(x)\n", 2, GUESSED_CLASS),
+    (_FROM_EVENTS + "classify_op as guess\nkind = guess(x)\n", 2, GUESSED_CLASS),
+    (_FROM_EVENTS + "resolve_operation_op_class\n", 1, GUESSED_CLASS),
+    ("kind = getattr(descriptor, 'hard_to_undo', None)\n", 1, HARD_TO_UNDO),
+    ("def f(hard_to_undo):\n    return hard_to_undo is not None\n", 2, HARD_TO_UNDO),
+    ("kind = row.hard_to_undo\n", 1, HARD_TO_UNDO),
+)
+
+
+@pytest.mark.parametrize(("source", "line", "rule"), FORMS)
+def test_each_form_of_a_name_read_is_found(source: str, line: int, rule: str) -> None:
+    assert (line, rule) in _rules_of(source)
+    assert (line, rule) not in _rules_of(source, ALL_RULES - {rule})
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        # A comment and a docstring are not code.
+        "# if op_id.endswith('.delete'): resolve_op_class(op_id)\n",
+        '"""Reads hard_to_undo and GET: from meho_backplane.delete_names."""\n',
+        'def f():\n    """Calls fnmatchcase(op_id, "DELETE:*")."""\n    return 1\n',
+        # A lookup of a stored row, or of a mark that a connector declared.
+        "ok = op_id in MARKED_BY_A_CONNECTOR\n",
+        "row = rows.get(descriptor.op_id)\n",
+        "ok = is_root_shell(op_id) and descriptor.op_id == other.op_id\n",
+        "key = (connector_id, op_id)\ntext = f'op {op_id!r} waits'\n",
+        # A declared fact, and a text that is no op id.
+        "ok = descriptor.effect == 'read' and 'destructive' in descriptor.tags\n",
+        "ok = client_id.startswith('agent:') and reason.endswith('.')\n",
+        "source, _, rule_id = rule.partition(':')\n",
+        # Setting the old mark is no read of it.
+        "row.hard_to_undo = None\nnew = Row(hard_to_undo=None)\n",
+    ],
+)
+def test_what_is_no_name_read_passes(source: str) -> None:
+    assert _rules_of(source) == []
+
+
+def test_the_scope_of_a_read_is_its_function() -> None:
+    source = (
+        "from fnmatch import fnmatchcase\n"
+        "class Service:\n"
+        "    async def _review(self, op_id):\n"
+        "        return fnmatchcase(op_id, self.pattern)\n"
+        "def top(op_id):\n"
+        "    def inner():\n"
+        "        return op_id.endswith('.delete')\n"
+        "    return inner\n"
+        "LATE = op_id.split('.')\n"
+    )
+    scopes = [(read.line, read.function) for read in name_reads(source, "made_up.py")]
+    assert scopes == [(4, "Service._review"), (7, "top.inner"), (9, MODULE_SCOPE)]
+
+
+def test_an_allowed_read_does_not_cover_another_function_or_rule(tmp_path: Path) -> None:
+    """An entry is for one function and one rule: the same read elsewhere still fails."""
+    module = "auth/permissions.py"
+    added = (
+        "def _added(op_id: str, pattern: str) -> bool:\n"
+        "    return fnmatch(op_id, pattern)\n"
+        "def _matching_rows(op_id: str) -> object:\n"
+        "    return resolve_op_class(op_id)\n"
+    )
+    root, first_new_line = _copy_with(tmp_path, module, added)
+
+    found = [(read.line, read.function, read.rule) for read in reads_not_allowed(root, (module,))]
+
+    assert found == [
+        (first_new_line + 1, "_added", NAME_PATTERN),
+        (first_new_line + 3, "_matching_rows", GUESSED_CLASS),
+    ]
+
+
+def test_a_module_that_cannot_be_read_is_not_clean(tmp_path: Path) -> None:
+    broken = tmp_path / "policy" / "model.py"
+    broken.parent.mkdir(parents=True)
+    broken.write_text("def decide(:\n", encoding="utf-8")
+
+    with pytest.raises(SyntaxError):
+        reads_not_allowed(tmp_path, ("policy/model.py",))
+    with pytest.raises(FileNotFoundError):
+        reads_not_allowed(tmp_path, ("policy/level.py",))
+
+
+def test_the_message_names_the_module_the_line_and_the_rule() -> None:
+    (read,) = name_reads("\n\nok = op_id.endswith('.delete')\n", "policy/model.py")
+    assert read.message() == (
+        "policy/model.py:3 in <module>: calls .endswith() on an op id. "
+        f"Rule 'name-pattern': {RULE_TEXT[NAME_PATTERN]}."
+    )

@@ -847,6 +847,42 @@ does the check that an approved call did not get a higher level since
 earlier releases keeps the call waiting, and the card keeps the level of
 the row.
 
+### A decision reads no name (the guard)
+
+The policy model guesses nothing from a name or an HTTP verb
+(`docs/decisions/2026-11-29-policy-model.md`, decision 1, "The double
+check"). A test checks this in CI:
+`backend/tests/test_decisions_read_no_names.py`. It reads the source of
+the modules that decide "run, wait or refuse" (`DECISION_MODULES` in the
+test, each with why it decides). It fails when one of them:
+
+- matches an op id against a pattern, a name start or a name ending;
+- reads an HTTP verb, from an op id (`GET:`) or from the stored method;
+- imports or reads a list of names (`meho_backplane/delete_names.py`, the
+  lists of name endings of the class guess);
+- reads `resolve_op_class`, `classify_op` or `resolve_operation_op_class`,
+  which guess a class from the name of an operation;
+- reads `hard_to_undo`.
+
+The failure names the module, the line and the rule. A comment or a
+docstring does not count. The rules are in
+`backend/tests/_decision_name_reads.py`.
+
+The reads that stay are in `ALLOWED` in the test, function by function,
+each with its reason. There are three kinds: a pattern that an admin sets
+(the op pattern of an agent grant, the target-name pattern of a standing
+grant), the class guess where planning decided that it stays, and the old
+answer for an operation that leaves out a fact. An entry that no read
+needs any more fails the test, so the list only gets shorter.
+
+**When your change fails the guard:** do not add an entry. Declare the
+fact on the operation (its attributes, or a mark that its connector
+registers) and read that.
+
+The guard reads only the listed modules, and only a read that stands in
+the module itself. When you add a module that decides, add it to
+`DECISION_MODULES`.
+
 ## The shipped "small team" file
 
 `deploy/policy-profiles/small-team.yaml` is MEHO's default policy. The

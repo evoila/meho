@@ -398,6 +398,9 @@ with the platform admin claim keeps its own role.
   its level (for example a Reader's `vault.kv.read` waits for a person);
 - an operation that always waits for approval (`requires_approval`, or a
   classification that makes it always wait);
+- an operation that declares an `effect` other than `read`, also at level
+  `safe`. A read-only MCP profile uses the same rule
+  ([mcp.md](mcp.md));
 - a write, also at level `safe`: an operation of class `write`
   (`resolve_op_class`), or one that its connector marks as a safe write
   (`declare_safe_writes`, `is_safe_write`);

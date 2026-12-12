@@ -48,6 +48,7 @@ from meho_backplane.operations._errors import _sanitize_free_text
 from meho_backplane.operations._param_errors import describe_violation
 from meho_backplane.operations.param_text_rule import nul_character_errors
 from meho_backplane.operations.role_floors import (
+    asks_for_change,
     reader_change_denial,
     requester_change_denial,
     requester_check_denial,
@@ -529,9 +530,7 @@ def ingested_schema_for_validation(parameter_schema: dict[str, Any]) -> dict[str
 def _is_mutating(descriptor: EndpointDescriptor) -> bool:
     """Whether *descriptor* names a mutating (non-read) operation.
 
-    An operation that declares an ``effect`` other than ``read`` is a
-    change. Otherwise the stored fields decide, and a declared read never
-    makes an operation count as a read that they count as a change:
+    Grounded in the fields the repo already carries — no invented column:
 
     * an ingested op declares an HTTP ``method``; it is read-class iff the
       verb is in :data:`_READ_METHODS` (``GET`` / ``HEAD``), mutating
@@ -540,8 +539,6 @@ def _is_mutating(descriptor: EndpointDescriptor) -> bool:
       ``safety_level`` stands in — a ``safe`` typed op is a read, a
       ``caution`` / ``dangerous`` one is a write by convention.
     """
-    if descriptor.effect is not None and descriptor.effect != "read":
-        return True
     method = descriptor.method
     if method:
         return method.upper() not in _READ_METHODS
@@ -822,7 +819,9 @@ async def gate_decision(facts: CallFacts) -> CallDecision:
     requester_denial = _requester_denial(operator, descriptor, params)
     if requester_denial is not None:
         return _refused_before_model("requester_check", requester_denial)
-    profile_denial = await _profile_denial(operator, descriptor, facts.connector_id, facts.target)
+    profile_denial = await _profile_denial(
+        operator, descriptor, facts.connector_id, facts.target, params
+    )
     if profile_denial is not None:
         return _refused_before_model("mcp_profile", profile_denial)
     return await decide_call(facts)
@@ -867,21 +866,30 @@ async def _revoked_agent_denial(operator: Operator) -> str | None:
 
 
 async def _profile_denial(
-    operator: Operator, descriptor: EndpointDescriptor, connector_id: str | None, target: Any
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    connector_id: str | None,
+    target: Any,
+    params: dict[str, Any] | None,
 ) -> str | None:
     """Why the session's MCP profile refuses this call, or ``None`` (#6099).
 
-    The connector that runs comes from the target, so the target's
-    connector is checked too, not only the ``connector_id`` argument.
+    A read-only profile refuses a call that a Reader may not ask for
+    (:func:`~meho_backplane.operations.role_floors.asks_for_change`) and a
+    call :func:`_is_mutating` names a change. A step of a multi-step
+    operation counts with the facts its operation stores. The connector that
+    runs comes from the target, so the target's connector is checked too,
+    not only the ``connector_id`` argument.
     """
     if operator.mcp_tool_profile is None:
         return None
     # Imported here: the ``mcp`` package imports this module.
     from meho_backplane.mcp.profiles import profile_denial, profile_target_denial
+    from meho_backplane.operations.call_level import with_stored_facts
 
-    denial = profile_denial(
-        operator.mcp_tool_profile, connector_id, mutating=_is_mutating(descriptor)
-    )
+    row = await with_stored_facts(operator.tenant_id, descriptor)
+    mutating = asks_for_change(row, params) or _is_mutating(row)
+    denial = profile_denial(operator.mcp_tool_profile, connector_id, mutating=mutating)
     if denial is not None:
         return denial
     return await profile_target_denial(operator.mcp_tool_profile, target)

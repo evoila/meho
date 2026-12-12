@@ -9,14 +9,13 @@ or creates an agent definition
 (:meth:`~meho_backplane.agents.service.AgentDefinitionService.create`),
 they pick one of three sets (#6191):
 
-* ``none`` -- no row. With ``AGENT_GRANT_REQUIRED=on`` the agent then runs
-  nothing until an admin adds a grant; with ``off`` or ``observe`` it can
-  still run safe operations at once.
+* ``none`` -- no row. The agent then runs nothing until an admin adds a
+  grant.
 * ``read-everything`` -- one row: ``op_pattern="*"``, ``target_scope="*"``,
   ``auto-execute``.
 * ``read-targets`` -- one row per named target: ``op_pattern="*"``,
-  ``target_scope=<target id>``, ``auto-execute``. Only with ``on`` does
-  this keep the agent off other targets.
+  ``target_scope=<target id>``, ``auto-execute``. The agent runs nothing
+  on other targets.
 
 The risk-level ceiling (``auth/permissions.py``) keeps every operation
 above ``safe`` waiting for a person's approval, so ``auto-execute`` here
@@ -24,8 +23,8 @@ means "``safe`` operations run at once". The rows are ordinary
 ``agent_permission`` rows: they show in ``meho agent grant list`` and an
 admin removes them like any other grant.
 
-The pick is required while ``AGENT_GRANT_REQUIRED`` is not ``off``. For a
-definition it is required only when its agent has no live grant yet: at
+The pick is required. For a definition it is required only when its agent
+has no live grant yet: at
 create, and when an edit points ``identity_ref`` at another agent.
 """
 
@@ -42,7 +41,6 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AgentPermission
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -68,8 +66,8 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
-#: The audit value when no set was picked (the switch is ``off``, or the
-#: definition's agent already has a grant).
+#: The audit value when no set was picked (the definition's agent already
+#: has a grant).
 NOT_CHOSEN: Final[str] = "not-chosen"
 
 #: Upper bound on the target names of one ``read-targets`` pick.
@@ -87,15 +85,14 @@ class StartingGrantSet(StrEnum):
     READ_TARGETS = "read-targets"
 
 
-#: What each set does. True in every state of ``AGENT_GRANT_REQUIRED``.
+#: What each set does.
 STARTING_GRANT_SETS_TEXT: Final[str] = (
-    "'none': MEHO writes no grant. With AGENT_GRANT_REQUIRED='on' the agent then "
-    "runs nothing until an admin adds a grant; with 'off' or 'observe' it can "
-    "still run safe operations at once. "
+    "'none': MEHO writes no grant. The agent then runs nothing until an admin "
+    "adds a grant. "
     "'read-everything': safe operations run at once on every target; "
     "everything else waits for a person's approval. "
     "'read-targets': one grant for each target in 'targets'; safe operations "
-    "run at once there. Only with 'on' does this keep the agent off other targets."
+    "run at once there, and the agent runs nothing on other targets."
 )
 
 
@@ -129,8 +126,8 @@ class StartingGrants(BaseModel):
 STARTING_GRANTS_JSON_SCHEMA: Final[dict[str, object]] = {
     "type": "object",
     "description": (
-        "The agent's first grants. Required while AGENT_GRANT_REQUIRED is not "
-        "'off' (for an agent definition: only when its agent has no grant yet). "
+        "The agent's first grants. Required (for an agent definition: only "
+        "when its agent has no grant yet). "
         "The values of 'set': " + STARTING_GRANT_SETS_TEXT
     ),
     "properties": {
@@ -181,31 +178,14 @@ _READ_EVERYTHING_TEXT: Final[str] = (
 
 
 def require_pick(starting: StartingGrants | None) -> None:
-    """Raise ``starting_grants_required`` when no set was picked and the switch is not off.
-
-    The text is true for the current switch value: with ``observe``, no
-    call is refused yet, so ``none`` and ``read-targets`` do not limit
-    safe operations until the switch is ``on``.
-    """
-    mode = get_settings().agent_grant_required
-    if starting is not None or mode == "off":
+    """Raise ``starting_grants_required`` when no set was picked."""
+    if starting is not None:
         return
-    if mode == "on":
-        choices = (
-            "Choose 'none' (the agent runs nothing until an admin adds a grant), "
-            f"{_READ_EVERYTHING_TEXT}, or 'read-targets' with a list of target "
-            "names (the same, only on those targets)."
-        )
-    else:
-        choices = (
-            "AGENT_GRANT_REQUIRED is 'observe': MEHO refuses no call of the "
-            "agent yet, and logs each call that 'on' would refuse. Choose "
-            "'none' (no grant; the agent can still run safe operations at once, "
-            "and runs nothing once the switch is 'on'), "
-            f"{_READ_EVERYTHING_TEXT}, or 'read-targets' with a list of target "
-            "names (safe operations run at once on those targets; once the "
-            "switch is 'on', only there)."
-        )
+    choices = (
+        "Choose 'none' (the agent runs nothing until an admin adds a grant), "
+        f"{_READ_EVERYTHING_TEXT}, or 'read-targets' with a list of target "
+        "names (the same, only on those targets)."
+    )
     raise StartingGrantsError(
         "starting_grants_required",
         f"pick the agent's starting grants in 'starting_grants'. {choices}",

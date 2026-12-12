@@ -374,8 +374,8 @@ class AgentDefinitionService:
         (:mod:`meho_backplane.auth.machine_logins`).
 
         A new ``identity_ref`` that names another agent with no live grant
-        needs a starting grant pick while ``AGENT_GRANT_REQUIRED`` is not
-        ``off``, the same rule as :meth:`create` (#6389). A pick that adds
+        needs a starting grant pick, the same rule as :meth:`create`
+        (#6389). A pick that adds
         rows writes them to that agent, with ``created_by_sub`` =
         *updated_by_sub*, in the same transaction. Raises
         :class:`StartingGrantsError` and writes nothing when the pick is

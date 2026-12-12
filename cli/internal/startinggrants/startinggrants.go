@@ -6,15 +6,11 @@
 // edit` share. With them a person picks an agent's first grants when
 // they create it, or when an edit points a definition at another agent:
 //
-//   - none: no grant is written.
+//   - none: no grant is written. The agent runs nothing until an admin
+//     adds a grant.
 //   - read-everything: safe operations run at once on every target;
 //     everything else waits for a person's approval.
 //   - read-targets: the same, only on the targets named with --target.
-//
-// "none" and "read-targets" limit the agent only while the server has
-// AGENT_GRANT_REQUIRED=on. With off (the default) or observe, an agent
-// can still run safe operations that no grant covers. The CLI cannot see
-// the server's setting, so its text says this for every case.
 //
 // The CLI never picks for the person. When MEHO needs a pick and the
 // flag is missing, the backend answers 422 starting_grants_required and
@@ -44,22 +40,15 @@ const (
 
 // Choices is the text the CLI prints when a pick is missing or wrong.
 const Choices = "pick the agent's first grants with --grants:\n" +
-	"  --grants none                      no grant; with AGENT_GRANT_REQUIRED=on the agent runs nothing until an admin adds a grant\n" +
+	"  --grants none                      no grant; the agent runs nothing until an admin adds a grant\n" +
 	"  --grants read-everything           safe operations run at once on every target; everything else waits for a person's approval\n" +
 	"  --grants read-targets --target <name> [--target <name> ...]\n" +
-	"                                     safe operations run at once on the targets you name; with AGENT_GRANT_REQUIRED=on, only there\n" +
-	limitsNote
-
-// limitsNote says that the limits of none and read-targets need the
-// server setting AGENT_GRANT_REQUIRED=on.
-const limitsNote = "with AGENT_GRANT_REQUIRED off (the default) or observe, " +
-	"the agent can also run safe operations that no grant covers, on any target"
+	"                                     safe operations run at once on the targets you name, and only there"
 
 const grantsFlagHelp = "the agent's first grants: none, read-everything or read-targets. " +
-	"none: no grant; with AGENT_GRANT_REQUIRED=on the agent runs nothing until an admin adds a grant. " +
+	"none: no grant; the agent runs nothing until an admin adds a grant. " +
 	"read-everything: safe operations run at once on every target; everything else waits for a person's approval. " +
-	"read-targets: safe operations run at once on the targets you name with --target; with AGENT_GRANT_REQUIRED=on, only there. " +
-	"Note: " + limitsNote
+	"read-targets: safe operations run at once on the targets you name with --target, and only there"
 
 const targetFlagHelp = "a target name for --grants read-targets; repeat the flag for more targets"
 

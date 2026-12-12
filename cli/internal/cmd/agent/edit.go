@@ -29,8 +29,7 @@ import (
 // so a single-field edit leaves the rest untouched. `name` itself is
 // not renamable. A 404 (`agent_not_found`) covers absence /
 // cross-tenant. A new --identity-ref that names an agent with no grant
-// needs --grants while the server's AGENT_GRANT_REQUIRED is not off, the
-// same as `meho agent create`.
+// needs --grants, the same as `meho agent create`.
 func newEditCmd() *cobra.Command {
 	var (
 		identityRef       string

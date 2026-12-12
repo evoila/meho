@@ -31,8 +31,7 @@ meho agent-principal register checks-investigator --grants read-everything
 The client id is `agent:checks-investigator`. The grant lets the agent run
 `safe` operations at once on every target in this tenant, also on targets
 added later. The agent only reads. Anything else it tries waits until a
-person approves it. Without a grant, and with the server setting
-`AGENT_GRANT_REQUIRED=on`, the agent could run nothing. See the
+person approves it. Without a grant, the agent could run nothing. See the
 [hosted agents guide](../../docs-site/guides/hosted-agents.md#starting-grants-pick-them-when-you-create-the-agent).
 
 Then run two commands from this folder. The agent already has a grant, so

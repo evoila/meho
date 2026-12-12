@@ -311,10 +311,9 @@ Create its agent principal with the starting grant set `read-everything`
 (`meho agent-principal register checks-investigator --grants read-everything`,
 see `agent-permission-grants.md`, "Starting grant sets"). The agent only reads.
 The set gives `auto-execute` on every operation and target, and the risk-level
-ceiling makes anything above `safe` that it tries wait for a person. So it keeps
-working with `AGENT_GRANT_REQUIRED=on`, where an agent with no grant runs
-nothing. The definition then needs no `starting_grants`: its agent already has
-a grant.
+ceiling makes anything above `safe` that it tries wait for a person. An agent
+with no grant runs nothing, so it needs this set. The definition then needs no
+`starting_grants`: its agent already has a grant.
 
 ## Diagnose-only contract (the CRUX)
 

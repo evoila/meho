@@ -147,8 +147,7 @@ class AgentPrincipalCreate(BaseModel):
 
     name: str = Field(max_length=NAME_MAX_LENGTH)
     owner_sub: str | None = None
-    #: The agent's first grants (#6191). Required while
-    #: ``AGENT_GRANT_REQUIRED`` is not ``off``.
+    #: The agent's first grants (#6191). Required.
     starting_grants: StartingGrants | None = None
 
 

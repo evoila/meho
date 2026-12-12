@@ -62,6 +62,7 @@ from meho_backplane.mcp.tools import agents as mcp_agents
 from meho_backplane.mcp.tools.agent_principals import _register_handler
 from meho_backplane.mcp.tools.agents import _create_handler
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
@@ -233,7 +234,7 @@ async def _register(starting: dict[str, Any] | None, name: str = "bot") -> None:
         name=name,
         starting_grants=None if starting is None else StartingGrants.model_validate(starting),
     )
-    with patch(_KC_PATH, factory):
+    with patch(_KC_PATH, factory), bound_target_view(WHOLE_TENANT):
         await AgentPrincipalService().register(_TENANT_A, _ADMIN, payload)
 
 
@@ -319,7 +320,11 @@ async def test_read_targets_with_a_bad_name_writes_nothing(targets: list[str], c
         name="bot",
         starting_grants=StartingGrants.model_validate({"set": "read-targets", "targets": targets}),
     )
-    with patch(_KC_PATH, factory), pytest.raises(StartingGrantsError) as excinfo:
+    with (
+        patch(_KC_PATH, factory),
+        pytest.raises(StartingGrantsError) as excinfo,
+        bound_target_view(WHOLE_TENANT),
+    ):
         await AgentPrincipalService().register(_TENANT_A, _ADMIN, payload)
     assert excinfo.value.code == code
     # No login was made, no row was written.
@@ -562,7 +567,7 @@ async def test_definition_unknown_target_writes_nothing() -> None:
     payload = AgentDefinitionCreate.model_validate(
         _definition(sub, {"set": "read-targets", "targets": ["nope"]})
     )
-    with pytest.raises(StartingGrantsError):
+    with pytest.raises(StartingGrantsError), bound_target_view(WHOLE_TENANT):
         await AgentDefinitionService().create(_TENANT_A, _ADMIN, payload)
     assert await _definitions() == []
     assert await _grants(sub) == []

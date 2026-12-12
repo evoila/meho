@@ -23,6 +23,7 @@ from fastapi.testclient import TestClient
 from meho_backplane.main import app
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools.agents import _create_handler, _edit_handler
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from tests.test_agent_starting_grants import (  # noqa: F401 -- the autouse fixtures apply by import
     _audit_rows,
     _definition,
@@ -111,9 +112,13 @@ async def test_mcp_edit_names_the_agent_and_says_nothing_was_changed(
     old, new = await _seed_definition()
     _switch(monkeypatch, "on")
     structlog.contextvars.clear_contextvars()
-    with pytest.raises(McpInvalidParamsError, match=r"Nothing was changed\.$"):
+    with (
+        pytest.raises(McpInvalidParamsError, match=r"Nothing was changed\.$"),
+        bound_target_view(WHOLE_TENANT),
+    ):
         await _edit_handler(
-            _operator(), {"name": "triage", "identity_ref": new, "starting_grants": _UNKNOWN_TARGET}
+            _operator(),
+            {"name": "triage", "identity_ref": new, "starting_grants": _UNKNOWN_TARGET},
         )
     bound = structlog.contextvars.get_contextvars()
     assert bound["audit_op_id"] == "agent.edit"
@@ -139,5 +144,8 @@ async def test_create_unknown_target_says_nothing_was_created(
     await _seed_tenants()
     sub = await _seed_principal("create-bot")
     _switch(monkeypatch, "on")
-    with pytest.raises(McpInvalidParamsError, match=r"Nothing was created\.$"):
+    with (
+        pytest.raises(McpInvalidParamsError, match=r"Nothing was created\.$"),
+        bound_target_view(WHOLE_TENANT),
+    ):
         await _create_handler(_operator(), _definition(sub, _UNKNOWN_TARGET))

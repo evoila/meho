@@ -53,6 +53,7 @@ from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._search import hybrid_search
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.policy import fixed_rules
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
 from tests._grant_rows import seed_grant_row
 from tests._hard_to_undo_helpers import (
@@ -190,7 +191,8 @@ async def _dispatch(
     operator: Operator, op_id: str = _OP, params: dict[str, Any] | None = None
 ) -> str:
     async with get_sessionmaker()() as session:
-        target = await resolve_target(session, TENANT, _TARGET)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, TENANT, _TARGET)
     result = await dispatch(
         operator=operator,
         connector_id=_CONNECTOR,
@@ -470,7 +472,8 @@ async def test_contract_search_and_preview_show_the_level_the_gate_uses() -> Non
         )
     assert [(h.op_id, h.safety_level) for h in hits] == [(_OP, level)]
     async with get_sessionmaker()() as session:
-        target = await resolve_target(session, TENANT, _TARGET)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, TENANT, _TARGET)
     preview = await preview_dispatch(
         operator=_login("person-token", token_checked=True),
         connector_id=_CONNECTOR,

@@ -152,6 +152,7 @@ from meho_backplane.request_usage.collector import (
     note_request_route,
     note_request_status,
 )
+from meho_backplane.targets.caller_view import caller_view
 
 __all__ = [
     "handle_resources_list",
@@ -631,7 +632,10 @@ async def handle_tools_call(
         # connector list, so only a session of the same profile reads it.
         profile_token = result_profile_var.set(result_profile_scope(operator.mcp_tool_profile))
         try:
-            result = await handler(operator, arguments)
+            # The tool reads targets with the view of the caller: the
+            # session's profile and nothing outside it.
+            with caller_view(operator):
+                result = await handler(operator, arguments)
         finally:
             result_profile_var.reset(profile_token)
         status_code, result_fields = _operation_result_audit(name, result)

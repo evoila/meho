@@ -19,6 +19,14 @@ An ``**`` of ``x.model_dump(...)`` in ``Operator(...)`` copies a login MEHO
 built: it sets no fact of its own. Any other update or ``**`` the test cannot
 read fails, because it could set the fact.
 
+A copy that sets ``principal_kind`` (``model_copy(update=...)``, or
+``Operator(**x.model_dump(...), principal_kind=...)``) keeps the fact of the
+login it copies, so it counts as a place that sets the fact unless it sets
+``platform_admin`` to ``False``.
+
+A key that more than one branch, line or return can set counts with any
+value that is not ``False``: a later ``False`` never hides it.
+
 Each allowed place names why it sets the fact for a person only, the code
 that checks it, and the test that runs the place: a machine kind gets no
 fact and a person keeps it. That test proves the check; its words alone do
@@ -42,6 +50,8 @@ from tests.cross.test_in_code_logins_have_a_kind import (
 )
 
 _FACT: Final = "platform_admin"
+#: A copy that sets this field makes another kind of login out of the one it copies.
+_KIND: Final = "principal_kind"
 
 
 @dataclass(frozen=True)
@@ -175,7 +185,8 @@ class _Module:
                         inner = self.keys(node.value, scope, seen)
                         if isinstance(inner, str):
                             return inner
-                        found.update(inner)
+                        for key, value in inner.items():
+                            _keep_a_possible_value(found, key, value)
                     elif (
                         isinstance(target, ast.Subscript)
                         and isinstance(target.value, ast.Name)
@@ -185,7 +196,7 @@ class _Module:
                         if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
                             return f"a key that is not a plain text: {ast.unparse(target)}"
                         assert node.value is not None
-                        found[key.value] = node.value
+                        _keep_a_possible_value(found, key.value, node.value)
             elif (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
@@ -212,10 +223,23 @@ class _Module:
             if isinstance(inner, str):
                 return inner
             for key, value in inner.items():
-                # Any return that can set a key counts: a later return never hides it.
-                if key not in found or _is_false(found[key]):
-                    found[key] = value
+                _keep_a_possible_value(found, key, value)
         return found
+
+
+def _keep_a_possible_value(found: dict[str, ast.expr], key: str, value: ast.expr) -> None:
+    """Set *key* to *value* unless *found* holds a value for it that is not ``False``.
+
+    Any branch, return or line that can set a key counts: a later one that
+    sets ``False`` never hides it.
+    """
+    if key not in found or _is_false(found[key]):
+        found[key] = value
+
+
+def _sets_a_kind_and_keeps_the_fact(keys: dict[str, ast.expr]) -> bool:
+    """True when a copy sets ``principal_kind`` and does not set the fact to ``False``."""
+    return _KIND in keys and not (_FACT in keys and _is_false(keys[_FACT]))
 
 
 def _function_name(module: _Module, node: ast.AST) -> str:
@@ -231,6 +255,7 @@ def _places_of_call(
     where = FactPlace(rel, call.lineno, _function_name(module, call))
     if _is_operator(call.func, names):
         places = []
+        named = {keyword.arg: keyword.value for keyword in call.keywords if keyword.arg}
         for keyword in call.keywords:
             if keyword.arg == _FACT and not _is_false(keyword.value):
                 places.append(where)
@@ -241,6 +266,9 @@ def _places_of_call(
                     and isinstance(value.func, ast.Attribute)
                     and value.func.attr == "model_dump"
                 ):
+                    # A copy of a login: it keeps the fact when it sets a kind.
+                    if _sets_a_kind_and_keeps_the_fact(named):
+                        places.append(where)
                     continue
                 keys = module.keys(value, scope)
                 if isinstance(keys, str):
@@ -256,6 +284,8 @@ def _places_of_call(
         if isinstance(keys, str):
             return [FactPlace(rel, call.lineno, where.function, keys)]
         if _FACT in keys and not _is_false(keys[_FACT]):
+            return [where]
+        if _sets_a_kind_and_keeps_the_fact(keys):
             return [where]
     return []
 
@@ -374,6 +404,32 @@ _SETS_THE_FACT: Final[dict[str, str]] = {
         "def widen(operator, machine):\n"
         "    return operator.model_copy(update=_facts(machine))\n"
     ),
+    "copy_kind.py": (
+        "def as_agent(operator, sub):\n"
+        "    return operator.model_copy(update={'sub': sub, 'principal_kind': 'agent'})\n"
+    ),
+    "dump_kind.py": (
+        "from meho_backplane.auth.operator import Operator\n"
+        "def as_agent(operator):\n"
+        "    return Operator(**operator.model_dump(), principal_kind='agent')\n"
+    ),
+    "branches_whole_dict.py": (
+        "def widen(operator, person):\n"
+        "    if person:\n"
+        "        fields = {'platform_admin': True}\n"
+        "    else:\n"
+        "        fields = {'platform_admin': False}\n"
+        "    return operator.model_copy(update=fields)\n"
+    ),
+    "branches_one_key.py": (
+        "def widen(operator, person):\n"
+        "    fields = {'approver': False}\n"
+        "    if person:\n"
+        "        fields['platform_admin'] = True\n"
+        "    else:\n"
+        "        fields['platform_admin'] = False\n"
+        "    return operator.model_copy(update=fields)\n"
+    ),
     "splat.py": (
         "from meho_backplane.auth.operator import Operator\n"
         "def build():\n"
@@ -405,6 +461,12 @@ _SETS_NO_FACT: Final[dict[str, str]] = {
         "from meho_backplane.auth.operator import Operator\n"
         "def web(operator):\n"
         "    return Operator(**operator.model_dump(), web_session=True)\n"
+    ),
+    "kind_without_the_fact.py": (
+        "def as_agent(operator, sub):\n"
+        "    return operator.model_copy(\n"
+        "        update={'sub': sub, 'principal_kind': 'agent', 'platform_admin': False}\n"
+        "    )\n"
     ),
     "other.py": (
         "def due(item):\n"

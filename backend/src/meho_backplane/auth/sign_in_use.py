@@ -4,24 +4,28 @@
 """What a sign-in has already been used for.
 
 The removal of a person's own block needs a fresh sign-in that approved
-nothing (:mod:`meho_backplane.auth.principal_block`). Two kinds of audit
+nothing (:mod:`meho_backplane.auth.principal_block`). Three kinds of audit
 row name a sign-in:
 
 * an approve of a waiting request (``approval.decision`` audit row, the
   sign-in is in ``payload["approval_auth"]``);
   a reject row is no use, also when it holds ``approval_auth``;
+* an approve of the operation list of a run (the audit row of the
+  ``run_approval.approve`` request with a ``2xx`` answer, the sign-in is in
+  ``payload["approval_auth"]``); the row of a refused approve is no use;
 * the removal of the person's own block (``principal.unblock`` audit row,
   the sign-in is in ``payload["sign_in"]``).
 
-Both rows keep the same ``sign_in_key``: a hash of ``sub``, ``sid`` and
+All three keep the same ``sign_in_key``: a hash of ``sub``, ``sid`` and
 ``auth_time``
 (:meth:`~meho_backplane.auth.approval_sign_in.ApprovalAuth.sign_in_key`).
-:func:`earlier_sign_in_uses` reads the person's earlier rows of both kinds.
-An approve asks nothing about its sign-in, so it does not read them.
+:func:`earlier_sign_in_uses` reads the person's earlier rows of all three
+kinds. An approve asks nothing about its sign-in, so it does not read them.
 
 The unblock takes the advisory lock of the sign-in first
 (:func:`~meho_backplane.operations.approval_queue.take_approval_lock`, scope
-``approval-sign-in``), and so does an approve. So an own unblock and an
+``approval-sign-in``), and so does each of the two approves. Each approve
+commits its audit row together with the approve. So an own unblock and an
 approve with one sign-in at the same moment run one after the other.
 """
 
@@ -45,6 +49,8 @@ SIGN_IN_LOCK_SCOPE: Final[str] = "approval-sign-in"
 _APPROVAL_PATH: Final[str] = "approval.decision"
 _UNBLOCK_OP_ID: Final[str] = "principal.unblock"
 _UNBLOCK_PATH_PREFIX: Final[str] = "/api/v1/principals/blocked/"
+_RUN_APPROVAL_OP_ID: Final[str] = "run_approval.approve"
+_RUN_APPROVAL_PATH_PREFIX: Final[str] = "/api/v1/service-principals/run-approvals/"
 
 
 @dataclass(frozen=True)
@@ -57,17 +63,22 @@ class SignInUse:
     kind: Literal["approval", "unblock"]
 
 
-def _use_of(path: str, payload: Any, sign_in_key: str) -> SignInUse | None:
+def _use_of(path: str, status_code: int, payload: Any, sign_in_key: str) -> SignInUse | None:
     """The use a row records for *sign_in_key*, or ``None``."""
     if not isinstance(payload, dict):
         return None
     if path == _APPROVAL_PATH:
-        if payload.get("decision") == "rejected":
-            return None
-        earlier = payload.get("approval_auth")
-        if isinstance(earlier, dict) and earlier.get("sign_in_key") == sign_in_key:
-            return SignInUse("approval")
-        return None
+        approved = payload.get("decision") != "rejected"
+    elif path.startswith(_RUN_APPROVAL_PATH_PREFIX):
+        # The row of the request: only an approve that MEHO answered with 2xx.
+        approved = payload.get("op_id") == _RUN_APPROVAL_OP_ID and 200 <= status_code < 300
+    else:
+        return _unblock_use(payload, sign_in_key)
+    return _approval_use(payload, sign_in_key) if approved else None
+
+
+def _unblock_use(payload: dict[str, Any], sign_in_key: str) -> SignInUse | None:
+    """The own unblock that *payload* records for *sign_in_key*, or ``None``."""
     earlier = payload.get("sign_in")
     if (
         payload.get("op_id") == _UNBLOCK_OP_ID
@@ -75,6 +86,14 @@ def _use_of(path: str, payload: Any, sign_in_key: str) -> SignInUse | None:
         and earlier.get("sign_in_key") == sign_in_key
     ):
         return SignInUse("unblock")
+    return None
+
+
+def _approval_use(payload: dict[str, Any], sign_in_key: str) -> SignInUse | None:
+    """The approve that *payload* records for *sign_in_key*, or ``None``."""
+    earlier = payload.get("approval_auth")
+    if isinstance(earlier, dict) and earlier.get("sign_in_key") == sign_in_key:
+        return SignInUse("approval")
     return None
 
 
@@ -92,14 +111,15 @@ async def earlier_sign_in_uses(
     """
     since = datetime.fromtimestamp(auth_time - CLOCK_SKEW_SECONDS - 1, UTC)
     rows = await session.execute(
-        select(AuditLog.path, AuditLog.payload).where(
+        select(AuditLog.path, AuditLog.status_code, AuditLog.payload).where(
             AuditLog.operator_sub == sub,
             AuditLog.occurred_at >= since,
             or_(
                 AuditLog.path == _APPROVAL_PATH,
+                AuditLog.path.startswith(_RUN_APPROVAL_PATH_PREFIX),
                 AuditLog.path.startswith(_UNBLOCK_PATH_PREFIX),
             ),
         )
     )
-    uses = (_use_of(path, payload, sign_in_key) for path, payload in rows)
+    uses = (_use_of(path, code, payload, sign_in_key) for path, code, payload in rows)
     return [use for use in uses if use is not None]

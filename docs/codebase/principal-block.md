@@ -83,11 +83,14 @@ A platform admin's way back:
   (`sign_in`).
 - The sign-in of an own unblock must not have approved anything. A
   sign-in that already approved
-  a request (an `approval.decision` row with the same `sign_in_key`) cannot
+  a request (an `approval.decision` row with the same `sign_in_key`) or
+  the operation list of a run (the audit row of a `run_approval.approve`
+  request that MEHO answered with 2xx, with the same `sign_in_key`) cannot
   remove the own block: 401 `fresh_sign_in_already_used`, and the block
-  stays. The unblock reads the person's earlier
+  stays. A refused approve uses up no sign-in. The unblock reads the person's earlier
   audit rows through `earlier_sign_in_uses` in `auth/sign_in_use.py`, under
-  the advisory lock of the sign-in. An approve asks nothing about its
+  the advisory lock of the sign-in. Both approves take the same lock and
+  commit their audit row together with the approve. An approve asks nothing about its
   sign-in, so a sign-in that removed the own block still approves. When the lock or the audit rows cannot
   be read, the own-login unblock answers 503
   `principal_block_check_unavailable`, and the block stays. Removing the

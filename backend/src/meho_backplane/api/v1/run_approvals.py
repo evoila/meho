@@ -39,12 +39,14 @@ so it lands on the audit log.
 from __future__ import annotations
 
 from typing import Annotated, Final, NoReturn
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import structlog
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 from fastapi import status as http_status
+from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.audit import commit_with_request_audit_row
 from meho_backplane.auth.addon_routes import is_paired_addon
 from meho_backplane.auth.approval_sign_in import ApprovalAuth
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -186,6 +188,7 @@ async def show_run_approval(
     dependencies=[_require_human],
 )
 async def approve_run_approval(
+    request: Request,
     run_approval_id: _RunApprovalId,
     operator: Operator = _require_approvals_access,
     approval_auth: ApprovalAuth = _require_approval_sign_in,
@@ -195,8 +198,20 @@ async def approve_run_approval(
     structlog.contextvars.bind_contextvars(
         audit_approval_auth=approval_auth.audit_payload(operator.sub)
     )
+
+    # The audit row of the request names the sign-in. It commits together
+    # with the approve, so the removal of the person's own block sees it
+    # (auth/sign_in_use.py).
+    async def _commit_with_audit_row(session: AsyncSession) -> None:
+        await commit_with_request_audit_row(session, request.scope, uuid4())
+
     try:
-        return await RunApprovalService().approve(operator, run_approval_id)
+        return await RunApprovalService().approve(
+            operator,
+            run_approval_id,
+            sign_in_key=approval_auth.sign_in_key(operator.sub),
+            commit=_commit_with_audit_row,
+        )
     except RunApprovalError as exc:
         _raise(exc)
 

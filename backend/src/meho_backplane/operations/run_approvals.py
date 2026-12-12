@@ -63,7 +63,7 @@ Rules that never change:
 from __future__ import annotations
 
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -73,6 +73,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.sign_in_use import SIGN_IN_LOCK_SCOPE
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, RunApproval, Tenant
 from meho_backplane.delete_names import STANDING_GRANT_DELETE_PATTERNS
@@ -645,8 +646,26 @@ class RunApprovalService:
             read = _read(row, datetime.now(UTC))
         return await with_wait_notes(read)
 
-    async def approve(self, operator: Operator, run_approval_id: uuid.UUID) -> RunApprovalRead:
-        """A person approves a ``pending`` request; the whole list at once."""
+    async def approve(
+        self,
+        operator: Operator,
+        run_approval_id: uuid.UUID,
+        *,
+        sign_in_key: str | None = None,
+        commit: Callable[[AsyncSession], Awaitable[None]] | None = None,
+    ) -> RunApprovalRead:
+        """A person approves a ``pending`` request; the whole list at once.
+
+        *sign_in_key* names the sign-in of the approve. The removal of a
+        person's own block refuses a sign-in that already approved, and
+        takes the lock of the sign-in before it reads the audit rows
+        (:mod:`meho_backplane.auth.sign_in_use`). So this approve takes that
+        lock too, and *commit* stores the audit row of the request together
+        with the approve: an own unblock at the same moment waits, and then
+        sees the row.
+        """
+        from meho_backplane.operations.approval_queue import take_approval_lock
+
         now = datetime.now(UTC)
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
@@ -657,9 +676,14 @@ class RunApprovalService:
                     f"run approval {row.id} is {status}; only a pending one can be approved"
                 )
             await _check_may_decide(session, operator, row, decision="approve")
+            if sign_in_key is not None:
+                await take_approval_lock(session, SIGN_IN_LOCK_SCOPE, sign_in_key)
             row.approved_at = now
             row.approved_by_sub = operator.sub
-            await session.commit()
+            if commit is None:
+                await session.commit()
+            else:
+                await commit(session)
             read = _read(row, now)
         read = await with_wait_notes(read)
         _log.info(

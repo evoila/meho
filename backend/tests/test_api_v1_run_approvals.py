@@ -9,6 +9,9 @@
   ``approval_sign_in_required`` with the RFC 9470 challenge, and the
   request stays pending. A token of the approval client approves, whatever
   the age and the ``acr`` of its sign-in. There is no MCP tool.
+* A sign-in that approved a run cannot remove the person's own block. A
+  refused approve uses up no sign-in. The approve takes the lock of its
+  sign-in and stores its audit row together with the approve.
 * Revoke needs a person; end is for the principal that asked.
 * Every route is limited to the caller's tenant.
 """
@@ -19,6 +22,7 @@ import asyncio
 import time
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -27,12 +31,16 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane import op_classes
+from meho_backplane.api.v1 import run_approvals as run_approvals_api
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.auth.principal_block import reset_block_cache
+from meho_backplane.auth.sign_in_use import SIGN_IN_LOCK_SCOPE
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditLog, EndpointDescriptor, TenantPolicy
+from meho_backplane.db.models import AuditLog, EndpointDescriptor, PrincipalBlock, TenantPolicy
 from meho_backplane.main import app
 from meho_backplane.mcp import registry as mcp_registry
+from meho_backplane.operations import approval_queue
 from meho_backplane.settings import get_settings
 
 from ._confirmed_facts import confirmed_facts
@@ -209,6 +217,148 @@ async def test_approve_writes_an_audit_row_with_the_sign_in(client: TestClient, 
     assert len(approve_rows) == 1
     assert approve_rows[0].payload["run_approval_id"] == run_approval_id
     assert approve_rows[0].payload["approval_auth"]["channel"] == "rest"
+
+
+_PLATFORM_ADMIN = "platform-person"
+
+
+def _platform_admin(key: Any) -> dict[str, str]:
+    """A platform admin's token of the approval client. Each call is a new sign-in."""
+    token = mint_token(
+        key,
+        sub=_PLATFORM_ADMIN,
+        tenant_role=TenantRole.TENANT_ADMIN.value,
+        tenant_id=str(_TENANT_A),
+        platform_admin=True,
+        fresh_sign_in=True,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+@pytest.fixture
+def _own_block() -> Iterator[None]:
+    """The tests that block the platform admin start and end with no cached block."""
+    reset_block_cache()
+    yield
+    reset_block_cache()
+
+
+async def _block_the_platform_admin() -> None:
+    async with get_sessionmaker()() as session:
+        session.add(
+            PrincipalBlock(
+                sub=_PLATFORM_ADMIN,
+                scope=str(_TENANT_A),
+                reason="left the team",
+                blocked_by_sub="admin-person",
+                blocked_at=datetime.now(UTC),
+            )
+        )
+        await session.commit()
+
+
+async def _platform_admin_is_blocked() -> bool:
+    async with get_sessionmaker()() as session:
+        rows = await session.execute(
+            select(PrincipalBlock).where(PrincipalBlock.sub == _PLATFORM_ADMIN)
+        )
+        return rows.first() is not None
+
+
+def _remove_own_block(client: TestClient, headers: dict[str, str]) -> Any:
+    return client.request(
+        "DELETE",
+        f"/api/v1/principals/blocked/{_PLATFORM_ADMIN}",
+        json={"reason": "the block was a mistake"},
+        headers=headers,
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_sign_in_that_approved_a_run_cannot_remove_the_own_block(
+    client: TestClient, key: Any, _own_block: None
+) -> None:
+    run_approval_id = _request(client, key)
+    sign_in = _platform_admin(key)
+    approved = client.post(f"{_BASE}/{run_approval_id}/approve", headers=sign_in)
+    assert approved.status_code == 200, approved.text
+    await _block_the_platform_admin()
+
+    refused = _remove_own_block(client, sign_in)
+
+    assert refused.status_code == 401, refused.text
+    assert refused.json()["detail"].startswith("fresh_sign_in_already_used: ")
+    assert "insufficient_user_authentication" in refused.headers["WWW-Authenticate"]
+    assert await _platform_admin_is_blocked()
+    # A second sign-in removes the block.
+    assert _remove_own_block(client, _platform_admin(key)).status_code == 200
+    assert not await _platform_admin_is_blocked()
+
+
+@pytest.mark.asyncio
+async def test_a_refused_approve_of_a_run_uses_up_no_sign_in(
+    client: TestClient, key: Any, _own_block: None
+) -> None:
+    run_approval_id = _request(client, key)
+    first = client.post(f"{_BASE}/{run_approval_id}/approve", headers=_person(key))
+    assert first.status_code == 200, first.text
+    sign_in = _platform_admin(key)
+    # The list is approved already, so this approve is refused.
+    refused = client.post(f"{_BASE}/{run_approval_id}/approve", headers=sign_in)
+    assert refused.status_code == 409, refused.text
+    await _block_the_platform_admin()
+
+    removed = _remove_own_block(client, sign_in)
+
+    assert removed.status_code == 200, removed.text
+    assert not await _platform_admin_is_blocked()
+
+
+def test_the_approve_takes_the_lock_of_its_sign_in(
+    client: TestClient, key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    taken: list[tuple[str, str]] = []
+    take = approval_queue.take_approval_lock
+
+    async def _take_and_note(session: Any, scope: str, lock_key: str) -> None:
+        taken.append((scope, lock_key))
+        await take(session, scope, lock_key)
+
+    monkeypatch.setattr(approval_queue, "take_approval_lock", _take_and_note)
+    run_approval_id = _request(client, key)
+
+    response = client.post(f"{_BASE}/{run_approval_id}/approve", headers=_person(key))
+
+    assert response.status_code == 200, response.text
+    row = asyncio.run(_approve_audit_row())
+    assert taken == [(SIGN_IN_LOCK_SCOPE, row.payload["approval_auth"]["sign_in_key"])]
+    assert row.status_code == 200
+
+
+async def _approve_audit_row() -> AuditLog:
+    async with get_sessionmaker()() as session:
+        rows = (await session.scalars(select(AuditLog))).all()
+    approve_rows = [r for r in rows if r.payload.get("op_id") == "run_approval.approve"]
+    assert len(approve_rows) == 1
+    return approve_rows[0]
+
+
+def test_the_approve_is_not_stored_when_its_audit_row_is_not(
+    key: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def _fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the audit row was not written")
+
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        client = TestClient(app, raise_server_exceptions=False)
+        run_approval_id = _request(client, key)
+        monkeypatch.setattr(run_approvals_api, "commit_with_request_audit_row", _fail)
+
+        response = client.post(f"{_BASE}/{run_approval_id}/approve", headers=_person(key))
+
+        assert response.status_code == 500, response.text
+        assert _status(client, key, run_approval_id) == "pending"
 
 
 def test_person_cannot_ask_for_a_run_approval(client: TestClient, key: Any) -> None:

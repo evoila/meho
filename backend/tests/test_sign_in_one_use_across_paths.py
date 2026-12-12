@@ -465,6 +465,40 @@ def test_a_reject_is_not_a_use_of_the_sign_in(decision: str, counts: bool) -> No
     key = "sign-in-key"
     payload = {"decision": decision, "approval_auth": {"sign_in_key": key, "single_use": False}}
 
-    use = _use_of("approval.decision", payload, key)
+    use = _use_of("approval.decision", 200, payload, key)
+
+    assert (use is not None) is counts
+
+
+_RUN_APPROVE_PATH = "/api/v1/service-principals/run-approvals/7f0c/approve"
+
+
+@pytest.mark.parametrize(
+    ("path", "status_code", "op_id", "row_key", "counts"),
+    [
+        (_RUN_APPROVE_PATH, 200, "run_approval.approve", "sign-in-key", True),
+        (_RUN_APPROVE_PATH, 409, "run_approval.approve", "sign-in-key", False),
+        (_RUN_APPROVE_PATH, 403, "run_approval.approve", "sign-in-key", False),
+        (_RUN_APPROVE_PATH, 500, "run_approval.approve", "sign-in-key", False),
+        (_RUN_APPROVE_PATH, 200, "run_approval.approve", "another-sign-in", False),
+        (_RUN_APPROVE_PATH, 200, "run_approval.revoke", "sign-in-key", False),
+        ("/api/v1/approvals/7f0c/approve", 200, "run_approval.approve", "sign-in-key", False),
+    ],
+    ids=[
+        "approved",
+        "refused-409",
+        "refused-403",
+        "failed-500",
+        "another-sign-in",
+        "another-step-of-the-run",
+        "another-route",
+    ],
+)
+def test_only_an_answered_approve_of_a_run_is_a_use_of_the_sign_in(
+    path: str, status_code: int, op_id: str, row_key: str, counts: bool
+) -> None:
+    payload = {"op_id": op_id, "approval_auth": {"sign_in_key": row_key}}
+
+    use = _use_of(path, status_code, payload, "sign-in-key")
 
     assert (use is not None) is counts

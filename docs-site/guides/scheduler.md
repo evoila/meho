@@ -266,8 +266,7 @@ meho sensor create \
 **2. Make a small agent that can only read.** First give it a login. Then
 create it, and give it two grants: deny everything, then allow the pod list.
 `--grants none` picks no starting grant, because the two grants come last.
-MEHO asks for this pick when the switch `AGENT_GRANT_REQUIRED` is `observe`
-or `on` (see [Hosted agents](hosted-agents.md#starting-grants-pick-them-when-you-create-the-agent)).
+MEHO always asks for this pick (see [Hosted agents](hosted-agents.md#starting-grants-pick-them-when-you-create-the-agent)).
 
 ```bash
 meho agent-principal register pod-reader --grants none

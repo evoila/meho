@@ -51,7 +51,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, cast
 
-from sqlalchemy import or_, select
+from sqlalchemy import select
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
@@ -62,7 +62,7 @@ from meho_backplane.op_classes import (
     params_make_credential_call,
     waits_when_set,
 )
-from meho_backplane.operations._lookup import connector_key
+from meho_backplane.operations._lookup import connector_key, visible_scope_clause
 from meho_backplane.operations._preview import has_blast_radius_preview
 from meho_backplane.operations.attribute_rules import LEVELS, leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
@@ -155,21 +155,28 @@ class _WithStoredFacts:
 async def _stored_row(
     session: AsyncSession, tenant_id: Any, row: EndpointDescriptor
 ) -> EndpointDescriptor | None:
-    """The stored row of the operation of *row*; a tenant's own row wins over the built-in one."""
+    """The stored row of the operation of *row* that the tenant may use, or ``None``.
+
+    The tenant's view is the one of a lookup
+    (:func:`~meho_backplane.operations._lookup.visible_scope_clause`): when the
+    tenant has its own copy of the connector, only that copy counts, and a
+    built-in row of the connector is hidden from the tenant.
+    """
     found = (
         await session.execute(
-            select(EndpointDescriptor)
-            .where(
+            select(EndpointDescriptor).where(
+                visible_scope_clause(
+                    EndpointDescriptor,
+                    tenant_id=tenant_id,
+                    product=row.product,
+                    version=row.version,
+                    impl_id=row.impl_id,
+                ),
                 EndpointDescriptor.product == row.product,
                 EndpointDescriptor.version == row.version,
                 EndpointDescriptor.impl_id == row.impl_id,
                 EndpointDescriptor.op_id == row.op_id,
-                or_(
-                    EndpointDescriptor.tenant_id.is_(None),
-                    EndpointDescriptor.tenant_id == tenant_id,
-                ),
             )
-            .order_by(EndpointDescriptor.tenant_id.is_(None))
         )
     ).scalars()
     return found.first()

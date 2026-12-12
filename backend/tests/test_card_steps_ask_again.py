@@ -1,23 +1,18 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The approval card of a run names the steps that ask for their own approval.
+"""The approval card of a run lists the steps that may ask for their own approval.
 
 A service login starts a made-up multi-step operation like a VM deploy. The
-whole run waits once, and its card lists under ``card_steps_ask_again``:
-
-* a step whose name MEHO counts as a delete: "will";
-* a step whose stored class can show or change a secret (the row a child
-  call is checked with): "may";
-* a step stored at ``destructive`` that the handler can run lower: "may";
-* a step whose values can make it wait: "may".
-
-With one entry or more, the card carries the sentence about the later write
-steps. Through the real approve and resume, after the delete step's own
-approval, a later write step that a standing grant covers runs at once, and
-an uncovered one asks for a new approval. The delete step's own card gets
-no note. A run whose steps all go ahead under the card has no note. The REST
-and MCP approval reads carry the note, and a card stored without it has none.
+whole run waits once. Its card lists every write step and every declared
+read whose own declaration can make it wait, each as "may ask", with a
+reason only where a known rule gives one. A declared read with no such
+declaration is not listed. The card also carries the sentence about the
+later write steps. Through the real approve and resume, after the delete
+step's own approval, a later write step that a standing grant covers runs
+at once, and an uncovered one asks for a new approval. The delete step's own
+card gets no note. The REST and MCP approval reads carry the note, and a
+card stored without it has none.
 
 The operations are made up. Their handlers are in this test file, outside
 MEHO's own code, as for a connector package. All names and values are made
@@ -26,29 +21,51 @@ up.
 
 from __future__ import annotations
 
+import asyncio
+import json
 import uuid
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+import respx
+from fastapi.testclient import TestClient
 from sqlalchemy import update
 
+from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, ServicePrincipalGrant
-from meho_backplane.op_classes import declare_wait_when_set
+from meho_backplane.main import app
+from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
+from meho_backplane.op_classes import (
+    declare_credential_capable,
+    declare_root_shell,
+    declare_wait_when_set,
+)
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._preview import proposed_effect_for_agent
 from meho_backplane.operations.card_ask_again import (
     ASK_AGAIN_KEY,
     ASK_AGAIN_NOTE,
     ASK_AGAIN_NOTE_KEY,
+    with_ask_again,
 )
 from meho_backplane.operations.composite import composite_resume_state, enforce_subop_policy
-from meho_backplane.operations.typed_register import register_composite_operation
+from meho_backplane.operations.typed_register import (
+    register_composite_operation,
+    register_typed_operation,
+)
 from meho_backplane.operations.write_steps import WRITE_STEP_LEVEL
+from meho_backplane.settings import get_settings
 from tests import test_card_level_is_the_step_gate_level as g
 from tests._grant_rows import seed_grant_row, soon
+from tests._oidc_jwt_helpers import (
+    make_rsa_keypair,
+    mint_token,
+    mock_discovery_and_jwks,
+    public_jwks,
+)
 from tests._people_behind_helpers import give_service_a_known_person
 from tests.test_card_level_is_the_step_gate_level import (
     _env,
@@ -67,6 +84,15 @@ _TAG = "cardpack.vm.tag"
 _GRANTED = "cardpack.vm.label"
 _RESIZE = "cardpack.vm.resize"
 _CLIENTS = "GET:/clients"
+_READ = "cardpack.vm.show"
+_SECRET_READ = "cardpack.vm.show_password"
+_SHELL = "cardpack.vm.run_as_root"
+_ZAP = "cardpack.things.zap"
+_ASKS = "cardpack.things.grow"
+_IMPORTED = "cardpack.vm.wipe_disk"
+_NO_ROW = "cardpack.vm.rebuild"
+_NESTED = "cardpack.composite.vm_patch"
+_DELETE_REASON = "MEHO counts it as a delete, by its name"
 #: The steps the run sends, in order, the level the handler gives each, and the steps that ran.
 _STEPS: list[str] = []
 _LEVELS: dict[str, str] = {}
@@ -129,8 +155,37 @@ async def _register(stub: AsyncMock, monkeypatch: pytest.MonkeyPatch, *steps: st
         **g._FACTS,
     )
     for step in steps:
-        if step != _CLIENTS:
+        if step in (_READ, _SECRET_READ):
+            await _store_read(stub, step)
+        elif step not in (_CLIENTS, _IMPORTED, _NO_ROW, _NESTED):
             await g._store_step(stub, step, "dangerous" if step == _RESIZE else "caution")
+
+
+async def _store_read(stub: AsyncMock, op_id: str) -> None:
+    """A stored row for a step registered as a declared read."""
+    await register_typed_operation(
+        product="cardpack",
+        version="1.x",
+        impl_id="cardpack",
+        op_id=op_id,
+        handler=g._write,
+        summary="Made-up read.",
+        description="Reads something.",
+        parameter_schema={"type": "object"},
+        safety_level="safe",
+        requires_approval=False,
+        when_to_use=None,
+        embedding_service=stub,
+        **{**g._FACTS, "effect": "read"},
+    )
+
+
+async def _stored_row(op_id: str, **values: Any) -> None:
+    """Change the stored row of the step *op_id*."""
+    async with get_sessionmaker()() as session, session.begin():
+        await session.execute(
+            update(EndpointDescriptor).where(EndpointDescriptor.op_id == op_id).values(**values)
+        )
 
 
 async def _start(target: Any = None) -> uuid.UUID:
@@ -143,7 +198,7 @@ async def _start(target: Any = None) -> uuid.UUID:
     return uuid.UUID(first.extras["approval_request_id"])
 
 
-async def test_the_card_names_the_step_that_will_ask_again_and_the_later_write_steps(
+async def test_the_card_lists_every_write_step_as_may_ask(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
     await _register(stub_embedding_service, monkeypatch, _DELETE, _WRITE)
@@ -152,7 +207,8 @@ async def test_the_card_names_the_step_that_will_ask_again_and_the_later_write_s
 
     assert card["card_steps"] == [[g._CONNECTOR, _DELETE], [g._CONNECTOR, _WRITE]]
     assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _DELETE, "will", "MEHO counts it as a delete, by its name"]
+        [g._CONNECTOR, _DELETE, _DELETE_REASON],
+        [g._CONNECTOR, _WRITE, ""],
     ]
     assert card[ASK_AGAIN_NOTE_KEY] == ASK_AGAIN_NOTE
 
@@ -160,15 +216,15 @@ async def test_the_card_names_the_step_that_will_ask_again_and_the_later_write_s
 async def test_a_delete_and_a_stored_credential_class_on_one_card(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
-    """The credential class is only on the stored row, so the card says "may"."""
+    """The card reads declarations only: a class only on the stored row gives no reason."""
     await _register(stub_embedding_service, monkeypatch, _DELETE, _CLIENTS)
     await _store_row(_CLIENTS, "safe", op_class="credential_mint")
 
     card = (await g._request(await _start())).proposed_effect
 
     assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _DELETE, "will", "MEHO counts it as a delete, by its name"],
-        [g._CONNECTOR, _CLIENTS, "may", "it can show or change a secret"],
+        [g._CONNECTOR, _DELETE, _DELETE_REASON],
+        [g._CONNECTOR, _CLIENTS, ""],
     ]
 
 
@@ -185,7 +241,7 @@ async def test_a_stored_destructive_step_that_can_run_lower_may_ask(
 
     card = (await g._request(await _start())).proposed_effect
 
-    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _RESIZE, "may", "MEHO rates it destructive"]]
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _RESIZE, ""]]
 
 
 async def test_after_the_step_s_own_approval_the_later_write_step_asks_again(
@@ -230,19 +286,21 @@ async def test_a_step_whose_values_can_make_it_wait_may_ask_again(
     card = (await g._request(await _start())).proposed_effect
 
     assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _TAG, "may", "some values of the call can make it wait for a person"]
+        [g._CONNECTOR, _TAG, "some values of the call can make it wait for a person"],
+        [g._CONNECTOR, _WRITE, ""],
     ]
     assert card[ASK_AGAIN_NOTE_KEY] == ASK_AGAIN_NOTE
 
 
-async def test_a_run_whose_steps_all_go_ahead_under_the_card_has_no_note(
+async def test_a_run_of_declared_reads_with_no_wait_sign_has_no_note(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
-    await _register(stub_embedding_service, monkeypatch, _WRITE)
+    _LEVELS[_READ] = "safe"
+    await _register(stub_embedding_service, monkeypatch, _READ)
 
     card = (await g._request(await _start())).proposed_effect
 
-    assert card["card_steps"] == [[g._CONNECTOR, _WRITE]]
+    assert card["card_steps"] == [[g._CONNECTOR, _READ]]
     assert ASK_AGAIN_KEY not in card
     assert ASK_AGAIN_NOTE_KEY not in card
 
@@ -315,15 +373,157 @@ async def _store_row(op_id: str, level: str, *, op_class: str) -> None:
 async def test_a_run_on_a_high_risk_target_lists_every_write_step(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, high_risk: bool
 ) -> None:
-    """The mark of the request's target lists a write step that the rules alone do not."""
+    """The mark of the request's target is the help of a write step with no other reason."""
     await _register(stub_embedding_service, monkeypatch, _DELETE, _WRITE)
     target = await g._target(high_risk=high_risk)
 
     card = (await g._request(await _start(target))).proposed_effect
 
-    delete = [g._CONNECTOR, _DELETE, "will", "MEHO counts it as a delete, by its name"]
-    if high_risk:
-        write = [g._CONNECTOR, _WRITE, "may", "the target is marked high risk"]
-        assert card[ASK_AGAIN_KEY] == [delete, write]
-    else:
-        assert card[ASK_AGAIN_KEY] == [delete]
+    reason = "the target is marked high risk" if high_risk else ""
+    assert card[ASK_AGAIN_KEY] == [
+        [g._CONNECTOR, _DELETE, _DELETE_REASON],
+        [g._CONNECTOR, _WRITE, reason],
+    ]
+
+
+async def test_the_three_review_cases_are_listed_as_may_ask(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """A covered root command, a delete only by its stored marks, and a plain approval flag."""
+    declare_root_shell([_SHELL])
+    await _register(stub_embedding_service, monkeypatch, _SHELL, _ZAP, _ASKS)
+    await seed_grant_row(
+        model=ServicePrincipalGrant,
+        tenant_id=g._TENANT,
+        principal_sub=g._SERVICE,
+        op_id=_SHELL,
+        connector_id=g._CONNECTOR,
+        expires_at=soon(),
+    )
+    await _stored_row(_ZAP, method="DELETE", tags=["destructive"])
+    await _stored_row(_ASKS, safety_level="dangerous", requires_approval=True)
+
+    card = (await g._request(await _start())).proposed_effect
+
+    assert card[ASK_AGAIN_KEY] == [
+        [g._CONNECTOR, _SHELL, ""],
+        [g._CONNECTOR, _ZAP, ""],
+        [g._CONNECTOR, _ASKS, ""],
+    ]
+
+
+async def test_a_declared_read_that_can_wait_by_its_declaration_is_listed(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """A read marked as one that can read a credential is listed; a plain read is not."""
+    declare_credential_capable([_SECRET_READ])
+    await _register(stub_embedding_service, monkeypatch, _SECRET_READ, _READ, _DELETE)
+
+    card = (await g._request(await _start())).proposed_effect
+
+    assert card[ASK_AGAIN_KEY] == [
+        [g._CONNECTOR, _SECRET_READ, "it can show or change a secret"],
+        [g._CONNECTOR, _DELETE, _DELETE_REASON],
+    ]
+
+
+async def test_an_imported_step_that_always_waits_is_listed_and_asks_in_the_run(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """An imported operation that the table rates destructive, stored lower, with no preview."""
+    await _register(stub_embedding_service, monkeypatch, _IMPORTED)
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            EndpointDescriptor(
+                tenant_id=None,
+                product="cardpack",
+                version="1.x",
+                impl_id="cardpack",
+                op_id=_IMPORTED,
+                source_kind="ingested",
+                summary="Made-up imported step.",
+                description="Wipes a disk.",
+                parameter_schema={"type": "object"},
+                safety_level="caution",
+                requires_approval=False,
+                **{**g._FACTS, "cannot_be_undone": True},
+            )
+        )
+    run_id = await _start()
+
+    card = (await g._request(run_id)).proposed_effect
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _IMPORTED, ""]]
+    await g._approve(run_id, TenantRole.TENANT_ADMIN)
+
+    waits = await g._resume(run_id)
+
+    assert waits.status == "awaiting_approval", waits.error
+    assert [r.op_id for r in await g._requests()] == [_DEPLOY, _IMPORTED]
+    assert _RAN == []
+
+
+async def test_a_step_with_no_stored_row_and_a_step_that_is_a_run_are_listed(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """A nested multi-step operation is listed, and so are its own steps."""
+    g._declare(monkeypatch, _NESTED, _WRITE)
+    await _register(stub_embedding_service, monkeypatch, _NO_ROW, _NESTED)
+    await g._store_step(stub_embedding_service, _WRITE, "caution")
+
+    card = (await g._request(await _start())).proposed_effect
+
+    assert card[ASK_AGAIN_KEY] == [
+        [g._CONNECTOR, _NO_ROW, ""],
+        [g._CONNECTOR, _NESTED, ""],
+        [g._CONNECTOR, _WRITE, ""],
+    ]
+
+
+def test_a_note_the_caller_brings_is_dropped() -> None:
+    brought = {
+        "op_id": "cardpack.vm.show",
+        ASK_AGAIN_KEY: [["cardpack-1.x", "cardpack.vm.delete", "made up"]],
+        ASK_AGAIN_NOTE_KEY: "made up",
+    }
+
+    for note in (True, False):
+        effect = with_ask_again(
+            brought, "cardpack.vm.show", "cardpack-1.x", note=note, high_risk=False
+        )
+        assert effect == {"op_id": "cardpack.vm.show"}
+
+
+def test_the_rest_route_and_the_mcp_tool_give_both_keys(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """A person's signed login reads the card through the real REST route and MCP tool."""
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
+    get_settings.cache_clear()
+    clear_jwks_cache()
+    asyncio.run(_register(stub_embedding_service, monkeypatch, _DELETE, _WRITE))
+    request_id = asyncio.run(_start())
+    stored = asyncio.run(g._request(request_id)).proposed_effect
+    key = make_rsa_keypair("kid-card")
+    login = {"sub": "reader-of-cards", "tenant_id": str(g._TENANT), "tenant_role": "tenant_admin"}
+    rest_login = mint_token(key, **login)
+    mcp_login = mint_token(key, audience="https://meho.test/mcp", scopes=[MCP_ADMIN_SCOPE], **login)
+    call = {"name": "meho_approvals_get", "arguments": {"approval_request_id": str(request_id)}}
+    client = TestClient(app)
+    with respx.mock as router:
+        mock_discovery_and_jwks(router, public_jwks(key))
+        rest = client.get(
+            f"/api/v1/approvals/{request_id}", headers={"Authorization": f"Bearer {rest_login}"}
+        )
+        mcp = client.post(
+            "/mcp",
+            json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
+            headers={"Authorization": f"Bearer {mcp_login}"},
+        ).json()
+    clear_jwks_cache()
+
+    assert rest.status_code == 200, rest.text
+    result = mcp["result"]
+    got = result.get("structuredContent") or json.loads(result["content"][0]["text"])
+    for card in (rest.json()["proposed_effect"], got["proposed_effect"]):
+        assert card[ASK_AGAIN_KEY] == stored[ASK_AGAIN_KEY]
+        assert card[ASK_AGAIN_NOTE_KEY] == ASK_AGAIN_NOTE

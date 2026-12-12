@@ -1233,33 +1233,26 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 `approver_role_not_recorded` and `no_approval_of_the_run`.
 
 **The note on the approval card of a run.** When MEHO makes the card of a
-multi-step operation, it lists the steps of the card that can ask for their
-own approval (`card_steps_ask_again` of `proposed_effect`,
-`operations/card_ask_again.py`, with `own_approval_by_row`):
-
-- `will`: the rule holds for the step at `safe` with no approval flag, the
-  lowest level its handler can give it, so it holds however the run sends
-  the step (as a step or as a child call);
-- `may`: the rule holds only for the row with the stored values (its
-  level, its approval flag, its class), the row a child call is checked
-  with; or some values of the call decide (a param rule, or a check that no
-  grant may clear the call). When MEHO cannot tell, the card says `may`.
-- when the target of the request is marked high risk, every other write
-  step of the card is listed with `may` and the reason "the target is
-  marked high risk"; a step listed for another reason keeps that reason.
-
-Each entry names the connector and the operation, and a reason that says
-what MEHO's rule sees, for example "MEHO counts it as a delete, by its
-name". With one entry or more, the card also carries one sentence
+multi-step operation, it lists the steps of the card that may ask for their
+own approval (`card_steps_ask_again` of `proposed_effect`, an entry
+`[connector id, operation id, reason]`, `operations/card_ask_again.py`).
+The card makes no promise about a step: each entry means "may ask". It
+lists every write step (`is_write_step`: every step that is not a declared
+read) and every declared read whose own declaration can make it wait (a
+credential read, the per-call mark, a param rule, a check that no grant may
+clear the call). The reason is a help from a known rule, or empty: "MEHO
+counts it as a delete, by its name", "it can show or change a secret", "it
+uses a stored secret to sign in", "it changes the policy", "it changes
+rights", "some values of the call can make it wait for a person", or "the
+target is marked high risk" when the request's own target carries the mark.
+With one entry or more, the card also carries one sentence
 (`card_ask_again_note`): after a step asked for its own approval, each later
 write step of the run that needs a person asks for a new approval as well,
 because the run goes on under that step's request; a step that a standing
-grant covers runs with no question. The REST and MCP approval reads and the
-web console show both. The note covers the rules known when the card is
-made; the gate can also ask for other reasons that come from the level in
-force (`always_waits`, `operation_waits`, `protected_realm_waits`). A card
-made in a run that goes on after an approval gets no note, and a card
-stored without the list shows none.
+grant covers runs with no question; a read step can also wait for a person
+when the stored policy says so. The REST and MCP approval reads and the web
+console show both. A card made in a run that goes on after an approval gets
+no note, and a card stored without the list shows none.
 
 The step gate builds the step's row in memory from the level and the
 approval flag that the handler passes for the step. It does not read the

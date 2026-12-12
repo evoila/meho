@@ -2474,12 +2474,10 @@ async def create_pending_request(
     from meho_backplane.operations.card_ask_again import with_ask_again
     from meho_backplane.targets.high_risk import is_high_risk
 
-    proposed_effect = await with_ask_again(
+    proposed_effect = with_ask_again(
         proposed_effect,
         op_id,
         connector_id,
-        operator,
-        session,
         note=requester is None,
         high_risk=target is not None and is_high_risk(target),
     )

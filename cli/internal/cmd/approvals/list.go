@@ -74,7 +74,9 @@ func newListCmd() *cobra.Command {
 			"yours); no:rights_change (a change of rights: your role may not " +
 			"approve it, or it needs a click in the web console); " +
 			"no:no_approval_access (your role decides no approval request); " +
-			"no:not_a_person (only a person approves). " +
+			"no:not_a_person (only a person approves); " +
+			"no:policy_not_readable (a stored policy cannot be read: only " +
+			"a Platform Admin decides). " +
 			"A request that is not pending shows -. " +
 			"In --json the same answer is may_approve and " +
 			"may_approve_reason.",

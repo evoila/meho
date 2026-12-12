@@ -79,6 +79,14 @@ from sqlalchemy import select
 
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY
 from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.operations.approval_resume_checks import (
+    BROKEN,
+    RecordedTarget,
+    TargetShape,
+    recorded_parent_target,
+    recorded_request_target,
+    target_changed_since_record,
+)
 from meho_backplane.operations.composite import (
     COMPOSITE_DEPTH_TOP_LEVEL,
     composite_depth_var,
@@ -171,16 +179,17 @@ class ApprovedRun:
     #: The steps the approval card showed, as (connector id, operation id).
     #: ``None`` when the card lists none.
     card_steps: frozenset[tuple[str, str]] | None = None
-    #: The connector and the target of the approved call.
+    #: The connector of the approved call, and the record of its target
+    #: (:func:`~meho_backplane.operations.approval_resume_checks.recorded_target`).
     connector_id: str | None = None
-    target_id: str | None = None
+    target: TargetShape = None
     #: The level that decides who may approve the card
     #: (:func:`~meho_backplane.operations.approval_queue.approval_risk_level`).
     approver_level: str = "destructive"
     #: The parent the resume re-enters (the request's ``resume_parent``, after
-    #: its check value matched): its operation and the hash of its params.
-    #: ``None`` when the run re-enters no parent.
-    parent: tuple[str, str] | None = None
+    #: its check value matched): its operation, the hash of its params, and
+    #: the record of its own target. ``None`` when the run re-enters no parent.
+    parent: tuple[str, str, TargetShape] | None = None
     #: Holds ``True`` once the approved call itself went ahead in this run (:func:`_claim`).
     spent: list[bool] = field(default_factory=list, compare=False, repr=False)
 
@@ -214,7 +223,8 @@ def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) ->
     if isinstance(parent, dict):
         parent_op, parent_params = parent.get("op_id"), parent.get("params")
         if isinstance(parent_op, str) and isinstance(parent_params, dict):
-            reentered = (parent_op, compute_params_hash(parent_params))
+            record = recorded_parent_target(parent.get("target", BROKEN))
+            reentered = (parent_op, compute_params_hash(parent_params), record)
     listed = (request.proposed_effect or {}).get(CARD_STEPS_KEY)
     # The row's level at the request: the check compares it with the row's level now.
     return ApprovedRun(
@@ -228,7 +238,7 @@ def _approved_run_of(request: ApprovalRequest, parent: dict[str, Any] | None) ->
         machine=request.principal_kind in _MACHINE_KINDS or request.principal_act is not None,
         params_hash=request.params_hash,
         connector_id=request.connector_id,
-        target_id=str(request.target_id) if request.target_id is not None else None,
+        target=recorded_request_target(request),
         approver_level=approval_risk_level(request),
         card_steps=(
             frozenset((str(pair[0]), str(pair[1])) for pair in listed)
@@ -406,7 +416,7 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
         return None if call.approved_call else Stop(NO_APPROVAL_OF_THE_RUN, _NO_APPROVAL_TEXT)
     if not _card_has_levels(run):
         return Stop(CARD_HAS_NO_LEVEL, "the approval card has no level, so it covers no call")
-    exact = _is_the_call(run, call, run.op_id, run.params_hash)
+    exact = _is_the_call(run, call, run.op_id, run.params_hash, run.target)
     if call.approved_call and not exact:
         return Stop(NOT_THE_APPROVED_CALL, "the call is not the one the person approved")
     listed = run.card_steps is not None and (call.connector_id, call.op_id) in run.card_steps
@@ -425,17 +435,35 @@ def _card_has_levels(run: ApprovedRun) -> bool:
 
 
 def _is_the_call(
-    run: ApprovedRun, call: CallUnderApproval, op_id: str, params_hash: str | None
+    run: ApprovedRun,
+    call: CallUnderApproval,
+    op_id: str,
+    params_hash: str | None,
+    record: TargetShape,
 ) -> bool:
-    """True when *call* is *op_id* with the params of *params_hash*, on the approved target."""
+    """True when *call* is *op_id* with the params of *params_hash*, on its recorded target.
+
+    *record* is the target record (the one rule of a target record,
+    :func:`~meho_backplane.operations.approval_resume_checks.recorded_target`).
+    With no target, the call has none. With a target, the call's target has
+    its id and hash: the same connection settings and the same host as the
+    call that waited; another host on the same target is not the call. A
+    broken record matches no call.
+    """
     from meho_backplane.operations._validate import params_hash_matches
 
-    target_id = getattr(call.target, "id", None)  # as the request stores it: a UUID, else none
     if (call.op_id, call.connector_id) != (op_id, run.connector_id):
         return False
-    if (str(target_id) if isinstance(target_id, uuid.UUID) else None) != run.target_id:
-        return False
-    return params_hash is not None and params_hash_matches(call.params, params_hash)
+    if record is None:
+        # No target: the call has no target object at all, whatever its id.
+        on_target = call.target is None
+    elif isinstance(record, RecordedTarget):
+        on_target = getattr(call.target, "id", None) == record.id and not (
+            target_changed_since_record(call.target, record)
+        )
+    else:
+        on_target = False
+    return on_target and params_hash is not None and params_hash_matches(call.params, params_hash)
 
 
 def _claim(run: ApprovedRun) -> bool:

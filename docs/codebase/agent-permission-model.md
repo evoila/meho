@@ -380,6 +380,13 @@ rule holds for every kind of login with the Reader role: a person in the
 web console, a person's token (MCP, the command line, REST), a service
 login, an agent login, and a hosted agent run that a Reader started.
 
+The role is the one every role check reads,
+`Operator.effective_tenant_role`. A Platform Admin counts as an Admin in
+every tenant, also when their group in the tenant is Readers. So the rule
+does not refuse a Platform Admin who asks for a change themselves, in a
+new call and in a re-run of their own approved request. A machine login
+with the platform admin claim keeps its own role.
+
 "A change" is every call that would not run at once as a plain read
 (`asks_for_change`):
 
@@ -538,7 +545,13 @@ module registers the floor at import (`register_role_floor`). The
 non-agent branch of `policy_gate` checks it first for a person
 (`is_human_principal`): a role below the floor is `deny`, so the call is
 refused on every path (`call_operation`, the REST dispatch route, the
-CLI, `preview_operation`) and the audit row says `denied`. Agents and
+CLI, `preview_operation`) and the audit row says `denied`. The role is
+the one every role check reads, `Operator.effective_tenant_role`
+(`asker_floor_denial`): a Platform Admin counts as an Admin in every
+tenant, whatever their role group there is, so no floor refuses a
+Platform Admin who asks. It is one rule for every operation with a
+floor. A machine login with the platform admin claim keeps its own
+role. Agents and
 service logins are not checked here; they park or run under a grant, and
 a person decides. The approval queue (`approve_request`,
 `_check_approver_role_floor`) checks that person against the same floor

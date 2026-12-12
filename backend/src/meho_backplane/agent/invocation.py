@@ -491,6 +491,21 @@ def _log_decision(
         )
 
 
+#: The error class of a scheduled run MEHO does not start (see :func:`_stored_policy_not_readable`).
+SCHEDULED_RUN_POLICY_NOT_READABLE: Final = "policy_not_readable"
+_NOT_READABLE_RUN_TEXT: Final = (
+    "a stored policy part cannot be read, so MEHO started no scheduled run; the next "
+    "scheduled start runs once a Platform Admin has stored a readable policy"
+)
+
+
+async def _stored_policy_not_readable(operator: Operator) -> bool:
+    """True when a stored policy part of the tenant of *operator* cannot be read."""
+    from meho_backplane.operations.approval_queue import load_approve_policy
+
+    return bool((await load_approve_policy(operator.tenant_id)).not_readable_in())
+
+
 def _unexecutable_runbook_instruction(
     definition: AgentDefinition,
     inputs: str,
@@ -1437,6 +1452,16 @@ class AgentInvoker:
         finally:
             work_ref_var.reset(work_ref_token)
 
+    async def _refuse_scheduled_not_readable(
+        self, run_id: uuid.UUID, name: str, operator: Operator
+    ) -> AgentRunOutcome:
+        """Finalise a created scheduled run ``failed`` with ``policy_not_readable``; no loop."""
+        error = f"{SCHEDULED_RUN_POLICY_NOT_READABLE}: {_NOT_READABLE_RUN_TEXT}"
+        _log.warning("agent_scheduled_policy_not_readable", run_id=str(run_id), agent=name)
+        await RunEventLog(run_id, operator.tenant_id).save("error", {"error": error})
+        await self._finalize_run(run_id, output=None, error=error)
+        return AgentRunOutcome(run_id=run_id, status=AgentRunStatus.FAILED, error=error)
+
     async def _refuse_scheduled_no_input(
         self,
         run_id: uuid.UUID,
@@ -1546,6 +1571,10 @@ class AgentInvoker:
         # the run typed *before* launching the doomed loop. The row is
         # created first so the refusal is visible in the runs table the
         # same as any other terminal scheduled run.
+        # While a stored policy part of the tenant cannot be read, every call
+        # waits for a person: MEHO does not start the scheduled run.
+        if await _stored_policy_not_readable(operator):
+            return await self._refuse_scheduled_not_readable(run_id, name, operator)
         if prompt_is_effectively_empty(inputs):
             return await self._refuse_scheduled_no_input(run_id, name, operator)
         # Unexecutable-runbook guard (#2077) — same shape as the direct

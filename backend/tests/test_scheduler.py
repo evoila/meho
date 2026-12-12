@@ -88,6 +88,7 @@ from meho_backplane.db.models import (
     ScheduledTriggerKind,
     ScheduledTriggerStatus,
     Tenant,
+    TenantPolicy,
 )
 from meho_backplane.operations import (
     register_typed_operation,
@@ -1804,3 +1805,61 @@ async def test_corrupt_cron_park_stamps_skip_reason() -> None:
     assert parked.last_skip_reason is not None
     assert parked.last_skip_reason.startswith("invalid_cron_expr")
     assert parked.last_skipped_at is not None
+
+
+# ---------------------------------------------------------------------------
+# A stored policy part that cannot be read: MEHO starts no scheduled run
+# ---------------------------------------------------------------------------
+
+
+async def _damage_policy_of_tenant_a() -> None:
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            TenantPolicy(
+                tenant_id=_TENANT_A,
+                document={"approvals": {"levels": {"dangerous": 42}}},
+                set_by_sub="fixture",
+            )
+        )
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_start_while_the_stored_policy_cannot_be_read_is_not_started() -> None:
+    """The run's record ends failed with policy_not_readable; the model is never called."""
+    agent_id = await _seed_tenant_and_agent()
+    await _damage_policy_of_tenant_a()
+    await _create_one_off(agent_definition_id=agent_id, run_at=datetime(2026, 1, 1, tzinfo=UTC))
+
+    assert await run_one_tick(invoker=_make_no_call_invoker()) == 1
+
+    [run] = await _wait_for_agent_runs(1, trigger=AgentRunTrigger.SCHEDULED)
+    assert run.status == AgentRunStatus.FAILED.value
+    assert run.error is not None
+    assert run.error.startswith("policy_not_readable")
+    assert run.output is None
+
+
+@pytest.mark.asyncio
+async def test_an_investigator_start_while_the_stored_policy_cannot_be_read_is_not_started(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The Sensor investigator starts its agent through the same scheduled start."""
+    import meho_backplane.checks.investigate as investigate
+
+    await _seed_tenant_and_agent()
+    await _damage_policy_of_tenant_a()
+    monkeypatch.setattr(investigate, "get_agent_invoker", _make_no_call_invoker)
+
+    outcome = await investigate._fire_investigation(
+        name="reporter",
+        client_id="agent:reporter",
+        secret="s",
+        work_ref="CHK-1",
+        briefing="Look at the failed check.",
+        group_key="group-1",
+        tenant_id=_TENANT_A,
+    )
+
+    assert outcome is not None
+    assert outcome.status == AgentRunStatus.FAILED
+    assert (outcome.error or "").startswith("policy_not_readable")

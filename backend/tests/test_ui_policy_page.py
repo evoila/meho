@@ -12,6 +12,7 @@ drawer suite (its autouse fixture applies by import).
 
 from __future__ import annotations
 
+import asyncio
 import re
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -25,6 +26,8 @@ from fastapi.testclient import TestClient
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import TenantPolicy
 from meho_backplane.main import app as console_app
 from meho_backplane.policy import fixed_rules
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
@@ -287,3 +290,35 @@ def test_first_line_names_both_lists_and_says_the_page_changes_nothing(
     assert first_line in words
     old_line = "The rules that decide which operations run at once and which wait for a person"
     assert old_line not in words
+
+
+def _store_a_policy_that_cannot_be_read() -> None:
+    """Write the tenant's stored policy row by hand: no route can store a part MEHO cannot read."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                TenantPolicy(
+                    tenant_id=_TENANT_A,
+                    document={"approvals": {"levels": {"dangerous": 42}}},
+                    set_by_sub="fixture",
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def test_page_says_when_the_stored_policy_cannot_be_read(monkeypatch: pytest.MonkeyPatch) -> None:
+    with _signed_in(monkeypatch, TenantRole.TENANT_ADMIN) as (client, _csrf):
+        readable = client.get("/ui/policy")
+        _store_a_policy_that_cannot_be_read()
+        damaged = client.get("/ui/policy")
+    assert readable.status_code == 200
+    assert "data-policy-not-readable" not in readable.text
+    assert damaged.status_code == 200
+    page = " ".join(damaged.text.split())
+    assert "data-policy-not-readable" in page
+    assert "The stored policy of this tenant cannot be read." in page
+    assert "only a Platform Admin may approve it" in page
+    assert "A Platform Admin must store the policy again" in page
+    assert "data-policy-fixed-rules" in page

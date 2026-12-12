@@ -72,10 +72,34 @@ async def _empty_secret_and_a_text_version(
     return {"data": {}, "version": _ODD_VERSION}
 
 
+async def _empty_secret_and_a_short_text_version(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    """A secret with no field, and a short text where the version belongs."""
+    return {"data": {}, "version": "bad"}
+
+
+async def _fields_and_a_text_version(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    """A secret with one field, and a text where the version belongs."""
+    return {"data": {"password": SECRET_VALUE}, "version": _ODD_VERSION}
+
+
 _NO_DATA_READS = pytest.mark.parametrize(
     "handler",
-    [_deleted_version, _empty_secret, _empty_secret_and_a_text_version],
-    ids=["deleted-version", "empty-secret", "empty-secret-text-version"],
+    [
+        _deleted_version,
+        _empty_secret,
+        _empty_secret_and_a_text_version,
+        _empty_secret_and_a_short_text_version,
+    ],
+    ids=[
+        "deleted-version",
+        "empty-secret",
+        "empty-secret-text-version",
+        "empty-secret-short-text-version",
+    ],
 )
 
 
@@ -203,6 +227,25 @@ def test_a_vault_read_with_no_data_and_a_text_version_stores_no_part_of_the_answ
     assert _ODD_VERSION not in _all_stored_payloads()
 
 
+def test_a_vault_read_with_a_field_and_a_text_version_counts_only_the_field() -> None:
+    """The page shows the field under ``data``; ``version`` is not a field with a value."""
+    request_id = _approved_read_of(_fields_and_a_text_version)
+    console = _Console(second_sign_in_age=120)
+
+    answer = console.show(request_id)
+
+    assert answer.status_code == 200, answer.text
+    assert SECRET_VALUE in answer.text
+    assert 'data-vault-secret="ok"' in answer.text
+    assert _NO_VALUE_SENTENCE not in answer.text
+    assert _outcomes() == [("released", None)]
+    assert shown_field_names(
+        READ_OP, {"data": {"password": SECRET_VALUE}, "version": _ODD_VERSION}
+    ) == ["data.password"]
+    assert SECRET_VALUE not in _all_visible_payloads()
+    assert _ODD_VERSION not in _all_stored_payloads()
+
+
 def test_a_vault_read_with_data_still_shows_the_value_and_a_released_row() -> None:
     """The normal read next to the two cases above: the value and the version are on the page."""
     request_id = asyncio.run(approved_reveal(_requester()))
@@ -228,12 +271,13 @@ def test_a_vault_read_with_data_still_shows_the_value_and_a_released_row() -> No
             {"data": {"password": SECRET_VALUE, "username": "app"}, "version": 3},
             ["data.password", "data.username"],
         ),
-        # A shape that Vault does not send stays hidden whole, so each field counts.
-        ({"version": 3}, ["version"]),
-        ({"data": [SECRET_VALUE], "version": 3}, ["data.0", "version"]),
-        ({"data": None, "version": _ODD_VERSION}, ["data", "version"]),
-        ({"data": None, "version": True}, ["data", "version"]),
-        ({"data": None, "version": 3, "note": "x"}, ["data", "note", "version"]),
+        # A shape that Vault does not send stays hidden whole, so each field
+        # counts, except ``version``: it never counts for this read.
+        ({"version": 3}, []),
+        ({"data": [SECRET_VALUE], "version": 3}, ["data.0"]),
+        ({"data": None, "version": _ODD_VERSION}, ["data"]),
+        ({"data": None, "version": True}, ["data"]),
+        ({"data": None, "version": 3, "note": "x"}, ["data", "note"]),
         # ``data`` with fields: each field directly under ``data`` counts once.
         ({"data": {"password": SECRET_VALUE}, "version": _ODD_VERSION}, ["data.password"]),
         (
@@ -257,5 +301,8 @@ def test_a_vault_read_with_data_still_shows_the_value_and_a_released_row() -> No
     ],
 )
 def test_the_fields_with_a_value_of_a_vault_read(result: Any, names: list[str]) -> None:
-    """Only a deleted version and a secret with no field have no field with a value."""
+    """A deleted version and a secret with no field have no field with a value.
+
+    ``version`` is never a field with a value, also when it is hidden.
+    """
     assert shown_field_names(READ_OP, result) == names

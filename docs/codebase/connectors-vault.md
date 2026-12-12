@@ -739,7 +739,9 @@ All eleven register into operation group `kv`.
 **What `vault.kv.read` returns.** The answer keeps the key names under
 `data` and the `version`. Every value is hidden as
 `[REDACTED:secret_value]` (`operations/_secret_values.py`,
-`_VALUE_HIDING_OPS`). A deleted version has no data: the answer is
+`_VALUE_HIDING_OPS`). A `version` that is not a whole number or `null` is
+hidden like a value under `data`, and on the value page `version` never
+counts as a field with a value. A deleted version has no data: the answer is
 `data: null` with the version number, and nothing is hidden. MEHO keeps
 this answer only in its exact shape: the two fields `data` and `version`
 and no other, `data` is `null`, and `version` is a whole number or

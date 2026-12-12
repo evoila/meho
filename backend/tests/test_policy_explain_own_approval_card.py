@@ -44,6 +44,7 @@ from tests.test_rights_change_console_run import (
     keycloak,  # noqa: F401 -- fixture: registers the Keycloak operations
 )
 
+from ._fresh_sign_in_proof import fresh_proof
 from ._own_approval_cases import DEPENDS, MACHINE, call
 
 _OP = "keycloak.authflow.ensure_approval_flow"
@@ -90,7 +91,12 @@ async def _approve(request_id: uuid.UUID, *, web: bool, params: dict[str, Any]) 
     async with get_sessionmaker()() as session:
         try:
             await approve_request(
-                session, request_id, operator=_tenant_admin(web=web), params=params
+                session,
+                request_id,
+                operator=_tenant_admin(web=web),
+                params=params,
+                # The case is about who may approve, not about the age of a sign-in.
+                approval_auth=fresh_proof("web" if web else "rest"),
             )
         except ApprovalError:
             return False

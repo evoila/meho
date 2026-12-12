@@ -1,0 +1,161 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""The swap of the registration helpers ends with the real helpers in every loaded module.
+
+``tests/_registration_swap.py`` binds stand-ins for
+``register_typed_operation`` and ``register_composite_operation`` in every
+loaded module, for a test that reads what the registrars register. A module
+that is loaded for the first time while the swap is on takes the stand-in
+at its import. These tests load such a module and check that it holds the
+real helpers when the swap is over.
+"""
+
+from __future__ import annotations
+
+import importlib
+import sys
+from pathlib import Path
+from types import ModuleType
+from typing import Any
+
+import pytest
+
+import meho_backplane.operations.typed_register as typed_register
+from tests._registration_swap import registration_helpers_swapped
+from tests.cross.test_topology_populator_and_rule_guards import _collect_registered_ops
+
+_LATE_MODULE = "made_up_module_loaded_during_the_swap"
+
+#: A module as a connector writes one: it binds both helpers at its import.
+_LATE_MODULE_TEXT = (
+    "from meho_backplane.operations.typed_register import (\n"
+    "    register_composite_operation,\n"
+    "    register_typed_operation,\n"
+    ")\n"
+    "\n"
+    "\n"
+    "async def register(*, embedding_service):\n"
+    "    await register_typed_operation(\n"
+    "        product='made-up',\n"
+    "        version='1.x',\n"
+    "        impl_id='made-up',\n"
+    "        op_id='made_up.thing.list',\n"
+    "        handler=None,\n"
+    "        summary='A made-up read.',\n"
+    "        description='A made-up read.',\n"
+    "        parameter_schema={'type': 'object'},\n"
+    "        when_to_use=None,\n"
+    "    )\n"
+)
+
+
+async def _typed_stand_in(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+async def _composite_stand_in(*args: Any, **kwargs: Any) -> None:
+    return None
+
+
+@pytest.fixture
+def late_module(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> str:
+    """The name of a module that no test has loaded yet; it is unloaded after the test."""
+    (tmp_path / f"{_LATE_MODULE}.py").write_text(_LATE_MODULE_TEXT, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(tmp_path))
+    # ``setitem`` with the module of before would keep it; there is none, so
+    # the entry the test adds is taken out again after the test.
+    assert _LATE_MODULE not in sys.modules
+    monkeypatch.setitem(sys.modules, _LATE_MODULE, ModuleType(_LATE_MODULE))
+    del sys.modules[_LATE_MODULE]
+    return _LATE_MODULE
+
+
+def _real_helpers() -> tuple[Any, Any]:
+    return typed_register.register_typed_operation, typed_register.register_composite_operation
+
+
+def test_a_module_loaded_during_the_swap_holds_the_real_helpers_after_it(
+    late_module: str,
+) -> None:
+    real_typed, real_composite = _real_helpers()
+
+    with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
+        module = importlib.import_module(late_module)
+        assert module.register_typed_operation is _typed_stand_in
+        assert module.register_composite_operation is _composite_stand_in
+
+    assert module.register_typed_operation is real_typed
+    assert module.register_composite_operation is real_composite
+
+
+def test_a_module_loaded_ahead_of_the_swap_holds_the_stand_ins_only_during_it() -> None:
+    real_typed, real_composite = _real_helpers()
+
+    with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
+        assert typed_register.register_typed_operation is _typed_stand_in
+        assert typed_register.register_composite_operation is _composite_stand_in
+
+    assert _real_helpers() == (real_typed, real_composite)
+
+
+def _fail_during_the_swap(late_module: str) -> None:
+    with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
+        importlib.import_module(late_module)
+        raise RuntimeError("a registrar failed")
+
+
+def test_the_real_helpers_are_back_after_an_error_during_the_swap(late_module: str) -> None:
+    real_typed, real_composite = _real_helpers()
+
+    with pytest.raises(RuntimeError, match="a registrar failed"):
+        _fail_during_the_swap(late_module)
+
+    module = sys.modules[late_module]
+    assert module.register_typed_operation is real_typed
+    assert module.register_composite_operation is real_composite
+    assert _real_helpers() == (real_typed, real_composite)
+
+
+def test_no_loaded_module_holds_a_stand_in_after_the_swap(late_module: str) -> None:
+    with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
+        importlib.import_module(late_module)
+
+    holders = [
+        f"{name}.{attr}"
+        for name, module in list(sys.modules.items())
+        for attr, value in list((getattr(module, "__dict__", None) or {}).items())
+        if value is _typed_stand_in or value is _composite_stand_in
+    ]
+    # This test module defines the two stand-ins and keeps them under their
+    # names; no other module may hold one.
+    assert sorted(holders) == [f"{__name__}._composite_stand_in", f"{__name__}._typed_stand_in"]
+
+
+def test_the_module_that_defines_a_stand_in_keeps_it_under_its_name() -> None:
+    this_module = sys.modules[__name__]
+    typed_ahead, composite_ahead = _typed_stand_in, _composite_stand_in
+
+    with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
+        pass
+
+    assert this_module._typed_stand_in is typed_ahead
+    assert this_module._composite_stand_in is composite_ahead
+    assert typed_ahead is not typed_register.register_typed_operation
+
+
+def test_a_registrar_that_loads_a_module_leaves_it_with_the_real_helpers(
+    late_module: str,
+) -> None:
+    """Through a real reader of the registrars: its capture gets the op, the module the helper."""
+    real_typed, real_composite = _real_helpers()
+
+    async def _registrar(*, embedding_service: Any) -> None:
+        await importlib.import_module(late_module).register(embedding_service=embedding_service)
+
+    captured = _collect_registered_ops(registrars=[_registrar])
+
+    assert [op.op_id for op in captured] == ["made_up.thing.list"]
+    module = sys.modules[late_module]
+    assert module.register_typed_operation is real_typed
+    assert module.register_composite_operation is real_composite

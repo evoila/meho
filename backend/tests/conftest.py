@@ -46,6 +46,7 @@ import time
 import warnings
 from collections.abc import Iterator
 from pathlib import Path
+from types import ModuleType
 from typing import Any, Final
 
 import httpx
@@ -1067,6 +1068,45 @@ def _reset_test_mode_banner() -> Iterator[None]:
     set_yolo_banner_on(False)
 
 
+type _Table = dict[Any, Any] | set[Any] | list[Any]
+
+
+def _copy_of_table(value: Any) -> Any:
+    """A copy of *value* when it is a dict, a set or a list; a table inside it is copied too."""
+    if isinstance(value, dict):
+        return {key: _copy_of_table(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_copy_of_table(item) for item in value]
+    if isinstance(value, set):
+        return set(value)
+    return value
+
+
+def _save_tables(module: ModuleType) -> list[tuple[str, _Table, _Table]]:
+    """Every module-level dict, set and list of *module*: its name, the object and a copy."""
+    return [
+        (name, value, _copy_of_table(value))
+        for name, value in vars(module).items()
+        if isinstance(value, dict | set | list) and not name.startswith("__")
+    ]
+
+
+def _restore_tables(module: ModuleType, saved: list[tuple[str, _Table, _Table]]) -> None:
+    """Give each saved table its saved content again, under its name in *module*.
+
+    The content goes back into the object that was there at the save, so
+    every holder of that object sees it. The name is bound to that object
+    again, also when a test bound it to another one.
+    """
+    for name, table, content in saved:
+        if isinstance(table, list):
+            table[:] = content
+        else:
+            table.clear()
+            table.update(content)
+        setattr(module, name, table)
+
+
 @pytest.fixture(autouse=True)
 def _isolate_global_registries() -> Iterator[None]:
     """Snapshot/restore every process-global registry around each test.
@@ -1076,7 +1116,7 @@ def _isolate_global_registries() -> Iterator[None]:
     ``mcp.registry._TOOLS`` / ``_RESOURCES``,
     ``connectors.registry._REGISTRY`` / ``_REGISTRY_V2`` / ``_TENANT_REGISTRY``,
     ``operations.typed_register._TYPED_OP_REGISTRARS``,
-    ``operations._preview._PREVIEW_BUILDERS`` / ``_PERMISSION_PREFLIGHTS``,
+    every table of ``operations._preview`` (:func:`_save_tables`),
     ``operations._park_check._PARK_CHECKS``,
     ``operations.ingest.safety_floors._FLOORS``,
     and the dispatcher's per-process caches
@@ -1146,8 +1186,11 @@ def _isolate_global_registries() -> Iterator[None]:
     # ``test_all_eight_write_composites_register_a_preview_builder`` saw its
     # ``is``-identity check fail under ``--dist loadscope`` bucketing. Snapshot
     # + restore them with the other process-global registries.
-    preview_builders = dict(preview_reg._PREVIEW_BUILDERS)
-    permission_preflights = dict(preview_reg._PERMISSION_PREFLIGHTS)
+    # Every table of the module is covered, not a list of names: the set of
+    # marks (``_BLAST_RADIUS_PREVIEWS``) and the other tables are read by
+    # tests that look at every registered operation, and a table that is
+    # added to the module later is covered at once.
+    preview_tables = _save_tables(preview_reg)
     park_checks = dict(park_check_reg._PARK_CHECKS)
     # Connector safety floors register as an import side effect. A test that
     # clears the connector registry and re-imports one connector leaves only
@@ -1172,10 +1215,7 @@ def _isolate_global_registries() -> Iterator[None]:
         handler_resolve._HANDLER_CACHE.update(handler_cache)
         handler_resolve._CONNECTOR_INSTANCE_CACHE.clear()
         handler_resolve._CONNECTOR_INSTANCE_CACHE.update(instance_cache)
-        preview_reg._PREVIEW_BUILDERS.clear()
-        preview_reg._PREVIEW_BUILDERS.update(preview_builders)
-        preview_reg._PERMISSION_PREFLIGHTS.clear()
-        preview_reg._PERMISSION_PREFLIGHTS.update(permission_preflights)
+        _restore_tables(preview_reg, preview_tables)
         park_check_reg._PARK_CHECKS.clear()
         park_check_reg._PARK_CHECKS.update(park_checks)
         safety_floors_reg._FLOORS.clear()

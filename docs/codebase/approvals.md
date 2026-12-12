@@ -1438,14 +1438,25 @@ model, or resume endpoint):
      the role check of the run after the approval (`dispatcher.py`),
      the check that refuses a Reader who asks for a change
      (`reader_change_denial` in `operations/role_floors.py`, for a new
-     call and for a re-run of one's own approved request), and the role
+     call and for a re-run of one's own approved request), the role
      floor of an operation for the person who asks for it
-     (`asker_floor_denial` in `operations/role_floors.py`). So the role
+     (`asker_floor_denial` in `operations/role_floors.py`), and the role
+     checks of the MCP door (`mcp/registry.py`, `mcp/handlers.py`,
+     `operations/reader_call.py`; see `mcp.md`), and the role checks of
+     the shared code behind the doors: the memory scopes
+     (`memory/rbac.py`), the session store (`session_store/rights.py`),
+     the previews that read the live system, the stop of a run, the
+     scores of the search for operations, the read of a built-in
+     connector in the connector review
+     (`operations/ingest/service.py`), and `targets.probe` and
+     `targets.remove`. A guard test fails when new code reads the role
+     group for a decision
+     (`tests/cross/test_role_checks_read_the_helper.py`). So the role
      floor of `targets.register` refuses no platform admin who asks, also
      one in a tenant's Operator or Readers group. The usual approval
      policy then decides whether the call runs at once or waits: over
-     REST, a `targets.register` request waits for approval like an
-     Admin's. A person's own request still follows the
+     REST and over MCP, a `targets.register` request waits for approval
+     like an Admin's. A person's own request still follows the
      approve rule for one's own request. And a
      platform admin in a tenant's Operator group approves a waiting
      `policy.apply` request there, and the approved operation runs;

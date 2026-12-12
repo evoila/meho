@@ -1320,7 +1320,8 @@ async def _k8s_apply_preview(ctx: PreviewContext) -> dict[str, Any] | None:
         None
         if ctx.agent_preview
         else ApplySummaries(
-            read_live=ctx.operator.tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN)
+            read_live=ctx.operator.effective_tenant_role
+            in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN)
         )
     )
     token = apply_summaries_var.set(summaries)

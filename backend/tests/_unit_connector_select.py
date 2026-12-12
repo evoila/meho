@@ -175,6 +175,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_target_lookups_use_the_caller_view.py",
     # Test files that call the target resolver, read from every test file.
     "tests/cross/test_target_view_test_default.py",
+    # Reads of the role group of a caller, read from every module in the package.
+    "tests/cross/test_role_checks_read_the_helper.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

@@ -500,7 +500,7 @@ async def resolve_verdict(
     target_str = _target_str(target_id)
 
     # --- Gate 1: user role ceiling ------------------------------------
-    role_ceil = _role_ceiling(operator.tenant_role)
+    role_ceil = _role_ceiling(operator.effective_tenant_role)
 
     # --- Gate 2: agent-permission rows --------------------------------
     rows, matching = await _matching_rows(
@@ -519,7 +519,7 @@ async def resolve_verdict(
         raw_verdict=raw_verdict,
         safety_level=safety_level,
         role_ceil=role_ceil,
-        tenant_role=operator.tenant_role,
+        tenant_role=operator.effective_tenant_role,
         source=source,
     )
 

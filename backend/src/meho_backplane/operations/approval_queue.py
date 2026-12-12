@@ -2472,9 +2472,16 @@ async def create_pending_request(
     # The steps of the card that ask for their own approval; no note on a
     # card made in a run that goes on after an approval.
     from meho_backplane.operations.card_ask_again import with_ask_again
+    from meho_backplane.targets.high_risk import is_high_risk
 
     proposed_effect = await with_ask_again(
-        proposed_effect, op_id, connector_id, operator, session, note=requester is None
+        proposed_effect,
+        op_id,
+        connector_id,
+        operator,
+        session,
+        note=requester is None,
+        high_risk=target is not None and is_high_risk(target),
     )
     # The steps the card shows: one approval covers these steps and no other.
     from meho_backplane.operations.approved_run_rights import with_card_steps

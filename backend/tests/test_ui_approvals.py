@@ -4974,6 +4974,7 @@ def test_approval_modal_target_id_is_tenant_isolated(
 
 
 def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> None:
+    """The same operation on two connectors: each line names its connector."""
     from meho_backplane.operations.card_ask_again import ASK_AGAIN_NOTE
 
     effect: dict[str, object] = {
@@ -4981,19 +4982,22 @@ def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> N
         "connector_id": "cardpack-1.x",
         "safety_level": "dangerous",
         "registered_level": "caution",
-        "card_steps": [["cardpack-1.x", "cardpack.vm.delete"], ["cardpack-1.x", "cardpack.vm.tag"]],
+        "card_steps": [
+            ["cardpack-1.x", "cardpack.vm.delete"],
+            ["sidepack-1.x", "cardpack.vm.delete"],
+        ],
     }
     body = _render_modal(
         {
             **effect,
             "card_steps_ask_again": [
-                ["cardpack-1.x", "cardpack.vm.delete", "will", "deletes an object"],
                 [
                     "cardpack-1.x",
-                    "cardpack.vm.tag",
-                    "may",
-                    "can wait for a person, by the values of the call",
+                    "cardpack.vm.delete",
+                    "will",
+                    "MEHO counts it as a delete, by its name",
                 ],
+                ["sidepack-1.x", "cardpack.vm.delete", "may", "MEHO rates it destructive"],
             ],
             "card_ask_again_note": ASK_AGAIN_NOTE,
         }
@@ -5002,8 +5006,8 @@ def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> N
         part.split("</p>")[0] for part in body.split('data-testid="approval-ask-again-step">')[1:]
     ]
     assert steps == [
-        "cardpack.vm.delete will ask: it deletes an object.",
-        "cardpack.vm.tag may ask: it can wait for a person, by the values of the call.",
+        "cardpack.vm.delete on cardpack-1.x: will ask, MEHO counts it as a delete, by its name.",
+        "cardpack.vm.delete on sidepack-1.x: may ask, MEHO rates it destructive.",
     ]
     note = body.split('data-testid="approval-ask-again-note">')[1].split("</p>")[0]
     assert note == ASK_AGAIN_NOTE

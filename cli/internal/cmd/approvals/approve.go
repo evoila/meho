@@ -50,9 +50,7 @@ const approveSignInHelp = "An approval is a person's decision, so it needs a " +
 	"sign-in in the browser, made only for approvals. Your `meho login` " +
 	"token never approves. So approve opens your browser and asks you to " +
 	"sign in. One sign-in per run: it approves every request of the run, " +
-	"also several destructive ones. Only when you approve your own change " +
-	"of rights with a sign-in that is too old, approve opens the browser " +
-	"once more. The CLI keeps " +
+	"also several destructive ones. The CLI keeps " +
 	"the sign-in in memory for this one run only. It never stores it. " +
 	"Without a browser it prints the sign-in link and stops; approve in " +
 	"the web interface instead. Reject needs no new sign-in."
@@ -427,9 +425,9 @@ func sendDecide(
 }
 
 // sendApprove posts one approve with the token of the approval sign-in.
-// When MEHO asks for a newer sign-in (the RFC 9470 challenge: the
-// request is the person's own change of rights and the sign-in is too
-// old for it), it opens one new sign-in and tries once more.
+// When MEHO asks for a newer sign-in (the RFC 9470 challenge; an older
+// MEHO asks this way for a sign-in that is too old or used up), it
+// opens one new sign-in and tries once more.
 func sendApprove(
 	ctx context.Context,
 	client *api.AuthedClient,

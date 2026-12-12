@@ -25,8 +25,7 @@ import (
 // MEHO accepts an approve on the command line only with a token from the
 // person's own sign-in in the browser, made for the approval client. One
 // such sign-in approves every request of the run, also several
-// destructive ones. MEHO asks for a newer sign-in only when the person
-// approves their own change of rights and the sign-in is too old for it.
+// destructive ones.
 //
 // The token lives in this struct only, for this one run. It is never
 // written to the token store, a file, an environment variable or the

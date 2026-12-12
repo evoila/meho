@@ -5578,6 +5578,10 @@ session made for approvals:
   refreshed token keeps the time of the first sign-in (RFC 9470 §6.1). No
   sign-in level is asked. When another Admin approves the change, a
   normal session is enough. The robot login of test mode is not asked.
+  A change of rights is approved only in the web console (the command
+  line and REST get 403 from the role checks first), so today only the
+  console reaches this check. The REST routes keep the mapping to 401
+  as a safety net.
 - A token whose `acr` is in `APPROVAL_ONE_TIME_CODE_ACR_VALUES` (empty =
   off) is recorded as a one-time code approval. The value only changes
   what the row records.
@@ -5628,7 +5632,7 @@ no claim recipe for approval.
 | `GET` | `/api/v1/approvals` | operator **or** approver | List, newest first, filtered by `status` (default: `pending`; `all` = every state, #5129). Optional `limit` (1..500, no limit when omitted) and `offset`. Optional `order=oldest\|newest` (default `newest`, #3596): `oldest` lists `created_at ASC`. |
 | `GET` | `/api/v1/approvals/{id}` | operator **or** approver | **Inspect one request** (T5). 404 on cross-tenant. |
 | `GET` | `/api/v1/approvals/{id}/result` | **request owner** (any role) | **Read the approved dispatch's result** (#3209). Principal-scoped: only `principal_sub` reads it; any other principal gets 403 `not_request_owner`. Writes an `approval.result` audit row. |
-| `POST` | `/api/v1/approvals/{id}/approve` | **human** operator **or** approver, **approval client token** | Approve. 401 `approval_sign_in_required` for a token that is not a person's token of the approval client; 401 `fresh_sign_in_required` only for the caller's own change of rights with a sign-in that is too old. Requires `params` (hash-verified). Re-hydrates the target by id, then re-dispatches with `dispatch(..., _approved=True)`. 403 `self_approval_forbidden` when the one approve rule refuses the approver's own request or their own agent's; 403 `approval_group_required` when it refuses any other request (by default a Reader, or an Operator for a `destructive` change; the `approvals` part of the policy file can ask for a higher role); 403 `human_principal_required` for a machine `principal_kind`. |
+| `POST` | `/api/v1/approvals/{id}/approve` | **human** operator **or** approver, **approval client token** | Approve. 401 `approval_sign_in_required` for a token that is not a person's token of the approval client. Requires `params` (hash-verified). Re-hydrates the target by id, then re-dispatches with `dispatch(..., _approved=True)`. 403 `self_approval_forbidden` when the one approve rule refuses the approver's own request or their own agent's; 403 `approval_group_required` when it refuses any other request (by default a Reader, or an Operator for a `destructive` change; the `approvals` part of the policy file can ask for a higher role); 403 `human_principal_required` for a machine `principal_kind`. |
 | `POST` | `/api/v1/approvals/{id}/decide` | **human** operator **or** approver; **approval client token** for `approved` | Decide (`approved` / `rejected`) by id alone. `approved` needs a person's token of the approval client like `/approve` (#3979, #5515). On every approval it runs the op with the **stored** params (#1503) and returns the outcome in `dispatch_*`. This is the same for a direct op and an agent-run request (#2293): `claim_resume` lets only one caller run it, so when the waiting agent ran it first, `dispatch_status` is `already_resumed`. 403 `human_principal_required` for a machine `principal_kind`. |
 | `POST` | `/api/v1/approvals/{id}/reject` | **human** operator **or** approver | Reject. The op never executes. 403 `approval_group_required` or `self_approval_forbidden` when the one approve rule does not let the person decide the request; it stays pending. 403 `human_principal_required` for a machine `principal_kind`. |
 | `POST` | `/api/v1/approvals/{id}/withdraw` | **request sender** (any role, any principal kind) | The sender takes back its own pending request (#4987). Not a decision. 403 `not_request_sender` for anyone else; 409 on a closed request. Writes an `approval.withdraw` audit row. |
@@ -5698,8 +5702,8 @@ source renews the token in memory with it; the renewal keeps
 `auth_time`. One run uses one
 sign-in for every approve, also for several destructive requests. When
 `/decide` answers 401 with `error="insufficient_user_authentication"`
-(the approve of the person's own change of rights with a sign-in that is
-too old), it opens one new sign-in and tries once more. When no browser can be opened (no `DISPLAY` /
+(an older MEHO asks this way for a sign-in that is too old or used up),
+it opens one new sign-in and tries once more. When no browser can be opened (no `DISPLAY` /
 `WAYLAND_DISPLAY` on Linux, or the opener fails to start or ends with an
 error within 3 seconds) it prints the sign-in link and says to approve in
 the web interface, and exits non-zero (auth_expired).

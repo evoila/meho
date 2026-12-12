@@ -55,6 +55,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, patch
 from urllib.parse import quote
 
+import httpx
 import pytest
 import respx
 from cryptography.fernet import Fernet
@@ -877,7 +878,7 @@ def _post_decision(
     *,
     action: str = "approve",
     resume_mock: AsyncMock | None = None,
-) -> object:
+) -> httpx.Response:
     """POST an approve or reject through the console as *operator*."""
     session_id = _seed_session_sync(tenant_id=operator.tenant_id, operator_sub=operator.sub)
     csrf = _csrf_token(session_id)
@@ -895,10 +896,10 @@ def _post_decision(
             )
 
 
-def _assert_sign_in_asked(response: object, rid: uuid.UUID, resume_mock: AsyncMock) -> None:
+def _assert_sign_in_asked(response: httpx.Response, rid: uuid.UUID, resume_mock: AsyncMock) -> None:
     """The approve was refused: the modal asks for a new sign-in, the row waits."""
-    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
-    text = response.text  # type: ignore[attr-defined]
+    assert response.status_code == 200, response.text
+    text = response.text
     assert 'data-testid="approval-fresh-sign-in"' in text
     assert "Sign in again to approve" in text
     assert f'href="{_SIGN_IN_URL}"' in text
@@ -910,7 +911,7 @@ def _assert_sign_in_asked(response: object, rid: uuid.UUID, resume_mock: AsyncMo
 _TWO_HOURS = 2 * 3600
 
 
-def _get_modal(operator: Operator, rid: uuid.UUID) -> object:
+def _get_modal(operator: Operator, rid: uuid.UUID) -> httpx.Response:
     """GET the approval window of *rid* as *operator*."""
     session_id = _seed_session_sync(tenant_id=operator.tenant_id, operator_sub=operator.sub)
     with respx.mock(assert_all_called=False):
@@ -955,27 +956,28 @@ def test_a_session_two_hours_old_approves_a_dangerous_request_with_one_click() -
 
     modal = _get_modal(operator, rid)
 
-    assert modal.status_code == 200, modal.text  # type: ignore[attr-defined]
-    assert 'data-action="approve"' in modal.text  # type: ignore[attr-defined]
-    _assert_no_sign_in_asked(modal.text)  # type: ignore[attr-defined]
+    assert modal.status_code == 200, modal.text
+    assert 'data-action="approve"' in modal.text
+    _assert_no_sign_in_asked(modal.text)
 
     resume_mock = AsyncMock(return_value=_dispatch_result())
     response = _post_decision(operator, rid, resume_mock=resume_mock)
 
-    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
-    assert "Request approved" in response.text  # type: ignore[attr-defined]
-    _assert_no_sign_in_asked(response.text)  # type: ignore[attr-defined]
+    assert response.status_code == 200, response.text
+    assert "Request approved" in response.text
+    _assert_no_sign_in_asked(response.text)
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
     resume_mock.assert_awaited_once()
     recorded = _decision_approval_auth(rid)
+    assert isinstance(recorded, dict)
     assert recorded == {
         "channel": "web",
         "method": "session",
         "auth_time": operator.auth_time,
         "acr": "1",
-        "sign_in_key": recorded["sign_in_key"],  # type: ignore[index]
+        "sign_in_key": recorded["sign_in_key"],
     }
-    assert len(recorded["sign_in_key"]) == 32  # type: ignore[index]
+    assert len(recorded["sign_in_key"]) == 32
 
 
 @pytest.mark.parametrize(
@@ -998,7 +1000,7 @@ def test_approve_through_bff_asks_nothing_about_the_session_sign_in(
 
     response = _post_decision(operator, rid, resume_mock=resume_mock)
 
-    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert response.status_code == 200, response.text
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
     resume_mock.assert_awaited_once()
     recorded = _decision_approval_auth(rid)
@@ -1039,17 +1041,21 @@ def test_an_admin_approves_two_destructive_requests_one_after_the_other() -> Non
 
     for rid in (first, second):
         modal = _get_modal(admin, rid)
-        assert 'data-action="approve"' in modal.text  # type: ignore[attr-defined]
-        _assert_no_sign_in_asked(modal.text)  # type: ignore[attr-defined]
+        assert 'data-action="approve"' in modal.text
+        _assert_no_sign_in_asked(modal.text)
         response = _post_decision(admin, rid)
-        assert response.status_code == 200, response.text  # type: ignore[attr-defined]
-        _assert_no_sign_in_asked(response.text)  # type: ignore[attr-defined]
+        assert response.status_code == 200, response.text
+        _assert_no_sign_in_asked(response.text)
         assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
 
-    recorded = [_decision_approval_auth(rid) for rid in (first, second)]
-    assert all(isinstance(row, dict) and "single_use" not in row for row in recorded)
+    keys = set()
+    for rid in (first, second):
+        recorded = _decision_approval_auth(rid)
+        assert isinstance(recorded, dict)
+        assert "single_use" not in recorded
+        keys.add(recorded["sign_in_key"])
     # Both rows name the same sign-in.
-    assert len({row["sign_in_key"] for row in recorded}) == 1  # type: ignore[index]
+    assert len(keys) == 1
 
 
 def test_a_plain_request_then_a_destructive_one_need_one_session() -> None:
@@ -1061,8 +1067,8 @@ def test_a_plain_request_then_a_destructive_one_need_one_session() -> None:
         tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.TENANT_ADMIN, sign_in_age=400
     )
 
-    assert _post_decision(admin, plain).status_code == 200  # type: ignore[attr-defined]
-    assert _post_decision(admin, destructive).status_code == 200  # type: ignore[attr-defined]
+    assert _post_decision(admin, plain).status_code == 200
+    assert _post_decision(admin, destructive).status_code == 200
 
     assert _request_status(plain) == ApprovalRequestStatus.APPROVED.value
     assert _request_status(destructive) == ApprovalRequestStatus.APPROVED.value

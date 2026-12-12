@@ -1072,7 +1072,9 @@ async def _capture_operator_decision(
             detail="preview_binding_missing",
         ) from exc
     except ApprovalSignInTooOldError as exc:
-        # Only the approve of the caller's own change of rights asks for a fresh sign-in.
+        # The service asks a fresh sign-in only for the approve of the caller's
+        # own change of rights. Such a change is approved in the web console
+        # (403 here before this check), so this mapping is a safety net.
         raise fresh_sign_in_required(
             reason="fresh_sign_in_required", max_age_seconds=exc.max_age_seconds
         ) from exc
@@ -1452,7 +1454,9 @@ async def _record_approval_decision(
             detail="preview_binding_missing",
         ) from exc
     except ApprovalSignInTooOldError as exc:
-        # Only the approve of the caller's own change of rights asks for a fresh sign-in.
+        # The service asks a fresh sign-in only for the approve of the caller's
+        # own change of rights. Such a change is approved in the web console
+        # (403 here before this check), so this mapping is a safety net.
         raise fresh_sign_in_required(
             reason="fresh_sign_in_required", max_age_seconds=exc.max_age_seconds
         ) from exc
@@ -1499,10 +1503,8 @@ async def approve_approval_request(
       opens the browser sign-in that gives such a token; a stored
       ``meho login`` token, an MCP token, an API token or an agent token
       never approves. Nothing else about the sign-in is asked: one sign-in
-      approves any number of requests, also ``destructive`` ones. Or
-      ``fresh_sign_in_required``: the request is the caller's own change of
-      rights, and the sign-in is older than
-      ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS``. Both answers carry
+      approves any number of requests, also ``destructive`` ones. The
+      answer carries
       ``WWW-Authenticate: Bearer error="insufficient_user_authentication"``
       with ``max_age`` (RFC 9470). The request stays pending.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role

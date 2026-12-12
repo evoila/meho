@@ -113,7 +113,7 @@ def test_an_old_sign_in_does_not_approve_your_own_change_of_rights(
     response = _post_decision(_admin(_ADMIN_SUB, sign_in_age), rid, resume_mock=resume_mock)
 
     _assert_sign_in_asked(response, rid, resume_mock)
-    text = response.text  # type: ignore[attr-defined]
+    text = response.text
     assert "Approving your own change of rights needs a fresh sign-in." in text
     assert "destructive" not in text.split('data-testid="approval-fresh-sign-in"')[1][:600]
 
@@ -125,7 +125,7 @@ def test_a_newer_sign_in_approves_your_own_change_of_rights() -> None:
 
     response = _post_decision(admin, rid, resume_mock=resume_mock)
 
-    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert response.status_code == 200, response.text
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
     resume_mock.assert_awaited_once()
     recorded = _decision_approval_auth(rid)
@@ -142,7 +142,7 @@ def test_another_admin_approves_the_same_request_on_a_normal_session() -> None:
 
     response = _post_decision(_admin(_OTHER_ADMIN_SUB, _TWO_HOURS), rid, resume_mock=resume_mock)
 
-    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert response.status_code == 200, response.text
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
     resume_mock.assert_awaited_once()
 
@@ -152,7 +152,7 @@ def test_your_own_request_that_is_no_change_of_rights_needs_no_fresh_sign_in() -
 
     response = _post_decision(_admin(_ADMIN_SUB, _TWO_HOURS), rid)
 
-    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert response.status_code == 200, response.text
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
 
 
@@ -161,7 +161,7 @@ def test_another_persons_change_of_rights_needs_no_fresh_sign_in() -> None:
 
     response = _post_decision(_admin(_ADMIN_SUB, _TWO_HOURS), rid)
 
-    assert response.status_code == 200, response.text  # type: ignore[attr-defined]
+    assert response.status_code == 200, response.text
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
 
 
@@ -191,7 +191,7 @@ def test_the_limit_follows_the_per_action_setting(monkeypatch: pytest.MonkeyPatc
     refused = _post_decision(_admin(_ADMIN_SUB, 120), rid, resume_mock=resume_mock)
     _assert_sign_in_asked(refused, rid, resume_mock)
 
-    assert _post_decision(_admin(_ADMIN_SUB, 30), rid).status_code == 200  # type: ignore[attr-defined]
+    assert _post_decision(_admin(_ADMIN_SUB, 30), rid).status_code == 200
     assert _request_status(rid) == ApprovalRequestStatus.APPROVED.value
 
 
@@ -205,8 +205,8 @@ def test_the_window_offers_a_sign_in_for_your_own_change_of_rights_with_an_old_s
 
     response = _get_modal(_admin(_ADMIN_SUB, _TWO_HOURS), rid)
 
-    text = response.text  # type: ignore[attr-defined]
-    assert response.status_code == 200, text  # type: ignore[attr-defined]
+    text = response.text
+    assert response.status_code == 200, text
     assert 'data-action="sign-in-to-approve"' in text
     assert 'href="/ui/auth/login?return_to=%2Fui%2Fapprovals&amp;fresh_sign_in=1"' in text
     assert 'data-testid="approval-sign-in-note"' in text
@@ -229,8 +229,8 @@ def test_the_window_shows_approve_when_no_fresh_sign_in_is_missing(
 
     response = _get_modal(_admin(sub, sign_in_age), rid)
 
-    text = response.text  # type: ignore[attr-defined]
-    assert response.status_code == 200, text  # type: ignore[attr-defined]
+    text = response.text
+    assert response.status_code == 200, text
     assert 'data-action="approve"' in text
     _assert_no_sign_in_asked(text)
 

@@ -127,10 +127,7 @@ token from the person's own approval sign-in:
 - MEHO asks nothing more about the sign-in: not how old it is, and not
   its `acr`. One sign-in approves every request of one run, also several
   `destructive` ones. Each approval is still a separate decision about
-  one request;
-- one approval needs a fresh sign-in: a person who approves their own
-  change of rights needs a sign-in at most 5 minutes old
-  (`PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`).
+  one request.
 
 `meho approvals approve` opens the browser and asks the person to sign
 in (it sends `prompt=login`, `max_age=0` and
@@ -165,9 +162,8 @@ Give it the default scopes of Step 4 and the mappers of Step 3, except
 `meho-mcp-audience`: its token is only for the approve call. The `basic`
 scope puts `auth_time` into the access token, and the `acr` scope puts
 `acr` into it. MEHO records both on the approval row, and it needs
-`auth_time` for the two steps that ask for a fresh sign-in with this
-client: approving your own change of rights, and removing a block on
-your own login.
+`auth_time` for the step that asks for a fresh sign-in with this
+client: removing a block on your own login.
 
 **Its own login flow.** The approval client signs in with its
 own flow, which asks for the password. The flow also gives the

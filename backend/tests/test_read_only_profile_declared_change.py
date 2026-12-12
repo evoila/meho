@@ -10,13 +10,17 @@ credential write in the params, a change of rights, and a multi-step
 operation with a step that is not a declared read. A read-only profile
 refuses such a call, and so does every call the stored fields name a change
 (an HTTP method other than ``GET`` or ``HEAD``, or a typed operation that
-is not ``safe``). A step of a multi-step operation counts with the facts
-its own operation stores.
+is not ``safe``). For a step of a multi-step operation, the Reader check
+and the profile check read the stored row of the step's operation: its
+level and its facts. The level the handler gives the step counts only when
+it is stricter, and a step with no stored row counts as a change.
 
-Each test signs a real login and goes through the real doors: the MCP door
-of a session with a read-only profile (``call_operation`` and
-``preview_operation``), the MCP door with no profile, and the REST route of
-a call. A refused call runs nothing, and the request preview names the
+The tests go through the real doors: the MCP door of a session with a
+read-only profile (``call_operation`` and ``preview_operation``), the MCP
+door with no profile and the REST route of a call, each with a signed
+login, and ``dispatch`` for an agent login with the Reader role (the MCP
+and REST doors give a Reader's call of an operation the plain role
+answer). A refused call runs nothing, and the request preview names the
 call's answer.
 """
 
@@ -34,7 +38,7 @@ import respx
 from fastapi.testclient import TestClient
 
 from meho_backplane.auth.jwt import clear_jwks_cache
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
@@ -44,6 +48,7 @@ from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.main import app as main_app
 from meho_backplane.operations import (
     DispatchChild,
+    dispatch,
     register_composite_operation,
     register_typed_operation,
 )
@@ -74,6 +79,8 @@ _CONNECTOR = "roprofile-1.x"
 _TARGET = "roprofile-target"
 _PROFILE_REFUSAL = "your 'watch' profile is read-only; this operation changes something"
 _READER_ANSWER = f"{READER_CHANGE_CODE}: {READER_CHANGE_SENTENCE}"
+#: The client of the made-up agent login.
+_AGENT_CLIENT = "roprofile-agent"
 
 #: The operations a typed handler ran, and the steps a multi-step operation ran.
 _RAN: list[str] = []
@@ -92,6 +99,15 @@ _STEPS_WITH_A_CHANGE = "roprofile.multi.update"
 _STEP_OFF_THE_LIST = "roprofile.multi.look"
 #: The step its handler asks for.
 _CHANGE_STEP = "roprofile.thing.change"
+#: A typed read stored at ``caution``, and the multi-step operation that asks for it as a step.
+_CAUTION_READ = "roprofile.thing.read_caution"
+_CAUTION_READ_AS_STEP = "roprofile.multi.peek"
+#: An operation with no stored row, and the multi-step operation that asks for it as a step.
+_NO_ROW_STEP = "roprofile.thing.unknown"
+_NO_ROW_AS_STEP = "roprofile.multi.blank"
+#: A typed read stored at ``safe``, and the multi-step operation that asks for it as a step.
+_PLAIN_READ = "roprofile.thing.read"
+_PLAIN_READ_AS_STEP = "roprofile.multi.plain"
 
 
 @pytest.fixture(autouse=True)
@@ -142,25 +158,56 @@ async def _steps_with_a_change(
     return {"done": True}
 
 
-async def _step_off_the_list(
-    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
+async def _ask_step(
+    operator: Operator, target: Any, params: dict[str, Any], step: str
 ) -> dict[str, Any] | OperationResult:
-    """Run as a declared read, then ask the step gate for a declared change at ``safe``."""
-    del dispatch_child
+    """Run as a declared read, then ask the step gate for *step*, labelled ``safe``."""
     _RAN.append(str(params.get("op")))
     gate = await enforce_subop_policy(
         operator=operator,
         connector_id=_CONNECTOR,
-        op_id=_CHANGE_STEP,
+        op_id=step,
         safety_level="safe",
         requires_approval=False,
         target=target,
-        params={"op": _CHANGE_STEP},
+        params={"op": step},
     )
     if gate is not None:
         return gate
-    _RAN.append(f"step {_CHANGE_STEP}")
+    _RAN.append(f"step {step}")
     return {"done": True}
+
+
+async def _step_off_the_list(
+    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
+) -> dict[str, Any] | OperationResult:
+    """Ask the step gate for a declared change at ``safe``."""
+    del dispatch_child
+    return await _ask_step(operator, target, params, _CHANGE_STEP)
+
+
+async def _caution_read_step(
+    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
+) -> dict[str, Any] | OperationResult:
+    """Ask the step gate for a read stored at ``caution``, labelled ``safe``."""
+    del dispatch_child
+    return await _ask_step(operator, target, params, _CAUTION_READ)
+
+
+async def _step_with_no_row(
+    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
+) -> dict[str, Any] | OperationResult:
+    """Ask the step gate for an operation that has no stored row."""
+    del dispatch_child
+    return await _ask_step(operator, target, params, _NO_ROW_STEP)
+
+
+async def _plain_read_step(
+    operator: Operator, target: Any, params: dict[str, Any], dispatch_child: DispatchChild
+) -> dict[str, Any] | OperationResult:
+    """Ask the step gate for an operation stored as a plain read at ``safe``."""
+    del dispatch_child
+    return await _ask_step(operator, target, params, _PLAIN_READ)
 
 
 def _facts(effect: str | None) -> dict[str, Any]:
@@ -397,7 +444,10 @@ async def stored_reader_kinds(stored: None) -> None:
     register_rights_change_op(_RIGHTS_CHANGE)
     await _store_typed(_RIGHTS_CHANGE, effect=None, level="safe")
     await _store_multi_step(_STEPS_WITH_A_CHANGE, _steps_with_a_change, (_CHANGE_STEP,))
-    await _store_multi_step(_STEP_OFF_THE_LIST, _step_off_the_list, ("roprofile.thing.read",))
+    await _store_multi_step(_STEP_OFF_THE_LIST, _step_off_the_list, (_PLAIN_READ,))
+    await _store_multi_step(_CAUTION_READ_AS_STEP, _caution_read_step, (_PLAIN_READ,))
+    await _store_multi_step(_NO_ROW_AS_STEP, _step_with_no_row, (_PLAIN_READ,))
+    await _store_multi_step(_PLAIN_READ_AS_STEP, _plain_read_step, (_PLAIN_READ,))
 
 
 #: Each case: the operation, whether it names the target, and whether the profile refuses it.
@@ -543,3 +593,63 @@ def test_a_declared_change_at_safe_is_a_change_for_the_reader_rule_only() -> Non
 
     assert asks_for_change(row, {}) is True
     assert _is_mutating(row) is False
+
+
+async def _readers_agent_call(op_id: str) -> OperationResult:
+    """Run *op_id* through ``dispatch`` as an agent login with the Reader role, with no profile."""
+    agent = Operator(
+        sub="agent-read-only",
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=uuid.UUID(DEFAULT_TENANT_ID),
+        tenant_role=TenantRole.READ_ONLY,
+        principal_kind=PrincipalKind.AGENT,
+        client_id=_AGENT_CLIENT,
+    )
+    return await dispatch(
+        operator=agent, connector_id=_CONNECTOR, op_id=op_id, target=None, params={"op": op_id}
+    )
+
+
+@pytest.mark.usefixtures("stored_reader_kinds")
+async def test_a_readers_agent_is_refused_a_change_step_before_it_runs() -> None:
+    result = await _readers_agent_call(_STEP_OFF_THE_LIST)
+
+    assert result.status == "denied", result
+    assert READER_CHANGE_SENTENCE in str(result.error), result
+    assert _RAN == [_STEP_OFF_THE_LIST]
+
+
+@pytest.mark.usefixtures("stored_reader_kinds")
+async def test_a_caution_read_is_refused_directly_and_as_a_step_in_a_read_only_profile() -> None:
+    direct = _tool("call_operation", _CAUTION_READ, target=None)
+    as_step = _tool("call_operation", _CAUTION_READ_AS_STEP, target=None)
+
+    assert _refused_by_the_profile(direct), direct
+    assert _refused_by_the_profile(as_step), as_step
+    assert _RAN == [_CAUTION_READ_AS_STEP]
+
+
+@pytest.mark.usefixtures("stored_reader_kinds")
+async def test_a_step_with_no_stored_row_is_refused_in_a_read_only_profile() -> None:
+    call = _tool("call_operation", _NO_ROW_AS_STEP, target=None)
+
+    assert _refused_by_the_profile(call), call
+    assert _RAN == [_NO_ROW_AS_STEP]
+
+
+@pytest.mark.usefixtures("stored_reader_kinds")
+async def test_a_readers_agent_is_refused_a_step_with_no_stored_row() -> None:
+    result = await _readers_agent_call(_NO_ROW_AS_STEP)
+
+    assert result.status == "denied", result
+    assert READER_CHANGE_SENTENCE in str(result.error), result
+    assert _RAN == [_NO_ROW_AS_STEP]
+
+
+@pytest.mark.usefixtures("stored_reader_kinds")
+async def test_a_step_stored_as_a_plain_read_runs_in_a_read_only_profile() -> None:
+    call = _tool("call_operation", _PLAIN_READ_AS_STEP, target=None)
+
+    ran = [_PLAIN_READ_AS_STEP, f"step {_PLAIN_READ}"]
+    assert call["status"] == "ok", call
+    assert ran == _RAN

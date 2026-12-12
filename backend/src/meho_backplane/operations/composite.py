@@ -1103,24 +1103,14 @@ async def _read_again_refusal(
     the run with ``composite_resume_read_not_sent``, and the read is not
     sent. An approval of this run does not cover the read here.
     """
-    from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
-    from meho_backplane.operations._lookup import parse_connector_id
+    from meho_backplane.db.models import PermissionVerdict
     from meho_backplane.operations._validate import policy_gate
     from meho_backplane.operations.op_policy import apply_step_policy
     from meho_backplane.operations.wait_when_set import raise_descriptor_for_call
+    from meho_backplane.operations.write_steps import step_gate_row
     from meho_backplane.policy.stamp import take_rule
 
-    product, version, impl_id = parse_connector_id(connector_id)
-    descriptor = EndpointDescriptor(
-        product=product,
-        version=version,
-        impl_id=impl_id,
-        op_id=op_id,
-        source_kind="composite",
-        safety_level=safety_level,
-        requires_approval=requires_approval,
-        parameter_schema={},
-    )
+    descriptor = step_gate_row(connector_id, op_id, safety_level, requires_approval)
     await apply_step_policy(tenant_id=operator.tenant_id, step=descriptor)
     # The rules of this call, as at the first send; a step never asks for hidden values.
     raise_descriptor_for_call(descriptor, params, reveal_secret=False)

@@ -401,6 +401,11 @@ with the platform admin claim keeps its own role.
 - an operation that declares an `effect` other than `read`, also at level
   `safe`. A read-only MCP profile uses the same rule
   ([mcp.md](mcp.md));
+- for a step of a multi-step operation: the stored row of the step's
+  operation decides (its level, its approval marks and its facts), and the
+  level its handler gives counts only when it is stricter. A step whose
+  operation has no stored row is a change, also when the handler names it a
+  read (`step_as_stored` in `operations/call_level.py`);
 - a write, also at level `safe`: an operation of class `write`
   (`resolve_op_class`), or one that its connector marks as a safe write
   (`declare_safe_writes`, `is_safe_write`);

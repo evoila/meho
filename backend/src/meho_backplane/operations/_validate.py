@@ -806,21 +806,31 @@ async def gate_decision(facts: CallFacts) -> CallDecision:
     preview, ``meho policy explain``, the import card of a policy file and
     the approval table.
     """
+    from meho_backplane.operations.call_level import step_as_stored
     from meho_backplane.operations.decide_call import decide_call
+    from meho_backplane.operations.write_steps import is_step_row
 
     operator, descriptor, params = facts.operator, facts.descriptor, facts.params
     forget_rule()
     revoked = await _revoked_agent_denial(operator)
     if revoked is not None:
         return _refused_before_model("agent_revoked", revoked)
-    reader_denial = _reader_change_denial(operator, descriptor, params)
+    # The row the checks below read to tell whether the call is a change. For
+    # a step of a multi-step operation it is the stored row of the step's
+    # operation, and the handler's label never makes the step lighter.
+    asked = (
+        await step_as_stored(operator.tenant_id, descriptor)
+        if is_step_row(descriptor)
+        else descriptor
+    )
+    reader_denial = _reader_change_denial(operator, asked, params)
     if reader_denial is not None:
         return _refused_before_model("reader_change", reader_denial)
     requester_denial = _requester_denial(operator, descriptor, params)
     if requester_denial is not None:
         return _refused_before_model("requester_check", requester_denial)
     profile_denial = await _profile_denial(
-        operator, descriptor, facts.connector_id, facts.target, params
+        operator, asked, facts.connector_id, facts.target, params
     )
     if profile_denial is not None:
         return _refused_before_model("mcp_profile", profile_denial)
@@ -876,19 +886,18 @@ async def _profile_denial(
 
     A read-only profile refuses a call that a Reader may not ask for
     (:func:`~meho_backplane.operations.role_floors.asks_for_change`) and a
-    call :func:`_is_mutating` names a change. A step of a multi-step
-    operation counts with the facts its operation stores. The connector that
-    runs comes from the target, so the target's connector is checked too,
-    not only the ``connector_id`` argument.
+    call :func:`_is_mutating` names a change. For a step of a multi-step
+    operation, *descriptor* is the stored row of the step's operation
+    (:func:`gate_decision`). The connector that runs comes from the target,
+    so the target's connector is checked too, not only the ``connector_id``
+    argument.
     """
     if operator.mcp_tool_profile is None:
         return None
     # Imported here: the ``mcp`` package imports this module.
     from meho_backplane.mcp.profiles import profile_denial, profile_target_denial
-    from meho_backplane.operations.call_level import with_stored_facts
 
-    row = await with_stored_facts(operator.tenant_id, descriptor)
-    mutating = asks_for_change(row, params) or _is_mutating(row)
+    mutating = asks_for_change(descriptor, params) or _is_mutating(descriptor)
     denial = profile_denial(operator.mcp_tool_profile, connector_id, mutating=mutating)
     if denial is not None:
         return denial

@@ -1305,14 +1305,15 @@ Keycloak 26.7 replaced the old setting **Require discoverable credential**
 ### What stays strict
 
 - **The steps that need a fresh sign-in still ask every time.** These
-  are: turning approval off or lowering a risk level, removing a block on
-  your own login, approving your own change of rights, and seeing a
-  secret value. The sign-in for them sends `prompt=login` and
-  `max_age=0`. Keycloak then asks again, also in a remembered browser:
-  password and code, or a passkey. MEHO also checks the sign-in time in
-  the token. A token from a remembered browser keeps the time of the
-  first sign-in, so a browser cookie alone does not pass. An approval of
-  any other request needs only a normal session.
+  are: removing a block on your own login, approving your own change of
+  rights, and confirming a group of imported operations in the console.
+  The sign-in for them sends `prompt=login` and `max_age=0`. Keycloak
+  then asks again, also in a remembered browser: password and code, or a
+  passkey. MEHO also checks the sign-in time in the token: at most
+  `PER_ACTION_SIGN_IN_MAX_AGE_SECONDS` old (5 minutes by default). A
+  token from a remembered browser keeps the time of the first sign-in,
+  so a browser cookie alone does not pass. An approval of any other
+  request needs only a normal session.
 - **Approving your own change of rights in the console needs the same
   fresh sign-in.** The console checks the sign-in behind the console
   session: at most 5 minutes old. When it is older, the request shows

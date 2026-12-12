@@ -68,7 +68,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import structlog
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -493,6 +493,37 @@ async def _load(
     return row
 
 
+async def _approve_if_still_pending(
+    session: AsyncSession, row: RunApproval, approver_sub: str, now: datetime
+) -> None:
+    """Store the approve of *row* only while it is still pending.
+
+    Two people can read the same pending row at the same moment. The update
+    asks for the pending state again, so the database stores the approve of
+    one of them only. The update of the other one matches no row: that
+    person gets :exc:`RunApprovalConflictError` (HTTP 409), and the row keeps
+    the name of the one person who approved it.
+    """
+    stored = await session.execute(
+        update(RunApproval)
+        .where(
+            RunApproval.id == row.id,
+            RunApproval.approved_at.is_(None),
+            RunApproval.revoked_at.is_(None),
+            RunApproval.ended_at.is_(None),
+            RunApproval.expired_at.is_(None),
+        )
+        .values(approved_at=now, approved_by_sub=approver_sub)
+        .returning(RunApproval.id)
+    )
+    approved = stored.scalar_one_or_none() is not None
+    await session.refresh(row)
+    if not approved:
+        raise RunApprovalConflictError(
+            f"run approval {row.id} is {_status(row, now)}; only a pending one can be approved"
+        )
+
+
 async def _open_rows(
     session: AsyncSession, tenant_id: uuid.UUID, principal_sub: str, work_ref: str
 ) -> Sequence[RunApproval]:
@@ -663,6 +694,14 @@ class RunApprovalService:
         lock too, and *commit* stores the audit row of the request together
         with the approve: an own unblock at the same moment waits, and then
         sees the row.
+
+        Only one person approves a pending request. When two approve it at
+        the same moment, one approve is stored and the other gets
+        :exc:`RunApprovalConflictError` (:func:`_approve_if_still_pending`).
+
+        The whole answer is built before the commit. Its notes are looked
+        up before the approve is written, so a lookup that fails stores
+        nothing: the request stays pending and the caller gets the error.
         """
         from meho_backplane.operations.approval_queue import take_approval_lock
 
@@ -676,16 +715,15 @@ class RunApprovalService:
                     f"run approval {row.id} is {status}; only a pending one can be approved"
                 )
             await _check_may_decide(session, operator, row, decision="approve")
+            notes = (await with_wait_notes(_read(row, now))).entries_that_wait
             if sign_in_key is not None:
                 await take_approval_lock(session, SIGN_IN_LOCK_SCOPE, sign_in_key)
-            row.approved_at = now
-            row.approved_by_sub = operator.sub
+            await _approve_if_still_pending(session, row, operator.sub, now)
+            read = _read(row, now).model_copy(update={"entries_that_wait": notes})
             if commit is None:
                 await session.commit()
             else:
                 await commit(session)
-            read = _read(row, now)
-        read = await with_wait_notes(read)
         _log.info(
             "run_approval_approved",
             tenant_id=str(operator.tenant_id),

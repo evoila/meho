@@ -12,6 +12,10 @@
 * A sign-in that approved a run cannot remove the person's own block. A
   refused approve uses up no sign-in. The approve takes the lock of its
   sign-in and stores its audit row together with the approve.
+* Only one person approves a pending run: of two approves at the same
+  moment, one gets 200 and the other 409.
+* An approve answers 200 only when it is stored. When the notes of its
+  answer cannot be looked up, the run stays pending.
 * Revoke needs a person; end is for the principal that asked.
 * Every route is limited to the caller's tenant.
 """
@@ -21,13 +25,15 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
 from typing import Any
 
+import httpx
 import pytest
 import respx
 from fastapi.testclient import TestClient
+from httpx import ASGITransport
 from sqlalchemy import select
 
 from meho_backplane import op_classes
@@ -40,7 +46,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, PrincipalBlock, TenantPolicy
 from meho_backplane.main import app
 from meho_backplane.mcp import registry as mcp_registry
-from meho_backplane.operations import approval_queue
+from meho_backplane.operations import approval_queue, run_approval_notes
 from meho_backplane.settings import get_settings
 
 from ._confirmed_facts import confirmed_facts
@@ -359,6 +365,112 @@ def test_the_approve_is_not_stored_when_its_audit_row_is_not(
 
         assert response.status_code == 500, response.text
         assert _status(client, key, run_approval_id) == "pending"
+
+
+async def _approve_rows() -> list[AuditLog]:
+    """The audit rows of the approve requests, oldest first."""
+    async with get_sessionmaker()() as session:
+        rows = (await session.scalars(select(AuditLog).order_by(AuditLog.occurred_at))).all()
+    return [r for r in rows if r.payload.get("op_id") == "run_approval.approve"]
+
+
+@pytest.fixture
+async def async_client(key: Any) -> AsyncIterator[httpx.AsyncClient]:
+    """A client whose requests run on the loop of the test, so two can overlap."""
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        async with httpx.AsyncClient(
+            transport=ASGITransport(app=app), base_url="https://testserver"
+        ) as ac:
+            yield ac
+
+
+@pytest.mark.asyncio
+async def test_two_approves_of_one_pending_run_at_the_same_time_give_one_200_and_one_409(
+    async_client: httpx.AsyncClient, key: Any, monkeypatch: pytest.MonkeyPatch, _own_block: None
+) -> None:
+    """Both people read the run as pending before either approve is stored.
+
+    The first approve stops after its checks, at the lock of its sign-in.
+    The second approve then runs to its end. So the first one writes on a
+    run that is approved by then.
+    """
+    first_has_read_pending = asyncio.Event()
+    second_is_stored = asyncio.Event()
+    calls = 0
+    take = approval_queue.take_approval_lock
+
+    async def _take_and_hold_the_first(session: Any, scope: str, lock_key: str) -> None:
+        nonlocal calls
+        await take(session, scope, lock_key)
+        calls += 1
+        if calls == 1:
+            first_has_read_pending.set()
+            await asyncio.wait_for(second_is_stored.wait(), 10)
+
+    monkeypatch.setattr(approval_queue, "take_approval_lock", _take_and_hold_the_first)
+    asked = await async_client.post(_BASE, headers=_service(key), json=_BODY)
+    assert asked.status_code == 201, asked.text
+    approve_url = f"{_BASE}/{asked.json()['id']}/approve"
+    late_sign_in = _platform_admin(key)
+
+    first_task = asyncio.ensure_future(async_client.post(approve_url, headers=late_sign_in))
+    await asyncio.wait_for(first_has_read_pending.wait(), 10)
+    second = await async_client.post(approve_url, headers=_person(key))
+    second_is_stored.set()
+    first = await asyncio.wait_for(first_task, 10)
+
+    assert second.status_code == 200, second.text
+    assert first.status_code == 409, first.text
+    assert "is approved; only a pending one can be approved" in first.json()["detail"]
+    # The run names the one person who approved it.
+    shown = await async_client.get(f"{_BASE}/{asked.json()['id']}", headers=_service(key))
+    assert shown.json()["status"] == "approved"
+    assert shown.json()["approved_by_sub"] == "person-approver"
+    assert [(r.operator_sub, r.status_code) for r in await _approve_rows()] == [
+        ("person-approver", 200),
+        (_PLATFORM_ADMIN, 409),
+    ]
+    # The sign-in of the refused approve is not used: it still removes the own block.
+    await _block_the_platform_admin()
+    removed = await async_client.request(
+        "DELETE",
+        f"/api/v1/principals/blocked/{_PLATFORM_ADMIN}",
+        json={"reason": "the block was a mistake"},
+        headers=late_sign_in,
+    )
+    assert removed.status_code == 200, removed.text
+    assert not await _platform_admin_is_blocked()
+
+
+def test_the_approve_is_not_stored_when_the_notes_of_its_answer_cannot_be_looked_up(
+    key: Any, monkeypatch: pytest.MonkeyPatch, _own_block: None
+) -> None:
+    async def _fail(*args: Any, **kwargs: Any) -> None:
+        raise RuntimeError("the lookup failed")
+
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        client = TestClient(app, raise_server_exceptions=False)
+        run_approval_id = _request(client, key)
+        sign_in = _platform_admin(key)
+
+        with monkeypatch.context() as patched:
+            patched.setattr(run_approval_notes, "wait_notes", _fail)
+            response = client.post(f"{_BASE}/{run_approval_id}/approve", headers=sign_in)
+
+        assert response.status_code == 500, response.text
+        assert _status(client, key, run_approval_id) == "pending"
+        # No audit row says that the approve worked.
+        assert [r.status_code for r in asyncio.run(_approve_rows())] == [500]
+        # The sign-in is not used: it still removes the own block.
+        asyncio.run(_block_the_platform_admin())
+        assert _remove_own_block(client, sign_in).status_code == 200
+        assert not asyncio.run(_platform_admin_is_blocked())
+        # The person approves again, and now it is stored.
+        again = client.post(f"{_BASE}/{run_approval_id}/approve", headers=sign_in)
+        assert again.status_code == 200, again.text
+        assert _status(client, key, run_approval_id) == "approved"
 
 
 def test_person_cannot_ask_for_a_run_approval(client: TestClient, key: Any) -> None:

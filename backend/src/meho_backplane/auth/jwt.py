@@ -1827,7 +1827,12 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
     client_id = _extract_client_id(claims, settings, principal_kind)
     capabilities = _extract_capabilities(claims, settings)
     scopes = _extract_scopes(claims, settings)
-    platform_admin = _extract_platform_admin(claims, settings)
+    # The platform admin fact counts for a person only: an agent, a service
+    # and a runner login keep the rights of their own role in their own
+    # tenant, whatever their token says (the test of ``is_human_principal``).
+    platform_admin = (
+        _extract_platform_admin(claims, settings) and principal_kind not in MACHINE_PRINCIPAL_KINDS
+    )
     runner_id = _extract_runner_id(claims, settings)
     tenants_claim_malformed = _tenants_claim_malformed(claims, settings)
     self_approver = _extract_self_approver(claims, settings, principal_kind, tenant_id, tenants)

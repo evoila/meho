@@ -157,14 +157,6 @@ def _text(answer: Any) -> str:
     return json.dumps(shown, default=str)
 
 
-def _show(form: str, answer: Any) -> None:
-    """Print the code of *answer*, so the answers of two trees can be set side by side."""
-    shown = answer.model_dump(mode="json") if hasattr(answer, "model_dump") else answer
-    extras = (shown or {}).get("extras") or {} if isinstance(shown, dict) else {}
-    code = extras.get("error_code") or extras.get("reason_code") or (shown or {}).get("refused")
-    print(f"ANSWER {form}: sent={_SENT} code={code}")
-
-
 @pytest.mark.parametrize("path", _PATHS)
 @pytest.mark.parametrize(
     "kind",
@@ -181,7 +173,6 @@ async def test_a_target_that_left_the_askers_view_is_not_sent_to(path: str, kind
     await _leave_the_view(row)
 
     answer = await _run(path, kind, row.name, request_id)
-    _show(f"left-{kind}-{path}", answer)
 
     assert _SENT == [], (_SENT, answer)
     text = _text(answer)
@@ -254,7 +245,7 @@ async def test_a_run_with_no_readable_record_of_who_asked_sends_nothing(
     )
     await _set_record(request_id, record)
 
-    _show(f"record-{path}-{record!s:.6}", await _run(path, kind, row.name, request_id))
+    await _run(path, kind, row.name, request_id)
 
     assert _SENT == [], _SENT
 
@@ -281,6 +272,6 @@ async def test_a_profile_the_install_no_longer_has_sees_no_target(
     )
     get_settings.cache_clear()
 
-    _show(f"no-profile-{path}", await _run(path, kind, row.name, request_id))
+    await _run(path, kind, row.name, request_id)
 
     assert _SENT == [], _SENT

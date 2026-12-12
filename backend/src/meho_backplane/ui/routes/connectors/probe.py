@@ -239,7 +239,7 @@ async def _do_probe(
     try:
         await finish_probe(db_session, target, facts, fp, operator=operator, asked_as=target_name)
     except HTTPException as changed:
-        if changed.status_code != 409:
+        if changed.detail != PROBE_SETTINGS_CHANGED:
             raise
         return _render_alert(
             request,

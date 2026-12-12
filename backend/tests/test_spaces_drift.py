@@ -729,6 +729,33 @@ async def _fence_drift(caller: Operator) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
+async def test_a_built_in_profile_reports_the_same_missing_targets_as_no_profile(
+    world: _World,
+) -> None:
+    """A built-in profile limits no connector, so the report is the one of a session with none."""
+    service = AsyncMock()
+    service.encode_one.return_value = [0.1] * 384
+    service.encode.return_value = [[0.1] * 384]
+    service.dimension = 384
+    await register_spaces_operations(embedding_service=service)
+    gone_id = await _add_target(world.tenant_a, "demo-gone-built-in", deleted=True)
+    await _assign(world.tenant_a, world.space_a, target_id=gone_id, name="demo-gone-built-in")
+
+    counts = []
+    for profile in (None, "operate", "investigate"):
+        caller = _operator(world.tenant_a).model_copy(
+            update={"mcp_tool_profile": profile, "web_session": False}
+        )
+        answer = await call_operation(
+            caller, {"connector_id": SPACES_CONNECTOR_ID, "op_id": "spaces.drift", "params": {}}
+        )
+        assert answer["status"] == "ok", answer
+        counts.append(answer["result"]["counts"]["missing_targets"])
+
+    assert counts == [1, 1, 1]
+
+
+@pytest.mark.asyncio
 async def test_a_removed_target_outside_the_view_is_not_in_the_report(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

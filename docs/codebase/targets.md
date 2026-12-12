@@ -1075,9 +1075,14 @@ and each register path says so and names the probe:
   `api/v1/targets.py`. It picks the connector, asks the system, and stores
   the answer in `targets.fingerprint`. When something fails, nothing is
   stored and the last answer stays. When the connection settings of the
-  target, or the fields that choose its connector (`preferred_impl_id`,
-  `version`), changed while the probe ran, the probe stores nothing and
-  answers 409: probe the target again.
+  target, the fields that choose its connector (`preferred_impl_id`,
+  `version`), the stored detected product and version, or the time of its
+  last connection change (`connection_changed_at`, also a new credential
+  under the same `secret_ref`) changed while the probe ran, the probe
+  stores nothing and answers 409: probe the target again. A probe that
+  fails, or whose target is gone or outside the view, checks the view
+  first: a target the caller cannot see gets the answer of a new lookup
+  of the name, alias or id the caller typed.
 - **Policy on the named target.** The op is targetless: the dispatcher's
   policy gate runs with no target, so a grant that names one target does
   not match there. The handler checks MEHO's policy for `targets.probe` on

@@ -24,7 +24,7 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -3335,3 +3335,24 @@ async def test_the_saved_probe_s_own_product_decides_if_the_realm_name_note_show
     expected = own if shown else {"other": 1}
     assert detail.json()["fingerprint"]["extras"] == expected
     assert row["fingerprint"]["extras"] == expected
+
+
+_PLUS_TWO = timezone(timedelta(hours=2))
+
+
+def test_a_time_with_a_zone_and_the_same_moment_with_none_compare_equal() -> None:
+    """The probe compares the change time as one moment in UTC; a time with no zone is UTC."""
+    from meho_backplane.api.v1.targets import utc_moment
+
+    with_zone = datetime(2026, 12, 12, 2, 30, tzinfo=_PLUS_TWO)
+
+    assert utc_moment(with_zone) == utc_moment(datetime(2026, 12, 12, 0, 30))
+    assert utc_moment(None) is None
+
+
+def test_two_different_moments_do_not_compare_equal() -> None:
+    from meho_backplane.api.v1.targets import utc_moment
+
+    with_zone = datetime(2026, 12, 12, 2, 30, tzinfo=_PLUS_TWO)
+
+    assert utc_moment(with_zone) != utc_moment(datetime(2026, 12, 12, 2, 30))

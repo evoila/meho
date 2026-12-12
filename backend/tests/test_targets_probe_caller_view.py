@@ -45,6 +45,7 @@ from sqlalchemy import select
 from meho_backplane.api.v1.targets import PROBE_SETTINGS_CHANGED
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors._shared.vault_creds import TargetSecretNotFoundError
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import deregister_connector_v2, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, OperationResult, ProbeResult
@@ -507,6 +508,76 @@ async def test_a_probe_target_that_leaves_the_view_is_not_in_the_audit_row(by: s
     assert audit.target_id is None
     assert row.name not in json.dumps(audit.payload)
     assert await _stored_result(row.id) is None
+
+
+_FAILURES: dict[str, Callable[[TargetORM], BaseException]] = {
+    "time-out": lambda row: TimeoutError("the system did not answer"),
+    "target error": lambda row: ConnectionRefusedError("the system refused the connection"),
+    "credential error": lambda row: TargetSecretNotFoundError(
+        target_name=row.name, secret_ref=f"targets/{row.name}"
+    ),
+}
+
+
+@pytest.mark.parametrize("by", ["alias", "id"])
+@pytest.mark.parametrize("failure", sorted(_FAILURES))
+async def test_a_failed_probe_of_a_target_that_left_the_view_answers_like_a_new_lookup(
+    by: str, failure: str
+) -> None:
+    """Asked and approved; the target leaves the profile, then the probe fails.
+
+    The view is checked first on every way out of a probe: the answer is the
+    one of a new lookup of the typed value, and no audit row of the run
+    holds the target's name, id, host or secret path.
+    """
+    way = failure.replace(" ", "-")
+    name = f"probe-fails-{way}-{by}"
+    row = await _insert_target(
+        tenant_id=_TENANT_ID,
+        name=name,
+        aliases=[f"typed-{way}"],
+        product="fence",
+        host=f"{name}.example.test",
+        preferred_impl_id=_INSIDE,
+    )
+    typed = f"typed-{way}" if by == "alias" else str(row.id)
+    request_id = await _wait(_asker(), typed)
+    approver = _login("p-approver", web_session=True)
+    async with get_sessionmaker()() as session:
+        request = await approve_request(session, request_id, operator=approver)
+        await session.commit()
+        before = set((await session.execute(select(AuditLog.id))).scalars().all())
+
+    async def leave_then_fail() -> None:
+        await _set(row.id, "preferred_impl_id", _OUTSIDE)
+        raise _FAILURES[failure](row)
+
+    _WHILE_PROBING.append(leave_then_fail)
+    structlog.contextvars.clear_contextvars()
+    ran = await resume_dispatch_after_approval(operator=approver, request=request)
+    _WHILE_PROBING.clear()
+    fresh = await dispatch(
+        operator=_asker(),
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        op_id=TARGETS_PROBE_OP_ID,
+        target=None,
+        params={"name": typed},
+        _approved=True,
+    )
+    async with get_sessionmaker()() as session:
+        written = [
+            r for r in (await session.execute(select(AuditLog))).scalars() if r.id not in before
+        ]
+    shown = json.dumps([r.payload for r in written], default=str)
+    answer = json.dumps(ran.model_dump(mode="json"), default=str)
+
+    assert ran.status != "ok", ran
+    assert _error_text(ran) == _error_text(fresh)
+    assert all(r.target_id != row.id for r in written)
+    assert all("target_name" not in (r.payload or {}) for r in written)
+    for fact in (row.name, row.host, f"targets/{row.name}"):
+        assert fact not in shown
+        assert fact not in answer
 
 
 async def test_a_change_between_two_visible_connectors_during_the_probe_stores_nothing() -> None:

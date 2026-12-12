@@ -82,7 +82,7 @@ from meho_backplane.operations.secondary_target_policy import (
 )
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.settings import parse_bool_env
-from meho_backplane.targets.resolver import TargetNotFoundError
+from meho_backplane.targets.resolver import AmbiguousTargetError, TargetNotFoundError
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -287,18 +287,21 @@ async def _seen_target(session: AsyncSession, operator: Operator, name: str) -> 
     raise _not_seen(name)
 
 
-async def gone_target_answer(operator: Operator, name: str) -> TargetNotFoundError:
+async def gone_target_answer(
+    operator: Operator, name: str
+) -> TargetNotFoundError | AmbiguousTargetError:
     """The answer for *name* when its target left the view, or was removed, during a probe.
 
     The resolver's own answer of a fresh lookup, with the near-miss names
-    the caller may see, so it is the answer of a name that no target has.
+    the caller may see: the answer of a name that no target has, or of a
+    name that fits more than one target.
     :func:`~meho_backplane.api.v1.targets.finish_probe` raises it.
     """
+    structlog.contextvars.unbind_contextvars("target_id", "target_name")
     async with get_sessionmaker()() as session:
         try:
             await _seen_target(session, operator, name)
-        except TargetNotFoundError as gone:
-            structlog.contextvars.unbind_contextvars("target_id", "target_name")
+        except (TargetNotFoundError, AmbiguousTargetError) as gone:
             return gone
     return _not_seen(name)
 

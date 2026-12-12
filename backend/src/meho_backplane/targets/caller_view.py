@@ -188,13 +188,17 @@ def asker_view(request: ApprovalRequest) -> Iterator[None]:
 def view_hides_rows() -> bool:
     """True when the bound view can leave out a row of the tenant.
 
-    :class:`NoTargetViewError` when no view is bound.
+    A profile counts only when it limits connectors: a built-in profile does
+    not. :class:`NoTargetViewError` when no view is bound.
     """
-    # Imported here: the operations package imports the target resolver.
+    # Imported here: the operations package imports the target resolver,
+    # and the ``mcp`` package imports the dispatcher.
+    from meho_backplane.mcp.profiles import profile_connectors
     from meho_backplane.operations._target_connector_limit import allowed_connectors_var
 
     view = current_view()
-    return view.sees_nothing or view.profile is not None or allowed_connectors_var.get() is not None
+    limited = profile_connectors(view.profile) is not None
+    return view.sees_nothing or limited or allowed_connectors_var.get() is not None
 
 
 async def rows_in_view[T](rows: Iterable[T]) -> list[T]:

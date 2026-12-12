@@ -193,6 +193,56 @@ def test_a_check_on_a_target_removed_during_it_shows_a_failed_step_and_stores_no
 
 
 @_ENTRANCES
+def test_a_newer_probe_result_stored_during_a_console_probe_stays(entrance: str) -> None:
+    """Another probe stores a newer detected version while this one runs: the newer one stays."""
+    row = _target(f"console-newer-{entrance}")
+    newer = {"vendor": "example-vendor", "product": _PRODUCT, "version": "3.0", "reachable": True}
+    _while_probing(row.id, "fingerprint", newer)
+
+    response = _post(row.name, entrance)
+
+    assert (_stored(row.id) or {}).get("version") == "3.0", response.text
+
+
+@_ENTRANCES
+@pytest.mark.parametrize(("field", "stores"), [("connection_changed_at", False), ("notes", True)])
+def test_a_new_credential_during_a_console_probe_stores_nothing(
+    entrance: str, field: str, stores: bool
+) -> None:
+    """A new credential under the same secret path moves the change time; a new note does not."""
+    row = _target(f"console-{field}-{entrance}")
+    _while_probing(row.id, field, "now" if field == "connection_changed_at" else "a new note")
+
+    response = _post(row.name, entrance)
+
+    assert (_stored(row.id) is not None) is stores, response.text
+
+
+def test_a_re_probe_whose_name_then_fits_two_targets_answers_like_right_after() -> None:
+    """The probed target goes away; its name is the alias of two other targets."""
+    row = _target("console-two-alias")
+    for twin in ("console-alias-one", "console-alias-two"):
+        asyncio.run(
+            _insert_target(
+                tenant_id=_TENANT_A,
+                name=twin,
+                aliases=[row.name],
+                product=_PRODUCT,
+                host=f"{twin}.example.test",
+            )
+        )
+    _while_probing(row.id, "deleted_at", "now")
+
+    gone = _post(row.name, "re-probe")
+    _WHILE.clear()
+    after = _post(row.name, "re-probe")
+
+    assert (gone.status_code, gone.text) == (after.status_code, after.text)
+    assert "The target changed" not in gone.text
+    assert _stored(row.id) is None
+
+
+@_ENTRANCES
 def test_a_console_probe_of_an_unchanged_target_stores_the_result(entrance: str) -> None:
     """The control: no over-blocking."""
     row = _target(f"console-kept-{entrance}")

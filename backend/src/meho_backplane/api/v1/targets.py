@@ -575,9 +575,31 @@ _PROBE_CONNECTOR_FIELDS: Final[tuple[str, ...]] = ("preferred_impl_id", "version
 
 
 def probe_facts(target: TargetORM) -> tuple[str, tuple[Any, ...]]:
-    """The settings hash an approval request stores, and the :data:`_PROBE_CONNECTOR_FIELDS`."""
+    """The settings hash an approval request stores, the :data:`_PROBE_CONNECTOR_FIELDS`,
+    the stored detected product and version, and ``connection_changed_at``.
+    """
     settings = compute_target_hash({field: getattr(target, field) for field in TARGET_HASH_FIELDS})
-    return settings, tuple(getattr(target, field) for field in _PROBE_CONNECTOR_FIELDS)
+    found = target.fingerprint if isinstance(target.fingerprint, dict) else {}
+    picks = tuple(getattr(target, field) for field in _PROBE_CONNECTOR_FIELDS)
+    changed = utc_moment(target.connection_changed_at)
+    return settings, (*picks, found.get("product"), found.get("version"), changed)
+
+
+def utc_moment(moment: datetime | None) -> datetime | None:
+    """*moment* in UTC with no zone; a time with no zone counts as UTC already."""
+    utc = moment.astimezone(UTC) if moment is not None and moment.tzinfo else moment
+    return None if utc is None else utc.replace(tzinfo=None)
+
+
+async def _raise_if_not_seen(
+    session: AsyncSession, target: TargetORM, operator: Operator, asked_as: str
+) -> None:
+    """Raise the answer of a new lookup of *asked_as* when *target*, read again, is not in view."""
+    # Imported here: the targets connector package imports this module.
+    from meho_backplane.connectors.targets.probe import gone_target_answer
+
+    if await resolve_target_by_id(session, target.tenant_id, target.id, for_update=True) is None:
+        raise await gone_target_answer(operator, asked_as) from None
 
 
 async def finish_probe(
@@ -1801,14 +1823,18 @@ async def probe_and_store_fingerprint(
         if answer is not None:
             raise answer  # outside the handler, so it has no link to the store's error
     except HTTPException:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         raise
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         # Logged here once, inside the probe's log guard, so the line has no store text.
         log_store_error(exc, op_id="targets.probe")
         raise
     except Exception as exc:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     if caught and not store_target_errors:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         # The answer of v0.49.0: the error, and the stored result stays.
         _raise_fingerprint_failed(caught[0], cls=cls, t=t, operator=operator, result=fp)
     await finish_probe(session, t, facts, fp, operator=operator, asked_as=asked_as)

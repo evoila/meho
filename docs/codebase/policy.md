@@ -859,7 +859,8 @@ test, each with why it decides). It fails when one of them:
 - matches an op id against a pattern, a name start or a name ending;
 - reads an HTTP verb, from an op id (`GET:`) or from the stored method;
 - imports or reads a list of names (`meho_backplane/delete_names.py`, the
-  lists of name endings of the class guess);
+  lists of name endings of the class guess, and the write words that only
+  tests read, `backend/tests/_write_words.py`);
 - reads `resolve_op_class`, `classify_op` or `resolve_operation_op_class`,
   which guess a class from the name of an operation;
 - reads `hard_to_undo`.
@@ -869,11 +870,18 @@ docstring does not count. The rules are in
 `backend/tests/_decision_name_reads.py`.
 
 The reads that stay are in `ALLOWED` in the test, function by function,
-each with its reason. There are three kinds: a pattern that an admin sets
-(the op pattern of an agent grant, the target-name pattern of a standing
-grant), the class guess where planning decided that it stays, and the old
-answer for an operation that leaves out a fact. An entry that no read
-needs any more fails the test, so the list only gets shorter.
+each with its expressions and its reason. There are three kinds: a pattern
+that an admin sets (the op pattern of an agent grant, the target-name
+pattern of a standing grant), the class guess where planning decided that
+it stays, and the old answer for an operation that leaves out a fact.
+
+An entry is for its expressions only, for example
+`fnmatch(op_id, row.op_pattern)`. Another read of the same rule in the
+same function fails the test. An expression that is not in the code any
+more fails the test too, so the list only gets shorter.
+
+A whole op id as the key of a lookup (`rows.get("GET:/items")`) is no read
+of its verb. A check of the start of an op id (`"GET:"`) is one.
 
 **When your change fails the guard:** do not add an entry. Declare the
 fact on the operation (its attributes, or a mark that its connector

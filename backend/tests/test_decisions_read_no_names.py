@@ -17,8 +17,10 @@ check"). This guard reads the source of every module in
 * reads ``hard_to_undo``.
 
 The reads that stay are in :data:`ALLOWED`, function by function, each
-with its reason. The list only gets shorter: an entry that no read needs
-any more fails the guard.
+with its expressions and its reason. An entry is for those expressions
+only: another read of the same rule in the same function fails the guard.
+The list only gets shorter: an expression that is not in the code any more
+fails the guard.
 
 **Your change fails this guard?** Do not add an entry. Declare the fact on
 the operation (its attributes, or a mark that its connector registers) and
@@ -65,6 +67,7 @@ DECISION_MODULES: Final[dict[str, str]] = {
     "operations/call_level.py": "gives the level in force of one call",
     "operations/composite.py": "the step gate: checks each step of a multi-step operation",
     "operations/decide_call.py": "the one decision for a call: run, wait or refuse",
+    "operations/declared_effects.py": "tells which operations are declared reads, for a Reader",
     "operations/grant_cover_check.py": "tells whether a grant may cover one call, by its input",
     "operations/role_floors.py": "refuses a caller below the role an operation needs",
     "operations/run_approval_gate.py": "tells whether a run approval covers a waiting call",
@@ -86,10 +89,16 @@ class Allowed:
     module: str
     function: str
     rule: str
+    #: The expressions that stay, as ``NameRead.code`` gives them.
+    expressions: tuple[str, ...]
     reason: str
 
     def covers(self, read: NameRead) -> bool:
-        return (self.module, self.function, self.rule) == (read.module, read.function, read.rule)
+        return (self.module, self.function, self.rule) == (
+            read.module,
+            read.function,
+            read.rule,
+        ) and read.code in self.expressions
 
 
 _ADMIN_SETS_IT: Final = "An admin sets this pattern. MEHO guesses nothing from it."
@@ -105,19 +114,26 @@ _PLANNING_DECIDES: Final = (
 )
 _SERVICE_GRANTS: Final = "operations/service_grants.py"
 
-#: The reads that stay. One entry covers every read of one rule in one function.
+_FROM_EVENTS: Final = "from meho_backplane.broadcast.events import "
+_FROM_DELETE_NAMES: Final = "from meho_backplane.delete_names import "
+_DELETE_PATTERNS: Final = "STANDING_GRANT_DELETE_PATTERNS"
+
+#: The reads that stay. One entry covers the named expressions of one rule in
+#: one function, and no other read.
 ALLOWED: Final[tuple[Allowed, ...]] = (
     # Patterns an admin sets.
     Allowed(
         "auth/permissions.py",
         "_matching_rows",
         NAME_PATTERN,
+        ("fnmatch(op_id, row.op_pattern)",),
         "Matches an op id against the op pattern of an agent grant. " + _ADMIN_SETS_IT,
     ),
     Allowed(
         _SERVICE_GRANTS,
         "_selector_matches",
         NAME_PATTERN,
+        ("fnmatchcase(target_name, grant.target_name_pattern)",),
         "Matches the name of a target against the target-name pattern of a "
         "standing grant. " + _ADMIN_SETS_IT,
     ),
@@ -126,12 +142,14 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         "operations/attribute_rules.py",
         MODULE_SCOPE,
         GUESSED_CLASS,
+        (_FROM_EVENTS + "resolve_op_class",),
         "The import that class_credential uses. " + _GUESS_STAYS,
     ),
     Allowed(
         "operations/attribute_rules.py",
         "class_credential",
         GUESSED_CLASS,
+        ("resolve_op_class(descriptor.op_id, descriptor.op_class)",),
         "Gives the credential fact of the rule table for an operation: read, "
         "mint, write, use or none. " + _GUESS_STAYS,
     ),
@@ -139,6 +157,10 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         "operations/role_floors.py",
         "asks_for_change",
         GUESSED_CLASS,
+        (
+            _FROM_EVENTS + "resolve_op_class",
+            "resolve_op_class(op_id, getattr(descriptor, 'op_class', None))",
+        ),
         "Tells whether a call of a safe operation asks for a change, so a "
         "Reader may not ask for it. " + _GUESS_STAYS,
     ),
@@ -146,12 +168,14 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         _SERVICE_GRANTS,
         MODULE_SCOPE,
         GUESSED_CLASS,
+        (_FROM_EVENTS + "resolve_op_class",),
         "The import that the three credential checks below use. " + _GUESS_STAYS,
     ),
     Allowed(
         _SERVICE_GRANTS,
         "credential_grant_reason",
         GUESSED_CLASS,
+        ("resolve_op_class(op_id, stored_op_class) not in CREDENTIAL_CLASSES",),
         "Tells whether a standing grant may cover a credential operation. It "
         "gives the credential reason of the old answer. " + _GUESS_STAYS,
     ),
@@ -159,6 +183,7 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         _SERVICE_GRANTS,
         "only_uses_credential",
         GUESSED_CLASS,
+        ("resolve_op_class(op_id, stored_op_class) == 'credential_use'",),
         "Picks the text of a credential wait (the card line and the run "
         "approval note). It changes no answer. " + _GUESS_STAYS,
     ),
@@ -166,6 +191,7 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         _SERVICE_GRANTS,
         "credential_call_waits",
         GUESSED_CLASS,
+        ("resolve_op_class(op_id, stored_op_class)",),
         "Tells whether every call of a credential operation waits for a "
         "person. The level of a call, the step rules and the dispatcher read "
         "it. " + _GUESS_STAYS,
@@ -174,12 +200,14 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         "operations/approval_queue.py",
         MODULE_SCOPE,
         GUESSED_CLASS,
+        (_FROM_EVENTS + "classify_op",),
         "The import that create_pending_request uses. " + _PLANNING_DECIDES,
     ),
     Allowed(
         "operations/approval_queue.py",
         "create_pending_request",
         GUESSED_CLASS,
+        ("classify_op(parent_op_id) in SECRET_REQUEST_OP_CLASSES",),
         "Picks where the input of a waiting step is stored: when the parent "
         "operation is a credential operation, only in the encrypted handoff. "
         "It hides a secret and changes no answer. " + _PLANNING_DECIDES,
@@ -189,24 +217,31 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         "policy/fixed_rules.py",
         MODULE_SCOPE,
         NAME_LIST,
+        (_FROM_DELETE_NAMES + _DELETE_PATTERNS,),
         "The import of the delete names that _operation_rule uses. " + _OLD_ANSWER,
     ),
     Allowed(
         "policy/fixed_rules.py",
         "_operation_rule",
         NAME_LIST,
+        (_DELETE_PATTERNS,),
         'Gives the fixed rule "a delete waits" with the delete names. ' + _OLD_ANSWER,
     ),
     Allowed(
         _SERVICE_GRANTS,
         MODULE_SCOPE,
         NAME_LIST,
+        (
+            _FROM_DELETE_NAMES + _DELETE_PATTERNS,
+            _FROM_DELETE_NAMES + "destructive_action_name_in_op_id",
+        ),
         "The import of the delete names that the delete checks below use. " + _OLD_ANSWER,
     ),
     Allowed(
         _SERVICE_GRANTS,
         "never_covered_reason",
         NAME_LIST,
+        (_DELETE_PATTERNS,),
         "Tells why no standing grant and no run approval covers an operation; "
         "it hands the delete names to the delete check. " + _OLD_ANSWER,
     ),
@@ -214,24 +249,28 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         _SERVICE_GRANTS,
         "ServicePrincipalGrantService._review",
         NAME_LIST,
+        (f"delete_grant_reason(payload.op_id, {_DELETE_PATTERNS}, descriptor)",),
         "Refuses to make a standing grant for a delete, with the delete names. " + _OLD_ANSWER,
     ),
     Allowed(
         _SERVICE_GRANTS,
         "_delete_shaped_reason_by_action_name",
         NAME_LIST,
+        ("destructive_action_name_in_op_id(op_id)",),
         "Finds a vendor action name that means delete at the end of an op id. " + _OLD_ANSWER,
     ),
     Allowed(
         _SERVICE_GRANTS,
         "_delete_shaped_reason_by_pattern",
         NAME_PATTERN,
+        ("fnmatchcase(op_id, pattern)",),
         "Matches an op id against the delete names. " + _OLD_ANSWER,
     ),
     Allowed(
         _SERVICE_GRANTS,
         "_delete_shaped_reason_by_descriptor",
         HTTP_VERB,
+        ("descriptor.method", "method == 'DELETE'"),
         "Counts the stored HTTP method DELETE as a delete sign. " + _OLD_ANSWER,
     ),
     # Still reads a name: planning decides.
@@ -239,6 +278,7 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         "operations/_validate.py",
         MODULE_SCOPE,
         HTTP_VERB,
+        ("frozenset({'GET', 'HEAD'})",),
         "The list of the HTTP verbs that count as a read, which _is_mutating "
         "uses. " + _PLANNING_DECIDES,
     ),
@@ -246,6 +286,7 @@ ALLOWED: Final[tuple[Allowed, ...]] = (
         "operations/_validate.py",
         "_is_mutating",
         HTTP_VERB,
+        ("descriptor.method",),
         "Tells whether a call counts as a change, by the stored HTTP method of "
         "an imported operation. A read-only MCP profile refuses a change, and "
         "the request preview reads it. " + _PLANNING_DECIDES,
@@ -298,14 +339,29 @@ def test_every_decision_module_is_there_and_has_its_why(module: str) -> None:
     assert DECISION_MODULES[module].strip()
 
 
+def expressions_not_needed(root: Path, entry: Allowed) -> list[str]:
+    """Return the expressions of *entry* that no read of its module under *root* has."""
+    reads = read_module(root, entry.module)
+    return [
+        expression
+        for expression in entry.expressions
+        if not any(
+            (read.function, read.rule, read.code) == (entry.function, entry.rule, expression)
+            for read in reads
+        )
+    ]
+
+
 @pytest.mark.parametrize("entry", ALLOWED, ids=lambda entry: f"{entry.module}:{entry.function}")
 def test_every_allowed_read_is_still_needed(entry: Allowed) -> None:
-    """The list only gets shorter: an entry with no read behind it goes."""
+    """The list only gets shorter: an expression with no read behind it goes."""
     assert entry.module in DECISION_MODULES, f"{entry.module} is not a decision module"
     assert entry.rule in ALL_RULES, f"{entry.rule!r} is not a rule of the guard"
-    assert any(entry.covers(read) for read in read_module(SOURCE_ROOT, entry.module)), (
-        f"{entry.module} in {entry.function} no longer breaks the rule {entry.rule!r}. "
-        "Take its entry out of ALLOWED."
+    assert entry.expressions, f"{entry.module} in {entry.function}: no expression"
+    not_needed = expressions_not_needed(SOURCE_ROOT, entry)
+    assert not not_needed, (
+        f"{entry.module} in {entry.function} no longer has {not_needed} under the rule "
+        f"{entry.rule!r}. Take it out of ALLOWED."
     )
 
 
@@ -313,6 +369,7 @@ def test_every_allowed_read_is_named_once_with_a_reason() -> None:
     keys = [(entry.module, entry.function, entry.rule) for entry in ALLOWED]
     assert len(keys) == len(set(keys)), "an entry of ALLOWED is there twice"
     for entry in ALLOWED:
+        assert len(entry.expressions) == len(set(entry.expressions)), entry
         assert len(entry.reason.split()) >= 8, f"{entry.module} in {entry.function}: no reason"
         assert entry.reason.rstrip().endswith("."), f"{entry.module} in {entry.function}"
 
@@ -348,6 +405,18 @@ ADDED_READS: Final[tuple[tuple[str, str, int, str], ...]] = (
         NAME_LIST,
     ),
     (
+        "policy/model.py",
+        "from tests._write_words import WRITE_WORDS\n",
+        0,
+        NAME_LIST,
+    ),
+    (
+        "operations/declared_effects.py",
+        "def _added(op_id: str) -> bool:\n    return op_id.startswith('list_')\n",
+        1,
+        NAME_PATTERN,
+    ),
+    (
         "operations/call_level.py",
         "from meho_backplane.broadcast.events import resolve_op_class\n",
         0,
@@ -371,7 +440,7 @@ ADDED_READS: Final[tuple[tuple[str, str, int, str], ...]] = (
 @pytest.mark.parametrize(
     ("module", "added", "offset", "rule"),
     ADDED_READS,
-    ids=[f"{module}:{rule}" for module, _added, _offset, rule in ADDED_READS],
+    ids=[f"{module}:{rule}:{number}" for number, (module, _, _, rule) in enumerate(ADDED_READS)],
 )
 def test_an_added_read_fails_the_guard_and_names_the_line(
     tmp_path: Path, module: str, added: str, offset: int, rule: str
@@ -390,7 +459,7 @@ def test_an_added_read_fails_the_guard_and_names_the_line(
 @pytest.mark.parametrize(
     ("module", "added", "offset", "rule"),
     ADDED_READS,
-    ids=[f"{module}:{rule}" for module, _added, _offset, rule in ADDED_READS],
+    ids=[f"{module}:{rule}:{number}" for number, (module, _, _, rule) in enumerate(ADDED_READS)],
 )
 def test_an_added_read_passes_when_its_rule_is_taken_out(
     tmp_path: Path, module: str, added: str, offset: int, rule: str
@@ -408,7 +477,6 @@ def _rules_of(source: str, rules: frozenset[str] = ALL_RULES) -> list[tuple[int,
 
 
 _EVENTS: Final = "from meho_backplane.broadcast import events\n"
-_FROM_EVENTS: Final = "from meho_backplane.broadcast.events import "
 _FROM_GRANTS: Final = "from meho_backplane.operations.service_grants import "
 
 #: ``(source, line of the read, rule)``: one case for each form of a name read.
@@ -423,16 +491,55 @@ FORMS: Final[tuple[tuple[str, int, str], ...]] = (
     ("ok = 'destroy' not in child_op_id.lower()\n", 1, NAME_PATTERN),
     ("ok = _DELETE_RE.search(op_id) is not None\n", 1, NAME_PATTERN),
     ("verb = op_id[:4]\n", 1, NAME_PATTERN),
+    # An op id that is read under a key.
+    ("ok = resume_parent['op_id'].endswith('.delete')\n", 1, NAME_PATTERN),
+    ("ok = step.get('op_id', '').startswith('vault.')\n", 1, NAME_PATTERN),
+    ("ok = (row.get('parent_op_id') or '').lower().endswith('.purge')\n", 1, NAME_PATTERN),
+    ("name = payload['operation_id']\nok = 'delete' in name\n", 2, NAME_PATTERN),
+    ("ok = getattr(descriptor, 'op_id', '').endswith('.remove')\n", 1, NAME_PATTERN),
+    ("ok = str.endswith(op_id, '.delete')\n", 1, NAME_PATTERN),
+    # A pattern matcher under another name.
+    (
+        "from fnmatch import fnmatchcase as matches\nok = matches(op_id, '*.delete')\n",
+        2,
+        NAME_PATTERN,
+    ),
+    ("from fnmatch import fnmatch as glob\nok = glob(name, pattern)\n", 2, NAME_PATTERN),
+    ("import fnmatch as fm\nok = fm.fnmatchcase(op_id, '*.delete')\n", 2, NAME_PATTERN),
+    ("import fnmatch as fm\nfound = fm.filter(op_ids, '*.delete')\n", 2, NAME_PATTERN),
+    ("from fnmatch import fnmatchcase\nmatches = fnmatchcase\n", 2, NAME_PATTERN),
+    (
+        "from fnmatch import fnmatchcase\nok = any(map(partial(fnmatchcase, op_id), x))\n",
+        2,
+        NAME_PATTERN,
+    ),
+    ("from re import search as find\nok = find('delete$', op_id)\n", 2, NAME_PATTERN),
+    ("from re import fullmatch\nok = fullmatch(pattern, string=op_id)\n", 2, NAME_PATTERN),
+    ("import re\nparts = re.split('[.]', op_id)\n", 2, NAME_PATTERN),
     ("READS = ('GET:', 'HEAD:')\n", 1, HTTP_VERB),
     ("ok = pattern == 'DELETE:*'\n", 1, HTTP_VERB),
     ("ok = descriptor.method == other\n", 1, HTTP_VERB),
     ("ok = verb in {'POST', 'PUT'}\n", 1, HTTP_VERB),
     ("match verb:\n    case 'PATCH':\n        pass\n", 2, HTTP_VERB),
+    # A verb at the start of an op id still decides nothing, also next to a lookup.
+    ("ok = op_id.startswith('GET:')\n", 1, HTTP_VERB),
+    ("ok = rows.get('GET:')\n", 1, HTTP_VERB),
+    ("ok = rows.get('GET:/items/*')\n", 1, HTTP_VERB),
+    ("ok = rows['DELETE:*']\n", 1, HTTP_VERB),
+    ("ok = op_id == 'GET:/items'\n", 1, HTTP_VERB),
+    ("ok = rows.get(op_id, 'GET:/items')\n", 1, HTTP_VERB),
+    ("ok = rows.get(key).startswith('GET:/items')\n", 1, HTTP_VERB),
     ("import meho_backplane.delete_names\n", 1, NAME_LIST),
     ("from meho_backplane import delete_names as names\nwords = names.X\n", 2, NAME_LIST),
     ("from meho_backplane.delete_names import is_destructive_action_name\n", 1, NAME_LIST),
     (_FROM_GRANTS + "STANDING_GRANT_DELETE_PATTERNS\n", 1, NAME_LIST),
     (_FROM_EVENTS + "_WRITE_SUFFIXES\n", 1, NAME_LIST),
+    # The write words that only tests read.
+    ("from tests._write_words import WRITE_WORDS\n", 1, NAME_LIST),
+    ("from tests._write_words import write_word_in_op_id as word\nok = word(x)\n", 2, NAME_LIST),
+    ("from tests import _write_words\n", 1, NAME_LIST),
+    ("import tests._write_words as words\nok = words.WRITE_WORDS\n", 2, NAME_LIST),
+    ("ok = 'delete' in other.WRITE_WORDS\n", 1, NAME_LIST),
     (_EVENTS + "words = events._READ_SUFFIXES\n", 2, NAME_LIST),
     (_EVENTS + "kind = events.resolve_op_class(x)\n", 2, GUESSED_CLASS),
     (_FROM_EVENTS + "classify_op as guess\nkind = guess(x)\n", 2, GUESSED_CLASS),
@@ -460,6 +567,13 @@ def test_each_form_of_a_name_read_is_found(source: str, line: int, rule: str) ->
         "ok = op_id in MARKED_BY_A_CONNECTOR\n",
         "row = rows.get(descriptor.op_id)\n",
         "ok = is_root_shell(op_id) and descriptor.op_id == other.op_id\n",
+        # A whole op id as the key of a lookup is no read of its verb.
+        "row = rows.get('GET:/items')\n",
+        "row = rows.get('GET:/repos/{owner}/{repo}/issues', None)\n",
+        "row = rows['DELETE:/items/{id}']\n",
+        "row = rows[connector_id, 'POST:/items']\n",
+        "row = rows.get((connector_id, 'PUT:/items/{id}'))\n",
+        "name = resume_parent['op_id']\nrow = rows.get(step.get('op_id'))\n",
         "key = (connector_id, op_id)\ntext = f'op {op_id!r} waits'\n",
         # A declared fact, and a text that is no op id.
         "ok = descriptor.effect == 'read' and 'destructive' in descriptor.tags\n",
@@ -508,6 +622,62 @@ def test_an_allowed_read_does_not_cover_another_function_or_rule(tmp_path: Path)
     ]
 
 
+def test_an_allowed_read_is_for_its_own_expression(tmp_path: Path) -> None:
+    """A fixed name rule in the place of the pattern an admin sets fails the guard."""
+    module = "auth/permissions.py"
+    approved = "fnmatch(op_id, row.op_pattern)"
+    (entry,) = [entry for entry in ALLOWED if entry.expressions == (approved,)]
+    source = (SOURCE_ROOT / module).read_text(encoding="utf-8")
+    assert source.count(approved) == 1
+    line = source[: source.index(approved)].count("\n") + 1
+    copy = tmp_path / module
+    copy.parent.mkdir(parents=True)
+    copy.write_text(source.replace(approved, 'op_id.endswith(".delete")'), encoding="utf-8")
+
+    found = reads_not_allowed(tmp_path, (module,))
+
+    assert [(read.line, read.function, read.rule, read.code) for read in found] == [
+        (line, entry.function, entry.rule, "op_id.endswith('.delete')")
+    ]
+    assert expressions_not_needed(tmp_path, entry) == [approved]
+
+
+#: For each rule, a read that is in no entry of ALLOWED.
+_OTHER_READ: Final[dict[str, str]] = {
+    NAME_PATTERN: "other_op_id.endswith('.delete')",
+    HTTP_VERB: "verb == 'OPTIONS'",
+    NAME_LIST: "DELETE_SHAPED_OP_ID_PATTERNS",
+    GUESSED_CLASS: "resolve_operation_op_class(other)",
+    HARD_TO_UNDO: "row.hard_to_undo",
+}
+
+
+def _in_function(function: str, expression: str) -> str:
+    """Return code that reads *expression* in a scope with the name *function*."""
+    if function == MODULE_SCOPE:
+        return f"_ADDED = {expression}\n"
+    *classes, name = function.split(".")
+    lines = [f"{'    ' * depth}class {name}:" for depth, name in enumerate(classes)]
+    indent = "    " * len(classes)
+    lines += [f"{indent}def {name}():", f"{indent}    return {expression}"]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("entry", ALLOWED, ids=lambda entry: f"{entry.module}:{entry.function}")
+def test_an_allowed_read_does_not_cover_another_expression(tmp_path: Path, entry: Allowed) -> None:
+    """Each entry covers its expressions only, in its own function and for its own rule."""
+    other = _OTHER_READ[entry.rule]
+    assert other not in entry.expressions
+    root, first_new_line = _copy_with(tmp_path, entry.module, _in_function(entry.function, other))
+
+    found = reads_not_allowed(root, (entry.module,))
+
+    assert [(read.function, read.rule, read.code) for read in found] == [
+        (entry.function, entry.rule, other)
+    ]
+    assert found[0].line >= first_new_line
+
+
 def test_a_module_that_cannot_be_read_is_not_clean(tmp_path: Path) -> None:
     broken = tmp_path / "policy" / "model.py"
     broken.parent.mkdir(parents=True)
@@ -522,6 +692,6 @@ def test_a_module_that_cannot_be_read_is_not_clean(tmp_path: Path) -> None:
 def test_the_message_names_the_module_the_line_and_the_rule() -> None:
     (read,) = name_reads("\n\nok = op_id.endswith('.delete')\n", "policy/model.py")
     assert read.message() == (
-        "policy/model.py:3 in <module>: calls .endswith() on an op id. "
-        f"Rule 'name-pattern': {RULE_TEXT[NAME_PATTERN]}."
+        "policy/model.py:3 in <module>: calls .endswith() on an op id, in "
+        f"`op_id.endswith('.delete')`. Rule 'name-pattern': {RULE_TEXT[NAME_PATTERN]}."
     )

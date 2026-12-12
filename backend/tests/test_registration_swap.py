@@ -200,8 +200,15 @@ def test_every_name_that_held_a_helper_holds_it_again_after_the_swap(late_module
 
     with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
         module = importlib.import_module(late_module)
+        # The temporary function of each helper: the swap binds it in typed_register too.
+        temporary = {
+            helper: getattr(typed_register, helper.__name__) for helper in set(ahead.values())
+        }
+        assert len(set(temporary.values())) == 2, temporary
         for (module_name, name), helper in ahead.items():
-            assert getattr(sys.modules[module_name], name) is not helper, (module_name, name)
+            held = getattr(sys.modules[module_name], name)
+            assert held is temporary[helper], (module_name, name, held)
+            assert held is not helper, (module_name, name)
 
     for (module_name, name), helper in ahead.items():
         assert getattr(sys.modules[module_name], name) is helper, (module_name, name)

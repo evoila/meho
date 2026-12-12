@@ -1356,9 +1356,10 @@ def _extract_platform_admin(claims: Any, settings: Settings) -> bool:
     """Extract the cross-tenant ``platform_admin`` flag from *claims*.
 
     The ``platform_admin`` capability is **optional** and
-    **fail-closed**: a token that carries neither source — every
-    pre-existing token, and every agent / service principal whose
-    Keycloak client does not emit it — resolves to ``False``. The flag is
+    **fail-closed**: a token that carries neither source resolves to
+    ``False``. This function reads the two sources only; the caller
+    keeps the value for a person only, so an agent, service or runner
+    login never holds the fact, whatever its token says. The flag is
     orthogonal to :class:`~meho_backplane.auth.operator.TenantRole`; it
     marks a genuine platform / cross-tenant operator, the substrate a
     later cross-tenant authorization gate checks so that ``tenant_admin``

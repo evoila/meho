@@ -1519,9 +1519,10 @@ What such a profile does (`mcp/profiles.py`):
 - MEHO applies the stricter of the person's rules and the profile's
   rules. The policy gate (`policy_gate` in `operations/_validate.py`)
   denies a connector outside the profile, and in a read-only profile
-  every operation that changes something (a method other than `GET` or
-  `HEAD`, or a typed operation that is not `safe`). The deny comes before
-  the person's grants are read.
+  every operation that changes something: an operation that declares an
+  `effect` other than `read`, a method other than `GET` or `HEAD`, or a
+  typed operation that is not `safe`. A declared read never lowers that
+  answer. The deny comes before the person's grants are read.
 - A read-only profile also has no MEHO write tools (`add_to_memory`,
   `add_to_knowledge`, `meho_broadcast_announce`, the runbook run tools),
   because they do not check grants.

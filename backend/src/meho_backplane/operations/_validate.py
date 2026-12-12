@@ -529,7 +529,9 @@ def ingested_schema_for_validation(parameter_schema: dict[str, Any]) -> dict[str
 def _is_mutating(descriptor: EndpointDescriptor) -> bool:
     """Whether *descriptor* names a mutating (non-read) operation.
 
-    Grounded in the fields the repo already carries — no invented column:
+    An operation that declares an ``effect`` other than ``read`` is a
+    change. Otherwise the stored fields decide, and a declared read never
+    makes an operation count as a read that they count as a change:
 
     * an ingested op declares an HTTP ``method``; it is read-class iff the
       verb is in :data:`_READ_METHODS` (``GET`` / ``HEAD``), mutating
@@ -538,6 +540,8 @@ def _is_mutating(descriptor: EndpointDescriptor) -> bool:
       ``safety_level`` stands in — a ``safe`` typed op is a read, a
       ``caution`` / ``dangerous`` one is a write by convention.
     """
+    if descriptor.effect is not None and descriptor.effect != "read":
+        return True
     method = descriptor.method
     if method:
         return method.upper() not in _READ_METHODS

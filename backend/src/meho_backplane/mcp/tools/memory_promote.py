@@ -118,11 +118,17 @@ async def _meho_memory_promote_handler(
     verify the promotion landed without a follow-up
     ``resources/read meho://memory/{scope}/{slug}`` round-trip.
 
-    The ``required_role=TENANT_ADMIN`` gate at the registry level means
-    a non-admin session never reaches this handler (the role filter in
-    :func:`~meho_backplane.mcp.registry.all_tools_for` hides the tool;
-    the dispatcher's call-time re-check rejects an explicit
+    The ``required_role=TENANT_ADMIN`` gate at the registry level reads
+    the effective tenant role
+    (:attr:`~meho_backplane.auth.operator.Operator.effective_tenant_role`).
+    A session below that role never reaches this handler (the role
+    filter in :func:`~meho_backplane.mcp.registry.all_tools_for` hides
+    the tool; the dispatcher's call-time re-check rejects an explicit
     ``tools/call`` invocation with a ``-32601`` ``method_not_found``).
+    A Platform Admin whose role group in the tenant is below Admin
+    passes the gate and reaches this handler. The service then answers
+    by the role group
+    (:func:`~meho_backplane.memory.rbac.assert_can_promote`).
     """
     source_scope = MemoryScope(arguments["source_scope"])
     source_slug: str = arguments["slug"]

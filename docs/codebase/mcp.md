@@ -1307,8 +1307,45 @@ Code: `mcp/registry.py` (`ToolAnnotations`, `READ_ONLY`,
 in `all_tools_for` (`mcp/registry.py`) and re-checked at `tools/call` in
 `handle_tools_call` (`mcp/handlers.py`):
 
-1. **role** — the session's `TenantRole` must meet the tool's
-   `required_role` (`role_at_least`).
+1. **role** — the session's role must meet the tool's `required_role`
+   (`role_at_least`, `tool_role_gate_met`). The role checks of the MCP
+   door read `Operator.effective_tenant_role`: a Platform Admin
+   counts as an Admin in every tenant, whatever their role group there
+   is. An agent login and a service login keep their own role, also with
+   the platform admin claim. The resource lists and `resources/read`
+   check the same role, and so does the Reader answer of
+   `call_operation` (`operations/reader_call.py`). The tools that ask
+   "is the caller an Admin of the tenant" read it too: the runbook run
+   tools (end or list the runs of other people), `meho_runbook_show_template`,
+   `add_to_knowledge` (the curation keys, the change of an entry that
+   another person created, and `status: confirmed`), and the status of a
+   built-in ingest job. Tests: `tests/test_mcp_door_platform_admin.py`.
+
+   Some tools pass these checks and then answer by the role group of
+   the person in the tenant (`Operator.tenant_role`). The check is in
+   code that the REST routes and the web console call too:
+   - `add_to_memory` and `meho_memory_promote`
+     (`MemoryRbacResolver.can_write` and `assert_can_promote` in
+     `memory/rbac.py`);
+   - the connector review tools, for a built-in connector
+     (`ReviewService` in `operations/ingest/service.py`);
+   - `search_operations` with `include_scores`
+     (`operations/meta_tools.py`);
+   - the Vault check of `meho_status` (`api/v1/health.py`);
+   - the operations `targets.probe` and `targets.remove` through
+     `call_operation` (`connectors/targets/probe.py`,
+     `connectors/targets/ops.py`).
+
+   So a Platform Admin whose group in the tenant is Readers lists
+   `add_to_memory`, and the call is refused, because the Readers group
+   writes no memory.
+
+   Two fields name the role of the caller. `operator_role` of the tenant
+   info resource (`meho://tenant/{tenant_id}/info`) is the role that the
+   role checks of the MCP door use. `tenant_role` in the answer of
+   `meho_status` is the role group. For a Platform Admin the two can
+   differ: `operator_role` is `tenant_admin`, and `tenant_role` is the
+   group, for example `read_only`.
 2. **capability** — a tool declaring `required_capability` (only the
    `meho-docs` docs tools today) is absent unless the tenant provisioned
    that key (`capability_satisfied`).

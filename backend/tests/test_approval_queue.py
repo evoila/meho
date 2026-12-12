@@ -87,6 +87,7 @@ from meho_backplane.operations.approval_queue import (
 )
 from meho_backplane.policy.stamp import RuleStamp
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from tests._people_behind_helpers import give_agent_a_known_person
 from tests._secret_class_standins import (  # noqa: F401 -- standin_ops is a fixture
     NOTE,
@@ -2551,7 +2552,8 @@ async def test_human_requires_approval_queues_not_denies(
     # Step 3: resume — re-hydrate the target by id and re-dispatch. The
     # handler reads target.name, so a None target would crash the op.
     async with get_sessionmaker()() as s:
-        resolved = await resolve_target_by_id(s, _TENANT_ID, row.target_id)
+        with bound_target_view(WHOLE_TENANT):
+            resolved = await resolve_target_by_id(s, _TENANT_ID, row.target_id)
     assert resolved is not None
     assert resolved.name == "prod-vault"
 

@@ -1722,3 +1722,28 @@ def _no_similar_kb_entries(
 @pytest.fixture
 def real_similar_check() -> None:
     """Opt out of :func:`_no_similar_kb_entries`: run the real similar-entries search."""
+
+
+_BACKEND_DIR: Final = Path(__file__).resolve().parent.parent
+
+
+@pytest.fixture(autouse=True)
+def _target_view_of_listed_test_files(request: pytest.FixtureRequest) -> Iterator[None]:
+    """Bind the view of the whole tenant for a test file on the one list.
+
+    The list is ``tests/_target_view_test_default.py``: test files that read
+    targets with no entrance. Every other test gets no view, so a missing
+    binding at an entrance fails its test.
+    """
+    from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
+    from tests._target_view_test_default import NO_ENTRANCE_FILES
+
+    test_file = Path(str(request.node.path)).resolve()
+    if not test_file.is_relative_to(_BACKEND_DIR):
+        yield
+        return
+    if test_file.relative_to(_BACKEND_DIR).as_posix() not in NO_ENTRANCE_FILES:
+        yield
+        return
+    with bound_target_view(WHOLE_TENANT):
+        yield

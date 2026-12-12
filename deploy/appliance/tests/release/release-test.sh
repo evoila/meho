@@ -19,10 +19,31 @@
 #       Change the appliance's admin network with meho-host, and answer its
 #       question when the new range leaves out this machine. meho-host's
 #       output is shown only on a failure, with every IPv4 address hidden.
+#   host-check <address>
+#       meho-host check --json: no red line, and the firewall and the CIS
+#       profile lines are ok. Prints names and states only: a detail can
+#       name the host.
 #   ports <address> <ssh: open|closed>
 #       Scan every TCP port from here. Only 80 and 443 may answer, and 22
 #       only when it is open for this address; then 22 must refuse a
 #       password.
+#   cis <address>
+#       Scan the appliance with OpenSCAP and the MEHO tailoring, as the build
+#       does. Prints one line per rule: "<result> <rule>".
+#   not-worse <fresh list> <updated list>
+#       Compare two cis lists. Fails when a rule passes on the fresh
+#       appliance and not on the updated one.
+#   secrets <address>
+#       One line per Secret of the meho namespace: "<name> <sha256 of its
+#       data>". Helm's own release records are left out. The data stays on
+#       the appliance: only the hash leaves it.
+#   secrets-kept <before> <after>
+#       Fails when a Secret of the before list is gone or has other data.
+#   update <address> <form-2 download> <OS-package file>
+#       Update the appliance as the guide says: copy both files, unpack the
+#       download, run install.sh --os-packages --confirm-backup. Restart
+#       when the new packages ask for it, then wait until meho-host check
+#       has no red line. IPv4 addresses in install.sh's output are hidden.
 #   no-old-vms
 #       Stop when VMs of an earlier test run (meho-release-test-*) are still
 #       there: they hold the test addresses.
@@ -34,6 +55,8 @@
 # test key; its public key is next to it as .pub); MEHO_TEST_KNOWN_HOSTS;
 # MEHO_ADMIN_OLD_PASSWORD (the wizard password) and MEHO_ADMIN_NEW_PASSWORD;
 # for import also MEHO_TEST_NTP, MEHO_TEST_GATEWAY and MEHO_TEST_DNS.
+# A restart after the update needs no person: the appliance opens OpenBao
+# by itself by default.
 #
 # Exit codes: 0 done; 1 a step failed; 2 wrong usage.
 
@@ -45,8 +68,16 @@ readonly HERE
 FIRST_LOGIN_WAIT=${MEHO_TEST_FIRST_LOGIN_WAIT:-2400}
 FIRST_START_WAIT=${MEHO_TEST_FIRST_START_WAIT:-3600}
 POLL=${MEHO_TEST_POLL:-20}
+UPDATE_WAIT=${MEHO_TEST_UPDATE_WAIT:-1800}
 readonly DONE_FILE=/var/lib/meho/firststart.done
 readonly FAILED_FILE=/var/lib/meho/firststart/failed
+readonly CIS_DIR=/opt/meho/appliance/cis
+readonly CIS_PROFILE=xccdf_com.evoila.meho_profile_appliance
+readonly RULE_PREFIX=xccdf_org.ssgproject.content_rule_
+# Tests put a stand-in here.
+readonly KUBECTL=${MEHO_TEST_KUBECTL:-/var/lib/rancher/rke2/bin/kubectl --kubeconfig /etc/rancher/rke2/rke2.yaml}
+readonly REBOOT_REQUIRED_FILE=/run/reboot-required
+readonly BOOT_ID_FILE=/proc/sys/kernel/random/boot_id
 
 ok() { printf '[ok]   %s\n' "$*"; }
 fail() {
@@ -63,6 +94,13 @@ ssh_admin() {
         -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$MEHO_TEST_KNOWN_HOSTS" \
         "admin@$1" "${@:2}"
 }
+
+scp_admin() {
+    scp -q -i "$MEHO_TEST_SSH_KEY_FILE" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$MEHO_TEST_KNOWN_HOSTS" "$@"
+}
+
+hide_addresses() { sed -E 's/[0-9]+(\.[0-9]+){3}/<address>/g'; }
 
 command_import() {
     (($# == 5)) || usage
@@ -130,10 +168,26 @@ command_admin_network() {
     # failure, with every IPv4 address hidden.
     # shellcheck disable=SC2016 # $1 is the remote sh's argument
     if ! out=$(command_root "$1" sh -c 'echo yes | meho-host admin-network "$1"' sh "$2" 2>&1); then
-        sed -E 's/[0-9]+(\.[0-9]+){3}/<address>/g' <<<"$out" >&2
+        hide_addresses <<<"$out" >&2
         fail "meho-host admin-network failed; its output is above, with the addresses hidden."
     fi
     ok "meho-host changed the admin network"
+}
+
+command_host_check() {
+    (($# == 1)) || usage
+    local json rc=0
+    json=$(command_root "$1" meho-host check --json) || rc=$?
+    python3 -c '
+import json, sys
+checks = {c["name"]: c["status"] for c in json.loads(sys.argv[1])["checks"]}
+for name, status in checks.items():
+    print(f"  {name}: {status}")
+bad = [n for n in ("firewall", "cis-profile") if checks.get(n) != "ok"]
+sys.exit(f"[FAIL] not ok: {bad}" if bad else 0)
+' "$json" || exit 1
+    ((rc == 0)) || fail "meho-host check on $1 has a red line."
+    ok "meho-host check: no red line; the firewall and the CIS profile are ok"
 }
 
 command_ports() {
@@ -161,6 +215,95 @@ command_ports() {
     [[ $methods != *password* && $methods != *keyboard-interactive* ]] ||
         fail "SSH on $address offers a password login: $methods."
     ok "SSH takes keys only: $methods"
+}
+
+command_cis() {
+    (($# == 1)) || usage
+    local scan lines
+    # oscap exits 2 when a rule fails: that is a result, not an error.
+    # shellcheck disable=SC2016 # $1 and $2 are the remote sh's arguments
+    scan=$(command_root "$1" sh -c 'oscap xccdf eval --tailoring-file "$1/tailoring.xml" --profile "$2" "$1/ssg-ubuntu2404-ds.xml" || [ $? -eq 2 ]' \
+        sh "$CIS_DIR" "$CIS_PROFILE") || fail "oscap could not scan $1."
+    # oscap prints "Rule<CR><TAB><id>" and "Result<CR><TAB><result>" per rule.
+    lines=$(tr -d '\r' <<<"$scan" | awk -F'\t' -v prefix="$RULE_PREFIX" '
+        $1 == "Rule" { rule = $2; sub("^" prefix, "", rule) }
+        $1 == "Result" { print $2, rule }')
+    [[ -n $lines ]] || fail "the scan of $1 has no rule results."
+    printf '%s\n' "$lines"
+}
+
+command_not_worse() {
+    (($# == 2)) || usage
+    local worse
+    # A rule that passes on the fresh appliance and is missing from the
+    # updated one's list counts as worse too.
+    worse=$(awk 'NR == FNR { if ($1 == "pass") passed[$2] = 1; next }
+        { seen[$2] = 1 } ($2 in passed) && $1 != "pass" { print $2 ": " $1 }
+        END { for (rule in passed) if (!(rule in seen)) print rule ": missing" }' "$1" "$2")
+    [[ -z $worse ]] ||
+        fail "these CIS rules pass on the fresh appliance and not on the updated one: $(xargs <<<"$worse")"
+    ok "the updated appliance passes every CIS rule the fresh one passes"
+}
+
+command_secrets() {
+    (($# == 1)) || usage
+    local lines
+    # One kubectl call; go-template sorts the keys of .data. Each Secret's
+    # data is hashed on the appliance.
+    # shellcheck disable=SC2016 # the template and $name are for the remote sh
+    lines=$(command_root "$1" sh -c "$KUBECTL"' -n meho get secrets --field-selector type!=helm.sh/release.v1 \
+        -o go-template="{{range .items}}{{.metadata.name}} {{range \$k, \$v := .data}}{{\$k}}={{\$v}};{{end}}{{\"\\n\"}}{{end}}" |
+        while read -r name data; do printf "%s %s\n" "$name" "$(printf %s "$data" | sha256sum | cut -c1-64)"; done') ||
+        fail "could not read the Secrets of $1."
+    [[ -n $lines ]] || fail "$1 has no Secrets in the meho namespace."
+    printf '%s\n' "$lines"
+}
+
+command_secrets_kept() {
+    (($# == 2)) || usage
+    local changed
+    changed=$(awk 'NR == FNR { after[$1] = $2; next }
+        !($1 in after) { print $1 " (gone)"; next }
+        after[$1] != $2 { print $1 " (other data)" }' "$2" "$1")
+    [[ -z $changed ]] || fail "the update did not keep these Secrets: $(xargs <<<"$changed")"
+    ok "the update kept all $(wc -l <"$1" | xargs) Secrets of the meho namespace"
+}
+
+command_update() {
+    (($# == 3)) || usage
+    local address=$1 download=$2 packages=$3 folder deadline boot now rc=0
+    folder=$(basename "$download" .tar)
+    scp_admin "$download" "$packages" "admin@$address:" || fail "could not copy the two files to $address."
+    ssh_admin "$address" tar -xf "$(basename "$download")" || fail "could not unpack $(basename "$download") on $address."
+    # shellcheck disable=SC2016 # $1 and $2 are the remote sh's arguments
+    command_root "$address" sh -c 'cd "$1" && ./install.sh --os-packages "$2" --confirm-backup' \
+        sh "/home/admin/$folder" "/home/admin/$(basename "$packages")" 2>&1 | hide_addresses || rc=$?
+    ((rc == 0)) || fail "install.sh --os-packages failed on $address; its output is above, with the addresses hidden."
+    ok "install.sh --os-packages updated $address"
+    deadline=$((SECONDS + UPDATE_WAIT))
+    # test -e: 0 a restart is asked for, 1 not; anything else (255: SSH
+    # failed) is no answer.
+    rc=0
+    command_root "$address" test -e "$REBOOT_REQUIRED_FILE" || rc=$?
+    ((rc <= 1)) || fail "could not check whether $address asks for a restart."
+    if ((rc == 0)); then
+        # A new boot id shows the restart is done; before it, a check could
+        # still reach the old boot. The connection drops while it goes down.
+        boot=$(command_root "$address" cat "$BOOT_ID_FILE") || fail "could not read the boot id of $address."
+        command_root "$address" systemctl reboot || true
+        until now=$(command_root "$address" cat "$BOOT_ID_FILE" 2>/dev/null) && [[ $now != "$boot" ]]; do
+            ((SECONDS < deadline)) || fail "$address did not come back within $((UPDATE_WAIT / 60)) minutes of the restart."
+            sleep "$POLL"
+        done
+        ok "restarted $address, as the new packages ask"
+    fi
+    # MEHO starts again by itself; wait until it is up.
+    until command_root "$address" meho-host check >/dev/null 2>&1; do
+        ((SECONDS < deadline)) ||
+            fail "meho-host check on $address still has a red line $((UPDATE_WAIT / 60)) minutes after the update."
+        sleep "$POLL"
+    done
+    ok "meho-host check on $address has no red line after the update"
 }
 
 command_no_old_vms() {
@@ -201,7 +344,13 @@ main() {
         root) command_root "$@" ;;
         admin-network) command_admin_network "$@" ;;
         no-old-vms) command_no_old_vms "$@" ;;
+        host-check) command_host_check "$@" ;;
         ports) command_ports "$@" ;;
+        cis) command_cis "$@" ;;
+        not-worse) command_not_worse "$@" ;;
+        secrets) command_secrets "$@" ;;
+        secrets-kept) command_secrets_kept "$@" ;;
+        update) command_update "$@" ;;
         destroy) command_destroy "$@" ;;
         *) usage ;;
     esac

@@ -2470,17 +2470,12 @@ async def create_pending_request(
             proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
     proposed_effect = _with_caller_kind(proposed_effect, operator, requester)
     proposed_effect = _with_requester_record(proposed_effect, operator, requester)
-    # The steps of the card that ask for their own approval; no note on a
+    # The steps of the card that may ask for their own approval; no note on a
     # card made in a run that goes on after an approval.
     from meho_backplane.operations.card_ask_again import with_ask_again
-    from meho_backplane.targets.high_risk import is_high_risk
 
-    proposed_effect = with_ask_again(
-        proposed_effect,
-        op_id,
-        connector_id,
-        note=requester is None,
-        high_risk=target is not None and is_high_risk(target),
+    proposed_effect = await with_ask_again(
+        session, operator.tenant_id, proposed_effect, op_id, connector_id, note=requester is None
     )
     # The steps the card shows: one approval covers these steps and no other.
     from meho_backplane.operations.approved_run_rights import with_card_steps

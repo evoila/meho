@@ -4,11 +4,9 @@
 """The approval card of a run lists the steps that may ask for their own approval.
 
 A service login starts a made-up multi-step operation like a VM deploy. The
-whole run waits once. Its card lists every write step and every declared
-read whose own declaration can make it wait, each as "may ask", with a
-reason only where a known rule gives one. A declared read with no such
-declaration is not listed. The card also carries the sentence about the
-later write steps. Through the real approve and resume, after the delete
+whole run waits once. Its card lists every step as "may ask", except a step
+that its own stored declaration proves a plain read. The card also carries
+the sentence about the later write steps. Through the real approve and resume, after the delete
 step's own approval, a later write step that a standing grant covers runs
 at once, and an uncovered one asks for a new approval. The delete step's own
 card gets no note. The REST and MCP approval reads carry the note, and a
@@ -30,7 +28,7 @@ from unittest.mock import AsyncMock
 import pytest
 import respx
 from fastapi.testclient import TestClient
-from sqlalchemy import update
+from sqlalchemy import delete, update
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -83,7 +81,6 @@ _WRITE = "cardpack.vm.configure"
 _TAG = "cardpack.vm.tag"
 _GRANTED = "cardpack.vm.label"
 _RESIZE = "cardpack.vm.resize"
-_CLIENTS = "GET:/clients"
 _READ = "cardpack.vm.show"
 _SECRET_READ = "cardpack.vm.show_password"
 _SHELL = "cardpack.vm.run_as_root"
@@ -92,7 +89,8 @@ _ASKS = "cardpack.things.grow"
 _IMPORTED = "cardpack.vm.wipe_disk"
 _NO_ROW = "cardpack.vm.rebuild"
 _NESTED = "cardpack.composite.vm_patch"
-_DELETE_REASON = "MEHO counts it as a delete, by its name"
+_KV_READ = "cardpack.kv.read"
+_USERS = "POST:/v1/users"
 #: The steps the run sends, in order, the level the handler gives each, and the steps that ran.
 _STEPS: list[str] = []
 _LEVELS: dict[str, str] = {}
@@ -157,7 +155,7 @@ async def _register(stub: AsyncMock, monkeypatch: pytest.MonkeyPatch, *steps: st
     for step in steps:
         if step in (_READ, _SECRET_READ):
             await _store_read(stub, step)
-        elif step not in (_CLIENTS, _IMPORTED, _NO_ROW, _NESTED):
+        elif step not in (_IMPORTED, _NO_ROW, _NESTED, _USERS):
             await g._store_step(stub, step, "dangerous" if step == _RESIZE else "caution")
 
 
@@ -206,26 +204,8 @@ async def test_the_card_lists_every_write_step_as_may_ask(
     card = (await g._request(await _start())).proposed_effect
 
     assert card["card_steps"] == [[g._CONNECTOR, _DELETE], [g._CONNECTOR, _WRITE]]
-    assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _DELETE, _DELETE_REASON],
-        [g._CONNECTOR, _WRITE, ""],
-    ]
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _DELETE], [g._CONNECTOR, _WRITE]]
     assert card[ASK_AGAIN_NOTE_KEY] == ASK_AGAIN_NOTE
-
-
-async def test_a_delete_and_a_stored_credential_class_on_one_card(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
-) -> None:
-    """The card reads declarations only: a class only on the stored row gives no reason."""
-    await _register(stub_embedding_service, monkeypatch, _DELETE, _CLIENTS)
-    await _store_row(_CLIENTS, "safe", op_class="credential_mint")
-
-    card = (await g._request(await _start())).proposed_effect
-
-    assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _DELETE, _DELETE_REASON],
-        [g._CONNECTOR, _CLIENTS, ""],
-    ]
 
 
 async def test_a_stored_destructive_step_that_can_run_lower_may_ask(
@@ -241,7 +221,7 @@ async def test_a_stored_destructive_step_that_can_run_lower_may_ask(
 
     card = (await g._request(await _start())).proposed_effect
 
-    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _RESIZE, ""]]
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _RESIZE]]
 
 
 async def test_after_the_step_s_own_approval_the_later_write_step_asks_again(
@@ -285,10 +265,7 @@ async def test_a_step_whose_values_can_make_it_wait_may_ask_again(
 
     card = (await g._request(await _start())).proposed_effect
 
-    assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _TAG, "some values of the call can make it wait for a person"],
-        [g._CONNECTOR, _WRITE, ""],
-    ]
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _TAG], [g._CONNECTOR, _WRITE]]
     assert card[ASK_AGAIN_NOTE_KEY] == ASK_AGAIN_NOTE
 
 
@@ -347,43 +324,26 @@ async def test_the_rest_and_mcp_reads_carry_the_note_and_an_old_card_has_none(
         assert ASK_AGAIN_NOTE_KEY not in shown
 
 
-async def _store_row(op_id: str, level: str, *, op_class: str) -> None:
-    """A stored row of *op_id* on the run's connector, with a stored class."""
+async def _store_row(op_id: str, op_class: str | None, product: str) -> None:
+    """A stored imported row of *op_id* on the connector of *product*, with a stored class."""
     async with get_sessionmaker()() as session, session.begin():
         session.add(
             EndpointDescriptor(
                 tenant_id=None,
-                product="cardpack",
+                product=product,
                 version="1.x",
-                impl_id="cardpack",
+                impl_id=product,
                 op_id=op_id,
                 source_kind="ingested",
                 summary="Made-up step.",
                 description="Reads something.",
                 parameter_schema={"type": "object"},
-                safety_level=level,
+                safety_level="caution",
                 requires_approval=False,
                 op_class=op_class,
                 **g._FACTS,
             )
         )
-
-
-@pytest.mark.parametrize("high_risk", [True, False], ids=["marked", "not-marked"])
-async def test_a_run_on_a_high_risk_target_lists_every_write_step(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, high_risk: bool
-) -> None:
-    """The mark of the request's target is the help of a write step with no other reason."""
-    await _register(stub_embedding_service, monkeypatch, _DELETE, _WRITE)
-    target = await g._target(high_risk=high_risk)
-
-    card = (await g._request(await _start(target))).proposed_effect
-
-    reason = "the target is marked high risk" if high_risk else ""
-    assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _DELETE, _DELETE_REASON],
-        [g._CONNECTOR, _WRITE, reason],
-    ]
 
 
 async def test_the_three_review_cases_are_listed_as_may_ask(
@@ -406,9 +366,9 @@ async def test_the_three_review_cases_are_listed_as_may_ask(
     card = (await g._request(await _start())).proposed_effect
 
     assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _SHELL, ""],
-        [g._CONNECTOR, _ZAP, ""],
-        [g._CONNECTOR, _ASKS, ""],
+        [g._CONNECTOR, _SHELL],
+        [g._CONNECTOR, _ZAP],
+        [g._CONNECTOR, _ASKS],
     ]
 
 
@@ -421,10 +381,7 @@ async def test_a_declared_read_that_can_wait_by_its_declaration_is_listed(
 
     card = (await g._request(await _start())).proposed_effect
 
-    assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _SECRET_READ, "it can show or change a secret"],
-        [g._CONNECTOR, _DELETE, _DELETE_REASON],
-    ]
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _SECRET_READ], [g._CONNECTOR, _DELETE]]
 
 
 async def test_an_imported_step_that_always_waits_is_listed_and_asks_in_the_run(
@@ -452,7 +409,7 @@ async def test_an_imported_step_that_always_waits_is_listed_and_asks_in_the_run(
     run_id = await _start()
 
     card = (await g._request(run_id)).proposed_effect
-    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _IMPORTED, ""]]
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _IMPORTED]]
     await g._approve(run_id, TenantRole.TENANT_ADMIN)
 
     waits = await g._resume(run_id)
@@ -473,24 +430,90 @@ async def test_a_step_with_no_stored_row_and_a_step_that_is_a_run_are_listed(
     card = (await g._request(await _start())).proposed_effect
 
     assert card[ASK_AGAIN_KEY] == [
-        [g._CONNECTOR, _NO_ROW, ""],
-        [g._CONNECTOR, _NESTED, ""],
-        [g._CONNECTOR, _WRITE, ""],
+        [g._CONNECTOR, _NO_ROW],
+        [g._CONNECTOR, _NESTED],
+        [g._CONNECTOR, _WRITE],
     ]
 
 
-def test_a_note_the_caller_brings_is_dropped() -> None:
+async def test_a_note_the_caller_brings_is_dropped() -> None:
     brought = {
         "op_id": "cardpack.vm.show",
-        ASK_AGAIN_KEY: [["cardpack-1.x", "cardpack.vm.delete", "made up"]],
+        ASK_AGAIN_KEY: [["cardpack-1.x", "cardpack.vm.delete"]],
         ASK_AGAIN_NOTE_KEY: "made up",
     }
 
-    for note in (True, False):
-        effect = with_ask_again(
-            brought, "cardpack.vm.show", "cardpack-1.x", note=note, high_risk=False
-        )
-        assert effect == {"op_id": "cardpack.vm.show"}
+    async with get_sessionmaker()() as session:
+        for note in (True, False):
+            effect = await with_ask_again(
+                session, g._TENANT, brought, "cardpack.vm.show", "cardpack-1.x", note=note
+            )
+            assert effect == {"op_id": "cardpack.vm.show"}
+
+
+async def test_a_read_with_the_vault_read_declaration_is_listed(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """A run whose only step reads a secret, declared as the Vault secret read is."""
+    await _register(stub_embedding_service, monkeypatch, _KV_READ)
+    await register_typed_operation(
+        product="cardpack",
+        version="1.x",
+        impl_id="cardpack",
+        op_id=_KV_READ,
+        handler=g._write,
+        summary="Made-up secret read.",
+        description="Reads a secret.",
+        parameter_schema={"type": "object"},
+        safety_level="dangerous",
+        requires_approval=True,
+        when_to_use=None,
+        embedding_service=stub_embedding_service,
+        **{**g._FACTS, "effect": "read", "credential": "read"},
+    )
+
+    card = (await g._request(await _start())).proposed_effect
+
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _KV_READ]]
+    assert card[ASK_AGAIN_NOTE_KEY] == ASK_AGAIN_NOTE
+
+
+async def test_one_step_on_two_connectors_gives_two_entries(
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
+) -> None:
+    """Only the first connector stores the step as a credential write; both entries are listed."""
+    await _register(stub_embedding_service, monkeypatch, _USERS)
+    g._declare(monkeypatch, _DEPLOY, _USERS, connector=g._OTHER_CONNECTOR)
+    await _store_row(_USERS, "credential_write", "cardpack")
+    await _store_row(_USERS, None, "sidepack")
+
+    card = (await g._request(await _start())).proposed_effect
+
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _USERS], [g._OTHER_CONNECTOR, _USERS]]
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [None, {"credential": "read"}, {"requires_approval": True}],
+    ids=["no-stored-row", "credential-not-none", "approval-flag"],
+)
+async def test_a_declared_read_that_its_stored_row_does_not_prove_plain_is_listed(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_embedding_service: AsyncMock,
+    stored: dict[str, Any] | None,
+) -> None:
+    await _register(stub_embedding_service, monkeypatch, _READ)
+    if stored is None:
+        async with get_sessionmaker()() as session, session.begin():
+            await session.execute(
+                delete(EndpointDescriptor).where(EndpointDescriptor.op_id == _READ)
+            )
+    else:
+        await _stored_row(_READ, **stored)
+
+    card = (await g._request(await _start())).proposed_effect
+
+    assert card[ASK_AGAIN_KEY] == [[g._CONNECTOR, _READ]]
 
 
 def test_the_rest_route_and_the_mcp_tool_give_both_keys(

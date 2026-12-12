@@ -4974,7 +4974,7 @@ def test_approval_modal_target_id_is_tenant_isolated(
 
 
 def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> None:
-    """Each step reads "may ask", with its connector, and a reason only when one is given."""
+    """The same operation on two connectors: each line names its connector and reads "may ask"."""
     from meho_backplane.operations.card_ask_again import ASK_AGAIN_NOTE
 
     effect: dict[str, object] = {
@@ -4991,8 +4991,8 @@ def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> N
         {
             **effect,
             "card_steps_ask_again": [
-                ["cardpack-1.x", "cardpack.vm.delete", "MEHO counts it as a delete, by its name"],
-                ["sidepack-1.x", "cardpack.vm.delete", ""],
+                ["cardpack-1.x", "cardpack.vm.delete"],
+                ["sidepack-1.x", "cardpack.vm.delete"],
             ],
             "card_ask_again_note": ASK_AGAIN_NOTE,
         }
@@ -5001,8 +5001,8 @@ def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> N
         part.split("</p>")[0] for part in body.split('data-testid="approval-ask-again-step">')[1:]
     ]
     assert steps == [
-        "cardpack.vm.delete on cardpack-1.x: may ask, MEHO counts it as a delete, by its name.",
-        "cardpack.vm.delete on sidepack-1.x: may ask.",
+        "cardpack.vm.delete on cardpack-1.x: may ask",
+        "cardpack.vm.delete on sidepack-1.x: may ask",
     ]
     note = body.split('data-testid="approval-ask-again-note">')[1].split("</p>")[0]
     assert note == ASK_AGAIN_NOTE

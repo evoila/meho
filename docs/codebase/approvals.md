@@ -1246,16 +1246,15 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 **The note on the approval card of a run.** When MEHO makes the card of a
 multi-step operation, it lists the steps of the card that may ask for their
 own approval (`card_steps_ask_again` of `proposed_effect`, an entry
-`[connector id, operation id, reason]`, `operations/card_ask_again.py`).
+`[connector id, operation id]`, `operations/card_ask_again.py`).
 The card makes no promise about a step: each entry means "may ask". It
-lists every write step (`is_write_step`: every step that is not a declared
-read) and every declared read whose own declaration can make it wait (a
-credential read, the per-call mark, a param rule, a check that no grant may
-clear the call). The reason is a help from a known rule, or empty: "MEHO
-counts it as a delete, by its name", "it can show or change a secret", "it
-uses a stored secret to sign in", "it changes the policy", "it changes
-rights", "some values of the call can make it wait for a person", or "the
-target is marked high risk" when the request's own target carries the mark.
+lists every step of the run except a plain read (`_plain_read`). A plain
+read is proven from the stored row of the step on its own connector: a
+declared read (`is_write_step` is false) at `safe`, with the credential
+fact `none`, no approval flag and no address parameter; and no rule of the
+call can make it wait (a credential read, the per-call mark, a param rule,
+a check that no grant may clear the call, the root shell mark). A step
+with no stored row, or with a fact MEHO cannot read, is listed.
 With one entry or more, the card also carries one sentence
 (`card_ask_again_note`): after a step asked for its own approval, each later
 write step of the run that needs a person asks for a new approval as well,

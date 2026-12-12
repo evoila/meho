@@ -1317,8 +1317,9 @@ in `all_tools_for` (`mcp/registry.py`) and re-checked at `tools/call` in
    `call_operation` (`operations/reader_call.py`). The tools that ask
    "is the caller an Admin of the tenant" read it too: the runbook run
    tools (end or list the runs of other people), `meho_runbook_show_template`,
-   the curation keys of `add_to_knowledge`, and the status of a built-in
-   ingest job. The `operator_role` field of the tenant info resource
+   `add_to_knowledge` (the curation keys, the change of an entry that
+   another person created, and `status: confirmed`), and the status of a
+   built-in ingest job. The `operator_role` field of the tenant info resource
    (`meho://tenant/{tenant_id}/info`) names this role, because it is the
    role MEHO uses for its decisions. Tests:
    `tests/test_mcp_door_platform_admin.py`.

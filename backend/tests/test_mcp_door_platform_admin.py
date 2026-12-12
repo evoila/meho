@@ -349,6 +349,92 @@ def test_an_operator_who_is_no_platform_admin_sets_no_curation_key() -> None:
     assert _do(KbService().get_entry(tenant_id=TENANT, slug="curated-note")) is None
 
 
+_OTHERS_NOTE = "note-of-another-person"
+
+
+def _update_of_an_entry_of_another_person() -> dict[str, Any]:
+    """An entry of another person; gives the arguments of an update of it."""
+    entry, _created = _do(
+        KbService().create_entry(
+            tenant_id=TENANT, slug=_OTHERS_NOTE, body="first text", actor_sub=_OTHER_PERSON
+        )
+    )
+    return {
+        "slug": _OTHERS_NOTE,
+        "body": "second text",
+        "metadata": {"source_kind": "evoila-distilled"},
+        "expected_revision": str(entry.revision_id),
+    }
+
+
+def _others_note() -> tuple[str, dict[str, Any]]:
+    stored = _do(KbService().get_entry(tenant_id=TENANT, slug=_OTHERS_NOTE))
+    assert stored is not None
+    return stored.body, stored.metadata
+
+
+@pytest.mark.parametrize(
+    ("group", "platform_admin"), [("Admins", False), ("Readers", True), ("Operators", True)]
+)
+def test_a_platform_admin_updates_a_knowledge_entry_of_another_person_as_an_admin(
+    group: str, platform_admin: bool
+) -> None:
+    arguments = _update_of_an_entry_of_another_person()
+
+    got = _result(
+        _McpLogin(group, platform_admin=platform_admin).call("add_to_knowledge", arguments)
+    )
+
+    assert (got["slug"], got["body"]) == (_OTHERS_NOTE, "second text")
+    body, metadata = _others_note()
+    assert (body, metadata["source_kind"]) == ("second text", "evoila-distilled")
+
+
+@pytest.mark.parametrize("column", ["agent_login", "service_login"])
+def test_a_machine_login_with_the_platform_admin_claim_changes_no_entry_of_another_person(
+    column: str,
+) -> None:
+    arguments = _update_of_an_entry_of_another_person()
+    operator = _McpLogin("Operators", column=column, platform_admin=True)
+    reader = _McpLogin("Readers", column=column, platform_admin=True)
+
+    without_the_key = {name: value for name, value in arguments.items() if name != "metadata"}
+
+    same_call = operator.call("add_to_knowledge", arguments)
+    not_owned = operator.call("add_to_knowledge", without_the_key)
+    reader_refusal = _refusal(reader.call("add_to_knowledge", arguments))
+
+    assert same_call["error"]["data"] == {"reason": "reserved_metadata", "keys": ["source_kind"]}
+    assert not_owned["error"]["data"] == {"reason": "entry_not_owned", "slug": _OTHERS_NOTE}
+    assert reader_refusal == f"{READER_CHANGE_CODE}: {READER_CHANGE_SENTENCE}"
+    body, metadata = _others_note()
+    assert (body, "source_kind" in metadata) == ("first text", False)
+
+
+_CONFIRMED = {"slug": "confirmed-note", "body": "text", "metadata": {"status": "confirmed"}}
+
+
+def test_a_platform_admin_in_the_readers_group_sets_status_confirmed_as_an_admin() -> None:
+    answer = _McpLogin("Readers", platform_admin=True).call("add_to_knowledge", _CONFIRMED)
+
+    assert "error" not in answer, answer
+    stored = _do(KbService().get_entry(tenant_id=TENANT, slug="confirmed-note"))
+    assert stored is not None
+    assert stored.metadata["status"] == "confirmed"
+
+
+@pytest.mark.parametrize("column", ["agent_login", "service_login"])
+def test_a_machine_login_with_the_platform_admin_claim_sets_no_status_confirmed(
+    column: str,
+) -> None:
+    login = _McpLogin("Operators", column=column, platform_admin=True)
+
+    answer = login.call("add_to_knowledge", _CONFIRMED)
+
+    assert answer["error"]["data"] == {"reason": "confirm_needs_reviewer", "slug": "confirmed-note"}
+    assert _do(KbService().get_entry(tenant_id=TENANT, slug="confirmed-note")) is None
+
+
 def _built_in_ingest_job() -> str:
     """An ingest job of the built-in scope; only an Admin of a tenant reads its status."""
     job = _do(

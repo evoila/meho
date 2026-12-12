@@ -1321,9 +1321,8 @@ in `all_tools_for` (`mcp/registry.py`) and re-checked at `tools/call` in
    another person created, and `status: confirmed`), and the status of a
    built-in ingest job. Tests: `tests/test_mcp_door_platform_admin.py`.
 
-   Some tools pass these checks and then answer by the role group of
-   the person in the tenant (`Operator.tenant_role`). The check is in
-   code that the REST routes and the web console call too:
+   The shared code behind the door reads the same role. So these tools
+   answer a Platform Admin as an Admin of the tenant too:
    - `add_to_memory` and `meho_memory_promote`
      (`MemoryRbacResolver.can_write` and `assert_can_promote` in
      `memory/rbac.py`);
@@ -1331,14 +1330,21 @@ in `all_tools_for` (`mcp/registry.py`) and re-checked at `tools/call` in
      (`ReviewService` in `operations/ingest/service.py`);
    - `search_operations` with `include_scores`
      (`operations/meta_tools.py`);
-   - the Vault check of `meho_status` (`api/v1/health.py`);
    - the operations `targets.probe` and `targets.remove` through
      `call_operation` (`connectors/targets/probe.py`,
      `connectors/targets/ops.py`).
 
-   So a Platform Admin whose group in the tenant is Readers lists
-   `add_to_memory`, and the call is refused, because the Readers group
-   writes no memory.
+   Tests: `tests/test_shared_role_checks_platform_admin.py` and the
+   three files next to it.
+
+   One check passes the door and then answers by the role group of the
+   person in the tenant (`Operator.tenant_role`): the Vault check of
+   `meho_status` (`api/v1/health.py`).
+
+   A guard test reads every module of `backend/src` and fails when code
+   reads `tenant_role` and not the helper
+   (`tests/test_role_checks_read_the_helper.py`). The reads that stay
+   are in its list, each with its reason.
 
    Two fields name the role of the caller. `operator_role` of the tenant
    info resource (`meho://tenant/{tenant_id}/info`) is the role that the

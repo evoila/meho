@@ -73,6 +73,7 @@ from tests._secret_value_sign_in import (
     audit_write_takes,
     keep_second_sign_in,
     second_sign_in_token,
+    sign_in_clock_stopped,
     time_passes_during,
     write_one_released_row,
 )
@@ -80,6 +81,9 @@ from tests._secret_value_sign_in import (
 _TENANT = uuid.UUID("76167616-7616-7616-7616-761676167616")
 _OTHER_TENANT = uuid.UUID("76160000-0000-0000-0000-000000007616")
 _SUB = "requester-7616"
+
+# The fixture of the stopped sign-in clock runs for every test of this module (autouse).
+__all__ = ["sign_in_clock_stopped"]
 
 #: One signing key for every console of the module: the JWT check keeps the
 #: key set it fetched first.

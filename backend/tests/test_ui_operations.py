@@ -102,6 +102,7 @@ from tests._secret_value_sign_in import (
     keep_second_sign_in,
     second_sign_in_token,
     secret_value_row_status_codes,
+    sign_in_clock_stopped,
     time_passes_during,
 )
 
@@ -110,6 +111,9 @@ _TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
 _OP_OPERATOR = "op-operator"
 _OP_ADMIN = "op-admin"
 _OP_READ_ONLY = "op-read-only"
+
+# The fixture of the stopped sign-in clock runs for every test of this module (autouse).
+__all__ = ["sign_in_clock_stopped"]
 
 #: The per-op agent prompt text the operator-render must never carry. Used
 #: as the substring grep both ways in the RBAC drawer tests.

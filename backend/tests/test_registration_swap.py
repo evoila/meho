@@ -3,12 +3,13 @@
 
 """The swap of the registration helpers ends with the real helpers in every loaded module.
 
-``tests/_registration_swap.py`` binds stand-ins for
+``tests/_registration_swap.py`` binds a temporary function for each of
 ``register_typed_operation`` and ``register_composite_operation`` in every
-loaded module, for a test that reads what the registrars register. A module
-that is loaded for the first time while the swap is on takes the stand-in
-at its import. These tests load such a module and check that it holds the
-real helpers when the swap is over.
+loaded module, for a test that reads what the registrars register; each
+temporary function calls the stand-in the test gives. A module that is
+loaded for the first time while the swap is on takes the temporary
+functions at its import. These tests load such a module and check that it
+holds the real helpers when the swap is over.
 """
 
 from __future__ import annotations
@@ -180,31 +181,38 @@ def test_the_real_helpers_are_back_after_an_error_during_the_swap(late_module: s
     assert _real_helpers() == (real_typed, real_composite)
 
 
-def test_no_loaded_module_holds_a_stand_in_after_the_swap(late_module: str) -> None:
-    with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
-        importlib.import_module(late_module)
-
-    holders = [
-        f"{name}.{attr}"
-        for name, module in list(sys.modules.items())
-        for attr, value in list((getattr(module, "__dict__", None) or {}).items())
-        if value is _typed_stand_in or value is _composite_stand_in
-    ]
-    # This test module defines the two stand-ins and keeps them under their
-    # names; no other module may hold one.
-    assert sorted(holders) == [f"{__name__}._composite_stand_in", f"{__name__}._typed_stand_in"]
+def _helper_places() -> dict[tuple[str, str], Any]:
+    """Every name in every loaded module that holds a real helper: (module, name) -> the helper."""
+    real = _real_helpers()
+    return {
+        (module_name, name): value
+        for module_name, module in list(sys.modules.items())
+        for name, value in list((getattr(module, "__dict__", None) or {}).items())
+        if any(value is helper for helper in real)
+    }
 
 
-def test_the_module_that_defines_a_stand_in_keeps_it_under_its_name() -> None:
-    this_module = sys.modules[__name__]
-    typed_ahead, composite_ahead = _typed_stand_in, _composite_stand_in
+def test_every_name_that_held_a_helper_holds_it_again_after_the_swap(late_module: str) -> None:
+    """Each place of a helper in a loaded module holds a temporary function, then the helper."""
+    real_typed, real_composite = _real_helpers()
+    ahead = _helper_places()
+    assert ahead, "the loaded modules hold the helpers under some name"
 
     with registration_helpers_swapped(_typed_stand_in, _composite_stand_in):
-        pass
+        module = importlib.import_module(late_module)
+        # The temporary function of each helper: the swap binds it in typed_register too.
+        temporary = {
+            helper: getattr(typed_register, helper.__name__) for helper in set(ahead.values())
+        }
+        assert len(set(temporary.values())) == 2, temporary
+        for (module_name, name), helper in ahead.items():
+            held = getattr(sys.modules[module_name], name)
+            assert held is temporary[helper], (module_name, name, held)
+            assert held is not helper, (module_name, name)
 
-    assert this_module._typed_stand_in is typed_ahead
-    assert this_module._composite_stand_in is composite_ahead
-    assert typed_ahead is not typed_register.register_typed_operation
+    for (module_name, name), helper in ahead.items():
+        assert getattr(sys.modules[module_name], name) is helper, (module_name, name)
+    _assert_holds(module, real_typed, real_composite)
 
 
 def test_a_registrar_that_loads_a_module_leaves_it_with_the_real_helpers(

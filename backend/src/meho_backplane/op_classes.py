@@ -71,6 +71,7 @@ __all__ = [
     "declared_op_class",
     "declared_op_ids",
     "generic_op_key",
+    "has_param_rule",
     "hidden_stored_map_values",
     "hidden_stored_param",
     "hidden_stored_param_refusal",
@@ -512,6 +513,15 @@ def params_make_credential_call(op_id: str, params: Mapping[str, Any]) -> bool:
         return bool(check(params))
     except Exception:
         return True
+
+
+def has_param_rule(op_id: str) -> bool:
+    """True when the values of a call of *op_id* can make it wait for a person.
+
+    A param of :func:`declare_wait_when_set`, or a check of
+    :func:`declare_credential_check`.
+    """
+    return op_id in _WAIT_WHEN_SET or op_id in _CREDENTIAL_CHECKS
 
 
 def call_always_waits(op_id: str, params: Mapping[str, Any]) -> bool:

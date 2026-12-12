@@ -4971,3 +4971,40 @@ def test_approval_modal_target_id_is_tenant_isolated(
     assert resp.status_code == 200, resp.text
     assert 'data-testid="approval-topology-impact"' not in resp.text
     assert "vc-tenant-b" not in resp.text
+
+
+def test_modal_names_the_steps_of_the_run_that_ask_for_their_own_approval() -> None:
+    """The same operation on two connectors: each line names its connector and reads "may ask"."""
+    from meho_backplane.operations.card_ask_again import ASK_AGAIN_NOTE
+
+    effect: dict[str, object] = {
+        "op_id": "cardpack.composite.vm_deploy",
+        "connector_id": "cardpack-1.x",
+        "safety_level": "dangerous",
+        "registered_level": "caution",
+        "card_steps": [
+            ["cardpack-1.x", "cardpack.vm.delete"],
+            ["sidepack-1.x", "cardpack.vm.delete"],
+        ],
+    }
+    body = _render_modal(
+        {
+            **effect,
+            "card_steps_ask_again": [
+                ["cardpack-1.x", "cardpack.vm.delete"],
+                ["sidepack-1.x", "cardpack.vm.delete"],
+            ],
+            "card_ask_again_note": ASK_AGAIN_NOTE,
+        }
+    )
+    steps = [
+        part.split("</p>")[0] for part in body.split('data-testid="approval-ask-again-step">')[1:]
+    ]
+    assert steps == [
+        "cardpack.vm.delete on cardpack-1.x: may ask",
+        "cardpack.vm.delete on sidepack-1.x: may ask",
+    ]
+    note = body.split('data-testid="approval-ask-again-note">')[1].split("</p>")[0]
+    assert note == ASK_AGAIN_NOTE
+    old = _render_modal_of(_seed_request(tenant_id=_TENANT_A, proposed_effect=effect))
+    assert 'data-testid="approval-ask-again' not in old

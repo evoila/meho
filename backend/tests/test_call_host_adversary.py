@@ -207,7 +207,7 @@ def _only_card_host(card_host: str | None, stored: str = "box.invalid") -> None:
         assert fqdn == card_host, _RUNS
 
 
-# --- The controls: with no attack, each path runs the call once, on the card's host ---
+# --- The controls: with nothing changed, each path runs the call once, on the card's host ---
 
 
 @pytest.mark.parametrize("path", ["console", "agent"])

@@ -53,6 +53,17 @@ async def _empty_secret(operator: Operator, target: Any, params: dict[str, Any])
     return {"data": {}, "version": 3}
 
 
+#: A made-up text where a version number belongs.
+_ODD_VERSION = "made-up-" + "version-text"
+
+
+async def _no_data_and_a_text_version(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    """An answer that is not the one of a deleted version: a text where the version belongs."""
+    return {"data": None, "version": _ODD_VERSION}
+
+
 _NO_DATA_READS = pytest.mark.parametrize(
     "handler", [_deleted_version, _empty_secret], ids=["deleted-version", "empty-secret"]
 )
@@ -103,6 +114,17 @@ def _read_rows() -> list[dict[str, Any]]:
     return asyncio.run(_do())
 
 
+def _all_stored_payloads() -> str:
+    """Every audit row as text: its payload and its copy of the answer."""
+
+    async def _do() -> str:
+        async with get_sessionmaker()() as session:
+            rows = await session.execute(select(AuditLog.payload, AuditLog.raw_payload))
+            return " ".join(f"{payload} {raw}" for payload, raw in rows)
+
+    return asyncio.run(_do())
+
+
 @_NO_DATA_READS
 def test_a_vault_read_with_no_data_shows_no_field_and_the_row_says_no_value(handler: Any) -> None:
     """The read runs and has no value: no field on the page, one ``failed`` / ``no_value`` row."""
@@ -147,6 +169,24 @@ def test_a_vault_read_with_no_data_uses_the_approval_up(handler: Any) -> None:
     assert len(_read_rows()) == reads
 
 
+def test_a_vault_read_with_no_data_and_a_text_version_stores_no_part_of_the_answer() -> None:
+    """Such an answer is hidden whole, so no audit row holds the text, also not the page's row."""
+    request_id = _approved_read_of(_no_data_and_a_text_version)
+    console = _Console(second_sign_in_age=120)
+
+    answer = console.show(request_id)
+
+    assert answer.status_code == 200, answer.text
+    # Hidden fields count as fields with a value, so this is not the "no value" case.
+    assert _NO_VALUE_SENTENCE not in answer.text
+    assert _says_no_store(answer)
+    rows = _rows()
+    assert [(row["outcome"], row["reason"]) for row in rows] == [("released", None)]
+    assert "fields" not in rows[0]
+    assert _ODD_VERSION not in str(rows)
+    assert _ODD_VERSION not in _all_stored_payloads()
+
+
 def test_a_vault_read_with_data_still_shows_the_value_and_a_released_row() -> None:
     """The normal read next to the two cases above: the value and the version are on the page."""
     request_id = asyncio.run(approved_reveal(_requester()))
@@ -175,9 +215,26 @@ def test_a_vault_read_with_data_still_shows_the_value_and_a_released_row() -> No
         # A shape that Vault does not send stays hidden whole, so each field counts.
         ({"version": 3}, ["version"]),
         ({"data": [SECRET_VALUE], "version": 3}, ["data.0", "version"]),
+        ({"data": None, "version": _ODD_VERSION}, ["data", "version"]),
+        ({"data": None, "version": True}, ["data", "version"]),
+        ({"data": None, "version": 3, "note": "x"}, ["data", "note", "version"]),
+        (
+            {"data": {"password": SECRET_VALUE}, "version": _ODD_VERSION},
+            ["data.password", "version"],
+        ),
     ],
-    ids=["deleted-version", "empty-secret", "two-fields", "no-data-key", "data-list"],
+    ids=[
+        "deleted-version",
+        "empty-secret",
+        "two-fields",
+        "no-data-key",
+        "data-list",
+        "null-data-text-version",
+        "null-data-boolean-version",
+        "null-data-one-more-field",
+        "data-text-version",
+    ],
 )
 def test_the_fields_with_a_value_of_a_vault_read(result: Any, names: list[str]) -> None:
-    """Only a read with ``data: null`` or no field under ``data`` has no field with a value."""
+    """Only a deleted version and a secret with no field have no field with a value."""
     assert shown_field_names(READ_OP, result) == names

@@ -4251,6 +4251,13 @@ MEHO's own image and its source code.</p>
    setting. It calls no vendor system.</p>
 <p>Your tests may use MEHO's own test setup inside the checkout. That setup
 is not part of the kit: it can change in any release.</p>
+<p>From MEHO 0.50.0, a test that looks up its own target (with
+<code>resolve_target</code>) binds the view of its own operator around that lookup,
+with <code>caller_view(operator)</code> from <code>meho_backplane.targets.caller_view</code>.
+Without it the lookup raises <code>NoTargetViewError</code>. Bind it around your own
+lookup only, never around the call of your operation: MEHO's dispatcher
+binds the caller's view for the handler. The test helpers of the template
+folder show both.</p>
 <h2 id="8-build-an-image">8. Build an image<a class="headerlink" href="#8-build-an-image" title="Permanent link">&para;</a></h2>
 <p><strong>Tier 1.</strong> Build an overlay image from the public MEHO image, pinned by
 its digest, with the script <code>deploy/connector-overlay/build.sh</code>. The

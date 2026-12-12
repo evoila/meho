@@ -3661,9 +3661,12 @@ while <code>MCP_PROFILE_CONNECTOR_LISTS</code> is on (both off by default). Exam
   version of that connector. Any other <code>connector_id</code> in <code>call_operation</code>,
   <code>preview_operation</code>, <code>search_operations</code> or <code>list_operation_groups</code> is
   refused with "not in your profile".</li>
-<li>may use only targets whose connector is in the profile. A call or a
-  preview on another target is refused, also when the <code>connector_id</code> is
-  in the profile.</li>
+<li>may use only targets whose connector is in the profile. With a
+  <code>connector_id</code> of the profile, a call or a preview on another target
+  gets the answer of a name that no target has (<code>no_target</code>), and the
+  near-miss names come only from targets the session can see. A
+  <code>connector_id</code> outside the profile is refused with "not in your
+  profile" first, whatever the target.</li>
 <li>sees only those connectors in <code>meho_connector_list</code>, and only their
   targets in <code>list_targets</code>.</li>
 <li>in a read-only profile (the default), cannot change anything: MEHO
@@ -3676,8 +3679,10 @@ while <code>MCP_PROFILE_CONNECTOR_LISTS</code> is on (both off by default). Exam
 with the name and a dash. Keep the names as narrow as you can: <code>vmware</code>
 counts for every <code>vmware-...</code> connector, <code>vmware-rest</code> only for the
 <code>vmware-rest</code> connectors.</p>
-<p>After a person approves a request that waited, the approved run is not
-checked against the profile again.</p>
+<p>After a person approves a request that waited, the approved run is
+checked as the session that asked: with the profile it recorded, and with
+the connector list a hosted agent's request stored. A target outside that
+view gets the answer of a target that does not resolve.</p>
 <p>MEHO applies the stricter of the person's rules and the profile's rules.
 Every audit row names the profile in its <code>mcp_profile</code> field.</p>
 <p>A login client can be tied to one profile, so its token works only at

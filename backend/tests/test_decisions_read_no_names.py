@@ -542,6 +542,9 @@ FORMS: Final[tuple[tuple[str, int, str], ...]] = (
     ("from re import search as find\nok = find('delete$', op_id)\n", 2, NAME_PATTERN),
     ("from re import fullmatch\nok = fullmatch(pattern, string=op_id)\n", 2, NAME_PATTERN),
     ("import re\nparts = re.split('[.]', op_id)\n", 2, NAME_PATTERN),
+    # A regex function that a name was set from.
+    ("import re\nfind = re.search\nok = find('delete$', op_id)\n", 3, NAME_PATTERN),
+    ("from re import search\nfind = search\nok = find('delete$', op_id)\n", 3, NAME_PATTERN),
     ("READS = ('GET:', 'HEAD:')\n", 1, HTTP_VERB),
     ("ok = pattern == 'DELETE:*'\n", 1, HTTP_VERB),
     ("ok = descriptor.method == other\n", 1, HTTP_VERB),
@@ -739,6 +742,76 @@ SCOPES: Final[tuple[tuple[str, list[tuple[int, str]]], ...]] = (
     # The names of the matchers and of the lists themselves count everywhere.
     ("def f(fnmatchcase, op_id):\n    return fnmatchcase(op_id, '*')\n", [(2, "f")]),
     ("def f(resolve_op_class):\n    return resolve_op_class\n", [(2, "f")]),
+    # Python reads a default value with the names around the function: the
+    # parameter with the same name does not hide the matcher there.
+    (
+        _MATCHES + "def decide(op_id, matches=matches):\n    return matches(op_id, '*.delete')\n",
+        [(2, "decide")],
+    ),
+    (
+        _MATCHES + "def decide(op_id, *, matches=matches):\n    return matches(op_id, '*')\n",
+        [(2, "decide")],
+    ),
+    (_MATCHES + "pick = lambda op_id, matches=matches: matches(op_id, '*')\n", [(2, MODULE_SCOPE)]),
+    # A default value sets its parameter: an op id, or a regex function.
+    (
+        "def f(op_id):\n    return lambda name=op_id: name.endswith('.delete')\n",
+        [(2, "f")],
+    ),
+    (
+        "def f(row):\n"
+        "    name = row.op_id\n"
+        "    def check(name=name):\n"
+        "        return name.endswith('.delete')\n"
+        "    return check\n",
+        [(4, "f.check")],
+    ),
+    (
+        "from re import search\ndef f(op_id, *, find=search):\n    return find('delete$', op_id)\n",
+        [(3, "f")],
+    ),
+    # A default value that the function around it hides is an ordinary name.
+    (
+        _MATCHES + "def outer(matches):\n"
+        "    def inner(found=matches):\n"
+        "        return found\n"
+        "    return inner\n",
+        [],
+    ),
+    # Python reads the first iterable of a comprehension with the names around it.
+    (
+        "def f(op_id):\n"
+        "    name = op_id\n"
+        "    return any(name == 'delete' for name in name.split('.'))\n",
+        [(3, "f")],
+    ),
+    (
+        _MATCHES + "def f(op_id):\n"
+        "    return [matches for matches in [matches(op_id, '*.delete')]]\n",
+        [(3, "f")],
+    ),
+    (
+        "def f(op_id):\n    name = op_id\n    return {name: 1 for name in name.rpartition('.')}\n",
+        [(3, "f")],
+    ),
+    # The next iterables are read with the names of the comprehension.
+    (_MATCHES + "def f(rows):\n    return [matches for row in rows for matches in row]\n", []),
+    (
+        "def f(op_id, rows):\n"
+        "    name = op_id\n"
+        "    return [name for row in rows for name in name.split('.')]\n",
+        [],
+    ),
+    # A decorator and a base of a class are read with the names around them.
+    (
+        _MATCHES + "def outer():\n"
+        "    @matches\n"
+        "    def inner(matches):\n"
+        "        return bool(matches)\n"
+        "    return inner\n",
+        [(3, "outer.inner")],
+    ),
+    (_MATCHES + "class Check(matches):\n    matches = None\n", [(2, "Check")]),
 )
 
 

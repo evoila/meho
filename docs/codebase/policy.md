@@ -890,6 +890,13 @@ under another name (`from fnmatch import fnmatchcase as matches`) counts in
 that function and in the functions inside it. In another function, a
 parameter or a local name `matches` is an ordinary name.
 
+The guard reads a default value, a decorator, a base of a class and the
+first iterable of a comprehension with the names around them, as Python
+does. So `def decide(op_id, matches=matches)` reads the matcher. A default
+value sets its parameter: after `lambda name=op_id: ...`, `name` is an op
+id. A name that is set from a regex function (`find = re.search`) is a
+regex function.
+
 **When your change fails the guard:** do not add an entry. Declare the
 fact on the operation (its attributes, or a mark that its connector
 registers) and read that.

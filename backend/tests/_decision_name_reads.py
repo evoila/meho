@@ -13,13 +13,21 @@ It finds a read that stands in the module itself. It does not follow a
 call into another module, and it knows an op id by its name: ``op_id``, a
 name that ends in ``_op_id``, a value read under such a key
 (``row["op_id"]``, ``row.get("op_id")``, ``getattr(row, "op_id")``), or a
-name that was set from one.
+name that was set from one. A name that was set from a regex function
+(``find = re.search``) is a regex function in the same way.
 
 A name counts where Python binds it. An import under another name
 (``from fnmatch import fnmatchcase as matches``) and a name that was set
-from an op id count in the function that holds them, and in the functions
-inside it. A parameter or a local name with the same name hides them. The
-names of the lists and of the matchers themselves count everywhere.
+from an op id or from a regex function count in the function that holds
+them, and in the functions inside it. A parameter or a local name with the
+same name hides them. The names of the lists and of the matchers themselves
+count everywhere.
+
+Python reads some parts of a function, a class and a comprehension with the
+names around it: the default values, the decorators and the annotations of
+a function, the bases of a class, and the first iterable of a comprehension.
+The scanner reads them the same way. A default value sets its parameter:
+with an op id as the default value, the parameter is an op id.
 
 Each read carries its expression (:attr:`NameRead.code`), so an allowed
 case can name the one expression it is for. The expression is the
@@ -38,7 +46,7 @@ from __future__ import annotations
 
 import ast
 import re
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Final
 
@@ -165,16 +173,14 @@ _REGEX: Final = "regex"
 _KINDS: Final = (_OP_ID, _LIST, _GUESS, _GLOB, _REGEX)
 
 _Function = ast.FunctionDef | ast.AsyncFunctionDef
+_COMPREHENSIONS: Final = (ast.ListComp, ast.SetComp, ast.DictComp, ast.GeneratorExp)
 #: The nodes that have names of their own.
 _SCOPES: Final = (
     ast.FunctionDef,
     ast.AsyncFunctionDef,
     ast.ClassDef,
     ast.Lambda,
-    ast.ListComp,
-    ast.SetComp,
-    ast.DictComp,
-    ast.GeneratorExp,
+    *_COMPREHENSIONS,
 )
 #: The nodes that bind the name in their field ``name``.
 _NAMED: Final = (
@@ -242,9 +248,9 @@ def _whole_op_id_keys(key: ast.expr) -> list[ast.expr]:
     ]
 
 
-def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
-    """Yield the nodes of *scope*, without the nodes of a scope inside it."""
-    todo = list(ast.iter_child_nodes(scope))
+def _own_nodes(parts: Iterable[ast.AST]) -> Iterator[ast.AST]:
+    """Yield *parts* and the nodes in them, without the nodes of a scope inside them."""
+    todo = list(parts)
     while todo:
         node = todo.pop()
         yield node
@@ -258,14 +264,55 @@ def _local_name(alias: ast.alias, node: ast.Import | ast.ImportFrom) -> str:
     return alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0]
 
 
+def _split(scope: ast.AST) -> tuple[list[ast.AST], list[ast.AST]]:
+    """Return the parts of *scope* that Python reads with the names around it, and its own parts.
+
+    The first list holds the default values, the decorators and the
+    annotations of a function, the bases of a class, and the first iterable
+    of a comprehension.
+    """
+    if isinstance(scope, _Function):
+        returns = [scope.returns] if scope.returns else []
+        return [*scope.decorator_list, scope.args, *returns], [*scope.type_params, *scope.body]
+    if isinstance(scope, ast.Lambda):
+        return [scope.args], [scope.body]
+    if isinstance(scope, ast.ClassDef):
+        outside = [*scope.decorator_list, *scope.bases, *scope.keywords]
+        return outside, [*scope.type_params, *scope.body]
+    assert isinstance(scope, _COMPREHENSIONS)
+    first, *others = scope.generators
+    results = [scope.key, scope.value] if isinstance(scope, ast.DictComp) else [scope.elt]
+    return [first.iter], [first.target, *first.ifs, *others, *results]
+
+
+def _parameters(scope: ast.AST) -> list[ast.arg]:
+    """Return the parameters of the function or the lambda *scope*."""
+    if not isinstance(scope, _Function | ast.Lambda):
+        return []
+    args = scope.args
+    extra = [arg for arg in (args.vararg, args.kwarg) if arg is not None]
+    return [*args.posonlyargs, *args.args, *args.kwonlyargs, *extra]
+
+
+def _defaults(scope: ast.AST) -> Iterator[tuple[str, ast.expr]]:
+    """Yield each parameter of *scope* that has a default value, with that value."""
+    if not isinstance(scope, _Function | ast.Lambda):
+        return
+    args = scope.args
+    positional = [*args.posonlyargs, *args.args]
+    last = positional[len(positional) - len(args.defaults) :]
+    yield from ((arg.arg, value) for arg, value in zip(last, args.defaults, strict=True))
+    for arg, default in zip(args.kwonlyargs, args.kw_defaults, strict=True):
+        if default is not None:
+            yield arg.arg, default
+
+
 def _bound_names(scope: ast.AST) -> set[str]:
     """Return the names that *scope* binds itself: they hide the same names around it."""
-    bound: set[str] = set()
-    for node in _own_nodes(scope):
+    bound = {arg.arg for arg in _parameters(scope)}
+    for node in _own_nodes(_split(scope)[1]):
         if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
             bound.add(node.id)
-        elif isinstance(node, ast.arg):
-            bound.add(node.arg)
         elif isinstance(node, _NAMED) and node.name:
             bound.add(node.name)
         elif isinstance(node, ast.Import | ast.ImportFrom):
@@ -319,27 +366,55 @@ class _Scanner(ast.NodeVisitor):
     def _names(self, kind: str) -> set[str]:
         return self._known[-1].names[kind]
 
-    def _learn_imports(self, scope: ast.AST) -> None:
-        """Learn the imports of *scope* before its code is read: Python binds them for all of it."""
-        for node in _own_nodes(scope):
+    def _learn_imports(self, parts: list[ast.AST]) -> None:
+        """Learn the imports in *parts* before the code is read: Python binds them for all of it."""
+        for node in _own_nodes(parts):
             if isinstance(node, ast.Import | ast.ImportFrom):
                 for alias in node.names:
                     kind = _import_kind(node, alias)
                     if kind is not None:
                         self._names(kind).add(_local_name(alias, node))
 
+    def _set_to(self, value: ast.expr) -> str | None:
+        """Return what a name stands for after it is set to *value*, or ``None``.
+
+        An op id and a regex function are followed. A list of names, a
+        matcher and a guessing function are not: the read that sets the
+        name is a read of its own.
+        """
+        if self._is_op_id(value):
+            return _OP_ID
+        if isinstance(value, ast.Name) and value.id in self._names(_REGEX):
+            return _REGEX
+        if isinstance(value, ast.Attribute) and value.attr in _REGEX_CALLS:
+            return _REGEX
+        return None
+
     def _visit_names_of(self, node: ast.AST) -> None:
-        """Read *node* with its own names: the names it binds hide the ones around it."""
+        """Read the scope *node*.
+
+        First the parts that Python reads with the names around it. Then
+        its own parts with its own names: the names it binds hide the ones
+        around it, and a default value sets its parameter.
+        """
+        outside, own = _split(node)
+        for part in outside:
+            self.visit(part)
+        set_by_default = [(name, self._set_to(value)) for name, value in _defaults(node)]
         around = next(known for known in reversed(self._known) if not known.of_class)
         bound = _bound_names(node)
         names = {kind: around.names[kind] - bound for kind in _KINDS}
+        for name, kind in set_by_default:
+            if kind is not None:
+                names[kind].add(name)
         self._known.append(_Known(names, isinstance(node, ast.ClassDef)))
-        self._learn_imports(node)
-        self.generic_visit(node)
+        self._learn_imports(own)
+        for part in own:
+            self.visit(part)
         self._known.pop()
 
     def visit_Module(self, node: ast.Module) -> None:
-        self._learn_imports(node)
+        self._learn_imports(list(node.body))
         self.generic_visit(node)
 
     def _expression(self) -> ast.AST:
@@ -453,17 +528,18 @@ class _Scanner(ast.NodeVisitor):
             elif kind == _LIST:
                 self._add(node, NAME_LIST, f"imports {alias.name} from {node.module}", code)
 
-    def _remember_op_id(self, target: ast.expr, value: ast.expr | None) -> None:
-        if value is not None and isinstance(target, ast.Name) and self._is_op_id(value):
-            self._names(_OP_ID).add(target.id)
+    def _remember(self, target: ast.expr, value: ast.expr | None) -> None:
+        kind = None if value is None else self._set_to(value)
+        if kind is not None and isinstance(target, ast.Name):
+            self._names(kind).add(target.id)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
-            self._remember_op_id(target, node.value)
+            self._remember(target, node.value)
         self.generic_visit(node)
 
     def visit_AnnAssign(self, node: ast.AnnAssign) -> None:
-        self._remember_op_id(node.target, node.value)
+        self._remember(node.target, node.value)
         self.generic_visit(node)
 
     def visit_Name(self, node: ast.Name) -> None:

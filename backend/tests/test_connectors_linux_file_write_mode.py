@@ -1578,6 +1578,36 @@ def test_a_write_root_that_is_a_link_is_resolved_like_the_folder_of_the_file(
     assert _content(real_root) == {"app.conf": "new\n"}
 
 
+@pytest.mark.parametrize("path_is", ["a file under the root", "the root itself"])
+def test_a_path_of_a_write_root_that_is_not_there_is_refused_with_its_own_sentence(
+    tmp_path: Path, path_is: str
+) -> None:
+    root = tmp_path / "srv"
+    path = root / "app.conf" if path_is == "a file under the root" else root
+
+    proc = _run(
+        build_file_write_script(
+            str(path),
+            "new\n",
+            backup=True,
+            validate_command="true",
+            write_roots=(str(tmp_path / "etc"), str(root)),
+        )
+    )
+
+    assert proc.returncode == 4
+    assert proc.stdout.splitlines() == ["===MEHO_WRITE_ROOT_NOT_THERE==="]
+    assert not root.exists()
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output(
+            str(path), proc.stdout, proc.returncode, backup=True, validated=True
+        )
+    assert str(raised.value) == (
+        "the write root of the path is not there on the host, so nothing was changed"
+    )
+    assert str(root) not in str(raised.value)
+
+
 def test_a_path_in_a_folder_that_is_not_there_changes_nothing(folder: Path) -> None:
     path = folder / "missing" / "app.conf"
 

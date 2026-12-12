@@ -224,6 +224,32 @@ _FILE_WRITE_LOCK_FILE: str = "/root/.meho-file-write.lock"
 #: refuses the write.
 _FILE_WRITE_LOCK_WAIT_S: int = 5
 
+#: Seconds the ``validate_command`` of ``linux.file.write`` may run. The write
+#: script stops a check that runs longer. MEHO waits 60 seconds for the script
+#: (``run_remote_bash_with_sudo``). The longest script run is the wait for the
+#: lock, this limit, :data:`_FILE_WRITE_CHECK_STOP_WAIT_S`,
+#: :data:`_FILE_WRITE_CHECK_HARD_STOP_WAIT_S` and
+#: :data:`_FILE_WRITE_CHECK_OUTPUT_WAIT_S`: 5 + 40 + 5 + 1 + 1 seconds. That
+#: leaves 8 seconds for the sign-in of sudo, the write, the rollback and the
+#: status line.
+_FILE_WRITE_CHECK_LIMIT_S: int = 40
+
+#: Seconds the processes of a stopped check get to end after the normal stop
+#: signal (``TERM``). The ones that still run then get the hard one (``KILL``).
+_FILE_WRITE_CHECK_STOP_WAIT_S: int = 5
+
+#: Seconds a check that is still there after the hard stop signal gets to end.
+#: Then the script goes on without it.
+_FILE_WRITE_CHECK_HARD_STOP_WAIT_S: int = 1
+
+#: Bytes of the output of the check that the write script keeps and passes on
+#: to its stderr. The script drops the rest while the check writes it.
+_FILE_WRITE_CHECK_OUTPUT_CAP: int = 65536
+
+#: Seconds the script waits for the kept output of a check to be whole, when a
+#: process that the check started still holds the output open.
+_FILE_WRITE_CHECK_OUTPUT_WAIT_S: int = 1
+
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
 #: the rollback-on-validate-failure restores from a known location.
@@ -373,6 +399,8 @@ _FILE_WRITE_OUTSIDE_ROOTS = "===MEHO_WRITE_OUTSIDE_ROOTS==="
 _FILE_WRITE_IS_LOCK_FILE = "===MEHO_WRITE_IS_LOCK_FILE==="
 _FILE_WRITE_KEPT_GONE = "===MEHO_WRITE_KEPT_GONE==="
 _FILE_WRITE_CONTROL_SIGN = "===MEHO_WRITE_CONTROL_SIGN==="
+_FILE_WRITE_ROOT_NOT_THERE = "===MEHO_WRITE_ROOT_NOT_THERE==="
+_FILE_WRITE_CHECK_TIMED_OUT = "===MEHO_WRITE_CHECK_TIMED_OUT==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -503,6 +531,11 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
     name: a ``x`` after the output stops the shell from cutting line ends,
     and only the one line end that ``pwd`` adds is taken off.
 
+    Before the script enters the folder, it compares the path text with the
+    exact name of each of *write_roots*. When the path is such a root, or is
+    under it, and the host has nothing with the name of that root, the write
+    is refused with a sentence of its own.
+
     Before anything is changed, the real folder and the real path of each of
     *write_roots* must hold no control sign (a line break, for example). The
     real folder must be inside one of the roots (each root resolved the same
@@ -512,6 +545,11 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
     q_roots = " ".join(shlex.quote(root) for root in write_roots)
     control = f'case "$got" in *[[:cntrl:]]*) echo "{_FILE_WRITE_CONTROL_SIGN}"; exit 4 ;; esac'
     return [
+        f"for root in {q_roots}; do",
+        '  case "$path/" in "$root"/*)',
+        f'    if [ ! -e "$root" ]; then echo "{_FILE_WRITE_ROOT_NOT_THERE}"; exit 4; fi ;;',
+        "  esac",
+        "done",
         'start="$PWD"',
         'name="$(basename -- "$path")"',
         # Sets got to the real path of folder $1, with every byte of it.
@@ -575,22 +613,185 @@ def _file_write_keep_lines(*, with_check: bool) -> list[str]:
     ]
 
 
-def _file_write_check_lines(validate_command: str) -> list[str]:
+def _file_write_check_output_start_lines() -> list[str]:
+    """Script lines that start the keeper of the output of the check.
+
+    The check writes to a pipe (file descriptor 6). The keeper reads the pipe:
+    it copies the first :data:`_FILE_WRITE_CHECK_OUTPUT_CAP` bytes to a file of
+    its own (``mktemp``), byte by byte, and drops every byte after them. So
+    the file never holds more than that, however much the check or a process
+    that it started writes, and a byte that the keeper has read is in the
+    file at once.
+
+    The keeper is a ``coproc`` in a process group of its own. It holds none of
+    the streams of the script, and not the lock (``9<&-``). Its own output
+    (file descriptor 7) is at its end when the copy is done. Without a file
+    for the keeper, the output of the check is dropped.
+    """
+    return [
+        'keeper_pid=""',
+        'check_out="$(mktemp 2>/dev/null)" || check_out=""',
+        'if [ -n "$check_out" ]; then',
+        (
+            f'  coproc KEEPER {{ dd bs=1 count={_FILE_WRITE_CHECK_OUTPUT_CAP} > "$check_out"; '
+            "exec cat > /dev/null; } 2>/dev/null 9<&-"
+        ),
+        '  keeper_pid="${KEEPER_PID:-}"; to_keeper="${KEEPER[1]:-}"; from_keeper="${KEEPER[0]:-}"',
+        "fi",
+        # bash gives the two ends of a coproc to no subshell, so the script copies them to 6 and 7.
+        'if [ -n "$keeper_pid" ] && [ -n "$to_keeper" ] && [ -n "$from_keeper" ]; then',
+        '  eval "exec 6>&$to_keeper 7<&$from_keeper $to_keeper>&- $from_keeper<&-"',
+        "else",
+        '  keeper_pid=""; exec 6> /dev/null 7< /dev/null',
+        "fi",
+    ]
+
+
+def _file_write_check_output_end_lines() -> list[str]:
+    """Script lines that pass the kept output of the check on to stderr.
+
+    The script first waits until the keeper has copied all the output. That
+    is at once when the check and every process with its output have ended,
+    or when the kept bytes are full. With a process that still holds the
+    output open, the wait ends after :data:`_FILE_WRITE_CHECK_OUTPUT_WAIT_S`
+    seconds. Then the script ends the keeper, so a later write of such a
+    process goes nowhere.
+
+    Output that fills the kept bytes was cut there. A cut can leave the first
+    bytes of a UTF-8 character without its last ones, and the caller reads the
+    output as UTF-8. So the script looks at the last three kept bytes
+    (``od``) and drops such a start of a character. When it cannot look, it
+    passes on nothing of a cut output.
+    """
+    cap = _FILE_WRITE_CHECK_OUTPUT_CAP
+    return [
+        # Sets drop: the number of bytes at the end of the first $1 kept bytes that are the
+        # start of a character without its end. All $1 bytes when the script cannot look.
+        "cut_char() {",
+        '  local byte seen=0 need last=""',
+        '  for byte in $({ head -c "$1" "$check_out" | tail -c 3 | od -An -tx1; } 2>/dev/null); do',
+        '    last="$byte $last"',
+        "  done",
+        '  drop="$1"',
+        '  [ -n "$last" ] || return',
+        "  drop=0",
+        "  for byte in $last; do",
+        "    seen=$((seen + 1))",
+        '    case "$byte" in',
+        # A following byte of a character: its first byte is further back.
+        "      [89ab]?) continue ;;",
+        "      [cd]?) need=2 ;;",
+        "      e?) need=3 ;;",
+        "      f?) need=4 ;;",
+        "      *) need=1 ;;",
+        "    esac",
+        '    [ "$seen" -ge "$need" ] || drop="$seen"',
+        "    return",
+        "  done",
+        "}",
+        f"read -r -t {_FILE_WRITE_CHECK_OUTPUT_WAIT_S} -u 7 part",
+        "exec 7<&-",
+        'if [ -n "$keeper_pid" ]; then',
+        '  kill -- "-$keeper_pid" 2>/dev/null || kill "$keeper_pid" 2>/dev/null',
+        # The size now: the lines below read no byte that comes after it.
+        '  kept="$(wc -c < "$check_out" 2>/dev/null)" || kept=0',
+        f'  [ "$kept" -le {cap} ] || kept={cap}',
+        "  drop=0",
+        f'  [ "$kept" -lt {cap} ] || cut_char "$kept"',
+        # The validator's output goes to stderr, so it never looks like a status line.
+        '  head -c "$((kept - drop))" "$check_out" >&2',
+        "fi",
+        '[ -z "$check_out" ] || rm -f "$check_out"',
+    ]
+
+
+def _file_write_check_run_lines(limit_s: int) -> list[str]:
+    """Script lines that run the check for at most *limit_s* seconds.
+
+    They set ``check_exit``: the exit code of the check, or ``timeout`` when
+    the script stopped the check at its time limit. The check and its timer
+    are two background commands. With job control on (``set -m``), bash gives
+    each of them a process group of its own, so one signal reaches the check
+    and every process in its group.
+
+    The check reads no input (``/dev/null``) and writes to the pipe of the
+    keeper (:func:`_file_write_check_output_start_lines`). So a process that
+    the check leaves running holds none of the three streams of the script,
+    and neither the lock (``9<&-``).
+
+    The timer sleeps for *limit_s* seconds. Then it stops the check: the
+    normal stop signal (``TERM``) for the process group of the check, and
+    after :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds the hard one
+    (``KILL``) for what still runs in that group. A check that is still
+    there then gets :data:`_FILE_WRITE_CHECK_HARD_STOP_WAIT_S` more seconds.
+    Last, the timer sends ``USR1`` to the script. That ends the wait of the
+    script for the check, also when the check itself is still there, so the
+    script goes on to the rollback and ends.
+
+    When the check ends in time, the script stops the timer. A timer that has
+    started to stop the check ignores that, and the result is ``timeout``.
+    The script does not look for a process that left the process group of
+    the check. So the status line of a stopped check always stands for the
+    sentence that the check, or a process that it started, may still run
+    (:data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`).
+    """
+    return [
+        # Signal $1 to the group of the check, or to the check alone when it has no group.
+        (
+            'signal_check() { kill "-$1" -- "-$check_pid" 2>/dev/null '
+            '|| kill "-$1" "$check_pid" 2>/dev/null; }'
+        ),
+        "over_limit=0",
+        "trap 'over_limit=1' USR1",
+        "set -m",
+        *_file_write_check_output_start_lines(),
+        (
+            '(cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") '
+            "< /dev/null >&6 2>&1 6>&- 7<&- 9<&- &"
+        ),
+        "check_pid=$!",
+        "exec 6>&-",
+        "(",
+        f"  sleep {limit_s}",
+        # From here on the timer stops the check, and a stop of the timer does nothing.
+        "  trap '' TERM",
+        "  signal_check TERM",
+        f"  stop_wait_ends=$((SECONDS + {_FILE_WRITE_CHECK_STOP_WAIT_S}))",
+        '  while [ "$SECONDS" -lt "$stop_wait_ends" ] && signal_check 0; do sleep 1; done',
+        "  signal_check KILL",
+        f"  if signal_check 0; then sleep {_FILE_WRITE_CHECK_HARD_STOP_WAIT_S}; fi",
+        '  kill -USR1 "$$"',
+        ") < /dev/null > /dev/null 2>&1 7<&- 9<&- &",
+        "timer_pid=$!",
+        "set +m",
+        'wait "$check_pid" 2>/dev/null',
+        "check_exit=$?",
+        'kill -TERM -- "-$timer_pid" 2>/dev/null || kill -TERM "$timer_pid" 2>/dev/null',
+        'wait "$timer_pid" 2>/dev/null',
+        "timer_exit=$?",
+        'if [ "$over_limit" = 1 ] || [ "$timer_exit" = 0 ]; then check_exit=timeout; fi',
+        *_file_write_check_output_end_lines(),
+    ]
+
+
+def _file_write_check_lines(validate_command: str, limit_s: int) -> list[str]:
     """Script lines that run the check and act on its result.
 
     The check runs in the folder where the script started, with the real path
-    of the file as ``MEHO_FILE``. The rollback and the last step work in the
-    real folder. When one of them fails, ``say_kept`` says when the saved copy
-    is not there.
+    of the file as ``MEHO_FILE``, for at most *limit_s* seconds
+    (:func:`_file_write_check_run_lines`). A check that the script stopped
+    counts as a failed check: the same lines put the old content back, and
+    the last status line says which of the two it was. The rollback and the
+    last step work in the real folder. When one of them fails, ``say_kept``
+    says when the saved copy is not there.
     """
     q_vb64 = shlex.quote(_b64(validate_command))
     return [
         'export MEHO_FILE="$real/$name"',
         f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
         f'say_kept() {{ [ -e "$keep" ] || [ -L "$keep" ] || echo "{_FILE_WRITE_KEPT_GONE}"; }}',
-        # The validator writes to stderr, so its output never looks like a status line.
-        # It does not get the lock (9<&-): a process it leaves running never holds it.
-        'if ! (cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&-; then',
+        *_file_write_check_run_lines(limit_s),
+        'if [ "$check_exit" != 0 ]; then',
         '  if [ -n "$keep" ]; then',
         # -T: the old file goes back to its exact name, never into a folder with that name.
         '    if ! mv -fT "$keep" "$file"; then',
@@ -606,7 +807,8 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
         f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
         "    exit 5",
         "  fi",
-        f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
+        f'  if [ "$check_exit" = timeout ]; then echo "{_FILE_WRITE_CHECK_TIMED_OUT}"',
+        f'  else echo "{_FILE_WRITE_VALIDATE_FAILED}"; fi',
         "  exit 3",
         "fi",
         'if [ -n "$keep" ]; then',
@@ -622,6 +824,33 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
     ]
 
 
+def _file_write_new_content_lines(q_b64: str) -> list[str]:
+    """Script lines that put the new content in place of the file.
+
+    *q_b64* is the content, base64 text that is quoted for the shell. The
+    lines write it to a new file in the real folder and rename that file to
+    the name of the file. A file that is already there keeps its mode and
+    owner.
+    """
+    return [
+        'tmp="$(mktemp "./.meho-write.XXXXXX")" || stop "===MEHO_WRITE_ERR:mktemp===" 2',
+        (
+            f'if ! printf %s {q_b64} | base64 -d > "$tmp"; '
+            'then stop "===MEHO_WRITE_ERR:decode===" 2; fi'
+        ),
+        'chmod 0600 "$tmp"',
+        # Keep the mode and owner of a file that is already there: the rename
+        # would otherwise leave it 0600 root:root and lock out a non-root daemon.
+        'if [ -f "$file" ]; then',
+        (
+            '  owner="$(stat -L -c %u:%g "$file")" && mode="$(stat -L -c %a "$file")" && '
+            'chown "$owner" "$tmp" && chmod "$mode" "$tmp" || stop "===MEHO_WRITE_ERR:mode===" 2'
+        ),
+        "fi",
+        'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
+    ]
+
+
 def build_file_write_script(
     confined_path: str,
     content: str,
@@ -629,6 +858,7 @@ def build_file_write_script(
     backup: bool,
     validate_command: str | None,
     write_roots: tuple[str, ...] | None = None,
+    check_limit_s: int = _FILE_WRITE_CHECK_LIMIT_S,
 ) -> str:
     """Render the root-owned atomic file-write bash script.
 
@@ -644,7 +874,9 @@ def build_file_write_script(
     works on that folder and the file name in it: the new file, the saved
     copy, the rename, the rollback and a removal. A real folder outside
     *write_roots* (default :data:`LINUX_WRITE_ROOTS`) is refused, also when a
-    link inside a write root points there. The folder of the lock file and
+    link inside a write root points there. A path under a write root that is
+    not there on the host is refused with a sentence of its own. The folder
+    of the lock file and
     the lock file itself are refused too. A refused write changes nothing.
     Only a regular file is written: when the name of the file in the real
     folder is a link of any kind, a folder, a device or a socket, the write
@@ -682,6 +914,12 @@ def build_file_write_script(
     can reference it.
     The validator's output goes to stderr: the status lines on stdout come only
     from the script itself.
+
+    The validate command may run for *check_limit_s* seconds (default
+    :data:`_FILE_WRITE_CHECK_LIMIT_S`). The script stops a check that runs
+    longer, with its process group, and then does what it does after a
+    failed validation (:func:`_file_write_check_run_lines`). So the script
+    ends, and the lock is free, a few seconds after that time at the latest.
     """
     roots = LINUX_WRITE_ROOTS if write_roots is None else write_roots
     q_b64 = shlex.quote(_b64(content))
@@ -708,22 +946,9 @@ def build_file_write_script(
         "fi",
     ]
     lines += _file_write_keep_lines(with_check=validate_command is not None)
-    lines += [
-        'tmp="$(mktemp "./.meho-write.XXXXXX")" || stop "===MEHO_WRITE_ERR:mktemp===" 2',
-        f'if ! printf %s {q_b64} | base64 -d > "$tmp"; then stop "===MEHO_WRITE_ERR:decode===" 2; fi',  # noqa: E501
-        'chmod 0600 "$tmp"',
-        # Keep the mode and owner of a file that is already there: the rename
-        # would otherwise leave it 0600 root:root and lock out a non-root daemon.
-        'if [ -f "$file" ]; then',
-        (
-            '  owner="$(stat -L -c %u:%g "$file")" && mode="$(stat -L -c %a "$file")" && '
-            'chown "$owner" "$tmp" && chmod "$mode" "$tmp" || stop "===MEHO_WRITE_ERR:mode===" 2'
-        ),
-        "fi",
-        'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
-    ]
+    lines += _file_write_new_content_lines(q_b64)
     if validate_command is not None:
-        lines += _file_write_check_lines(validate_command)
+        lines += _file_write_check_lines(validate_command, check_limit_s)
     lines.append(f'echo "{_FILE_WRITE_OK}"')
     return "\n".join(lines) + "\n"
 
@@ -736,6 +961,10 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     (
         _FILE_WRITE_OUTSIDE_ROOTS,
         "a link in the path leads to a folder outside the write roots, so nothing was changed",
+    ),
+    (
+        _FILE_WRITE_ROOT_NOT_THERE,
+        "the write root of the path is not there on the host, so nothing was changed",
     ),
     (
         _FILE_WRITE_IS_LOCK_FILE,
@@ -837,6 +1066,17 @@ def _file_write_sentence(template: str, lines: list[str]) -> str:
     return template.format(kept=kept)
 
 
+#: The ``error`` of the answer after a check that the script stopped at its
+#: time limit: a fixed sentence with no path and no text from the host. The
+#: script does not look for a process that left the process group of the
+#: check, so the sentence always says that one may still run.
+_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE: str = (
+    f"the check (validate_command) did not end within its time limit of "
+    f"{_FILE_WRITE_CHECK_LIMIT_S} seconds, so MEHO sent it the stop signals and put the old "
+    "content back (a new file is removed); the check, or a process that it started, may "
+    "still run on the host"
+)
+
 #: The next step for the caller, by status line. Each one is a fixed sentence
 #: of MEHO, like the messages above.
 _FILE_WRITE_REMEDIATIONS: dict[str, str] = {
@@ -856,7 +1096,10 @@ def parse_file_write_output(
 
     Returns ``{written, path, backup_path, validated, rolled_back}``. The
     ``===MEHO_WRITE_VALIDATE_FAILED===`` marker (exit 3) means the write was
-    rolled back: the old content is back in place, or the new file is removed;
+    rolled back: the old content is back in place, or the new file is removed.
+    ``===MEHO_WRITE_CHECK_TIMED_OUT===`` (exit 3) means the same after a check
+    that the script stopped at its time limit, and the answer also has the
+    fixed ``error`` sentence :data:`_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE`;
     ``===MEHO_WRITE_OK===`` means the write landed (and validated, when a
     validate command was supplied).
     Each status is a whole stdout line. ``backup_path`` names the backup only
@@ -866,7 +1109,8 @@ def parse_file_write_output(
     new file that could not be removed, a backup that could not be put in its
     place, a kept copy that could not be removed, a host without ``flock``, a
     lock file that could not be opened, a write that found another write
-    running, a real folder outside the write roots, a real path with a control
+    running, a real folder outside the write roots, a write root that is not
+    there on the host, a real path with a control
     sign and a path that leads to the lock file raise
     :class:`LinuxWriteOwnMessageError` with a fixed sentence
     (:data:`_FILE_WRITE_OWN_MESSAGES`). It holds no path of the call and no
@@ -883,14 +1127,18 @@ def parse_file_write_output(
             )
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
-    if _FILE_WRITE_VALIDATE_FAILED in status:
-        return {
+    timed_out = _FILE_WRITE_CHECK_TIMED_OUT in status
+    if timed_out or _FILE_WRITE_VALIDATE_FAILED in status:
+        rolled_back: dict[str, Any] = {
             "written": False,
             "path": confined_path,
             "backup_path": None,
             "validated": False,
             "rolled_back": True,
         }
+        if timed_out:
+            rolled_back["error"] = _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+        return rolled_back
     if _FILE_WRITE_OK in status and exit_status in (0, None):
         return {
             "written": True,
@@ -1760,12 +2008,19 @@ _FILE_WRITE_OP = LinuxOp(
         "a path outside every root, or one using traversal, is rejected before "
         "any SSH command runs. A path that is a link, a folder or another thing "
         "that is not a regular file is refused, and nothing changes. One "
-        "linux.file.write runs per host at a time: a second one is refused while "
-        "one runs, and nothing changes. Flow: back up the existing file (unless "
+        "linux.file.write runs per host at a time: a second one waits up to "
+        f"{_FILE_WRITE_LOCK_WAIT_S} seconds for the lock of the host, and is refused "
+        "only if the lock is still held then, and nothing changes. "
+        "Flow: back up the existing file (unless "
         "backup=false), write the new content atomically (umask 077, temp + "
         "rename) as root, then -- if validate_command is set -- run it and put "
         "the old content back when it fails, also with backup=false, so a bad "
         "config never stays live. "
+        f"validate_command may run for {_FILE_WRITE_CHECK_LIMIT_S} seconds: MEHO sends "
+        "the stop signals to a check that runs longer and to its process group, puts the "
+        "old content back as after a failed check, and the answer has an error sentence "
+        "that says so, and that the check, or a process that it started, may still run on "
+        "the host. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "
@@ -1776,9 +2031,12 @@ _FILE_WRITE_OP = LinuxOp(
         "rollback. A backup that cannot be made before the write is an error "
         "and the file is not changed. When the saved copy cannot be put in its "
         "place after a passed check, the new content stays and the call is an "
-        "error that says where the old content is. "
+        "error that says that a file whose name starts with "
+        f"{_KEEP_PREFIX} holds the old content in the folder where the write "
+        "started (the error gives only this start of the name), or that this "
+        "saved copy is gone. "
         "When validate fails and the old content cannot be put back, the call "
-        "is an error that says where the old content is. The content is never "
+        "is an error that says the same about the saved copy. The content is never "
         "echoed."
     ),
     parameter_schema={

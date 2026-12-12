@@ -713,6 +713,37 @@ without a `validate_command`.
   and the file is not changed.
 - The `validate_command` does not get the lock. A process that it leaves
   running does not hold it.
+- A `validate_command` may run for 40 seconds. The script stops a check that
+  runs longer: it sends the normal stop signal to the process group of the
+  check, and 5 seconds later the hard one to what still runs in that group.
+  Then it puts the old content back as after a failed check, and the answer
+  has `rolled_back: true` and an `error` sentence.
+- That `error` sentence always says three things: the check did not end
+  within its time limit, the old content is back, and the check, or a
+  process that it started, may still run on the host. The script does not
+  look for a process that left the process group of the check, so it never
+  says that every process has ended.
+- The script waits for the check only as long as its timer works. When the
+  timer has sent both stop signals and the check is still there 1 second
+  later, the script puts the old content back and ends. So the lock of the
+  host is free then.
+- The check reads no input, and it writes to a pipe of the script. A reader
+  of the script keeps the first 65536 bytes in a temporary file and drops
+  every byte after them while it is written. So that file never holds more
+  than 65536 bytes, however much the check or a process that it started
+  writes. The reader copies byte by byte (`dd`), so each byte it has read is
+  in the file at once.
+- When the check is over, the script passes the kept bytes on to its stderr
+  and removes the file. When a process that the check started still holds
+  the output open, the script waits 1 second for more output and then goes
+  on. It ends the reader, so a later write of such a process goes nowhere.
+  A process that the check leaves running holds none of the streams of the
+  script, and MEHO gets the answer of the script while such a process still
+  runs.
+- MEHO reads the output as UTF-8. Output that fills the 65536 bytes was cut
+  there, and a cut can leave the first bytes of a character without its last
+  ones. The script drops such a start of a character (it looks at the last
+  three kept bytes with `od`), so the cut leaves whole characters.
 - MEHO keeps its own `linux.file.write` calls apart.
 
 **The real folder of the file.** Right after the script has the lock, it
@@ -733,6 +764,9 @@ changed or removed.
   refused with a fixed sentence, also when a link inside a write root points
   there. Nothing is changed. The check of the path text in MEHO, before any
   SSH command, stays as it is.
+- A path under a write root that is not there on the host is refused with a
+  fixed sentence of its own: the write root is not there, and nothing was
+  changed.
 - A path that leads to the lock file, or to a file in the folder of the lock
   file, is refused with a fixed sentence. Nothing is changed, and the lock
   file stays the same file.

@@ -1,0 +1,5 @@
+## Note
+The `validate_command` of `linux.file.write` may run for 40 seconds. The write stops a check that runs longer: it sends the normal stop signal to the process group of the check, and 5 seconds later the hard one to what still runs in that group. It then puts the old content back as after a failed check (a new file is removed). The answer says `written: false` and `rolled_back: true`, and its `error` is the sentence "the check (validate_command) did not end within its time limit of 40 seconds, so MEHO sent it the stop signals and put the old content back (a new file is removed); the check, or a process that it started, may still run on the host". The write keeps the first 65536 bytes of the output of the check and drops the rest. A write to a path under a write root that is not there on the host is an error with the sentence "the write root of the path is not there on the host, so nothing was changed".
+
+## Action
+Give `linux.file.write` a `validate_command` that ends within 40 seconds.

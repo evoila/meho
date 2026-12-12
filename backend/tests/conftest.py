@@ -44,7 +44,7 @@ import shutil
 import sys
 import time
 import warnings
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -1107,9 +1107,12 @@ def _restore_tables(module: ModuleType, saved: list[tuple[str, _Table, _Table]])
         setattr(module, name, table)
 
 
-@pytest.fixture(autouse=True)
-def _isolate_global_registries() -> Iterator[None]:
+def isolate_global_registries() -> Generator[None]:
     """Snapshot/restore every process-global registry around each test.
+
+    The body of the autouse fixture :func:`_isolate_global_registries`,
+    as a plain generator: ``next`` saves, the next ``next`` puts back. A
+    test that checks the save and the restore drives it directly.
 
     The backplane keeps mutable module-level registries that the app
     lifespan and ``@register_*`` decorators populate:
@@ -1221,6 +1224,12 @@ def _isolate_global_registries() -> Iterator[None]:
         safety_floors_reg._FLOORS.clear()
         safety_floors_reg._FLOORS.update(ingest_safety_floors)
         set_default_reducer(default_reducer)
+
+
+@pytest.fixture(autouse=True)
+def _isolate_global_registries() -> Iterator[None]:
+    """Snapshot/restore every process-global registry (:func:`isolate_global_registries`)."""
+    yield from isolate_global_registries()
 
 
 @pytest.fixture(autouse=True)

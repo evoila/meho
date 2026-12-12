@@ -172,9 +172,8 @@ def _bff_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     reset_engine_for_testing()
 
 
-@pytest.fixture(autouse=True)
-def _no_valkey_for_the_stream_wait(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stream's wake-up call fails at once, with no name lookup.
+class _DownValkey:
+    """The Valkey client of the stream tests: its wake-up call fails at once, with no name lookup.
 
     A stream of these tests lives for one second. Its wait for new rows
     first asks Valkey for the newest stream entry. With the made-up Valkey
@@ -183,13 +182,10 @@ def _no_valkey_for_the_stream_wait(monkeypatch: pytest.MonkeyPatch) -> None:
     lookup of more than one second ends the stream with nothing sent. The
     stand-in fails like a Valkey that is down, without the network, so the
     stream goes on to read the archive at once and waits by polling, as it
-    does when the lookup fails.
+    does when the lookup fails. Only :func:`_stream_text` uses it.
     """
 
-    class _DownValkey:
-        xrevrange = AsyncMock(side_effect=RedisConnectionError("no Valkey in this test"))
-
-    monkeypatch.setattr(archive_reader, "get_broadcast_client", lambda: _DownValkey())
+    xrevrange = AsyncMock(side_effect=RedisConnectionError("no Valkey in this test"))
 
 
 def _build_app() -> FastAPI:
@@ -703,24 +699,8 @@ class TestLivePreload:
         assert decode_watch_checkpoint(since, _TENANT_A) == newest_seq
 
         _seed(_TENANT_A, activity="stored after the preload")
-        reader = Operator(
-            sub="op-test",
-            raw_jwt="<test-raw-jwt>",
-            tenant_id=_TENANT_A,
-            tenant_role=TenantRole.OPERATOR,
-        )
 
-        async def _collect() -> list[str]:
-            frames = announcement_feed_frames(
-                reader,
-                start=resolve_feed_start(reader, None, since),
-                flt=AnnouncementFilter(),
-                surface="ui",
-                liveness=StreamLiveness(ends_at=time.monotonic() + 1.0),
-            )
-            return [frame async for frame in frames]
-
-        sent = "".join(asyncio.run(_collect()))
+        sent = _stream_text(since, AnnouncementFilter())
         assert "stored after the preload" in sent
         assert "newest preloaded row" not in sent
 
@@ -953,7 +933,8 @@ def _stream_text(since: str | None, flt: AnnouncementFilter) -> str:
         )
         return [frame async for frame in frames]
 
-    return "".join(asyncio.run(_collect()))
+    with patch.object(archive_reader, "get_broadcast_client", _DownValkey):
+        return "".join(asyncio.run(_collect()))
 
 
 def test_the_stream_sends_a_stored_row_with_no_name_lookup(

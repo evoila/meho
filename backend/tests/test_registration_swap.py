@@ -89,6 +89,22 @@ def test_a_module_loaded_during_the_swap_holds_the_real_helpers_after_it(
     assert module.register_composite_operation is real_composite
 
 
+def test_one_stand_in_for_both_helpers_gives_each_name_its_own_helper_back(
+    late_module: str,
+) -> None:
+    """The same stand-in for both helpers; each name holds its own real helper after the swap."""
+    real_typed, real_composite = _real_helpers()
+
+    with registration_helpers_swapped(_typed_stand_in, _typed_stand_in):
+        module = importlib.import_module(late_module)
+        assert module.register_typed_operation is _typed_stand_in
+        assert module.register_composite_operation is _typed_stand_in
+
+    assert module.register_typed_operation is real_typed
+    assert module.register_composite_operation is real_composite
+    assert _real_helpers() == (real_typed, real_composite)
+
+
 def test_a_module_loaded_ahead_of_the_swap_holds_the_stand_ins_only_during_it() -> None:
     real_typed, real_composite = _real_helpers()
 

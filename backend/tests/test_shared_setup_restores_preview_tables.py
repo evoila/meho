@@ -17,8 +17,8 @@ fixture's own teardown.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator
-from typing import Any, cast
+from collections.abc import Generator
+from typing import Any
 
 import pytest
 
@@ -37,13 +37,9 @@ def _table_names() -> list[str]:
     )
 
 
-def _drive_the_fixture() -> Iterator[None]:
+def _drive_the_fixture() -> Generator[None]:
     """The generator of the autouse fixture: ``next`` saves, the next ``next`` puts back."""
-    fixture = cast(
-        "Callable[[], Iterator[None]]",
-        conftest._isolate_global_registries.__wrapped__,  # type: ignore[attr-defined]
-    )
-    return fixture()
+    return conftest.isolate_global_registries()
 
 
 def _copy_of(value: Any) -> Any:
@@ -178,6 +174,6 @@ def test_the_tables_are_put_back_after_a_test_that_fails() -> None:
 
     # pytest throws the error of a failed test into the fixture.
     with pytest.raises(RuntimeError, match="the test failed"):
-        cast("Any", fixture).throw(RuntimeError("the test failed"))
+        fixture.throw(RuntimeError("the test failed"))
 
     assert set(_preview._BLAST_RADIUS_PREVIEWS) == marks_before

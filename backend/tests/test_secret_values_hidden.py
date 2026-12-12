@@ -318,9 +318,6 @@ _ODD_VERSION = "made-up-" + "version-text"
         {"data": None, "version": 3, "password": _PASSWORD},
         {"data": None},
         {"data": None, "note": _ODD_VERSION},
-        {"data": {"password": _PASSWORD}, "version": _ODD_VERSION},
-        {"data": {"password": _PASSWORD}, "version": True},
-        {"data": {}, "version": _ODD_VERSION},
     ],
     ids=[
         "null-data-text-version",
@@ -332,16 +329,15 @@ _ODD_VERSION = "made-up-" + "version-text"
         "null-data-secret-named-field",
         "null-data-no-version",
         "null-data-other-field-no-version",
-        "data-text-version",
-        "data-boolean-version",
-        "empty-data-text-version",
     ],
 )
-def test_kv_read_outside_the_two_kept_shapes_is_hidden_whole(answer: dict[str, Any]) -> None:
-    """``version`` is shown only as a whole number or null, and ``data: null`` only with it alone.
+def test_kv_read_with_no_data_outside_the_exact_shape_is_hidden_whole(
+    answer: dict[str, Any],
+) -> None:
+    """``data: null`` stays only next to a ``version`` that is a whole number or null, alone.
 
-    Every leaf of any other answer is the placeholder: no version, no text
-    and no ``null`` of the answer is left.
+    Every leaf of any other answer with ``data: null`` is the placeholder:
+    no version, no text and no ``null`` of the answer is left.
     """
     shown = hide_secret_values("vault.kv.read", answer)
 
@@ -354,6 +350,37 @@ def test_kv_read_outside_the_two_kept_shapes_is_hidden_whole(answer: dict[str, A
     assert _ODD_VERSION not in str(stored)
     assert _PASSWORD not in str(stored)
     assert all(str(leaf).startswith(_FINGERPRINT) for leaf in _leaves(stored))
+
+
+#: A made-up key and value inside a field of a secret.
+_INNER_KEY = "made-up-" + "inner-key"
+_INNER_VALUE = "made-up-" + "inner-value"
+
+
+@pytest.mark.parametrize("version", [3, _ODD_VERSION], ids=["number", "text"])
+def test_kv_read_hides_a_map_under_data_as_one_value(version: Any) -> None:
+    """A field under ``data`` that holds a map is one hidden value: no key inside it is left."""
+    answer = {"data": {"accounts": {_INNER_KEY: _INNER_VALUE}}, "version": version}
+    shown = hide_secret_values("vault.kv.read", answer)
+
+    assert set(shown) == {"data", "version"}
+    assert shown["data"] == {"accounts": _HIDDEN}
+    stored = fingerprint_hidden_values(answer, shown)
+    assert set(stored["data"]) == {"accounts"}
+    assert str(stored["data"]["accounts"]).startswith(_FINGERPRINT)
+    for copy in (shown, stored):
+        assert _INNER_KEY not in str(copy)
+        assert _INNER_VALUE not in str(copy)
+
+
+@pytest.mark.parametrize("version", [3, _ODD_VERSION], ids=["number", "text"])
+def test_kv_read_of_a_secret_with_no_field_has_no_hidden_value(version: Any) -> None:
+    """``data: {}`` holds no field: nothing is hidden, and no fingerprint is stored."""
+    answer: dict[str, Any] = {"data": {}, "version": version}
+    shown = hide_secret_values("vault.kv.read", answer)
+
+    assert shown["data"] == {}
+    assert fingerprinted_paths(fingerprint_hidden_values(answer, shown)) == frozenset()
 
 
 def _leaves(node: Any) -> set[Any]:
@@ -572,6 +599,31 @@ async def test_kv_read_with_no_data_and_a_text_version_is_hidden_whole(
     assert set(row.raw_payload) == {"data", "version"}
     assert all(value.startswith(_FINGERPRINT) for value in row.raw_payload.values())
     assert _ODD_VERSION not in f"{row.raw_payload} {row.payload}"
+
+
+async def _map_under_data_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Module-level ``vault.kv.read`` stand-in: a field that holds a map, and a text version."""
+    return {"data": {"accounts": {_INNER_KEY: _INNER_VALUE}}, "version": _ODD_VERSION}
+
+
+async def test_kv_read_with_a_map_under_data_shows_and_stores_no_key_inside_it(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """The caller and the audit row get the name ``accounts`` and one hidden value for it."""
+    await _register("vault.kv.read", _map_under_data_handler, stub_embedding_service)
+
+    result = await _read(_operator(PrincipalKind.AGENT), reveal=False)
+
+    assert result.status == "ok", result.error
+    assert result.result["data"] == {"accounts": _HIDDEN}
+    (row,) = await _audit_rows("vault.kv.read")
+    assert set(row.raw_payload["data"]) == {"accounts"}
+    assert row.raw_payload["data"]["accounts"].startswith(_FINGERPRINT)
+    for copy in (result.model_dump_json(), f"{row.raw_payload} {row.payload}"):
+        assert _INNER_KEY not in copy
+        assert _INNER_VALUE not in copy
 
 
 #: Every kind of login outside the web console: (kind, in a hosted agent run).

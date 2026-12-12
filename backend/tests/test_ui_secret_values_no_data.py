@@ -4,10 +4,11 @@
 """The value page for an approved Vault read that has no data.
 
 A deleted Vault version answers with ``data: null`` and its version
-number. An empty secret answers with ``data: {}``. Neither holds a secret
-value. So the value page shows no field of the result and the sentence
-for "no value", and the one ``secret_value.web_console`` audit row of the
-try says ``failed`` / ``no_value``.
+number. An empty secret answers with ``data: {}``, whatever is in
+``version``. Neither holds a secret value. So the value page shows no
+field of the result and the sentence for "no value", and the one
+``secret_value.web_console`` audit row of the try says ``failed`` /
+``no_value``.
 
 The read runs through the real fetch of the approved request and the real
 dispatcher. Only the handler of ``vault.kv.read`` is a stand-in.
@@ -64,8 +65,17 @@ async def _no_data_and_a_text_version(
     return {"data": None, "version": _ODD_VERSION}
 
 
+async def _empty_secret_and_a_text_version(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> Any:
+    """A secret with no field, and a text where the version belongs."""
+    return {"data": {}, "version": _ODD_VERSION}
+
+
 _NO_DATA_READS = pytest.mark.parametrize(
-    "handler", [_deleted_version, _empty_secret], ids=["deleted-version", "empty-secret"]
+    "handler",
+    [_deleted_version, _empty_secret, _empty_secret_and_a_text_version],
+    ids=["deleted-version", "empty-secret", "empty-secret-text-version"],
 )
 
 
@@ -137,7 +147,13 @@ def test_a_vault_read_with_no_data_shows_no_field_and_the_row_says_no_value(hand
     assert _NO_VALUE_SENTENCE in answer.text
     assert "data-secret-value-refused" in answer.text
     # No part of the Vault view: no key row, no version, no "shown once" line.
-    for part in ("data-vault-secret", "data-vault-version", "version 3", "showed this value once"):
+    for part in (
+        "data-vault-secret",
+        "data-vault-version",
+        "version 3",
+        _ODD_VERSION,
+        "showed this value once",
+    ):
         assert part not in answer.text
     assert "[REDACTED" not in answer.text
     assert _says_no_store(answer)
@@ -218,10 +234,13 @@ def test_a_vault_read_with_data_still_shows_the_value_and_a_released_row() -> No
         ({"data": None, "version": _ODD_VERSION}, ["data", "version"]),
         ({"data": None, "version": True}, ["data", "version"]),
         ({"data": None, "version": 3, "note": "x"}, ["data", "note", "version"]),
+        # ``data`` with fields: each field directly under ``data`` counts once.
+        ({"data": {"password": SECRET_VALUE}, "version": _ODD_VERSION}, ["data.password"]),
         (
-            {"data": {"password": SECRET_VALUE}, "version": _ODD_VERSION},
-            ["data.password", "version"],
+            {"data": {"accounts": {"name": SECRET_VALUE}}, "version": _ODD_VERSION},
+            ["data.accounts"],
         ),
+        ({"data": {}, "version": _ODD_VERSION}, []),
     ],
     ids=[
         "deleted-version",
@@ -233,6 +252,8 @@ def test_a_vault_read_with_data_still_shows_the_value_and_a_released_row() -> No
         "null-data-boolean-version",
         "null-data-one-more-field",
         "data-text-version",
+        "data-map-field-text-version",
+        "empty-secret-text-version",
     ],
 )
 def test_the_fields_with_a_value_of_a_vault_read(result: Any, names: list[str]) -> None:

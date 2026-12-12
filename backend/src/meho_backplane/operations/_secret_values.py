@@ -114,33 +114,35 @@ def _hide_all(node: Any) -> Any:
 
 
 def _is_kv_version(value: Any) -> bool:
-    """True for a ``version`` that may be shown: a whole number or ``null``."""
+    """True for the ``version`` of a deleted version: a whole number or ``null``."""
     return value is None or (isinstance(value, int) and not isinstance(value, bool))
 
 
 def _hide_kv_data(answer: Any, raw: Any) -> Any:
     """``vault.kv.read``: keep the key names under ``data``, hide every value.
 
-    ``version`` stays when it is a whole number or ``null``. The other
-    fields next to ``data`` keep the name rule. A deleted version answers
-    with ``data: null``: it has no value to hide. Its answer stays as it is
-    only in its exact shape, ``data: null`` and ``version`` and no other
-    field. Every other answer is hidden whole.
+    The other fields (``version``) carry no secret and stay. An answer of
+    another shape is hidden whole.
+
+    A deleted version answers with ``data: null`` and its version number:
+    it has no value to hide. This answer stays as it is, only in its exact
+    shape: the two fields ``data`` and ``version`` and no other, ``data``
+    is ``null``, and ``version`` is a whole number or ``null``.
     """
     del raw
-    if not isinstance(answer, Mapping) or "data" not in answer:
-        return _hide_all(answer)
-    data = answer["data"]
-    if not _is_kv_version(answer.get("version")):
-        return _hide_all(answer)
-    if data is None and set(answer) == {"data", "version"}:
+    if (
+        isinstance(answer, Mapping)
+        and set(answer) == {"data", "version"}
+        and answer["data"] is None
+        and _is_kv_version(answer["version"])
+    ):
         return {"data": None, "version": answer["version"]}
-    if not isinstance(data, Mapping):
+    if not isinstance(answer, Mapping) or not isinstance(answer.get("data"), Mapping):
         return _hide_all(answer)
     shown, _ = scrub_secret_named_values(
         {key: value for key, value in answer.items() if key != "data"}, hide_numbers=True
     )
-    shown["data"] = {str(key): SECRET_VALUE_PLACEHOLDER for key in data}
+    shown["data"] = {str(key): SECRET_VALUE_PLACEHOLDER for key in answer["data"]}
     return shown
 
 

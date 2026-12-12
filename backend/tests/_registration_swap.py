@@ -10,16 +10,15 @@ their import and inside the registrar, so the swap covers every loaded
 module.
 
 A registrar can load a module for the first time while the swap is on. That
-module takes the stand-in at its import. So the end of the swap also looks
-at every module that was loaded since the swap began, and binds the real
-helper wherever such a module holds a stand-in. A stand-in that stays bound
-in one module would make that module register nothing for the rest of the
-test process.
+module takes the stand-in at its import, under any name (the connector kit
+binds ``register_typed_operation`` as ``_register_typed_operation``). A
+stand-in that stays bound would make that module register nothing for the
+rest of the test process.
 
-Each name gets back the helper it held: a module loaded ahead of the swap
-gets the object of its name from the start, and a module loaded during it
-gets the helper of the same name. So one stand-in may stand for both
-helpers.
+So each helper gets its own temporary function for the time of the swap,
+also when both helpers call the same stand-in. At the end, every name in
+every loaded module that holds one of the two temporary functions gets the
+real helper that function stands for, whatever the name is.
 """
 
 from __future__ import annotations
@@ -39,34 +38,32 @@ _HELPER_NAMES = ("register_typed_operation", "register_composite_operation")
 def registration_helpers_swapped(
     typed_stand_in: Callable[..., Any], composite_stand_in: Callable[..., Any]
 ) -> Iterator[None]:
-    """Bind the stand-ins in every loaded module; at the end, bind the real helpers again."""
+    """Bind a temporary function per helper in every loaded module; at the end, the real ones."""
     real = {name: getattr(typed_register, name) for name in _HELPER_NAMES}
-    stand_ins = {
+    calls = {
         "register_typed_operation": typed_stand_in,
         "register_composite_operation": composite_stand_in,
     }
-    loaded_at_the_start = list(sys.modules.values())
-    bound = _bind(loaded_at_the_start, {real[name]: stand_ins[name] for name in _HELPER_NAMES})
+    temporary = {name: _standing_in_for(name, calls[name]) for name in _HELPER_NAMES}
+    _bind(list(sys.modules.values()), {real[name]: temporary[name] for name in _HELPER_NAMES})
     try:
         yield
     finally:
-        for module, name, held in bound:
-            setattr(module, name, held)
-        seen = {id(module) for module in loaded_at_the_start}
-        loaded_since = [module for module in list(sys.modules.values()) if id(module) not in seen]
-        for module in loaded_since:
-            for name in _HELPER_NAMES:
-                if getattr(module, name, None) is stand_ins[name]:
-                    setattr(module, name, real[name])
+        _bind(list(sys.modules.values()), {temporary[name]: real[name] for name in _HELPER_NAMES})
 
 
-def _bind(modules: Iterable[Any], swaps: Mapping[Any, Any]) -> list[tuple[Any, str, Any]]:
-    """In *modules*, bind each name that holds a key of *swaps* to its value.
+def _standing_in_for(helper_name: str, stand_in: Callable[..., Any]) -> Callable[..., Any]:
+    """A new function, named *helper_name*, that calls *stand_in*; one per helper and swap."""
 
-    Returns each changed place with the object it held: the module, the name
-    and that object.
-    """
-    changed: list[tuple[Any, str, Any]] = []
+    def temporary(*args: Any, **kwargs: Any) -> Any:
+        return stand_in(*args, **kwargs)
+
+    temporary.__name__ = temporary.__qualname__ = helper_name
+    return temporary
+
+
+def _bind(modules: Iterable[Any], swaps: Mapping[Any, Any]) -> None:
+    """In *modules*, bind each name that holds a key of *swaps* to its value."""
     for module in modules:
         names = getattr(module, "__dict__", None)
         if not isinstance(names, dict):
@@ -75,5 +72,3 @@ def _bind(modules: Iterable[Any], swaps: Mapping[Any, Any]) -> list[tuple[Any, s
             for old, new in swaps.items():
                 if current is old:
                     setattr(module, name, new)
-                    changed.append((module, name, old))
-    return changed

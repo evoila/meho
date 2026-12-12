@@ -184,9 +184,8 @@ def _area(reads: dict[str, dict[str, tuple[str, ...]]], reason: str) -> tuple[St
 _QUEUE: Final = "operations/approval_queue.py"
 _REVIEW: Final = "operations/ingest/service.py"
 _CONFIRM_WITH_THE_PAGES: Final = (
-    "Who confirms a group of a tenant import. It moves together with the role "
-    "checks of the console review pages (the sixth pull request of the Task): "
-    "the page checks the role group itself before and after this check."
+    "the sixth pull request of the Task (web console pages): planning decided on the "
+    "Task that the confirm checks move with the console review pages."
 )
 _TOOLSET: Final = "agent/toolset.py"
 

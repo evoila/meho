@@ -1343,7 +1343,7 @@ in `all_tools_for` (`mcp/registry.py`) and re-checked at `tools/call` in
 
    A guard test reads every module of `backend/src` and fails when code
    reads `tenant_role` and not the helper
-   (`tests/test_role_checks_read_the_helper.py`). The reads that stay
+   (`tests/cross/test_role_checks_read_the_helper.py`). The reads that stay
    are in its list, each with its reason.
 
    Two fields name the role of the caller. `operator_role` of the tenant

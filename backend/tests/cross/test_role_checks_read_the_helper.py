@@ -439,7 +439,7 @@ def failure_text(reads: list[RoleRead]) -> str:
     return (
         f"Code reads the role group (.{FIELD}) and not the helper. Read "
         f"operator.{_HELPER_NAME} (see the top of "
-        "tests/test_role_checks_read_the_helper.py):\n" + "\n".join(lines)
+        "tests/cross/test_role_checks_read_the_helper.py):\n" + "\n".join(lines)
     )
 
 

@@ -1451,7 +1451,7 @@ model, or resume endpoint):
      (`operations/ingest/service.py`), and `targets.probe` and
      `targets.remove`. A guard test fails when new code reads the role
      group for a decision
-     (`tests/test_role_checks_read_the_helper.py`). So the role
+     (`tests/cross/test_role_checks_read_the_helper.py`). So the role
      floor of `targets.register` refuses no platform admin who asks, also
      one in a tenant's Operator or Readers group. The usual approval
      policy then decides whether the call runs at once or waits: over

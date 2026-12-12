@@ -561,7 +561,7 @@ class Operator(BaseModel):
         ``targets.probe`` and ``targets.remove``) all read it. A person's
         own request still follows the approve rule for one's own request.
         A guard test names every other read of :attr:`tenant_role`
-        (``tests/test_role_checks_read_the_helper.py``).
+        (``tests/cross/test_role_checks_read_the_helper.py``).
         """
         if self.platform_admin and self.tenant_chosen and is_human_principal(self):
             return TenantRole.TENANT_ADMIN

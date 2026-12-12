@@ -23,7 +23,7 @@ case can name the one expression it is for:
 * in every other place the read itself, with the fields read from it
   (``x.tenant_role.value``).
 
-``tests/test_role_checks_read_the_helper.py`` runs it over every module of
+``tests/cross/test_role_checks_read_the_helper.py`` runs it over every module of
 ``backend/src``.
 """
 

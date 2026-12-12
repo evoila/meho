@@ -1442,7 +1442,16 @@ model, or resume endpoint):
      floor of an operation for the person who asks for it
      (`asker_floor_denial` in `operations/role_floors.py`), and the role
      checks of the MCP door (`mcp/registry.py`, `mcp/handlers.py`,
-     `operations/reader_call.py`; see `mcp.md`). So the role
+     `operations/reader_call.py`; see `mcp.md`), and the role checks of
+     the shared code behind the doors: the memory scopes
+     (`memory/rbac.py`), the session store (`session_store/rights.py`),
+     the previews that read the live system, the stop of a run, the
+     scores of the search for operations, the read of a built-in
+     connector in the connector review
+     (`operations/ingest/service.py`), and `targets.probe` and
+     `targets.remove`. A guard test fails when new code reads the role
+     group for a decision
+     (`tests/cross/test_role_checks_read_the_helper.py`). So the role
      floor of `targets.register` refuses no platform admin who asks, also
      one in a tenant's Operator or Readers group. The usual approval
      policy then decides whether the call runs at once or waits: over

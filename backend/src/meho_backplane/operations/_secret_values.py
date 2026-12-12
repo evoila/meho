@@ -122,8 +122,10 @@ def _hide_kv_data(answer: Any, raw: Any) -> Any:
     """``vault.kv.read``: keep the key names under ``data``, hide every value.
 
     ``version`` stays when it is a whole number or ``null``; any other
-    ``version`` is hidden like a value under ``data``. The other fields
-    carry no secret and stay. An answer of another shape is hidden whole.
+    ``version`` is hidden like a value under ``data``, as one value: no key
+    and no item of it is left. The other fields carry no secret and stay.
+    An answer of another shape is hidden whole, with the same rule for
+    ``version``.
 
     A deleted version answers with ``data: null`` and its version number:
     it has no value to hide. This answer stays as it is, only in its exact
@@ -138,12 +140,15 @@ def _hide_kv_data(answer: Any, raw: Any) -> Any:
         and _is_kv_version(answer["version"])
     ):
         return {"data": None, "version": answer["version"]}
-    if not isinstance(answer, Mapping) or not isinstance(answer.get("data"), Mapping):
+    if not isinstance(answer, Mapping):
         return _hide_all(answer)
-    shown, _ = scrub_secret_named_values(
-        {key: value for key, value in answer.items() if key != "data"}, hide_numbers=True
-    )
-    shown["data"] = {str(key): SECRET_VALUE_PLACEHOLDER for key in answer["data"]}
+    if isinstance(answer.get("data"), Mapping):
+        shown, _ = scrub_secret_named_values(
+            {key: value for key, value in answer.items() if key != "data"}, hide_numbers=True
+        )
+        shown["data"] = {str(key): SECRET_VALUE_PLACEHOLDER for key in answer["data"]}
+    else:
+        shown = _hide_all(answer)
     if "version" in answer and not _is_kv_version(answer["version"]):
         shown["version"] = SECRET_VALUE_PLACEHOLDER
     return shown

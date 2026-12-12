@@ -624,6 +624,48 @@ async def test_kv_read_with_no_data_and_a_text_version_is_hidden_whole(
     assert _ODD_VERSION not in f"{row.raw_payload} {row.payload}"
 
 
+#: A made-up key name inside a ``version`` that is not a number.
+_VERSION_KEY = "private-" + "text"
+
+
+async def _no_data_map_version_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Module-level ``vault.kv.read`` stand-in: no data, and a map where the version belongs."""
+    return {"data": None, "version": {_VERSION_KEY: {}}}
+
+
+async def test_kv_read_with_no_data_and_a_map_version_keeps_no_key_of_it(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """The version is one hidden value: no key of it is in the answer or in the audit row."""
+    await _register("vault.kv.read", _no_data_map_version_handler, stub_embedding_service)
+
+    result = await _read(_operator(PrincipalKind.AGENT), reveal=False)
+
+    assert result.status == "ok", result.error
+    assert result.result == {"data": _HIDDEN, "version": _HIDDEN}
+    (row,) = await _audit_rows("vault.kv.read")
+    assert set(row.raw_payload) == {"data", "version"}
+    assert row.raw_payload["version"].startswith(_FINGERPRINT)
+    assert _VERSION_KEY not in f"{result.model_dump_json()} {row.raw_payload} {row.payload}"
+
+
+@pytest.mark.parametrize(
+    "version",
+    [{_VERSION_KEY: {}}, [_VERSION_KEY], [{_VERSION_KEY: 1}], []],
+    ids=["map", "list", "list-of-maps", "empty-list"],
+)
+def test_kv_read_with_no_data_hides_a_map_or_list_version_as_one_value(version: Any) -> None:
+    answer = {"data": None, "version": version}
+    shown = hide_secret_values("vault.kv.read", answer)
+
+    assert shown == {"data": _HIDDEN, "version": _HIDDEN}
+    stored = fingerprint_hidden_values(answer, shown)
+    assert fingerprinted_paths(stored) == {"data", "version"}
+    assert _VERSION_KEY not in f"{shown} {stored}"
+
+
 async def _empty_secret_text_version_handler(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> dict[str, Any]:

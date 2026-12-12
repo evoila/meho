@@ -4393,7 +4393,9 @@ def _with_requester_record(
     for the steps again
     (:func:`~meho_backplane.operations.approved_step_check.approved_step_refusal`).
     A re-park on behalf of an earlier requester keeps that requester's
-    record. A record the operation's own preflight stored stays.
+    record. A record the operation's own preflight stored stays. MEHO's
+    own record of who asked is the only one under the two record keys: a
+    card handed in keeps neither key.
 
     The record is kept under an internal key
     (:data:`~meho_backplane.operations._preview.AGENT_REQUESTER_RECORD_KEY`).
@@ -4415,14 +4417,16 @@ def _with_requester_record(
     from meho_backplane.operations.secondary_target_policy import requester_subject
     from meho_backplane.settings import get_settings
 
+    record_keys = (AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY)
+    proposed_effect = {k: v for k, v in proposed_effect.items() if k not in record_keys}
     record = requester_record(operator) if requester is None else requester.subject
     if record is None:
         if requester is None:
-            return {REQUESTER_RECORD_KEY: requester_subject(operator), **proposed_effect}
+            return {**proposed_effect, REQUESTER_RECORD_KEY: requester_subject(operator)}
         return proposed_effect
     if requester is not None and not _is_agent_record(record):
-        return {REQUESTER_RECORD_KEY: record, **proposed_effect}
-    effect = {AGENT_REQUESTER_RECORD_KEY: record, **proposed_effect}
+        return {**proposed_effect, REQUESTER_RECORD_KEY: record}
+    effect = {**proposed_effect, AGENT_REQUESTER_RECORD_KEY: record}
     if get_settings().agent_grant_required == "off":
         return effect
     preflight = effect.get(_PERMISSION_PREFLIGHT_KEY)

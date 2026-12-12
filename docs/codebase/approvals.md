@@ -302,20 +302,19 @@ waiter (`agent/approval_wait.py`) and the re-run after a failure
 `operations/approval_resume_checks.py`.
 
 **Target settings.** `create_pending_request` stores
-`approval_request.target_hash` (migration `0130`): a SHA-256 over the
-target's connection fields (`TARGET_HASH_FIELDS`: `product`, `host`,
-`port`, `fqdn`, `secret_ref`, `secret_field_map`, `auth_model`,
-`vpn_required`, `verify_tls`, `tls_ca_pin`, `tls_server_name`, `extras`).
-It reads the stored row, not the in-memory target of the call, so a
-per-call `fqdn` does not count (the agent waiter applies it again after
-the check, see below). `rehydrate_resume_target` loads the target
-by id as before and compares the hash. When it differs, the run is refused
-with `error_code = "target_changed_since_approval"` and nothing is sent.
-A target that no longer resolves (deleted or revoked after the request
-was made) refuses the run with `error_code = "target_gone_since_approval"`.
-The requester asks again. A rename, new aliases, notes, a new detected
-version or a new fingerprint do not change the hash. A request with no
-target, and a row saved before the column, has no hash and is not checked.
+`approval_request.target_hash`: a SHA-256 over the target's connection
+fields (`TARGET_HASH_FIELDS`). When the call named a per-call host
+(`fqdn`), that host is in the hash (`park_time_target_hash`). The one
+reader of this record is `recorded_target` in
+`operations/approval_resume_checks.py`. It answers "no target" (no id, no
+hash, `call_target` of `{"fqdn": null}`), "a recorded target" (an id, a
+hash, `call_target` of exactly `{"fqdn": host or null}`), or "broken". A
+broken record, also a target with no recorded hash, does not run: it is
+refused with `target_not_recorded`. A hash that differs gives
+`target_changed_since_approval`; a target that no longer resolves gives
+`target_gone_since_approval`. Nothing is sent, and the requester asks
+again. A rename, new aliases, notes or a new detected version do not
+change the hash. The full rule is in "Per-call `fqdn`" further down.
 
 **The view of the one who asked.** An MCP session with a connector list
 (a profile of `MCP_CONNECTOR_PROFILES`) sees only the targets of those

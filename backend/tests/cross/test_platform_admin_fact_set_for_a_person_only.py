@@ -19,9 +19,13 @@ An ``**`` of ``x.model_dump(...)`` in ``Operator(...)`` copies a login MEHO
 built: it sets no fact of its own. Any other update or ``**`` the test cannot
 read fails, because it could set the fact.
 
-Each allowed place names why it sets the fact for a person only, and the
-code that checks it. The test fails for a new place, for an allowed place
-whose check is gone, and for an allowed place that no code needs.
+Each allowed place names why it sets the fact for a person only, the code
+that checks it, and the test that runs the place: a machine kind gets no
+fact and a person keeps it. That test proves the check; its words alone do
+not. The test fails for a new place, for an allowed place whose check or
+behaviour test is gone, and for an allowed place that no code needs. A
+function that returns a dict on more than one branch counts when any of its
+returns can set the fact.
 """
 
 from __future__ import annotations
@@ -50,6 +54,9 @@ class Allowed:
     check_function: str
     #: The code of the check, as it stands in that function.
     check: str
+    #: The test that runs the place and shows that a machine kind gets no fact
+    #: and a person keeps it, as ``<file under tests/>::<test function>``.
+    behaviour_test: str
 
 
 #: (file under the package, function) -> the allowed place.
@@ -58,11 +65,19 @@ ALLOWED: Final[dict[tuple[str, str], Allowed]] = {
         reason="sets the fact for a person only: the token reader drops it for a machine kind",
         check_function="_operator_from_claims",
         check="principal_kind not in MACHINE_PRINCIPAL_KINDS",
+        behaviour_test=(
+            "test_platform_admin_fact_counts_for_a_person_only.py"
+            "::test_a_machine_login_with_the_claim_keeps_the_rights_of_its_role"
+        ),
     ),
     ("operations/secondary_target_policy.py", "_requester_operator"): Allowed(
         reason="sets the fact for a person only: the stored requester is a person",
         check_function="_requester_operator",
         check="kind is PrincipalKind.USER",
+        behaviour_test=(
+            "test_platform_admin_fact_of_a_stored_login.py"
+            "::test_a_stored_machine_requester_gets_no_platform_admin_fact"
+        ),
     ),
     ("web_push/recipients.py", "_operator_of"): Allowed(
         reason=(
@@ -70,6 +85,10 @@ ALLOWED: Final[dict[tuple[str, str], Allowed]] = {
         ),
         check_function="login_facts_for",
         check="not is_human_principal(operator)",
+        behaviour_test=(
+            "test_platform_admin_fact_of_a_stored_login.py"
+            "::test_a_machine_login_stores_no_push_recipient_with_the_fact"
+        ),
     ),
 }
 
@@ -192,7 +211,10 @@ class _Module:
             inner = self.keys(node.value, function, seen)
             if isinstance(inner, str):
                 return inner
-            found.update(inner)
+            for key, value in inner.items():
+                # Any return that can set a key counts: a later return never hides it.
+                if key not in found or _is_false(found[key]):
+                    found[key] = value
         return found
 
 
@@ -299,6 +321,29 @@ def test_each_allowed_place_keeps_its_check() -> None:
     assert not missing, "\n".join(missing)
 
 
+_TESTS: Final = SRC.parents[1] / "tests"
+
+
+def test_each_allowed_place_has_its_behaviour_test() -> None:
+    """The check of a place is proven by a test that runs it, not by its words."""
+    missing = []
+    for (file, function), allowed in ALLOWED.items():
+        test_file, _, test_name = allowed.behaviour_test.partition("::")
+        path = _TESTS / test_file
+        names = (
+            {
+                node.name
+                for node in ast.walk(ast.parse(path.read_text(encoding="utf-8")))
+                if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+            }
+            if path.is_file()
+            else set()
+        )
+        if test_name not in names:
+            missing.append(f"{file} ({function}): no test {allowed.behaviour_test}")
+    assert not missing, "\n".join(missing)
+
+
 _SETS_THE_FACT: Final[dict[str, str]] = {
     "keyword.py": (
         "from meho_backplane.auth.operator import Operator as _Op\n"
@@ -320,6 +365,14 @@ _SETS_THE_FACT: Final[dict[str, str]] = {
         "    return {**base, 'platform_admin': True}\n"
         "def widen(operator):\n"
         "    return operator.model_copy(update=_wide())\n"
+    ),
+    "copy_two_returns.py": (
+        "def _facts(machine):\n"
+        "    if machine:\n"
+        "        return {'platform_admin': False}\n"
+        "    return {'platform_admin': True}\n"
+        "def widen(operator, machine):\n"
+        "    return operator.model_copy(update=_facts(machine))\n"
     ),
     "splat.py": (
         "from meho_backplane.auth.operator import Operator\n"

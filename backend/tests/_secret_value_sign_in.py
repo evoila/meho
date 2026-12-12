@@ -43,7 +43,9 @@ def second_sign_in_token(
         tenant_id=str(tenant_id),
         tenant_role=tenant_role,
         extra_claims={
-            "auth_time": int(time.time()) - age_seconds,
+            # The clock of the sign-in check: a test that controls it (_stopped_clock)
+            # makes the token on that clock.
+            "auth_time": int(fresh_sign_in.time.time()) - age_seconds,
             "azp": CONSOLE_APPROVAL_CLIENT,
             "acr": "1",
             "sid": str(uuid.uuid4()),
@@ -61,6 +63,22 @@ def keep_second_sign_in(session_id: uuid.UUID, token: str) -> None:
     asyncio.run(_do())
 
 
+def _stopped_clock(monkeypatch: pytest.MonkeyPatch) -> dict[str, float]:
+    """Stop the clock of the sign-in check; it moves only by the returned ``["seconds"]``.
+
+    The real seconds a test takes, also under the load of a whole run, do
+    not count: the sign-in is exactly as old as the test says.
+    """
+    passed = {"seconds": 0.0}
+    stopped_at = time.time()
+    monkeypatch.setattr(
+        fresh_sign_in,
+        "time",
+        types.SimpleNamespace(time=lambda: stopped_at + passed["seconds"]),
+    )
+    return passed
+
+
 def time_passes_during(
     monkeypatch: pytest.MonkeyPatch, owner: Any, name: str, seconds: float
 ) -> dict[str, float]:
@@ -68,12 +86,7 @@ def time_passes_during(
 
     Returns the shift; set ``["seconds"]`` back to ``0`` to stop it.
     """
-    passed = {"seconds": 0.0}
-    monkeypatch.setattr(
-        fresh_sign_in,
-        "time",
-        types.SimpleNamespace(time=lambda: time.time() + passed["seconds"]),
-    )
+    passed = _stopped_clock(monkeypatch)
     run = getattr(owner, name)
 
     async def _slow(*args: Any, **kwargs: Any) -> Any:
@@ -90,12 +103,7 @@ def audit_write_takes(monkeypatch: pytest.MonkeyPatch, seconds: float, step: str
 
     The seconds pass for the sign-in check, once, from the first such step on.
     """
-    passed = {"seconds": 0.0}
-    monkeypatch.setattr(
-        fresh_sign_in,
-        "time",
-        types.SimpleNamespace(time=lambda: time.time() + passed["seconds"]),
-    )
+    passed = _stopped_clock(monkeypatch)
     maker = audit.get_sessionmaker
 
     def _slow_maker() -> Any:

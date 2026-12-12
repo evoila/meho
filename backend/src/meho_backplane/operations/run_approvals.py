@@ -12,7 +12,8 @@ lets a person approve the whole list of one run once:
    The request is ``pending``.
 2. A person approves it in MEHO (:meth:`RunApprovalService.approve`), on
    REST or the CLI. Only a person: the routes refuse a machine token, and
-   the approve needs a fresh approval sign-in. There is no MCP tool.
+   the approve needs a person's token of the approval client. There is no
+   MCP tool.
 3. The add-on reads the status (``GET``) and runs. A call of that principal
    with that ``Meho-Work-Ref`` that matches an entry runs without a new
    approval (:func:`~meho_backplane.operations.run_approval_gate.consult_and_record_run_approval`,
@@ -566,7 +567,7 @@ class RunApprovalService:
     """Tenant-scoped request / read / approve / revoke / end of run approvals.
 
     Stateless and async; each method opens its own session. The REST routes
-    own the role, person and fresh sign-in checks.
+    own the role, person and approval sign-in checks.
     """
 
     async def request(self, operator: Operator, payload: RunApprovalCreate) -> RunApprovalRead:

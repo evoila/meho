@@ -5,8 +5,10 @@
 
 * Only a service principal asks for a run approval.
 * Approve is a person's decision: a machine token gets 403, a person's
-  stored token (no fresh approval sign-in) gets 401 with the RFC 9470
-  challenge, and the request stays pending. There is no MCP tool.
+  stored token (not made for the approval client) gets 401
+  ``approval_sign_in_required`` with the RFC 9470 challenge, and the
+  request stays pending. A token of the approval client approves, whatever
+  the age and the ``acr`` of its sign-in. There is no MCP tool.
 * Revoke needs a person; end is for the principal that asked.
 * Every route is limited to the caller's tenant.
 """
@@ -14,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -24,7 +27,6 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane import op_classes
-from meho_backplane.auth.approval_sign_in import LEVEL_MISSING_REMEDIATION
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
@@ -142,14 +144,22 @@ def _person(
     fresh: bool = True,
     role: TenantRole = TenantRole.OPERATOR,
     acr: str | None = None,
+    sign_in_age: int | None = None,
 ) -> dict[str, str]:
+    """A person's token. *fresh*: made for the approval client, signed in just now.
+
+    *sign_in_age* moves the sign-in that many seconds into the past.
+    """
+    extra: dict[str, Any] = {"acr": acr} if acr else {}
+    if sign_in_age is not None:
+        extra["auth_time"] = int(time.time()) - sign_in_age
     token = mint_token(
         key,
         sub="person-approver",
         tenant_role=role.value,
         tenant_id=str(tenant),
         fresh_sign_in=fresh,
-        extra_claims={"acr": acr} if acr else None,
+        extra_claims=extra or None,
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -226,27 +236,27 @@ def test_stored_token_of_a_person_alone_cannot_approve(client: TestClient, key: 
     response = client.post(f"{_BASE}/{run_approval_id}/approve", headers=_person(key, fresh=False))
 
     assert response.status_code == 401
+    assert response.json()["detail"].startswith("approval_sign_in_required: ")
     assert "insufficient_user_authentication" in response.headers["WWW-Authenticate"]
     assert _status(client, key, run_approval_id) == "pending"
 
 
-def test_required_level_refuses_a_sign_in_without_it_and_takes_one_with_it(
-    client: TestClient, key: Any, monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("removed_variable", [None, "required"], ids=["unset", "set-to-required"])
+def test_a_sign_in_two_hours_old_without_the_approval_level_approves(
+    client: TestClient,
+    key: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    removed_variable: str | None,
 ) -> None:
-    """``APPROVAL_SIGN_IN_LEVEL=required`` holds on the run approval route too (#6281)."""
-    monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "required")
-    get_settings.cache_clear()
+    """Nothing about the sign-in is asked, also on an install that still sets the old variable."""
+    if removed_variable is not None:
+        monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", removed_variable)
+        get_settings.cache_clear()
     run_approval_id = _request(client, key)
 
-    refused = client.post(f"{_BASE}/{run_approval_id}/approve", headers=_person(key, acr="1"))
-
-    assert refused.status_code == 401
-    assert "insufficient_user_authentication" in refused.headers["WWW-Authenticate"]
-    assert refused.json()["detail"].endswith(LEVEL_MISSING_REMEDIATION)
-    assert _status(client, key, run_approval_id) == "pending"
-
     accepted = client.post(
-        f"{_BASE}/{run_approval_id}/approve", headers=_person(key, acr="meho-approve")
+        f"{_BASE}/{run_approval_id}/approve",
+        headers=_person(key, acr="1", sign_in_age=2 * 3600),
     )
 
     assert accepted.status_code == 200, accepted.text

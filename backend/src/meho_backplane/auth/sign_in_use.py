@@ -1,10 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""One fresh sign-in, one use: what a sign-in has already been used for.
+"""What a sign-in has already been used for.
 
-A fresh sign-in is proof that a person just entered their credentials. Two
-paths spend it:
+The removal of a person's own block needs a fresh sign-in that approved
+nothing (:mod:`meho_backplane.auth.principal_block`). Two kinds of audit
+row name a sign-in:
 
 * an approve of a waiting request (``approval.decision`` audit row, the
   sign-in is in ``payload["approval_auth"]``);
@@ -15,13 +16,13 @@ paths spend it:
 Both rows keep the same ``sign_in_key``: a hash of ``sub``, ``sid`` and
 ``auth_time``
 (:meth:`~meho_backplane.auth.approval_sign_in.ApprovalAuth.sign_in_key`).
-:func:`earlier_sign_in_uses` reads the person's earlier rows of both kinds,
-so a new path that spends a sign-in needs to be added in one place.
+:func:`earlier_sign_in_uses` reads the person's earlier rows of both kinds.
+An approve asks nothing about its sign-in, so it does not read them.
 
-The caller takes the advisory lock of the sign-in first
+The unblock takes the advisory lock of the sign-in first
 (:func:`~meho_backplane.operations.approval_queue.take_approval_lock`, scope
-``approval-sign-in``), so two uses of one sign-in at the same moment run one
-after the other.
+``approval-sign-in``), and so does an approve. So an own unblock and an
+approve with one sign-in at the same moment run one after the other.
 """
 
 from __future__ import annotations
@@ -50,12 +51,10 @@ _UNBLOCK_PATH_PREFIX: Final[str] = "/api/v1/principals/blocked/"
 class SignInUse:
     """One earlier use of a sign-in.
 
-    *kind* is ``approval`` or ``unblock``. *single_use* is ``True`` for an
-    approval that used the sign-in alone (a ``destructive`` request).
+    *kind* is ``approval`` or ``unblock``.
     """
 
     kind: Literal["approval", "unblock"]
-    single_use: bool = False
 
 
 def _use_of(path: str, payload: Any, sign_in_key: str) -> SignInUse | None:
@@ -67,7 +66,7 @@ def _use_of(path: str, payload: Any, sign_in_key: str) -> SignInUse | None:
             return None
         earlier = payload.get("approval_auth")
         if isinstance(earlier, dict) and earlier.get("sign_in_key") == sign_in_key:
-            return SignInUse("approval", single_use=earlier.get("single_use") is True)
+            return SignInUse("approval")
         return None
     earlier = payload.get("sign_in")
     if (
@@ -88,7 +87,8 @@ async def earlier_sign_in_uses(
     starts :data:`~meho_backplane.auth.fresh_sign_in.CLOCK_SKEW_SECONDS`
     before ``auth_time``: the fresh sign-in check accepts an ``auth_time``
     that far in the future, so an earlier use can have an audit time before
-    ``auth_time``. The scan is short: the sign-in is minutes old.
+    ``auth_time``. The scan is short: the sign-in of an own unblock is
+    minutes old.
     """
     since = datetime.fromtimestamp(auth_time - CLOCK_SKEW_SECONDS - 1, UTC)
     rows = await session.execute(

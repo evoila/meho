@@ -20,8 +20,9 @@ Route inventory
   add-on reads the status here while it waits. 404 across tenants.
 * ``POST /api/v1/service-principals/run-approvals/{id}/approve`` — a person
   approves the whole list. Human only (403 ``human_principal_required``
-  for a machine token) and a fresh approval sign-in (401 with the RFC 9470
-  challenge otherwise), the same rules as approving one request. 409 when
+  for a machine token) and a person's token of the approval client (401
+  ``approval_sign_in_required`` with the RFC 9470 challenge otherwise),
+  the same rules as approving one request. 409 when
   it is not pending; 403 ``role_floor_required`` when an entry needs a
   higher role.
 * ``POST /api/v1/service-principals/run-approvals/{id}/revoke`` — a person
@@ -48,8 +49,8 @@ from meho_backplane.auth.addon_routes import is_paired_addon
 from meho_backplane.auth.approval_sign_in import ApprovalAuth
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.rbac import (
+    require_approval_sign_in,
     require_approvals_access,
-    require_fresh_approval_sign_in,
     require_human_principal,
     require_role,
 )
@@ -79,7 +80,7 @@ router = APIRouter(
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
 _require_approvals_access = Depends(require_approvals_access)
 _require_human = Depends(require_human_principal)
-_require_fresh_sign_in = Depends(require_fresh_approval_sign_in)
+_require_approval_sign_in = Depends(require_approval_sign_in)
 
 _OP_IDS: Final[dict[str, str]] = {
     "request": "run_approval.request",
@@ -187,7 +188,7 @@ async def show_run_approval(
 async def approve_run_approval(
     run_approval_id: _RunApprovalId,
     operator: Operator = _require_approvals_access,
-    approval_auth: ApprovalAuth = _require_fresh_sign_in,
+    approval_auth: ApprovalAuth = _require_approval_sign_in,
 ) -> RunApprovalRead:
     """A person approves the whole operation list of one run, once."""
     _bind("approve", "write", run_approval_id)

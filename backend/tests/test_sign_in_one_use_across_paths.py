@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""One fresh sign-in is used once, across the own-login unblock and an approve.
+"""The sign-in of an own-login unblock must not have approved anything.
 
-A sign-in that removed the person's own block cannot approve a destructive
-request. A sign-in that already approved a request cannot remove the
-person's own block. Both refusals are the fresh sign-in challenge, so the
-person signs in again. Another person's unblock spends no sign-in.
+A sign-in that already approved a request cannot remove the person's own
+block. The refusal is the fresh sign-in challenge, so the person signs in
+again. An approve asks nothing about its sign-in: a sign-in that removed
+the person's own block still approves, also a ``destructive`` request.
+Another person's unblock spends no sign-in.
 """
 
 from __future__ import annotations
@@ -222,7 +223,7 @@ def _assert_used(response: httpx.Response) -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_sign_in_that_removed_the_own_block_cannot_approve_a_destructive_request(
+async def test_a_sign_in_that_removed_the_own_block_still_approves_a_destructive_request(
     _client: tuple[httpx.AsyncClient, Any],
 ) -> None:
     ac, key = _client
@@ -230,12 +231,9 @@ async def test_a_sign_in_that_removed_the_own_block_cannot_approve_a_destructive
     destructive = await _park(destructive=True)
 
     assert (await _unblock(ac, _sign_in(key, "s-unblock-first"))).status_code == 200
-    refused = await _approve(ac, destructive, _sign_in(key, "s-unblock-first"))
+    approved = await _approve(ac, destructive, _sign_in(key, "s-unblock-first"))
 
-    _assert_used(refused)
-    assert await _status(destructive) == ApprovalRequestStatus.PENDING.value
-    # A second sign-in works for the second step.
-    assert (await _approve(ac, destructive, _sign_in(key, "s-second"))).status_code == 200
+    assert approved.status_code == 200, approved.text
     assert await _status(destructive) == ApprovalRequestStatus.APPROVED.value
 
 
@@ -297,7 +295,7 @@ async def test_removing_the_block_of_another_person_does_not_use_up_a_sign_in(
 
 
 @pytest.mark.asyncio
-async def test_a_sign_in_that_removed_the_own_block_in_one_tenant_cannot_approve_in_another(
+async def test_a_sign_in_that_removed_the_own_block_in_one_tenant_still_approves_in_another(
     _client: tuple[httpx.AsyncClient, Any],
 ) -> None:
     ac, key = _client
@@ -305,10 +303,10 @@ async def test_a_sign_in_that_removed_the_own_block_in_one_tenant_cannot_approve
     destructive = await _park(destructive=True, tenant=_TENANT_B)
 
     assert (await _unblock(ac, _sign_in(key, "s-tenants-unblock"))).status_code == 200
-    refused = await _approve(ac, destructive, _sign_in(key, "s-tenants-unblock"), _TENANT_B)
+    approved = await _approve(ac, destructive, _sign_in(key, "s-tenants-unblock"), _TENANT_B)
 
-    _assert_used(refused)
-    assert await _status(destructive) == ApprovalRequestStatus.PENDING.value
+    assert approved.status_code == 200, approved.text
+    assert await _status(destructive) == ApprovalRequestStatus.APPROVED.value
     assert not await _blocked()
 
 

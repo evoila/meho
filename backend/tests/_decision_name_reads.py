@@ -15,12 +15,20 @@ name that ends in ``_op_id``, a value read under such a key
 (``row["op_id"]``, ``row.get("op_id")``, ``getattr(row, "op_id")``), or a
 name that was set from one.
 
+A name counts where Python binds it. An import under another name
+(``from fnmatch import fnmatchcase as matches``) and a name that was set
+from an op id count in the function that holds them, and in the functions
+inside it. A parameter or a local name with the same name hides them. The
+names of the lists and of the matchers themselves count everywhere.
+
 Each read carries its expression (:attr:`NameRead.code`), so an allowed
 case can name the one expression it is for. The expression is the
 comparison around the read. With no comparison it is the call around the
 read, and with no call it is the read alone. ``and``, ``or``,
 ``if ... else``, a comprehension and a lambda end the search. An import is
-one line for each imported name.
+one line for each imported name. Each read also carries the place of its
+expression (:attr:`NameRead.place`), so a second use of the same expression
+in one function is a place of its own.
 
 ``tests/test_decisions_read_no_names.py`` runs it over the modules that
 decide "run, wait or refuse".
@@ -30,6 +38,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Final
 
@@ -112,6 +121,7 @@ _METHOD_FIELDS: Final[frozenset[str]] = frozenset({"method", "http_method"})
 _OP_ID_NAME: Final[re.Pattern[str]] = re.compile(r"(?:\w*_)?op_id|operation_id")
 _GLOB_MODULE: Final = "fnmatch"
 _GLOB_CALLS: Final[frozenset[str]] = frozenset({"fnmatch", "fnmatchcase"})
+_GLOB_NAMES: Final[frozenset[str]] = _GLOB_CALLS | {_GLOB_MODULE}
 _REGEX_MODULE: Final = "re"
 _NAME_PART_CALLS: Final[frozenset[str]] = frozenset(
     {
@@ -146,6 +156,36 @@ _EXPRESSION_ENDS: Final = (
     ast.GeneratorExp,
 )
 
+#: What a name of a scope can stand for.
+_OP_ID: Final = "op-id"
+_LIST: Final = "list"
+_GUESS: Final = "guess"
+_GLOB: Final = "glob"
+_REGEX: Final = "regex"
+_KINDS: Final = (_OP_ID, _LIST, _GUESS, _GLOB, _REGEX)
+
+_Function = ast.FunctionDef | ast.AsyncFunctionDef
+#: The nodes that have names of their own.
+_SCOPES: Final = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.Lambda,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+#: The nodes that bind the name in their field ``name``.
+_NAMED: Final = (
+    ast.FunctionDef,
+    ast.AsyncFunctionDef,
+    ast.ClassDef,
+    ast.ExceptHandler,
+    ast.MatchAs,
+    ast.MatchStar,
+)
+
 
 @dataclass(frozen=True)
 class NameRead:
@@ -158,6 +198,8 @@ class NameRead:
     what: str
     #: The expression of the read, as :func:`ast.unparse` writes it.
     code: str
+    #: The line and the column where the expression starts.
+    place: tuple[int, int]
 
     def message(self) -> str:
         """Return the failure line: the module, the line and the rule it breaks."""
@@ -200,6 +242,63 @@ def _whole_op_id_keys(key: ast.expr) -> list[ast.expr]:
     ]
 
 
+def _own_nodes(scope: ast.AST) -> Iterator[ast.AST]:
+    """Yield the nodes of *scope*, without the nodes of a scope inside it."""
+    todo = list(ast.iter_child_nodes(scope))
+    while todo:
+        node = todo.pop()
+        yield node
+        if not isinstance(node, _SCOPES):
+            todo.extend(ast.iter_child_nodes(node))
+
+
+def _local_name(alias: ast.alias, node: ast.Import | ast.ImportFrom) -> str:
+    if alias.asname:
+        return alias.asname
+    return alias.name if isinstance(node, ast.ImportFrom) else alias.name.split(".")[0]
+
+
+def _bound_names(scope: ast.AST) -> set[str]:
+    """Return the names that *scope* binds itself: they hide the same names around it."""
+    bound: set[str] = set()
+    for node in _own_nodes(scope):
+        if isinstance(node, ast.Name) and not isinstance(node.ctx, ast.Load):
+            bound.add(node.id)
+        elif isinstance(node, ast.arg):
+            bound.add(node.arg)
+        elif isinstance(node, _NAMED) and node.name:
+            bound.add(node.name)
+        elif isinstance(node, ast.Import | ast.ImportFrom):
+            bound.update(_local_name(alias, node) for alias in node.names)
+    return bound
+
+
+def _import_kind(node: ast.Import | ast.ImportFrom, alias: ast.alias) -> str | None:
+    """Return what the name that *alias* imports stands for, or ``None``."""
+    if isinstance(node, ast.Import):
+        if NAME_LIST_MODULES.intersection(alias.name.split(".")):
+            return _LIST
+        return _GLOB if alias.name == _GLOB_MODULE else None
+    if alias.name in GUESSING_FUNCTIONS:
+        return _GUESS
+    from_name_list = bool(NAME_LIST_MODULES.intersection((node.module or "").split(".")))
+    if from_name_list or alias.name in NAME_LIST_MODULES | NAME_LIST_NAMES:
+        return _LIST
+    if node.module == _GLOB_MODULE:
+        return _GLOB
+    if node.module == _REGEX_MODULE and alias.name in _REGEX_CALLS:
+        return _REGEX
+    return None
+
+
+@dataclass
+class _Known:
+    """What the names of one Python scope stand for."""
+
+    names: dict[str, set[str]]
+    of_class: bool = False
+
+
 class _Scanner(ast.NodeVisitor):
     def __init__(self, module: str, rules: frozenset[str]) -> None:
         self.reads: list[NameRead] = []
@@ -207,12 +306,8 @@ class _Scanner(ast.NodeVisitor):
         self._rules = rules
         self._scope: list[str] = []
         self._path: list[ast.AST] = []
-        self._list_names: set[str] = set(NAME_LIST_NAMES)
-        self._guess_names: set[str] = set(GUESSING_FUNCTIONS)
-        self._glob_names: set[str] = {_GLOB_MODULE, *_GLOB_CALLS}
-        self._regex_names: set[str] = set()
         self._lookup_keys: set[int] = set()
-        self._op_id_names: list[set[str]] = [set()]
+        self._known: list[_Known] = [_Known({kind: set() for kind in _KINDS})]
 
     def visit(self, node: ast.AST) -> None:
         self._path.append(node)
@@ -221,7 +316,33 @@ class _Scanner(ast.NodeVisitor):
         finally:
             self._path.pop()
 
-    def _expression(self) -> str:
+    def _names(self, kind: str) -> set[str]:
+        return self._known[-1].names[kind]
+
+    def _learn_imports(self, scope: ast.AST) -> None:
+        """Learn the imports of *scope* before its code is read: Python binds them for all of it."""
+        for node in _own_nodes(scope):
+            if isinstance(node, ast.Import | ast.ImportFrom):
+                for alias in node.names:
+                    kind = _import_kind(node, alias)
+                    if kind is not None:
+                        self._names(kind).add(_local_name(alias, node))
+
+    def _visit_names_of(self, node: ast.AST) -> None:
+        """Read *node* with its own names: the names it binds hide the ones around it."""
+        around = next(known for known in reversed(self._known) if not known.of_class)
+        bound = _bound_names(node)
+        names = {kind: around.names[kind] - bound for kind in _KINDS}
+        self._known.append(_Known(names, isinstance(node, ast.ClassDef)))
+        self._learn_imports(node)
+        self.generic_visit(node)
+        self._known.pop()
+
+    def visit_Module(self, node: ast.Module) -> None:
+        self._learn_imports(node)
+        self.generic_visit(node)
+
+    def _expression(self) -> ast.AST:
         """Return the expression of the node that is being read (see the module text)."""
         around: list[ast.expr] = []
         for node in reversed(self._path):
@@ -233,15 +354,17 @@ class _Scanner(ast.NodeVisitor):
         comparisons = [node for node in around if isinstance(node, ast.Compare)]
         calls = [node for node in around if isinstance(node, ast.Call)]
         if comparisons:
-            return ast.unparse(comparisons[-1])
+            return comparisons[-1]
         if calls:
-            return ast.unparse(calls[0])
-        return ast.unparse(around[0] if around else self._path[-1])
+            return calls[0]
+        return around[0] if around else self._path[-1]
 
     def _add(self, node: ast.AST, rule: str, what: str, code: str | None = None) -> None:
+        """Add a read at *node*. With *code*, *node* is the expression of the read itself."""
         if rule not in self._rules:
             return
         function = ".".join(self._scope) or MODULE_SCOPE
+        expression = self._expression() if code is None else node
         self.reads.append(
             NameRead(
                 self._module,
@@ -249,14 +372,15 @@ class _Scanner(ast.NodeVisitor):
                 function,
                 rule,
                 what,
-                self._expression() if code is None else code,
+                ast.unparse(expression) if code is None else code,
+                (getattr(expression, "lineno", 0), getattr(expression, "col_offset", 0)),
             )
         )
 
     def _is_op_id(self, node: ast.expr) -> bool:
         """Return whether *node* is an op id, also after ``str()``, ``or`` or ``.strip()``."""
         if isinstance(node, ast.Name):
-            return bool(_OP_ID_NAME.fullmatch(node.id)) or node.id in self._op_id_names[-1]
+            return bool(_OP_ID_NAME.fullmatch(node.id)) or node.id in self._names(_OP_ID)
         if isinstance(node, ast.Attribute):
             return bool(_OP_ID_NAME.fullmatch(node.attr))
         if isinstance(node, ast.BoolOp):
@@ -281,11 +405,9 @@ class _Scanner(ast.NodeVisitor):
             return func.attr == "get" and bool(node.args) and _is_op_id_key(node.args[0])
         return False
 
-    def _visit_scope(self, node: ast.FunctionDef | ast.AsyncFunctionDef | ast.ClassDef) -> None:
+    def _visit_scope(self, node: _Function | ast.ClassDef) -> None:
         self._scope.append(node.name)
-        self._op_id_names.append(set(self._op_id_names[-1]))
-        self.generic_visit(node)
-        self._op_id_names.pop()
+        self._visit_names_of(node)
         self._scope.pop()
 
     def visit_FunctionDef(self, node: ast.FunctionDef) -> None:
@@ -297,39 +419,43 @@ class _Scanner(ast.NodeVisitor):
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         self._visit_scope(node)
 
+    def visit_Lambda(self, node: ast.Lambda) -> None:
+        self._visit_names_of(node)
+
+    def visit_ListComp(self, node: ast.ListComp) -> None:
+        self._visit_names_of(node)
+
+    def visit_SetComp(self, node: ast.SetComp) -> None:
+        self._visit_names_of(node)
+
+    def visit_DictComp(self, node: ast.DictComp) -> None:
+        self._visit_names_of(node)
+
+    def visit_GeneratorExp(self, node: ast.GeneratorExp) -> None:
+        self._visit_names_of(node)
+
     def visit_Expr(self, node: ast.Expr) -> None:
         if not _is_text(node.value):
             self.generic_visit(node)
 
     def visit_Import(self, node: ast.Import) -> None:
         for alias in node.names:
-            local = alias.asname or alias.name.split(".")[0]
-            if NAME_LIST_MODULES.intersection(alias.name.split(".")):
+            if _import_kind(node, alias) == _LIST:
                 code = ast.unparse(ast.Import(names=[alias]))
                 self._add(node, NAME_LIST, f"imports the name list module {alias.name}", code)
-                self._list_names.add(local)
-            elif alias.name == _GLOB_MODULE:
-                self._glob_names.add(local)
 
     def visit_ImportFrom(self, node: ast.ImportFrom) -> None:
-        from_name_list = bool(NAME_LIST_MODULES.intersection((node.module or "").split(".")))
         for alias in node.names:
-            local = alias.asname or alias.name
+            kind = _import_kind(node, alias)
             code = ast.unparse(ast.ImportFrom(module=node.module, names=[alias], level=node.level))
-            if alias.name in GUESSING_FUNCTIONS:
+            if kind == _GUESS:
                 self._add(node, GUESSED_CLASS, f"imports {alias.name}", code)
-                self._guess_names.add(local)
-            elif from_name_list or alias.name in NAME_LIST_MODULES | NAME_LIST_NAMES:
+            elif kind == _LIST:
                 self._add(node, NAME_LIST, f"imports {alias.name} from {node.module}", code)
-                self._list_names.add(local)
-            elif node.module == _GLOB_MODULE:
-                self._glob_names.add(local)
-            elif node.module == _REGEX_MODULE and alias.name in _REGEX_CALLS:
-                self._regex_names.add(local)
 
     def _remember_op_id(self, target: ast.expr, value: ast.expr | None) -> None:
         if value is not None and isinstance(target, ast.Name) and self._is_op_id(value):
-            self._op_id_names[-1].add(target.id)
+            self._names(_OP_ID).add(target.id)
 
     def visit_Assign(self, node: ast.Assign) -> None:
         for target in node.targets:
@@ -343,14 +469,17 @@ class _Scanner(ast.NodeVisitor):
     def visit_Name(self, node: ast.Name) -> None:
         if not isinstance(node.ctx, ast.Load):
             return
-        if node.id in self._list_names:
+        if node.id in NAME_LIST_NAMES or node.id in self._names(_LIST):
             self._add(node, NAME_LIST, f"reads the name list {node.id}")
-        elif node.id in self._guess_names:
+        elif node.id in GUESSING_FUNCTIONS or node.id in self._names(_GUESS):
             self._add(node, GUESSED_CLASS, f"reads {node.id}")
-        elif node.id in self._glob_names and not self._is_glob_attribute(self._path[-2]):
+        elif self._is_glob_name(node.id) and not self._is_glob_attribute(self._path[-2]):
             self._add(node, NAME_PATTERN, f"reads the pattern matcher {node.id}")
         elif node.id == "hard_to_undo":
             self._add(node, HARD_TO_UNDO, "reads hard_to_undo")
+
+    def _is_glob_name(self, name: str) -> bool:
+        return name in _GLOB_NAMES or name in self._names(_GLOB)
 
     @staticmethod
     def _is_glob_attribute(node: ast.AST) -> bool:
@@ -392,7 +521,7 @@ class _Scanner(ast.NodeVisitor):
     def _is_regex_call(self, node: ast.Call) -> bool:
         func = node.func
         if isinstance(func, ast.Name):
-            return func.id in self._regex_names
+            return func.id in self._names(_REGEX)
         return isinstance(func, ast.Attribute) and func.attr in _REGEX_CALLS
 
     def visit_Call(self, node: ast.Call) -> None:

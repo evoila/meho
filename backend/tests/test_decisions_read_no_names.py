@@ -19,8 +19,9 @@ check"). This guard reads the source of every module in
 The reads that stay are in :data:`ALLOWED`, function by function, each
 with its expressions and its reason. An entry is for those expressions
 only: another read of the same rule in the same function fails the guard.
-The list only gets shorter: an expression that is not in the code any more
-fails the guard.
+Each expression is allowed at one place: a second use of it in the same
+function fails the guard too. The list only gets shorter: an expression
+that is not in the code any more fails the guard.
 
 **Your change fails this guard?** Do not add an entry. Declare the fact on
 the operation (its attributes, or a mark that its connector registers) and
@@ -31,7 +32,7 @@ The rules themselves are in ``tests/_decision_name_reads.py``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Final
 
@@ -119,7 +120,7 @@ _FROM_DELETE_NAMES: Final = "from meho_backplane.delete_names import "
 _DELETE_PATTERNS: Final = "STANDING_GRANT_DELETE_PATTERNS"
 
 #: The reads that stay. One entry covers the named expressions of one rule in
-#: one function, and no other read.
+#: one function, each at one place, and no other read.
 ALLOWED: Final[tuple[Allowed, ...]] = (
     # Patterns an admin sets.
     Allowed(
@@ -304,16 +305,34 @@ def read_module(root: Path, module: str, rules: frozenset[str] = ALL_RULES) -> t
     return name_reads((root / module).read_text(encoding="utf-8"), module, rules)
 
 
+_SECOND_USE: Final = "a second use of an expression that is allowed once"
+
+
+def _not_allowed(reads: tuple[NameRead, ...]) -> list[NameRead]:
+    """Return the reads of one module that no entry of ALLOWED covers.
+
+    An entry covers each of its expressions at one place: the first one in
+    the function. The same expression at another place is not covered.
+    """
+    first_place: dict[tuple[str, str, str], tuple[int, int]] = {}
+    covered = [read for read in reads if any(entry.covers(read) for entry in ALLOWED)]
+    for read in covered:
+        key = (read.function, read.rule, read.code)
+        first_place[key] = min(read.place, first_place.get(key, read.place))
+    found = []
+    for read in reads:
+        if read not in covered:
+            found.append(read)
+        elif read.place != first_place[read.function, read.rule, read.code]:
+            found.append(replace(read, what=f"{read.what}, {_SECOND_USE}"))
+    return found
+
+
 def reads_not_allowed(
     root: Path, modules: tuple[str, ...], rules: frozenset[str] = ALL_RULES
 ) -> list[NameRead]:
     """Return the name reads of *modules* under *root* that no entry of ALLOWED covers."""
-    return [
-        read
-        for module in modules
-        for read in read_module(root, module, rules)
-        if not any(entry.covers(read) for entry in ALLOWED)
-    ]
+    return [read for module in modules for read in _not_allowed(read_module(root, module, rules))]
 
 
 def failure_text(reads: list[NameRead]) -> str:
@@ -491,6 +510,13 @@ FORMS: Final[tuple[tuple[str, int, str], ...]] = (
     ("ok = 'destroy' not in child_op_id.lower()\n", 1, NAME_PATTERN),
     ("ok = _DELETE_RE.search(op_id) is not None\n", 1, NAME_PATTERN),
     ("verb = op_id[:4]\n", 1, NAME_PATTERN),
+    # A name that was set from an op id, read inside a comprehension or a lambda.
+    (
+        "name = descriptor.op_id\nok = any(name.endswith(end) for end in ends)\n",
+        2,
+        NAME_PATTERN,
+    ),
+    ("name = descriptor.op_id\ncheck = lambda end: name.endswith(end)\n", 2, NAME_PATTERN),
     # An op id that is read under a key.
     ("ok = resume_parent['op_id'].endswith('.delete')\n", 1, NAME_PATTERN),
     ("ok = step.get('op_id', '').startswith('vault.')\n", 1, NAME_PATTERN),
@@ -603,6 +629,125 @@ def test_the_scope_of_a_read_is_its_function() -> None:
     assert scopes == [(4, "Service._review"), (7, "top.inner"), (9, MODULE_SCOPE)]
 
 
+_MATCHES: Final = "from fnmatch import fnmatchcase as matches\n"
+
+#: ``(source, the line and the function of each read)``: a name counts where
+#: Python binds it.
+SCOPES: Final[tuple[tuple[str, list[tuple[int, str]]], ...]] = (
+    # An import inside one function says nothing about the same name in another.
+    (
+        "def first(op_id):\n"
+        "    from fnmatch import fnmatchcase as matches\n"
+        "    return matches(op_id, '*.delete')\n"
+        "def second(matches):\n"
+        "    return bool(matches)\n",
+        [(3, "first")],
+    ),
+    (
+        "def first(text):\n"
+        "    from re import search as find\n"
+        "    return text\n"
+        "def second(find, op_id):\n"
+        "    return find(op_id)\n",
+        [],
+    ),
+    (
+        "def first():\n"
+        "    from meho_backplane.broadcast.events import classify_op as guess\n"
+        "def second(guess):\n"
+        "    return guess\n",
+        [(2, "first")],
+    ),
+    (
+        "def first():\n"
+        "    from meho_backplane import delete_names as names\n"
+        "def second(names):\n"
+        "    return names\n",
+        [(2, "first")],
+    ),
+    (
+        "def first(row):\n"
+        "    name = row.op_id\n"
+        "    return name\n"
+        "def second(name):\n"
+        "    return name.endswith('.')\n",
+        [],
+    ),
+    # A name of the module counts in every function that does not bind it.
+    (
+        _MATCHES + "def first(op_id):\n"
+        "    return matches(op_id, '*.delete')\n"
+        "def outer(op_id):\n"
+        "    def inner():\n"
+        "        return matches(op_id, '*.delete')\n"
+        "    return inner\n",
+        [(3, "first"), (6, "outer.inner")],
+    ),
+    # A parameter, a local name, a loop name and a caught error hide it.
+    (_MATCHES + "def f(matches):\n    return bool(matches)\n", []),
+    (_MATCHES + "def f(rows):\n    matches = list(rows)\n    return bool(matches)\n", []),
+    (_MATCHES + "def f(rows):\n    for matches in rows:\n        yield matches\n", []),
+    (_MATCHES + "def f(rows):\n    return [matches for matches in rows]\n", []),
+    (_MATCHES + "pick = lambda matches: bool(matches)\n", []),
+    (
+        _MATCHES + "def f():\n    try:\n        pass\n"
+        "    except ValueError as matches:\n        return matches\n",
+        [],
+    ),
+    (
+        "name = descriptor.op_id\ndef f(name):\n    return name.endswith('.')\n",
+        [],
+    ),
+    # A name that is hidden in one function still counts in the next one.
+    (
+        _MATCHES + "def first(matches):\n"
+        "    return bool(matches)\n"
+        "def second(op_id):\n"
+        "    return matches(op_id, '*.delete')\n",
+        [(5, "second")],
+    ),
+    (
+        _MATCHES + "def f(op_id, rows):\n"
+        "    kept = [matches for matches in rows]\n"
+        "    return matches(op_id, '*.delete')\n",
+        [(4, "f")],
+    ),
+    # Python binds an import for the whole function, also before its line.
+    (
+        "def f(op_id):\n"
+        "    ok = matches(op_id, '*.delete')\n"
+        "    from fnmatch import fnmatchcase as matches\n"
+        "    return ok\n",
+        [(2, "f")],
+    ),
+    (
+        "def f(op_id):\n    return find('delete$', op_id)\nfrom re import search as find\n",
+        [(2, "f")],
+    ),
+    # A name of a class body is not a name of its methods.
+    (
+        "class Service:\n"
+        "    from fnmatch import fnmatchcase as matches\n"
+        "    ok = matches\n"
+        "    def check(self, matches):\n"
+        "        return bool(matches)\n"
+        "    def other(self, rows):\n"
+        "        matches = list(rows)\n"
+        "        return matches\n",
+        [(3, "Service")],
+    ),
+    # The names of the matchers and of the lists themselves count everywhere.
+    ("def f(fnmatchcase, op_id):\n    return fnmatchcase(op_id, '*')\n", [(2, "f")]),
+    ("def f(resolve_op_class):\n    return resolve_op_class\n", [(2, "f")]),
+)
+
+
+@pytest.mark.parametrize(("source", "expected"), SCOPES)
+def test_a_name_counts_where_python_binds_it(source: str, expected: list[tuple[int, str]]) -> None:
+    found = [(read.line, read.function) for read in name_reads(source, "made_up.py")]
+    assert found == expected
+
+
 def test_an_allowed_read_does_not_cover_another_function_or_rule(tmp_path: Path) -> None:
     """An entry is for one function and one rule: the same read elsewhere still fails."""
     module = "auth/permissions.py"
@@ -622,24 +767,96 @@ def test_an_allowed_read_does_not_cover_another_function_or_rule(tmp_path: Path)
     ]
 
 
+def _write(root: Path, module: str, source: str) -> None:
+    copy = root / module
+    copy.parent.mkdir(parents=True, exist_ok=True)
+    copy.write_text(source, encoding="utf-8")
+
+
 def test_an_allowed_read_is_for_its_own_expression(tmp_path: Path) -> None:
     """A fixed name rule in the place of the pattern an admin sets fails the guard."""
     module = "auth/permissions.py"
     approved = "fnmatch(op_id, row.op_pattern)"
     (entry,) = [entry for entry in ALLOWED if entry.expressions == (approved,)]
-    source = (SOURCE_ROOT / module).read_text(encoding="utf-8")
-    assert source.count(approved) == 1
-    line = source[: source.index(approved)].count("\n") + 1
-    copy = tmp_path / module
-    copy.parent.mkdir(parents=True)
-    copy.write_text(source.replace(approved, 'op_id.endswith(".delete")'), encoding="utf-8")
+    made_up = (
+        "from fnmatch import fnmatch\n"
+        "# A comment with {read} is no read.\n"
+        "def _matching_rows(rows, op_id):\n"
+        "    return [row for row in rows if {read}]\n"
+    )
 
+    _write(tmp_path, module, made_up.format(read=approved))
+    assert reads_not_allowed(tmp_path, (module,)) == []
+    assert expressions_not_needed(tmp_path, entry) == []
+
+    _write(tmp_path, module, made_up.format(read='op_id.endswith(".delete")'))
     found = reads_not_allowed(tmp_path, (module,))
 
     assert [(read.line, read.function, read.rule, read.code) for read in found] == [
-        (line, entry.function, entry.rule, "op_id.endswith('.delete')")
+        (4, entry.function, entry.rule, "op_id.endswith('.delete')")
     ]
     assert expressions_not_needed(tmp_path, entry) == [approved]
+
+
+def test_a_second_use_of_an_allowed_expression_fails(tmp_path: Path) -> None:
+    """An entry is for one place: the same expression in a new branch decides something new."""
+    lines = [
+        "def _delete_shaped_reason_by_descriptor(descriptor):",
+        "    method = descriptor.method",
+        "    if method == 'DELETE':",
+        "        return 'delete'",
+        "    return None",
+    ]
+    _write(tmp_path, _SERVICE_GRANTS, "\n".join(lines) + "\n")
+    assert reads_not_allowed(tmp_path, (_SERVICE_GRANTS,)) == []
+
+    lines[4:4] = ["    if descriptor.method:", "        return 'delete'"]
+    _write(tmp_path, _SERVICE_GRANTS, "\n".join(lines) + "\n")
+    found = reads_not_allowed(tmp_path, (_SERVICE_GRANTS,))
+
+    assert [(read.line, read.rule, read.code) for read in found] == [
+        (5, HTTP_VERB, "descriptor.method")
+    ]
+    assert _SECOND_USE in failure_text(found)
+
+
+def _is_import(expression: str) -> bool:
+    return expression.startswith(("from ", "import "))
+
+
+def _in_function(function: str, expression: str) -> str:
+    """Return code that reads *expression* in a scope with the name *function*."""
+    statement = expression if _is_import(expression) else f"_added = {expression}"
+    if function == MODULE_SCOPE:
+        return f"{statement}\n"
+    *classes, name = function.split(".")
+    lines = [f"{'    ' * depth}class {name}:" for depth, name in enumerate(classes)]
+    indent = "    " * len(classes)
+    lines += [f"{indent}def {name}():", f"{indent}    {statement}"]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize(
+    ("entry", "expression"),
+    [(entry, expression) for entry in ALLOWED for expression in entry.expressions],
+    ids=lambda value: value if isinstance(value, str) else f"{value.module}:{value.function}",
+)
+def test_every_allowed_expression_is_allowed_once(
+    tmp_path: Path, entry: Allowed, expression: str
+) -> None:
+    """Each expression of each entry is for one place: a second use of it fails."""
+    added = _in_function(entry.function, expression)
+    root, first_new_line = _copy_with(tmp_path, entry.module, added)
+
+    found = reads_not_allowed(root, (entry.module,))
+
+    assert found, f"a second use of `{expression}` in {entry.function} passes the guard"
+    assert {(read.function, read.rule, read.code) for read in found} == {
+        (entry.function, entry.rule, expression)
+    }
+    assert all(read.line >= first_new_line for read in found)
+    assert all(_SECOND_USE in read.what for read in found)
+    assert expressions_not_needed(root, entry) == []
 
 
 #: For each rule, a read that is in no entry of ALLOWED.
@@ -650,17 +867,6 @@ _OTHER_READ: Final[dict[str, str]] = {
     GUESSED_CLASS: "resolve_operation_op_class(other)",
     HARD_TO_UNDO: "row.hard_to_undo",
 }
-
-
-def _in_function(function: str, expression: str) -> str:
-    """Return code that reads *expression* in a scope with the name *function*."""
-    if function == MODULE_SCOPE:
-        return f"_ADDED = {expression}\n"
-    *classes, name = function.split(".")
-    lines = [f"{'    ' * depth}class {name}:" for depth, name in enumerate(classes)]
-    indent = "    " * len(classes)
-    lines += [f"{indent}def {name}():", f"{indent}    return {expression}"]
-    return "\n".join(lines) + "\n"
 
 
 @pytest.mark.parametrize("entry", ALLOWED, ids=lambda entry: f"{entry.module}:{entry.function}")

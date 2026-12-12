@@ -877,11 +877,18 @@ it stays, and the old answer for an operation that leaves out a fact.
 
 An entry is for its expressions only, for example
 `fnmatch(op_id, row.op_pattern)`. Another read of the same rule in the
-same function fails the test. An expression that is not in the code any
-more fails the test too, so the list only gets shorter.
+same function fails the test. Each expression is allowed at one place: a
+second use of it in the same function fails the test too. An expression
+that is not in the code any more fails the test too, so the list only gets
+shorter.
 
 A whole op id as the key of a lookup (`rows.get("GET:/items")`) is no read
 of its verb. A check of the start of an op id (`"GET:"`) is one.
+
+A name counts where Python binds it. A matcher that one function imports
+under another name (`from fnmatch import fnmatchcase as matches`) counts in
+that function and in the functions inside it. In another function, a
+parameter or a local name `matches` is an ordinary name.
 
 **When your change fails the guard:** do not add an entry. Declare the
 fact on the operation (its attributes, or a mark that its connector

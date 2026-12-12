@@ -739,7 +739,8 @@ All eleven register into operation group `kv`.
 **What `vault.kv.read` returns.** The answer keeps the key names under
 `data` and the `version`. Every value is hidden as
 `[REDACTED:secret_value]` (`operations/_secret_values.py`,
-`_VALUE_HIDING_OPS`). MEHO shows secret values only in the web console,
+`_VALUE_HIDING_OPS`). A deleted version has no data: the answer is
+`data: null` with the version number, and nothing is hidden. MEHO shows secret values only in the web console,
 to a signed-in person: a call with `reveal_secret: true` from a token, a
 service principal or an agent is refused and does not run. The op is
 registered `safe`, so a call without the flag runs at

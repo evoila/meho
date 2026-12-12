@@ -286,6 +286,44 @@ def test_kv_read_of_another_shape_is_hidden_whole() -> None:
     assert shown == {"secret": {"a": _HIDDEN}, "list": [_HIDDEN, _HIDDEN]}
 
 
+def test_kv_read_of_a_deleted_version_hides_nothing() -> None:
+    """A deleted version has ``data: null`` and a version number: there is no value to hide."""
+    answer = {"data": None, "version": 3}
+    shown = hide_secret_values("vault.kv.read", answer)
+    assert shown == {"data": None, "version": 3}
+    assert fingerprinted_paths(fingerprint_hidden_values(answer, shown)) == frozenset()
+
+
+def test_kv_read_of_a_deleted_version_still_hides_a_secret_named_field() -> None:
+    """The fields next to ``data`` keep the name rule, as in an answer with data."""
+    shown = hide_secret_values("vault.kv.read", {"data": None, "version": 3, "password": _PASSWORD})
+    assert shown == {"data": None, "version": 3, "password": _HIDDEN_FIELD}
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        {"version": 3},
+        {"data": [_PASSWORD], "version": 3},
+        {"data": _PASSWORD, "version": 3},
+        {"data": 0, "version": 3},
+        {"data": False, "version": 3},
+        None,
+    ],
+    ids=["no-data-key", "data-list", "data-text", "data-zero", "data-false", "no-answer"],
+)
+def test_kv_read_without_a_data_map_or_null_is_hidden_whole(answer: Any) -> None:
+    """Only ``data: null`` means "no value". Every other odd shape stays hidden whole."""
+    shown = hide_secret_values("vault.kv.read", answer)
+    assert _PASSWORD not in str(shown)
+    assert 3 not in (shown.values() if isinstance(shown, dict) else ())
+    if isinstance(answer, dict):
+        assert set(shown) == set(answer)
+        assert shown["version"] == _HIDDEN
+    else:
+        assert shown == _HIDDEN
+
+
 def test_guest_env_read_keeps_names_and_hides_values() -> None:
     shown = hide_secret_values(
         "vmware.composite.vm.guest.env.read",
@@ -424,6 +462,27 @@ async def test_kv_read_default_answer_has_names_and_no_values(
     assert set(result.result["data"]) >= {*_PLAIN_NAMES, "password", "private_key", "number"}
     dumped = result.model_dump_json()
     assert [value for value in _planted_values() if value in dumped] == []
+
+
+async def _deleted_version_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Module-level ``vault.kv.read`` stand-in: the answer for a deleted version."""
+    return {"data": None, "version": 3}
+
+
+async def test_kv_read_of_a_deleted_version_answers_with_no_data_and_the_version(
+    stub_embedding_service: AsyncMock,
+) -> None:
+    """The caller sees that the version has no data; the audit row stores no fingerprint."""
+    await _register("vault.kv.read", _deleted_version_handler, stub_embedding_service)
+
+    result = await _read(_operator(PrincipalKind.AGENT), reveal=False)
+
+    assert result.status == "ok", result.error
+    assert result.result == {"data": None, "version": 3}
+    (row,) = await _audit_rows("vault.kv.read")
+    assert row.raw_payload == {"data": None, "version": 3}
 
 
 #: Every kind of login outside the web console: (kind, in a hosted agent run).

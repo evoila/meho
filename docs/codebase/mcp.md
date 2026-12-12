@@ -1447,30 +1447,33 @@ What such a profile does (`mcp/profiles.py`):
   says "is not in your profile", with `reason: connector_not_in_profile`.
   The check compares the `connector_id` argument, so it also covers a
   raw `METHOD:/path` operation. A value that is not text is refused too.
+  This refusal comes first, whatever the target: through MCP, a
+  connector outside the profile is refused by the profile also with a
+  target the session cannot see.
 - `meho_connector_list` shows only the profile's connectors. The filter
   runs before the list becomes a result handle. It is the same filter the
   hosted agents use for their connector list (`keep_connector_rows` in
   `mcp/tools/connector_admin.py`).
-- A call runs on the connector that its target resolves to, and that
-  can differ from the `connector_id` argument. So the policy gate also
-  refuses a target whose connector is outside the profile, or whose
-  connector cannot be found (`profile_target_denial` in
-  `mcp/profiles.py`). This holds for a call, a preview, the steps of a
-  multi-step operation and the checks of a runbook, because they all ask
-  the policy gate. A preview on such a target is refused before it shows
-  the request (`denied`), and nothing is sent and no approval request is
-  made.
+- With a `connector_id` of the profile, a target whose connector is
+  outside the profile, or whose connector cannot be found
+  (`profile_target_denial` in `mcp/profiles.py`), is outside the view of
+  the session. The target lookup answers it like a name that no target
+  has (`no_target`), and the near-miss names come only from targets the
+  session can see; see "The view of the targets that every lookup uses"
+  in `docs/codebase/targets.md`. Nothing is sent and no approval request
+  is made. The policy gate also refuses such a target for the steps of a
+  multi-step operation and the checks of a runbook.
 - `list_targets` shows only the targets whose connector is in the
   profile, with and without a `connector_id` argument. Such a page can
   hold fewer targets than `limit` and still have a `next_cursor`.
 - A request that waits for approval records the profile of the session
   that asked. The run after the approval looks at its target with that
   profile, whoever runs it. A target that is outside the profile by then
-  is answered like a target that no longer exists; see "The view of the
+  is answered like a target that does not resolve; see "The view of the
   one who asked" in `docs/codebase/approvals.md`. Two sessions of one
   login with different profiles never share one waiting request. No
   approvals read shows the recorded profile, and no reason text on an
-  approval card names it.
+  approval card or in the refusal of a step of the run names it.
 - The operations of the target registry that name their target in their
   params (`targets.update`, `targets.remove`, `targets.probe` and the two
   "high risk" mark operations) find it with the same view, in a direct
@@ -1500,9 +1503,11 @@ What such a profile does (`mcp/profiles.py`):
   (`operation_run.mcp_profile`, migration `0174`). Reading it with the
   `run_id` under another profile, or without a profile, gives
   `unknown_run` (`poll_call` in `mcp/tools/_call_operation_async.py`).
-- After a person approves a waiting request, the approved run is not
-  checked against the profile again. The approval runs outside the MCP
-  session, so its result is stored without the profile.
+- After a person approves a waiting request, the approved run is checked
+  as the one who asked, with the view that the request saved: the
+  recorded profile and the connector list a hosted agent's request
+  stored. The approval runs outside the MCP session, so its result is
+  stored without the profile.
 - `/ready` says only whether `MCP_PROFILE_CONNECTOR_LISTS` is on
   (`profile_connector_lists`). It needs no login, so it does not name
   the profiles.

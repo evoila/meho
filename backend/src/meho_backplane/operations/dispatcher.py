@@ -596,6 +596,7 @@ from meho_backplane.redaction import (
     manifest_to_audit_payload,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
 
 _log = structlog.get_logger(__name__)
@@ -4661,6 +4662,7 @@ async def _audited_stop(
         policy_decision_var.reset(decision_token)
 
 
+@binds_caller_view
 # code-quality-allow: 8-phase orchestrator -- phases stay linear so the
 # 8-numbered-steps contract in the module docstring stays grep-visible;
 # splitting would scatter structured-error returns + obscure never-raises.

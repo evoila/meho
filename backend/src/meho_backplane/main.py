@@ -294,6 +294,7 @@ from meho_backplane.session_store.retention import (
     stop_session_store_cleanup,
 )
 from meho_backplane.settings import get_settings, parse_bool_env
+from meho_backplane.targets.caller_view import SYSTEM, bound_target_view
 from meho_backplane.topology import (
     start_topology_history_retention_sweeper,
     start_topology_refresh_scheduler,
@@ -937,10 +938,15 @@ async def _start_background_tasks_or_none() -> _BackgroundTasks:
     (#5019). A start that raises here rolls that transaction back, and
     this function makes sure no loop from the failed start keeps running
     against rows that were never committed.
+
+    Every loop starts with the view of MEHO's own work bound
+    (:data:`~meho_backplane.targets.caller_view.SYSTEM`): a task keeps the
+    view bound when it was made, so a target read in a loop has a view.
     """
     started: list[asyncio.Task[None]] = []
     try:
-        return _start_background_tasks(started)
+        with bound_target_view(SYSTEM):
+            return _start_background_tasks(started)
     except BaseException:
         for task in started:
             task.cancel()

@@ -163,6 +163,7 @@ from meho_backplane.operations.switch_params import (
 )
 from meho_backplane.retrieval.retriever import RRF_K
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.host_name import is_plain_host_name
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
@@ -1893,6 +1894,7 @@ def apply_target_fqdn_override(resolved_target: Any, target_arg: Any) -> None:
     apply_recorded_host(resolved_target, target_arg.get("fqdn"))
 
 
+@binds_caller_view
 async def _call_operation_impl(
     operator: Operator,
     arguments: dict[str, Any],
@@ -2129,6 +2131,7 @@ async def _service_may_read_targets(operator: Operator, target_ids: set[uuid.UUI
     return True
 
 
+@binds_caller_view
 async def preview_operation(
     operator: Operator,
     arguments: dict[str, Any],

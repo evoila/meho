@@ -169,6 +169,10 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_policy_part_not_readable.py",
     # Every REST route of the app, called as a paired add-on.
     "tests/cross/test_addon_routes_guard.py",
+    # Reads of the target table, read from every module in the package.
+    "tests/cross/test_target_lookups_use_the_caller_view.py",
+    # Test files that call the target resolver, read from every test file.
+    "tests/cross/test_target_view_test_default.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

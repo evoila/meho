@@ -205,6 +205,7 @@ from meho_backplane.operations.meta_tools import (
 )
 from meho_backplane.operations.role_floors import reader_change_refusal
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import caller_view
 
 __all__ = [
     "INVOKE_AGENT",
@@ -796,7 +797,8 @@ def _make_meta_tool(
         # same list, for the call, its preview and the steps it runs. A
         # stored result keeps the list, and a read of one checks it.
         bind = is_connector_scoped or allowed_connectors is not None
-        with connector_limit(allowed_connectors) if bind else nullcontext():
+        # The tool reads targets with the agent's view: its connector list.
+        with connector_limit(allowed_connectors) if bind else nullcontext(), caller_view(ctx.deps):
             with connector_errors_reach_model():
                 # A search or call writes its record; other tools do not.
                 result = await recorded_meta_tool(

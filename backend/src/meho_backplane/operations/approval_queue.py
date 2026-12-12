@@ -252,6 +252,7 @@ from meho_backplane.policy.approve_rule import (
     roles_that_may_approve,
 )
 from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
+from meho_backplane.targets.caller_view import asker_view
 from meho_backplane.version import running_release_id
 from meho_backplane.work_ref import work_ref_filter_values
 from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
@@ -2184,8 +2185,8 @@ class ResumeRequester(NamedTuple):
     #: The requester's ``client`` block from the stored effect
     #: (AUDIT_CLIENT_IDENTITY). ``None`` when the request has none.
     client: dict[str, Any] | None = None
-    #: The requester record on the card (``permission_preflight["requester"]``),
-    #: so a re-park keeps it (#6314). ``None`` when the card has none.
+    #: MEHO's own record of who asked (:func:`requester_of`), so a re-park
+    #: keeps it (#6314). ``None`` when the card has none.
     subject: dict[str, Any] | None = None
     #: The people behind the requester (:mod:`~meho_backplane.operations.people_behind`),
     #: so a re-park keeps the list of the first request. ``None`` for a person.
@@ -4311,23 +4312,28 @@ async def _refuse_resume_params_unavailable(
 def requester_of(request: ApprovalRequest) -> ResumeRequester:
     """The requester saved on *request*, with its ``client`` block and record.
 
-    The record is the one a person's or a service login's request keeps
-    under :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`,
-    else the card's requester record of an agent. MEHO's own record comes
-    first: an operation can put a ``requester`` block of its own on the
-    card (``permission_preflight``), and that block is not this record.
-    It is kept only when its ``sub`` is the row's, as
+    The record is MEHO's own record of who asked, the one record: a person's
+    or a service login's request keeps it under
+    :data:`~meho_backplane.operations._preview.REQUESTER_RECORD_KEY`, an
+    agent's under
+    :data:`~meho_backplane.operations._preview.AGENT_REQUESTER_RECORD_KEY`.
+    A ``requester`` block that an operation puts on the card
+    (``permission_preflight``) is never read here. The record is kept only
+    when its ``sub`` is the row's, as
     :func:`~meho_backplane.operations.secondary_target_policy.bind_approved_requester`
     does; else the requester has no record.
     """
-    from meho_backplane.operations._preview import REQUESTER_RECORD_KEY, stored_requester_record
+    from meho_backplane.operations._preview import (
+        AGENT_REQUESTER_RECORD_KEY,
+        REQUESTER_RECORD_KEY,
+    )
 
     effect = request.proposed_effect or {}
     client = effect.get(CLIENT_PAYLOAD_KEY)
     subject = effect.get(REQUESTER_RECORD_KEY)
     kind = effect.get(CALLER_KIND_KEY)
     if not isinstance(subject, dict):
-        subject = stored_requester_record(effect)
+        subject = effect.get(AGENT_REQUESTER_RECORD_KEY)
     if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
         subject = None
     return ResumeRequester(
@@ -4353,10 +4359,16 @@ def checks_as_the_asker(request: ApprovalRequest) -> Iterator[None]:
     :func:`~meho_backplane.operations.secondary_target_policy.target_viewer`),
     whoever runs the request. So a target outside that profile gets the
     answer of a target that is gone, in the checks and in the run.
+
+    The checks read targets with the view the request saved
+    (:func:`~meho_backplane.targets.caller_view.asker_view`): the recorded
+    profile and the connector list a hosted agent's request stored, as
+    the run does.
     """
     token = resume_requester_var.set(requester_of(request))
     try:
-        yield
+        with asker_view(request):
+            yield
     finally:
         resume_requester_var.reset(token)
 
@@ -4670,6 +4682,8 @@ async def _dispatch_resume_with_bound_context(
             bind_approved_requester(request),
             bind_approved_run(request, parent=resume_parent),
             restored_connector_limit(request.allowed_connectors),
+            # The run reads targets with the view the request saved.
+            asker_view(request),
             # Each step of the run also checks the person who asked.
             checking_logins_for_steps(request.principal_sub, request.tenant_id),
             composite_resume_binding(
@@ -4754,7 +4768,9 @@ async def rehydrate_resume_target(
     The target is looked at as the one who asked, with the MCP profile that
     the request records for that session
     (:func:`~meho_backplane.operations.secondary_target_policy.request_asker`),
-    whoever runs the request. A target outside that profile is answered like
+    whoever runs the request. A target outside that profile, or outside the
+    connector list a hosted agent's request stored
+    (:func:`~meho_backplane.targets.caller_view.asker_view`), is answered like
     a target that no longer resolves. A request with no readable record of
     who asked does not run (``requester_record_missing``), also a request
     with no target: its steps and its handler look at targets the same way.
@@ -4762,7 +4778,6 @@ async def rehydrate_resume_target(
     from meho_backplane.operations.approved_run_rights import REQUESTER_RECORD_MISSING
     from meho_backplane.operations.secondary_target_policy import (
         NO_ASKER_FOR_THE_TARGET,
-        hidden_from_asker,
         request_asker,
     )
 
@@ -4786,10 +4801,9 @@ async def rehydrate_resume_target(
     from meho_backplane.targets.resolver import resolve_target_by_id
 
     sessionmaker = get_sessionmaker()
-    async with sessionmaker() as session:
-        resolved_target = await resolve_target_by_id(session, operator.tenant_id, record.id)
-    if resolved_target is not None and await hidden_from_asker(asker, resolved_target):
-        resolved_target = None
+    with asker_view(request):
+        async with sessionmaker() as session:
+            resolved_target = await resolve_target_by_id(session, operator.tenant_id, record.id)
     apply_recorded_host(resolved_target, record.fqdn)
     if resolved_target is not None and target_changed_since_record(resolved_target, record):
         _log().warning(
@@ -4869,22 +4883,14 @@ async def rehydrate_run_target(
         return RunTargets(own, None), None
 
     from meho_backplane.db.engine import get_sessionmaker
-    from meho_backplane.operations.secondary_target_policy import (
-        hidden_from_asker,
-        request_asker,
-    )
     from meho_backplane.targets.resolver import resolve_target_by_id
 
     parent_id = record.id
-    async with get_sessionmaker()() as session:
-        parent_target = await resolve_target_by_id(session, operator.tenant_id, parent_id)
     # The parent's target is looked at as the one who asked, as the request's
     # own target is (:func:`rehydrate_resume_target`).
-    asker = request_asker(request)
-    if parent_target is not None and (
-        asker is None or await hidden_from_asker(asker, parent_target)
-    ):
-        parent_target = None
+    with asker_view(request):
+        async with get_sessionmaker()() as session:
+            parent_target = await resolve_target_by_id(session, operator.tenant_id, parent_id)
     if parent_target is None:
         return None, result_target_gone_since_approval(
             request.op_id, approval_request_id=request.id, target_id=parent_id

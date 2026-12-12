@@ -956,6 +956,31 @@ def test_a_host_name_that_does_not_resolve_says_so(
     assert _PING not in _audit_op_ids()
 
 
+class _MovesHost(_WithTestRead):
+    """A probe during which another login changes the target's host."""
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        async with get_sessionmaker()() as session, session.begin():
+            stored = await session.get(TargetORM, target.id)
+            assert stored is not None
+            stored.host = "other-host.example.test"
+        return _fingerprint()
+
+
+def test_a_host_change_during_the_probe_asks_to_probe_again() -> None:
+    """The probe's answer is for the old host: nothing is stored, and the card says why."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _register(_MovesHost)
+    _seed_target()
+    response = _post()
+    assert _states(response.text) == ["ok", "failed", "not_run"]
+    assert "The target changed while MEHO probed it. Nothing was stored. Probe it again." in (
+        response.text
+    )
+    assert "More than one connector" not in response.text
+    assert _load_target().fingerprint is None
+
+
 def test_no_connector_for_the_product_stops_at_step_two(monkeypatch: pytest.MonkeyPatch) -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     _seed_target(product="noprod", secret_ref=f"tenants/{_TENANT_A}/tc-1")

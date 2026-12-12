@@ -115,6 +115,7 @@ from meho_backplane.auth.principal_block import (
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Tenant
 from meho_backplane.health import ui_readiness_verdict
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.ui.audit import bind_ui_view_audit
 from meho_backplane.ui.auth.revalidation import (
     StoredTokenTenantRemovedError,
@@ -669,7 +670,15 @@ class UISessionMiddleware:
         # contextvars on the *response* side, after the handler returns
         # but before forwarding the buffered response.
 
-        await self.app(scope, receive, send)
+        # A signed-in person in a chosen tenant reads the targets of the
+        # whole tenant: a console page has no MCP profile and no agent
+        # connector list. With no chosen tenant no view is bound, so such a
+        # page cannot read a target.
+        if not session_context.tenant_chosen:
+            await self.app(scope, receive, send)
+            return
+        with bound_target_view(WHOLE_TENANT):
+            await self.app(scope, receive, send)
 
 
 async def require_ui_session(request: Request) -> UISessionContext:

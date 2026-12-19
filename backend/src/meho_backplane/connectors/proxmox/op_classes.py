@@ -59,21 +59,22 @@ _SECRET_PATHS: Final[tuple[tuple[str, ...], ...]] = (
     ("nodes", "*", "subscription"),
 )
 
+#: Local storage scans under ``nodes/<node>/scan/<kind>`` that do not connect
+#: to a caller-chosen remote host. Every other path under ``nodes/<node>/scan``
+#: (including ``nfs``, ``cifs``, ``pbs``, ``iscsi``, ``nvmeof``, ``glusterfs``,
+#: deeper paths, and unknown future scan types) waits for a person.
+PLAIN_SCAN_READS: Final[frozenset[str]] = frozenset({"lvm", "lvmthin", "usb", "zfs"})
+
 #: Paths, as segments, where the node itself sends a request to an address
-#: the caller puts in the query: a storage scan of a remote server
-#: (``server`` or ``portal``), the metadata of a URL (``url``) and the
-#: directory of an ACME CA (``directory``). The list is every ``GET`` path
-#: with such a parameter in the Proxmox VE API description
-#: (``pve-docs/api-viewer/apidoc.js``, as published on 25 November 2026).
+#: the caller puts in the query: the metadata of a URL (``url``), OCI registry
+#: tags (``reference``), and the directory of an ACME CA (``directory``).
+#: Storage scans under ``nodes/<node>/scan/...`` are gated fail-closed by
+#: :data:`PLAIN_SCAN_READS`.
 _CALLER_ADDRESS_PATHS: Final[tuple[tuple[str, ...], ...]] = (
     ("cluster", "acme", "meta"),
     ("cluster", "acme", "tos"),
     ("nodes", "*", "query-url-metadata"),
-    ("nodes", "*", "scan", "cifs"),
-    ("nodes", "*", "scan", "iscsi"),
-    ("nodes", "*", "scan", "nfs"),
-    ("nodes", "*", "scan", "nvmeof"),
-    ("nodes", "*", "scan", "pbs"),
+    ("nodes", "*", "query-oci-repo-tags"),
 )
 
 
@@ -81,6 +82,15 @@ def _starts_with(segments: list[str], prefix: tuple[str, ...]) -> bool:
     if len(segments) < len(prefix):
         return False
     return all(want in ("*", got) for want, got in zip(prefix, segments, strict=False))
+
+
+def _scans_remote_or_unknown(segments: list[str]) -> bool:
+    """True for ``nodes/<node>/scan/...`` paths outside local :data:`PLAIN_SCAN_READS`."""
+    if not _starts_with(segments, ("nodes", "*", "scan")):
+        return False
+    if len(segments) == 3:
+        return False
+    return len(segments) > 4 or segments[3] not in PLAIN_SCAN_READS
 
 
 def _reads_from_guest(segments: list[str]) -> bool:
@@ -95,8 +105,8 @@ def _reads_from_guest(segments: list[str]) -> bool:
 def _segments(params: Mapping[str, Any]) -> list[str] | None:
     """The path of *params* in lower-case segments, or ``None`` when MEHO cannot read it.
 
-    MEHO cannot read a path that is not text, is empty, or has an empty or
-    a ``.`` segment. One ``/`` at the end is dropped.
+    MEHO cannot read a path that is not text, is empty, or has an empty,
+    ``.``, or ``..`` segment. One ``/`` at the end is dropped.
     """
     path = params.get("path")
     if not isinstance(path, str) or not path:
@@ -104,7 +114,7 @@ def _segments(params: Mapping[str, Any]) -> list[str] | None:
     segments = path.lower().split("/")
     if segments[-1] == "":
         segments.pop()
-    if any(segment in ("", ".") for segment in segments):
+    if any(segment in ("", ".", "..") for segment in segments):
         return None
     return segments
 
@@ -116,7 +126,7 @@ def path_reads_guest_or_secret(params: Mapping[str, Any]) -> bool:
     :data:`PLAIN_AGENT_READS`, the cloud-init data of a VM, a file from a
     backup), a console or tunnel path, or a path of :data:`_SECRET_PATHS`.
     The path is compared in lower case. A path MEHO cannot read counts too:
-    it is not text, or it has an empty or a ``.`` segment.
+    it is not text, or it has an empty, ``.``, or ``..`` segment.
     """
     segments = _segments(params)
     if segments is None:
@@ -131,14 +141,17 @@ def path_reads_guest_or_secret(params: Mapping[str, Any]) -> bool:
 def path_waits_for_a_person(params: Mapping[str, Any]) -> bool:
     """True when the ``proxmox.api.get`` call in *params* waits for a person.
 
-    A path of :func:`path_reads_guest_or_secret`, or a path of
-    :data:`_CALLER_ADDRESS_PATHS`, where the node sends a request to an
-    address the caller chooses. A path MEHO cannot read waits too.
+    A path of :func:`path_reads_guest_or_secret`, a non-local storage scan
+    under ``nodes/<node>/scan/...`` (anything outside :data:`PLAIN_SCAN_READS`),
+    or a path of :data:`_CALLER_ADDRESS_PATHS`, where the node sends a request
+    to an address the caller chooses. A path MEHO cannot read waits too.
     """
     if path_reads_guest_or_secret(params):
         return True
     segments = _segments(params)
     if segments is None:
+        return True
+    if _scans_remote_or_unknown(segments):
         return True
     return any(_starts_with(segments, prefix) for prefix in _CALLER_ADDRESS_PATHS)
 

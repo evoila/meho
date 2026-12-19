@@ -169,15 +169,16 @@ the path (`path_waits_for_a_person`, registered with
   `access/domains/<realm>` and `nodes/<node>/subscription`, each with
   everything under it.
 - a path where the node itself sends a request to an address the caller
-  puts in the query: the storage scans `nodes/<node>/scan/nfs`, `cifs`,
-  `pbs`, `iscsi` and `nvmeof`, `nodes/<node>/query-url-metadata`, and
-  `cluster/acme/meta` and `cluster/acme/tos`, each with everything under
-  it. The list is every `GET` path with a `server`, `portal`, `url` or
-  `directory` parameter in the Proxmox VE API description. The local scans
-  (`lvm`, `lvmthin`, `zfs`) run at once.
+  puts in the query: every storage scan under `nodes/<node>/scan/...`
+  outside the local scans (`lvm`, `lvmthin`, `usb`, `zfs`) — including
+  `nfs`, `cifs`, `pbs`, `iscsi`, `nvmeof`, `glusterfs`, deeper paths, and
+  any unknown future scan — plus `nodes/<node>/query-url-metadata`,
+  `nodes/<node>/query-oci-repo-tags`, `cluster/acme/meta`, and
+  `cluster/acme/tos`, each with everything under it. Only `nodes/<node>/scan`
+  and the four local scans (`lvm`, `lvmthin`, `usb`, `zfs`) run at once.
 
 MEHO compares the path in lower case. A path it cannot read (not text, an
-empty or a `.` segment) waits too. The `query` param does not change the
+empty, `.`, or `..` segment) waits too. The `query` param does not change the
 answer: the path alone decides. A sensor never runs a call that waits, and
 the migration inventory reads only paths that run at once.
 

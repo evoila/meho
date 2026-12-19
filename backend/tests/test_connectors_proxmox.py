@@ -1116,7 +1116,10 @@ _NODE_FETCH_CALLS = [
     ("nodes/pve/scan/pbs", {"server": "192.0.2.12"}),
     ("nodes/pve/scan/iscsi", {"portal": "192.0.2.13"}),
     ("nodes/pve/scan/nvmeof", {"portal": "192.0.2.14"}),
+    ("nodes/pve/scan/glusterfs", {"server": "192.0.2.15"}),
+    ("nodes/pve/scan/future-remote", {"server": "192.0.2.16"}),
     ("nodes/pve/query-url-metadata", {"url": "https://example.test/disk.iso"}),
+    ("nodes/pve/query-oci-repo-tags", {"reference": "registry.test.invalid/org/img"}),
     ("cluster/acme/meta", {"directory": "https://example.test/directory"}),
     ("cluster/acme/tos", {"directory": "https://example.test/directory"}),
 ]

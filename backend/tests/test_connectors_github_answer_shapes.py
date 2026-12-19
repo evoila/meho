@@ -472,9 +472,7 @@ async def test_two_tenants_with_the_same_host_each_use_their_own_login() -> None
         (httpx.ConnectError(f"no route to {_SECRET}"), "ConnectError"),
     ],
 )
-async def test_a_failed_workflow_read_hides_the_error_text(
-    failure: Exception, label: str
-) -> None:
+async def test_a_failed_workflow_read_hides_the_error_text(failure: Exception, label: str) -> None:
     session = _Session({"/repos/acme/widgets/contents/.github/workflows": failure})
     result = await ticket_event_workflow_check(
         session,  # type: ignore[arg-type]

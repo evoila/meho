@@ -36,7 +36,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import DispatchTrace, DispatchTraceSpan, Tenant
 from meho_backplane.flight_recorder import capture
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
-from meho_backplane.redaction.flight_recorder import classify_body_exclusion
+from meho_backplane.redaction.flight_recorder import classify_body_exclusion, redact_body
 from meho_backplane.redaction.flight_recorder._content import scrub_content
 from meho_backplane.redaction.secret_assignments import hide_secret_assignments
 from meho_backplane.settings import get_settings
@@ -303,6 +303,116 @@ def test_hiding_assignments_is_linear_in_the_text_size() -> None:
     text = ("password " * 50 + "\n") * 2_000 + "password = " + _SENTINEL
 
     assert hide_secret_assignments(text).endswith("password = " + _M)
+
+
+# --------------------------------------------------------------------------
+# key = value: a value over more lines, a byte order mark
+# --------------------------------------------------------------------------
+
+#: The second line of a value over more lines: a made-up secret.
+_TAIL = "Tail" + "Cnry" + "79Zq"
+
+_MULTILINE = [
+    (
+        'PASSWORD="first\n' + _TAIL + '"\nUSER=svc',
+        "PASSWORD=" + _M + "\nUSER=svc",
+    ),
+    (
+        "PASSWORD='first\n" + _TAIL + "'\nUSER=svc",
+        "PASSWORD=" + _M + "\nUSER=svc",
+    ),
+    (
+        "PASSWORD=first\\\n" + _TAIL + "\nUSER=svc",
+        "PASSWORD=" + _M + "\nUSER=svc",
+    ),
+    (
+        "[app]\npassword = first\n\n  " + _TAIL + "\nhost = h",
+        "[app]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        "[app]\npassword = first\n# note\n  " + _TAIL + "\nhost = h",
+        "[app]\npassword = " + _M + "\nhost = h",
+    ),
+    (
+        "\ufeffpassword = " + _TAIL + "\nhost = h",
+        "\ufeffpassword = " + _M + "\nhost = h",
+    ),
+]
+_MULTILINE_IDS = [
+    "double-quoted-over-two-lines",
+    "single-quoted-over-two-lines",
+    "backslash-at-line-end",
+    "indented-after-a-blank-line",
+    "indented-after-a-comment-line",
+    "byte-order-mark-on-line-one",
+]
+
+
+@pytest.mark.parametrize(("text", "kept"), _MULTILINE, ids=_MULTILINE_IDS)
+def test_scrub_content_hides_a_value_over_more_lines(text: str, kept: str) -> None:
+    scrubbed, fired = scrub_content({"c.env": text})
+
+    assert fired is True
+    assert scrubbed == {"c.env": kept}
+    assert _TAIL not in repr(scrubbed)
+
+
+@pytest.mark.parametrize(("text", "kept"), _MULTILINE, ids=_MULTILINE_IDS)
+def test_redact_body_hides_a_value_over_more_lines(text: str, kept: str) -> None:
+    out = redact_body({"files": {"c.env": text}}, content_type="application/json")
+
+    assert out.value == {"files": {"c.env": kept}}
+    assert _TAIL not in repr(out.value)
+
+
+@pytest.mark.parametrize(
+    ("text", "kept"),
+    [
+        ('PASSWORD="first\n' + _TAIL, "PASSWORD=" + _M),
+        ('PASSWORD="a\\"\n' + _TAIL + '"\nUSER=svc', "PASSWORD=" + _M + "\nUSER=svc"),
+        ('PASSWORD="first\r\n' + _TAIL + '"\r\nUSER=svc', "PASSWORD=" + _M + "\r\nUSER=svc"),
+        ("PASSWORD=first\\\n\\\n" + _TAIL + "\nUSER=svc", "PASSWORD=" + _M + "\nUSER=svc"),
+        ("password = first\n\n\nhost = h", "password = " + _M + "\n\n\nhost = h"),
+        ("password = first\n# note\nhost = h", "password = " + _M + "\n# note\nhost = h"),
+        ("password = first\n\n", "password = " + _M + "\n\n"),
+        ("# password = first\n\n  user = svc", "# password = " + _M + "\n\n  user = svc"),
+    ],
+    ids=[
+        "no-closing-quote-runs-to-the-end",
+        "quote-after-a-backslash-does-not-close",
+        "crlf-inside-quotes",
+        "two-backslash-lines",
+        "blank-lines-then-a-key",
+        "comment-then-a-key",
+        "blank-lines-at-the-end",
+        "commented-key-takes-no-lines-after-a-blank",
+    ],
+)
+def test_the_key_value_step_ends_a_value_over_more_lines(text: str, kept: str) -> None:
+    assert hide_secret_assignments(text) == kept
+
+
+def test_an_empty_quoted_value_over_more_lines_stays() -> None:
+    text = 'PASSWORD="\n"\nUSER=svc'
+
+    assert hide_secret_assignments(text) == text
+
+
+def test_a_byte_order_mark_only_counts_before_line_one() -> None:
+    # A byte order mark inside the text is no line start: the key stays.
+    text = "host = h\n\ufeffpassword = " + _TAIL
+
+    assert hide_secret_assignments(text) == text
+
+
+def test_hiding_values_over_more_lines_is_linear_in_the_text_size() -> None:
+    # Quoted values over two lines and a long run of commented keys: each
+    # line is read a fixed number of times.
+    quotes = ('PASSWORD="' + _TAIL + "\n") * 10_000
+    comments = "password = x\n" + "# password = y\n" * 10_000
+
+    assert hide_secret_assignments(quotes) == ("PASSWORD=" + _M + "\n") * 5_000
+    assert hide_secret_assignments(comments).count(_M) == 10_001
 
 
 # --------------------------------------------------------------------------

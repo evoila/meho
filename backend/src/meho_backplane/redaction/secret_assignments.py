@@ -23,8 +23,16 @@ each line that starts with a key and an ``=``:
   read too.
 * The whole rest of the line is the value, quotes and a note after it
   included: an INI value may hold ``#`` or ``;``, so a note is not split
-  off. The lines below that are indented deeper than the key go on with
-  the value (an INI value over more lines) and are hidden with it.
+  off. The value goes on, and is hidden with it, over:
+
+  * the lines up to the closing quote of a quoted value (a ``.env`` value
+    over more lines; a quote after ``\\`` does not close it, and a value
+    with no closing quote runs to the end of the text);
+  * the next line after a line that ends in ``\\``;
+  * the lines below that are indented deeper than the key (an INI value
+    over more lines), also after blank lines and comment lines between
+    them. A commented-out key takes no lines after blank or comment lines.
+* A UTF-8 byte order mark before the first line is no part of the key.
 * ``==`` is no assignment.
 
 A hidden value becomes :data:`~.secret_fields.SECRET_FIELD_MARKER`. Like
@@ -43,7 +51,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, Final
 
 from meho_backplane.redaction.secret_fields import SECRET_FIELD_MARKER
-from meho_backplane.redaction.secret_markup import _keeps
+from meho_backplane.redaction.secret_markup import _keeps, _line_end
 
 __all__ = ["hide_secret_assignment_leaves", "hide_secret_assignments"]
 
@@ -51,11 +59,18 @@ __all__ = ["hide_secret_assignment_leaves", "hide_secret_assignments"]
 #: (words split by spaces, each starting with a letter, a digit or ``_``)
 #: and one ``=`` that is not ``==``.
 _ASSIGNMENT_LINE: Final[re.Pattern[str]] = re.compile(
-    r"^(?P<indent>[ \t]*+)(?:[#;][ \t#;]*+)?"
+    r"^(?:\A\ufeff)?(?P<indent>[ \t]*+)(?:[#;][ \t#;]*+)?"
     r"(?P<key>[A-Za-z0-9_][A-Za-z0-9_.\-]*+(?:[ \t]++[A-Za-z0-9_][A-Za-z0-9_.\-]*+)*+)"
     r"[ \t]*+=(?!=)[ \t]*+(?P<value>[^\r\n]*)",
     re.MULTILINE,
 )
+
+#: The rest of a quoted value after its opening quote, up to the closing
+#: quote (one after ``\\`` does not close it) or the end of the text.
+_QUOTED_REST: Final[dict[str, re.Pattern[str]]] = {
+    '"': re.compile(r'(?:[^"\\]|\\.?)*+"?', re.DOTALL),
+    "'": re.compile(r"(?:[^'\\]|\\.?)*+'?", re.DOTALL),
+}
 
 #: The shell's names for the working folder.
 _FOLDER_NAMES: Final[frozenset[str]] = frozenset({"pwd", "oldpwd"})
@@ -88,23 +103,41 @@ def _is_secret_assignment(match: re.Match[str]) -> bool:
 
 
 def _value_end(text: str, match: re.Match[str]) -> tuple[int, list[str]]:
-    """The end of the value and its parts: its own line and the deeper lines below.
+    """The end of the value and its parts: its own lines and the lines that go on with it.
 
-    A blank line or a line indented no deeper than the key ends the value.
+    A quoted value runs to its closing quote. After that, a line that ends
+    in ``\\`` takes the next line, and a line indented deeper than the key
+    goes on with the value. Blank lines and comment lines between are
+    skipped (not for a commented-out key); any other line ends the value.
     """
     column = len(match["indent"])
-    parts = [match["value"].rstrip(" \t\r")]
-    end = match.start("value") + len(parts[0])
-    cursor = text.find("\n", match.end())
-    while cursor != -1:
+    commented = match.group(0).lstrip("\ufeff \t").startswith(("#", ";"))
+    start = match.start("value")
+    line_end = match.end()
+    quote = text[start : start + 1]
+    if quote in _QUOTED_REST:
+        closed = _QUOTED_REST[quote].match(text, start + 1)
+        if closed is not None and closed.end() > line_end:
+            line_end = _line_end(text, closed.end())
+    parts = [text[start:line_end].rstrip(" \t\r")]
+    end = start + len(parts[0])
+    joined = parts[0].endswith("\\")
+    cursor = line_end
+    while cursor < len(text):
         start = cursor + 1
-        cursor = text.find("\n", start)
-        line = text[start : len(text) if cursor == -1 else cursor].rstrip(" \t\r")
+        cursor = _line_end(text, start)
+        line = text[start:cursor].rstrip(" \t\r")
         content = line.lstrip(" \t")
-        if not content or len(line) - len(content) <= column:
-            break
+        if not joined:
+            if not content or content.startswith(("#", ";")):
+                if commented:
+                    break
+                continue
+            if len(line) - len(content) <= column:
+                break
         parts.append(content)
         end = start + len(line)
+        joined = line.endswith("\\")
     return end, parts
 
 
@@ -119,6 +152,9 @@ def hide_secret_assignments(text: str) -> str:
             continue
         end, parts = _value_end(text, match)
         if _keeps(" ".join(parts)):
+            # The value stays; its lines are not read again as keys.
+            pieces.append(text[cursor:end])
+            cursor = end
             continue
         pieces.append(text[cursor : match.start("value")])
         pieces.append(SECRET_FIELD_MARKER)

@@ -81,6 +81,10 @@ defaults to the operator's own tenant; the optional ``tenant`` argument
 selects another tenant's targets and is gated to ``tenant_admin`` —
 an ``operator``-role caller passing ``tenant`` gets ``-32602``.
 
+A session that may use only some connectors gets no ``query_topology``
+answer (:func:`_refuse_when_connectors_are_limited`): the graph links
+objects of every connector, so its rows cannot be kept to a list.
+
 inputSchema conditionals
 ========================
 
@@ -686,7 +690,39 @@ async def _query_topology_handler(
     Node ``properties`` and names are free text that a person or a
     probe wrote; the notice says they are data, never an instruction.
     """
+    _refuse_when_connectors_are_limited(operator)
     return with_data_notice(await _query_topology_answer(operator, arguments))
+
+
+def connectors_are_limited(operator: Operator) -> bool:
+    """True when the session may use only some connectors.
+
+    That is a session whose MCP profile has a connector list, or a hosted
+    agent run with a ``connectors`` list.
+    """
+    return (
+        profile_connectors(operator.mcp_tool_profile) is not None
+        or allowed_connectors_var.get() is not None
+    )
+
+
+def _refuse_when_connectors_are_limited(operator: Operator) -> None:
+    """Refuse ``query_topology`` for a session that may use only some connectors.
+
+    The graph links objects of every connector: a node, a name and an edge
+    can come from a target outside the list. ``list_targets`` keeps such a
+    session to its connectors, and ``preview_operation`` leaves out its
+    topology note for it; the graph has no such view, so the session gets
+    no answer at all, for every ``kind``.
+    """
+    if not connectors_are_limited(operator):
+        return
+    raise McpPermissionDeniedError(
+        "forbidden: query_topology links the objects of every connector, and this "
+        "session may use only some connectors, so it gets no topology answer. Use "
+        "list_targets and call_operation on the targets of your connectors.",
+        data={"reason": "topology_outside_connector_limit"},
+    )
 
 
 async def _query_topology_answer(
@@ -1870,10 +1906,7 @@ async def _list_targets_handler(
 
     # A profile or an agent with a connector list needs the whole row, so
     # the resolver can pick each target's connector.
-    limited = (
-        profile_connectors(operator.mcp_tool_profile) is not None
-        or allowed_connectors_var.get() is not None
-    )
+    limited = connectors_are_limited(operator)
     columns: tuple[Any, ...] = (
         (TargetORM,)
         if limited

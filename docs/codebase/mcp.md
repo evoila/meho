@@ -1528,6 +1528,13 @@ What such a profile does (`mcp/profiles.py`):
 - `list_targets` shows only the targets whose connector is in the
   profile, with and without a `connector_id` argument. Such a page can
   hold fewer targets than `limit` and still have a `next_cursor`.
+- `query_topology` refuses every `kind` with `reason:
+  topology_outside_connector_limit`
+  (`_refuse_when_connectors_are_limited` in `mcp/tools/topology.py`): the
+  graph links objects of every connector, and its nodes, names and edges
+  cannot be kept to the profile. A hosted agent run with a `connectors`
+  list gets the same refusal, and `preview_operation` leaves out its
+  topology note for both.
 - A request that waits for approval records the profile of the session
   that asked. The run after the approval looks at its target with that
   profile, whoever runs it. A target that is outside the profile by then

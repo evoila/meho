@@ -110,6 +110,8 @@ A session at `https://<meho-host>/mcp?profile=k8s` then:
   profile" first, whatever the target.
 - sees only those connectors in `meho_connector_list`, and only their
   targets in `list_targets`.
+- gets no `query_topology` answer: the topology links the objects of
+  every connector, so MEHO refuses the call with "forbidden".
 - in a read-only profile (the default), cannot change anything: MEHO
   refuses every operation that changes something, and the profile has
   none of MEHO's own write tools.

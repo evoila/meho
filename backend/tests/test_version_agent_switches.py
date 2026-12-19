@@ -39,7 +39,6 @@ from tests.mcp_test_fixtures import (
 AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     {
         "agent_operation_tools_from_mcp",
-        "agent_topology_off_with_connector_list",
         "agent_reads_custom_description",
         "agent_target_high_risk",
         "approval_retry_own_audit_row",

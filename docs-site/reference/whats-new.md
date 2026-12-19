@@ -9,35 +9,43 @@ for each breaking one.
 MEHO is under active development. Each release below links to its full
 notes.
 
-## [v0.52.0](https://github.com/evoila/meho/releases/tag/v0.52.0) — 2026-12-18
+## [v0.52.0](https://github.com/evoila/meho/releases/tag/v0.52.0) — 2026-12-19
 
-- **Approval passkeys on your account page.** Add a passkey (Touch ID,
-  Windows Hello, a phone or a security key), see your passkeys and remove
-  one. Approvals do not use them yet; that comes in a later release.
+- **Approve with a passkey on the approvals page.** Add a passkey (Touch ID,
+  Windows Hello, a phone or a security key) on your account page, then
+  click "Touch to approve" and touch it right in the approvals list.
+- **Standing grants name their targets one by one.** A grant for a service
+  login lists each target it covers. Grants that used a target product or a
+  name pattern end at the upgrade, so make them again with a target list.
 - **Open the Keycloak console on the Linux server.** `sudo meho-host
   keycloak-console on` opens the Keycloak admin console, where you add
   people and connect AD or LDAP. `off` closes it again.
 - **Policies for Kubernetes.** `deploy/k8s-policies/` has ready-made
   Kyverno and Sigstore policies that let only signed MEHO release images
   run.
-- **More steps need a person.** Setting up agent definitions and triggers,
-  pairing an add-on, and giving a runner a write capability now need a
+- **More steps need a person.** Changing connectors, agent definitions,
+  triggers, sensors, dashboards, runbooks, conventions, event sources and
+  add-on pairings, and giving or taking runner and agent rights, now need a
   person, not a service or agent login.
 - **Tighter access.** An MCP session id works only for its own login. A
+  gcloud target acts only as a service account its tenant may use. A
   service login's read scope also holds under a standing grant or run
   approval. Connector values can no longer reach another endpoint, or act
   on every Windows service, VM or checkpoint at once.
 - **Clearer console.** The review drawer shows the risk level and approval
   read-only and links to the Policy page. An expired sign-in or touch link
-  shows a page with a way back. Signing out takes two clicks.
+  shows a page with a way back. Signing out takes two clicks. Sign-in works
+  on installs with several replicas.
 - **The appliance image can be published again.** An appliance update keeps
   apt's log files closed, so the release test passes.
 - **A hardening guide for security teams.** One page covers the choices
   that decide how safe an install is.
-- **Before the upgrade.** A service login with a read scope that reads under
-  a standing grant or run approval needs the target in its read scope (see
-  the upgrade table). MCP clients start a new session once after the
-  upgrade. One new database migration, `0212`.
+- **Before the upgrade.** Read the upgrade table (10 rows). Most important:
+  list your standing grants with a target product or name pattern, set
+  `GCLOUD_IMPERSONATION_BY_TENANT` if you use gcloud targets, and check
+  `networkPolicy.ingressControllerNamespace`, because the built-in Keycloak
+  and OpenBao network rules are now on. MCP clients start a new session
+  once. Three new database migrations, `0212` to `0214`.
 
 ## [v0.51.1](https://github.com/evoila/meho/releases/tag/v0.51.1) — 2026-12-17
 

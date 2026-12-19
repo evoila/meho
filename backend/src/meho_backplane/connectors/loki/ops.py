@@ -151,6 +151,7 @@ _DIRECTION_PROPERTY: dict[str, Any] = {
 _LIMIT_PROPERTY: dict[str, Any] = {
     "type": "integer",
     "minimum": 1,
+    "maximum": 5000,
     "description": "Max entries to return (Loki default 100).",
 }
 

@@ -104,17 +104,24 @@ The typed reads check the answer's shape before it is used
 answers, so a missing list reads as none. A list that is there must hold
 objects: `traces` (search), `scopes` (tags), `tagValues` (tag values) and
 `series` (metrics). A search answer must also carry its `metrics` object,
-which Tempo always sends. A trace answer must hold `batches` (or
+which Tempo always sends. A tags, tag values or metrics answer must hold its
+list or a `metrics` object, and a `metrics` that is there must be an object. A trace answer must hold `batches` (or
 `resourceSpans`) as a list of objects; Tempo answers 404 for a trace it does
 not have. Any other shape raises `TempoAnswerError` with a fixed text that
 never repeats the answer, so `{}` never reads as "no traces". `tempo.get`
 passes the answer through as it is.
 
-`tempo.search` always sends a `limit`: the caller's value, or Tempo's default
-20. The answer gets `complete`. It is `false` when the traces reach the
+`tempo.search` always sends a `limit`: the caller's value (1 to 1000), or
+Tempo's default 20. The answer gets `complete`. It is `false` when the traces reach the
 limit, or when `metrics.completedJobs` is less than `metrics.totalJobs` (not
 all search jobs finished). Tempo leaves a zero count out, so a missing count
-reads as 0. A count that is not a number reads as not complete.
+reads as 0. A count that is not a whole number of 0 or more reads as not
+complete.
+
+A trace id (`tempo.trace`) and a tag name (`tempo.search_tag_values`) go into
+the path through `vendor_path` (`connectors/_shared/url_safety.py`). A value
+with `/`, `\`, `?`, `#`, `%`, a control character, or a `.` / `..` value is
+refused with `UnsafePathSegmentError`, and nothing is sent.
 
 Known gap: `spss` (spans per span set) can also cut the spans inside each
 span set. The answer carries each set's `matched` count for that, and the

@@ -62,7 +62,6 @@ import base64
 import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 import structlog
@@ -75,6 +74,7 @@ from meho_backplane.connectors._shared.fingerprint import (
     redact_fingerprint_error,
     unreachable_fingerprint,
 )
+from meho_backplane.connectors._shared.url_safety import vendor_path
 from meho_backplane.connectors._shared.vault_creds import (
     VaultCredentialsReadError,
     load_vault_secret_data,
@@ -328,12 +328,11 @@ class LokiConnector(HttpConnector):
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``loki.label_values`` -- ``GET /loki/api/v1/label/{name}/values``."""
-        name = quote(str(params["name"]), safe="")
         query = self._forward(params, ("start", "end", "since", "query"))
         answer = await self._loki_get(
             operator,
             target,
-            f"/loki/api/v1/label/{name}/values",
+            vendor_path("loki", "api", "v1", "label", params["name"], "values"),
             params=query or None,
             tenant=params.get("tenant"),
         )

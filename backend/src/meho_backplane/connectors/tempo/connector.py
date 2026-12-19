@@ -64,7 +64,6 @@ import base64
 import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 import structlog
@@ -77,6 +76,7 @@ from meho_backplane.connectors._shared.fingerprint import (
     redact_fingerprint_error,
     unreachable_fingerprint,
 )
+from meho_backplane.connectors._shared.url_safety import vendor_path
 from meho_backplane.connectors._shared.vault_creds import (
     VaultCredentialsReadError,
     load_vault_secret_data,
@@ -307,12 +307,11 @@ class TempoConnector(HttpConnector):
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``tempo.trace`` -- ``GET /api/traces/{trace_id}`` (full trace by id)."""
-        trace_id = quote(str(params["trace_id"]), safe="")
         query = self._forward(params, ("start", "end"))
         answer = await self._tempo_get(
             operator,
             target,
-            f"/api/traces/{trace_id}",
+            vendor_path("api", "traces", params["trace_id"]),
             params=query or None,
             tenant=params.get("tenant"),
         )
@@ -336,12 +335,11 @@ class TempoConnector(HttpConnector):
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``tempo.search_tag_values`` -- ``GET /api/v2/search/tag/{tag}/values``."""
-        tag = quote(str(params["tag"]), safe="")
         query = self._forward(params, ("q", "start", "end", "limit", "maxStaleValues"))
         answer = await self._tempo_get(
             operator,
             target,
-            f"/api/v2/search/tag/{tag}/values",
+            vendor_path("api", "v2", "search", "tag", params["tag"], "values"),
             params=query or None,
             tenant=params.get("tenant"),
         )

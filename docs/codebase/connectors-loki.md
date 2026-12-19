@@ -95,14 +95,17 @@ answer. A broken answer never reads as "no logs". `loki.get` passes the
 answer through as it is.
 
 `loki.query` and `loki.query_range` always send a `limit`: the caller's
-value, or Loki's default 100. The answer gets `complete`. It is `false` when
+value (1 to 5000, Loki's default cap per query), or Loki's default 100. The
+answer gets `complete`. It is `false` when
 the log lines of all streams reach the limit, because more lines may exist.
 A metric answer (`vector`, `matrix`, `scalar`) is not cut by the limit, so it
 gets `complete: true`.
 
-A label name in `loki.label_values` is percent-encoded into the path, and the
-read-only gate then refuses a `.` or `..` name, a name with a `/`, and the
-`push` / `delete*` names. Nothing is sent for these.
+A label name in `loki.label_values` goes into the path through
+`vendor_path` (`connectors/_shared/url_safety.py`). It refuses a `.` or `..`
+name, a name with `/`, `\`, `?`, `#` or `%`, and control characters with
+`UnsafePathSegmentError`. The read-only gate then refuses the `push` /
+`delete*` names. Nothing is sent for these.
 
 The package declares that the time of each `[time, line]` pair of
 `loki.query`, `loki.query_range` and `loki.get` is at position 0

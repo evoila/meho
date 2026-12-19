@@ -28,6 +28,7 @@ import respx
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors._shared.url_safety import UnsafePathSegmentError
 from meho_backplane.connectors.loki import LokiConnector, LokiReadOnlyError
 from meho_backplane.connectors.loki.answer import (
     LokiAnswerError,
@@ -36,7 +37,7 @@ from meho_backplane.connectors.loki.answer import (
     checked_series,
 )
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
-from meho_backplane.connectors.tempo import TempoConnector, TempoReadOnlyError
+from meho_backplane.connectors.tempo import TempoConnector
 from meho_backplane.connectors.tempo.answer import (
     TempoAnswerError,
     checked_member_list,
@@ -323,6 +324,9 @@ def test_tempo_search_answer_in_wrong_shape_raises(payload: Any) -> None:
         (0, {"totalJobs": 4}, False),
         (3, {"completedJobs": "4", "totalJobs": 4}, False),
         (3, {"completedJobs": True, "totalJobs": True}, False),
+        # A negative count is not a real count.
+        (3, {"completedJobs": -1, "totalJobs": -1}, False),
+        (3, {"completedJobs": 0, "totalJobs": -4}, False),
     ],
 )
 def test_tempo_search_complete_flag(
@@ -353,11 +357,22 @@ def test_tempo_trace_answer_checks() -> None:
 )
 def test_tempo_member_list_checks(member: str, good: list[Any], bad: Any) -> None:
     assert checked_member_list({member: good}, "read", member, dict) == {member: good}
-    assert checked_member_list({}, "read", member, dict) == {}
-    with pytest.raises(TempoAnswerError):
-        checked_member_list({member: bad}, "read", member, dict)
-    with pytest.raises(TempoAnswerError):
-        checked_member_list([member], "read", member, dict)
+    # Tempo leaves an empty list out but still sends its metrics object.
+    assert checked_member_list({"metrics": {}}, "read", member, dict) == {"metrics": {}}
+    assert checked_member_list({member: None, "metrics": {}}, "read", member, dict)
+    for payload in (
+        {member: bad},
+        {member: bad, "metrics": {}},
+        [member],
+        {},
+        {"message": _SECRET},
+        {member: None},
+        {"metrics": [_SECRET]},
+        {member: good, "metrics": _SECRET},
+    ):
+        with pytest.raises(TempoAnswerError) as caught:
+            checked_member_list(payload, "read", member, dict)
+        assert _SECRET not in str(caught.value)
 
 
 # ---------------------------------------------------------------------------
@@ -456,9 +471,41 @@ async def test_tempo_handler_refuses_an_empty_object(
         await connector.aclose()
 
 
-@pytest.mark.parametrize("name", ["..", ".", "a/b", "%2e%2e", "push"])
+#: Path values that could change the path. Each is refused before a request.
+_UNSAFE_PATH_VALUES = [
+    pytest.param("..", id="dot-dot"),
+    pytest.param(".", id="dot"),
+    pytest.param("a/b", id="slash"),
+    pytest.param("a\\b", id="backslash"),
+    pytest.param("a%2fb", id="encoded-slash"),
+    pytest.param("%2e%2e", id="encoded-dot-dot"),
+    pytest.param("a?x=1", id="query"),
+    pytest.param("a#x", id="fragment"),
+    pytest.param("a\nb", id="newline"),
+    pytest.param("a\x00b", id="nul"),
+    pytest.param("", id="empty"),
+    pytest.param(7, id="not-text"),
+    pytest.param(None, id="null"),
+]
+
+
+@pytest.mark.parametrize("name", _UNSAFE_PATH_VALUES)
 @pytest.mark.asyncio
-async def test_loki_label_name_that_changes_the_path_sends_nothing(name: str) -> None:
+async def test_loki_label_name_that_changes_the_path_sends_nothing(name: Any) -> None:
+    connector = LokiConnector()
+    try:
+        async with respx.mock(base_url=_LOKI_URL, assert_all_called=False) as mock:
+            catch_all = mock.route().respond(200, json={"status": "success", "data": []})
+            with pytest.raises(UnsafePathSegmentError):
+                await connector.label_values(_operator(), _loki(), {"name": name})
+    finally:
+        await connector.aclose()
+    assert not catch_all.called
+
+
+@pytest.mark.parametrize("name", ["push", "delete"])
+@pytest.mark.asyncio
+async def test_loki_label_name_of_a_write_path_sends_nothing(name: str) -> None:
     connector = LokiConnector()
     try:
         async with respx.mock(base_url=_LOKI_URL, assert_all_called=False) as mock:
@@ -470,24 +517,18 @@ async def test_loki_label_name_that_changes_the_path_sends_nothing(name: str) ->
     assert not catch_all.called
 
 
-@pytest.mark.parametrize(
-    ("handler", "params"),
-    [
-        ("search_tag_values", {"tag": ".."}),
-        ("search_tag_values", {"tag": "%2e%2e"}),
-        ("trace", {"trace_id": ".."}),
-    ],
-)
+@pytest.mark.parametrize("value", _UNSAFE_PATH_VALUES)
+@pytest.mark.parametrize(("handler", "key"), [("search_tag_values", "tag"), ("trace", "trace_id")])
 @pytest.mark.asyncio
-async def test_tempo_path_name_that_climbs_out_sends_nothing(
-    handler: str, params: dict[str, Any]
+async def test_tempo_path_value_that_changes_the_path_sends_nothing(
+    handler: str, key: str, value: Any
 ) -> None:
     connector = TempoConnector()
     try:
         async with respx.mock(base_url=_TEMPO_URL, assert_all_called=False) as mock:
             catch_all = mock.route().respond(200, json={})
-            with pytest.raises(TempoReadOnlyError):
-                await getattr(connector, handler)(_operator(), _tempo(), params)
+            with pytest.raises(UnsafePathSegmentError):
+                await getattr(connector, handler)(_operator(), _tempo(), {key: value})
     finally:
         await connector.aclose()
     assert not catch_all.called

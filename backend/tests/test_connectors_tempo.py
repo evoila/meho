@@ -404,7 +404,7 @@ _TAG_VALUES_RESPONSE: dict[str, Any] = {
     "tagValues": [{"type": "string", "value": "api"}],
     "metrics": {"inspectedBytes": "1"},
 }
-_METRICS_RESPONSE: dict[str, Any] = {"status": "success", "data": {"result": []}}
+_METRICS_RESPONSE: dict[str, Any] = {"series": [], "metrics": {}}
 
 
 async def _register_ops(_stub_embedding: AsyncMock) -> None:

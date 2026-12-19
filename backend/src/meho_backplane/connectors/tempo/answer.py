@@ -6,7 +6,8 @@
 A typed Tempo read gets a JSON object. Tempo leaves an empty list out of
 its answers, so a missing list reads as none. A list that is there must hold
 the right items, and a search answer must carry its ``metrics`` object
-(Tempo always sends it). An answer in another shape (a proxy page, another
+(Tempo always sends it). The other list reads need their list or a
+``metrics`` object. An answer in another shape (a proxy page, another
 service) raises :class:`TempoAnswerError` and must not read as "no traces".
 The error text is fixed: it never holds any part of the answer.
 
@@ -45,11 +46,19 @@ def _list_of(value: Any, item: type) -> bool:
 
 
 def checked_member_list(payload: Any, read: str, member: str, item: type) -> dict[str, Any]:
-    """Return *payload* when its *member* is missing, ``null`` or a list of *item*."""
+    """Return *payload* when it holds its *member* list or a ``metrics`` object.
+
+    Tempo leaves an empty *member* list out, but then still sends
+    ``metrics``. An answer with neither (``{}``, an error object from
+    another service) is not a Tempo answer. A *member* that is there must be
+    a list of *item*, and a ``metrics`` that is there must be an object.
+    """
     answer = _object(payload, read)
-    if _list_of(answer.get(member), item):
+    value, metrics = answer.get(member), answer.get("metrics")
+    shape_ok = _list_of(value, item) and (metrics is None or isinstance(metrics, dict))
+    if shape_ok and (isinstance(value, list) or isinstance(metrics, dict)):
         return answer
-    raise _wrong_shape(read, f"{member} list of {item.__name__} items")
+    raise _wrong_shape(read, f"{member} list of {item.__name__} items or metrics object")
 
 
 def checked_search(payload: Any, limit: int) -> dict[str, Any]:
@@ -62,7 +71,9 @@ def checked_search(payload: Any, limit: int) -> dict[str, Any]:
     # Tempo leaves a zero count out of the answer. A count that is not a
     # number cannot show all jobs finished, so it reads as not complete.
     done, total = metrics.get("completedJobs", 0), metrics.get("totalJobs", 0)
-    counts_ok = all(isinstance(n, int) and not isinstance(n, bool) for n in (done, total))
+    counts_ok = all(
+        isinstance(n, int) and not isinstance(n, bool) and n >= 0 for n in (done, total)
+    )
     complete = len(traces or []) < limit and counts_ok and done >= total
     return {**answer, "complete": complete}
 

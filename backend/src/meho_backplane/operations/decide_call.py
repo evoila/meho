@@ -80,7 +80,12 @@ inside a guest machine through a generic call). A call whose input makes it
 a delete counts at least as ``dangerous``.
 
 A hosted agent run asks twice: once for the caller, once for the run's
-agent in the ``service_agent`` column; the stricter answer wins.
+agent in the ``service_agent`` column; the stricter answer wins. For a run
+that a person started, the caller's column is the person's own kind of
+session: ``person`` for the web console, ``personal_agent`` for a token. In
+the run after an approval it comes from the request's record. When MEHO
+cannot tell the kind, it asks both columns of a person, and the stricter
+answer wins.
 
 A step of a multi-step operation is asked about with a row built in
 memory. Its facts are resolved once
@@ -636,16 +641,35 @@ async def _caller_answer(
     return answer, None
 
 
+def _own_columns(operator: Operator, actor_sub: str | None) -> tuple[str, ...]:
+    """The columns of the caller's own rule.
+
+    In a hosted agent run that a person started, MEHO asks the column of the
+    person's kind of session; when it cannot tell that kind, both columns of
+    a person.
+    """
+    kind = caller_kind(operator, None)
+    if (
+        actor_sub is not None
+        and operator.principal_kind is PrincipalKind.USER
+        and kind not in ("person", "personal_agent")
+    ):
+        return ("person", "personal_agent")
+    return (column_of(kind) or "personal_agent",)
+
+
 async def _answer(
-    facts: CallFacts, inputs: _Inputs, own_column: str, actor_sub: str | None
+    facts: CallFacts, inputs: _Inputs, own_columns: tuple[str, ...], actor_sub: str | None
 ) -> tuple[ModelAnswer, str | None]:
-    """The model's answer; a hosted agent run takes the stricter of two answers."""
+    """The model's answer; a hosted agent run takes the stricter of the answers."""
     if actor_sub is None:
-        return await _caller_answer(facts, inputs, own_column)
+        return await _caller_answer(facts, inputs, own_columns[0])
     answer = _ask(inputs, "service_agent")
     if answer.answer == "wait" and facts.operator.principal_kind is not PrincipalKind.AGENT:
         return answer, None
-    own, cover_reason = await _caller_answer(facts, inputs, own_column)
+    own, cover_reason = await _caller_answer(facts, inputs, own_columns[0])
+    for column in own_columns[1:]:
+        own = stricter(own, _ask(inputs, column))
     return stricter(answer, own), cover_reason
 
 
@@ -793,12 +817,12 @@ async def decide_call(facts: CallFacts) -> CallDecision:
     if refusal is not None:
         return _refuse(*refusal)
     inputs = await _inputs(facts, actor_sub)
-    own_column = column_of(caller_kind(operator, None)) or "personal_agent"
+    own_columns = _own_columns(operator, actor_sub)
     floor = _person_role_floor(facts)
     if floor is not None and (actor_sub is None or _ask(inputs, "service_agent").answer == "run"):
         # A hosted agent run whose agent waits keeps waiting; the person who approves is checked.
         return _refuse("model:role_floor", floor, inputs.level)
-    answer, cover_reason = await _answer(facts, inputs, own_column, actor_sub)
+    answer, cover_reason = await _answer(facts, inputs, own_columns, actor_sub)
     _log.info(
         "policy_gate_decided",
         operator_sub=operator.sub,

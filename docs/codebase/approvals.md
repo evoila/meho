@@ -1232,7 +1232,11 @@ call as the one who asked for the run, whoever pressed the button
 gate and the step rule read the requester, always rebuilt from the card's
 record with the kind of session the request records (`caller_kind`: the web
 console, a token, an agent) and the MCP profile of that session
-(`mcp_profile`), also when that person approved it. So a step
+(`mcp_profile`), also when that person approved it. A person whose hosted
+agent run asked comes back with the kind of session they started the run
+in (`starter_caller_kind`), with the run's agent bound beside them, so the
+policy gate asks both rules and the stricter answer counts; with no readable
+value it asks both columns of a person. So a step
 that may run at once is one the requester may run alone, the way they
 asked. A request with no readable record of who asked, of that kind of
 session or of that profile, refuses every step of the run, also the approved

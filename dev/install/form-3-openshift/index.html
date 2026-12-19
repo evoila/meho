@@ -4449,10 +4449,10 @@ cat<span class="w"> </span>values-openshift.yaml
 <li>names the Secret <code>meho-core-tls</code> for the certificate, the one the
   install makes when you bring none. Your <code>values.yaml</code> below sets the
   same name with your release name, <code>$REL-core-tls</code>;</li>
-<li>turns the network rules of MEHO and Keycloak off (#4050). In a data
-  center the router runs on the host network, so the rules would block
-  it. MEHO can then reach every network the cluster can reach. The rule
-  of the built-in OpenBao stays on: only MEHO's own pods reach it.</li>
+<li>turns every network rule on (#4050). The router reaches MEHO and
+  Keycloak by the label OpenShift sets for it, also when it runs on the
+  host network. MEHO itself may reach only its own parts and DNS, so you
+  list the systems it manages below.</li>
 </ul>
 <p><code>values.yaml</code> holds your install's own values. The command fills in the
 host and makes a new tenant id, a UUID you keep for the life of the
@@ -4504,11 +4504,21 @@ cat<span class="w"> </span>&gt;<span class="w"> </span>values-storage.yaml<span 
 <span class="s">    storageClass: $SC</span>
 <span class="s">EOF</span>
 </code></pre></div>
-<p><strong>Targets on private addresses.</strong> MEHO refuses a target on a private
-address (for example <code>192.168.x.x</code> or <code>10.x.x.x</code>) by default, also
-though the network rules are off here. List only the networks of the
-systems MEHO manages, separated by commas. Never <code>0.0.0.0/0</code>:</p>
+<p><strong>The systems MEHO manages.</strong> MEHO may reach only its own parts and
+DNS. List every system MEHO must reach in <code>networkPolicy.extraEgress</code>,
+one rule for each network and port. MEHO also refuses a target on a
+private address (for example <code>192.168.x.x</code> or <code>10.x.x.x</code>) by default, so
+list the same networks in <code>config.targetSsrfAllowlist</code>, separated by
+commas. Never <code>0.0.0.0/0</code>:</p>
 <div class="highlight"><pre><span></span><code>cat<span class="w"> </span>&gt;<span class="w"> </span>values-targets.yaml<span class="w"> </span><span class="s">&lt;&lt;EOF</span>
+<span class="s">networkPolicy:</span>
+<span class="s">  extraEgress:</span>
+<span class="s">    - to:</span>
+<span class="s">        - ipBlock:</span>
+<span class="s">            cidr: 192.0.2.10/32</span>
+<span class="s">      ports:</span>
+<span class="s">        - port: 443</span>
+<span class="s">          protocol: TCP</span>
 <span class="s">config:</span>
 <span class="s">  targetSsrfAllowlist: "192.0.2.0/24"</span>
 <span class="s">EOF</span>

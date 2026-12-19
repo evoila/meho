@@ -334,7 +334,7 @@ async def test_default_client_fails_closed_without_key(
 async def test_openai_compat_client_sends_the_schema_and_reports_truncation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Synthesis on an OpenAI-compatible server (B-143): same schema, same truncation check.
+    """Synthesis on an OpenAI-compatible server: same schema, same truncation check.
 
     The answer schema reaches the server as its ``json_schema`` response
     format, and a ``length`` stop (the server's output-token cutoff) is

@@ -5,7 +5,7 @@
 
 Question expansion (:mod:`~meho_backplane.docs_search.expansion`) and answer
 writing (:mod:`~meho_backplane.docs_search.synthesis`) use the model server
-the agent runs use (B-143):
+the agent runs use:
 
 * ``anthropic`` (the default): the Anthropic client, as before.
 * ``openai``: the OpenAI-compatible client

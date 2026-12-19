@@ -1348,7 +1348,7 @@ event-triggered runs, agents started by an agent, and the investigator.
 
 An unknown value stops the start.
 
-**Other features that follow the setting (B-143).** The two model steps of
+**Other features that follow the setting.** The two model steps of
 `ask_docs` (question expansion and answer writing) use the same setting,
 through `build_docs_answer_llm_client()` (`docs_search/answer_model.py`):
 

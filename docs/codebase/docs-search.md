@@ -760,8 +760,9 @@ acceptance criterion:
     `OPENAI_API_KEY` and the bare `OPENAI_DEFAULT_MODEL`. The answer schema
     goes out as the Chat Completions `json_schema` response format, and a
     `length` stop comes back as `max_tokens` (so `cause=truncated` works).
-    No base URL or key, or a server that refuses the request (HTTP 400 /
-    422, for example no JSON-schema support), raises
+    No base URL, key or model name, or a server that refuses the request
+    (HTTP 400 / 404 / 422, for example an unknown model or no JSON-schema
+    support), raises
     `LlmClientUnavailable`. No request goes to Anthropic.
   - `bedrock` / `vcf-paif`: not supported for docs answers yet; raises
     `LlmClientUnavailable`.

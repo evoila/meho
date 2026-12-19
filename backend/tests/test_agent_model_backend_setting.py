@@ -18,7 +18,7 @@ tests read exactly what would go on the wire. No network is used.
 * The stored tier maps to the resolver tier; the ``openai:`` prefix is
   removed only at the start of a name.
 * The ``ask_docs`` model steps follow the setting too; the ingest group
-  summaries do not (B-143).
+  summaries do not.
 """
 
 from __future__ import annotations
@@ -519,7 +519,7 @@ async def test_vcf_paif_builder_sends_bare_name(monkeypatch: pytest.MonkeyPatch)
 
 
 # ---------------------------------------------------------------------------
-# Which features follow the setting (B-143)
+# Which features follow the setting
 # ---------------------------------------------------------------------------
 #
 # Agent runs (above) and the two ask_docs model steps (question expansion

@@ -8,7 +8,7 @@ The ``ask_docs`` model steps (question expansion and answer writing) call a
 :class:`~meho_backplane.operations.ingest.anthropic_client.AnthropicMessagesLlmClient`
 is the Anthropic one. This module is the one for an OpenAI-compatible
 server (vLLM, Ollama, OpenRouter, OpenAI), used when
-``AGENT_MODEL_BACKEND=openai`` (B-143).
+``AGENT_MODEL_BACKEND=openai``.
 
 It reads the same settings as the agent runs: ``OPENAI_BASE_URL``,
 ``OPENAI_API_KEY`` and ``OPENAI_DEFAULT_MODEL`` with the ``openai:`` prefix
@@ -21,8 +21,11 @@ Fail closed:
   ``model_unavailable`` (or ``expand_failed``) with a sentence that names
   the setting. An empty base URL would send the question to OpenAI's own
   servers, so it is refused here.
-* A server that refuses the request (HTTP 400 or 422), for example because
-  it cannot force a JSON-schema answer, raises :class:`LlmClientUnavailable`
+* An empty model name (``OPENAI_DEFAULT_MODEL`` is only ``openai:``)
+  raises :class:`LlmClientUnavailable` before any request.
+* A server that refuses the request (HTTP 400, 404 or 422), for example
+  because it does not know the model or cannot force a JSON-schema answer,
+  raises :class:`LlmClientUnavailable`
   too. The message names only the status code, never the server's answer
   text, which can repeat the question.
 """
@@ -134,7 +137,11 @@ class OpenAICompatJsonLlmClient:
                     messages=messages,
                     response_format=wire_format,
                 )
-        except (openai.BadRequestError, openai.UnprocessableEntityError) as exc:
+        except (
+            openai.BadRequestError,
+            openai.NotFoundError,
+            openai.UnprocessableEntityError,
+        ) as exc:
             raise LlmClientUnavailable(
                 f"the OpenAI-compatible model server (OPENAI_BASE_URL) refused the "
                 f"request with HTTP {exc.status_code}; check OPENAI_DEFAULT_MODEL and "
@@ -156,7 +163,7 @@ def build_openai_compat_llm_client() -> OpenAICompatJsonLlmClient:
 
     Raises:
         LlmClientUnavailable: ``OPENAI_BASE_URL`` or ``OPENAI_API_KEY`` is
-            not set. No request is sent.
+            not set, or the model name is empty. No request is sent.
     """
     from openai import AsyncOpenAI
 
@@ -174,7 +181,12 @@ def build_openai_compat_llm_client() -> OpenAICompatJsonLlmClient:
             "AGENT_MODEL_BACKEND is openai, but OPENAI_API_KEY is not set; "
             "set it to the key of your OpenAI-compatible model server.",
         )
-    model = bare_openai_model_name(settings.openai_default_model)
+    model = bare_openai_model_name(settings.openai_default_model).strip()
+    if not model:
+        raise LlmClientUnavailable(
+            "AGENT_MODEL_BACKEND is openai, but OPENAI_DEFAULT_MODEL names no model; "
+            "set it to a model your OpenAI-compatible server serves.",
+        )
     _log.info("docs_answer_llm_client_built", backend="openai", model=model)
     return OpenAICompatJsonLlmClient(
         client=AsyncOpenAI(

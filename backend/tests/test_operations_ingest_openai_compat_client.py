@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The ``ask_docs`` JSON-answer client for an OpenAI-compatible server (B-143).
+"""The ``ask_docs`` JSON-answer client for an OpenAI-compatible server.
 
 Only the ``httpx2`` transport of the ``openai`` SDK is replaced, so each test
 reads the request exactly as it would go on the wire. No network is used.
@@ -45,7 +45,7 @@ pytestmark = pytest.mark.asyncio
 _BASE_URL = "http://model-server.invalid/v1"
 _MODEL = "meta-llama/Llama-3.1-8B-Instruct"
 #: A made-up key: it must never show up in a log line or an error.
-_FAKE_KEY = "sk-made-up-b143-key-do-not-log"
+_FAKE_KEY = "sk-made-up-docs-key-do-not-log"
 _SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {"answer": {"type": "string"}},
@@ -187,11 +187,25 @@ async def test_missing_setting_stops_before_any_request(
     assert "AGENT_MODEL_BACKEND is openai" in str(excinfo.value)
 
 
-@pytest.mark.parametrize("status", [400, 422])
+@pytest.mark.parametrize("model", ["openai:", "openai:  "])
+async def test_empty_model_name_stops_before_any_request(
+    monkeypatch: pytest.MonkeyPatch, model: str
+) -> None:
+    """A model name that is empty once ``openai:`` is removed: no request."""
+    monkeypatch.setenv("OPENAI_DEFAULT_MODEL", model)
+    get_settings.cache_clear()
+
+    with no_httpx2_egress(), pytest.raises(LlmClientUnavailable) as excinfo:
+        build_openai_compat_llm_client()
+
+    assert "OPENAI_DEFAULT_MODEL" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("status", [400, 404, 422])
 async def test_refused_request_is_unavailable_without_server_text(
     monkeypatch: pytest.MonkeyPatch, status: int
 ) -> None:
-    """A server that cannot force JSON (400 / 422) fails closed; its text stays out."""
+    """An unknown model (404) or no forced JSON (400 / 422) fails closed; its text stays out."""
     server_text = "response_format json_schema is not supported: user text"
     _server(monkeypatch, status=status, body={"error": {"message": server_text}})
 
@@ -220,7 +234,8 @@ async def test_server_error_is_raised_not_an_empty_answer(
 
 async def test_key_never_reaches_a_log_line_or_error(monkeypatch: pytest.MonkeyPatch) -> None:
     """The made-up key is in no log line, no refusal message and no repr."""
-    _server(monkeypatch, status=400, body={"error": {"message": "bad"}})
+    # Some servers repeat the key they got in the error text.
+    _server(monkeypatch, status=400, body={"error": {"message": f"bad key {_FAKE_KEY}"}})
 
     with capture_logs() as logs, pytest.raises(LlmClientUnavailable) as excinfo:
         client = build_openai_compat_llm_client()

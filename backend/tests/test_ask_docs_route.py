@@ -1009,7 +1009,7 @@ async def test_audit_row_written_on_pipeline_503(client: TestClient) -> None:
 
 # ---------------------------------------------------------------------------
 # AGENT_MODEL_BACKEND=openai: both model steps use the OpenAI-compatible
-# server, never Anthropic (B-143)
+# server, never Anthropic
 # ---------------------------------------------------------------------------
 
 _OPENAI_BASE_URL = "http://model-server.invalid/v1"

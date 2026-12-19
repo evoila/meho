@@ -813,18 +813,34 @@ async def test_storage_read_without_ok_true_or_valid_rows_fails_closed(body: str
         await winsrv_volume_list(connector, _TARGET, {})
 
 
+@pytest.mark.parametrize(("handler", "cmdlet"), _STORAGE_READS)
 @pytest.mark.parametrize(
-    ("state", "shown"), [("Stopped", "Stopped"), ("missing", "missing"), ("Weird", "unknown")]
+    "body",
+    [
+        '{"ok":true,"rows":[{"Number":0},null],"total":2}',
+        '{"ok":true,"rows":[null],"total":1}',
+        '{"ok":true,"rows":["bad"],"total":1}',
+    ],
 )
-async def test_iscsi_list_service_not_running_gives_empty_list_and_note(
-    state: str, shown: str
+async def test_storage_read_non_object_rows_fail_closed(
+    handler: Any, cmdlet: str, body: str
 ) -> None:
+    connector = WinsrvConnector()
+    with (
+        patch.object(connector, "_run_command", _run(body)),
+        pytest.raises(WinsrvReadError, match=f"{cmdlet} failed"),
+    ):
+        await handler(connector, _TARGET, {})
+
+
+@pytest.mark.parametrize("state", ["Stopped", "missing", "Paused"])
+async def test_iscsi_list_service_not_running_gives_empty_list_and_note(state: str) -> None:
     connector = WinsrvConnector()
     run_mock = _run(json.dumps({"ok": True, "service_state": state}))
     with patch.object(connector, "_run_command", run_mock):
         result = await winsrv_iscsi_list(connector, _TARGET, {})
     assert result["rows"] == [] and result["total"] == 0
-    assert result["service_state"] == shown
+    assert result["service_state"] == state
     assert "MSiSCSI" in result["note"] and "MEHO did not start it" in result["note"]
     script = _script_from_call(run_mock)
     assert "Get-Service -Name MSiSCSI" in script
@@ -860,6 +876,7 @@ async def test_iscsi_list_disallowed_error_cmdlet_falls_back_to_get_iscsi_target
     "body",
     [
         '{"ok":true,"service_state":"Running"}',
+        '{"ok":true,"service_state":"Weird"}',
         '{"ok":true,"service_state":7}',
         '{"ok":true,"service_state":null}',
         '{"ok":true,"service_state":["Stopped"]}',

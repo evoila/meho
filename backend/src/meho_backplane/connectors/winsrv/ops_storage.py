@@ -201,7 +201,9 @@ def _rows_or_raise(payload: Any, cmdlet: str) -> dict[str, Any]:
         category = payload.get("category") if isinstance(payload, dict) else None
         raise WinsrvReadError(cmdlet, category)
     raw_rows = payload.get("rows")
-    if not isinstance(raw_rows, (list, dict)):
+    if not isinstance(raw_rows, (list, dict)) or (
+        isinstance(raw_rows, list) and any(not isinstance(item, dict) for item in raw_rows)
+    ):
         raise WinsrvReadError(cmdlet, None)
     rows = normalise_json_rows(raw_rows)
     return {"rows": rows, "total": len(rows)}
@@ -286,10 +288,9 @@ async def winsrv_iscsi_list(
         raise WinsrvReadError(cmdlet, payload.get("category"))
     if "service_state" in payload:
         state = payload["service_state"]
-        if not isinstance(state, str) or state == "Running":
+        if not isinstance(state, str) or state not in _NON_RUNNING_SERVICE_STATES:
             raise WinsrvReadError("Get-IscsiTarget", None)
-        shown = state if state in _NON_RUNNING_SERVICE_STATES else "unknown"
-        return {"rows": [], "total": 0, "service_state": shown, "note": _ISCSI_SERVICE_NOTE}
+        return {"rows": [], "total": 0, "service_state": state, "note": _ISCSI_SERVICE_NOTE}
     envelope = _rows_or_raise(payload, "Get-IscsiTarget")
     return {**envelope, "service_state": "Running", "note": None}
 

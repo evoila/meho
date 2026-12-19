@@ -27,7 +27,7 @@ from typing import Any, Final
 
 # The probe uses the same private helper to read ``owner/repo`` from the
 # target host. Reusing it keeps the write scope and the probe in step.
-from meho_backplane.connectors.github.connector import _extract_repo_path
+from meho_backplane.connectors.github.connector import GitHubHostError, _extract_repo_path
 
 __all__ = [
     "BOARD_EXTRAS_KEY",
@@ -59,7 +59,10 @@ def target_repo(target: Any) -> tuple[str, str] | None:
     host = getattr(target, "host", None)
     if not isinstance(host, str):
         return None
-    path = _extract_repo_path(host.strip().strip("/"))
+    try:
+        path = _extract_repo_path(host.strip())
+    except GitHubHostError:
+        return None
     if path is None:
         return None
     owner, _, repo = path.partition("/")

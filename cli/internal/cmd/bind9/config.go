@@ -123,6 +123,7 @@ func newConfigApplyViewsCmd() *cobra.Command {
 		primaryPath       string
 		verifyFQDN        string
 		verifySource      string
+		allowRemoval      bool
 		jsonOut           bool
 		backplaneOverride string
 	)
@@ -130,11 +131,17 @@ func newConfigApplyViewsCmd() *cobra.Command {
 		Use:   "apply-views <local-views.conf> <zones-dir>",
 		Short: "Apply a views fragment + zonefile tree (atomic; rollback on failure)",
 		Long: "apply-views dispatches bind9.config.apply_views against the\n" +
-			"connector_id=\"bind9-ssh-9.x\" connector. The CLI reads\n" +
-			"<local-views.conf> as the named.conf.local replacement and\n" +
-			"walks <zones-dir> (recursively) collecting every regular\n" +
-			"file as a zonefile to land under the same relative path in\n" +
-			"/etc/bind/. The handler stages the merged tree, runs\n" +
+			"connector_id=\"bind9-ssh-9.x\" connector.\n\n" +
+			"<local-views.conf> becomes the WHOLE /etc/bind/named.conf.local,\n" +
+			"not one block in it: it must hold every view and ACL the\n" +
+			"server needs. Each regular file under <zones-dir> (read\n" +
+			"recursively) lands at the same relative path under\n" +
+			"/etc/bind/: <zones-dir>/db.x lands at /etc/bind/db.x, not\n" +
+			"at /etc/bind/zones/db.x.\n\n" +
+			"The call first reads the current config files it replaces and\n" +
+			"refuses (nothing written) when a view or an ACL in them would\n" +
+			"be removed. --allow-removal removes them on purpose.\n\n" +
+			"The handler stages the merged tree, runs\n" +
 			"`named-checkconf -p`, reloads, and either verifies a sample\n" +
 			"FQDN (--verify-fqdn) or just confirms the live config\n" +
 			"parses post-reload. Before the dig, the server must serve\n" +
@@ -156,7 +163,7 @@ func newConfigApplyViewsCmd() *cobra.Command {
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			return runConfigApplyViews(cmd, args[0], args[1], primaryPath, verifyFQDN, verifySource, targetName, jsonOut, backplaneOverride)
+			return runConfigApplyViews(cmd, args[0], args[1], primaryPath, verifyFQDN, verifySource, targetName, allowRemoval, jsonOut, backplaneOverride)
 		},
 	}
 	cmd.Flags().StringVar(&targetName, "target", "", "target slug to dispatch against")
@@ -166,6 +173,8 @@ func newConfigApplyViewsCmd() *cobra.Command {
 		"sample FQDN to dig-verify post-reload (optional)")
 	cmd.Flags().StringVar(&verifySource, "verify-source", "",
 		"server address the --verify-fqdn dig is sent from, to reach one view (optional)")
+	cmd.Flags().BoolVar(&allowRemoval, "allow-removal", false,
+		"let the call remove a view or an ACL that the server has now")
 	cmd.Flags().BoolVar(&jsonOut, "json", false, "emit the full OperationResult envelope as JSON")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",
 		"backplane URL to query (defaults to the URL recorded by the most recent `meho login`)")
@@ -175,7 +184,7 @@ func newConfigApplyViewsCmd() *cobra.Command {
 func runConfigApplyViews(
 	cmd *cobra.Command,
 	viewsConfPath, zonesDir, primaryPath, verifyFQDN, verifySource, targetName string,
-	jsonOut bool, backplaneOverride string,
+	allowRemoval, jsonOut bool, backplaneOverride string,
 ) error {
 	backplaneURL, err := backplane.Resolve(backplaneOverride)
 	if err != nil {
@@ -194,6 +203,9 @@ func runConfigApplyViews(
 	}
 	if verifySource != "" {
 		params["verify_source"] = verifySource
+	}
+	if allowRemoval {
+		params["allow_removal"] = true
 	}
 	r, err := conn.Call(cmd.Context(), backplaneURL, "bind9.config.apply_views", targetName, params)
 	if err != nil {

@@ -648,6 +648,33 @@ the real path, before anything is written:
   `<mode> <owner> <path>` lines with `read`, which drops such a
   character, so the mode is always set back on the same file.
 
+## apply_views keeps the live views and ACLs
+
+Each key of `files` in `bind9.config.apply_views` becomes the **whole**
+file at that path: `named.conf.local` replaces all of
+`/etc/bind/named.conf.local`, not one block in it, and `db.x` lands at
+`/etc/bind/db.x` (`zones/db.x` lands at `/etc/bind/zones/db.x`). A call
+that passed only a generated views block as `named.conf.local` once
+removed the catch-all `view "default"`; `named-checkconf` and the reload
+still passed, and the server then refused most clients.
+
+So before the write, `_view_guard.py` reads the current version of each
+staged config file (every staged file that is not a zone file), as root
+and under the shared server lock that writes take, in one SSH call. It
+lists the names of the `acl` and `view` blocks in the old and the new
+files (comments are skipped, and text in strings is never read as a
+block). When a name of an old file is in none of the new files, the call
+raises `ViewRemovalRefusedError` with the names and their files, and
+nothing is written. A view that moves between two staged files is not a
+removal; a view that moves to a file the call does not stage is. A read
+that fails, or answers in a shape MEHO cannot read, raises
+`ViewGuardReadError` and nothing is written.
+
+`allow_removal: true` (CLI `--allow-removal`) skips the check, to remove
+views or ACLs on purpose. Any other value keeps the check. The check
+runs before the write lock of the apply, so a view that another writer
+adds in the short time between the two is not seen.
+
 ## DNS name rule
 
 Every BIND9 parameter that goes on a `dig` command line as a DNS name

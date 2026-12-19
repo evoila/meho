@@ -53,6 +53,18 @@ from meho_backplane.operations._handler_resolve import _CONNECTOR_INSTANCE_CACHE
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.settings import get_settings
 
+
+@pytest.fixture(autouse=True)
+def _no_live_views_to_keep() -> Iterator[None]:
+    """apply_views first reads the live config files for views it would remove.
+
+    These tests are about other steps; the removal check has its own tests
+    in ``test_connectors_bind9_view_guard.py``.
+    """
+    with patch("meho_backplane.connectors.bind9.ops_config.ensure_no_view_removed", AsyncMock()):
+        yield
+
+
 _CONNECTOR_ID = "bind9-ssh-9.x"
 _TENANT_ID = UUID("00000000-0000-0000-0000-000000000953")
 

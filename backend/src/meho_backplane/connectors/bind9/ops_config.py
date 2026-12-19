@@ -127,6 +127,7 @@ from meho_backplane.connectors.bind9._atomic import (
 )
 from meho_backplane.connectors.bind9._dns_name import dns_name_property, ensure_dns_name
 from meho_backplane.connectors.bind9._served_check import build_served_serial_check, is_zone_file
+from meho_backplane.connectors.bind9._view_guard import ensure_no_view_removed
 from meho_backplane.connectors.bind9.ops import Bind9Op
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 
@@ -806,7 +807,11 @@ async def bind9_config_apply_views(
        real path of each file (``realpath`` on the nameserver) must
        also be under the real root; the write script checks this again
        as root, under the lock.
-    3. :func:`atomic_apply` extracts the archive over the live bind
+    3. Unless ``allow_removal`` is true, read the current version of
+       each staged config file and refuse when a ``view`` or ``acl`` in
+       it is missing from the new files
+       (:func:`~._view_guard.ensure_no_view_removed`).
+    4. :func:`atomic_apply` extracts the archive over the live bind
        tree, runs ``named-checkconf -p > /dev/null``, ``rndc reload``,
        and the verify predicate; rolls back on any failure.
 
@@ -840,6 +845,7 @@ async def bind9_config_apply_views(
     verify_fqdn: str | None = params.get("verify_fqdn")
     verify_source: str | None = params.get("verify_source")
     primary_param: str | None = params.get("primary_path")
+    allow_removal = params.get("allow_removal", False)
 
     if not files:
         raise ValueError("bind9.config.apply_views requires a non-empty 'files' mapping")
@@ -891,6 +897,18 @@ async def bind9_config_apply_views(
 
     await _ensure_write_paths_in_root(connector, target, bind_root, resolved_paths, operator)
     sudo_password = await _sudo_password_for_target(connector, target, operator)
+    staged = {ensure_path_under_root(path, bind_root): content for path, content in files.items()}
+    staged_is_zone = {path: is_zone_file(path, content) for path, content in staged.items()}
+    # Each staged file replaces the whole live file, so a view or an ACL
+    # that lives only in the old version would disappear.
+    if allow_removal is not True:
+        await ensure_no_view_removed(
+            connector,
+            target,
+            {path: content for path, content in staged.items() if not staged_is_zone[path]},
+            operator=operator,
+            sudo_password=sudo_password,
+        )
 
     # Verify predicate: the config still parses live. Then the running
     # server must serve the serial of every staged zone file, in every
@@ -903,13 +921,7 @@ async def bind9_config_apply_views(
     # ``match-clients`` lists the address; without it the dig asks
     # localhost and gets the view that matches localhost.
     verify_cmd = "named-checkconf > /dev/null"
-    served_check = build_served_serial_check(
-        {
-            ensure_path_under_root(path, bind_root): is_zone_file(path, content)
-            for path, content in files.items()
-        },
-        bind_root=bind_root,
-    )
+    served_check = build_served_serial_check(staged_is_zone, bind_root=bind_root)
     if served_check is not None:
         verify_cmd = f"{verify_cmd} && {served_check}"
     if verify_fqdn is not None:
@@ -955,7 +967,12 @@ BIND9_CONFIG_APPLY_VIEWS_PARAMETER_SCHEMA: dict[str, Any] = {
             "type": "object",
             "description": (
                 "Mapping of **relative** paths (under the bind config "
-                "root) to their UTF-8 content. Every key is passed "
+                "root) to their UTF-8 content. Each key becomes the "
+                "**whole** file at that path: ``named.conf.local`` "
+                "replaces all of ``/etc/bind/named.conf.local``, not one "
+                "block in it, and ``zones/db.x`` lands at "
+                "``/etc/bind/zones/db.x`` (``db.x`` lands at "
+                "``/etc/bind/db.x``). Every key is passed "
                 "through the path-safety filter; traversal / "
                 "outside-root inputs are rejected pre-stage. The "
                 "archive overlays the live tree atomically; files "
@@ -986,6 +1003,16 @@ BIND9_CONFIG_APPLY_VIEWS_PARAMETER_SCHEMA: dict[str, Any] = {
             "non-empty. Omit to fall back to ``named-checkconf > "
             "/dev/null`` (the live-loaded config still parses)."
         ),
+        "allow_removal": {
+            "type": "boolean",
+            "description": (
+                "Optional, default false. Before the write, the call reads "
+                "the current version of each staged config file and refuses "
+                "(nothing written) when a ``view`` or ``acl`` in it is "
+                "missing from the new files. Set true only to remove them "
+                "on purpose."
+            ),
+        },
         "verify_source": {
             "type": "string",
             "minLength": 1,
@@ -1035,7 +1062,12 @@ BIND9_CONFIG_APPLY_VIEWS_LLM_INSTRUCTIONS: dict[str, Any] = {
         "plus the zonefiles they reference) atomically. "
         + _WRITE_WARNING
         + " The archive overlays the live tree -- absent files are "
-        "preserved, present files are replaced byte-for-byte. Pair with "
+        "preserved, present files are replaced byte-for-byte. Each key "
+        "becomes the whole file at that path, so ``named.conf.local`` "
+        "must hold every view and ACL, not only a generated block; a "
+        "call that would remove a live ``view`` or ``acl`` is refused "
+        "unless ``allow_removal`` is true. Read the current files with "
+        "``bind9.config.show`` first. Pair with "
         "a ``verify_fqdn`` for the strongest verify (a dig that resolves "
         "through one of the new views proves the deployment landed; "
         "without it the verify falls back to the static parse check)."
@@ -1049,6 +1081,11 @@ BIND9_CONFIG_APPLY_VIEWS_LLM_INSTRUCTIONS: dict[str, Any] = {
         "primary_path": (
             "Optional. Which file the audit row should capture pre/post. "
             "Defaults to the first sorted key in ``files``."
+        ),
+        "allow_removal": (
+            "Optional, default false. True lets the call remove a view or "
+            "an ACL that the server has now. Leave it false unless the "
+            "operator asked to remove them."
         ),
         "verify_fqdn": (
             "Optional. A FQDN that must resolve through one of the new "

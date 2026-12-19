@@ -75,14 +75,14 @@ ANSWER_READY_OUTPUT_PROPERTIES: dict[str, Any] = {
         "type": "array",
         "items": {"type": "object"},
         "description": (
-            "Only when the answer-ready setting is on: every row, cut to 1 to 3 "
+            "On reduced non-credential list replies: every row, cut to 1 to 3 "
             "short columns. Absent when the table does not fit."
         ),
     },
     "counts": {
         "type": "object",
         "description": (
-            "Only when the answer-ready setting is on: for each column with 10 or "
+            "On reduced non-credential list replies: for each column with 10 or "
             "fewer different values, how many rows have each value."
         ),
     },
@@ -298,9 +298,10 @@ def too_large_line(rationale: str) -> str:
 
     The read-more line says what the summary shows, and a smaller reply no
     longer shows it. This keeps the part on how to read the stored rows and
-    replaces the rest. Text that is not a read-more line (the setting is
-    off) comes back unchanged. The last match is used, because a column
-    name in the first part of the line is vendor text.
+    replaces the rest. Text that is not a read-more line (for example,
+    credential-class or admission-limited replies) comes back unchanged.
+    The last match is used, because a column name in the first part of
+    the line is vendor text.
     """
     _, found, rest = rationale.rpartition(_READ_MORE_CALL)
     if not found:

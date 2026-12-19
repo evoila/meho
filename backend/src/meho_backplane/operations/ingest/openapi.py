@@ -408,7 +408,11 @@ _MAX_SPEC_BYTES = 20 * 1024 * 1024  # 20 MiB
 _MAX_SPEC_JSON_DEPTH = 128
 
 #: A JSON string, with its escapes. Removed before the brackets are counted.
-_JSON_STRING_RE = re.compile(rb'"[^"\\]*(?:\\.[^"\\]*)*"', re.DOTALL)
+#: The quantifiers are possessive and a string left open runs to the end of
+#: the input (an optional last lone backslash included), so every ``"`` starts
+#: a match and the scan stays linear: an open string never makes the regex
+#: start over at each later quote.
+_JSON_STRING_RE = re.compile(rb'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?\Z)', re.DOTALL)
 #: Every byte but ``[]{}``: deleted so only the brackets are left to count.
 _NOT_JSON_BRACKET = bytes(b for b in range(256) if b not in b"[]{}")
 _JSON_BRACKET_STEP = {ord("["): 1, ord("{"): 1, ord("]"): -1, ord("}"): -1}

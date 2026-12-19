@@ -44,6 +44,7 @@ from meho_backplane.operations.ingest import (
 )
 from meho_backplane.operations.ingest.openapi import (
     _INLINE_SPEC_ONRAMP_REMEDIATION,
+    _JSON_STRING_RE,
     _MAX_REDIRECTS,
     _MAX_SPEC_JSON_DEPTH,
     _assert_fetchable_remote_url,
@@ -2700,8 +2701,13 @@ def test_json_spec_at_the_depth_cap_is_read() -> None:
     assert spec["openapi"] == "3.0.3"
 
 
-def test_json_spec_one_level_over_the_cap_is_refused() -> None:
-    """One level more is refused, and the refusal names the cap."""
+def _json_loads_must_not_run(*_args: object, **_kwargs: object) -> object:
+    raise AssertionError("json.loads ran on a spec over the depth cap")
+
+
+def test_json_spec_one_level_over_the_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One level more is refused before the JSON parser runs, and the refusal names the cap."""
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
     with pytest.raises(InvalidSpecError, match=f"nested too deep.*{_MAX_SPEC_JSON_DEPTH} levels"):
         _decode_spec(_json_spec_nested(_MAX_SPEC_JSON_DEPTH + 1))
 
@@ -2710,11 +2716,7 @@ def test_json_spec_too_deep_is_refused_before_the_json_parser_runs(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The refusal does not wait for the stack to run out, so it is the same on every runner."""
-
-    def must_not_parse(*_args: object, **_kwargs: object) -> object:
-        raise AssertionError("json.loads ran on a spec over the depth cap")
-
-    monkeypatch.setattr(json, "loads", must_not_parse)
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
     with pytest.raises(InvalidSpecError, match="nested too deep"):
         _decode_spec(b"[" * 100_000 + b"]" * 100_000)
 
@@ -2724,13 +2726,43 @@ def test_json_spec_too_deep_is_refused_before_the_json_parser_runs(
     [
         pytest.param("[" * 1000, id="open-brackets"),
         pytest.param("{" * 1000, id="open-braces"),
-        pytest.param('\\"' + "[" * 1000, id="after-an-escaped-quote"),
+        pytest.param('"' + "[" * 1000, id="after-an-escaped-quote"),
+        pytest.param('\\"' + "[" * 1000, id="after-an-escaped-backslash-and-quote"),
     ],
 )
 def test_brackets_inside_a_json_string_do_not_count(text: str) -> None:
     """Only real nesting counts; a string full of brackets is a plain value."""
     content = json.dumps({"openapi": "3.0.3", "x": text}).encode()
     assert _decode_spec(content)["x"] == text
+
+
+def test_json_string_ending_in_an_escaped_backslash_closes_before_real_nesting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``"\\\\"`` ends the string, so the brackets after it count and go over the cap."""
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
+    deep = b"[" * (_MAX_SPEC_JSON_DEPTH + 1) + b"]" * (_MAX_SPEC_JSON_DEPTH + 1)
+    with pytest.raises(InvalidSpecError, match="nested too deep"):
+        _decode_spec(b'{"openapi": "3.0.3", "x": "a\\\\", "y": ' + deep + b"}")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [pytest.param(b"", id="ends-after-a-quote"), pytest.param(b"\\", id="ends-in-a-backslash")],
+)
+def test_json_string_left_open_is_one_match_to_the_end(tail: bytes) -> None:
+    """A string that never closes is matched once from its first quote to the end.
+
+    Without this, the regex starts over at every later quote and the scan
+    grows with the square of the input: 32 KB of escaped quotes took
+    seconds, a 20 MiB spec would take hours.
+    """
+    content = b'{"' + b'\\"' * 50_000 + tail
+    match = _JSON_STRING_RE.search(content)
+    assert match is not None
+    assert match.span() == (1, len(content))
+    with pytest.raises(json.JSONDecodeError):
+        _decode_spec(content)
 
 
 def test_json_spec_with_more_closing_brackets_keeps_the_decode_error() -> None:

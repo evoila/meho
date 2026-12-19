@@ -7119,7 +7119,7 @@
           "knowledge"
         ],
         "summary": "Ingest Kb",
-        "description": "Server-side bulk ingest from a directory on the backplane host.\n\n``tenant_admin`` only -- bulk ingest is a privileged operation.\nThe request shape accepts both ``directory`` and ``tarball_url``\nfields (the task body's contract), but only the ``directory``\nbranch is implemented in v0.2; a ``tarball_url`` request returns\n**501 Not Implemented**.\n\nWalks the supplied directory via\n:meth:`KbService.ingest_directory` and returns the five-bucket\n:class:`KbIngestionResult` (files sharing a slug are listed in\n``conflicts`` and not written). The directory is **confined to**\n``KB_INGEST_ROOT`` (default ``/opt/meho/kb-ingest``): a path\nresolving outside it (``..`` traversal or escaping symlink) raises\n:class:`~meho_backplane.kb.KbIngestRootError`, mapped to a **400**\n``kb_ingest_path_outside_root`` here before any file is read --\nclosing the path-traversal / LFI hole (#101 L8 + L14) even for a\n``tenant_admin``. A path inside the root that does not exist or is\nnot a directory fails closed with ``directory_not_found`` /\n``not_a_directory`` (also 400).\n\nBinds ``audit_op_id=\"kb.ingest\"`` + ``audit_op_class=\"write\"``\nplus the five result counters in the audit payload (NOT the\nfile contents or paths). ``audit_dry_run`` flags dry-run calls so an operator\ncan grep their audit log for trial vs real ingests.",
+        "description": "Server-side bulk ingest from a directory on the backplane host.\n\n``tenant_admin`` only -- bulk ingest is a privileged operation.\nThe request shape accepts both ``directory`` and ``tarball_url``\nfields (the task body's contract), but only the ``directory``\nbranch is implemented in v0.2; a ``tarball_url`` request returns\n**501 Not Implemented**.\n\nWalks the supplied directory via\n:meth:`KbService.ingest_directory` and returns the five-bucket\n:class:`KbIngestionResult` (files sharing a slug are listed in\n``conflicts`` and not written). The directory is **confined to**\n``KB_INGEST_ROOT`` (default ``/opt/meho/kb-ingest``): a path\nresolving outside it (``..`` traversal or escaping symlink) raises\n:class:`~meho_backplane.kb.KbIngestRootError`, mapped to a **400**\n``kb_ingest_path_outside_root`` here before any file is read --\nclosing the path-traversal / LFI hole (#101 L8 + L14) even for a\n``tenant_admin``. A path inside the root that does not exist or is\nnot a directory fails closed with ``directory_not_found`` /\n``not_a_directory`` (also 400). The root is the caller's tenant\nfolder ``<KB_INGEST_ROOT>/<tenant_id>``, so another tenant's folder\nis outside it too.\n\nBinds ``audit_op_id=\"kb.ingest\"`` + ``audit_op_class=\"write\"``\nplus the five result counters in the audit payload (NOT the\nfile contents or paths). ``audit_dry_run`` flags dry-run calls so an operator\ncan grep their audit log for trial vs real ingests.",
         "operationId": "ingest_kb_api_v1_kb_ingest_post",
         "parameters": [
           {
@@ -7173,7 +7173,7 @@
           "knowledge"
         ],
         "summary": "Import Kb Pages",
-        "description": "Import knowledge pages sent in the request into the caller's tenant (#5728).\n\nThe tenant wiki's CI job calls this after each merge, with the\n``kb_import_only`` login. A ``tenant_admin`` may call it too. Every\npage gets one row in the answer: ``create``, ``update``,\n``unchanged`` or ``skip`` with the reason. ``dry_run`` writes\nnothing. The rules are in :mod:`meho_backplane.kb.page_import`.\n\nBinds ``audit_op_id=\"kb.import\"`` + ``audit_op_class=\"write\"`` and\nthe four counters. The page texts are never in the audit payload.",
+        "description": "Import knowledge pages sent in the request into the caller's tenant (#5728).\n\nThe tenant wiki's CI job calls this after each merge, with the\n``kb_import_only`` login. A person who is ``tenant_admin`` may call it\ntoo; a machine login needs ``kb_import_only``. Every\npage gets one row in the answer: ``create``, ``update``,\n``unchanged`` or ``skip`` with the reason. ``dry_run`` writes\nnothing. The rules are in :mod:`meho_backplane.kb.page_import`.\n\nBinds ``audit_op_id=\"kb.import\"`` + ``audit_op_class=\"write\"`` and\nthe four counters. The page texts are never in the audit payload.",
         "operationId": "import_kb_pages_api_v1_kb_import_post",
         "parameters": [
           {
@@ -14306,7 +14306,7 @@
           "service-principal-grants"
         ],
         "summary": "Create Grant",
-        "description": "Create a standing grant (the operator's upfront review).\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. MEHO makes no delete grant.\nA grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(the ``topology.*`` writes need ``tenant_admin``); below it the answer\nis 403 ``role_floor_required``. A grant for ``targets.register`` or\n``targets.update`` is refused, because a person approves each call of\nthese ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.\nThe caller must also be a person who may approve the calls the grant\ncovers, by the same approve rule and stored policy entries\n(``approvals.levels``, ``approvals.operations``) as an approval of a\nwaiting call; otherwise the answer is 403 ``approval_group_required``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.\n\nWith ``APPROVAL_PRESENCE_TOUCH=required`` the answer is 401\n``touch_required``: create the grant in the web console with a\npasskey touch (``detail.touch_url``).",
+        "description": "Create one standing grant per named target (the operator's upfront review).\n\n``target_ids`` names each target by its id; an empty list makes one\ngrant for an op that has no target. Each target is checked by itself,\nand when one is refused no grant is made.\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. MEHO makes no delete grant.\nA grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(the ``topology.*`` writes need ``tenant_admin``); below it the answer\nis 403 ``role_floor_required``. A grant for ``targets.register`` or\n``targets.update`` is refused, because a person approves each call of\nthese ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.\nThe caller must also be a person who may approve the calls the grant\ncovers, by the same approve rule and stored policy entries\n(``approvals.levels``, ``approvals.operations``) as an approval of a\nwaiting call; otherwise the answer is 403 ``approval_group_required``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.\n\nWith ``APPROVAL_PRESENCE_TOUCH=required`` the answer is 401\n``touch_required``: create the grant in the web console with a\npasskey touch (``detail.touch_url``).",
         "operationId": "create_grant_api_v1_service_principals_grants_post",
         "parameters": [
           {
@@ -14336,7 +14336,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServiceGrantRead"
+                  "$ref": "#/components/schemas/ServiceGrantListResponse"
                 }
               }
             }
@@ -16573,7 +16573,7 @@
           "ui-broadcast"
         ],
         "summary": "Ui Broadcast Overrides Create",
-        "description": "``POST /ui/broadcast/overrides`` -- create a rule, re-render the table.\n\ntenant_admin-gated (403 outright for a non-admin -- the form is not\nrendered for them). The form fields are validated into\n:class:`BroadcastOverrideCreate`, so the backend's glob-not-regex and\nscope-pair rules surface as a :class:`ValidationError` echoed inline; a\nduplicate ``(tenant_id, op_id_pattern, scope_field, scope_value)``\nsurfaces the 409 ``broadcast_override_already_exists`` inline. On\nsuccess the refreshed fragment is swapped back in.",
+        "description": "``POST /ui/broadcast/overrides`` -- create a rule, re-render the table.\n\nFor a person with tenant_admin (403 outright for a machine login or a\nnon-admin -- the form is not rendered for them). The form fields are validated into\n:class:`BroadcastOverrideCreate`, so the backend's glob-not-regex and\nscope-pair rules surface as a :class:`ValidationError` echoed inline; a\nduplicate ``(tenant_id, op_id_pattern, scope_field, scope_value)``\nsurfaces the 409 ``broadcast_override_already_exists`` inline. On\nsuccess the refreshed fragment is swapped back in.",
         "operationId": "ui_broadcast_overrides_create_ui_broadcast_overrides_post",
         "requestBody": {
           "required": true,
@@ -16615,7 +16615,7 @@
           "ui-broadcast"
         ],
         "summary": "Ui Broadcast Overrides Delete",
-        "description": "``DELETE /ui/broadcast/overrides/{override_id}`` -- delete, re-render.\n\ntenant_admin-gated. The cross-tenant / unknown-id case surfaces as the\nbackend's 404 ``broadcast_override_not_found`` (never 403 -- existence\nis not leaked across tenants), rendered as a \"rule already removed\"\nnotice; the refreshed table re-renders either way so the operator sees\nthe current state.",
+        "description": "``DELETE /ui/broadcast/overrides/{override_id}`` -- delete, re-render.\n\nFor a person with tenant_admin, like the create. The cross-tenant /\nunknown-id case surfaces as the backend's 404\n``broadcast_override_not_found`` (never 403 -- existence is not leaked\nacross tenants), rendered as a \"rule already removed\" notice; the\nrefreshed table re-renders either way so the operator sees the current\nstate.",
         "operationId": "ui_broadcast_overrides_delete_ui_broadcast_overrides__override_id__delete",
         "parameters": [
           {
@@ -20307,17 +20307,6 @@
         "summary": "Ui Conventions Create Modal",
         "description": "``GET /ui/conventions/create`` -- HTMX author modal fragment.",
         "operationId": "ui_conventions_create_modal_ui_conventions_create_get",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -20325,16 +20314,6 @@
               "text/html": {
                 "schema": {
                   "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -20534,17 +20513,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -20588,17 +20556,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -20642,17 +20599,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -31931,25 +31877,15 @@
             "title": "Connector Id",
             "default": ""
           },
-          "target_id": {
+          "target_ids": {
             "type": "string",
             "nullable": true,
-            "title": "Target Id"
+            "title": "Target Ids"
           },
           "target_scope": {
             "type": "string",
             "nullable": true,
             "title": "Target Scope"
-          },
-          "target_product": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Product"
-          },
-          "target_name_pattern": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Name Pattern"
           },
           "reason": {
             "type": "string",
@@ -33584,10 +33520,6 @@
             "minimum": -32768.0,
             "title": "Priority",
             "default": 0
-          },
-          "session_ctx": {
-            "$ref": "#/components/schemas/UISessionContext",
-            "nullable": true
           }
         },
         "type": "object",
@@ -33616,10 +33548,6 @@
             "maximum": 32767.0,
             "minimum": -32768.0,
             "title": "Priority"
-          },
-          "session_ctx": {
-            "$ref": "#/components/schemas/UISessionContext",
-            "nullable": true
           }
         },
         "type": "object",
@@ -33649,10 +33577,6 @@
             "maxLength": 200,
             "title": "Title",
             "default": ""
-          },
-          "session_ctx": {
-            "$ref": "#/components/schemas/UISessionContext",
-            "nullable": true
           }
         },
         "type": "object",
@@ -46029,7 +45953,7 @@
           "principal"
         ],
         "title": "RunnerWorkItem",
-        "description": "One centrally-authorized operation for the runner to execute.\n\nCarries the fields the runner needs to resolve and invoke a handler\nentirely locally: the dotted ``handler_ref`` (resolved via\n:func:`~meho_backplane.operations._handler_resolve.import_handler`),\nthe ``(product, version, impl_id)`` registry key used to rebind a\nbound-method handler against its connector instance, the validated\n``params``, the ``safety_level`` the runner re-checks (defence in\ndepth), the principal context, and the resolved target descriptor\n(``None`` for targetless synthetic ops such as ``net.*``).\n\nRemote-write signing (#3189): a ``caution`` / ``remote-write`` item\nadditionally carries the centre's Ed25519 ``signature`` over its\ncanonical payload and the ``expires_at`` freshness bound the signature\ncovers, both verified in\n:func:`~meho_backplane.runner.executor._screen_item` before execution.\nBoth are ``None`` for a ``safe`` read item (the recurring assignment\npath materialises only ``safe`` ops and never signs them) -- signing is\na write-tier property, so their absence on a ``safe`` item is correct,\nnot a missing field.\n\nConnector packages (#5038): ``package_set`` is the digest of the\nconnector package set the item needs\n(:func:`~meho_backplane.runner.package_set.package_set_digest`). The\ncentral MEHO sets it only when a connector package provides the op, and\nthe runner refuses the item when its own digest differs. ``None`` for an\nop built into MEHO."
+        "description": "One centrally-authorized operation for the runner to execute.\n\nCarries the fields the runner needs to resolve and invoke a handler\nentirely locally: the dotted ``handler_ref`` (resolved via\n:func:`~meho_backplane.operations._handler_resolve.import_handler`),\nthe ``(product, version, impl_id)`` registry key used to rebind a\nbound-method handler against its connector instance, the validated\n``params``, the ``safety_level`` the runner re-checks (defence in\ndepth), the principal context, and the resolved target descriptor\n(``None`` for targetless synthetic ops such as ``net.*``).\n\nSigning (#3189): an item delivered as a gateway command, at every tier,\ncarries the centre's Ed25519 ``signature`` over its canonical payload and\nthe ``expires_at`` freshness bound the signature covers, both verified in\n:func:`~meho_backplane.runner.executor._screen_item` before execution.\nBoth are ``None`` on a recurring assignment item (the materialiser builds\nthe assignment from ``safe`` ops only and does not sign it), so their\nabsence there is correct, not a missing field.\n\nConnector packages (#5038): ``package_set`` is the digest of the\nconnector package set the item needs\n(:func:`~meho_backplane.runner.package_set.package_set_digest`). The\ncentral MEHO sets it only when a connector package provides the op, and\nthe runner refuses the item when its own digest differs. ``None`` for an\nop built into MEHO."
       },
       "RunnerWriteAllowlistEntryRead": {
         "properties": {
@@ -47318,28 +47242,15 @@
             "title": "Connector Id",
             "description": "Exact '<impl_id>-<version>' connector id, e.g. 'gh-rest-3'."
           },
-          "target_id": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true,
-            "title": "Target Id",
-            "description": "Target UUID the grant is scoped to, or null for a targetless op or a selector grant. Mutually exclusive with target_product / target_name_pattern."
-          },
-          "target_product": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "nullable": true,
-            "title": "Target Product",
-            "description": "Target selector (#3349): match any dispatch whose target product equals this exact value (e.g. 'gh'). Requires target_id to be null."
-          },
-          "target_name_pattern": {
-            "type": "string",
-            "maxLength": 512,
-            "minLength": 1,
-            "nullable": true,
-            "title": "Target Name Pattern",
-            "description": "Target selector (#3349): match any dispatch whose target name matches this fnmatch glob (e.g. 'esx-site*'). Requires target_id to be null. This glob is the explicit any-target request \u2014 it is never implied by a null target_id."
+          "target_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Target Ids",
+            "description": "The ids of the targets the grant covers, each named on its own. MEHO stores one grant per target. An empty list makes one grant for an op that has no target; it never means any target."
           },
           "reason": {
             "type": "string",
@@ -47365,7 +47276,7 @@
           "reason"
         ],
         "title": "ServiceGrantCreate",
-        "description": "Body for creating a standing scoped auto-approval grant.\n\n``extra=\"forbid\"`` rejects unknown fields with 422. ``op_id`` and\n``connector_id`` name one exact operation on one exact connector, with\ndeliberately **no wildcards**. The target scope is one of three shapes:\n\n* a concrete ``target_id`` (the op on exactly that target),\n* a **selector** \u2014 ``target_product`` and/or ``target_name_pattern``\n  (#3349) \u2014 matching any dispatch whose target fingerprint satisfies it\n  (``product`` exact + ``name`` ``fnmatch`` glob), so an operator can\n  authorise an op on targets that **do not yet exist** (a blueprint that\n  registers its own appliances mid-run), or\n* neither \u2014 a targetless / tenant-wide op (``target_id IS NULL`` with no\n  selector).\n\nA selector and a concrete ``target_id`` are mutually exclusive: the\nselector stands **in place of** a concrete target. The service layer\nrefuses delete-shaped ops regardless of the target scope (a grant is the\nfloor of what runs unattended, not a bypass of a modeled destructive\ngate)."
+        "description": "Body for creating a standing scoped auto-approval grant.\n\n``extra=\"forbid\"`` rejects unknown fields with 422, so the removed\n``target_id``, ``target_product`` and ``target_name_pattern`` fields\nare refused too. ``op_id`` and ``connector_id`` name one exact operation\non one exact connector, with deliberately **no wildcards**.\n``target_ids`` is an explicit list of target ids. MEHO checks each\ntarget by itself and stores one grant per target, so a call is covered\nonly on a target the list names. An empty list makes one grant for an\nop that has no target; it never means \"any target\"."
       },
       "ServiceGrantListResponse": {
         "properties": {
@@ -47382,7 +47293,7 @@
           "grants"
         ],
         "title": "ServiceGrantListResponse",
-        "description": "Response envelope for ``GET /api/v1/service-principals/grants``."
+        "description": "Response envelope for ``GET`` and ``POST /api/v1/service-principals/grants``."
       },
       "ServiceGrantRead": {
         "properties": {
@@ -47413,16 +47324,6 @@
             "format": "uuid",
             "nullable": true,
             "title": "Target Id"
-          },
-          "target_product": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Product"
-          },
-          "target_name_pattern": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Name Pattern"
           },
           "reason": {
             "type": "string",
@@ -47483,8 +47384,6 @@
           "op_id",
           "connector_id",
           "target_id",
-          "target_product",
-          "target_name_pattern",
           "reason",
           "created_by_sub",
           "created_at",

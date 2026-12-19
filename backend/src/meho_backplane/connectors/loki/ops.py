@@ -160,6 +160,7 @@ _QUERY_RESPONSE_SCHEMA: dict[str, Any] = {
     "properties": {
         "status": {"type": "string"},
         "data": {"type": "object"},
+        "complete": {"type": "boolean"},
     },
     "additionalProperties": True,
 }
@@ -229,8 +230,10 @@ _QUERY = LokiOp(
             "tenant": "Tenant id for X-Scope-OrgID; required on multi-tenant Loki.",
         },
         "output_shape": (
-            "{status:'success', data:{resultType, result:[...]}}. resultType is "
-            "'streams' for a log query or 'vector'/'matrix' for a metric query."
+            "{status:'success', data:{resultType, result:[...]}, complete}. "
+            "resultType is 'streams' for a log query or 'vector'/'matrix' for a "
+            "metric query. complete is false when the log lines reach 'limit': "
+            "more lines may exist."
         ),
     },
 )
@@ -310,9 +313,10 @@ _QUERY_RANGE = LokiOp(
             "tenant": "Tenant id for X-Scope-OrgID; required on multi-tenant Loki.",
         },
         "output_shape": (
-            "{status:'success', data:{resultType, result:[...]}}. For a log "
+            "{status:'success', data:{resultType, result:[...]}, complete}. For a log "
             "query each result entry carries 'stream' (labels) and 'values' "
-            "([[ts, line], ...])."
+            "([[ts, line], ...]). complete is false when the log lines reach "
+            "'limit': more lines may exist, so page on."
         ),
         "pagination_hint": {
             "params": {

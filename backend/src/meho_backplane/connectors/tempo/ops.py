@@ -171,6 +171,7 @@ _SEARCH_RESPONSE_SCHEMA: dict[str, Any] = {
     "properties": {
         "traces": {"type": ["array", "null"]},
         "metrics": {"type": "object"},
+        "complete": {"type": "boolean"},
     },
     "additionalProperties": True,
 }
@@ -289,9 +290,11 @@ _SEARCH = TempoOp(
         },
         "output_shape": (
             "{traces:[{traceID, rootServiceName, rootTraceName, "
-            "startTimeUnixNano, durationMs, spanSets:[...]}], metrics:{...}}. "
-            "Take traceID from a hit and pass it to tempo.trace. Page by "
-            "lowering 'limit' or advancing 'end' back in time."
+            "startTimeUnixNano, durationMs, spanSets:[...]}], metrics:{...}, "
+            "complete}. Take traceID from a hit and pass it to tempo.trace. "
+            "complete is false when the traces reach 'limit' or Tempo did not "
+            "finish every search job: more traces may exist, so page by "
+            "moving 'end' back in time."
         ),
     },
 )

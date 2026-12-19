@@ -236,8 +236,8 @@ _GOOD_SA_ENTRY = f"{_TENANT_A}:lab-a:SA-Operators"
     "raw",
     [
         pytest.param([_GOOD_SA_ENTRY, "not-a-uuid:lab-a:SA-Operators"], id="bad-uuid-after"),
-        pytest.param([f"{_TENANT_A}:lab-a", _GOOD_SA_ENTRY], id="two-parts-before"),
-        pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_A}:Lab_A:Readers"], id="bad-tenant-name"),
+        pytest.param([f"{_TENANT_B}:lab-b", _GOOD_SA_ENTRY], id="two-parts-before"),
+        pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_B}:Lab_B:Readers"], id="bad-tenant-name"),
         pytest.param([_GOOD_SA_ENTRY, f"{_TENANT_B}:lab-b:Bosses"], id="unknown-group"),
         pytest.param([_GOOD_SA_ENTRY, 42], id="number"),
         pytest.param([None, _GOOD_SA_ENTRY], id="none"),

@@ -20,7 +20,7 @@ from typing import Any
 import httpx
 import pytest
 import respx
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from pydantic import ValidationError
 from structlog.testing import capture_logs
@@ -207,6 +207,114 @@ def test_custom_claim_name(monkeypatch: pytest.MonkeyPatch) -> None:
     entry = f"{_TENANT_A}:lab-a:Readers"
     assert _operator(_claims(meho_tenants=[entry])).tenants == ()
     assert len(_operator(_claims(my_tenants=[entry])).tenants) == 1
+
+
+# ---------------------------------------------------------------------------
+# A bad entry of a listed tenant is a second role group there
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        pytest.param(f"{_TENANT_A}:lab-a:Owners", id="unknown-group-kind"),
+        pytest.param(f"{_TENANT_A}:lab-a:readers", id="group-kind-wrong-case"),
+        pytest.param(f"{_TENANT_A}:Lab_A:Readers", id="bad-tenant-name"),
+        pytest.param(f"{_TENANT_A}::Readers", id="empty-tenant-name"),
+        pytest.param(f"{_TENANT_A}:lab-a", id="two-parts"),
+        pytest.param(f"{_TENANT_A}:lab-a:Readers:extra", id="four-parts"),
+        pytest.param(str(_TENANT_A), id="uuid-only"),
+    ],
+)
+@pytest.mark.parametrize("bad_first", [False, True], ids=["bad-last", "bad-first"])
+def test_bad_entry_of_a_listed_tenant_refuses_the_login(bad_entry: str, bad_first: bool) -> None:
+    """A bad entry that names the tenant of a good entry gives 401 ``multiple_role_groups``.
+
+    The role in that tenant is not clear, whatever the bad entry says.
+    """
+    good = f"{_TENANT_A}:lab-a:Admins"
+    entries = [bad_entry, good] if bad_first else [good, bad_entry]
+    with capture_logs() as logs, pytest.raises(HTTPException) as caught:
+        _tenants(entries)
+    assert caught.value.status_code == 401
+    assert caught.value.detail.startswith("multiple_role_groups: ")
+    assert bad_entry in caught.value.detail
+    events = [e for e in logs if e["event"] == "multiple_role_groups"]
+    assert events[0]["groups"] == [bad_entry]
+
+
+def test_bad_entry_of_the_second_listed_tenant_refuses_the_login() -> None:
+    """The rule holds for every listed tenant, not only the start tenant."""
+    entries = [
+        f"{_TENANT_A}:lab-a:Admins",
+        f"{_TENANT_B}:lab-b:Readers",
+        f"{_TENANT_B}:lab-b:Owners",
+    ]
+    with pytest.raises(HTTPException) as caught:
+        _tenants(entries)
+    assert caught.value.status_code == 401
+    assert f"{_TENANT_B}:lab-b:Owners" in caught.value.detail
+    assert f"{_TENANT_A}:lab-a:Admins" not in caught.value.detail
+
+
+@pytest.mark.parametrize(
+    "bad_entry",
+    [
+        pytest.param(f"{_TENANT_B}:lab-b:Owners", id="other-tenant"),
+        pytest.param("not-a-uuid:lab-a:Owners", id="bad-uuid"),
+        pytest.param(f"urn:uuid:{_TENANT_A}", id="uuid-not-in-first-part"),
+        pytest.param("", id="empty-string"),
+        pytest.param(None, id="null"),
+        pytest.param(42, id="not-a-string"),
+        pytest.param([str(_TENANT_A)], id="list"),
+    ],
+)
+def test_bad_entry_that_names_no_listed_tenant_is_left_out(bad_entry: Any) -> None:
+    """A bad entry without the UUID of a listed tenant is dropped, as before."""
+    good = f"{_TENANT_A}:lab-a:Admins"
+    assert _tenants([good, bad_entry]) == (
+        TenantMembership(tenant_id=_TENANT_A, name="lab-a", group=RoleGroup.ADMINS),
+    )
+
+
+def test_only_bad_entries_of_one_tenant_fall_back_to_the_flat_claims() -> None:
+    """No good entry: no listed tenant, so the flat claims decide, as before."""
+    operator = _operator(
+        _claims(meho_tenants=[f"{_TENANT_B}:lab-b:Owners", f"{_TENANT_B}:lab-b:readers"])
+    )
+    assert operator.tenants == ()
+    assert operator.tenant_id == _TENANT_A
+    assert operator.tenant_role == TenantRole.OPERATOR
+
+
+def test_bad_entry_check_reads_the_custom_claim_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``JWT_TENANTS_CLAIM_NAME`` names the claim the check reads."""
+    monkeypatch.setenv("JWT_TENANTS_CLAIM_NAME", "my_tenants")
+    get_settings.cache_clear()
+    entries = [f"{_TENANT_A}:lab-a:Admins", f"{_TENANT_A}:lab-a:Owners"]
+    with pytest.raises(HTTPException):
+        _operator(_claims(my_tenants=entries))
+    assert _operator(_claims(meho_tenants=entries)).tenants == ()
+
+
+@pytest.mark.parametrize(
+    ("kind", "extra"),
+    [
+        (PrincipalKind.AGENT, {}),
+        (PrincipalKind.SERVICE, {}),
+        (PrincipalKind.RUNNER, {"runner_id": str(uuid.uuid4())}),
+    ],
+)
+def test_machine_login_ignores_a_bad_entry_of_its_tenant(
+    kind: PrincipalKind, extra: dict[str, Any]
+) -> None:
+    """A machine login reads no list, so the check does not apply to it."""
+    claims = _claims(
+        principal_kind=kind.value,
+        meho_tenants=[f"{_TENANT_A}:lab-a:Admins", f"{_TENANT_A}:lab-a:Owners"],
+        **extra,
+    )
+    assert _operator(claims).tenant_id == _TENANT_A
 
 
 # ---------------------------------------------------------------------------

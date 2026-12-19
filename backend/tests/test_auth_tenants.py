@@ -224,6 +224,8 @@ def test_custom_claim_name(monkeypatch: pytest.MonkeyPatch) -> None:
         pytest.param(f"{_TENANT_A}:lab-a", id="two-parts"),
         pytest.param(f"{_TENANT_A}:lab-a:Readers:extra", id="four-parts"),
         pytest.param(str(_TENANT_A), id="uuid-only"),
+        pytest.param(f" {_TENANT_A}:lab-a:Admins", id="space-before-uuid"),
+        pytest.param(f"{_TENANT_A}\t:lab-a:Readers", id="tab-after-uuid"),
     ],
 )
 @pytest.mark.parametrize("bad_first", [False, True], ids=["bad-last", "bad-first"])

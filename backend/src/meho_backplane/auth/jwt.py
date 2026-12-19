@@ -1727,6 +1727,27 @@ def _extract_email(claims: Any, sub: str) -> str | None:
     return None
 
 
+def bad_entries_of_listed_tenants(raw: Iterable[object], listed: set[UUID]) -> list[str]:
+    """The bad entries of *raw* that start with the UUID of a tenant in *listed*.
+
+    A bad entry is one :func:`parse_tenant_entry` cannot read. When it
+    still starts with a listed tenant's UUID (spaces around the UUID
+    allowed), it is a second role group of that tenant. Sign-in and the
+    run-approval role check both refuse such a person.
+    """
+    bad: list[str] = []
+    for entry in raw:
+        if not isinstance(entry, str) or parse_tenant_entry(entry) is not None:
+            continue
+        try:
+            tenant_id = UUID(entry.split(":", 1)[0].strip())
+        except ValueError:
+            continue
+        if tenant_id in listed:
+            bad.append(entry)
+    return bad
+
+
 def _reject_bad_entry_of_a_listed_tenant(
     claims: Any, settings: Settings, tenants: tuple[TenantMembership, ...]
 ) -> None:
@@ -1745,17 +1766,7 @@ def _reject_bad_entry_of_a_listed_tenant(
     raw = claims.get(settings.jwt_tenants_claim_name)
     if not isinstance(raw, list):
         return
-    listed = {entry.tenant_id for entry in tenants}
-    bad: list[str] = []
-    for entry in raw:
-        if not isinstance(entry, str) or parse_tenant_entry(entry) is not None:
-            continue
-        try:
-            tenant_id = UUID(entry.split(":", 1)[0])
-        except ValueError:
-            continue
-        if tenant_id in listed:
-            bad.append(entry)
+    bad = bad_entries_of_listed_tenants(raw, {entry.tenant_id for entry in tenants})
     if not bad:
         return
     log = structlog.get_logger(__name__)

@@ -488,10 +488,13 @@ async def test_login_is_never_handed_out_closed_when_the_target_changes_during_i
 
     # Bob logs in with newer values; closing alice's login waits.
     bob_call = asyncio.create_task(_run(conn, _Target(connection_changed_at=_T1), _person("bob")))
-    for _ in range(100):
-        if len(harness.logins) == 2 and oldest.closed:
-            break
-        await asyncio.sleep(0)
+
+    # The login checks the address in a worker thread, so wait for the state.
+    async def _closing_oldest() -> None:
+        while not oldest.closed:
+            await asyncio.sleep(0.001)
+
+    await asyncio.wait_for(_closing_oldest(), timeout=5)
     bob_login = harness.logins[1]
 
     # Meanwhile the target changes again and carol runs a long command.

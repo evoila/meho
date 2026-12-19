@@ -137,8 +137,47 @@ def test_oversized_header_is_refused() -> None:
 def test_deeply_nested_json_header_is_refused_not_a_crash() -> None:
     # A JSON header is a `{` line, the fields, and a `}` line.
     raw = '{\n"x": ' + "[" * 100_000 + "]" * 100_000 + "\n}\nBody.\n"
-    with pytest.raises(KbFileParseError, match=r"front-matter parse error in deep\.md"):
+    with pytest.raises(KbFileParseError, match=r"deep\.md: the header is nested more than 32"):
         parse_front_matter(raw, "deep.md")
+
+
+def test_deep_json_header_is_refused_before_the_json_module_reads_it() -> None:
+    raw = '{\n"x": ' + "[" * 33 + "]" * 33 + "\n}\nBody.\n"
+    with (
+        patch("json.loads", side_effect=AssertionError("json.loads must not run")),
+        pytest.raises(KbFileParseError, match="nested more than 32 levels"),
+    ):
+        parse_front_matter(raw, "deep.md")
+
+
+def test_json_header_nested_32_levels_still_parses() -> None:
+    # The outer object is level 1, so 31 lists fit under the limit.
+    raw = '{\n"x": ' + "[" * 31 + "]" * 31 + "\n}\nBody.\n"
+    header, body = parse_front_matter(raw, "ok.md")
+    assert "x" in header
+    assert body == "Body."
+
+
+def test_json_header_brackets_inside_text_do_not_count() -> None:
+    raw = '{\n"x": "' + "[" * 100 + '\\"{{{",\n"y": 1\n}\nBody.\n'
+    header, _body = parse_front_matter(raw, "text.md")
+    assert header == {"x": "[" * 100 + '"{{{', "y": 1}
+
+
+def test_broken_json_header_is_a_parse_error() -> None:
+    with pytest.raises(KbFileParseError, match=r"broken\.md: JSONDecodeError"):
+        parse_front_matter('{\n"x": [1,\n}\nBody.\n', "broken.md")
+
+
+def test_walker_counts_a_deep_json_header_and_keeps_the_other_files(tmp_path: Path) -> None:
+    deep = '{\n"x": ' + "[" * 100_000 + "]" * 100_000 + "\n}\nB\n"
+    (tmp_path / "deep.md").write_text(deep, encoding="utf-8")
+    (tmp_path / "good.md").write_text('{\n"title": "ok"\n}\nPlain body.', encoding="utf-8")
+    errors: list[str] = []
+    records = list(walk_kb_directory(tmp_path, errors=errors))
+    assert [(r.slug, r.metadata) for r in records] == [("good", {"title": "ok"})]
+    assert len(errors) == 1
+    assert errors[0].startswith("deep.md:")
 
 
 def test_walker_counts_a_deep_header_and_keeps_the_other_files(tmp_path: Path) -> None:

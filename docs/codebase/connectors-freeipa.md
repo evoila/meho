@@ -99,10 +99,15 @@ registrar stores every operation of `FREEIPA_TYPED_OPS` with
    `X-IPA-Rejection-Reason` (for example `invalid-password`,
    `password-expired`, `user-locked`). The error message carries the reason,
    cut to 200 characters. A reason that repeats the password, as is or
-   encoded, is left out. The login answer is read through the shared
-   response byte cap; a larger answer fails the login. A transport error on
-   the login keeps its type, but its text is only the type name, since it
-   can quote server bytes.
+   encoded (also one encoding inside another), is left out, and so is a
+   reason over 4096 characters. The refused answer's HTTP error is not
+   chained, so the error answer never reads its body. The login answer is
+   read through the shared response byte cap; a larger answer fails the
+   login. A transport error after the login was sent keeps its type, but its
+   text is only the type name, since it can quote server bytes. An error
+   before anything was sent (a refused connection or address, a certificate
+   MEHO does not trust, a connect timeout) is kept as it is, so the probe
+   reason and the certificate answer still work.
    A 400 at login raises `FreeipaRequestRefusedError`.
 
 ### One command

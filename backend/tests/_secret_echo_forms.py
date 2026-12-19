@@ -56,6 +56,12 @@ def echo_forms(secret: str) -> dict[str, str]:
             f"&#x{ord(c):x};" if c in _HTML_SPECIAL else c for c in secret
         ),
         "html with &apos;": html.escape(secret).replace("&#x27;", "&apos;"),
+        "url encoded twice": quote(quote(secret, safe=""), safe=""),
+        "form encoded twice": quote_plus(quote_plus(secret, safe=""), safe=""),
+        "html inside json, & as \\u0026": json.dumps(html.escape(secret))[1:-1].replace(
+            "&", "\\u0026"
+        ),
+        "html inside url, + kept": quote(html.escape(secret), safe="+"),
     }
     same = [name for name, form in forms.items() if form == secret]
     if same:

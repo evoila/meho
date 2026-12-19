@@ -163,10 +163,16 @@ fresh target with no asserted version still resolves.
   `error_description` is not schema-bound to be non-secret) never injects
   noise or leaks a value. Any other body adds no detail. An
   `error_description` that repeats the client secret or password the
-  request sent (as is, or JSON — any `\uXXXX` included — URL, form or HTML encoded) is left out
-  whole; the `error` code stays. A transport error (for example
-  `RemoteProtocolError`) is named by its type only and is not chained to
-  the error, since its text can quote server bytes in any encoding.
+  request sent (as is, or JSON — any `\uXXXX` included — URL, form or HTML
+  encoded, also one encoding inside another) is left out whole, and so is
+  one over 4096 characters; the `error` code stays. The HTTP error is not
+  chained; `KeycloakAdminTokenError.status_code` keeps Keycloak's status,
+  and the probe reads a 401 or 403 there as `auth_failed`. A transport error
+  after the request was sent (for example `RemoteProtocolError`) is chained
+  only to a copy of the same type whose text is the type name, since its
+  text can quote server bytes in any encoding. An error before anything was
+  sent (a refused connection or address, a certificate MEHO does not trust,
+  a connect timeout) keeps its text and chain.
 - `KeycloakAmbiguousVaultPayloadError` — raised when the admin Vault
   secret carries neither credential shape.
 
@@ -1688,8 +1694,9 @@ password must be `accepted` and the old one `refused`.
   `KeycloakAdminTokenError`). Any other body gives `null` for both, so a
   proxy page that echoes the request never reaches the result or the
   audit row. The description is cut short. A description that repeats the
-  password, as is or encoded, is `null`. A transport error on the login
-  keeps its type, but its text is only the type name.
+  password, as is or encoded, is `null`. A transport error after the login
+  was sent keeps its type, but its text is only the type name; an error
+  before anything was sent is kept as it is.
 - The client must be public and allow direct access grants. `admin-cli` in
   `master` has them by default.
 - Risk level `dangerous`, approval required, group `user_login_check`. The op

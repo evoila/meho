@@ -21,9 +21,12 @@
 
 from __future__ import annotations
 
+import json
+import traceback
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 from uuid import UUID, uuid4
 
 import httpx
@@ -51,6 +54,7 @@ from meho_backplane.connectors.keycloak.session import (
 )
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.operations._validate import validate_params
+from tests._not_sent_errors import NOT_SENT_ERRORS, failing_client
 from tests._secret_echo_forms import echo_forms
 
 _SECRET = "made-up-Secret 7&q/9=x+é*'\"-must-not-leak"
@@ -140,10 +144,23 @@ def test_mentions_secret_finds_a_letter_outside_the_bmp_as_a_surrogate_pair() ->
     assert mentions_secret(["refused: made-up-\\uD83D\\uDD11-key"], secret)
 
 
-def test_mentions_secret_reads_an_escaped_backslash_as_one_backslash() -> None:
-    """``\\\\u0026`` is a backslash and the text ``u0026``, not ``&``."""
-    assert not mentions_secret(["a\\\\u0026b"], "a&b")
+def test_mentions_secret_undoes_json_inside_json() -> None:
+    """``\\\\u0026`` is ``\\u0026`` after one round and ``&`` after the next."""
+    assert mentions_secret(["a\\\\u0026b"], "a&b")
     assert mentions_secret(["a\\\\u0026b"], "a\\u0026b")
+
+
+def test_mentions_secret_stops_after_four_rounds() -> None:
+    """Five URL encodings one inside another are more than the check undoes."""
+    text = "a&b"
+    for _ in range(5):
+        text = quote(text, safe="")
+    assert not mentions_secret([text], "a&b")
+
+
+def test_mentions_secret_counts_a_text_too_long_to_check_as_holding_it() -> None:
+    assert mentions_secret(["x" * 4097], "a&b")
+    assert not mentions_secret(["x" * 4096], "a&b")
 
 
 def test_mentions_secret_with_an_empty_secret_matches_nothing() -> None:
@@ -246,15 +263,98 @@ async def _token_failure(answer: Any) -> KeycloakAdminTokenError:
         # h11 quotes the bad bytes as a bytes repr, so a non-ASCII letter
         # shows as \\xc3\\xa9 and no text check would find the secret.
         httpx.RemoteProtocolError(f"illegal header line: {_SECRET.encode()!r}"),
-        httpx.ConnectError("connection refused"),
+        httpx.ReadTimeout(f"timed out {_SECRET}"),
     ],
-    ids=["no secret", "secret as is", "secret as bytes", "connect error"],
+    ids=["no secret", "secret as is", "secret as bytes", "read timeout"],
 )
 async def test_transport_error_is_named_by_type_only(error: httpx.HTTPError) -> None:
+    """The error is chained to a copy of the same type whose text is only the type name."""
     raised = await _token_failure(error)
     assert str(raised).endswith(f"failed: {type(error).__name__}")
-    assert raised.__cause__ is None
-    assert raised.__suppress_context__
+    assert type(raised.__cause__) is type(error)
+    assert str(raised.__cause__) == type(error).__name__
+    assert raised.__cause__.__cause__ is None
+    assert _SECRET not in "".join(traceback.format_exception(raised))
+
+
+def _refused(status: int) -> httpx.Response:
+    """A refused token answer that repeats the secret in its body and its status text."""
+    return httpx.Response(
+        status,
+        text=f"bad secret {_SECRET}",
+        extensions={"reason_phrase": f"bad {_SECRET}".encode()},
+    )
+
+
+@pytest.mark.parametrize("status", [400, 401, 403, 500])
+async def test_refused_token_request_is_not_chained(status: int) -> None:
+    """The HTTP error is not chained, so its body and status text stay out of tracebacks."""
+    connector = _connector(_CLIENT_CREDS)
+    try:
+        async with respx.mock(base_url="https://keycloak-a.test.invalid") as mock:
+            mock.post(_TOKEN_PATH).mock(return_value=_refused(status))
+            with pytest.raises(KeycloakAdminTokenError) as excinfo:
+                await connector.auth_headers(_target(), operator=_operator())
+    finally:
+        await connector.aclose()
+    assert excinfo.value.status_code == status
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__
+    assert _SECRET not in "".join(traceback.format_exception(excinfo.value))
+
+
+def test_token_error_without_an_answer_has_no_status() -> None:
+    assert KeycloakAdminTokenError("no answer").status_code is None
+
+
+@pytest.mark.parametrize("name", list(NOT_SENT_ERRORS), ids=list(NOT_SENT_ERRORS))
+async def test_token_error_before_sending_keeps_its_chain(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    error = NOT_SENT_ERRORS[name]()
+    monkeypatch.setattr(
+        KeycloakConnector, "_http_client", failing_client("https://keycloak-a.test.invalid", error)
+    )
+    with pytest.raises(KeycloakAdminTokenError) as excinfo:
+        await _connector(_CLIENT_CREDS).auth_headers(_target(), operator=_operator())
+    raised = excinfo.value
+    assert raised.__cause__ is error
+    assert str(error) in str(raised)
+
+
+_FINGERPRINT_CASES = {
+    "401": (lambda: _refused(401), "auth_failed"),
+    "403": (lambda: _refused(403), "auth_failed"),
+    "500": (lambda: _refused(500), "other"),
+    "read timeout": (lambda: httpx.ReadTimeout("timed out"), "connect_failed"),
+    "certificate not trusted": (NOT_SENT_ERRORS["certificate not trusted"], "tls_failed"),
+    "connection refused": (NOT_SENT_ERRORS["connection refused"], "connect_failed"),
+    "address rule": (NOT_SENT_ERRORS["address rule"], "connect_failed"),
+}
+
+
+@pytest.mark.parametrize("case", list(_FINGERPRINT_CASES), ids=list(_FINGERPRINT_CASES))
+async def test_fingerprint_reason_of_a_failed_token_request(
+    monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """The probe reason is read from the status code or the kept chain, not the vendor text."""
+    build, reason = _FINGERPRINT_CASES[case]
+    answer = build()
+
+    def _answer(_request: httpx.Request) -> httpx.Response:
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    async def _client(_self: Any, _target: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url="https://keycloak-a.test.invalid", transport=httpx.MockTransport(_answer)
+        )
+
+    monkeypatch.setattr(KeycloakConnector, "_http_client", _client)
+    fp = await _connector(_CLIENT_CREDS).fingerprint(_target(), _operator())
+    assert (fp.reachable, fp.reason) == (False, reason)
+    assert _SECRET not in json.dumps(fp.model_dump(mode="json"))
 
 
 async def test_token_error_with_a_body_that_is_not_utf8() -> None:

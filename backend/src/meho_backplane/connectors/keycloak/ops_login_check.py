@@ -55,7 +55,11 @@ import structlog
 
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.login_redirect import SessionLoginRedirectError
-from meho_backplane.connectors._shared.secret_echo import mentions_secret, type_only
+from meho_backplane.connectors._shared.secret_echo import (
+    mentions_secret,
+    sent_nothing,
+    type_only,
+)
 from meho_backplane.connectors.adapters.http import (
     ResponseTooLargeError,
     _read_capped_json_response,
@@ -352,6 +356,8 @@ async def keycloak_user_check_login(
                 extensions=self._request_extensions(target),
             )
     except httpx.RequestError as exc:
+        if sent_nothing(exc):
+            raise
         # A transport error can quote what the server sent back.
         raise type_only(exc) from None
     answer: dict[str, Any] = {

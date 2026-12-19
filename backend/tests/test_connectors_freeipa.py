@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import traceback
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -100,6 +101,7 @@ from tests._freeipa_fixtures import (
     register,
     run,
 )
+from tests._not_sent_errors import NOT_SENT_ERRORS, failing_client
 from tests._secret_echo_forms import echo_forms
 
 
@@ -495,8 +497,14 @@ async def test_refused_login_drops_a_reason_that_repeats_the_password(
             result = await dispatch_op("freeipa.about", {})
 
     assert result.status == "error"
-    rendered = _rendered(result)
-    assert "401" in rendered
+    assert "401" in _rendered(result)
+    for text in await _every_output(session, result, logs):
+        assert "bad password" not in text
+        assert all(form not in text for form in _PASSWORD_ECHOES.values())
+
+
+async def _every_output(session: AsyncSession, result: Any, logs: list[Any]) -> list[str]:
+    """The result, the audit rows, the trace rows and the logs, each as one text."""
     audit = json.dumps(
         [
             {column.name: getattr(row, column.name) for column in AuditLog.__table__.columns}
@@ -512,9 +520,54 @@ async def test_refused_login_drops_a_reason_that_repeats_the_password(
         ],
         default=str,
     )
-    for text in (rendered, audit, spans, json.dumps(logs, default=str)):
+    return [_rendered(result), audit, spans, json.dumps(logs, default=str)]
+
+
+def _echo_bodies() -> dict[str, dict[str, Any]]:
+    """Refused-login bodies that repeat the password: plain text and a JSON ``message``."""
+    bodies: dict[str, dict[str, Any]] = {}
+    for name, form in _PASSWORD_ECHOES.items():
+        bodies[f"text, {name}"] = {"text": f"bad password {form}"}
+        bodies[f"json message, {name}"] = {"json": {"message": f"bad password {form}"}}
+    return bodies
+
+
+_ECHO_BODIES = _echo_bodies()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("body", list(_ECHO_BODIES), ids=list(_ECHO_BODIES))
+async def test_refused_login_body_that_repeats_the_password_stays_out(
+    _stub_embedding: AsyncMock, session: AsyncSession, status: int, body: str
+) -> None:
+    """The refused login's body is not chained, so no error answer reads it."""
+    await register()
+    with capture_logs() as logs:
+        async with respx.mock(base_url=BASE_URL, assert_all_called=False) as mock:
+            mock.post(LOGIN).respond(status, **_ECHO_BODIES[body])
+            result = await dispatch_op("freeipa.about", {})
+
+    assert result.status == "error"
+    assert result.extras.get("upstream_message") is None
+    assert str(status) in _rendered(result)
+    for text in await _every_output(session, result, logs):
         assert "bad password" not in text
         assert all(form not in text for form in _PASSWORD_ECHOES.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [400, 401, 403, 500])
+async def test_refused_login_error_is_not_chained(status: int) -> None:
+    connector = FreeipaConnector(credentials_loader=credentials_loader)
+    async with respx.mock(base_url=BASE_URL, assert_all_called=False) as mock:
+        mock.post(LOGIN).respond(status, text=f"bad password {PASSWORD}")
+        with pytest.raises(RuntimeError) as excinfo:
+            await connector.auth_headers(Target(), make_operator())
+    await connector.aclose()
+    assert excinfo.value.__cause__ is None
+    assert excinfo.value.__suppress_context__
+    assert PASSWORD not in "".join(traceback.format_exception(excinfo.value))
 
 
 @pytest.mark.asyncio
@@ -549,12 +602,25 @@ async def test_login_answer_over_the_byte_cap_is_refused(
 async def test_refused_login_cuts_a_long_reason() -> None:
     connector = FreeipaConnector(credentials_loader=credentials_loader)
     async with respx.mock(base_url=BASE_URL, assert_all_called=False) as mock:
-        mock.post(LOGIN).respond(401, headers={"X-IPA-Rejection-Reason": "x" * 5000})
+        mock.post(LOGIN).respond(401, headers={"X-IPA-Rejection-Reason": "x" * 4000})
         with pytest.raises(RuntimeError) as excinfo:
             await connector.auth_headers(Target(), make_operator())
     assert "x" * 200 in str(excinfo.value)
     assert "x" * 201 not in str(excinfo.value)
     await connector.aclose()
+
+
+@pytest.mark.asyncio
+async def test_refused_login_drops_a_reason_too_long_to_check() -> None:
+    """A reason over 4096 characters is not decoded, so it is left out."""
+    connector = FreeipaConnector(credentials_loader=credentials_loader)
+    async with respx.mock(base_url=BASE_URL, assert_all_called=False) as mock:
+        mock.post(LOGIN).respond(401, headers={"X-IPA-Rejection-Reason": "x" * 5000})
+        with pytest.raises(RuntimeError) as excinfo:
+            await connector.auth_headers(Target(), make_operator())
+    await connector.aclose()
+    assert "401" in str(excinfo.value)
+    assert "xxxx" not in str(excinfo.value)
 
 
 _TRANSPORT_ERRORS = {
@@ -563,7 +629,7 @@ _TRANSPORT_ERRORS = {
     # h11 quotes the bad bytes as a bytes repr, so a non-ASCII letter shows
     # as \\xc3\\xa9 and no text check would find the password.
     "password as bytes": httpx.RemoteProtocolError(f"illegal header line: {PASSWORD.encode()!r}"),
-    "connect error": httpx.ConnectError("connection refused"),
+    "read timeout": httpx.ReadTimeout(f"timed out {PASSWORD}"),
 }
 
 
@@ -581,6 +647,39 @@ async def test_login_transport_error_is_named_by_type_only(name: str) -> None:
     assert str(excinfo.value) == type(error).__name__
     assert excinfo.value.__cause__ is None
     assert excinfo.value.__suppress_context__
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", list(NOT_SENT_ERRORS), ids=list(NOT_SENT_ERRORS))
+async def test_login_error_before_sending_is_kept_as_is(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    error = NOT_SENT_ERRORS[name]()
+    cause = error.__cause__
+    monkeypatch.setattr(FreeipaConnector, "_http_client", failing_client(BASE_URL, error))
+    connector = FreeipaConnector(credentials_loader=credentials_loader)
+    with pytest.raises(type(error)) as excinfo:
+        await connector.auth_headers(Target(), make_operator())
+    assert excinfo.value is error
+    assert excinfo.value.__cause__ is cause
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("name", "reason"),
+    [("certificate not trusted", "tls_failed"), ("connection refused", "connect_failed")],
+)
+async def test_fingerprint_keeps_the_reason_of_an_error_before_sending(
+    monkeypatch: pytest.MonkeyPatch, name: str, reason: str
+) -> None:
+    """The probe still tells an untrusted certificate from a refused connection."""
+    monkeypatch.setattr(
+        FreeipaConnector, "_http_client", failing_client(BASE_URL, NOT_SENT_ERRORS[name]())
+    )
+    fp = await FreeipaConnector(credentials_loader=credentials_loader).fingerprint(
+        Target(), make_operator()
+    )
+    assert (fp.reachable, fp.reason) == (False, reason)
 
 
 @pytest.mark.asyncio

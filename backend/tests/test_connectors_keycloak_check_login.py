@@ -68,6 +68,7 @@ from meho_backplane.redaction.flight_recorder import classify_body_exclusion
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
+from tests._not_sent_errors import NOT_SENT_ERRORS, failing_client
 from tests._secret_echo_forms import echo_forms
 from tests.conftest import MehoLogs
 
@@ -612,9 +613,9 @@ async def test_token_answer_over_the_byte_cap_is_an_error(
         httpx.RemoteProtocolError(f"illegal header line: {_PASSWORD}"),
         # h11 quotes the bad bytes as a bytes repr: \\xc3\\xa9 for a non-ASCII letter.
         httpx.RemoteProtocolError(f"illegal header line: {_PASSWORD.encode()!r}"),
-        httpx.ConnectError("connection refused"),
+        httpx.ReadTimeout(f"timed out {_PASSWORD}"),
     ],
-    ids=["no password", "password as is", "password as bytes", "connect error"],
+    ids=["no password", "password as is", "password as bytes", "read timeout"],
 )
 async def test_login_transport_error_is_named_by_type_only(
     kc: KeycloakConnector, error: httpx.HTTPError
@@ -638,6 +639,30 @@ async def test_login_transport_error_is_named_by_type_only(
         assert "peer closed" not in text
         _assert_nothing_leaks("the result or audit rows", text)
         assert repr(_PASSWORD.encode())[2:-1] not in text
+
+
+@pytest.mark.parametrize("name", list(NOT_SENT_ERRORS), ids=list(NOT_SENT_ERRORS))
+async def test_login_error_before_sending_is_kept_as_is(
+    kc: KeycloakConnector, monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Nothing was sent, so the error keeps its text and chain for the error answer."""
+    error = NOT_SENT_ERRORS[name]()
+    cause = error.__cause__
+    monkeypatch.setattr(KeycloakConnector, "_http_client", failing_client(_KC_BASE_URL, error))
+    with pytest.raises(type(error)) as excinfo:
+        await keycloak_user_check_login(kc, _person("kc-check-approver"), await _target(), _PARAMS)
+    assert excinfo.value is error
+    assert excinfo.value.__cause__ is cause
+
+
+async def test_login_with_an_untrusted_certificate_gives_the_certificate_answer(
+    kc: KeycloakConnector, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    error = NOT_SENT_ERRORS["certificate not trusted"]()
+    monkeypatch.setattr(KeycloakConnector, "_http_client", failing_client(_KC_BASE_URL, error))
+    result = await _run(_PARAMS)
+    assert result.status == "error"
+    assert result.extras.get("error_code") == "connector_tls_verify_failed"
 
 
 async def test_unknown_error_code_is_dropped_even_when_it_echoes_the_password(

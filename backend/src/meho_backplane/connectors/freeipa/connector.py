@@ -61,7 +61,11 @@ from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.rejected_token import drop_rejected_token
-from meho_backplane.connectors._shared.secret_echo import mentions_secret, type_only
+from meho_backplane.connectors._shared.secret_echo import (
+    mentions_secret,
+    sent_nothing,
+    type_only,
+)
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
@@ -314,22 +318,26 @@ class FreeipaConnector(FreeipaIdentityWriteOps, FreeipaAccessWriteOps, HttpConne
                     extensions=self._request_extensions(target),
                 )
         except httpx.RequestError as exc:
+            if sent_nothing(exc):
+                raise
             # A transport error can quote what the server sent back.
             raise type_only(exc) from None
         try:
             resp.raise_for_status()
         except httpx.HTTPStatusError as exc:
+            # Not chained: the refused answer's body can repeat the password,
+            # and the error answer reads the body of a chained HTTP error.
             reason = _rejection_reason(resp, password)
             message = (
                 f"freeipa login failed for target {target.name!r}: POST {LOGIN_PATH} "
                 f"returned HTTP {resp.status_code}" + (f" ({reason})" if reason else "")
             )
             if resp.status_code == httpx.codes.BAD_REQUEST:
-                raise FreeipaRequestRefusedError(f"{message}. {_REFERER_HINT}") from exc
+                raise FreeipaRequestRefusedError(f"{message}. {_REFERER_HINT}") from None
             raise (
                 session_establish_auth_error(exc, message=message, target=target)
                 or RuntimeError(message)
-            ) from exc
+            ) from None
         cookies = {cookie.name: cookie.value for cookie in resp.cookies.jar if cookie.value}
         if not cookies:
             raise RuntimeError(

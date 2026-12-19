@@ -99,9 +99,16 @@ from meho_backplane.connectors._shared.cache_key import (
     target_secret_cache_key,
 )
 from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
-from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.fingerprint import (
+    failure_reason,
+    unreachable_fingerprint,
+)
 from meho_backplane.connectors._shared.login_mark import login_request
-from meho_backplane.connectors._shared.secret_echo import mentions_secret
+from meho_backplane.connectors._shared.secret_echo import (
+    mentions_secret,
+    sent_nothing,
+    type_only,
+)
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
@@ -223,10 +230,14 @@ class KeycloakAdminTokenError(RuntimeError):
     non-secret keys that name the failure class -- bad secret vs.
     client-not-allowed-the-grant vs. wrong realm) via
     :func:`_upstream_token_error_detail`, so the operator can tell those
-    apart without backplane logs. Chains the underlying
-    :exc:`httpx.HTTPStatusError` when one is available so the operator
-    can see the upstream status code.
+    apart without backplane logs. ``status_code`` is Keycloak's HTTP status
+    for a non-2xx answer, else ``None``. The :exc:`httpx.HTTPStatusError`
+    is not chained: its body can repeat the secret the request sent.
     """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _token_request_body(creds: KeycloakAdminCredentials) -> dict[str, str]:
@@ -571,11 +582,23 @@ class KeycloakConnector(HttpConnector):
             raise KeycloakAdminTokenError(
                 f"admin token request for target {target.name!r} against admin realm "
                 f"{realms.admin_realm!r} returned HTTP {exc.response.status_code}"
-                f"{_upstream_token_error_detail(exc.response, _sent_secrets(creds))}"
-            ) from exc
+                f"{_upstream_token_error_detail(exc.response, _sent_secrets(creds))}",
+                status_code=exc.response.status_code,
+            ) from None
+        except httpx.RequestError as exc:
+            failed = (
+                f"admin token request for target {target.name!r} against admin realm "
+                f"{realms.admin_realm!r} failed: {type(exc).__name__}"
+            )
+            if sent_nothing(exc):
+                # Nothing was sent: keep the text and the chain, so the probe
+                # reason and the "certificate not trusted" answer still work.
+                raise KeycloakAdminTokenError(f"{failed}: {exc}") from exc
+            # A later transport error can quote bytes the server sent back.
+            # Only its type is kept, so the probe still reads a timeout.
+            raise KeycloakAdminTokenError(failed) from type_only(exc)
         except (httpx.HTTPError, ValueError, ResponseTooLargeError) as exc:
-            # Named by type only and not chained: a transport error can quote
-            # bytes the server sent back, in an encoding no check can know.
+            # Named by type only and not chained: the text can quote the body.
             raise KeycloakAdminTokenError(
                 f"admin token request for target {target.name!r} against admin realm "
                 f"{realms.admin_realm!r} failed: {type(exc).__name__}"
@@ -672,6 +695,11 @@ class KeycloakConnector(HttpConnector):
                 product="keycloak",
                 probe_method=probe_method,
                 probed_at=probed_at,
+                reason=failure_reason(
+                    exc,
+                    login_refused=isinstance(exc, KeycloakAdminTokenError)
+                    and exc.status_code in (401, 403),
+                ),
                 extras=_realm_names(realms),
             )
 

@@ -19,7 +19,13 @@ from urllib.parse import unquote, unquote_plus
 
 import httpx
 
-__all__ = ["mentions_secret", "response_text", "type_only"]
+__all__ = ["mentions_secret", "response_text", "sent_nothing", "type_only"]
+
+#: How many times :func:`_decoded` undoes the encodings, for one encoding inside another.
+_DECODE_ROUNDS = 4
+
+#: Longest text :func:`mentions_secret` decodes. A longer one counts as holding the secret.
+_MAX_CHECKED_CHARS = 4096
 
 #: One JSON string escape: ``\\uXXXX`` in any case, or ``\\"``, ``\\/``, ``\\n`` and the rest.
 _JSON_ESCAPE = re.compile(r'\\(?:u([0-9a-fA-F]{4})|(["\\/bfnrt]))')
@@ -41,6 +47,17 @@ def response_text(response: httpx.Response) -> str:
         return response.text
     except (UnicodeDecodeError, httpx.StreamError):
         return ""
+
+
+def sent_nothing(exc: httpx.RequestError) -> bool:
+    """True when *exc* came before the request was sent, so it cannot quote a secret.
+
+    That is a failed connection: the address rule's refusal, a name that does
+    not resolve, a refused connection, a certificate MEHO does not trust, or a
+    connect timeout. A login keeps such an error as it is, with its chain, so
+    the probe reason and the "certificate not trusted" answer still work.
+    """
+    return isinstance(exc, (httpx.ConnectError, httpx.ConnectTimeout))
 
 
 def type_only(exc: httpx.RequestError) -> httpx.RequestError:
@@ -72,25 +89,39 @@ def _json_unescaped(text: str) -> str:
 
 
 def _decoded(text: str) -> set[str]:
-    """*text* as is and with URL, form, HTML and JSON encoding undone, also one inside the other.
+    """*text* as is and with URL, form, HTML and JSON encoding undone, also one inside another.
 
     Undoing the encoding of the text, not encoding the secret, catches every
     way an encoder can differ: lower-case ``%2f``, a ``*`` left as is, a
     ``/`` kept, ``&#39;`` or ``&apos;`` for a quote, ``\\u00E9`` or
     ``\\u0026`` where a JSON encoder would write the letter as is.
     """
-    url = unquote_plus(text)
-    page = html.unescape(text)
-    seen = {text, unquote(text), url, page, html.unescape(url), unquote_plus(page)}
-    return seen | {_json_unescaped(one) for one in seen}
+    seen = {text}
+    new = {text}
+    # Repeat until nothing new comes out, so a double URL encoding, HTML inside
+    # JSON or HTML inside a form value are undone too.
+    for _ in range(_DECODE_ROUNDS):
+        new = {
+            undone(one)
+            for one in new
+            for undone in (unquote, unquote_plus, html.unescape, _json_unescaped)
+        } - seen
+        if not new:
+            break
+        seen |= new
+    return seen
 
 
 def mentions_secret(texts: Iterable[str], secret: str) -> bool:
     """True when any text holds *secret* as is, JSON-escaped, URL-encoded or HTML-escaped.
 
     The encoding is undone on the text (:func:`_decoded`), so the secret is
-    looked for only as it is.
+    looked for only as it is. A text longer than 4096 characters is not
+    decoded and counts as holding the secret, so the caller drops it.
     """
     if not secret:
         return False
-    return any(secret in seen for text in texts for seen in _decoded(text))
+    return any(
+        len(text) > _MAX_CHECKED_CHARS or any(secret in seen for seen in _decoded(text))
+        for text in texts
+    )

@@ -450,12 +450,30 @@ only exposes secrets in the `POST` create response, and the read handler
 returns Harbor's list payload verbatim. The unit and acceptance tests assert
 this invariant explicitly.
 
+**Path values are checked before they are sent.** `encode_segment` runs
+each value through the shared `vendor_segment` check
+([connectors-shared-url-safety.md](connectors-shared-url-safety.md)) and
+raises `UnsafePathSegmentError` for an empty, `.` or `..` value, a `/`,
+`\`, `?`, `#` or `%`, a control character, a space or a non-ASCII
+character. Percent-encoding alone leaves dots as they are, and the HTTP
+client resolves a `..` part before it sends: a `project_name` of `..` would
+turn one project's repository list into `GET /api/v2.0/repositories`, the
+list across all projects. Only a `repository_name`
+(`encode_segment(..., nested=True)`) may hold `/`; the whole value is held
+to the same length limit, each part between the slashes is checked on its
+own, and the `/` is sent as `%2F`. `fill_path` also refuses an empty, `.`
+or `..` value, and one that holds `/`, `\`, `?`, `#`, `;`, a space or a
+control character. `harbor.artifact.copy` checks the target and the source
+parts before it reads Vault or sends anything, in both tag and digest mode,
+because the source parts also go into the copy's `from`. Tests:
+`backend/tests/test_connectors_harbor_path_values.py`.
+
 **Spec-reconcile lane (#2990).** Every request path the connector dispatches
 is declared once as a `_*_PATH` template constant in
 [`_paths.py`](../../backend/src/meho_backplane/connectors/harbor/_paths.py)
 (hoisted out of inline f-strings by #2990); each handler builds its concrete
 path via `fill_path` (or uses a placeholder-free constant directly), and the
-single `encode_segment` helper percent-encodes caller-controlled segments — so
+single `encode_segment` helper checks and percent-encodes caller-controlled segments — so
 these constants ARE the dispatched surface. The lane
 [`test_connectors_harbor_spec_reconcile.py`](../../backend/tests/test_connectors_harbor_spec_reconcile.py)
 (parse-only, in the required unit sweep; uniform skip when the shelf is

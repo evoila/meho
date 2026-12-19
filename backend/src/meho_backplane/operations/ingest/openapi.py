@@ -73,6 +73,7 @@ import re
 import socket
 from collections.abc import Callable, Iterable, Iterator, Sequence
 from dataclasses import dataclass
+from itertools import accumulate
 from typing import Any, cast
 from urllib.parse import urljoin, urlparse
 
@@ -398,6 +399,23 @@ _MAX_REDIRECTS = 5
 # while preventing a redirect to a large internal endpoint from exhausting
 # pod memory.
 _MAX_SPEC_BYTES = 20 * 1024 * 1024  # 20 MiB
+
+#: Deepest nesting of ``[`` and ``{`` a JSON spec may have. On Python 3.14
+#: ``json.loads`` stops deep nesting only when the real call stack runs
+#: out, so where it stops changes with the stack size of the runner. This
+#: cap makes the refusal the same everywhere. Real specs nest about 20
+#: levels deep.
+_MAX_SPEC_JSON_DEPTH = 128
+
+#: A JSON string, with its escapes. Removed before the brackets are counted.
+#: The quantifiers are possessive and a string left open runs to the end of
+#: the input (an optional last lone backslash included), so every ``"`` starts
+#: a match and the scan stays linear: an open string never makes the regex
+#: start over at each later quote.
+_JSON_STRING_RE = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?\Z)', re.DOTALL)
+#: Every run of characters but ``[]{}``: removed so only the brackets are left to count.
+_NOT_JSON_BRACKET_RE = re.compile(r"[^\[\]{}]++")
+_JSON_BRACKET_STEP = {"[": 1, "{": 1, "]": -1, "}": -1}
 
 #: Cap on the expanded node count of a YAML spec, per byte of input. YAML
 #: anchors and aliases let a small file stand for a document with many
@@ -1168,14 +1186,27 @@ def _decode_spec(content: bytes) -> dict[str, Any]:
 
     Raises:
         InvalidSpecError: Root document isn't a mapping, the document is
-            nested too deep to read (``RecursionError``), or a value cannot
-            be read (a number with more digits than Python reads).
+            nested too deep to read (JSON over :data:`_MAX_SPEC_JSON_DEPTH`
+            levels, or a ``RecursionError``), or a value cannot be read (a
+            number with more digits than Python reads).
         yaml.YAMLError: Malformed YAML.
         json.JSONDecodeError: Malformed JSON.
     """
     fmt = detect_spec_format(content)
     try:
-        parsed: Any = json.loads(content) if fmt == "json" else _load_yaml_spec(content)
+        if fmt == "json":
+            # Decode the way ``json.loads`` decodes bytes (UTF-8, -16 or -32,
+            # with or without a BOM), so the depth check reads the same text
+            # the parser reads: a raw byte scan miscounts quotes in UTF-16/32.
+            text = content.decode(json.detect_encoding(content), "surrogatepass")
+            if _json_nested_too_deep(text):
+                raise InvalidSpecError(
+                    "OpenAPI document is nested too deep to read "
+                    f"(over {_MAX_SPEC_JSON_DEPTH} levels)"
+                )
+            parsed: Any = json.loads(text)
+        else:
+            parsed = _load_yaml_spec(content)
     except RecursionError as exc:
         raise InvalidSpecError("OpenAPI document is nested too deep to read") from exc
     except (json.JSONDecodeError, InvalidSpecError):
@@ -1187,6 +1218,17 @@ def _decode_spec(content: bytes) -> dict[str, Any]:
             f"OpenAPI document must parse to a mapping, got {type(parsed).__name__}"
         )
     return parsed
+
+
+def _json_nested_too_deep(text: str) -> bool:
+    """Return whether JSON *text* nests deeper than :data:`_MAX_SPEC_JSON_DEPTH`.
+
+    Brackets inside strings do not count. Runs before ``json.loads`` so
+    the parser never goes deep enough to run out of stack.
+    """
+    brackets = _NOT_JSON_BRACKET_RE.sub("", _JSON_STRING_RE.sub("", text))
+    steps = map(_JSON_BRACKET_STEP.__getitem__, brackets)
+    return any(depth > _MAX_SPEC_JSON_DEPTH for depth in accumulate(steps))
 
 
 def _load_yaml_spec(content: bytes) -> Any:

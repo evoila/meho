@@ -621,8 +621,11 @@ a tool that prints its config). The handler hides each value it read from
 Vault in `stdout` and `stderr` before it returns
 (`hide_secret_env_values`, in `ops_write.py`): every exact copy becomes
 `[REDACTED:secret_env]`. A value with line breaks is hidden whole and line
-by line. Stderr is hidden first and cut to its cap after, so a value at the
-cap is never cut in two. The dispatcher writes the audit row from this
+by line. All values are replaced in one pass, so a value that is part of
+`[REDACTED:secret_env]` never breaks a replacement made before it. Stderr is
+hidden first and cut to its cap after, so a value at the cap is never cut in
+two. If `stdout` or `stderr` is not text, the run ends in an error: an empty
+answer would look like a clean run. The dispatcher writes the audit row from this
 answer, so the caller, the audit row (`payload` and `raw_payload`) and the
 logs never get the value. Not hidden: an `env` value (the approver sees it),
 a value the script changed (for example, as base64), and what the script

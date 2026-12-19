@@ -66,6 +66,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import shlex
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -1278,17 +1279,20 @@ def hide_secret_env_values(text: str, values: Iterable[str]) -> str:
 
     A value with line breaks is hidden whole and line by line, so a key
     printed one line at a time is hidden too. Longer values go first, so a
-    value that holds a shorter one is hidden whole. An empty or blank value
-    or line is skipped. A value the script changed (for example, as base64)
-    stays.
+    value that holds a shorter one is hidden whole. All values are replaced
+    in one pass, so a value that is part of the replacement text never
+    changes a replacement made before. An empty or blank value or line is
+    skipped. A value the script changed (for example, as base64) stays.
     """
     parts: set[str] = set()
     for value in values:
         parts.add(value)
         parts.update(line.rstrip("\r") for line in value.splitlines())
-    for part in sorted((p for p in parts if p.strip()), key=len, reverse=True):
-        text = text.replace(part, SECRET_ENV_HIDDEN)
-    return text
+    ordered = sorted((p for p in parts if p.strip()), key=len, reverse=True)
+    if not ordered:
+        return text
+    pattern = re.compile("|".join(re.escape(p) for p in ordered))
+    return pattern.sub(lambda _match: SECRET_ENV_HIDDEN, text)
 
 
 def _script_run_output(proc: Any, secrets: Iterable[str]) -> tuple[list[str], str]:
@@ -1297,12 +1301,17 @@ def _script_run_output(proc: Any, secrets: Iterable[str]) -> tuple[list[str], st
     A script can print a ``secret_env`` value. Each one is hidden here,
     before the result goes to the caller and to the audit row. Stderr is cut
     to its cap after this, so a value at the cap is never cut in two first.
+    Output that is not text is refused: an empty answer would look like a
+    clean run.
     """
-    secrets = list(secrets)
+    raw_stdout = getattr(proc, "stdout", None)
     raw_stderr = getattr(proc, "stderr", None)
-    if not isinstance(raw_stderr, str):
-        raw_stderr = ""
-    stdout_lines = hide_secret_env_values(_stdout(proc), secrets).splitlines()
+    if not isinstance(raw_stdout, str) or not isinstance(raw_stderr, str):
+        raise LinuxWriteOwnMessageError(
+            "the host's answer to the script run is not text, so the result is unknown"
+        )
+    secrets = list(secrets)
+    stdout_lines = hide_secret_env_values(raw_stdout, secrets).splitlines()
     return stdout_lines, hide_secret_env_values(raw_stderr, secrets)[:_STDERR_CAP]
 
 

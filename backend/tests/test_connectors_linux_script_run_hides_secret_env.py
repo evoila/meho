@@ -31,10 +31,11 @@ import pytest
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors.linux import LinuxSshConnector
+from meho_backplane.connectors.linux import LinuxSshConnector, ops_write
 from meho_backplane.connectors.linux.ops_write import (
     _STDERR_CAP,
     SECRET_ENV_HIDDEN,
+    LinuxWriteOwnMessageError,
     hide_secret_env_values,
     linux_script_run,
 )
@@ -167,6 +168,28 @@ def test_a_value_with_pattern_characters_is_taken_as_plain_text() -> None:
     assert hide_secret_env_values("v=made-upXX", [value]) == "v=made-upXX"
 
 
+@pytest.mark.parametrize("value", ["env", "secret", "[", "]", ":", "REDACTED", SECRET_ENV_HIDDEN])
+def test_a_value_that_is_part_of_the_replacement_leaves_each_replacement_whole(
+    value: str,
+) -> None:
+    # The longer value is replaced first; the short one must not then be
+    # found inside that replacement.
+    longer = f"made-up-{value}-zzq"
+    out = hide_secret_env_values(f"a {longer} b {value}", [value, longer])
+    assert out == f"a {SECRET_ENV_HIDDEN} b {SECRET_ENV_HIDDEN}"
+
+
+def test_many_values_that_are_parts_of_the_replacement_do_not_grow_the_output() -> None:
+    # Each part, replaced one after the other, would also be found inside
+    # the replacements made before it, and the text would grow each time.
+    values = ["secret\nenv\n[\n]\nRED\nACT\nED\n:\n_", "s", "e", "c", "r", "t"]
+    text = "secret env [x] REDACTED: _ " * 3
+    out = hide_secret_env_values(text, values)
+    assert len(out) <= len(text) * len(SECRET_ENV_HIDDEN)
+    for part in ("secret", "env", "ACT", "RED"):
+        assert part not in out.replace(SECRET_ENV_HIDDEN, "")
+
+
 # ---------------------------------------------------------------------------
 # The handler
 # ---------------------------------------------------------------------------
@@ -198,10 +221,30 @@ async def test_a_value_at_the_stderr_cap_is_hidden_before_the_cut() -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bad", [None, b"bytes", 7])
-async def test_output_that_is_not_text_gives_empty_output(bad: Any) -> None:
-    result = await _run(_proc(stdout=bad, stderr=bad))
-    assert result["stdout"] == []
-    assert result["stderr"] == ""
+@pytest.mark.parametrize("stream", ["stdout", "stderr"])
+async def test_output_that_is_not_text_is_refused(bad: Any, stream: str) -> None:
+    proc = _proc(stdout=f"{_VALUE_A}\n", stderr=f"{_VALUE_A}\n")
+    setattr(proc, stream, bad)
+    with pytest.raises(LinuxWriteOwnMessageError) as caught:
+        await _run(proc)
+    assert "not text" in str(caught.value)
+    assert _VALUE_A not in str(caught.value)
+
+
+@pytest.mark.asyncio
+async def test_a_sudo_run_hides_the_value_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    sudo_run = AsyncMock(return_value=_proc(stdout=f"{_VALUE_A}\n", stderr=f"{_VALUE_A}\n"))
+    monkeypatch.setattr(ops_write, "run_remote_bash_with_sudo", sudo_run)
+    connector = _connector(_proc())
+    params = _params(use_sudo=True)
+
+    result = await linux_script_run(connector, _Target(), params, operator=_operator(_TENANT_A))
+
+    sudo_run.assert_awaited_once()
+    connector._run_command.assert_not_awaited()  # type: ignore[attr-defined]
+    assert result["used_sudo"] is True
+    assert result["stdout"] == [SECRET_ENV_HIDDEN]
+    assert result["stderr"] == f"{SECRET_ENV_HIDDEN}\n"
 
 
 @pytest.mark.asyncio
@@ -299,7 +342,9 @@ async def _targets(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
     reset_dispatcher_caches()
 
 
-async def _dispatch(tenant: UUID, monkeypatch: pytest.MonkeyPatch) -> tuple[Any, str, Any]:
+async def _dispatch(
+    tenant: UUID, monkeypatch: pytest.MonkeyPatch, proc: Any = None
+) -> tuple[Any, str, Any]:
     """Run the approved op in *tenant*; return the result, the audit row text and the row."""
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import AuditLog
@@ -308,7 +353,8 @@ async def _dispatch(tenant: UUID, monkeypatch: pytest.MonkeyPatch) -> tuple[Any,
     from meho_backplane.targets.resolver import resolve_target
 
     value = _VALUES[_path(tenant)]
-    proc = _proc(stdout=f"cred={value}\n", stderr=f"+ echo {value}\n")
+    if proc is None:
+        proc = _proc(stdout=f"cred={value}\n", stderr=f"+ echo {value}\n")
     monkeypatch.setattr(LinuxSshConnector, "_run_command", AsyncMock(return_value=proc))
     async with get_sessionmaker()() as session:
         with bound_target_view(WHOLE_TENANT):
@@ -358,3 +404,18 @@ async def test_each_tenant_run_hides_its_own_value_in_its_own_row(
         for value in (_VALUE_A, _VALUE_B):
             assert value not in stored
             assert value not in json.dumps(result.model_dump(mode="json"), default=str)
+
+
+@pytest.mark.asyncio
+async def test_an_approved_run_whose_output_is_not_text_ends_in_an_error(
+    _targets: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proc = _proc(stdout=None, stderr=f"{_VALUE_A}\n")
+    result, stored, row = await _dispatch(_TENANT_A, monkeypatch, proc=proc)
+
+    dumped = json.dumps(result.model_dump(mode="json"), default=str)
+    assert result.status == "error", dumped
+    assert result.result is None or not result.result.get("stdout"), dumped
+    assert row.tenant_id == _TENANT_A
+    assert _VALUE_A not in dumped
+    assert _VALUE_A not in stored

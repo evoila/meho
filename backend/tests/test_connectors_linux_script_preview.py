@@ -640,6 +640,12 @@ def test_a_secret_config_value_is_hidden_whatever_else_the_line_holds(line: str)
         f"password: 'it''s\n{_FAKE_VALUE}'\nport: 5432\n",
         f'password: "never closed\n{_FAKE_VALUE}\n',
         f"password = first\\\n{_FAKE_VALUE}\nport = 5432\n",
+        f'password = """\n{_FAKE_VALUE}\n"""\nport = 5432\n',
+        f'password = """a\\"""\n{_FAKE_VALUE}"""\nport = 5432\n',
+        f"password = '''\n{_FAKE_VALUE}\n'''\nport = 5432\n",
+        f'password = """never closed\n{_FAKE_VALUE}\n',
+        f"password:\n- {_FAKE_VALUE}\n-\n  second\nport: 5432\n",
+        f"server:\n  password:\n  - {_FAKE_VALUE}\n  port: 5432\n",
     ],
     ids=[
         "yaml-block",
@@ -651,6 +657,12 @@ def test_a_secret_config_value_is_hidden_whatever_else_the_line_holds(line: str)
         "single-quoted-doubled-quote",
         "quote-never-closed",
         "backslash-continuation",
+        "toml-triple-double-quote",
+        "toml-triple-quote-escaped-quote",
+        "toml-triple-single-quote",
+        "triple-quote-never-closed",
+        "yaml-list-at-same-indent",
+        "yaml-nested-list-at-same-indent",
     ],
 )
 def test_a_secret_config_value_over_more_lines_is_hidden_whole(body: str) -> None:
@@ -664,6 +676,31 @@ def test_a_secret_config_value_over_more_lines_is_hidden_whole(body: str) -> Non
 def test_lines_after_a_multi_line_secret_value_are_kept() -> None:
     body = f"server:\n  password: |\n    {_FAKE_VALUE}\n\n  port: 5432\nlisten 80\n"
     shown = "server:\n  password: ***REDACTED***\n\n  port: 5432\nlisten 80\n"
+    assert _hide_config_values(body) == shown
+
+
+@pytest.mark.parametrize(
+    ("body", "shown"),
+    [
+        (
+            'password = """\nx\n"""\nport = 5432\n',
+            "password = ***REDACTED***\nport = 5432\n",
+        ),
+        ('password = """x"""\nport = 5432\n', "password = ***REDACTED***\nport = 5432\n"),
+        ("password:\n- x\n- y\nport: 5432\n", "password:***REDACTED***\nport: 5432\n"),
+        # The name is a list item, so the next "- " line is the next item.
+        ("- password:\n- port: 5432\n", "- password:\n- port: 5432\n"),
+        ("password: x\n- port: 5432\n", "password: ***REDACTED***\n- port: 5432\n"),
+    ],
+    ids=[
+        "triple-quote-block",
+        "triple-quote-on-one-line",
+        "yaml-list",
+        "list-item-name-keeps-next-item",
+        "value-on-the-line-keeps-next-item",
+    ],
+)
+def test_lines_after_a_triple_quote_or_list_value_are_kept(body: str, shown: str) -> None:
     assert _hide_config_values(body) == shown
 
 

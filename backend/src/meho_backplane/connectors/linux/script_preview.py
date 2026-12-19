@@ -124,7 +124,7 @@ _IFS: Final[re.Pattern[str]] = re.compile(r"[ \t\n]+")
 #: lines (``password:``). Matched on one line at a time, so a long line takes
 #: linear time.
 _CONFIG_LINE: Final[re.Pattern[str]] = re.compile(
-    r"(?P<head>(?P<indent>[ \t]*)(?:-[ \t]+)?(?:export[ \t]+)?"
+    r"(?P<head>(?P<indent>[ \t]*)(?P<dash>-[ \t]+)?(?:export[ \t]+)?"
     r"[\"']?(?P<name>[A-Za-z_][A-Za-z0-9_.-]*)[\"']?"
     r"(?:[ \t]*[:=][ \t]*|[ \t]+))(?P<value>[^ \t\r\n][^\r\n]*)?"
 )
@@ -135,6 +135,10 @@ _ESCAPED_QUOTE: Final[dict[str, re.Pattern[str]]] = {
     '"': re.compile(r"\\."),
     "'": re.compile(r"''"),
 }
+
+#: The quotes that open a value over more lines in TOML and Python
+#: (``password = """``).
+_TRIPLE_QUOTES: Final[tuple[str, ...]] = ('"""', "'''")
 
 
 def script_sha256(script: str) -> str:
@@ -170,18 +174,39 @@ def _has_quote(text: str, quote: str) -> bool:
     return quote in _ESCAPED_QUOTE[quote].sub("", text)
 
 
-def _value_end(lines: list[str], start: int, indent: str, value: str) -> int:
+def _has_triple_quote(text: str, triple: str) -> bool:
+    """Whether *text* holds *triple* that is not escaped (``\\"`` does not count)."""
+    if triple == '"""':
+        text = _ESCAPED_QUOTE['"'].sub("", text)
+    return triple in text
+
+
+def _is_list_item(line: str) -> bool:
+    """Whether *line* is a YAML list item (``- x`` or a lone ``-``)."""
+    text = line.lstrip(" \t")
+    return text[:1] == "-" and text[1:2] in ("", " ", "\t", "\r")
+
+
+def _value_end(lines: list[str], start: int, indent: str, value: str, *, list_item: bool) -> int:
     """The index of the first line from *start* on that is not part of *value* any more.
 
     *value* starts on the line before *start*. It goes on over the next lines
-    when it opens a quote that this line does not close (up to the line that
-    does, or to the end), when the line ends with a ``\\``, and over every
-    line indented more than *indent* (a YAML block ``password: |``, a folded
-    value, a nested map). Blank lines inside such a block count too.
+    when it opens a quote or a triple quote that this line does not close (up
+    to the line that does, or to the end), when the line ends with a ``\\``,
+    and over every line indented more than *indent* (a YAML block
+    ``password: |``, a folded value, a nested map). Blank lines inside such a
+    block count too. An empty value also goes on over YAML list items at the
+    same indent (``password:`` then ``- x``), unless the name itself is a list
+    item (*list_item*): then such a line is the next item.
     """
     end = start
     quote = value[:1]
-    if quote in _ESCAPED_QUOTE and not _has_quote(value[1:], quote):
+    triple = value[:3]
+    if triple in _TRIPLE_QUOTES and not _has_triple_quote(value[3:], triple):
+        while end < len(lines) and not _has_triple_quote(lines[end], triple):
+            end += 1
+        end = min(end + 1, len(lines))
+    elif quote in _ESCAPED_QUOTE and not _has_quote(value[1:], quote):
         while end < len(lines) and not _has_quote(lines[end], quote):
             end += 1
         end = min(end + 1, len(lines))
@@ -189,13 +214,17 @@ def _value_end(lines: list[str], start: int, indent: str, value: str) -> int:
         while end < len(lines) and lines[end].rstrip().endswith("\\"):
             end += 1
         end = min(end + 1, len(lines))
+    same_indent_items = not value and not list_item
     last = end
     while end < len(lines):
         line = lines[end]
         end += 1
         if not line.strip():
             continue
-        if len(line) - len(line.lstrip(" \t")) <= len(indent):
+        depth = len(line) - len(line.lstrip(" \t"))
+        if depth < len(indent) or (
+            depth == len(indent) and not (same_indent_items and _is_list_item(line))
+        ):
             break
         last = end
     return last
@@ -218,7 +247,9 @@ def _hide_config_values(text: str) -> str:
             shown.append(line)
             continue
         value = match["value"] or ""
-        end = _value_end(lines, index, match["indent"], value)
+        end = _value_end(
+            lines, index, match["indent"], value, list_item=match["dash"] is not None
+        )
         if value or end > index:
             line = f"{match['head']}{HIDDEN}{line[match.end() :]}"
         shown.append(line)

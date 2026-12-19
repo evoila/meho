@@ -3937,6 +3937,13 @@ activity:
    (`_MAX_SPEC_TEXT_CHARS_PER_BYTE`): one long anchored text that many
    aliases repeat is only a few nodes, but each use copies the whole text.
 
+   A JSON spec nested more than 128 levels deep (`_MAX_SPEC_JSON_DEPTH`)
+   is refused as "nested too deep" before `json.loads` runs
+   (`_json_nested_too_deep`). Brackets inside strings do not count. On
+   Python 3.14 the JSON parser stops deep nesting only when the real
+   call stack runs out, so without the cap the same file was refused on
+   one machine and read on another. Real specs nest about 20 levels deep.
+
    The 20 MiB cap holds on both sides of decompression. A
    `_WireCappedSpecStream` counts the raw bytes on the wire before httpx
    decodes them, also bytes that decode to nothing, and the decoded total

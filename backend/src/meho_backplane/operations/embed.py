@@ -35,6 +35,7 @@ shape on restart.
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Iterable, Sequence
 
 from meho_backplane.redaction.flight_recorder.families import has_no_trace_body_tag
@@ -173,4 +174,6 @@ async def encode_endpoint_texts(
                 f"the embedding service gave {len(encoded)} vectors for {len(chunk)} texts"
             )
         vectors.extend(encoded)
+        # Let other tasks on the event loop run between two calls.
+        await asyncio.sleep(0)
     return vectors

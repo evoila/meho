@@ -7,10 +7,12 @@ Before the fix each operation ran its own row lookup, its own embedding
 call and its own flush, so an API file with a thousand operations made
 thousands of database round trips and a thousand model calls. Now each
 file reads the stored rows in a few ``IN`` queries, embeds all new or
-changed texts in calls of up to 64 texts, and flushes once.
+changed texts in calls of up to 64 texts, and writes its rows 50 at a
+time, pausing every 25 operations so the event loop stays free.
 
 The tests count the statements the database receives for a small and a
-large file and check they are the same. They also check the bad cases: a
+large file: the reads and embedding calls stay the same, and the writes
+add one statement per 50 operations. They also check the bad cases: a
 service that gives back the wrong number of vectors, a clash with another
 file, a typed operation with the same id, and a second tenant with the
 same operation ids.
@@ -18,6 +20,7 @@ same operation ids.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -145,7 +148,11 @@ def _texts_embedded(embedding: AsyncMock) -> int:
 async def test_statement_count_does_not_grow_with_the_number_of_operations(
     embedding: AsyncMock,
 ) -> None:
-    """A first import, an unchanged repeat and a changed repeat: same count for 6 and 120."""
+    """A first import, an unchanged repeat and a changed repeat, for 6 and 120 operations.
+
+    The reads stay the same. The 120 operations are written in three parts
+    of up to 50, so they cost two more write statements than 6 do.
+    """
     counts: dict[int, list[int]] = {}
     for size in (6, 120):
         tenant = uuid.uuid4()
@@ -156,7 +163,9 @@ async def test_statement_count_does_not_grow_with_the_number_of_operations(
             await _counted_import(embedding, first, tenant_id=tenant),
             await _counted_import(embedding, changed, tenant_id=tenant),
         ]
-    assert counts[6] == counts[120]
+    extra_writes = 120 // _upsert._FLUSH_EVERY
+    assert extra_writes == 2
+    assert counts[120] == [count + extra_writes for count in counts[6]]
     assert all(count < 20 for count in counts[120])
 
 
@@ -300,6 +309,74 @@ async def test_a_second_tenant_with_the_same_ids_is_never_read_or_changed(
     assert {row.summary for row in (await _rows(tenant_b)).values()} == {"Tenant B"}
     # The built-in scope (no tenant) has none of them.
     assert await _rows(None) == {}
+
+
+@pytest.mark.asyncio
+async def test_a_second_tenant_written_in_several_parts_never_touches_the_first(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Writes in parts of 2 rows keep each tenant's rows apart."""
+    monkeypatch.setattr(_upsert, "_FLUSH_EVERY", 2)
+    tenant_a, tenant_b = uuid.uuid4(), uuid.uuid4()
+    await _import(embedding, [_proto(i) for i in range(7)], tenant_id=tenant_a)
+    before_a = {op: (row.summary, row.updated_at) for op, row in (await _rows(tenant_a)).items()}
+
+    result = await _import(
+        embedding, [_proto(i, summary="Tenant B") for i in range(7)], tenant_id=tenant_b
+    )
+
+    assert result.inserted_count == 7
+    after_a = {op: (row.summary, row.updated_at) for op, row in (await _rows(tenant_a)).items()}
+    assert after_a == before_a
+    rows_b = await _rows(tenant_b)
+    assert len(rows_b) == 7
+    assert {row.summary for row in rows_b.values()} == {"Tenant B"}
+
+
+@pytest.mark.asyncio
+async def test_a_failure_after_the_first_written_part_stores_nothing(
+    embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The first 50 rows are already sent when the 61st fails: the import stores none."""
+    real_build = _upsert._build_new_descriptor
+    built: list[str] = []
+
+    def _fails_at_61(ctx: Any, embedding_vector: list[float]) -> EndpointDescriptor:
+        built.append(ctx.proto.op_id)
+        if len(built) == 61:
+            raise RuntimeError("row 61 is broken")
+        return real_build(ctx, embedding_vector)
+
+    monkeypatch.setattr(_upsert, "_build_new_descriptor", _fails_at_61)
+    with pytest.raises(RuntimeError, match="row 61 is broken"):
+        await _import(embedding, [_proto(i) for i in range(80)])
+    assert len(built) == 61
+    assert await _rows() == {}
+
+
+@pytest.mark.asyncio
+async def test_the_loop_gets_a_turn_every_25_operations() -> None:
+    """Another task runs once per 25 operations, and never before the 25th."""
+    turns = 0
+    stop = asyncio.Event()
+
+    async def _other_task() -> None:
+        nonlocal turns
+        while not stop.is_set():
+            turns += 1
+            await asyncio.sleep(0)
+
+    other = asyncio.create_task(_other_task())
+    await asyncio.sleep(0)
+    started = turns
+    for index in range(24):
+        await _upsert.let_loop_run(index)
+    assert turns == started
+    for index in range(24, 100):
+        await _upsert.let_loop_run(index)
+    assert turns == started + 4
+    stop.set()
+    await other
 
 
 @pytest.mark.asyncio

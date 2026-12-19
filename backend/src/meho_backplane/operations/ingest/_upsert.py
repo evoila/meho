@@ -15,7 +15,8 @@ first-register -- each have a dedicated helper. Their orchestrator
 :func:`upsert_operations` is what :func:`register_ingested_operations`
 calls once per spec: it reads the stored rows of all operations in a few
 ``IN`` queries, embeds all changed texts in a few batched calls, and
-flushes once.
+writes the rows 50 at a time, pausing every 25 operations so the event
+loop stays free during a large import.
 
 Nothing here is part of the public ``meho_backplane.operations.ingest``
 surface; the underscore prefix is the contract. v0.2.next refactors
@@ -24,6 +25,7 @@ are free to reshape the helpers.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -66,11 +68,19 @@ _SPEC_TAG_PREFIX = "spec:"
 #: Operation ids per ``IN`` query of :func:`_lookup_existing_descriptors`.
 _LOOKUP_BATCH = 500
 
+#: Operations handled between two pauses of :func:`let_loop_run`.
+_YIELD_EVERY = 25
+
+#: Operations written per flush of :func:`upsert_operations`: one flush of
+#: a whole large spec holds the event loop for its whole length.
+_FLUSH_EVERY = 50
+
 __all__ = [
     "SafetyLevelChange",
     "UpsertContext",
     "UpsertOutcome",
     "build_upsert_context",
+    "let_loop_run",
     "source_identity",
     "source_of_tags",
     "upsert_one_operation",
@@ -131,6 +141,18 @@ class UpsertContext:
     #: (:mod:`~meho_backplane.operations.ingest.rules_version`); ``None``
     #: when the product has no catalog row, and the rules run under *version*.
     rules_version: str | None = None
+
+
+async def let_loop_run(index: int) -> None:
+    """Pause once every 25 operations so other tasks on the event loop can run.
+
+    Reading, hashing and writing a large spec's operations does no I/O
+    between the batched queries, so without a pause one import holds the
+    loop until it ends, and health checks and requests wait. A pause costs
+    no query.
+    """
+    if index % _YIELD_EVERY == _YIELD_EVERY - 1:
+        await asyncio.sleep(0)
 
 
 def with_source_marker(tags: Sequence[str], spec_source: str) -> list[str]:
@@ -670,7 +692,8 @@ async def _embed_changed_texts(
     needs no vector.
     """
     texts: list[str] = []
-    for ctx in contexts:
+    for index, ctx in enumerate(contexts):
+        await let_loop_run(index)
         row = rows.get(ctx.proto.op_id)
         if row is not None and (
             row.source_kind != "ingested" or _stored_text_hash(row) == ctx.incoming_hash
@@ -711,8 +734,8 @@ async def upsert_operations(
 
     All *contexts* share the connector and tenant. The stored rows are read
     in a few ``IN`` queries (:func:`_lookup_under_group_lock`), the changed
-    texts are embedded in a few batched calls, and the writes flush once at
-    the end. A clash with another source raises before any text is embedded
+    texts are embedded in a few batched calls, and the writes flush 50 rows
+    at a time (:data:`_FLUSH_EVERY`). A clash with another source raises before any text is embedded
     or any row changes.
 
     Returns one ``(action, safety_change, answer_changes, cleared_mark)``
@@ -754,7 +777,10 @@ async def upsert_operations(
     vectors = await _embed_changed_texts(contexts, rows, embedding_service=embedding_service)
 
     outcomes: list[UpsertOutcome] = []
-    for ctx in contexts:
+    for index, ctx in enumerate(contexts):
+        await let_loop_run(index)
+        if index and index % _FLUSH_EVERY == 0:
+            await session.flush()
         existing = rows.get(ctx.proto.op_id)
         if existing is not None and existing.source_kind != "ingested":
             outcomes.append(("refused", None, [], None))

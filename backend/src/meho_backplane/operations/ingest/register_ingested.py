@@ -137,6 +137,7 @@ from meho_backplane.operations.ingest._upsert import (
     UpsertContext,
     UpsertOutcome,
     build_upsert_context,
+    let_loop_run,
     source_identity,
     upsert_operations,
 )
@@ -870,20 +871,22 @@ async def _register_in_session(
         replaced |= replaces
         for proto in operations:
             _refuse_clash_within_import(tally, coords, spec_source, proto.op_id)
-        contexts = [
-            build_upsert_context(
-                tenant_id=coords.tenant_id,
-                product=coords.product,
-                version=coords.version,
-                impl_id=coords.impl_id,
-                spec_source=spec_source,
-                proto=proto,
-                now=now,
-                replaces=replaces,
-                rules_version=coords.rules_version,
+        contexts: list[UpsertContext] = []
+        for op_index, proto in enumerate(operations):
+            await let_loop_run(op_index)
+            contexts.append(
+                build_upsert_context(
+                    tenant_id=coords.tenant_id,
+                    product=coords.product,
+                    version=coords.version,
+                    impl_id=coords.impl_id,
+                    spec_source=spec_source,
+                    proto=proto,
+                    now=now,
+                    replaces=replaces,
+                    rules_version=coords.rules_version,
+                )
             )
-            for proto in operations
-        ]
         outcomes = await upsert_operations(
             session, contexts, embedding_service=embedding_service, unconfirmed=unconfirmed
         )

@@ -185,6 +185,26 @@ against `targetState` (Git-rendered desired). The per-app ops URL-encode the
 forward the optional `project` scoping query. `app.list` serialises `projects`
 as repeated query pairs (the gRPC-gateway repeated-field shape).
 
+### Broken answers fail the call
+
+`answer.py` checks each 200 answer of the four list reads and of
+`argocd.app.diff` before the op uses it. A wrong shape raises
+`ArgoCdAnswerError`, so the call ends with `connector_error`. It never reads as
+"no applications" or "nothing differs".
+
+- `app.list`, `appproject.list`, `repo.list` and `cluster.list` need a JSON
+  object that holds `items`, with `items` set to `null` or a list of objects.
+  Argo CD always sends `items` on a list (the Go type has no `omitempty`), and
+  `null` means none. `{}`, an empty body, and a gRPC-gateway error body
+  (`{"error", "code", "message"}`) passed with a 200 status all fail.
+- `app.diff` needs a JSON object with no `error` or `code` field, and items
+  that are objects. `{}` is a real answer here: the managed-resources message
+  leaves out `items` when nothing is managed. The shared reader turns an empty
+  body into `{}` too, so an empty body reads as "nothing managed".
+
+The error text is fixed: the op id and the expected shape. It never holds the
+answer body.
+
 `argocd.app.list` (#3672) adds three flat string columns to each app, next to
 the raw fields:
 
@@ -206,8 +226,8 @@ When a value is missing, empty, or not a string, the column is the lowercase
 `"unknown"`, so every app lands in a group (no NULL gap). ArgoCD's own
 `"Unknown"` is kept as is, so the two stay separate. The helper
 `_augment_app_health` in `connector.py` changes the parsed body in place and
-leaves the raw `status` / `metadata` objects byte-identical. A body without an
-`items` list (ArgoCD sends `items: null` when there are no apps) is returned
+leaves the raw `status` / `metadata` objects byte-identical. A body with
+`items: null` (ArgoCD sends this when there are no apps) is returned
 unchanged. This is the same in-place shape as the Prometheus
 `_augment_numeric_samples` helper (see
 [`connectors-prometheus.md`](connectors-prometheus.md)).
@@ -472,6 +492,10 @@ the op through the backplane with `connector_id="argocd-api-3.x"`.
 - `tests/test_connectors_argocd_route_path.py` — on every named route,
   `route_path` refuses `..`, `.`, an empty or too long name and any name
   with `/`, `\`, `%`, `?`, `#`, a space or a control character.
+- `tests/test_connectors_argocd_list_answers.py` — the list reads and
+  `app.diff` refuse a 200 answer in the wrong shape and show nothing from it,
+  keep Argo CD's real empty answers, hide an echoed token on 403 and 500, and
+  a second tenant's target of the same name gets its own answer.
 - `tests/test_connectors_argocd_trace_mask.py` — the trace mask: the hook
   alone for each source kind and for a managed-resource state, and
   `app.get` / `app.list` / `app.diff` dispatched with the recorder on, where

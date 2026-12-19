@@ -1056,9 +1056,15 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         # (after a time limit, or of a 3xx before the next hop).
         # A streamed answer is closed later by the caller; that close is
         # protected too.
-        response = await _run_stop_safe(
-            lambda: self._send_same_origin(request, stream, auth), discard=_close_answer
-        )
+        # A per-call ``follow_redirects=False`` is stricter than the rule, so
+        # it runs as :func:`follow_no_redirect`; so does any other false
+        # value (``None``, ``0``). A per-call ``True`` stays ignored: it
+        # cannot undo the same-origin rule.
+        asks_no_follow = follow_redirects is not httpx.USE_CLIENT_DEFAULT and not follow_redirects
+        with follow_no_redirect() if asks_no_follow else contextlib.nullcontext():
+            response = await _run_stop_safe(
+                lambda: self._send_same_origin(request, stream, auth), discard=_close_answer
+            )
         if self._is_unfollowed_login_redirect(response):
             await response.aclose()
             # Imported here: the error module imports the login helpers.

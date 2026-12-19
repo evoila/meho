@@ -65,7 +65,7 @@ identical ``{detail, leg, cause, message}`` envelope (here on
 ``HTTPException.detail``; there on JSON-RPC ``error.data``). The route layer
 chooses the HTTP status the model only names the leg:
 
-* ``expand_failed`` / ``model_unavailable`` (no ``ANTHROPIC_API_KEY``, or a
+* ``expand_failed`` / ``model_unavailable`` (model server not set up, or a
   malformed expansion) -> **503**: a server-side config / availability
   fault, the analogue of the MCP ``-32603``. Never an un-expanded /
   ungrounded answer.

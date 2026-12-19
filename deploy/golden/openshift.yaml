@@ -40,6 +40,96 @@ spec:
         - port: 6379
           protocol: TCP
 ---
+# Source: meho-chart/templates/networkpolicy.yaml
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: golden-meho
+  labels:
+    helm.sh/chart: meho-chart-0.2.0
+    app.kubernetes.io/name: meho
+    app.kubernetes.io/instance: golden
+    app.kubernetes.io/version: "0.1.0"
+    app.kubernetes.io/managed-by: Helm
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: meho
+      app.kubernetes.io/instance: golden
+  policyTypes:
+    - Ingress
+    - Egress
+  ingress:
+    # Only the ingress controller may reach the backplane, chosen by the
+    # name of its namespace (`networkPolicy.ingressControllerNamespace`).
+    # With `global.openshift: true` the rule chooses OpenShift's router by
+    # the label OpenShift sets for it instead. In a data center the router
+    # runs on the host network, so its traffic does not come from the
+    # `openshift-ingress` namespace, but this label still matches it.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              policy-group.network.openshift.io/ingress: ""
+      ports:
+        - port: 8000
+          protocol: TCP
+  egress:
+    # PostgreSQL — locked to the operator-supplied CIDR. Defaults to a /32
+    # placeholder so the chart fails-closed on a misconfigured value rather
+    # than silently allowing a wide subnet.
+    - to:
+        - ipBlock:
+            cidr: 10.0.1.0/24
+      ports:
+        - port: 5432
+          protocol: TCP
+    # Vault — operator-supplied CIDR; default-deny otherwise.
+    - to:
+        - ipBlock:
+            cidr: 10.0.2.0/24
+      ports:
+        - port: 8200
+          protocol: TCP
+    # Keycloak — typically reached over HTTPS through the cluster ingress
+    # or an external load balancer; CIDR is operator-supplied.
+    - to:
+        - ipBlock:
+            cidr: 10.0.3.0/24
+      ports:
+        - port: 443
+          protocol: TCP
+    # Activity-broadcast subchart (`charts/broadcast/` — Valkey per ADR
+    # 0005). Selectors match the broadcast subchart's `_helpers.tpl`
+    # `broadcast.selectorLabels` exactly so this rule lines up with the
+    # Pods the subchart renders. Egress is conditional on
+    # `broadcast.enabled` — when the operator points at an external
+    # endpoint the rule disappears and no in-cluster port-6379 traffic
+    # is permitted.
+    - to:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/name: broadcast
+              app.kubernetes.io/instance: golden
+      ports:
+        - port: 6379
+          protocol: TCP
+    # DNS on OpenShift. Without this rule every other egress rule above
+    # fails on name resolution. OpenShift's DNS pods carry the label of
+    # their operator and answer on port 5353, UDP and TCP. The rule sees
+    # the pod's port, not the port 53 of the Service in front of them.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openshift-dns
+          podSelector:
+            matchLabels:
+              dns.operator.openshift.io/daemonset-dns: default
+      ports:
+        - port: 5353
+          protocol: UDP
+        - port: 5353
+          protocol: TCP
+---
 # Source: meho-chart/templates/serviceaccount.yaml
 apiVersion: v1
 kind: ServiceAccount

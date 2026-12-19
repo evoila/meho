@@ -1346,7 +1346,19 @@ event-triggered runs, agents started by an agent, and the investigator.
 | `bedrock` | AWS Bedrock | `BEDROCK_DEFAULT_MODEL` |
 | `vcf-paif` | VCF Private AI Foundation | `VCF_PAIF_MODEL` |
 
-An unknown value stops the start. How a run gets its model:
+An unknown value stops the start.
+
+**Other features that follow the setting.** The two model steps of
+`ask_docs` (question expansion and answer writing) use the same setting,
+through `build_docs_answer_llm_client()` (`docs_search/answer_model.py`):
+
+| Feature | Follows `AGENT_MODEL_BACKEND` |
+|---|---|
+| Agent runs (all kinds above) | Yes |
+| `ask_docs` question expansion and answer writing | `anthropic` and `openai` only. `openai` needs `OPENAI_BASE_URL` and `OPENAI_API_KEY`, or `ask_docs` answers `model_unavailable` (`expand_failed` on the first step) with a sentence that names the setting. `bedrock` and `vcf-paif` stop `ask_docs` the same way; nothing falls back to Anthropic. |
+| Group summaries at connector ingest | No. They keep the Anthropic client (`build_anthropic_ingest_llm_client`). |
+
+How a run gets its model:
 
 1. **Risk level to tier.** A stored agent has a model tier: `fast`,
    `standard` or `deep`. `AgentInvoker._to_agent_definition` maps it

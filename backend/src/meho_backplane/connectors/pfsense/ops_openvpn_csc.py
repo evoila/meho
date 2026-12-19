@@ -553,7 +553,8 @@ _PHP_STALE_CHECK: Final = [
     "      && $meho_c['was_routes'] === meho_csv(isset($meho_e['local_network'])",
     "        ? $meho_e['local_network'] : '')",
     "      && $meho_c['was_dns'] === hash('sha256', meho_dns($meho_e))",
-    "      && $meho_c['was_push_reset'] === isset($meho_e['push_reset'])",
+    "      && $meho_c['was_push_reset'] === "
+    "(is_string($meho_e['push_reset'] ?? null) && !empty(trim($meho_e['push_reset'])))",
     "      && $meho_c['was_custom'] === hash('sha256', meho_custom($meho_e));",
     "  }",
     "  if (!$meho_ok) {",

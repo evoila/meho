@@ -184,6 +184,12 @@ def parse_openvpn_servers(xml_text: str) -> list[OpenVpnServer]:
     return servers
 
 
+def _php_truthy_tag(item: Any, tag: str) -> bool:
+    """True when *tag* holds a PHP-truthy value (non-empty and not ``'0'``)."""
+    raw = (_xml_text(item, tag) or "").strip(" \t\n\r\0\x0b")
+    return bool(raw) and raw != "0"
+
+
 def parse_csc_entries(xml_text: str) -> list[CscEntry]:
     """Return every ``<openvpn><openvpn-csc>`` of *xml_text*."""
     root = _parse_config_root(xml_text)
@@ -203,7 +209,7 @@ def parse_csc_entries(xml_text: str) -> list[CscEntry]:
                 for n in range(1, 5)
                 if (value := (_xml_text(item, f"dns_server{n}") or "").strip(" \t\n\r\0\x0b"))
             ],
-            push_reset=item.find("push_reset") is not None,
+            push_reset=_php_truthy_tag(item, "push_reset"),
             custom_options=_xml_text(item, "custom_options") or "",
         )
         for item in section.findall("openvpn-csc")

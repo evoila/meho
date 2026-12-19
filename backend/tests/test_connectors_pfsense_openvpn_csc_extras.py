@@ -434,3 +434,32 @@ def test_php_writes_nothing_when_a_new_field_changed_after_the_plan(
     printed, out = _run_php(tmp_path, config, build_csc_sync_playback(plan, 1))
     assert printed == "MEHO_CSC_CHANGED=old@1\n"
     assert out["config"] == config and out["calls"] == []
+
+
+@pytest.mark.parametrize("raw_reset", ["", "0"])
+def test_empty_or_zero_push_reset_counts_as_off_and_updates_to_yes(raw_reset: str) -> None:
+    csc = (
+        f"<openvpn-csc><common_name>old</common_name><server_list>1</server_list>"
+        f"<tunnel_network>198.51.100.5/24</tunnel_network>"
+        f"<push_reset>{raw_reset}</push_reset></openvpn-csc>"
+    )
+    (row,) = _plan_for(_config(csc=csc), [_entry("old", push_reset=True)])
+    assert row["action"] == "update"
+    assert row["_set"]["push_reset"] is True
+    assert row["_expect"]["push_reset"] is False
+
+
+@_needs_php
+@pytest.mark.parametrize("raw_reset", ["", "0"])
+def test_php_updates_empty_or_zero_push_reset_to_yes(tmp_path: Path, raw_reset: str) -> None:
+    csc = (
+        f"<openvpn-csc><common_name>old</common_name><server_list>1</server_list>"
+        f"<tunnel_network>198.51.100.5/24</tunnel_network>"
+        f"<push_reset>{raw_reset}</push_reset></openvpn-csc>"
+    )
+    plan = _plan_for(_config(csc=csc), [_entry("old", push_reset=True)])
+    before = _php_csc_config([_php_row(push_reset=raw_reset)])
+    printed, out = _run_php(tmp_path, before, build_csc_sync_playback(plan, 1))
+    assert printed == ""
+    (entry,) = out["config"]["openvpn"]["openvpn-csc"]
+    assert entry["push_reset"] == "yes"

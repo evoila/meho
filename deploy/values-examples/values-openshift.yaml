@@ -26,20 +26,11 @@ ingress:
     # The self-signed certificate the install makes for the host name. Name
     # your own Secret here for a certificate your users already trust.
     secretName: meho-core-tls
-# Every network rule is on. `global.openshift: true` lets the router reach
-# MEHO by the label OpenShift sets for it. MEHO itself may reach only its
-# own parts and DNS: your own values file lists the systems MEHO manages in
-# `networkPolicy.extraEgress`.
-coreKeycloak:
-  # Off by default. On: only the backplane, OpenBao, the setup Jobs and the
-  # router (for browser and CLI logins) reach Keycloak.
-  networkPolicy:
-    enabled: true
-    extraFrom:
-      - namespaceSelector:
-          matchLabels:
-            policy-group.network.openshift.io/ingress: ""
-coreVault:
-  # Off by default. On: only the backplane and its setup Job reach OpenBao.
-  networkPolicy:
-    enabled: true
+networkPolicy:
+  # Every network rule is on: MEHO's here, and the ones of the built-in
+  # Keycloak and OpenBao by default. `global.openshift: true` lets the
+  # router reach MEHO and Keycloak by the label OpenShift sets for it, also
+  # when it runs on the host network. MEHO itself may reach only its own
+  # parts and DNS: your own values file lists the systems MEHO manages in
+  # `networkPolicy.extraEgress`.
+  enabled: true

@@ -19,8 +19,9 @@ In a data center OpenShift's router runs on the host network, so its traffic
 does not come from the ``openshift-ingress`` namespace. With
 ``global.openshift: true`` the backplane's network rule lets the router in by
 the label OpenShift sets for it (``policy-group.network.openshift.io/ingress``),
-and the values file turns every network rule on (#4050). Its DNS rule allows
-OpenShift's DNS pods, which answer on port 5353, not 53.
+and so does the rule that lets it into Keycloak for logins. The values file
+turns every network rule on (#4050). Its DNS rule allows OpenShift's DNS pods,
+which answer on port 5353, not 53.
 
 Skips where ``helm`` is absent unless ``MEHO_REQUIRE_HELM=1``.
 """
@@ -149,8 +150,12 @@ def test_values_openshift_turns_every_network_rule_on_and_lets_the_router_in() -
     # real OpenShift 4.22 cluster).
     assert _OPENSHIFT_DNS in backplane["egress"]
     assert _COREDNS not in backplane["egress"]
+    login = _network_policy(docs, "meho-keycloak-ingress")
+    assert login["ingress"] == [
+        {"from": [_FROM_ROUTER], "ports": [{"port": "http", "protocol": "TCP"}]}
+    ]
     keycloak = _network_policy(docs, "meho-keycloak")
-    assert _FROM_ROUTER in keycloak["ingress"][0]["from"]
+    assert _FROM_ROUTER not in keycloak["ingress"][0]["from"]
     vault = _network_policy(docs, "meho-vault")
     assert _FROM_ROUTER not in vault["ingress"][0]["from"]
     for name in ("meho-postgres", "meho-broadcast"):
@@ -158,17 +163,21 @@ def test_values_openshift_turns_every_network_rule_on_and_lets_the_router_in() -
 
 
 def test_openshift_ignores_the_ingress_controller_namespace() -> None:
-    """A namespace name left in a values file must not open the backplane on OpenShift."""
+    """A namespace name left in a values file opens neither MEHO nor Keycloak on OpenShift."""
     result = _helm_template(
-        *_OPENSHIFT, "--set", "networkPolicy.ingressControllerNamespace=openshift-ingress"
+        *_ALL_ON,
+        *_OPENSHIFT,
+        "--set",
+        "networkPolicy.ingressControllerNamespace=openshift-ingress",
     )
     assert result.returncode == 0, result.stderr
-    policy = next(
-        doc
+    policies = {
+        doc["metadata"]["name"]: doc["spec"]
         for doc in yaml.safe_load_all(result.stdout)
-        if doc and doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "test-meho"
-    )
-    assert policy["spec"]["ingress"][0]["from"] == [_FROM_ROUTER]
+        if doc and doc["kind"] == "NetworkPolicy"
+    }
+    for name in ("test-meho", "test-keycloak-ingress"):
+        assert policies[name]["ingress"][0]["from"] == [_FROM_ROUTER], name
 
 
 @pytest.mark.parametrize(
@@ -180,18 +189,21 @@ def test_openshift_ignores_the_ingress_controller_namespace() -> None:
     ],
 )
 def test_other_clusters_keep_the_namespace_rule(extra: list[str], namespace: str) -> None:
-    result = _helm_template(*extra)
+    result = _helm_template(*_ALL_ON, *extra)
     assert result.returncode == 0, result.stderr
-    policy = next(
-        doc
+    policies = {
+        doc["metadata"]["name"]: doc["spec"]
         for doc in yaml.safe_load_all(result.stdout)
-        if doc and doc["kind"] == "NetworkPolicy" and doc["metadata"]["name"] == "test-meho"
-    )
-    assert policy["spec"]["ingress"][0] == {
-        "from": [
-            {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": namespace}}}
-        ],
+        if doc and doc["kind"] == "NetworkPolicy"
+    }
+    from_namespace = [
+        {"namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": namespace}}}
+    ]
+    backplane = policies["test-meho"]
+    assert backplane["ingress"][0] == {
+        "from": from_namespace,
         "ports": [{"port": 8000, "protocol": "TCP"}],
     }
-    assert _COREDNS in policy["spec"]["egress"]
-    assert _OPENSHIFT_DNS not in policy["spec"]["egress"]
+    assert _COREDNS in backplane["egress"]
+    assert _OPENSHIFT_DNS not in backplane["egress"]
+    assert policies["test-keycloak-ingress"]["ingress"][0]["from"] == from_namespace

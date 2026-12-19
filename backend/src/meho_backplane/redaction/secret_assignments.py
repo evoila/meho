@@ -38,7 +38,7 @@ each line that starts with a key and an ``=``:
 A hidden value becomes :data:`~.secret_fields.SECRET_FIELD_MARKER`. Like
 the other steps, an empty value, ``true``, ``false``, ``null`` and a value
 an earlier step already masked stay, so the step gives the same text when
-run twice.
+run twice. A value with a comment line inside it is hidden even then.
 
 The scan reads each line a fixed number of times, so the time it takes
 grows in line with the size of the text.
@@ -102,9 +102,10 @@ def _is_secret_assignment(match: re.Match[str]) -> bool:
     return _is_secret_name(name)
 
 
-def _value_end(text: str, match: re.Match[str]) -> tuple[int, list[str]]:
-    """The end of the value and its parts: its own lines and the lines that go on with it.
+def _value_end(text: str, match: re.Match[str]) -> tuple[int, list[str], bool]:
+    """The end of the value, its parts, and whether a comment line lies inside it.
 
+    The parts are the value's own lines and the lines that go on with it.
     A quoted value runs to its closing quote. After that, a line that ends
     in ``\\`` takes the next line, and a line indented deeper than the key
     goes on with the value. Blank lines and comment lines between are
@@ -113,7 +114,7 @@ def _value_end(text: str, match: re.Match[str]) -> tuple[int, list[str]]:
     column = len(match["indent"])
     commented = match.group(0).lstrip("\ufeff \t").startswith(("#", ";"))
     start = match.start("value")
-    line_end = match.end()
+    line_end = _line_end(text, match.end())
     quote = text[start : start + 1]
     if quote in _QUOTED_REST:
         closed = _QUOTED_REST[quote].match(text, start + 1)
@@ -123,6 +124,7 @@ def _value_end(text: str, match: re.Match[str]) -> tuple[int, list[str]]:
     end = start + len(parts[0])
     joined = parts[0].endswith("\\")
     cursor = line_end
+    skipped_comment = saw_comment = False
     while cursor < len(text):
         start = cursor + 1
         cursor = _line_end(text, start)
@@ -132,13 +134,15 @@ def _value_end(text: str, match: re.Match[str]) -> tuple[int, list[str]]:
             if not content or content.startswith(("#", ";")):
                 if commented:
                     break
+                skipped_comment = skipped_comment or bool(content)
                 continue
             if len(line) - len(content) <= column:
                 break
         parts.append(content)
+        saw_comment = skipped_comment
         end = start + len(line)
         joined = line.endswith("\\")
-    return end, parts
+    return end, parts, saw_comment
 
 
 def hide_secret_assignments(text: str) -> str:
@@ -150,9 +154,10 @@ def hide_secret_assignments(text: str) -> str:
     for match in _ASSIGNMENT_LINE.finditer(text):
         if match.start() < cursor or not _is_secret_assignment(match):
             continue
-        end, parts = _value_end(text, match)
-        if _keeps(" ".join(parts)):
-            # The value stays; its lines are not read again as keys.
+        end, parts, saw_comment = _value_end(text, match)
+        if not saw_comment and _keeps(" ".join(parts)):
+            # The value stays; its lines are not read again as keys. So a
+            # value with a comment line inside is always hidden.
             pieces.append(text[cursor:end])
             cursor = end
             continue

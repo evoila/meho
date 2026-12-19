@@ -36,7 +36,11 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import DispatchTrace, DispatchTraceSpan, Tenant
 from meho_backplane.flight_recorder import capture
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
-from meho_backplane.redaction.flight_recorder import classify_body_exclusion, redact_body
+from meho_backplane.redaction.flight_recorder import (
+    classify_body_exclusion,
+    redact_body,
+    redact_span,
+)
 from meho_backplane.redaction.flight_recorder._content import scrub_content
 from meho_backplane.redaction.secret_assignments import hide_secret_assignments
 from meho_backplane.settings import get_settings
@@ -395,6 +399,77 @@ def test_the_key_value_step_ends_a_value_over_more_lines(text: str, kept: str) -
 def test_an_empty_quoted_value_over_more_lines_stays() -> None:
     text = 'PASSWORD="\n"\nUSER=svc'
 
+    assert hide_secret_assignments(text) == text
+
+
+#: Values whose next line would leak: Windows line ends, and a comment line
+#: inside a value that would else stay.
+_NEXT_LINE_LEAKS = [
+    (
+        "password=first\\\r\n" + _TAIL + "\r\nUSER=svc",
+        "password=" + _M + "\r\nUSER=svc",
+    ),
+    (
+        "# password = first\r\n  " + _TAIL + "\r\nhost = h",
+        "# password = " + _M + "\r\nhost = h",
+    ),
+    (
+        "[app]\npassword =\n# token = " + _TAIL + "\n  true\nhost = h",
+        "[app]\npassword =" + _M + "\nhost = h",
+    ),
+    (
+        "[app]\r\npassword =\r\n# token = " + _TAIL + "\r\n  true\r\nhost = h",
+        "[app]\r\npassword =" + _M + "\r\nhost = h",
+    ),
+]
+_NEXT_LINE_LEAKS_IDS = [
+    "crlf-backslash-at-line-end",
+    "crlf-commented-key-then-an-indented-line",
+    "comment-line-inside-a-kept-value",
+    "crlf-comment-line-inside-a-kept-value",
+]
+
+
+@pytest.mark.parametrize(("text", "kept"), _NEXT_LINE_LEAKS, ids=_NEXT_LINE_LEAKS_IDS)
+def test_the_key_value_step_hides_the_next_line_too(text: str, kept: str) -> None:
+    out = hide_secret_assignments(text)
+
+    assert out == kept
+    assert _TAIL not in out
+    assert hide_secret_assignments(out) == out
+
+
+@pytest.mark.parametrize(("text", "kept"), _NEXT_LINE_LEAKS, ids=_NEXT_LINE_LEAKS_IDS)
+def test_redact_span_hides_the_next_line_too(text: str, kept: str) -> None:
+    out = redact_span(
+        op_id="svc.configs.get",
+        method="GET",
+        request_body={"c.ini": text},
+        response_body={"files": {"c.ini": text}},
+        request_content_type="application/json",
+        response_content_type="application/json",
+    )
+
+    assert out.body_recorded is True
+    assert out.request_body == {"c.ini": kept}
+    assert out.response_body == {"files": {"c.ini": kept}}
+    assert _TAIL not in repr(out)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "[app]\npassword =\n# note\nhost = h",
+        "[app]\r\npassword =\r\n# note\r\nhost = h",
+        "[app]\npassword =\n\n  true\nhost = h",
+    ],
+    ids=[
+        "comment-after-an-empty-value",
+        "crlf-comment-after-an-empty-value",
+        "kept-word-over-a-blank-line",
+    ],
+)
+def test_a_kept_value_without_a_comment_inside_stays(text: str) -> None:
     assert hide_secret_assignments(text) == text
 
 

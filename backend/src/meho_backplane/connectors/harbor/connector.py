@@ -813,7 +813,7 @@ class HarborConnector(HttpConnector):
             _ARTIFACT_VULNERABILITIES_PATH,
             {
                 "project_name": encode_segment(params["project_name"]),
-                "repository_name": encode_segment(params["repository_name"]),
+                "repository_name": encode_segment(params["repository_name"], nested=True),
                 "reference": encode_segment(params["reference"]),
             },
         )

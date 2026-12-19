@@ -80,6 +80,21 @@ a body that is not JSON, a JSON value that is not an object, or another
 - `prometheus.targets` also needs a `data.activeTargets` list. Without one
   it raises, so a broken answer never reads as zero targets down. Only a
   `state=dropped` read may leave that list out.
+- The other typed reads check the shape of `data` too, and raise
+  `PrometheusAnswerError` when it is wrong. `query` and `query_range` need
+  a known `resultType`: `vector` and `matrix` with a `result` list of
+  objects, `scalar` and `string` with one `[time, value]` pair. `series`
+  needs a list of objects and `labels` a list of names. `rules` needs
+  `data.groups` and `alerts` needs `data.alerts`, each a list of objects
+  or `null` (Thanos sends `null` when there are none). An empty list is a
+  real "none".
+- Every read sends `partial_response=false`, unless a `prometheus.get`
+  caller set it in `query`. Thanos Query then answers an error when a
+  store is down, not a `success` that holds only part of the data.
+  Prometheus and Mimir ignore the parameter.
+- A failed `probe` gives the error class and the failure reason as its
+  `reason` (for example `HTTPStatusError: access_denied`), never the error
+  text, which can hold the URL or the server's answer.
 
 ## Ops
 

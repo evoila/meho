@@ -222,7 +222,7 @@ async def harbor_repository_info_impl(
         _REPOSITORY_PATH,
         {
             "project_name": encode_segment(params["project_name"]),
-            "repository_name": encode_segment(params["repository_name"]),
+            "repository_name": encode_segment(params["repository_name"], nested=True),
         },
     )
     return await connector._get_json(target, path, operator=operator)
@@ -247,7 +247,7 @@ async def harbor_artifact_list_impl(
         _ARTIFACTS_PATH,
         {
             "project_name": encode_segment(params["project_name"]),
-            "repository_name": encode_segment(params["repository_name"]),
+            "repository_name": encode_segment(params["repository_name"], nested=True),
         },
     )
     query = _query(
@@ -286,7 +286,7 @@ async def harbor_artifact_info_impl(
         _ARTIFACT_PATH,
         {
             "project_name": encode_segment(params["project_name"]),
-            "repository_name": encode_segment(params["repository_name"]),
+            "repository_name": encode_segment(params["repository_name"], nested=True),
             "reference": encode_segment(params["reference"]),
         },
     )

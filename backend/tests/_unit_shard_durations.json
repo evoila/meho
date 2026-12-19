@@ -554,6 +554,7 @@
   "tests/test_connectors_harbor_artifact_copy.py": 8.12,
   "tests/test_connectors_harbor_artifact_copy_governed.py": 0.2,
   "tests/test_connectors_harbor_auth.py": 4.53,
+  "tests/test_connectors_harbor_path_values.py": 6.0,
   "tests/test_connectors_harbor_credread.py": 0.21,
   "tests/test_connectors_harbor_cve.py": 0.41,
   "tests/test_connectors_harbor_project_create.py": 0.65,

@@ -1448,12 +1448,32 @@ reference it.
 
 ### Bulk import composition
 
-`bulk_import_edges` (G9.2-T8 #600) calls `annotate_edge_in_txn` once
-per row inside a shared `session.begin()` block — every per-row
-history emission lands inside the same batch transaction and rolls
-back atomically with the batch. No additional wiring was needed for
-G9.3-T2: the hook is on the call path the bulk importer already
-uses.
+`bulk_import_edges` (G9.2-T8 #600) annotates every row inside a
+shared `session.begin()` block — every per-row history row lands
+inside the same batch transaction and rolls back atomically with the
+batch. Each row writes what `annotate_edge_in_txn` writes: both call
+`record_annotate` and the same §6 marker helpers (`_stamp_superseded`,
+`_stamp_conflicts`).
+
+The batch does not run one annotate per row against the database.
+Each pass reads the endpoint nodes (`resolve_nodes`, one `IN` query
+per 500 names) and the edges the rows read or mark into memory
+(`_BatchGraph`). Those edges leave a `from` node of the batch and
+either go to a `to` node of the batch or are auto edges of a kind the
+batch writes, so a busy node's other edges are not loaded. The two
+kinds are read in separate queries, and every `IN` list (`from` ids,
+`to` ids, kinds) holds at most 500 values (`_IDS_PER_QUERY`). An auto
+edge to a `to` node matches both and is added once. An edge a row adds
+goes into that set so later rows see it. An auto edge that an earlier
+row made curated is never superseded by a later row, as in the
+single-edge annotate. Both reads use `populate_existing`: the apply pass sees what
+another writer changed after the validation pass, not the copy the
+session kept. The apply pass writes the edges and audit rows in one
+flush and the history rows in one `insert` (`edge_change_values`):
+`graph_edge_history` has a database-made key, so rows added one by one
+would be inserted one statement each. A batch runs a fixed number of
+statements, whatever its size (8 for 120 rows on SQLite, where it was
+1,640).
 
 ## Timeline query (read half — G9.3-T5 #861)
 

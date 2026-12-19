@@ -50,8 +50,8 @@ operation that sends a secret still shows this fixed message.
 
 ## Status
 
-This slice adds the helper and its tests only. No connector uses it yet,
-and the connector-kit version is unchanged. The Keycloak connector keeps
+The Harbor connector uses `vendor_segment` in its `encode_segment`
+(`connectors/harbor/_paths.py`). The connector-kit version is unchanged. The Keycloak connector keeps
 its own `quote_segment` (`connectors/keycloak/_paths.py`), which encodes
 instead of refusing.
 

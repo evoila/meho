@@ -80,6 +80,11 @@ _FORMS: Final[dict[str, str]] = {
     "quoted and plain parts glued": f'dbPassword="{_FIRST}"{_SECRET} run\n',
     "unclosed quote before a key": f'dbPassword="{_FIRST}\njwtSecret="{_SECRET}"\n',
     "unclosed yaml quote before a key": f'password: "{_FIRST}\njwtSecret: {_SECRET}\n',
+    "parts glued after DB_PASSWORD": f'DB_PASSWORD="{_FIRST}"{_SECRET} run\n',
+    "escaped space after password": f"password={_FIRST}\\ {_SECRET} run\n",
+    "single quote after a backslash": f"password='{_FIRST}\\' jwtSecret='{_SECRET}'\n",
+    "leading comma": f"dbPassword=,{_SECRET}\n",
+    "literal tab escape": f"dbPassword=\\t{_SECRET}\n",
 }
 
 #: The text of the made-up read, set by each test.
@@ -278,8 +283,14 @@ async def test_a_text_with_no_secret_named_field_comes_back_as_it_is(
     [
         (f"dbPassword={_SECRET}", "dbPassword=[REDACTED:param_name]"),
         (f"dbPassword = {_SECRET}", "dbPassword = [REDACTED:param_name]"),
+        (f'DB_PASSWORD="{_FIRST}"{_SECRET}', "DB_[REDACTED:api_key]"),
+        (
+            f"password='{_FIRST}\\' jwtSecret={_SECRET}",
+            "[REDACTED:api_key] jwtSecret=[REDACTED:param_name]",
+        ),
+        (f"dbPassword=,{_SECRET}", "dbPassword=[REDACTED:param_name]"),
     ],
-    ids=["no-space", "spaces-around"],
+    ids=["no-space", "spaces-around", "glued-parts", "single-quote-backslash", "leading-comma"],
 )
 @pytest.mark.usefixtures("ops")
 async def test_an_error_sentence_with_a_secret_named_pair_hides_only_the_value(

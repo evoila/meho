@@ -246,11 +246,29 @@ _LINE_KEY_START: Final = re.compile(
 #: A line break.
 _LINE_BREAK: Final = re.compile(r"[\r\n]")
 
-#: The rest of a quoted value up to its closing quote. ``\\`` keeps the
-#: next character, so an escaped quote (``\\"``) does not close it.
+#: The rest of a quoted value up to its closing quote. In double quotes,
+#: ``\\`` keeps the next character, so an escaped quote (``\\"``) does not
+#: close it. In single quotes a ``\\`` is a plain character, as in a shell
+#: and in YAML, so ``'...\\'`` closes at the ``'``.
 _CLOSING_QUOTE: Final = {
-    quote: re.compile(r"(?:[^" + quote + r"\\]|\\.)*+" + quote) for quote in "'\""
+    '"': re.compile(r'(?:[^"\\]|\\.)*+"'),
+    "'": re.compile(r"[^']*+'"),
 }
+
+#: A quoted part glued to a value. A quote followed by a space, ``,``,
+#: ``:``, ``}``, ``]`` or the end of the line ends a JSON or Python string
+#: around the value; it is not the start of a part.
+_GLUED_QUOTE: Final[str] = r"""(?:"(?![\s,:}\]]|$)(?:[^"\\]|\\.)*+"|'(?![\s,:}\]]|$)[^']*+')"""
+
+#: The value as one shell word: plain, escaped and quoted parts glued
+#: together (``"first"second``, ``first\\ second``, ``first'second'``). A
+#: space, ``;``, ``|`` or ``&`` ends it.
+_SHELL_WORD: Final = re.compile(
+    r"""(?:"(?:[^"\\]|\\.)*+"|'[^']*+'|\\.|[^\s"'\\;|&])"""
+    + r"""(?:"""
+    + _GLUED_QUOTE
+    + r"""|\\.|[^\s"'\\;|&])*+"""
+)
 
 
 class _LabelledSecret:
@@ -264,11 +282,14 @@ class _LabelledSecret:
       hidden whole, not only up to its first space.
     * A value in quotes runs to its closing quote on the same line, or to
       the end of the line when the quote is not closed. An escaped quote
-      (``\\"``) does not close it.
+      (``\\"``) does not close a double-quoted value.
 
-    ``KEY=value`` with no space keeps the one-word value of a shell, so the
-    command words after it stay readable (``PGPASSWORD=... pg_dump app``),
-    and so does the label later in a sentence.
+    Else the value is one shell word: quoted, escaped and plain parts glued
+    together are one value (``"first"second``), so no part of it is left
+    after the marker. ``KEY=value`` with no space keeps the one-word value
+    of a shell, so the command words after it stay readable
+    (``PGPASSWORD=... pg_dump app``), and so does the label later in a
+    sentence.
     """
 
     def secret_spans(self, text: str) -> list[tuple[int, int]]:
@@ -288,19 +309,22 @@ class _LabelledSecret:
                 continue
             line_start = _line_start(text, line_start, searched, start)
             sep, quote = match["sep"], match["quote"]
-            if sep is not None and (sep != "=" or quote):
+            if sep is not None:
                 if stop < end:
                     line_end = _LINE_BREAK.search(text, end)
                     stop = line_end.start() if line_end else len(text)
-                key_of_line = checked != line_start and bool(
-                    _LINE_KEY_START.fullmatch(text, line_start, start)
+                key_of_line = (
+                    sep != "="
+                    and checked != line_start
+                    and bool(_LINE_KEY_START.fullmatch(text, line_start, start))
                 )
                 checked = line_start
-                if sep != "=" and key_of_line:
+                closed = not quote or _CLOSING_QUOTE[quote].match(text, match.end("quote"), stop)
+                if key_of_line or not closed:
                     end = stop
-                elif quote:
-                    closing = _CLOSING_QUOTE[quote].match(text, match.end("quote"), stop)
-                    end = max(end, closing.end()) if closing else stop
+                else:
+                    word = _SHELL_WORD.match(text, match.start("quote"), stop)
+                    end = max(end, word.end()) if word else end
             spans.append((start, end))
             line_start, searched = _line_start(text, line_start, start, end), end
         return spans

@@ -24,8 +24,9 @@ value-shape rules know only a short list of labels.
   reads each escape of the JSON string, runs to the closing escaped quote
   and stops at the end of the JSON string or the line; the marker keeps
   the escaped quotes around it. The text step of an answer reads only a
-  key that is the first word of its line, so ``?password=`` in a logged
-  web address stays as it is. The error path (``in_sentences=True``)
+  key that is the first word of its line, or a ``KEY=value`` word right
+  after such a word, so ``?password=`` in a logged web address stays as
+  it is. The error path (``in_sentences=True``)
   reads the key anywhere in the text, also with spaces around the ``=``
   (``dbPassword = ...``), but not right after a letter, a digit or one of
   ``_ . ? & / -``: a query of a web address and a command-line option are
@@ -60,33 +61,53 @@ __all__ = ["hide_secret_key_value_leaves", "hide_secret_key_values"]
 _KEY: Final[str] = r"(?P<key>[A-Za-z_][A-Za-z0-9_.\-]{0,127})"
 
 #: The start of a line up to its first word: spaces, a list dash, comment
-#: marks and ``export``.
-_LINE_START: Final[str] = r"(?m:^)[ \t]*+(?:-[ \t]++)?(?:[#;][ \t]*+)*+(?:export[ \t]++)?"
+#: marks and ``export``. A line starts after ``\\n`` and after a bare ``\\r``.
+_LINE_START: Final[str] = (
+    r"(?:(?m:^)|(?<=\r))[ \t]*+(?:-[ \t]++)?(?:[#;][ \t]*+)*+(?:export[ \t]++)?"
+)
 
 #: ``key = value`` as the first word of a line: the rest of the line.
 _SPACED_LINE: Final[re.Pattern[str]] = re.compile(
     _LINE_START + _KEY + r"(?:[ \t]++=(?!=)[ \t]*+|=[ \t]++)(?P<value>[^\r\n]*)"
 )
 
-#: The one-word value after the ``=``. It does not start with a space,
-#: ``=``, a shell separator or an escaped line break of a JSON text. As a
-#: shell reads it, quoted and plain parts glued together are one word
-#: (``"first"second``); a plain part ends at a space, ``;``, ``|`` or
-#: ``&``, and a quoted part at its closing quote or the end of the line.
-#: A value in escaped quotes (a text inside a JSON string) reads each
-#: escape of the JSON string, so ``\\\"`` (an escaped quote of the value)
-#: does not end it. It ends at the closing escaped quote, the end of the
-#: JSON string or an escaped line break.
-_WORD_VALUE: Final[str] = (
-    r"(?![=\s;,&|)]|\\[nrt])"
-    r"(?P<value>\\\"(?:\\\\(?:\\[^\r\nnr]|[^\\\r\n\"])|\\[^\r\n\"nr]|[^\\\r\n\"])*+(?:\\\")?"
+#: One part of a one-word value. A value in escaped quotes (a text inside
+#: a JSON string) reads each escape of the JSON string, so ``\\\"`` (an
+#: escaped quote of the value) does not end it. It ends at the closing
+#: escaped quote, the end of the JSON string or the end of the line. A
+#: quoted part ends at its closing quote or the end of the line. A plain
+#: part ends at a space, a quote, ``;``, ``|`` or ``&``. ``\\`` keeps the
+#: next character, but never a line break.
+_ESCAPED_QUOTED: Final[str] = (
+    r"\\\"(?:\\\\(?:\\[^\r\nnr]|[^\\\r\n\"])|\\[^\r\n\"nr]|[^\\\r\n\"])*+(?:\\\")?"
     r"|\\'(?:(?!\\')[^\r\n\"])*+(?:\\')?"
-    r"|(?:\"(?:[^\"\\\r\n]|\\.)*+\"?"
-    r"|'[^'\r\n]*+'?"
-    r"|(?:\\.|[^\s\"'\\;|&])++)++)"
+)
+_PLAIN: Final[str] = r"\\[^\r\n]|[^\s\"'\\;|&]"
+
+#: The one-word value after the ``=``. It does not start with a space,
+#: ``=`` or a shell separator. As a shell reads it, quoted and plain parts
+#: glued together are one word (``"first"second``). After the first part,
+#: a quote followed by a space, ``,``, ``:``, ``}``, ``]`` or the end of the
+#: line ends a JSON or Python string around the value, and an escaped line
+#: break (``\\n``, ``\\r``) ends a line of a JSON text, so they stay.
+_WORD_VALUE: Final[str] = (
+    r"(?![=\s;&|)])"
+    r"(?P<value>(?:" + _ESCAPED_QUOTED + r"|\"(?:[^\"\\\r\n]|\\[^\r\n])*+\"?"
+    r"|'[^'\r\n]*+'?|" + _PLAIN + r")"
+    r"(?:" + _ESCAPED_QUOTED + r"|\"(?![\s,:}\]]|$)(?:[^\"\\\r\n]|\\[^\r\n])*+\"?"
+    r"|'(?![\s,:}\]]|$)[^'\r\n]*+'?|\\[^\r\nnr]|[^\s\"'\\;|&])*+)"
 )
 
-_WORD_LINE: Final[re.Pattern[str]] = re.compile(_LINE_START + _KEY + "=" + _WORD_VALUE)
+#: A ``KEY=value`` word as the first word of a line. A marker of an earlier
+#: rule there (``[REDACTED:api_key]``) stands for such a word, so the
+#: words after it are read too.
+_WORD_LINE: Final[re.Pattern[str]] = re.compile(
+    _LINE_START + r"(?:" + _KEY + "=" + _WORD_VALUE + r"|\[REDACTED:[^\]\s]++\](?=[ \t]))"
+)
+
+#: The next ``KEY=value`` word of a line that starts with one, as a shell
+#: writes several (``PGUSER=app PGPASSWORD=... psql``).
+_NEXT_WORD: Final[re.Pattern[str]] = re.compile(r"[ \t]++" + _KEY + "=" + _WORD_VALUE)
 
 #: In a sentence, the ``=`` may have spaces around it (``dbPassword =
 #: value``), but not a space only after it (``password= is missing``).
@@ -104,6 +125,8 @@ def _is_secret_name(name: str) -> bool:
 
 def _hide(match: re.Match[str]) -> str:
     value = match["value"]
+    if value is None:
+        return match.group(0)
     # A value in escaped quotes keeps them around the marker, so a text
     # inside a JSON string still reads the same on a second pass.
     escaped = value[:2] if value[:2] in ('\\"', "\\'") else ""
@@ -123,7 +146,20 @@ def hide_secret_key_values(text: str, *, in_sentences: bool = False) -> str:
     if "=" not in text:
         return text
     text = _SPACED_LINE.sub(_hide, text)
-    return (_WORD_ANYWHERE if in_sentences else _WORD_LINE).sub(_hide, text)
+    if in_sentences:
+        return _WORD_ANYWHERE.sub(_hide, text)
+    parts: list[str] = []
+    done = 0
+    for match in _WORD_LINE.finditer(text):
+        if match.start() < done:
+            continue
+        parts += (text[done : match.start()], _hide(match))
+        done = match.end()
+        while following := _NEXT_WORD.match(text, done):
+            parts.append(_hide(following))
+            done = following.end()
+    parts.append(text[done:])
+    return "".join(parts)
 
 
 def hide_secret_key_value_leaves(node: Any, *, in_sentences: bool = False) -> Any:

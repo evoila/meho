@@ -401,3 +401,114 @@ def test_the_key_value_step_reads_one_long_line_in_time() -> None:
     large_time = time.perf_counter() - started
 
     assert large_time < max(small_time, 0.001) * 40
+
+
+# -- Round 3: glued parts after a value-shape label, quotes and escapes -------
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'DB_PASSWORD="{_FIRST}"{_SECRET} run',
+        f'password="{_FIRST}"{_SECRET} run',
+        f"password={_FIRST}\\ {_SECRET} run",
+        f"DB_PASSWORD={_FIRST}\\ {_SECRET} run",
+        f"password={_FIRST}'{_SECOND} {_SECRET}' run",
+        f"DB_PASSWORD={_FIRST}'{_SECOND} {_SECRET}' run",
+    ],
+    ids=[
+        "label-quoted-then-plain",
+        "password-quoted-then-plain",
+        "password-escaped-space",
+        "label-escaped-space",
+        "password-plain-then-single-quoted",
+        "label-plain-then-single-quoted",
+    ],
+)
+def test_the_api_key_rule_hides_parts_glued_to_its_value(text: str) -> None:
+    assert _shown(_answer(text)) == []
+    assert _answer(text).endswith(" run")
+    error = redact_error_payload({"m": f"failed: {text}"})["m"]
+    assert _shown(error) == []
+    assert error.endswith(" run")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'{{"msg": "password={_FIRST}", "next": "{_SECOND}"}}',
+        f"{{'msg': 'password={_FIRST}', 'next': '{_SECOND}'}}",
+    ],
+    ids=["json", "python"],
+)
+def test_the_api_key_rule_does_not_glue_the_end_of_a_string_to_the_value(text: str) -> None:
+    # The quote after the value ends the string around it; the next field stays.
+    for shown in (_answer(text), redact_error_payload({"m": text})["m"]):
+        assert _FIRST not in shown
+        assert _SECOND in shown
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"password='{_FIRST}\\' jwtSecret='{_SECRET}'", f"password='{_FIRST}\\' jwtSecret={_SECRET}"],
+    ids=["single-quoted", "plain"],
+)
+def test_a_backslash_in_single_quotes_does_not_take_the_next_key(text: str) -> None:
+    assert _shown(_answer(text)) == []
+    assert "jwtSecret=" in _answer(text)
+    error = redact_error_payload({"m": f"failed: {text}"})["m"]
+    assert _shown(error) == []
+    assert "jwtSecret=" in error
+
+
+def test_a_json_text_with_glued_parts_hides_all_of_them_and_stays_json() -> None:
+    text = json.dumps({"log": f'dbPassword="{_FIRST}"{_SECRET} run', "next": "x"})
+
+    for shown in (_answer(text), redact_error_payload({"m": text})["m"]):
+        assert _shown(shown) == []
+        assert json.loads(shown)["next"] == "x"
+        assert json.loads(shown)["log"].endswith(" run")
+
+
+def test_an_escape_before_a_bare_carriage_return_does_not_take_the_next_line() -> None:
+    text = f'dbPassword="{_FIRST}\\\rjwtSecret={_SECRET}\rhost=db'
+
+    for shown in (_answer(text), redact_error_payload({"m": text})["m"]):
+        assert _shown(shown) == []
+        assert "\rjwtSecret=" in shown
+        assert shown.endswith("\rhost=db")
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f"dbPassword=,{_SECRET}", f"dbPassword=\\t{_SECRET}", f"dbPassword=\\n{_SECRET}"],
+    ids=["leading-comma", "literal-tab-escape", "literal-line-break-escape"],
+)
+def test_a_value_that_starts_with_a_comma_or_an_escape_is_hidden(text: str) -> None:
+    assert hide_secret_text(text) == f"dbPassword={_MARK}"
+    assert _shown(_answer(text)) == []
+    assert _shown(redact_error_payload({"m": f"failed: {text} host=db"})) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            f"PGUSER=app PGPASSWORD={_SECRET} psql -h db",
+            f"PGUSER=app PGPASSWORD={_MARK} psql -h db",
+        ),
+        (f"host=db\tjwtSecret={_SECRET} run token=x", f"host=db\tjwtSecret={_MARK} run token=x"),
+    ],
+    ids=["env-prefix", "tab-then-command"],
+)
+def test_the_answer_reads_each_key_value_word_at_the_start_of_a_line(
+    text: str, expected: str
+) -> None:
+    # The words stop at the first word with no ``=``: command words stay.
+    assert hide_secret_text(text) == expected
+
+
+def test_the_answer_does_not_read_a_key_after_a_command_word() -> None:
+    text = "curl https://db.example/?password=abc run password=xyz"
+
+    assert hide_secret_key_values(text) == text

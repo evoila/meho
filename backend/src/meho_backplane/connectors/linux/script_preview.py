@@ -247,9 +247,7 @@ def _hide_config_values(text: str) -> str:
             shown.append(line)
             continue
         value = match["value"] or ""
-        end = _value_end(
-            lines, index, match["indent"], value, list_item=match["dash"] is not None
-        )
+        end = _value_end(lines, index, match["indent"], value, list_item=match["dash"] is not None)
         if value or end > index:
             line = f"{match['head']}{HIDDEN}{line[match.end() :]}"
         shown.append(line)

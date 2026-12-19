@@ -3893,7 +3893,10 @@ be the platform admin who asked with the command line:</p>
 <p>The rules:</p>
 <ul>
 <li>One role group per tenant. Two groups of the <strong>same</strong> tenant: MEHO
-  refuses the login with <code>401 multiple_role_groups</code> and names the groups.</li>
+  refuses the login with <code>401 multiple_role_groups</code> and names the groups.
+  This also holds when MEHO cannot read the group of one entry (for
+  example a typo in <code>meho_tenant</code>), but the entry starts with the UUID
+  of a tenant the list already names.</li>
 <li>Groups of two <strong>different</strong> tenants are fine.</li>
 <li>A person may also be only in the groups of an extra tenant, for
   example only in <code>MEHO-team-b-Admins</code>. MEHO reads their tenant from the

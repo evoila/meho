@@ -94,21 +94,41 @@ connector-related release-notes line.
 
 ## [Unreleased]
 
-## [0.52.0] - 2026-12-18
+## [0.52.0] - 2026-12-19
 
-**Approval passkeys on the account page, a Keycloak console switch for the
-Linux server, and many access gaps closed.** A person can now add, list and
-remove approval passkeys on the account page; this is the first of three
-steps toward a passkey touch right on the approvals page. Install form 2
-(the Linux server) gets `meho-host keycloak-console on` and `off`. This
-release also closes many access gaps: several setup steps now need a person,
-an MCP session id works only for its own login, and connector values can no
-longer reach another endpoint or object. The appliance update keeps apt's
-log files at `0640`, so the appliance image can be published again. **Action
-needed on upgrade** only for a service login with a read scope that reads
-under a standing grant or run approval — see the upgrade table in
-`docs/deploying.md` (3 rows). One new database migration: `0212` (approval
-passkeys). Connector kit 1.19.
+**Approve with a passkey on the approvals page, standing grants with an
+explicit target list, and many access gaps closed.** A person can add
+approval passkeys on the account page and touch one right on the approvals
+page. A standing grant for a service login now names its targets one by
+one; grants with a target product or name pattern end at the upgrade.
+Install form 2 (the Linux server) gets `meho-host keycloak-console on` and
+`off`. This release also closes many access gaps: many setup steps now need
+a person, an MCP session id works only for its own login, a gcloud target
+acts only as a service account its tenant may use, and connector values can
+no longer reach another endpoint or object. The appliance update keeps
+apt's log files at `0640`, so the appliance image can be published again.
+**Action needed on upgrade** — see "Breaking changes", the gcloud and
+stored-import bullets under "Security", and the upgrade table in
+`docs/deploying.md` (10 rows). Three new database migrations: `0212`
+(approval passkeys), `0213` (sign-in flows shared by all replicas) and
+`0214` (ends grants with a target product or name pattern). Connector kit
+1.19.
+
+### Breaking changes
+- **A standing grant names an explicit list of targets:** create takes
+  `target_ids` (at most 50) and makes one grant per target; the answer is
+  the list of grants. `target_id`, `target_product` and
+  `target_name_pattern` are refused with 422, and the CLI's
+  `--target-product` and `--target-name-pattern` are gone (repeat
+  `--target`). A call on a target that is not on the list waits for a
+  person. Migration `0214` ends every live grant with a target product or
+  name pattern. List those grants before the upgrade and make them again
+  after it (#8354).
+- **The network rules of the built-in OpenBao and Keycloak are on:** only
+  MEHO's own pods reach OpenBao, and only MEHO's pods and the ingress
+  controller's namespace reach Keycloak. Check that
+  `networkPolicy.ingressControllerNamespace` names your ingress controller's
+  namespace, or logins stop with 504 (#8311).
 
 ### Added
 - **Approval passkeys on the account page:** a person can add a passkey
@@ -120,7 +140,21 @@ passkeys). Connector kit 1.19.
   rows. `BACKPLANE_URL` must be `https` (plain `http` only on `localhost`),
   else these pages answer 503. Migration `0212` adds the tables
   `webauthn_credentials` and `webauthn_challenges`. New dependency
-  `webauthn` 3.0.1. Approvals do not use these passkeys yet (#8260).
+  `webauthn` 3.0.1 (#8260).
+- **Approve with a passkey right on the approvals page:** a person who
+  added a passkey clicks "Touch to approve" and touches it on the same
+  page, with no trip to the sign-in page. The touch is bound to that one
+  request, person and card, works once, and ends after 5 minutes (#8309).
+- **Sign-in flows work on installs with several replicas:** an unfinished
+  console sign-in or passkey touch is kept, encrypted, in the new table
+  `ui_pending_flows` (migration `0213`), so any replica can finish it. Before,
+  it lived in one process and the sign-in could loop (#8363).
+- **Connector guides are read and checked:** how-to pages for agents in
+  `connectors/<name>/guides/*.md` are loaded and checked at start (front
+  block, version range, no secret). Agents do not see them yet (#8341).
+- **Shared check for values in vendor URL paths:** connector code can use
+  `vendor_segment` and `vendor_path` to refuse `.`, `..`, `/`, `%`,
+  control characters and other values that would change the path (#8286).
 - **Keycloak console on the Linux server:** `sudo meho-host keycloak-console
   on` opens the Keycloak admin console on the MEHO address, where an admin
   adds people, connects an AD or LDAP directory and puts people in groups.
@@ -146,6 +180,21 @@ passkeys). Connector kit 1.19.
   (`python -m meho_backplane.db.migrate`, used by the chart's migration Job)
   now checks for removed settings before it opens the database, so an
   install that would not start is not migrated first (#8263).
+- **`targets.probe` is `safe` again:** an agent probes a target a person
+  approved at registration at once, with no second approval. A Reader is
+  still refused. The first start sets the stored row to `safe` unless a
+  person changed it (#8365).
+- **An approval card shows a PEM certificate as a summary:** for each
+  certificate it shows the subject, issuer, dates, names, CA flag and
+  SHA-256 fingerprint, not raw PEM text that a person cannot check by eye.
+  Text that is not only readable certificates shows `readable: false` and a
+  reason, never the text (#8370).
+- **The old one-shot script for GitHub write-op approval is removed:** the
+  GitHub connector guide's `edit-op` step does the same (#8332).
+- **Large files split, with no change in behavior:** `db/models.py` becomes
+  one module per domain, the old `execute()` body of 28 connectors is shared,
+  and parts of the dispatcher, the approval queue and the topology query
+  move to their own files (#8342, #8347, #8351, #8353, #8356, #8366).
 
 ### Fixed
 - **Appliance update keeps apt's log files at `0640`:** every apt run sets
@@ -175,6 +224,26 @@ passkeys). Connector kit 1.19.
 - **A SQLite connection closes its open cursors when it closes:** a
   cancelled background loop could leave a cursor open and a later start
   failed with `database is locked`. PostgreSQL is not changed (#8291).
+- **`helm upgrade --no-hooks` changes the settings:** the pod now reads the
+  new ConfigMap `<release>-settings`, a normal release object.
+  `<release>-config` stays as a hook for the migration Job (#8360).
+- **A typed connector's own headers may replace a sign-in header again:**
+  a change earlier in this release (#8305) stopped typed connectors from
+  sending their own session token or `Accept` header (#8355).
+- **`prometheus` fails on a 200 answer that is not a success envelope:** an
+  empty or broken answer gave `0` targets down, so a check could pass on it
+  (#8348).
+- **`postgres.activity` and `postgres.settings` say when the list is
+  partial:** with `complete: false`, `hidden_sessions` and `missing` (#8362).
+- **Vault list operations fail on a missing mount or a broken answer:** a
+  typo in the mount name no longer looks like an empty list (#8295).
+- **The `windns.record.remove` preview refuses when it cannot read the
+  records:** it showed "0 records affected" for a read that failed (#8321).
+- **`targets.register` refuses at once a call that would fail after
+  approval:** a non-public IP address not on the allowlist, or bad Keycloak
+  or Vault settings in `extras` (#8364).
+- **The console version badge shows the running release:** not the chart's
+  placeholder version (#8359).
 
 ### Security
 - **Connector values can no longer reach another endpoint or object:** a
@@ -239,6 +308,71 @@ passkeys). Connector kit 1.19.
   `start`, `stop` and `restart` refuse an empty or too long name, a
   wildcard, and control or format characters, before any command reaches
   the host (#8293).
+- **A gcloud target acts only as a service account its tenant may use:**
+  all tenants share the server's Google identity, so one tenant could name
+  another tenant's service account. **Action needed if you use gcloud
+  targets:** set `GCLOUD_IMPERSONATION_BY_TENANT` (`<tenant-uuid>=<email>`
+  pairs); while it is empty, every gcloud call is refused. List calls stop
+  after 100 pages (#8368).
+- **A stored import runs only when its import ran the catalog's rules for
+  its label:** rows an older release stored without those rules ran at a
+  weaker level. They are now refused with `unknown_version_label` or
+  `rules_not_applied`. Import the API file again (see the upgrade table)
+  (#8369).
+- **Only a person may change connectors:** import, switch on or off, edit,
+  delete, and tenant settings of operations (#8301).
+- **Only a person may revoke a runner or agent, grant runner writes, or set
+  check assignments** (#8299).
+- **Only a person may write conventions, event sources and broadcast
+  overrides**, on REST, MCP and the console (#8316).
+- **Only a person may author sensors, dashboards and runbooks**, and a
+  runbook run page shows the run only to its assignee or a tenant admin
+  (#8315).
+- **Knowledge writes and reads are tighter:** machine logins cannot change
+  knowledge, the ingest folder is per tenant, YAML aliases and deep nesting
+  are refused, and corpus answers have a size limit (#8335).
+- **A preview hash names the target and the request headers:** a preview of
+  one target no longer matches a `destructive` call on another (#8307).
+- **Secret handoff binds both steps to what the approver saw:** an export
+  from Keycloak needs an admin, and the import card names the exact store
+  target (#8320).
+- **Approval reads keep to the MCP tool profile, and retrieve and sensor
+  reads wrap target text as untrusted** (#8367).
+- **Hosted agent runs check revoked logins, service logins and the
+  parent's limits:** a revoked agent login stops its runs, a service login
+  runs only its own definition, and a child stays inside its parent's
+  limits (#8319).
+- **A block of an agent also stops a hosted run that a person started**
+  (#8302).
+- **Discover and topology refresh check agent grants and the read scope
+  first** (#8300).
+- **The spaces overview shows only targets in the caller's view**, and the
+  reflex and replay reads have a time and size limit (#8317).
+- **Header parameters cannot replace sign-in headers:** at import and at
+  the call. Imports also limit stacked encodings, YAML text and `$ref`
+  copies (#8305).
+- **Path walking is refused in `argocd` names and in `prometheus.get` and
+  `tempo.get`:** also encoded forms. Argo CD client keys stay out of traces
+  (#8323, #8339).
+- **RKE2 and Kubernetes keep secrets out of YAML errors and the command
+  line**, and `k8s.logs` has a limit (#8327).
+- **Two targets with other field maps no longer share a sign-in:** and
+  every typed send reads the answer with the size cap (#8322).
+- **The Linux server closes the cloud metadata range to MEHO:** Tetragon
+  watches every MEHO Job, and the support bundle leaves out private keys
+  (#8312).
+- **Pull request image builds get no write rights**, and the Desktop bundle
+  build tools are pinned (#8310).
+- **The signature of a remote-write item covers the handler, command,
+  runner, target connection and risk level** (#8296).
+- **MCP wraps knowledge and memory metadata and docs titles as untrusted
+  text** (#8318).
+- **Error texts leave out more of a vendor answer that can hold a secret:**
+  Hetzner Robot, GitHub App token errors, and the `input` of a secret field
+  in a validation error (#8346).
+- **The CLI shows terminal escapes in server text as visible text** (#8337).
+- **One approvals list call returns at most 500 requests:** the header
+  `X-Meho-More-Results: true` says when there are more (#8313).
 - **The plugin's login code closes two CodeQL alerts:** a stale sign-in
   lock is taken over through one open file, and a login renewal reads at
   most 64 KB and saves only the OAuth token fields (#8252).
@@ -281,12 +415,19 @@ passkeys). Connector kit 1.19.
   count (#8294).
 - The policy plan tests get 15 minutes, and their fake server stops faster
   (#8264).
+- The dependency scan drops findings that `.vex.json` marks as not
+  affecting MEHO, and prints a patch plan and a base image comparison
+  (#8350).
+- Semgrep rules for values in connector URL paths, page sizes with no
+  maximum, and unbounded YAML reads (#8343).
 
 ### Documentation
 - **Hardening guide for security teams:** a new page under Install &
   operate covers the five choices that decide how safe an install is:
   install form, unseal key, read-only agents on day one, a narrow
   private-address list, and one install per customer (#8245).
+- **The authentik guide signs a person out for real and turns on MFA:**
+  four steps that did not work in a lab run are fixed (#8234).
 
 ## [0.51.1] - 2026-12-17
 

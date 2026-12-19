@@ -211,17 +211,27 @@ def _augment_target_health(payload: dict[str, Any], state: str | None = None) ->
 
     The totals are only given for a real list: without ``data.activeTargets``
     the call raises :class:`PrometheusAnswerError`, so a broken answer never
-    reads as zero targets down. Only a ``state="dropped"`` read, which asks
-    for no active targets, may leave the list out.
+    reads as zero targets down. An entry that is not an object raises too.
+    Only a ``state="dropped"`` read, which asks for no active targets, may
+    leave the list out; it must then hold ``data.droppedTargets`` as
+    ``null`` or a list of objects.
 
     Mutates *payload* in place (the freshly parsed body ``_api_get`` owns per
     call) and returns it.
     """
     data = payload.get("data")
     active = data.get("activeTargets") if isinstance(data, dict) else None
-    if isinstance(active, list):
-        rows = [_target_health_row(entry) for entry in active if isinstance(entry, dict)]
+    if isinstance(active, list) and all(isinstance(entry, dict) for entry in active):
+        rows = [_target_health_row(entry) for entry in active]
     elif state == "dropped" and isinstance(data, dict) and active is None:
+        dropped = data.get("droppedTargets")
+        if "droppedTargets" not in data or not (
+            dropped is None
+            or (isinstance(dropped, list) and all(isinstance(entry, dict) for entry in dropped))
+        ):
+            raise PrometheusAnswerError(
+                "prometheus targets answer has no droppedTargets list; the answer is not used"
+            )
         rows = []
     else:
         raise PrometheusAnswerError(

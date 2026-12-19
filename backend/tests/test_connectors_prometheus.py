@@ -473,7 +473,6 @@ def test_augment_target_health_buckets_missing_and_odd_health_as_unknown() -> No
                 {"labels": {"job": "b"}},
                 {"health": "", "lastError": None},
                 {"health": "UP"},
-                "not-a-target",
             ],
             "droppedTargets": [],
         },
@@ -1057,6 +1056,37 @@ def test_targets_dropped_read_may_leave_out_active_list() -> None:
         _augment_target_health({"status": "success", "data": None}, "dropped")
 
 
+@pytest.mark.parametrize("state", [None, "active", "dropped"])
+@pytest.mark.parametrize(
+    "active", [[{"health": "up"}, _CANARY], [None], [["up"]]], ids=["string", "null", "list"]
+)
+def test_targets_active_entry_not_an_object_raises(state: str | None, active: Any) -> None:
+    """One active target that is not an object fails the answer, never skips it."""
+    payload = {"status": "success", "data": {"activeTargets": active, "droppedTargets": []}}
+    with pytest.raises(PrometheusAnswerError) as caught:
+        _augment_target_health(payload, state)
+    assert _CANARY not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [{}, {"droppedTargets": _CANARY}, {"droppedTargets": [_CANARY]}, {"droppedTargets": {}}],
+    ids=["no-dropped", "dropped-string", "dropped-entry-string", "dropped-object"],
+)
+def test_targets_dropped_read_needs_dropped_list(data: Any) -> None:
+    """A dropped read without a dropped list of objects is not used."""
+    with pytest.raises(PrometheusAnswerError) as caught:
+        _augment_target_health({"status": "success", "data": data}, "dropped")
+    assert _CANARY not in str(caught.value)
+
+
+@pytest.mark.parametrize("dropped", [None, [], [{"scrapePool": "node"}]])
+def test_targets_dropped_read_takes_null_or_object_list(dropped: Any) -> None:
+    payload = {"status": "success", "data": {"droppedTargets": dropped}}
+    out = _augment_target_health(payload, "dropped")
+    assert out["target_health_totals"] == {"up": 0, "down": 0, "unknown": 0}
+
+
 @respx.mock
 async def test_targets_empty_active_list_still_counts_zero() -> None:
     """A real empty list is a real answer: zero targets, nothing unknown."""
@@ -1204,6 +1234,8 @@ _DATA_SHAPES: dict[str, tuple[str, dict[str, Any], list[Any], list[Any]]] = {
             {"resultType": "scalar", "result": _CANARY},
             {"resultType": _CANARY, "result": []},
             {"result": []},
+            {"resultType": ["vector"], "result": []},
+            {"resultType": {"type": "vector"}, "result": []},
         ],
     ),
     "query_range": (
@@ -1312,6 +1344,67 @@ async def test_targets_and_get_ask_for_no_partial_response_unless_set() -> None:
     assert targets.calls.last.request.url.params["partial_response"] == "false"
     assert targets.calls.last.request.url.params["state"] == "active"
     assert labels.calls.last.request.url.params.get_list("partial_response") == ["true"]
+
+
+@respx.mock
+async def test_get_keeps_the_query_string_in_the_path() -> None:
+    """A query string in the path reaches the server, not dropped by httpx."""
+    route = respx.get(f"{_BASE}/api/v1/query").mock(
+        return_value=httpx.Response(200, json=_QUERY_FIXTURE)
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(_operator(), _target(), {"path": "/api/v1/query?query=up&time="})
+    await connector.aclose()
+    sent = route.calls.last.request.url.params
+    assert sent["query"] == "up"
+    assert sent.get_list("time") == [""]
+    assert sent["partial_response"] == "false"
+
+
+@respx.mock
+async def test_get_keeps_a_repeated_key_in_the_path() -> None:
+    route = respx.get(f"{_BASE}/api/v1/series").mock(
+        return_value=httpx.Response(200, json={"status": "success", "data": []})
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(
+        _operator(), _target(), {"path": "/api/v1/series?match[]=up&match[]=node_load1"}
+    )
+    await connector.aclose()
+    sent = route.calls.last.request.url.params
+    assert sent.get_list("match[]") == ["up", "node_load1"]
+    assert sent["partial_response"] == "false"
+
+
+@respx.mock
+async def test_get_partial_response_in_the_path_is_kept() -> None:
+    route = respx.get(f"{_BASE}/api/v1/labels").mock(
+        return_value=httpx.Response(200, json=_LABELS_FIXTURE)
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(
+        _operator(), _target(), {"path": "/api/v1/labels?partial_response=true"}
+    )
+    await connector.aclose()
+    assert route.calls.last.request.url.params.get_list("partial_response") == ["true"]
+
+
+@respx.mock
+async def test_get_query_param_wins_over_the_same_key_in_the_path() -> None:
+    route = respx.get(f"{_BASE}/prometheus/api/v1/query").mock(
+        return_value=httpx.Response(200, json=_QUERY_FIXTURE)
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(
+        _operator(),
+        _target(extras={"path_prefix": "/prometheus", "flavour": "mimir"}),
+        {"path": "/api/v1/query?query=up&limit=5", "query": {"query": "node_load1"}},
+    )
+    await connector.aclose()
+    sent = route.calls.last.request.url.params
+    assert sent.get_list("query") == ["node_load1"]
+    assert sent["limit"] == "5"
+    assert sent["partial_response"] == "false"
 
 
 @pytest.mark.asyncio

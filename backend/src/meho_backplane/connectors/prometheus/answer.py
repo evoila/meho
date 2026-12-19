@@ -70,6 +70,8 @@ def checked_query_result(payload: dict[str, Any], read: str) -> dict[str, Any]:
     data = payload.get("data")
     result_type = data.get("resultType") if isinstance(data, dict) else None
     result = data.get("result") if isinstance(data, dict) else None
+    if not isinstance(result_type, str):
+        raise _wrong_shape(read, "PromQL result (data.resultType and data.result)")
     if result_type in _SERIES_RESULT_TYPES and isinstance(result, list):
         if all(isinstance(entry, dict) for entry in result):
             return payload

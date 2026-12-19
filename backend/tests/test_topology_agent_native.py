@@ -1122,10 +1122,8 @@ async def test_preview_operation_topology_impact_respects_switch(
         assert prev_denied["policy_verdict"] == "deny"
         assert "topology_impact" not in prev_denied
 
-        # Hosted agent connector-list limit + AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST=true
-        # must omit topology_impact completely so restricted assets never leak.
-        monkeypatch.setenv("AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST", "true")
-        get_settings.cache_clear()
+        # A hosted agent connector-list limit omits topology_impact completely,
+        # so restricted assets never leak.
         with connector_limit(frozenset({"vault-1.x"})):
             prev_limited = await preview_operation(op, args)
         assert prev_limited["status"] == "ok"

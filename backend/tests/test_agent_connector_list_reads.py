@@ -11,9 +11,8 @@ With the agent's list bound (``connector_limit``):
 * a read of the state of an approved secret reveal on MCP is refused with
   ``connector_not_allowed`` when the request's connector, or the connector
   of its stored target, is not in the list; one audit row, nothing runs;
-* ``query_topology`` is not registered for an agent with a list when the
-  ``AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST`` setting is on, and is kept when
-  it is off (the default);
+* ``query_topology`` is not registered for an agent with a list, also an
+  empty one;
 * an ``unknown_op`` answer, the "did you mean" ids of an unknown
   ``connector_id`` and the agent tool's own refusal name no connector
   outside the list.
@@ -247,23 +246,14 @@ _TOPOLOGY_SPEC: dict[str, Any] = {
 }
 
 
-def test_query_topology_is_not_registered_with_a_list_when_the_setting_is_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST", "true")
-    get_settings.cache_clear()
-    resolution = toolset_mod.resolve_agent_toolset(_TOPOLOGY_SPEC, _agent())
+@pytest.mark.parametrize("connectors", [[CONNECTOR_ID], []])
+def test_query_topology_is_not_registered_with_a_list(connectors: list[str]) -> None:
+    spec = {**_TOPOLOGY_SPEC, "connectors": connectors}
+    resolution = toolset_mod.resolve_agent_toolset(spec, _agent())
     assert [t.name for t in resolution.tools] == ["result_query"]
     assert resolution.disabled["query_topology"] == "outside_connector_list"
     without = _tools(["query_topology"], None)
     assert list(without) == ["query_topology"]
-
-
-def test_query_topology_stays_with_a_list_when_the_setting_is_off() -> None:
-    assert get_settings().agent_topology_off_with_connector_list is False
-    resolution = toolset_mod.resolve_agent_toolset(_TOPOLOGY_SPEC, _agent())
-    assert {t.name for t in resolution.tools} == {"query_topology", "result_query"}
-    assert "query_topology" not in resolution.disabled
 
 
 @pytest.mark.asyncio

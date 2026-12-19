@@ -3058,10 +3058,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#v0520-2026-12-18" class="md-nav__link">
+  <a href="#v0520-2026-12-19" class="md-nav__link">
     <span class="md-ellipsis">
       
-        v0.52.0 — 2026-12-18
+        v0.52.0 — 2026-12-19
       
     </span>
   </a>
@@ -3905,10 +3905,10 @@
     <ul class="md-nav__list" data-md-component="toc" data-md-scrollfix>
       
         <li class="md-nav__item">
-  <a href="#v0520-2026-12-18" class="md-nav__link">
+  <a href="#v0520-2026-12-19" class="md-nav__link">
     <span class="md-ellipsis">
       
-        v0.52.0 — 2026-12-18
+        v0.52.0 — 2026-12-19
       
     </span>
   </a>
@@ -4575,35 +4575,43 @@ which carries the full detail — every change, and the migration recipe
 for each breaking one.</p>
 <p>MEHO is under active development. Each release below links to its full
 notes.</p>
-<h2 id="v0520-2026-12-18"><a href="https://github.com/evoila/meho/releases/tag/v0.52.0">v0.52.0</a> — 2026-12-18<a class="headerlink" href="#v0520-2026-12-18" title="Permanent link">&para;</a></h2>
+<h2 id="v0520-2026-12-19"><a href="https://github.com/evoila/meho/releases/tag/v0.52.0">v0.52.0</a> — 2026-12-19<a class="headerlink" href="#v0520-2026-12-19" title="Permanent link">&para;</a></h2>
 <ul>
-<li><strong>Approval passkeys on your account page.</strong> Add a passkey (Touch ID,
-  Windows Hello, a phone or a security key), see your passkeys and remove
-  one. Approvals do not use them yet; that comes in a later release.</li>
+<li><strong>Approve with a passkey on the approvals page.</strong> Add a passkey (Touch ID,
+  Windows Hello, a phone or a security key) on your account page, then
+  click "Touch to approve" and touch it right in the approvals list.</li>
+<li><strong>Standing grants name their targets one by one.</strong> A grant for a service
+  login lists each target it covers. Grants that used a target product or a
+  name pattern end at the upgrade, so make them again with a target list.</li>
 <li><strong>Open the Keycloak console on the Linux server.</strong> <code>sudo meho-host
   keycloak-console on</code> opens the Keycloak admin console, where you add
   people and connect AD or LDAP. <code>off</code> closes it again.</li>
 <li><strong>Policies for Kubernetes.</strong> <code>deploy/k8s-policies/</code> has ready-made
   Kyverno and Sigstore policies that let only signed MEHO release images
   run.</li>
-<li><strong>More steps need a person.</strong> Setting up agent definitions and triggers,
-  pairing an add-on, and giving a runner a write capability now need a
+<li><strong>More steps need a person.</strong> Changing connectors, agent definitions,
+  triggers, sensors, dashboards, runbooks, conventions, event sources and
+  add-on pairings, and giving or taking runner and agent rights, now need a
   person, not a service or agent login.</li>
 <li><strong>Tighter access.</strong> An MCP session id works only for its own login. A
+  gcloud target acts only as a service account its tenant may use. A
   service login's read scope also holds under a standing grant or run
   approval. Connector values can no longer reach another endpoint, or act
   on every Windows service, VM or checkpoint at once.</li>
 <li><strong>Clearer console.</strong> The review drawer shows the risk level and approval
   read-only and links to the Policy page. An expired sign-in or touch link
-  shows a page with a way back. Signing out takes two clicks.</li>
+  shows a page with a way back. Signing out takes two clicks. Sign-in works
+  on installs with several replicas.</li>
 <li><strong>The appliance image can be published again.</strong> An appliance update keeps
   apt's log files closed, so the release test passes.</li>
 <li><strong>A hardening guide for security teams.</strong> One page covers the choices
   that decide how safe an install is.</li>
-<li><strong>Before the upgrade.</strong> A service login with a read scope that reads under
-  a standing grant or run approval needs the target in its read scope (see
-  the upgrade table). MCP clients start a new session once after the
-  upgrade. One new database migration, <code>0212</code>.</li>
+<li><strong>Before the upgrade.</strong> Read the upgrade table (10 rows). Most important:
+  list your standing grants with a target product or name pattern, set
+  <code>GCLOUD_IMPERSONATION_BY_TENANT</code> if you use gcloud targets, and check
+  <code>networkPolicy.ingressControllerNamespace</code>, because the built-in Keycloak
+  and OpenBao network rules are now on. MCP clients start a new session
+  once. Three new database migrations, <code>0212</code> to <code>0214</code>.</li>
 </ul>
 <h2 id="v0511-2026-12-17"><a href="https://github.com/evoila/meho/releases/tag/v0.51.1">v0.51.1</a> — 2026-12-17<a class="headerlink" href="#v0511-2026-12-17" title="Permanent link">&para;</a></h2>
 <ul>

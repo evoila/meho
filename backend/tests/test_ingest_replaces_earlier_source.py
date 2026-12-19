@@ -139,7 +139,7 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def embedding() -> AsyncMock:
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
 

@@ -52,7 +52,13 @@ from meho_backplane.redaction.patterns import MASK_CHARS, get_pattern, secret_sp
 from meho_backplane.redaction.secret_fields import iter_quoted_secret_fields
 from meho_backplane.redaction.secret_shapes import listed_patterns
 
-__all__ = ["CheckedPart", "check_part", "is_secret_key_name", "open_private_keys"]
+__all__ = [
+    "CheckedPart",
+    "check_part",
+    "is_secret_key_name",
+    "key_start_before",
+    "open_private_keys",
+]
 
 #: The patterns that are replaced: the one list of secret shapes, in its
 #: order, without the shapes named here.
@@ -93,6 +99,8 @@ class CheckedPart:
     content: bytes
     redactions: dict[str, int] = field(default_factory=dict)
     unclear_reasons: tuple[str, ...] = ()
+    key_before: bool = False
+    """Whether a key of this part can start in the part stored before it."""
 
     @property
     def unclear(self) -> bool:
@@ -211,6 +219,7 @@ class _JsonWalk:
 _KEY_MARK: Final[re.Pattern[str]] = re.compile(
     r"-----(BEGIN|END) ((?:[A-Z0-9]+ +)*)PRIVATE KEY-----"
 )
+_KEY_MARK_BYTES: Final[re.Pattern[bytes]] = re.compile(_KEY_MARK.pattern.encode("ascii"))
 _KEY_MARKER: Final[str] = "[REDACTED:pem_private_key]"
 
 
@@ -305,6 +314,19 @@ def open_private_keys(data: bytes, end: int) -> dict[str, int]:
     return _key_spans(data[:end].decode("utf-8", errors="replace"), {}).open_keys
 
 
+def key_start_before(data: bytes, end: int) -> int:
+    """Where a key that ends after ``data[:end]`` can start in it.
+
+    A key's body holds no ``BEGIN`` or ``END`` line, so the key starts after
+    the last one in ``data[:end]``, in plain text or in a JSON line. That
+    line itself counts too. With no such line, the key can start at 0.
+    """
+    start = 0
+    for mark in _KEY_MARK_BYTES.finditer(data, 0, end):
+        start = mark.start()
+    return start
+
+
 def _check_line(line: str, counts: dict[str, int]) -> tuple[str, bool]:
     body = line.rstrip("\r\n")
     ending = line[len(body) :]
@@ -352,7 +374,8 @@ def check_part(
     block. *stored_before* says that an earlier upload stored the start of
     the file. A block that starts or ends outside this part sends the part
     to quarantine. So does an ``END`` line with no ``BEGIN`` line when the
-    start of the file is stored before: the key can start in that part.
+    start of the file is stored before: the key can start in that part,
+    and *key_before* of the result is set.
     """
     try:
         text = raw.decode("utf-8")
@@ -376,8 +399,12 @@ def check_part(
     reasons: tuple[str, ...] = ()
     if unclear:
         reasons += ("possible_secret",)
-    if open_keys or found.open_keys or (found.from_start and stored_before):
+    key_before = found.from_start and stored_before
+    if open_keys or found.open_keys or key_before:
         reasons += ("split_private_key",)
     return CheckedPart(
-        content="".join(pieces).encode("utf-8"), redactions=counts, unclear_reasons=reasons
+        content="".join(pieces).encode("utf-8"),
+        redactions=counts,
+        unclear_reasons=reasons,
+        key_before=key_before,
     )

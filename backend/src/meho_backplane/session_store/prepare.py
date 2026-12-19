@@ -20,7 +20,11 @@ from typing import Any
 
 from meho_backplane.session_store.archive import read_archive, write_archive
 from meho_backplane.session_store.plan import FileState, plan_upload, sha256_hex
-from meho_backplane.session_store.secret_check import check_part, open_private_keys
+from meho_backplane.session_store.secret_check import (
+    check_part,
+    key_start_before,
+    open_private_keys,
+)
 from meho_backplane.session_store.tool_calls import (
     MAX_TOOL_CALLS,
     CliCall,
@@ -42,6 +46,10 @@ class CheckedArchive:
     redactions: int
     files: dict[str, Any]
     """``{path: {offset, added, size, sha256}}`` for the upload row."""
+    key_starts: dict[str, int] = field(default_factory=dict)
+    """``{path: position}``: a key of the new part can start at *position* of
+    the part stored before. Each earlier upload with bytes of *path* after
+    that position goes to quarantine too."""
 
 
 @dataclass(frozen=True)
@@ -84,6 +92,7 @@ def prepare_upload(
     unclear = False
     tool_calls: list[ToolCall] = []
     cli_calls: list[CliCall] = []
+    key_starts: dict[str, int] = {}
     for path, (offset, tail) in plan.tails.items():
         # The upload holds the whole file, so a key that starts in an
         # earlier upload is seen in the stored part before the tail.
@@ -93,6 +102,8 @@ def prepare_upload(
         checked[path] = part.content
         redactions += sum(part.redactions.values())
         unclear = unclear or part.unclear
+        if part.key_before:
+            key_starts[path] = key_start_before(files[path], offset)
         meta[path] = {"offset": offset, "added": len(tail), **plan.states[path].as_json()}
         if path.endswith(".jsonl"):
             limit = MAX_TOOL_CALLS - len(tool_calls)
@@ -103,7 +114,7 @@ def prepare_upload(
             stored_part = files[path][:offset]
             cli_calls.extend(cli_calls_in(part.content, limit=cli_limit, earlier=stored_part))
     packed = write_archive(checked)
-    archive = CheckedArchive(packed, sha256_hex(packed), unclear, redactions, meta)
+    archive = CheckedArchive(packed, sha256_hex(packed), unclear, redactions, meta, key_starts)
     return PreparedUpload(
         plan.states, plan.conflicts, plan.new_bytes, archive, tool_calls, cli_calls
     )

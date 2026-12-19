@@ -27,7 +27,11 @@ import pytest
 
 from meho_backplane.session_store.archive import read_archive, write_archive
 from meho_backplane.session_store.prepare import prepare_upload
-from meho_backplane.session_store.secret_check import check_part, open_private_keys
+from meho_backplane.session_store.secret_check import (
+    check_part,
+    key_start_before,
+    open_private_keys,
+)
 
 _SESSIONS_DIR = Path(__file__).resolve().parents[2] / "cli/internal/cmd/sessions"
 _ROWS_FILE = _SESSIONS_DIR / "testdata/private_key_spans.json"
@@ -165,3 +169,25 @@ def test_session_sent_by_the_older_tool_with_a_key_block_gets_a_conflict() -> No
     assert fresh.conflicts == []
     assert fresh.archive is not None
     assert read_archive(fresh.archive.data, **_LIMITS)[_PATH] == newer
+
+
+@pytest.mark.parametrize(
+    ("data", "end", "expected"),
+    [
+        (b"", 0, 0),
+        (b"plain text\nmore\n", 16, 0),
+        (b"\xff\xfe not utf-8\n-----END " + b"EC PRIVATE KEY-----\nbody\n", 50, 13),
+        (b"a\n-----BEGIN " + b"RSA PRIVATE KEY-----\nbody\n", 2, 0),
+    ],
+)
+def test_key_start_before_is_the_last_key_mark_before_the_end(
+    data: bytes, end: int, expected: int
+) -> None:
+    assert key_start_before(data, end) == expected
+
+
+def test_a_lone_end_line_after_a_stored_start_says_the_key_starts_before() -> None:
+    lone_end = b"body\n-----END " + b"RSA PRIVATE KEY-----\n"
+    assert check_part(lone_end, stored_before=True).key_before
+    assert not check_part(lone_end, stored_before=False).key_before
+    assert not check_part(b"no key here\n", stored_before=True).key_before

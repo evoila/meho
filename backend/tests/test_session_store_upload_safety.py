@@ -24,6 +24,7 @@ from sqlalchemy.sql import ClauseElement
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditLog
 from meho_backplane.session_store.config import load_config
 from meho_backplane.session_store.models import AgentSessionRecord, AgentSessionUpload
 from meho_backplane.session_store.retention import _expired, _remove
@@ -100,7 +101,9 @@ def _tail(data: bytes) -> bytes:
         return handle.read()
 
 
-async def _upload(store: _Store, content: bytes, state: str = "open") -> SessionUploadResult:
+async def _upload(
+    store: _Store, content: bytes, state: str = "open", operator: Operator = _OPERATOR
+) -> SessionUploadResult:
     meta = UploadMeta(
         session_id=_SID,
         project="infra",
@@ -112,7 +115,7 @@ async def _upload(store: _Store, content: bytes, state: str = "open") -> Session
         outcome=None,
     )
     return await upload_session(
-        _OPERATOR,
+        operator,
         meta,
         _archive(content),
         store=store,  # type: ignore[arg-type]
@@ -288,3 +291,117 @@ async def test_two_uploads_at_the_same_time_keep_the_stored_archive() -> None:
     rows = await _upload_rows()
     assert sorted(store.objects) == sorted(row.object_key for row in rows)
     assert len({row.object_key for row in rows}) == len(rows)
+
+
+# The markers are split so the secret scanners of the repo do not flag them.
+_BEGIN = b"-----BEGIN " + b"RSA PRIVATE KEY-----"
+_END = b"-----END " + b"RSA PRIVATE KEY-----\n"
+_BODY_1 = b"MadeUpKeyMaterialLineOneNotARealKey000\n"
+_BODY_2 = b"MadeUpKeyMaterialLineTwoNotARealKey111\n"
+
+
+def _readable(store: _Store) -> bytes:
+    """Every stored byte that a caller without the quarantine right can read."""
+    return b"".join(
+        data for key, data in store.objects.items() if not key.startswith("quarantine/")
+    )
+
+
+async def _earlier_seqs() -> list[list[int]]:
+    async with get_sessionmaker()() as session:
+        rows = await session.scalars(
+            select(AuditLog)
+            .where(AuditLog.path == "/api/v1/sessions")
+            .order_by(AuditLog.occurred_at)
+        )
+        return [row.payload.get("quarantined_earlier", []) for row in rows]
+
+
+@pytest.mark.asyncio
+async def test_a_key_end_line_puts_every_earlier_upload_of_its_file_in_quarantine() -> None:
+    store = _Store()
+    first = await _upload(store, _LINE_1 + b"tail -n 3 key.pem\n" + _BODY_1)
+    second = await _upload(store, _LINE_1 + b"tail -n 3 key.pem\n" + _BODY_1 + _BODY_2)
+    third = await _upload(
+        store, _LINE_1 + b"tail -n 3 key.pem\n" + _BODY_1 + _BODY_2 + _END + b"done\n"
+    )
+
+    assert (first.quarantined, second.quarantined, third.quarantined) == (False, False, True)
+    rows = await _upload_rows()
+    assert [row.quarantined for row in rows] == [True, True, True]
+    assert all(row.object_key.startswith("quarantine/") for row in rows)
+    assert sorted(store.objects) == sorted(row.object_key for row in rows)
+    assert b"MadeUpKeyMaterial" not in _readable(store)
+    assert (await _earlier_seqs())[-1] == [1, 2]
+
+
+@pytest.mark.asyncio
+async def test_earlier_uploads_go_to_quarantine_back_to_the_key_mark_before() -> None:
+    store = _Store()
+    mark_line = b'{"type":"tool_result","content":"' + _BEGIN + b'"}\n'
+    content = _LINE_1
+    await _upload(store, content)
+    content += mark_line
+    await _upload(store, content)
+    content += _BODY_1
+    await _upload(store, content)
+    content += _BODY_2 + _END
+    await _upload(store, content)
+
+    rows = await _upload_rows()
+    assert [row.quarantined for row in rows] == [False, True, True, True]
+    assert _tail(store.objects[rows[0].object_key]) == _LINE_1
+    assert b"MadeUpKeyMaterial" not in _readable(store)
+    assert (await _earlier_seqs())[-1] == [2, 3]
+
+
+@pytest.mark.asyncio
+async def test_an_upload_with_no_key_end_line_moves_no_earlier_upload() -> None:
+    store = _Store()
+    await _upload(store, _LINE_1)
+    await _upload(store, _LINE_1 + b"done\n")
+
+    rows = await _upload_rows()
+    assert [row.quarantined for row in rows] == [False, False]
+    assert (await _earlier_seqs()) == [[], []]
+
+
+@pytest.mark.asyncio
+async def test_a_key_end_line_of_another_tenant_moves_no_upload_of_this_tenant() -> None:
+    store = _Store()
+    other = Operator(
+        sub="op-bob",
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=UUID("dddddddd-dddd-dddd-dddd-dddddddddddd"),
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.USER,
+    )
+    await _upload(store, _LINE_1 + _BODY_1)
+    await _upload(store, _LINE_1 + _BODY_1, operator=other)
+    await _upload(store, _LINE_1 + _BODY_1 + _END, operator=other)
+
+    rows = await _upload_rows()
+    own = [row for row in rows if row.tenant_id == _TENANT]
+    theirs = [row for row in rows if row.tenant_id != _TENANT]
+    assert [row.quarantined for row in own] == [False]
+    assert [row.quarantined for row in theirs] == [True, True]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_move_to_quarantine_stores_nothing_new(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    await _upload(store, _LINE_1 + _BODY_1)
+    before = dict(store.objects)
+
+    async def _broken_get(key: str) -> bytes:
+        raise OSError("the object storage did not answer")
+
+    monkeypatch.setattr(store, "get", _broken_get)
+    with pytest.raises(OSError):
+        await _upload(store, _LINE_1 + _BODY_1 + _END)
+
+    rows = await _upload_rows()
+    assert [(row.seq, row.quarantined) for row in rows] == [(1, False)]
+    assert store.objects == before

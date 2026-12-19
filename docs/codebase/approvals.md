@@ -1299,6 +1299,12 @@ when, in addition:
   When a person approved only one step of a run (that step's own
   request), its card holds that exact call and the steps it declares, and
   no other step of the run;
+- it is on the recorded target of the request: the same target id, with
+  the same connection settings and host as at the approval (or no target,
+  when the request had none). When the run re-enters a recorded parent,
+  the parent's recorded target counts too. A step on any other target,
+  also one found by a name in the params, waits for its own approval
+  (`not_on_the_recorded_target`);
 - its level is not above the card's level, or the rule for a level that
   rose covers it (`_rise_covered` in `operations/approved_run_rights.py`,
   the one place of this rule): a rise to `caution` is covered, a rise to
@@ -1322,7 +1328,7 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 `floor:<rule id>`; the other reasons are `requires_approval`,
 `no_run_approval_covers_it`, `approver_may_not_approve_step_level`,
 `login_realm_needs_platform_admin`, `every_call_waits`, `destructive`,
-`level_above_the_approval`, `card_has_no_level`,
+`level_above_the_approval`, `not_on_the_recorded_target`, `card_has_no_level`,
 `approver_role_not_recorded` and `no_approval_of_the_run`.
 
 **The note on the approval card of a run.** When MEHO makes the card of a

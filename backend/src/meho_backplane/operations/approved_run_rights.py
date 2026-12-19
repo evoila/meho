@@ -141,6 +141,8 @@ CARD_HAS_NO_LEVEL: Final[str] = "card_has_no_level"
 NOT_THE_APPROVED_CALL: Final[str] = "not_the_approved_call"
 APPROVED_CALL_USED: Final[str] = "approved_call_used"
 NOT_ON_THE_APPROVAL_CARD: Final[str] = "not_on_the_approval_card"
+#: A step of the approved run names a target other than the recorded one.
+NOT_ON_THE_RECORDED_TARGET: Final[str] = "not_on_the_recorded_target"
 RISK_RAISED: Final[str] = "risk_raised"
 LEVEL_ABOVE_THE_APPROVAL: Final[str] = "level_above_the_approval"
 APPROVER_ROLE_NOT_RECORDED: Final[str] = "approver_role_not_recorded"
@@ -453,7 +455,8 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
       goes ahead once in a run (:func:`_claim`, under the database claim of
       the run); a later call like it does not go ahead, also as a step the
       card lists;
-    * any other call is a step the card lists;
+    * any other call is a step the card lists, on the recorded target of
+      the request, or of the parent the run re-enters (:func:`_on_record`);
     * the level did not rise above the card, or the rule for a rise covers
       it (:func:`_rise_covered`);
     * the person who approved: the recorded role is there, and the one
@@ -477,6 +480,9 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
         return Stop(APPROVED_CALL_USED, "the approval of this call was used in this run")
     if not exact and not listed:
         return Stop(NOT_ON_THE_APPROVAL_CARD, "the call is not on the approval card")
+    if not exact and not _on_a_recorded_target(run, call.target):
+        why = "the step is not on the target the person approved"
+        return Stop(NOT_ON_THE_RECORDED_TARGET, why)
     return await _rise_stop(run, call, exact=exact) or await _approver_stop(run, call, exact=exact)
 
 
@@ -505,16 +511,34 @@ def _is_the_call(
 
     if (call.op_id, call.connector_id) != (op_id, run.connector_id):
         return False
+    return (
+        _on_record(record, call.target)
+        and params_hash is not None
+        and params_hash_matches(call.params, params_hash)
+    )
+
+
+def _on_record(record: TargetShape, target: Any) -> bool:
+    """True when *target* is the target of *record*.
+
+    With no record, the call has no target object at all, whatever its id.
+    With a record, *target* has its id and hash: the same connection
+    settings and the same host. A broken record matches no target.
+    """
     if record is None:
-        # No target: the call has no target object at all, whatever its id.
-        on_target = call.target is None
-    elif isinstance(record, RecordedTarget):
-        on_target = getattr(call.target, "id", None) == record.id and not (
-            target_changed_since_record(call.target, record)
+        return target is None
+    if isinstance(record, RecordedTarget):
+        return getattr(target, "id", None) == record.id and not (
+            target_changed_since_record(target, record)
         )
-    else:
-        on_target = False
-    return on_target and params_hash is not None and params_hash_matches(call.params, params_hash)
+    return False
+
+
+def _on_a_recorded_target(run: ApprovedRun, target: Any) -> bool:
+    """True when a step's *target* is the recorded target of the request, or of its parent."""
+    if _on_record(run.target, target):
+        return True
+    return run.parent is not None and _on_record(run.parent[2], target)
 
 
 def _claim(run: ApprovedRun) -> bool:

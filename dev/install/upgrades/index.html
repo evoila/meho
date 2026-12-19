@@ -5480,6 +5480,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.51.2</strong></td>
+<td>A gcloud target may only act as a service account that the new setting <code>GCLOUD_IMPERSONATION_BY_TENANT</code> (through the chart's <code>extraEnv</code>) lists for the target's tenant, as comma-separated <code>&lt;tenant-uuid&gt;=&lt;service-account-email&gt;</code> pairs. All tenants share the server's own Google identity, so without this list one tenant could name another tenant's service account. When the setting is empty, every gcloud call is refused with <code>connector_error: GcloudImpersonationNotAllowedError</code>. A wrong entry stops MEHO from starting. gcloud list calls now stop with an error after 100 pages, and a Google answer over the connector byte cap is refused.</td>
+<td>If you use gcloud targets: for each tenant, run <code>meho tenants use &lt;tenant&gt;</code>, then <code>meho targets list --json</code>, and note the <code>gcp_impersonate_sa</code> of each gcloud target. Set <code>GCLOUD_IMPERSONATION_BY_TENANT</code> to one <code>&lt;tenant-uuid&gt;=&lt;service-account-email&gt;</code> pair for each of them, then restart MEHO. Without gcloud targets, no action is needed.</td>
+</tr>
+<tr>
+<td><strong>v0.51.2</strong></td>
 <td>An MCP session id now works only for the login, and the tenant, MEHO gave it to. A request with the <code>Mcp-Session-Id</code> of another login or from another tenant, or with an id MEHO did not give out, gets HTTP 404 and does not run, so no call shows up in the audit replay of another person's session. Session ids given out before the upgrade are refused once: the client gets HTTP 404 on its next call and starts a new session with <code>initialize</code>, as the MCP spec says. A new <code>PARAMS_HASH_KEY</code> (or, without it, a new <code>DATABASE_URL</code>) does the same. The <code>Meho-Session-Id</code> header of the CLI is no longer read on <code>/mcp</code>.</td>
 <td>None. A client that does not start a new session after HTTP 404 needs a restart.</td>
 </tr>

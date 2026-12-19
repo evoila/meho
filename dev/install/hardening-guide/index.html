@@ -3823,6 +3823,11 @@ one tenant.</p>
 <li>On your own Vault, give each tenant its own Vault login role with
   <code>VAULT_OIDC_ROLE_BY_TENANT</code>, and name the tenants that may use the
   shared role in <code>VAULT_OIDC_ROLE_TENANTS</code>.</li>
+<li>With gcloud targets, list each tenant's own Google service accounts in
+  <code>GCLOUD_IMPERSONATION_BY_TENANT</code> (<code>&lt;tenant-id&gt;=&lt;service-account&gt;</code>). All
+  tenants share MEHO's Google identity, so a target can act only as an
+  account listed for its tenant. With the setting empty, every gcloud call
+  is refused.</li>
 <li>Keep <code>config.kbSharedTenantIds</code> empty. Then no tenant can share
   knowledge entries with the others.</li>
 <li>Give each tenant its own network-check range with
@@ -3962,6 +3967,12 @@ file.</p>
 <td><code>extraEnv</code></td>
 <td>empty</td>
 <td>The tenants that may use the shared role</td>
+</tr>
+<tr>
+<td><code>GCLOUD_IMPERSONATION_BY_TENANT</code></td>
+<td><code>extraEnv</code></td>
+<td>empty (no gcloud call)</td>
+<td>Each tenant's own Google service accounts</td>
 </tr>
 <tr>
 <td><code>config.yoloMode.enabled</code></td>

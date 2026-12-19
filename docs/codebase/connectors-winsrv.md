@@ -74,11 +74,25 @@ for a person (`auth/permissions.py`). An op with a caller-address field
 | `winsrv.localuser.delete` | **dangerous** | **yes** | `Remove-LocalUser` |
 | `winsrv.storage.disk.list` | safe | no | `Get-Disk` |
 | `winsrv.storage.volume.list` | safe | no | `Get-Volume` |
-| `winsrv.storage.iscsi.list` | safe | no | `Get-IscsiTarget` |
+| `winsrv.storage.iscsi.list` | safe | no | `Get-Service MSiSCSI`, then `Get-IscsiTarget` when the service runs |
 | `winsrv.storage.iscsi.connect` | dangerous | **yes** | `Connect-IscsiTarget` (the host connects to `target_portal_address`, a caller address: the field carries the caller-address marker) |
 | `winsrv.storage.disk.format` | dangerous | **yes** | `Initialize-Disk` + `New-Partition` + `Format-Volume` |
 | `winsrv.time.get` | safe | no | W32Time registry (`NtpServer`, `Type`, `AnnounceFlags`) + `w32tm /query /source` |
 | `winsrv.time.set` | dangerous | **yes** | `w32tm /config /manualpeerlist:<peers> /syncfromflags:manual [/reliable:yes\|no] /update` |
+
+### Failed storage reads (`storage` group)
+
+When `Get-Disk`, `Get-Volume` or `Get-IscsiTarget` fails on the host, the
+script catches the error and answers only its PowerShell error category. The
+read raises `WinsrvReadError`: "<command> failed on the host (PowerShell error
+category: <category>). MEHO does not show the host's error text." A category
+outside the PowerShell `ErrorCategory` list becomes `unknown`.
+
+`winsrv.storage.iscsi.list` reads the state of the Microsoft iSCSI Initiator
+service (`MSiSCSI`) first. When the service is missing or not running, the
+answer is `{rows: [], total: 0, service_state, note}` and `Get-IscsiTarget`
+does not run. When it runs, the answer has the rows, `service_state:
+"Running"` and `note: null`. No read starts, stops or changes a service.
 
 ### Time source (`time` group)
 

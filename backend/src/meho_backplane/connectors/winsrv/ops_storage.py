@@ -43,6 +43,17 @@ interpolated only inside single-quoted PowerShell literals via
 number, portal port, and drive letter are Python-validated (int / bounded
 enum / single ``[A-Za-z]``); booleans render as ``$true`` / ``$false``.
 
+Failed reads
+------------
+
+The three list reads catch a failure in the script and answer only the
+PowerShell error category, never the error text (it can hold a secret; the
+same rule as :mod:`~meho_backplane.connectors.windows_dns.topology`). The
+handler raises :class:`WinsrvReadError` with a fixed sentence that names the
+command and the category. ``winsrv.storage.iscsi.list`` first reads the state
+of the ``MSiSCSI`` service; when it is not running the answer is an empty list
+with a note, and ``Get-IscsiTarget`` is not run. No read starts a service.
+
 References
 ----------
 
@@ -64,6 +75,7 @@ from meho_backplane.connectors.winsrv.ops import SSH_TRANSPORT_NOTE, WinsrvOp, n
 from meho_backplane.operations.attribute_rules import Credential
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.effect_sentence import register_effect_sentence
+from meho_backplane.own_message import ConnectorOwnMessage
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -71,6 +83,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "STORAGE_OPS",
+    "WinsrvReadError",
     "winsrv_disk_format",
     "winsrv_disk_list",
     "winsrv_iscsi_connect",
@@ -90,6 +103,103 @@ _ISCSI_SELECT: str = "NodeAddress, IsConnected"
 _SUPPORTED_FILESYSTEMS: frozenset[str] = frozenset({"NTFS", "ReFS"})
 
 
+#: The names of the PowerShell ``System.Management.Automation.ErrorCategory`` list.
+_ERROR_CATEGORIES: frozenset[str] = frozenset(
+    [
+        "NotSpecified",
+        "OpenError",
+        "CloseError",
+        "DeviceError",
+        "DeadlockDetected",
+        "InvalidArgument",
+        "InvalidData",
+        "InvalidOperation",
+        "InvalidResult",
+        "InvalidType",
+        "MetadataError",
+        "NotImplemented",
+        "NotInstalled",
+        "ObjectNotFound",
+        "OperationStopped",
+        "OperationTimeout",
+        "SyntaxError",
+        "ParserError",
+        "PermissionDenied",
+        "ResourceBusy",
+        "ResourceExists",
+        "ResourceUnavailable",
+        "ReadError",
+        "WriteError",
+        "FromStdErr",
+        "SecurityError",
+        "ProtocolError",
+        "ConnectionError",
+        "AuthenticationError",
+        "LimitsExceeded",
+        "QuotaExceeded",
+        "NotEnabled",
+    ]
+)
+
+#: The names of the ``ServiceControllerStatus`` list, plus ``missing``.
+_SERVICE_STATES: frozenset[str] = frozenset(
+    [
+        "Stopped",
+        "StartPending",
+        "StopPending",
+        "Running",
+        "ContinuePending",
+        "PausePending",
+        "Paused",
+        "missing",
+    ]
+)
+
+_ISCSI_SERVICE_NOTE: str = (
+    "The Microsoft iSCSI Initiator service (MSiSCSI) is not running on this "
+    "server, so it has no iSCSI connection. MEHO did not start it."
+)
+
+
+class WinsrvReadError(ConnectorOwnMessage, RuntimeError):
+    """A storage read failed on the host; the text names the command and category."""
+
+    message_in_summary = True
+
+    def __init__(self, cmdlet: str, category: Any) -> None:
+        name = (
+            category if isinstance(category, str) and category in _ERROR_CATEGORIES else "unknown"
+        )
+        super().__init__(
+            f"{cmdlet} failed on the host (PowerShell error category: {name}). "
+            "MEHO does not show the host's error text."
+        )
+        self.cmdlet = cmdlet
+        self.category = name
+
+
+def _read_script(cmdlet: str, select: str) -> str:
+    """Return the script that runs *cmdlet* and answers rows or the error category only."""
+    return (
+        "try { "
+        f"$x = @({cmdlet} | Select-Object {select}); "
+        "ConvertTo-Json -Depth 3 -InputObject @{ ok = $true; rows = $x; total = $x.Count } "
+        "} catch { "
+        "ConvertTo-Json -Compress -InputObject @{ ok = $false; "
+        "category = $_.CategoryInfo.Category.ToString() } "
+        "}"
+    )
+
+
+def _rows_or_raise(payload: Any, cmdlet: str) -> dict[str, Any]:
+    """Return the ``{rows, total}`` envelope, or raise :class:`WinsrvReadError`."""
+    if not isinstance(payload, dict) or payload.get("ok") is not True:
+        category = payload.get("category") if isinstance(payload, dict) else None
+        raise WinsrvReadError(cmdlet, category)
+    rows = normalise_json_rows(payload.get("rows"))
+    return {"rows": rows, "total": len(rows)}
+
+
 async def _list_read(
     connector: WinsrvConnector,
     target: Any,
@@ -98,15 +208,9 @@ async def _list_read(
     operator: Operator | None,
 ) -> dict[str, Any]:
     """Run a read cmdlet under ``'Stop'`` and return the ``{rows, total}`` envelope."""
-    script = (
-        "$ErrorActionPreference = 'Stop'; "
-        f"$x = @({cmdlet} | Select-Object {select}); "
-        "ConvertTo-Json -Depth 3 -InputObject @{ rows = $x; total = $x.Count }"
-    )
+    script = "$ErrorActionPreference = 'Stop'; " + _read_script(cmdlet, select)
     payload = await pwsh_run(connector, target, script, operator=operator)
-    raw_rows = payload.get("rows") if isinstance(payload, dict) else payload
-    rows = normalise_json_rows(raw_rows)
-    return {"rows": rows, "total": len(rows)}
+    return _rows_or_raise(payload, cmdlet)
 
 
 async def winsrv_disk_list(
@@ -137,9 +241,27 @@ async def winsrv_iscsi_list(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``winsrv.storage.iscsi.list`` — ``Get-IscsiTarget`` (list-shaped)."""
+    """Handler for ``winsrv.storage.iscsi.list`` — ``Get-IscsiTarget`` (list-shaped).
+
+    Reads the ``MSiSCSI`` service first. When it is missing or not running the
+    answer is an empty list with ``service_state`` and a note.
+    """
     del params
-    return await _list_read(connector, target, "Get-IscsiTarget", _ISCSI_SELECT, operator)
+    script = (
+        "$ErrorActionPreference = 'Stop'; "
+        "$svc = Get-Service -Name MSiSCSI -ErrorAction SilentlyContinue; "
+        "$state = if ($svc) { $svc.Status.ToString() } else { 'missing' }; "
+        "if ($state -ne 'Running') { "
+        "ConvertTo-Json -Compress -InputObject @{ ok = $true; service_state = $state } "
+        "} else { " + _read_script("Get-IscsiTarget", _ISCSI_SELECT) + " }"
+    )
+    payload = await pwsh_run(connector, target, script, operator=operator)
+    if isinstance(payload, dict) and payload.get("ok") is True and "service_state" in payload:
+        state = payload["service_state"]
+        shown = state if isinstance(state, str) and state in _SERVICE_STATES else "unknown"
+        return {"rows": [], "total": 0, "service_state": shown, "note": _ISCSI_SERVICE_NOTE}
+    envelope = _rows_or_raise(payload, "Get-IscsiTarget")
+    return {**envelope, "service_state": "Running", "note": None}
 
 
 async def winsrv_iscsi_connect(
@@ -272,6 +394,8 @@ def _list_op(
     credential: Credential | None = None,
     caller_address: bool | None = None,
     changes_rights: bool | None = None,
+    extra_properties: dict[str, Any] | None = None,
+    extra_text: str = "",
 ) -> WinsrvOp:
     """Build one safe storage list op."""
     return WinsrvOp(
@@ -281,7 +405,7 @@ def _list_op(
         description=(
             f"Runs ``{cmdlet}`` and returns one row per {noun} ({fields}). "
             "Read-only; the standard ``{rows, total}`` envelope is JSONFlux-"
-            "reduced to a handle for large result sets."
+            "reduced to a handle for large result sets." + extra_text
         ),
         parameter_schema={"type": "object", "properties": {}, "additionalProperties": False},
         response_schema={
@@ -289,6 +413,7 @@ def _list_op(
             "properties": {
                 "rows": {"type": "array", "items": {"type": "object"}},
                 "total": {"type": "integer"},
+                **(extra_properties or {}),
             },
             "required": ["rows", "total"],
             "additionalProperties": True,
@@ -310,7 +435,8 @@ def _list_op(
             "when_to_use": (
                 f"Call to enumerate {noun} on a Windows Server host (e.g. "
                 "before connecting an iSCSI target or formatting a new disk). "
-                "Read-only. " + SSH_TRANSPORT_NOTE
+                "Read-only. A failure on the host names the command and its "
+                "PowerShell error category, never the host's error text. " + SSH_TRANSPORT_NOTE
             ),
             "parameter_hints": {},
             "output_shape": f"{{'rows': [{{{fields}}}], 'total': <int>}}.",
@@ -357,6 +483,11 @@ STORAGE_OPS: tuple[WinsrvOp, ...] = (
         "iSCSI initiator targets",
         "Get-IscsiTarget",
         "NodeAddress, IsConnected",
+        extra_properties={
+            "service_state": {"type": "string"},
+            "note": {"type": ["string", "null"]},
+        },
+        extra_text=" MSiSCSI not running: an empty list, ``service_state`` and a ``note``.",
         effect="read",
         deletes=False,
         cannot_be_undone=False,

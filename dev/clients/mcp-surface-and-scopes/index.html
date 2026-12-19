@@ -3697,6 +3697,8 @@ while <code>MCP_PROFILE_CONNECTOR_LISTS</code> is on (both off by default). Exam
   profile" first, whatever the target.</li>
 <li>sees only those connectors in <code>meho_connector_list</code>, and only their
   targets in <code>list_targets</code>.</li>
+<li>gets no <code>query_topology</code> answer: the topology links the objects of
+  every connector, so MEHO refuses the call with "forbidden".</li>
 <li>in a read-only profile (the default), cannot change anything: MEHO
   refuses every operation that changes something, and the profile has
   none of MEHO's own write tools.</li>

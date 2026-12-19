@@ -5513,6 +5513,11 @@ Rows of the next release are in this table at once.</p>
 <td><code>targets.probe</code> moves from risk level <code>caution</code> back to <code>safe</code>, with no approval. It only reads the system, at the address a person approved when the target was registered and with the target's own stored login, and it stores what the system answered on MEHO's own target row. So an agent or a service login probes a registered target at once, with no second approval after the registration. A Reader is still refused, a health check never runs it, and a satellite runner never takes it as a read. The first start after the upgrade sets the stored row to the new level, unless the row is turned off or holds other values set by hand.</td>
 <td>None. If agents must wait for a person before a probe, raise its risk level with <code>meho connector edit-op targets-registry-1.x targets.probe --safety caution</code>.</td>
 </tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
+<td>A session that may use only some connectors gets no <code>query_topology</code> answer: an MCP session whose profile has a connector list, and a hosted agent with a <code>connectors</code> list. The topology links the objects of every connector. A hosted agent with a <code>connectors</code> list no longer gets <code>query_topology</code> at all, and MEHO no longer reads <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code>.</td>
+<td>Remove <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code> from your settings if you set it. An agent or profile that needs the topology must have no connector list.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

@@ -4020,9 +4020,8 @@ gets, and which connectors it may use. You pass it with <code>--toolset</code>.<
 <li>The close target names of a "no target" answer leave out the targets
     outside the list, so there can be fewer than five, or none.</li>
 <li><code>result_query</code> reads only results that were stored under the list.</li>
-<li>With the setting <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code> on, an agent
-    with a <code>connectors</code> list does not get <code>query_topology</code>. The setting is
-    off by default.</li>
+<li>An agent with a <code>connectors</code> list does not get <code>query_topology</code>: the
+    topology links the objects of every connector.</li>
 <li>The <code>connectors</code> list does <strong>not</strong> limit Memory, the knowledge base or
   the activity feed. <code>search_memory</code>, <code>search_knowledge</code>,
   <code>read_context_resource</code>, <code>broadcast_recent</code> and <code>broadcast_watch</code> show

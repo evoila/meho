@@ -129,7 +129,7 @@ def _facts(effect: str) -> dict[str, Any]:
 def _embedding() -> AsyncMock:
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
-    embedding.encode.return_value = [[0.1] * 384]
+    embedding.encode.side_effect = lambda texts: [[0.1] * 384 for _ in texts]
     embedding.dimension = 384
     return embedding
 

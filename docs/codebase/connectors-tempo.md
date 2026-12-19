@@ -39,7 +39,10 @@ Source: `backend/src/meho_backplane/connectors/tempo/`.
   `tempo-metrics`).
 - **`assert_tempo_read_only` / `TempoReadOnlyError`** (`read_only.py`) — the
   pure read-only gate (no I/O) and its violation type. Raised for a non-GET
-  method, a path outside `/api`, or a path with a `..` segment.
+  method, a path outside `/api`, or a path with a `.` or `..` segment, also
+  a percent-encoded one (`%2e%2e`, checked after decoding the path), or a
+  path with a `#` (the client drops a fragment, so `/api/..#x` would reach
+  Tempo as `/api/..`).
 - **`TempoTenantRequiredError`** (`connector.py`) — raised when a query returns
   `401` and no `tenant` was supplied (Tempo's multi-tenant "no org id" case),
   so the operator gets an actionable "pass a tenant" message rather than a bare
@@ -96,6 +99,34 @@ target's metrics-generator local-blocks processor; it errors on a Tempo without
 it. The instant metrics form (`GET /api/metrics/query`) is intentionally not a
 curated op — it is reachable through `tempo.get` if ever needed.
 
+The typed reads check the answer's shape before it is used
+(`connectors/tempo/answer.py`). Tempo leaves an empty list out of its
+answers, so a missing list reads as none. A list that is there must hold
+objects: `traces` (search), `scopes` (tags), `tagValues` (tag values) and
+`series` (metrics). A search answer must also carry its `metrics` object,
+which Tempo always sends. A tags, tag values or metrics answer must hold its
+list or a `metrics` object, and a `metrics` that is there must be an object. A trace answer must hold `batches` (or
+`resourceSpans`) as a list of objects; Tempo answers 404 for a trace it does
+not have. Any other shape raises `TempoAnswerError` with a fixed text that
+never repeats the answer, so `{}` never reads as "no traces". `tempo.get`
+passes the answer through as it is.
+
+`tempo.search` always sends a `limit`: the caller's value (1 to 1000), or
+Tempo's default 20. The answer gets `complete`. It is `false` when the traces reach the
+limit, or when `metrics.completedJobs` is less than `metrics.totalJobs` (not
+all search jobs finished). Tempo leaves a zero count out, so a missing count
+reads as 0. A count that is not a whole number of 0 or more reads as not
+complete.
+
+A trace id (`tempo.trace`) and a tag name (`tempo.search_tag_values`) go into
+the path through `vendor_path` (`connectors/_shared/url_safety.py`). A value
+with `/`, `\`, `?`, `#`, `%`, a control character, or a `.` / `..` value is
+refused with `UnsafePathSegmentError`, and nothing is sent.
+
+Known gap: `spss` (spans per span set) can also cut the spans inside each
+span set. The answer carries each set's `matched` count for that, and the
+connector does not flag it.
+
 `tempo.get` follows no redirect. When Tempo answers with a redirect (`301`,
 `302`, `303`, `307` or `308`), MEHO sends no second request and reads no
 body of that answer. The call ends with `connector_error`, and
@@ -113,7 +144,9 @@ origin.
 ### Read-only gate (no push/delete blocklist, unlike loki)
 
 `assert_tempo_read_only` permits only `GET` and only paths under `/api`, and
-it refuses a `..` segment, so a passthrough path cannot climb out of `/api`.
+it refuses a `.` or `..` segment, also a percent-encoded one
+(`connectors/_shared/path_segments.py` decodes the path until it stops
+changing), so a passthrough path cannot climb out of `/api`.
 It carries **no** segment blocklist, and deliberately so: Tempo exposes no
 state-changing endpoint that is both a `GET` and under `/api`. Its lifecycle
 mutators (`/flush`, `/shutdown`) are `POST` and live outside `/api` entirely, so
@@ -146,7 +179,9 @@ fingerprint works on a freshly registered
 target before any secret exists — the loki `buildinfo` precedent. `vendor` is
 `grafana` (Tempo is a Grafana product, like loki). `probe()` uses the
 tenant-free `GET /ready` (`200 "ready"` → ok; `503`/transport error → not ok
-with a reason).
+with a reason). The reason holds only the error class and the failure kind
+(`redact_fingerprint_error`), never the error text, which can hold the URL or
+the server's answer.
 
 ### Wire-path pinning + spec-reconcile follow-up
 

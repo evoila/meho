@@ -23,7 +23,7 @@ trust context of an inbound request:
 
 ## Overview
 
-The registry is moulded on the `targets` registry (`db/models.py`,
+The registry is moulded on the `targets` registry (`db/models/`,
 `targets/`, `api/v1/targets.py`): a per-tenant table with a partial unique
 index on `name`, a nullable `secret_ref` Vault path, an `extras` JSONB
 escape hatch, and a `deleted_at` soft-delete. Three things differ from
@@ -42,7 +42,7 @@ soft-deleted tombstone frees the `name`/`slug` for re-use (the `targets`
 
 ## Key types
 
-- **`EventSource`** (`db/models.py`) — the ORM row. Columns: `id`,
+- **`EventSource`** (`db/models/broadcast.py`) — the ORM row. Columns: `id`,
   `tenant_id` (FK), `name`, `slug`, `kind`, `auth_strategy`, `secret_ref`,
   `status`, `extras` (JSONB), `created_by_sub`, `created_at`,
   `updated_at`, `deleted_at`. `kind` / `auth_strategy` / `status` are
@@ -73,6 +73,13 @@ soft-deleted tombstone frees the `name`/`slug` for re-use (the `targets`
 
 ## Control flow
 
+- **Who may write** — create, update and delete need a person with
+  `tenant_admin`, since they set the webhook secret. A service or agent
+  login gets 403 `human_principal_required` before any lookup, body check
+  or Vault write (a runner is stopped earlier with `runner_scope_violation`).
+  The console pages call the REST handlers as plain functions, so they run
+  the person check themselves through `resolve_person_admin_or_403` and
+  refuse all three machine logins the same way.
 - **Create** (`POST /api/v1/event-sources`, tenant_admin) — build the
   row (`tenant_id` and `created_by_sub` from the JWT, never the body);
   `flush()` so a duplicate `name`/`slug` 409s *before* any Vault write;
@@ -160,4 +167,4 @@ columns, keeping the schema to #2880's explicit column set.
 - Initiative #2877 (inbound event ingestion), Task #2880.
 - `docs/codebase/connectors-secret-broker.md` — the custody discipline.
 - `docs/codebase/migrations.md` — the additive-only migration contract.
-- `db/models.py` `Target` / `EventSource`; `api/v1/targets.py` — the mould.
+- `db/models/` `Target` / `EventSource`; `api/v1/targets.py` — the mould.

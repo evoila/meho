@@ -354,7 +354,8 @@ def _linux_packages(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) ->
 
 def _windns(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
     """The PowerShell read of the record set answers with one value."""
-    answer = f'{{"rows": [{{"type": "{params["type"]}", "rdata": "192.0.2.40"}}], "total": 1}}'
+    row = f'{{"type": "{params["type"]}", "rdata": "192.0.2.40"}}'
+    answer = f'{{"ok": true, "rows": [{row}], "total": 1}}'
     _fake_run_command(monkeypatch, WindowsDnsConnector, lambda _cmd: answer)
     return WindowsDnsConnector()
 
@@ -733,6 +734,12 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         {"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"},
     ),
     "k8s.cronjob.run": BuilderCase(_k8s_cronjob, _target("kubernetes"), {}),
+    # The schema example path and patch are not ones the op accepts.
+    "rke2.node.config.update": BuilderCase(
+        _no_connector,
+        _target("rke2"),
+        {"path": "/etc/rancher/rke2/config.yaml", "patch": {"debug": True}, "semantics": "merge"},
+    ),
     "secret.move": BuilderCase(
         _no_connector,
         _target("example"),

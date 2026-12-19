@@ -62,6 +62,10 @@ SIGN_IN_CHECKS: Final[frozenset[str]] = frozenset(
 #: either: a person with the read-only role passes it.
 RIGHTS_CHECKS: Final[frozenset[str]] = frozenset(
     {
+        "meho_backplane.api.v1._person_writes:require_admin_person.<locals>._require_admin_person",
+        "meho_backplane.api.v1.broadcast_overrides:_require_admin_person",
+        "meho_backplane.api.v1.conventions:_require_admin_person",
+        "meho_backplane.api.v1.event_source:_require_admin_person",
         "meho_backplane.api.v1.health:_status_operator",
         "meho_backplane.api.v1.instance_settings:_require_drift_checker",
         "meho_backplane.api.v1.instance_settings:_require_human_settings_admin",
@@ -83,6 +87,7 @@ RIGHTS_CHECKS: Final[frozenset[str]] = frozenset(
         "meho_backplane.first_start:_require_admin_person",
         "meho_backplane.metrics_access:verify_metrics_access",
         "meho_backplane.ui.auth.middleware:require_ui_admin",
+        "meho_backplane.ui.auth.middleware:require_ui_admin_person",
         "meho_backplane.ui.auth.middleware:require_ui_any_role",
         "meho_backplane.ui.auth.middleware:require_ui_call_role",
         "meho_backplane.ui.auth.middleware:require_ui_operator",
@@ -96,6 +101,7 @@ RIGHTS_CHECKS: Final[frozenset[str]] = frozenset(
         "meho_backplane.ui.routes.connectors.high_risk:_admin_or_platform_admin",
         "meho_backplane.ui.routes.connectors.operator:resolve_human_admin_or_403",
         "meho_backplane.ui.routes.connectors.operator:resolve_operator_or_403",
+        "meho_backplane.ui.routes.connectors.operator:resolve_person_admin_or_403",
         "meho_backplane.ui.routes.conventions.operator:resolve_read_context",
         "meho_backplane.ui.routes.conventions.operator:resolve_write_context",
         "meho_backplane.ui.routes.grants:_admin",
@@ -114,8 +120,11 @@ RIGHTS_CHECKS: Final[frozenset[str]] = frozenset(
 #: The checks that refuse an agent or another machine login, by ``module:qualname``.
 HUMAN_CHECKS: Final[frozenset[str]] = frozenset(
     {
+        "meho_backplane.api.v1.agent_principals:_require_person_to_revoke",
+        "meho_backplane.api.v1._person_writes:require_admin_person.<locals>._require_admin_person",
         "meho_backplane.api.v1.approvals:_require_human_approver",
         "meho_backplane.api.v1.runner_principals:_require_person",
+        "meho_backplane.api.v1.runner_principals:_require_person_for_change",
         "meho_backplane.auth.rbac:require_human_principal",
     }
 )
@@ -192,8 +201,6 @@ RIGHTS_IN_HANDLER: Final[frozenset[str]] = frozenset(
         "POST /ui/account/tools/sign-out",
         # The handler asks for the operator or tenant admin role.
         "GET /ui/broadcast/overrides",
-        "POST /ui/broadcast/overrides",
-        "DELETE /ui/broadcast/overrides/{override_id}",
         "GET /ui/memory/tags",
         "POST /ui/memory/preview",
         "GET /ui/memory",
@@ -212,11 +219,6 @@ RIGHTS_IN_HANDLER: Final[frozenset[str]] = frozenset(
         "GET /ui/connectors/registry/{connector_id}/review/waiting-groups",
         "GET /ui/connectors/registry/{connector_id}/review/ungrouped",
         "POST /ui/connectors/registry/{connector_id}/review/confirm-groups",
-        "GET /ui/event-sources/new",
-        "POST /ui/event-sources",
-        "GET /ui/event-sources/{slug}/edit",
-        "POST /ui/event-sources/{slug}/edit",
-        "POST /ui/event-sources/{slug}/delete",
         "GET /ui/audit/sessions/{session_id}/replay",
         "GET /ui/settings",
         # Pages and counts the handler cuts to what the caller may see.
@@ -331,7 +333,11 @@ def test_the_walk_sees_the_routes_of_the_app() -> None:
 
 
 def test_the_human_only_rest_routes_refuse_an_agent() -> None:
-    """The approve, reject and raise-rights routes of the REST API run a human check."""
+    """These REST routes run a human check before the handler.
+
+    The approve, reject and raise-rights routes, the runner and agent
+    revoke, the runner write grant, and the check assignment write.
+    """
     keys = _app_checks()
     for key in (
         "POST /api/v1/approvals/{request_id}/approve",
@@ -339,6 +345,10 @@ def test_the_human_only_rest_routes_refuse_an_agent() -> None:
         "POST /api/v1/approvals/{request_id}/decide",
         "POST /api/v1/agents/grants/elevate",
         "POST /api/v1/service-principals/run-approvals/{run_approval_id}/approve",
+        "DELETE /api/v1/runner-principals/{name}/revoke",
+        "POST /api/v1/runner-principals/{name}/write-allowlist",
+        "DELETE /api/v1/agent-principals/{name}/revoke",
+        "PUT /api/v1/checks/assignment/{runner}",
     ):
         checks = keys[key]
         assert checks is not None and checks & HUMAN_CHECKS, key

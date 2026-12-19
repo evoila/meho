@@ -4,7 +4,7 @@
 
 A **target** is a per-tenant registered endpoint an agent or operator
 can act on: a vCenter, a Kubernetes API server, a Vault, an SSH host.
-Rows live in the `targets` table (`backend/src/meho_backplane/db/models.py`,
+Rows live in the `targets` table (`backend/src/meho_backplane/db/models/tenancy.py`,
 class `Target`); `name` is unique among a tenant's live rows and is the
 identifier every `target` argument resolves by.
 
@@ -69,6 +69,23 @@ and the kind of error, never the sent input (`model_refusal`), because
 the text reaches the answer, the stored result and the audit row. The
 MCP tools add each `validation_errors` entry to the error message. Tests:
 `tests/test_targets_model_refusal_stores_no_value.py`.
+
+`targets.register` checks more before it waits
+(`_register_params_check` in `connectors/targets/ops.py`), so a call
+that would fail after approval is refused at once:
+
+- **Address with no DNS lookup.** An IP address in `host` or `fqdn` that
+  is not public and not on `MEHO_TARGET_SSRF_ALLOWLIST` is refused
+  (`assert_public_destination_without_dns` in `targets/ssrf_guard.py`).
+  An allowlist entry with a port admits only that port. A host name is
+  not looked up here; the approved call screens what it resolves to.
+- **`extras` a product needs.** A Keycloak target needs
+  `extras.managed_realm` as a plain realm name, and a Vault target's
+  `extras.vault_mount` must be a plain mount path. These are the checks
+  `create_target` runs.
+
+Each refusal names the field and the rule, never the sent value. Tests:
+`tests/test_targets_register_checks_before_wait.py`.
 
 `vpn_required` (boolean, default `false`) records that a
 VPN must be up to reach the target. MEHO does not act on it; it is
@@ -224,7 +241,8 @@ list with its reason. `tests/cross/test_target_lookups_use_the_caller_view.py`
 reads every module of the package and fails on a read on no list. A few
 such reads keep only the rows inside the view themselves
 (`rows_in_view`): the Azure subscription set and the Azure inventory read,
-and the certificate pin of an HTTP probe.
+the certificate pin of an HTTP probe, and the Spaces overview and drift
+report.
 
 In tests, a test file that reads targets with no entrance is on one list,
 `tests/_target_view_test_default.py`, and gets the view of the whole
@@ -276,7 +294,7 @@ use it as the target of the call:
 
 | Symbol | Where | Role |
 |---|---|---|
-| `Target` | `db/models.py` | ORM row, including the cached probe `fingerprint`, `extras`, and the per-target `tls_ca_pin` |
+| `Target` | `db/models/tenancy.py` | ORM row, including the cached probe `fingerprint`, `extras`, and the per-target `tls_ca_pin` |
 | `TargetSummary` / `TargetListResponse` | `targets/schemas.py` | REST list row and `{items, next_cursor}` envelope |
 | `project_target_to_summary` | `targets/schemas.py` | the one ORM → `TargetSummary` projection (REST list + resolver diagnostics) |
 | `_list_targets_handler` | `mcp/tools/topology.py` | MCP handler: tenant scope, query, page |
@@ -965,7 +983,7 @@ does not change and does not know the map exists.
 
 | Piece | Where |
 |---|---|
-| Column `targets.secret_field_map` (JSON, nullable, `NULL` = no map) | `db/models.py`, migration `0128` |
+| Column `targets.secret_field_map` (JSON, nullable, `NULL` = no map) | `db/models/tenancy.py`, migration `0128` |
 | `secret_field_map` on `Target`, `TargetSummary`, `TargetCreate`, `TargetUpdate` | `targets/schemas.py` |
 | Applying the map when a secret is read | `connectors/_shared/vault_creds.py` (`secret_field_map_of`, `_apply_secret_field_map`) |
 | PATCH merge rules and the probe check | `targets/secret_field_map.py` |
@@ -1127,6 +1145,22 @@ An agent runs detection on a target with
 `call_operation(connector_id="targets-registry-1.x", op_id="targets.probe",
 params={"name": "<target-name>"})`. So a target the agent registered with
 `targets.register` gets its detected product and version without a person.
+
+- **Risk level `safe`, no approval.** The op declares the effect `read`:
+  it only reads the system, at the address a person approved when the
+  target was registered and with the target's own stored login. What it
+  stores is MEHO's own record of the system's answer, which the next probe
+  replaces. So after a person approved `targets.register`, the probe runs
+  at once, with no second approval. Release 0.50 had it at `caution` with
+  approval on; registration never lowers a stored level, so the first start
+  of a newer release sets that one stored row to `safe`
+  (`operations/targets_probe_upgrade.py`, only when the row holds exactly
+  the values 0.50 wrote and is turned on). Its class is `write` (for the
+  audit row and the feed), and it is declared a safe write
+  (`declare_safe_writes`): a health check never runs it, a satellite runner
+  never takes it as a read, and the role check counts a Reader's call as a
+  change, also after an admin raises its level. The handler refuses a
+  Reader too.
 
 Registration itself does not contact the system: its login is often
 stored only after the target exists. So a new target has no fingerprint,

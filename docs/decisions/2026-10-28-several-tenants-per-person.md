@@ -23,7 +23,7 @@ Code paths without a folder name are under `backend/src/meho_backplane/`.
 - The fields `Operator.tenant_id`, `tenant_role` and `approver` (`backend/src/meho_backplane/auth/operator.py:218-233`) and the self-approval flag of [#3327](https://github.com/evoila/meho/issues/3327) get the values of the **current** tenant's entry. Values of another tenant never apply.
 - So the role checks (`auth/rbac.py:79`, `:183`), the cross-tenant check (`auth/rbac.py:234`), the Vault role choice (`auth/vault.py:264-296`), the Vault path guard (`connectors/vault/tenant_scope.py:150`) and the audit tenant (`middleware.py:443`) all keep working unchanged.
 - **No `meho_tenants` claim in the token: today's path, exactly** (`auth/jwt.py:1383-1470`).
-- **One role group per tenant.** Two entries for the same tenant: MEHO refuses the login (`401 multiple_role_groups`, the same answer as today, `auth/jwt.py:846`). Two groups of two different tenants are fine.
+- **One role group per tenant.** Two entries for the same tenant: MEHO refuses the login (`401 multiple_role_groups`, the same answer as today, `auth/jwt.py:846`). A bad entry that starts with the UUID of a listed tenant counts as a second group of that tenant. Two groups of two different tenants are fine.
 
 Other ways, and why not:
 

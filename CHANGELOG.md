@@ -94,6 +94,341 @@ connector-related release-notes line.
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-19
+
+**Approve with a passkey on the approvals page, standing grants with an
+explicit target list, and many access gaps closed.** A person can add
+approval passkeys on the account page and touch one right on the approvals
+page. A standing grant for a service login now names its targets one by
+one; grants with a target product or name pattern end at the upgrade.
+Install form 2 (the Linux server) gets `meho-host keycloak-console on` and
+`off`. This release also closes many access gaps: many setup steps now need
+a person, an MCP session id works only for its own login, a gcloud target
+acts only as a service account its tenant may use, and connector values can
+no longer reach another endpoint or object. The appliance update keeps
+apt's log files at `0640`, so the appliance image can be published again.
+**Action needed on upgrade** — see "Breaking changes", the gcloud and
+stored-import bullets under "Security", and the upgrade table in
+`docs/deploying.md` (10 rows). Three new database migrations: `0212`
+(approval passkeys), `0213` (sign-in flows shared by all replicas) and
+`0214` (ends grants with a target product or name pattern). Connector kit
+1.19.
+
+### Breaking changes
+- **A standing grant names an explicit list of targets:** create takes
+  `target_ids` (at most 50) and makes one grant per target; the answer is
+  the list of grants. `target_id`, `target_product` and
+  `target_name_pattern` are refused with 422, and the CLI's
+  `--target-product` and `--target-name-pattern` are gone (repeat
+  `--target`). A call on a target that is not on the list waits for a
+  person. Migration `0214` ends every live grant with a target product or
+  name pattern. List those grants before the upgrade and make them again
+  after it (#8354).
+- **The network rules of the built-in OpenBao and Keycloak are on:** only
+  MEHO's own pods reach OpenBao, and only MEHO's pods and the ingress
+  controller's namespace reach Keycloak. Check that
+  `networkPolicy.ingressControllerNamespace` names your ingress controller's
+  namespace, or logins stop with 504 (#8311).
+
+### Added
+- **Approval passkeys on the account page:** a person can add a passkey
+  (Touch ID, Windows Hello, a phone or a security key), see their passkeys
+  with name, added date and last use, and remove one. MEHO stores only the
+  public part. Adding a passkey needs user verification, a challenge works
+  once and for 5 minutes, and a passkey id that MEHO already has is refused.
+  Adding and removing write `passkey.register` and `passkey.revoke` audit
+  rows. `BACKPLANE_URL` must be `https` (plain `http` only on `localhost`),
+  else these pages answer 503. Migration `0212` adds the tables
+  `webauthn_credentials` and `webauthn_challenges`. New dependency
+  `webauthn` 3.0.1 (#8260).
+- **Approve with a passkey right on the approvals page:** a person who
+  added a passkey clicks "Touch to approve" and touches it on the same
+  page, with no trip to the sign-in page. The touch is bound to that one
+  request, person and card, works once, and ends after 5 minutes (#8309).
+- **Sign-in flows work on installs with several replicas:** an unfinished
+  console sign-in or passkey touch is kept, encrypted, in the new table
+  `ui_pending_flows` (migration `0213`), so any replica can finish it. Before,
+  it lived in one process and the sign-in could loop (#8363).
+- **Connector guides are read and checked:** how-to pages for agents in
+  `connectors/<name>/guides/*.md` are loaded and checked at start (front
+  block, version range, no secret). Agents do not see them yet (#8341).
+- **Shared check for values in vendor URL paths:** connector code can use
+  `vendor_segment` and `vendor_path` to refuse `.`, `..`, `/`, `%`,
+  control characters and other values that would change the path (#8286).
+- **Keycloak console on the Linux server:** `sudo meho-host keycloak-console
+  on` opens the Keycloak admin console on the MEHO address, where an admin
+  adds people, connects an AD or LDAP directory and puts people in groups.
+  It writes the console admin's login to
+  `/var/lib/meho/console-admin-password` (root only). `off` closes the
+  console and deletes that file. `meho-host check` warns while the console
+  is open, and an update keeps the console open or closed (#8242).
+- **Kubernetes policy bundle:** `deploy/k8s-policies/` has ready-made
+  policies to apply next to MEHO; they are not part of the Helm chart. A
+  Kyverno (1.17 or later) or Sigstore Policy Controller policy lets a pod
+  run `ghcr.io/evoila/meho` only when the image is signed by MEHO's release
+  workflow for a release tag (#8250).
+
+### Changed
+- **The review drawer shows the risk level and approval read-only:** each
+  operation row shows its risk level and approval setting as badges and
+  links to `/ui/policy`, the one place that sets them. The risk-level
+  select, the approval switch and the reason box are gone. The REST, CLI and
+  MCP edit paths are not changed yet (#8285).
+- **Last leftovers of the old policy switches and sandbox mode removed:**
+  the policy import no longer refuses a `routing` entry because of who it
+  asks (`routing` is stored as data and decides nothing). The migration run
+  (`python -m meho_backplane.db.migrate`, used by the chart's migration Job)
+  now checks for removed settings before it opens the database, so an
+  install that would not start is not migrated first (#8263).
+- **`targets.probe` is `safe` again:** an agent probes a target a person
+  approved at registration at once, with no second approval. A Reader is
+  still refused. The first start sets the stored row to `safe` unless a
+  person changed it (#8365).
+- **An approval card shows a PEM certificate as a summary:** for each
+  certificate it shows the subject, issuer, dates, names, CA flag and
+  SHA-256 fingerprint, not raw PEM text that a person cannot check by eye.
+  Text that is not only readable certificates shows `readable: false` and a
+  reason, never the text (#8370).
+- **The old one-shot script for GitHub write-op approval is removed:** the
+  GitHub connector guide's `edit-op` step does the same (#8332).
+- **Large files split, with no change in behavior:** `db/models.py` becomes
+  one module per domain, the old `execute()` body of 28 connectors is shared,
+  and parts of the dispatcher, the approval queue and the topology query
+  move to their own files (#8342, #8347, #8351, #8353, #8356, #8366).
+
+### Fixed
+- **Appliance update keeps apt's log files at `0640`:** every apt run sets
+  `/var/log/apt/history.log` and `eipp.log.xz` back to `0644`, so after an
+  in-place update the CIS rule for `/var/log` failed and the release test
+  stopped. The update now sets every plain file in `/var/log/apt` to at most
+  `0640` after its last apt run. The last published appliance image was
+  v0.50.1 (#8255).
+- **bind9 delete previews read the zone file with sudo:** `bind9.record.delete`
+  with a valid preview was always refused with `blast_radius_required`,
+  because the preview read the zone file without sudo. The previews now read
+  it the way the delete does, and a preview that fails names the cause
+  (#8253).
+- **`meho approvals approve` of a request that is no longer pending stops
+  at once:** the command names the status and stops before it opens the
+  browser sign-in. The exit code and `--json` error stay the same (#8256).
+- **An expired sign-in or touch link shows a page with a way back:** a page
+  load that hits `authorization_state_expired` or `authorization_failed`
+  now gets a console page that says nothing was approved, with **Sign in
+  again** and **Back to Approvals** buttons, not raw JSON. Scripts keep the
+  JSON answer (#8259).
+- **The review drawer says each warning once:** a group that cannot be
+  confirmed in one step shows a short badge, one banner explains the
+  badges, a "Confirm as suggested" button that MEHO would refuse is shown
+  turned off with the reason, and the counts in the header and groups add
+  up (#8251).
+- **A SQLite connection closes its open cursors when it closes:** a
+  cancelled background loop could leave a cursor open and a later start
+  failed with `database is locked`. PostgreSQL is not changed (#8291).
+- **`helm upgrade --no-hooks` changes the settings:** the pod now reads the
+  new ConfigMap `<release>-settings`, a normal release object.
+  `<release>-config` stays as a hook for the migration Job (#8360).
+- **A typed connector's own headers may replace a sign-in header again:**
+  a change earlier in this release (#8305) stopped typed connectors from
+  sending their own session token or `Accept` header (#8355).
+- **`prometheus` fails on a 200 answer that is not a success envelope:** an
+  empty or broken answer gave `0` targets down, so a check could pass on it
+  (#8348).
+- **`postgres.activity` and `postgres.settings` say when the list is
+  partial:** with `complete: false`, `hidden_sessions` and `missing` (#8362).
+- **Vault list operations fail on a missing mount or a broken answer:** a
+  typo in the mount name no longer looks like an empty list (#8295).
+- **The `windns.record.remove` preview refuses when it cannot read the
+  records:** it showed "0 records affected" for a read that failed (#8321).
+- **`targets.register` refuses at once a call that would fail after
+  approval:** a non-public IP address not on the allowlist, or bad Keycloak
+  or Vault settings in `extras` (#8364).
+- **The console version badge shows the running release:** not the chart's
+  placeholder version (#8359).
+
+### Security
+- **Connector values can no longer reach another endpoint or object:** a
+  sweep of every connector that builds a command, script, query or URL path
+  fixed five findings. A `.` path value (or `%2e`) is refused, so it cannot
+  drop a path part. A Kubernetes API path with an encoded `/` or a `.`/`..`
+  part is refused before it is sent, so a safe read cannot reach the node
+  proxy. Windows service writes and the six Hyper-V writes refuse `*`, `?`,
+  `[` and `]` in names, so one call cannot act on every service, VM or
+  checkpoint. A `linux-ssh` unit name cannot start with `-` (#8277).
+- **The read scope of a service login holds under a standing grant or run
+  approval:** a read on a target outside the scope is refused with
+  `read_scope_denied`, also when a grant or run approval covers the call,
+  and the cover is not used. A change under a cover keeps the cover's rules
+  (#8261).
+- **An MCP session id works only for its own login:** MEHO now gives out a
+  signed session id. A request with another login's or another tenant's id,
+  or an id MEHO never gave out, gets HTTP 404 before anything runs, so no
+  call shows up in another person's audit replay. Ids given out before the
+  upgrade get one 404 and the client starts a new session (#8270).
+- **Only a person may set up agent definitions and triggers:** creating,
+  editing or deleting an agent definition and creating or cancelling a
+  scheduled trigger now need a person, on REST, MCP and the console. Before,
+  a service login with `tenant_admin` could make a definition that names
+  another agent's login and start runs with that agent's grants (#8268).
+- **Only a person can pair or unpair an add-on:** a service or agent login
+  with `tenant_admin` gets 403 `human_principal_required` before Keycloak or
+  the database is touched (#8265).
+- **Only a person can give a runner a write capability:**
+  `POST /api/v1/runner-principals/{name}/write-allowlist` refused only by
+  role, so a service login with `tenant_admin` could add the grant. It now
+  answers 403 `human_principal_required` to a service, agent or runner login
+  (#8279).
+- **The output of a scheduled or event agent run is for people and the agent
+  itself:** another agent, service or runner login in the tenant sees the
+  run's state and token use, but no output or error (#8267).
+- **A person-only approval card keeps its `blast_radius` block from an agent
+  session:** when the card's switch is off, an agent, service or runner
+  login reads no `blast_radius` block on MCP or REST. A person still reads
+  the whole card (#8274).
+- **A switched-off operation stays off only in its own copy:** a person's
+  switch-off or switch-on of one operation in one tenant no longer changes
+  the same operation in another tenant, or the built-in copy (#8298).
+- **The Claude Code plugin keeps its reminder marker in a private folder:**
+  the folder was shared with a fixed name in `/tmp`, so another user on the
+  host could make it first. It is now per user, mode `0700`, and checked
+  before use (#8314).
+- **Console sign-out needs a POST with its CSRF token:** a link or image on
+  another site could sign a person out with `GET /ui/auth/logout`. That
+  address now shows a "Sign out" page, and its button sends the POST, so
+  signing out takes two clicks (#8271).
+- **`/metrics` and the `/ready` features stay closed with no metrics
+  token:** with an empty `METRICS_AUTH_TOKEN`, `/metrics` answers 401 and
+  `/ready` leaves out its `features` block. `METRICS_ALLOW_UNAUTHENTICATED`
+  opens both again. The Helm chart behaves as before: with
+  `metricsAuth.enabled: false` it sets that setting for you (#8266).
+- **`keycloak.authflow.ensure_approval_flow` refuses MEHO's own sign-in
+  clients:** like `keycloak.client.update`, it refuses with
+  `meho_own_client`, before approval and again when the approved call runs,
+  so it cannot lock people out of MEHO (#8269).
+- **Windows service operations take one exact name:** `winsrv.service.get`,
+  `start`, `stop` and `restart` refuse an empty or too long name, a
+  wildcard, and control or format characters, before any command reaches
+  the host (#8293).
+- **A gcloud target acts only as a service account its tenant may use:**
+  all tenants share the server's Google identity, so one tenant could name
+  another tenant's service account. **Action needed if you use gcloud
+  targets:** set `GCLOUD_IMPERSONATION_BY_TENANT` (`<tenant-uuid>=<email>`
+  pairs); while it is empty, every gcloud call is refused. List calls stop
+  after 100 pages (#8368).
+- **A stored import runs only when its import ran the catalog's rules for
+  its label:** rows an older release stored without those rules ran at a
+  weaker level. They are now refused with `unknown_version_label` or
+  `rules_not_applied`. Import the API file again (see the upgrade table)
+  (#8369).
+- **Only a person may change connectors:** import, switch on or off, edit,
+  delete, and tenant settings of operations (#8301).
+- **Only a person may revoke a runner or agent, grant runner writes, or set
+  check assignments** (#8299).
+- **Only a person may write conventions, event sources and broadcast
+  overrides**, on REST, MCP and the console (#8316).
+- **Only a person may author sensors, dashboards and runbooks**, and a
+  runbook run page shows the run only to its assignee or a tenant admin
+  (#8315).
+- **Knowledge writes and reads are tighter:** machine logins cannot change
+  knowledge, the ingest folder is per tenant, YAML aliases and deep nesting
+  are refused, and corpus answers have a size limit (#8335).
+- **A preview hash names the target and the request headers:** a preview of
+  one target no longer matches a `destructive` call on another (#8307).
+- **Secret handoff binds both steps to what the approver saw:** an export
+  from Keycloak needs an admin, and the import card names the exact store
+  target (#8320).
+- **Approval reads keep to the MCP tool profile, and retrieve and sensor
+  reads wrap target text as untrusted** (#8367).
+- **Hosted agent runs check revoked logins, service logins and the
+  parent's limits:** a revoked agent login stops its runs, a service login
+  runs only its own definition, and a child stays inside its parent's
+  limits (#8319).
+- **A block of an agent also stops a hosted run that a person started**
+  (#8302).
+- **Discover and topology refresh check agent grants and the read scope
+  first** (#8300).
+- **The spaces overview shows only targets in the caller's view**, and the
+  reflex and replay reads have a time and size limit (#8317).
+- **Header parameters cannot replace sign-in headers:** at import and at
+  the call. Imports also limit stacked encodings, YAML text and `$ref`
+  copies (#8305).
+- **Path walking is refused in `argocd` names and in `prometheus.get` and
+  `tempo.get`:** also encoded forms. Argo CD client keys stay out of traces
+  (#8323, #8339).
+- **RKE2 and Kubernetes keep secrets out of YAML errors and the command
+  line**, and `k8s.logs` has a limit (#8327).
+- **Two targets with other field maps no longer share a sign-in:** and
+  every typed send reads the answer with the size cap (#8322).
+- **The Linux server closes the cloud metadata range to MEHO:** Tetragon
+  watches every MEHO Job, and the support bundle leaves out private keys
+  (#8312).
+- **Pull request image builds get no write rights**, and the Desktop bundle
+  build tools are pinned (#8310).
+- **The signature of a remote-write item covers the handler, command,
+  runner, target connection and risk level** (#8296).
+- **MCP wraps knowledge and memory metadata and docs titles as untrusted
+  text** (#8318).
+- **Error texts leave out more of a vendor answer that can hold a secret:**
+  Hetzner Robot, GitHub App token errors, and the `input` of a secret field
+  in a validation error (#8346).
+- **The CLI shows terminal escapes in server text as visible text** (#8337).
+- **One approvals list call returns at most 500 requests:** the header
+  `X-Meho-More-Results: true` says when there are more (#8313).
+- **The plugin's login code closes two CodeQL alerts:** a stale sign-in
+  lock is taken over through one open file, and a login renewal reads at
+  most 64 KB and saves only the OAuth token fields (#8252).
+
+### Connector kit
+- Connector kit 1.19 (it was 1.18 in 0.51.1). New
+  `kit.require_authenticated_tls(target)`: a connector runs it before it
+  reads a credential from Vault. It refuses plain HTTP, a target with the
+  certificate check off, and a bad host, port or CA pin with
+  `InsecureTransportError`. There is no switch to turn it off (#8280).
+
+### CI and tests
+- MEHO's own Semgrep rules in `.semgrep/rules/` fail the required check on
+  shell commands, unquoted values in SSH and PowerShell, built SQL text,
+  `verify=False` and routes with no sign-in (#8247).
+- Semgrep runs with two workers and at most 2500 MiB, so the scan stops
+  crashing on shared runners (#8284).
+- CI fails a GA tag (v1.0.0 and later) while the advisory ledger has an
+  undecided vulnerability row; it also checks that every `### Security`
+  heading has a ledger row (#8273).
+- A nightly fuzz run sends made-up input to the parsers and to all routes of
+  the API (#8257).
+- Fuzz tests on every CI run for PowerShell quoting, path parameters, the
+  target address guard and secret hiding (#8248).
+- Cross-tests check that every route signs in and checks rights, that
+  secret-hiding exceptions are listed, and that connector caches follow the
+  safety rules (#8249).
+- A cross-test checks that every waiting credential read or write needs its
+  own approval and has a preview (#8288).
+- Tests check that made-up secrets stay out of stored results,
+  `result_query` and background runs (#8278).
+- A block in another tenant stops an approved run only when it holds in the
+  run's tenant (#8258).
+- A stop of the app during the policy shadow clean-up ends in time (#8276).
+- A live check probes a release candidate's install from the network:
+  ports, TLS, headers, cookies, CSRF, locked routes and rights (#8272).
+- An offline helper for security bug hunts keeps only findings whose test
+  fails (#8246).
+- The enrollment limit tests set the clock, so a new minute cannot reset the
+  count (#8294).
+- The policy plan tests get 15 minutes, and their fake server stops faster
+  (#8264).
+- The dependency scan drops findings that `.vex.json` marks as not
+  affecting MEHO, and prints a patch plan and a base image comparison
+  (#8350).
+- Semgrep rules for values in connector URL paths, page sizes with no
+  maximum, and unbounded YAML reads (#8343).
+
+### Documentation
+- **Hardening guide for security teams:** a new page under Install &
+  operate covers the five choices that decide how safe an install is:
+  install form, unseal key, read-only agents on day one, a narrow
+  private-address list, and one install per customer (#8245).
+- **The authentik guide signs a person out for real and turns on MFA:**
+  four steps that did not work in a lab run are fixed (#8234).
+
 ## [0.51.1] - 2026-12-17
 
 **Patch a Linux host from MEHO, and clearer Kubernetes errors.** Four new

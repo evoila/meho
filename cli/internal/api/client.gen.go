@@ -3018,17 +3018,15 @@ type BodyCreateUiEventSourcesPost struct {
 
 // BodyCreateUiGrantsCreatePost defines model for Body__create_ui_grants_create_post.
 type BodyCreateUiGrantsCreatePost struct {
-	ConnectorId       *string `json:"connector_id,omitempty"`
-	ExpiresAt         *string `json:"expires_at"`
-	Kind              *string `json:"kind,omitempty"`
-	Op                *string `json:"op,omitempty"`
-	PrincipalSub      *string `json:"principal_sub,omitempty"`
-	Reason            *string `json:"reason"`
-	TargetId          *string `json:"target_id"`
-	TargetNamePattern *string `json:"target_name_pattern"`
-	TargetProduct     *string `json:"target_product"`
-	TargetScope       *string `json:"target_scope"`
-	Verdict           *string `json:"verdict,omitempty"`
+	ConnectorId  *string `json:"connector_id,omitempty"`
+	ExpiresAt    *string `json:"expires_at"`
+	Kind         *string `json:"kind,omitempty"`
+	Op           *string `json:"op,omitempty"`
+	PrincipalSub *string `json:"principal_sub,omitempty"`
+	Reason       *string `json:"reason"`
+	TargetIds    *string `json:"target_ids"`
+	TargetScope  *string `json:"target_scope"`
+	Verdict      *string `json:"verdict,omitempty"`
 }
 
 // BodyEditUiEventSourcesSlugEditPost defines model for Body__edit_ui_event_sources__slug__edit_post.
@@ -3959,103 +3957,22 @@ type BodyUiConventionsCreateSubmitUiConventionsCreatePost struct {
 	Body     string `json:"body"`
 	Kind     string `json:"kind"`
 	Priority *int   `json:"priority,omitempty"`
-
-	// SessionCtx Per-request session identity exposed on ``request.state``.
-	//
-	// Frozen so a route handler that stashes the context on a logger
-	// or forwards it to a service layer cannot accidentally mutate
-	// fields downstream. The shape mirrors :class:`Operator` for the
-	// fields T5 (#866) needs to render an authenticated page header;
-	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
-	// the session-cookie path does not load them today (the encrypted
-	// row carries only the access token, not the decoded claims).
-	//
-	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
-	// from a same-request lookup against the ``tenant`` table (keyed on
-	// :attr:`tenant_id`). The fields are surfaced into every UI template
-	// by the chassis context processor so the page header's tenant chip
-	// renders the operator-readable name without each route having to
-	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
-	// tenant row was deleted between session-creation and the request
-	// (an ops anomaly; the operator still authenticates fine, the chip
-	// just falls back to the tenant UUID).
-	//
-	// ``tenant_id`` is the session's current tenant (#5240).
-	// ``tenant_chosen`` is ``False`` while a person with several tenants
-	// has not picked one; the middleware then lets the request reach only
-	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
-	// a switch.
-	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
-	Slug       string            `json:"slug"`
-	Title      string            `json:"title"`
+	Slug     string `json:"slug"`
+	Title    string `json:"title"`
 }
 
 // BodyUiConventionsPatchUiConventionsSlugPatch defines model for Body_ui_conventions_patch_ui_conventions__slug__patch.
 type BodyUiConventionsPatchUiConventionsSlugPatch struct {
 	Body     string `json:"body"`
 	Priority int    `json:"priority"`
-
-	// SessionCtx Per-request session identity exposed on ``request.state``.
-	//
-	// Frozen so a route handler that stashes the context on a logger
-	// or forwards it to a service layer cannot accidentally mutate
-	// fields downstream. The shape mirrors :class:`Operator` for the
-	// fields T5 (#866) needs to render an authenticated page header;
-	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
-	// the session-cookie path does not load them today (the encrypted
-	// row carries only the access token, not the decoded claims).
-	//
-	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
-	// from a same-request lookup against the ``tenant`` table (keyed on
-	// :attr:`tenant_id`). The fields are surfaced into every UI template
-	// by the chassis context processor so the page header's tenant chip
-	// renders the operator-readable name without each route having to
-	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
-	// tenant row was deleted between session-creation and the request
-	// (an ops anomaly; the operator still authenticates fine, the chip
-	// just falls back to the tenant UUID).
-	//
-	// ``tenant_id`` is the session's current tenant (#5240).
-	// ``tenant_chosen`` is ``False`` while a person with several tenants
-	// has not picked one; the middleware then lets the request reach only
-	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
-	// a switch.
-	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
-	Title      string            `json:"title"`
+	Title    string `json:"title"`
 }
 
 // BodyUiConventionsPreviewUiConventionsPreviewPost defines model for Body_ui_conventions_preview_ui_conventions_preview_post.
 type BodyUiConventionsPreviewUiConventionsPreviewPost struct {
-	Body *string `json:"body,omitempty"`
-	Kind *string `json:"kind,omitempty"`
-
-	// SessionCtx Per-request session identity exposed on ``request.state``.
-	//
-	// Frozen so a route handler that stashes the context on a logger
-	// or forwards it to a service layer cannot accidentally mutate
-	// fields downstream. The shape mirrors :class:`Operator` for the
-	// fields T5 (#866) needs to render an authenticated page header;
-	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
-	// the session-cookie path does not load them today (the encrypted
-	// row carries only the access token, not the decoded claims).
-	//
-	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
-	// from a same-request lookup against the ``tenant`` table (keyed on
-	// :attr:`tenant_id`). The fields are surfaced into every UI template
-	// by the chassis context processor so the page header's tenant chip
-	// renders the operator-readable name without each route having to
-	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
-	// tenant row was deleted between session-creation and the request
-	// (an ops anomaly; the operator still authenticates fine, the chip
-	// just falls back to the tenant UUID).
-	//
-	// ``tenant_id`` is the session's current tenant (#5240).
-	// ``tenant_chosen`` is ``False`` while a person with several tenants
-	// has not picked one; the middleware then lets the request reach only
-	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
-	// a switch.
-	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
-	Title      *string           `json:"title,omitempty"`
+	Body  *string `json:"body,omitempty"`
+	Kind  *string `json:"kind,omitempty"`
+	Title *string `json:"title,omitempty"`
 }
 
 // BodyUiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPost defines model for Body_ui_corpus_chunk_read_ui_corpus_chunks__collection_key___chunk_id__post.
@@ -11019,15 +10936,13 @@ type RunnerResultBatch struct {
 // depth), the principal context, and the resolved target descriptor
 // (“None“ for targetless synthetic ops such as “net.*“).
 //
-// Remote-write signing (#3189): a “caution“ / “remote-write“ item
-// additionally carries the centre's Ed25519 “signature“ over its
-// canonical payload and the “expires_at“ freshness bound the signature
-// covers, both verified in
+// Signing (#3189): an item delivered as a gateway command, at every tier,
+// carries the centre's Ed25519 “signature“ over its canonical payload and
+// the “expires_at“ freshness bound the signature covers, both verified in
 // :func:`~meho_backplane.runner.executor._screen_item` before execution.
-// Both are “None“ for a “safe“ read item (the recurring assignment
-// path materialises only “safe“ ops and never signs them) -- signing is
-// a write-tier property, so their absence on a “safe“ item is correct,
-// not a missing field.
+// Both are “None“ on a recurring assignment item (the materialiser builds
+// the assignment from “safe“ ops only and does not sign it), so their
+// absence there is correct, not a missing field.
 //
 // Connector packages (#5038): “package_set“ is the digest of the
 // connector package set the item needs
@@ -11982,24 +11897,14 @@ type SensorUpdateStatus string
 
 // ServiceGrantCreate Body for creating a standing scoped auto-approval grant.
 //
-// “extra="forbid"“ rejects unknown fields with 422. “op_id“ and
-// “connector_id“ name one exact operation on one exact connector, with
-// deliberately **no wildcards**. The target scope is one of three shapes:
-//
-//   - a concrete “target_id“ (the op on exactly that target),
-//   - a **selector** — “target_product“ and/or “target_name_pattern“
-//     (#3349) — matching any dispatch whose target fingerprint satisfies it
-//     (“product“ exact + “name“ “fnmatch“ glob), so an operator can
-//     authorise an op on targets that **do not yet exist** (a blueprint that
-//     registers its own appliances mid-run), or
-//   - neither — a targetless / tenant-wide op (“target_id IS NULL“ with no
-//     selector).
-//
-// A selector and a concrete “target_id“ are mutually exclusive: the
-// selector stands **in place of** a concrete target. The service layer
-// refuses delete-shaped ops regardless of the target scope (a grant is the
-// floor of what runs unattended, not a bypass of a modeled destructive
-// gate).
+// “extra="forbid"“ rejects unknown fields with 422, so the removed
+// “target_id“, “target_product“ and “target_name_pattern“ fields
+// are refused too. “op_id“ and “connector_id“ name one exact operation
+// on one exact connector, with deliberately **no wildcards**.
+// “target_ids“ is an explicit list of target ids. MEHO checks each
+// target by itself and stores one grant per target, so a call is covered
+// only on a target the list names. An empty list makes one grant for an
+// op that has no target; it never means "any target".
 type ServiceGrantCreate struct {
 	// ConnectorId Exact '<impl_id>-<version>' connector id, e.g. 'gh-rest-3'.
 	ConnectorId string `json:"connector_id"`
@@ -12016,17 +11921,11 @@ type ServiceGrantCreate struct {
 	// Reason Operator's upfront justification (creating the grant is the review).
 	Reason string `json:"reason"`
 
-	// TargetId Target UUID the grant is scoped to, or null for a targetless op or a selector grant. Mutually exclusive with target_product / target_name_pattern.
-	TargetId *openapi_types.UUID `json:"target_id"`
-
-	// TargetNamePattern Target selector (#3349): match any dispatch whose target name matches this fnmatch glob (e.g. 'esx-site*'). Requires target_id to be null. This glob is the explicit any-target request — it is never implied by a null target_id.
-	TargetNamePattern *string `json:"target_name_pattern"`
-
-	// TargetProduct Target selector (#3349): match any dispatch whose target product equals this exact value (e.g. 'gh'). Requires target_id to be null.
-	TargetProduct *string `json:"target_product"`
+	// TargetIds The ids of the targets the grant covers, each named on its own. MEHO stores one grant per target. An empty list makes one grant for an op that has no target; it never means any target.
+	TargetIds *[]openapi_types.UUID `json:"target_ids,omitempty"`
 }
 
-// ServiceGrantListResponse Response envelope for “GET /api/v1/service-principals/grants“.
+// ServiceGrantListResponse Response envelope for “GET“ and “POST /api/v1/service-principals/grants“.
 type ServiceGrantListResponse struct {
 	Grants []ServiceGrantRead `json:"grants"`
 }
@@ -12059,8 +11958,6 @@ type ServiceGrantRead struct {
 	RevokedBySub      *string             `json:"revoked_by_sub"`
 	RevokedReason     *string             `json:"revoked_reason"`
 	TargetId          *openapi_types.UUID `json:"target_id"`
-	TargetNamePattern *string             `json:"target_name_pattern"`
-	TargetProduct     *string             `json:"target_product"`
 	TenantId          openapi_types.UUID  `json:"tenant_id"`
 }
 
@@ -14209,7 +14106,7 @@ type ListApprovalsApiV1ApprovalsGetParams struct {
 	// WorkRef Filter by external change-ticket reference, e.g. 'gh:evoila/meho#1' — the requests authorised by change ticket X (work_ref I2-T1 #1659). Omit for no work_ref filter. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused.
 	WorkRef *string `form:"work_ref,omitempty" json:"work_ref,omitempty"`
 
-	// Limit Return at most this many requests (1..500). Omit for no limit.
+	// Limit Return at most this many requests (1..500). Omitted means 500. When more match, the X-Meho-More-Results header is 'true'.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 
 	// Offset Skip this many requests first, in the chosen order. Defaults to 0.
@@ -14516,6 +14413,11 @@ type GetTargetFormApiV1ConnectorsTargetFormGetParams struct {
 
 // DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams defines parameters for DeleteEndpointApiV1ConnectorsConnectorIdDelete.
 type DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams defines parameters for GetConnectorEndpointApiV1ConnectorsConnectorIdGet.
+type GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -16597,26 +16499,14 @@ type UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody = UISessionCont
 // UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody defines body for UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost for application/x-www-form-urlencoded ContentType.
 type UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody = BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost
 
-// UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody defines body for UiConventionsCreateModalUiConventionsCreateGet for application/json ContentType.
-type UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody = UISessionContext
-
 // UiConventionsCreateSubmitUiConventionsCreatePostFormdataRequestBody defines body for UiConventionsCreateSubmitUiConventionsCreatePost for application/x-www-form-urlencoded ContentType.
 type UiConventionsCreateSubmitUiConventionsCreatePostFormdataRequestBody = BodyUiConventionsCreateSubmitUiConventionsCreatePost
 
 // UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody defines body for UiConventionsPreviewUiConventionsPreviewPost for application/x-www-form-urlencoded ContentType.
 type UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody = BodyUiConventionsPreviewUiConventionsPreviewPost
 
-// UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody defines body for UiConventionsDeleteUiConventionsSlugDelete for application/json ContentType.
-type UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody = UISessionContext
-
 // UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody defines body for UiConventionsPatchUiConventionsSlugPatch for application/x-www-form-urlencoded ContentType.
 type UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody = BodyUiConventionsPatchUiConventionsSlugPatch
-
-// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody defines body for UiConventionsDeleteConfirmUiConventionsSlugDeleteGet for application/json ContentType.
-type UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody = UISessionContext
-
-// UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody defines body for UiConventionsEditModalUiConventionsSlugEditGet for application/json ContentType.
-type UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody = UISessionContext
 
 // UiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPostFormdataRequestBody defines body for UiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPost for application/x-www-form-urlencoded ContentType.
 type UiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPostFormdataRequestBody = BodyUiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPost
@@ -19233,6 +19123,9 @@ type ClientInterface interface {
 	// DeleteEndpointApiV1ConnectorsConnectorIdDelete request
 	DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetConnectorEndpointApiV1ConnectorsConnectorIdGet request
+	GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody request with any body
 	ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -20337,10 +20230,8 @@ type ClientInterface interface {
 	// UiConventionsListUiConventionsGet request
 	UiConventionsListUiConventionsGet(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConventionsCreateModalUiConventionsCreateGetWithBody request with any body
-	UiConventionsCreateModalUiConventionsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsCreateModalUiConventionsCreateGet request
+	UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsCreateSubmitUiConventionsCreatePostWithBody request with any body
 	UiConventionsCreateSubmitUiConventionsCreatePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20352,10 +20243,8 @@ type ClientInterface interface {
 
 	UiConventionsPreviewUiConventionsPreviewPostWithFormdataBody(ctx context.Context, body UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConventionsDeleteUiConventionsSlugDeleteWithBody request with any body
-	UiConventionsDeleteUiConventionsSlugDeleteWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsDeleteUiConventionsSlugDelete request
+	UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsDetailUiConventionsSlugGet request
 	UiConventionsDetailUiConventionsSlugGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20365,15 +20254,11 @@ type ClientInterface interface {
 
 	UiConventionsPatchUiConventionsSlugPatchWithFormdataBody(ctx context.Context, slug string, body UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody request with any body
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGet request
+	UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UiConventionsEditModalUiConventionsSlugEditGetWithBody request with any body
-	UiConventionsEditModalUiConventionsSlugEditGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsEditModalUiConventionsSlugEditGet request
+	UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsHistoryUiConventionsSlugHistoryGet request
 	UiConventionsHistoryUiConventionsSlugHistoryGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -22185,6 +22070,18 @@ func (c *Client) GetTargetFormApiV1ConnectorsTargetFormGet(ctx context.Context, 
 
 func (c *Client) DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(c.Server, connectorId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest(c.Server, connectorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -27127,20 +27024,8 @@ func (c *Client) UiConventionsListUiConventionsGet(ctx context.Context, params *
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsCreateModalUiConventionsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsCreateModalUiConventionsCreateGetRequest(c.Server, body)
+func (c *Client) UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsCreateModalUiConventionsCreateGetRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -27199,20 +27084,8 @@ func (c *Client) UiConventionsPreviewUiConventionsPreviewPostWithFormdataBody(ct
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsDeleteUiConventionsSlugDeleteWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(c.Server, slug, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteUiConventionsSlugDeleteRequest(c.Server, slug, body)
+func (c *Client) UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsDeleteUiConventionsSlugDeleteRequest(c.Server, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -27259,8 +27132,8 @@ func (c *Client) UiConventionsPatchUiConventionsSlugPatchWithFormdataBody(ctx co
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(c.Server, slug, contentType, body)
+func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(c.Server, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -27271,32 +27144,8 @@ func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ct
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(c.Server, slug, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsEditModalUiConventionsSlugEditGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(c.Server, slug, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsEditModalUiConventionsSlugEditGetRequest(c.Server, slug, body)
+func (c *Client) UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsEditModalUiConventionsSlugEditGetRequest(c.Server, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -34959,6 +34808,55 @@ func NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(server string, con
 	}
 
 	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest generates requests for GetConnectorEndpointApiV1ConnectorsConnectorIdGet
+func NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest(server string, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -52231,19 +52129,8 @@ func NewUiConventionsListUiConventionsGetRequest(server string, params *UiConven
 	return req, nil
 }
 
-// NewUiConventionsCreateModalUiConventionsCreateGetRequest calls the generic UiConventionsCreateModalUiConventionsCreateGet builder with application/json body
-func NewUiConventionsCreateModalUiConventionsCreateGetRequest(server string, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(server, "application/json", bodyReader)
-}
-
-// NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody generates requests for UiConventionsCreateModalUiConventionsCreateGet with any type of body
-func NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsCreateModalUiConventionsCreateGetRequest generates requests for UiConventionsCreateModalUiConventionsCreateGet
+func NewUiConventionsCreateModalUiConventionsCreateGetRequest(server string) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -52261,12 +52148,10 @@ func NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(server str
 		return nil, err
 	}
 
-	req, err := http.NewRequest("GET", queryURL.String(), body)
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -52351,19 +52236,8 @@ func NewUiConventionsPreviewUiConventionsPreviewPostRequestWithBody(server strin
 	return req, nil
 }
 
-// NewUiConventionsDeleteUiConventionsSlugDeleteRequest calls the generic UiConventionsDeleteUiConventionsSlugDelete builder with application/json body
-func NewUiConventionsDeleteUiConventionsSlugDeleteRequest(server string, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(server, slug, "application/json", bodyReader)
-}
-
-// NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody generates requests for UiConventionsDeleteUiConventionsSlugDelete with any type of body
-func NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsDeleteUiConventionsSlugDeleteRequest generates requests for UiConventionsDeleteUiConventionsSlugDelete
+func NewUiConventionsDeleteUiConventionsSlugDeleteRequest(server string, slug string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52388,12 +52262,10 @@ func NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(server string,
 		return nil, err
 	}
 
-	req, err := http.NewRequest("DELETE", queryURL.String(), body)
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -52479,19 +52351,8 @@ func NewUiConventionsPatchUiConventionsSlugPatchRequestWithBody(server string, s
 	return req, nil
 }
 
-// NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest calls the generic UiConventionsDeleteConfirmUiConventionsSlugDeleteGet builder with application/json body
-func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(server string, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(server, slug, "application/json", bodyReader)
-}
-
-// NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody generates requests for UiConventionsDeleteConfirmUiConventionsSlugDeleteGet with any type of body
-func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest generates requests for UiConventionsDeleteConfirmUiConventionsSlugDeleteGet
+func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(server string, slug string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52516,29 +52377,16 @@ func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(serv
 		return nil, err
 	}
 
-	req, err := http.NewRequest("GET", queryURL.String(), body)
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
 
-// NewUiConventionsEditModalUiConventionsSlugEditGetRequest calls the generic UiConventionsEditModalUiConventionsSlugEditGet builder with application/json body
-func NewUiConventionsEditModalUiConventionsSlugEditGetRequest(server string, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(server, slug, "application/json", bodyReader)
-}
-
-// NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody generates requests for UiConventionsEditModalUiConventionsSlugEditGet with any type of body
-func NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsEditModalUiConventionsSlugEditGetRequest generates requests for UiConventionsEditModalUiConventionsSlugEditGet
+func NewUiConventionsEditModalUiConventionsSlugEditGetRequest(server string, slug string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52563,12 +52411,10 @@ func NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(server str
 		return nil, err
 	}
 
-	req, err := http.NewRequest("GET", queryURL.String(), body)
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -59346,6 +59192,9 @@ type ClientWithResponsesInterface interface {
 	// DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse request
 	DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse, error)
 
+	// GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse request
+	GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error)
+
 	// ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse request with any body
 	ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse, error)
 
@@ -60450,10 +60299,8 @@ type ClientWithResponsesInterface interface {
 	// UiConventionsListUiConventionsGetWithResponse request
 	UiConventionsListUiConventionsGetWithResponse(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*UiConventionsListUiConventionsGetResponse, error)
 
-	// UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse request with any body
-	UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error)
-
-	UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error)
+	// UiConventionsCreateModalUiConventionsCreateGetWithResponse request
+	UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error)
 
 	// UiConventionsCreateSubmitUiConventionsCreatePostWithBodyWithResponse request with any body
 	UiConventionsCreateSubmitUiConventionsCreatePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsCreateSubmitUiConventionsCreatePostResponse, error)
@@ -60465,10 +60312,8 @@ type ClientWithResponsesInterface interface {
 
 	UiConventionsPreviewUiConventionsPreviewPostWithFormdataBodyWithResponse(ctx context.Context, body UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsPreviewUiConventionsPreviewPostResponse, error)
 
-	// UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse request with any body
-	UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error)
-
-	UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error)
+	// UiConventionsDeleteUiConventionsSlugDeleteWithResponse request
+	UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error)
 
 	// UiConventionsDetailUiConventionsSlugGetWithResponse request
 	UiConventionsDetailUiConventionsSlugGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDetailUiConventionsSlugGetResponse, error)
@@ -60478,15 +60323,11 @@ type ClientWithResponsesInterface interface {
 
 	UiConventionsPatchUiConventionsSlugPatchWithFormdataBodyWithResponse(ctx context.Context, slug string, body UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsPatchUiConventionsSlugPatchResponse, error)
 
-	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse request with any body
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error)
+	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse request
+	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error)
 
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error)
-
-	// UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse request with any body
-	UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error)
-
-	UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error)
+	// UiConventionsEditModalUiConventionsSlugEditGetWithResponse request
+	UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error)
 
 	// UiConventionsHistoryUiConventionsSlugHistoryGetWithResponse request
 	UiConventionsHistoryUiConventionsSlugHistoryGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsHistoryUiConventionsSlugHistoryGetResponse, error)
@@ -62853,6 +62694,29 @@ func (r DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse) Status() string 
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ConnectorListItem
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -65307,7 +65171,7 @@ func (r ListGrantsApiV1ServicePrincipalsGrantsGetResponse) StatusCode() int {
 type CreateGrantApiV1ServicePrincipalsGrantsPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON201      *ServiceGrantRead
+	JSON201      *ServiceGrantListResponse
 	JSON422      *HTTPValidationError
 }
 
@@ -69334,7 +69198,6 @@ func (r UiConventionsListUiConventionsGetResponse) StatusCode() int {
 type UiConventionsCreateModalUiConventionsCreateGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -73395,6 +73258,15 @@ func (c *ClientWithResponses) DeleteEndpointApiV1ConnectorsConnectorIdDeleteWith
 	return ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse(rsp)
 }
 
+// GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse request returning *GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse
+func (c *ClientWithResponses) GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error) {
+	rsp, err := c.GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx, connectorId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse(rsp)
+}
+
 // ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse request with arbitrary body returning *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse
 func (c *ClientWithResponses) ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse, error) {
 	rsp, err := c.ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody(ctx, connectorId, params, contentType, body, reqEditors...)
@@ -76965,17 +76837,9 @@ func (c *ClientWithResponses) UiConventionsListUiConventionsGetWithResponse(ctx 
 	return ParseUiConventionsListUiConventionsGetResponse(rsp)
 }
 
-// UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse request with arbitrary body returning *UiConventionsCreateModalUiConventionsCreateGetResponse
-func (c *ClientWithResponses) UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error) {
-	rsp, err := c.UiConventionsCreateModalUiConventionsCreateGetWithBody(ctx, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsCreateModalUiConventionsCreateGetResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error) {
-	rsp, err := c.UiConventionsCreateModalUiConventionsCreateGet(ctx, body, reqEditors...)
+// UiConventionsCreateModalUiConventionsCreateGetWithResponse request returning *UiConventionsCreateModalUiConventionsCreateGetResponse
+func (c *ClientWithResponses) UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error) {
+	rsp, err := c.UiConventionsCreateModalUiConventionsCreateGet(ctx, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -77016,17 +76880,9 @@ func (c *ClientWithResponses) UiConventionsPreviewUiConventionsPreviewPostWithFo
 	return ParseUiConventionsPreviewUiConventionsPreviewPostResponse(rsp)
 }
 
-// UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse request with arbitrary body returning *UiConventionsDeleteUiConventionsSlugDeleteResponse
-func (c *ClientWithResponses) UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error) {
-	rsp, err := c.UiConventionsDeleteUiConventionsSlugDeleteWithBody(ctx, slug, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsDeleteUiConventionsSlugDeleteResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error) {
-	rsp, err := c.UiConventionsDeleteUiConventionsSlugDelete(ctx, slug, body, reqEditors...)
+// UiConventionsDeleteUiConventionsSlugDeleteWithResponse request returning *UiConventionsDeleteUiConventionsSlugDeleteResponse
+func (c *ClientWithResponses) UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error) {
+	rsp, err := c.UiConventionsDeleteUiConventionsSlugDelete(ctx, slug, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -77059,34 +76915,18 @@ func (c *ClientWithResponses) UiConventionsPatchUiConventionsSlugPatchWithFormda
 	return ParseUiConventionsPatchUiConventionsSlugPatchResponse(rsp)
 }
 
-// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse request with arbitrary body returning *UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse
-func (c *ClientWithResponses) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error) {
-	rsp, err := c.UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ctx, slug, contentType, body, reqEditors...)
+// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse request returning *UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse
+func (c *ClientWithResponses) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error) {
+	rsp, err := c.UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx, slug, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseUiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error) {
-	rsp, err := c.UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx, slug, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse(rsp)
-}
-
-// UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse request with arbitrary body returning *UiConventionsEditModalUiConventionsSlugEditGetResponse
-func (c *ClientWithResponses) UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error) {
-	rsp, err := c.UiConventionsEditModalUiConventionsSlugEditGetWithBody(ctx, slug, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsEditModalUiConventionsSlugEditGetResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error) {
-	rsp, err := c.UiConventionsEditModalUiConventionsSlugEditGet(ctx, slug, body, reqEditors...)
+// UiConventionsEditModalUiConventionsSlugEditGetWithResponse request returning *UiConventionsEditModalUiConventionsSlugEditGetResponse
+func (c *ClientWithResponses) UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error) {
+	rsp, err := c.UiConventionsEditModalUiConventionsSlugEditGet(ctx, slug, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -81421,6 +81261,39 @@ func ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse(rsp *http.Respo
 	return response, nil
 }
 
+// ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse parses an HTTP response from a GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse call
+func ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse(rsp *http.Response) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ConnectorListItem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse parses an HTTP response from a ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithResponse call
 func ParseClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse(rsp *http.Response) (*ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -84868,7 +84741,7 @@ func ParseCreateGrantApiV1ServicePrincipalsGrantsPostResponse(rsp *http.Response
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest ServiceGrantRead
+		var dest ServiceGrantListResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -89911,16 +89784,6 @@ func ParseUiConventionsCreateModalUiConventionsCreateGetResponse(rsp *http.Respo
 	response := &UiConventionsCreateModalUiConventionsCreateGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
-	}
-
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
 	}
 
 	return response, nil

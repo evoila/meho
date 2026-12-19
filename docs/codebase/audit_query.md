@@ -686,7 +686,8 @@ raw answer of a call and can be many megabytes; no `AuditEntry` field uses
 it. The query sets `defer(AuditLog.raw_payload, raiseload=True)`, so code
 that reads it on a listed row fails in tests instead of running one more
 query per row. The two console cards of recent operations on a target
-(topology drawer, target page) skip it the same way. The policy replay
+(topology drawer, target page), the session replay (`replay.py`) and the
+loose-row list (`loose_rows.py`) skip it the same way. The policy replay
 (`policy_replay.py`) reads it with its own `SELECT` of one row, and that
 `SELECT` loads it also when the same session listed the row first.
 
@@ -1394,8 +1395,8 @@ parity with the ``/api/v1/*`` chassis path and the MCP transport path.
   `backend/src/meho_backplane/mcp/audit.py`.
 * Op-class classifier: `backend/src/meho_backplane/broadcast/events.py`
   (`classify_op`).
-* Schema: `backend/src/meho_backplane/db/models.py` (`AuditLog`,
-  `Target`).
+* Schema: `backend/src/meho_backplane/db/models/audit.py` (`AuditLog`)
+  and `backend/src/meho_backplane/db/models/tenancy.py` (`Target`).
 * Migrations: `backend/alembic/versions/0001_create_audit_log.py`,
   `backend/alembic/versions/0002_create_tenant_and_audit_tenant_id.py`,
   `backend/alembic/versions/0004_*` (target_id on audit_log).

@@ -1351,7 +1351,7 @@
           "targets"
         ],
         "summary": "Discover Targets",
-        "description": "Discover potentially-reachable targets for a *product*.\n\nIterates every connector implementation registered for *product*\nand calls\n:meth:`~meho_backplane.connectors.base.Connector.list_candidates`\non each, merging the results. ``seed_target`` (optional) scopes the\ndiscovery to one already-registered target's reach (e.g. peer\nKubernetes clusters in the same kubeconfig context tree); it is\nresolved tenant-scoped via\n:func:`~meho_backplane.targets.resolver.resolve_target` so a\nprincipal can only seed from a target in their own tenant\n(cross-tenant seeding is impossible). 404 with near-misses when the\nseed name does not resolve.\n\nThe verb is **read-only** \u2014 it returns candidates, never creates\n``targets`` rows (Initiative #363: one-shot auto-registration is not\nyet available; the operator runs ``meho targets import`` after\nreview). One\nconnector raising does not fail the sweep: it is recorded in\n``skipped`` with the exception summary and the rest still run.\n\nRegistered **before** ``GET /{name}`` on the same router so the\nliteral ``/discover`` segment is matched as this route rather than\ncaptured as a target name by the parametrised describe route\n(FastAPI resolves routes in declaration order).",
+        "description": "Discover potentially-reachable targets for a *product*.\n\nIterates every connector implementation registered for *product*\nand calls\n:meth:`~meho_backplane.connectors.base.Connector.list_candidates`\non each, merging the results. ``seed_target`` (optional) scopes the\ndiscovery to one already-registered target's reach (e.g. peer\nKubernetes clusters in the same kubeconfig context tree); it is\nresolved tenant-scoped via\n:func:`~meho_backplane.targets.resolver.resolve_target` so a\nprincipal can only seed from a target in their own tenant\n(cross-tenant seeding is impossible). 404 with near-misses when the\nseed name does not resolve.\n\nThe verb is **read-only** \u2014 it returns candidates, never creates\n``targets`` rows (Initiative #363: one-shot auto-registration is not\nyet available; the operator runs ``meho targets import`` after\nreview). One\nconnector raising does not fail the sweep: it is recorded in\n``skipped`` with the exception summary and the rest still run.\n\nRegistered **before** ``GET /{name}`` on the same router so the\nliteral ``/discover`` segment is matched as this route rather than\ncaptured as a target name by the parametrised describe route\n(FastAPI resolves routes in declaration order).\n\nBefore any connector runs, an agent needs a grant that lets it run\n``targets.discover`` at once (on the seed target when one is given);\nelse it gets 403 ``agent_no_grant`` or ``agent_grant_denied``. In a\nhosted agent run, the run's agent needs that grant. A revoked agent\nlogin gets 403 ``policy_denied``. A service login with a read scope\ngets 403 ``read_scope_denied`` when the scope does not cover the seed\ntarget, or, with no seed, when the scope has no \"no target\" entry.",
         "operationId": "discover_targets_api_v1_targets_discover_get",
         "parameters": [
           {
@@ -3387,7 +3387,7 @@
           "topology"
         ],
         "summary": "Refresh",
-        "description": "Rediscover *target_name*'s topology and reconcile it into the graph.\n\nWraps :func:`~meho_backplane.topology.refresh.refresh_target_topology`.\n*target_name* is resolved tenant-scoped via\n:func:`~meho_backplane.targets.resolver.resolve_target` (alias-\naware, 404 with near-misses when nothing matches) \u2014 so a principal\ncan only ever refresh a target in their own tenant and the\nreconcile writes every row under ``operator.tenant_id``.\nCross-tenant refresh is impossible: there is no path by which a\ntarget id from another tenant reaches the service.\n\nThe refresh service writes its own domain-level ``audit_log`` row\n(``op_id=\"topology.refresh\"``, ``op_class=\"read\"``, the per-target\nnode/edge counts in ``payload``) and publishes one fail-open\nbroadcast event inside its own transaction; this route binds the\nsame op identity for the chassis HTTP-level audit row so both rows\nclassify consistently.\n\nConnector-resolution failures inside the service surface as\nstructured JSON rather than a bare 500 (#2092): a ``product`` no\nregistered connector supports returns 422 ``no_matching_connector``;\na resolution tie returns 409 ``ambiguous_connector`` with the\ncandidate ``(product, version, impl_id)`` triples.\n\nA target whose connector resolves but ships **no topology\npopulator** (the base ``discover_topology`` no-op) still returns\n200 with all-zero counts, but the body carries an explicit\n``no_populator_for_product`` slug plus the ``populated_products``\nthat do refresh meaningfully (#2093) \u2014 distinguishing the\ncoverage-gap no-op from a populator run that reconciled zero\nchanges (both fields null).\n\nA service login with a read scope refreshes only targets inside that\nscope. For any other target it gets 403 ``read_scope_denied``, and\nMEHO does not call the connector.",
+        "description": "Rediscover *target_name*'s topology and reconcile it into the graph.\n\nWraps :func:`~meho_backplane.topology.refresh.refresh_target_topology`.\n*target_name* is resolved tenant-scoped via\n:func:`~meho_backplane.targets.resolver.resolve_target` (alias-\naware, 404 with near-misses when nothing matches) \u2014 so a principal\ncan only ever refresh a target in their own tenant and the\nreconcile writes every row under ``operator.tenant_id``.\nCross-tenant refresh is impossible: there is no path by which a\ntarget id from another tenant reaches the service.\n\nThe refresh service writes its own domain-level ``audit_log`` row\n(``op_id=\"topology.refresh\"``, ``op_class=\"read\"``, the per-target\nnode/edge counts in ``payload``) and publishes one fail-open\nbroadcast event inside its own transaction; this route binds the\nsame op identity for the chassis HTTP-level audit row so both rows\nclassify consistently.\n\nConnector-resolution failures inside the service surface as\nstructured JSON rather than a bare 500 (#2092): a ``product`` no\nregistered connector supports returns 422 ``no_matching_connector``;\na resolution tie returns 409 ``ambiguous_connector`` with the\ncandidate ``(product, version, impl_id)`` triples.\n\nA target whose connector resolves but ships **no topology\npopulator** (the base ``discover_topology`` no-op) still returns\n200 with all-zero counts, but the body carries an explicit\n``no_populator_for_product`` slug plus the ``populated_products``\nthat do refresh meaningfully (#2093) \u2014 distinguishing the\ncoverage-gap no-op from a populator run that reconciled zero\nchanges (both fields null).\n\nA service login with a read scope refreshes only targets inside that\nscope. For any other target it gets 403 ``read_scope_denied``. An agent\nneeds a grant that lets it run ``topology.refresh`` on the target at\nonce; else it gets 403 ``agent_no_grant`` or ``agent_grant_denied``.\nIn a hosted agent run, the run's agent needs that grant. A revoked\nagent login gets 403 ``policy_denied``. In each case MEHO does not\ncall the connector.",
         "operationId": "refresh_api_v1_topology_refresh__target_name__post",
         "parameters": [
           {
@@ -6227,6 +6227,57 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "connectors"
+        ],
+        "summary": "Get Connector Endpoint",
+        "description": "Return one connector of the caller's tenant or of the install.\n\n404 when the caller's list has no connector with this id.",
+        "operationId": "get_connector_endpoint_api_v1_connectors__connector_id__get",
+        "parameters": [
+          {
+            "name": "connector_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Connector Id"
+            }
+          },
+          {
+            "name": "authorization",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "nullable": true,
+              "title": "Authorization"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConnectorListItem"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/connectors/{connector_id}/groups/{group_key}/confirm-attributes": {
@@ -7119,7 +7170,7 @@
           "knowledge"
         ],
         "summary": "Ingest Kb",
-        "description": "Server-side bulk ingest from a directory on the backplane host.\n\n``tenant_admin`` only -- bulk ingest is a privileged operation.\nThe request shape accepts both ``directory`` and ``tarball_url``\nfields (the task body's contract), but only the ``directory``\nbranch is implemented in v0.2; a ``tarball_url`` request returns\n**501 Not Implemented**.\n\nWalks the supplied directory via\n:meth:`KbService.ingest_directory` and returns the five-bucket\n:class:`KbIngestionResult` (files sharing a slug are listed in\n``conflicts`` and not written). The directory is **confined to**\n``KB_INGEST_ROOT`` (default ``/opt/meho/kb-ingest``): a path\nresolving outside it (``..`` traversal or escaping symlink) raises\n:class:`~meho_backplane.kb.KbIngestRootError`, mapped to a **400**\n``kb_ingest_path_outside_root`` here before any file is read --\nclosing the path-traversal / LFI hole (#101 L8 + L14) even for a\n``tenant_admin``. A path inside the root that does not exist or is\nnot a directory fails closed with ``directory_not_found`` /\n``not_a_directory`` (also 400).\n\nBinds ``audit_op_id=\"kb.ingest\"`` + ``audit_op_class=\"write\"``\nplus the five result counters in the audit payload (NOT the\nfile contents or paths). ``audit_dry_run`` flags dry-run calls so an operator\ncan grep their audit log for trial vs real ingests.",
+        "description": "Server-side bulk ingest from a directory on the backplane host.\n\n``tenant_admin`` only -- bulk ingest is a privileged operation.\nThe request shape accepts both ``directory`` and ``tarball_url``\nfields (the task body's contract), but only the ``directory``\nbranch is implemented in v0.2; a ``tarball_url`` request returns\n**501 Not Implemented**.\n\nWalks the supplied directory via\n:meth:`KbService.ingest_directory` and returns the five-bucket\n:class:`KbIngestionResult` (files sharing a slug are listed in\n``conflicts`` and not written). The directory is **confined to**\n``KB_INGEST_ROOT`` (default ``/opt/meho/kb-ingest``): a path\nresolving outside it (``..`` traversal or escaping symlink) raises\n:class:`~meho_backplane.kb.KbIngestRootError`, mapped to a **400**\n``kb_ingest_path_outside_root`` here before any file is read --\nclosing the path-traversal / LFI hole (#101 L8 + L14) even for a\n``tenant_admin``. A path inside the root that does not exist or is\nnot a directory fails closed with ``directory_not_found`` /\n``not_a_directory`` (also 400). The root is the caller's tenant\nfolder ``<KB_INGEST_ROOT>/<tenant_id>``, so another tenant's folder\nis outside it too.\n\nBinds ``audit_op_id=\"kb.ingest\"`` + ``audit_op_class=\"write\"``\nplus the five result counters in the audit payload (NOT the\nfile contents or paths). ``audit_dry_run`` flags dry-run calls so an operator\ncan grep their audit log for trial vs real ingests.",
         "operationId": "ingest_kb_api_v1_kb_ingest_post",
         "parameters": [
           {
@@ -7173,7 +7224,7 @@
           "knowledge"
         ],
         "summary": "Import Kb Pages",
-        "description": "Import knowledge pages sent in the request into the caller's tenant (#5728).\n\nThe tenant wiki's CI job calls this after each merge, with the\n``kb_import_only`` login. A ``tenant_admin`` may call it too. Every\npage gets one row in the answer: ``create``, ``update``,\n``unchanged`` or ``skip`` with the reason. ``dry_run`` writes\nnothing. The rules are in :mod:`meho_backplane.kb.page_import`.\n\nBinds ``audit_op_id=\"kb.import\"`` + ``audit_op_class=\"write\"`` and\nthe four counters. The page texts are never in the audit payload.",
+        "description": "Import knowledge pages sent in the request into the caller's tenant (#5728).\n\nThe tenant wiki's CI job calls this after each merge, with the\n``kb_import_only`` login. A person who is ``tenant_admin`` may call it\ntoo; a machine login needs ``kb_import_only``. Every\npage gets one row in the answer: ``create``, ``update``,\n``unchanged`` or ``skip`` with the reason. ``dry_run`` writes\nnothing. The rules are in :mod:`meho_backplane.kb.page_import`.\n\nBinds ``audit_op_id=\"kb.import\"`` + ``audit_op_class=\"write\"`` and\nthe four counters. The page texts are never in the audit payload.",
         "operationId": "import_kb_pages_api_v1_kb_import_post",
         "parameters": [
           {
@@ -9268,7 +9319,7 @@
           "audit"
         ],
         "summary": "Reflex Endpoint",
-        "description": "Return reflex-adoption KPIs for *operator* over the requested window.\n\nReads request usage events (``request_usage``), not ``audit_log``. MEHO\ncollects them only when ``REQUEST_USAGE_RETENTION_DAYS`` is set, so the\nreport is empty when that setting is off and covers only the time\nsince collection started.\n\nTenant scoping: callers are scoped to ``operator.tenant_id``; a\n``tenant_filter`` naming a different tenant returns 403\n``cross_tenant_requires_platform_admin`` unless the caller holds the\n``platform_admin`` capability (#1638). *since* / *until* accept\n``<N>d`` / ``<N>h`` (relative) or an ISO-8601 date; malformed \u2192 400.\n*until* defaults to now. An empty window is a structured zero report\n(both surfaces present, ``None`` ratios), not 404.",
+        "description": "Return reflex-adoption KPIs for *operator* over the requested window.\n\nReads request usage events (``request_usage``), not ``audit_log``. MEHO\ncollects them only when ``REQUEST_USAGE_RETENTION_DAYS`` is set, so the\nreport is empty when that setting is off and covers only the time\nsince collection started.\n\nTenant scoping: callers are scoped to ``operator.tenant_id``; a\n``tenant_filter`` naming a different tenant returns 403\n``cross_tenant_requires_platform_admin`` unless the caller holds the\n``platform_admin`` capability (#1638). *since* / *until* accept\n``<N>d`` / ``<N>h`` (relative) or an ISO-8601 date; malformed \u2192 400.\n*until* defaults to now. A window that is empty, reversed or wider\nthan :data:`~meho_backplane.reflex.adoption.MAX_WINDOW` (90 days) \u2192 400,\nso one call never reads an unbounded slice of the table. A window with\nno rows is a structured zero report (both surfaces present, ``None``\nratios), not 404.",
         "operationId": "reflex_endpoint_api_v1_audit_reflex_get",
         "parameters": [
           {
@@ -10795,7 +10846,7 @@
           "agent-principals"
         ],
         "summary": "Revoke Agent Principal",
-        "description": "Revoke an agent principal (kill switch).\n\nDisables the Keycloak client (blocks new token grants) and marks\nthe DB row ``revoked=true``. Returns the updated row.\n``tenant_admin`` only. Returns 404 when absent or already revoked.",
+        "description": "Revoke an agent principal (kill switch).\n\nDisables the Keycloak client (blocks new token grants) and marks\nthe DB row ``revoked=true``. Returns the updated row.\nOnly a person with ``tenant_admin``: a service, agent or runner login\ngets 403 ``human_principal_required``. Returns 404 when absent or\nalready revoked.",
         "operationId": "revoke_agent_principal_api_v1_agent_principals__name__revoke_delete",
         "parameters": [
           {
@@ -11083,7 +11134,7 @@
           "runner-principals"
         ],
         "summary": "Revoke Runner Principal",
-        "description": "Revoke a runner principal (kill switch).\n\nTurns the runner's Keycloak client off (blocks new token grants) and\ndeletes it, and marks the DB row ``revoked=true``. Returns the updated row.\n``tenant_admin`` only. Returns 404 when absent or already revoked.",
+        "description": "Revoke a runner principal (kill switch).\n\nTurns the runner's Keycloak client off (blocks new token grants) and\ndeletes it, and marks the DB row ``revoked=true``. Returns the updated row.\nOnly a person with ``tenant_admin``: a service or agent login gets 403\n``human_principal_required``. Returns 404 when absent or already revoked.",
         "operationId": "revoke_runner_principal_api_v1_runner_principals__name__revoke_delete",
         "parameters": [
           {
@@ -11189,7 +11240,7 @@
           "runner-principals"
         ],
         "summary": "Grant Runner Write Capability",
-        "description": "Grant one ``remote-write`` capability to a runner (#3190).\n\nThe **separate human step** a write capability requires after enrollment:\na person with ``tenant_admin`` only (a service or agent login gets 403\n``human_principal_required``), and never reachable by a runner's own read-only,\nroute-caged token \u2014 so a runner cannot widen its own allowlist (threat T7,\ndecision recommendation 2). Programmatic enrollment grants no write\ncapability at birth; this route is the only path that adds one. The grant\nis bound at issuance (``created_by_sub`` records the operator) and\nidempotent on ``(op_pattern, target_scope)``. 404 when the runner is\nunknown or revoked.",
+        "description": "Grant one ``remote-write`` capability to a runner (#3190).\n\nThe **separate human step** a write capability requires after enrollment:\n``tenant_admin`` only, and never reachable by a runner's own read-only,\nroute-caged token \u2014 so a runner cannot widen its own allowlist (threat T7,\ndecision recommendation 2). Programmatic enrollment grants no write\ncapability at birth; this route is the only path that adds one. The grant\nis bound at issuance (``created_by_sub`` records the operator) and\nidempotent on ``(op_pattern, target_scope)``. 404 when the runner is\nunknown or revoked.\n\nOnly a person: a service or agent login gets 403\n``human_principal_required``. With ``APPROVAL_PRESENCE_TOUCH=required``\nthe answer is 401 ``touch_required``, the same as a standing grant: a\nREST call carries no passkey touch, and nothing is granted.",
         "operationId": "grant_runner_write_capability_api_v1_runner_principals__name__write_allowlist_post",
         "parameters": [
           {
@@ -12013,7 +12064,7 @@
           "checks"
         ],
         "summary": "Put Assignment",
-        "description": "Replace runner *runner*'s assignment document (tenant-admin-authenticated).\n\nValidates every authored item before storing; a failing item is a\nstructured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``\n/ ``assignment_op_not_safe``) and nothing is written.",
+        "description": "Replace runner *runner*'s assignment document (a person with ``tenant_admin``).\n\nValidates every authored item before storing; a failing item is a\nstructured 422 (``assignment_target_unknown`` / ``assignment_op_unknown``\n/ ``assignment_op_not_safe``) and nothing is written.",
         "operationId": "put_assignment_api_v1_checks_assignment__runner__put",
         "parameters": [
           {
@@ -12880,7 +12931,7 @@
           "sensors"
         ],
         "summary": "Run Sensor Now",
-        "description": "Run one sensor once now.\n\n``tenant_admin`` only. The call makes the sensor due at once. The\nrunner runs it at its next tick, with its normal login and rules, and\nthe result shows in the sensor's results. The call never runs the\noperation itself. A paused sensor is 409 ``sensor_paused``: resume it\nfirst. A cross-tenant / absent id is 404 ``sensor_not_found``. A sensor\nthat is already due is fine: the call answers 202 and changes nothing.",
+        "description": "Run one sensor once now.\n\nA person with ``tenant_admin`` only. The call makes the sensor due at once. The\nrunner runs it at its next tick, with its normal login and rules, and\nthe result shows in the sensor's results. The call never runs the\noperation itself. A paused sensor is 409 ``sensor_paused``: resume it\nfirst. A cross-tenant / absent id is 404 ``sensor_not_found``. A sensor\nthat is already due is fine: the call answers 202 and changes nothing.",
         "operationId": "run_sensor_now_api_v1_sensors__sensor_id__run_post",
         "parameters": [
           {
@@ -13453,7 +13504,7 @@
           "approvals"
         ],
         "summary": "List Approvals",
-        "description": "List approval requests for the operator's tenant.\n\nDefaults to listing only ``pending`` requests. Supports filtering\nby status via ``?status=approved`` / ``?status=rejected`` /\n``?status=expired`` / ``?status=withdrawn``, ``?status=all`` for every\nstate (the same sentinel ``meho_approvals_list`` accepts), and by\nchange ticket via\n``?work_ref=gh:evoila/meho#1`` (whole id, see the work_ref parameter). Returns newest-first\n(``created_at DESC``) by default; ``?order=oldest`` returns\noldest-first (``created_at ASC``, ties broken on ``id``) so a chain of\nrequests under one change ticket reads in the order it was sent\n(#3596). ``limit`` / ``offset`` page through the result; no ``limit``\nreturns every match. ``?outcome_unknown=true`` lists the approved\nrequests whose outcome MEHO does not know (#5026), the same list the\nconsole, the CLI and MCP show; ``status`` is then ignored.",
+        "description": "List approval requests for the operator's tenant.\n\nDefaults to listing only ``pending`` requests. Supports filtering\nby status via ``?status=approved`` / ``?status=rejected`` /\n``?status=expired`` / ``?status=withdrawn``, ``?status=all`` for every\nstate (the same sentinel ``meho_approvals_list`` accepts), and by\nchange ticket via\n``?work_ref=gh:evoila/meho#1`` (whole id, see the work_ref parameter). Returns newest-first\n(``created_at DESC``) by default; ``?order=oldest`` returns\noldest-first (``created_at ASC``, ties broken on ``id``) so a chain of\nrequests under one change ticket reads in the order it was sent\n(#3596). ``limit`` / ``offset`` page through the result; no ``limit``\nreturns the first 500 matches (the cap), and the\n``X-Meho-More-Results: true`` header says more requests match than the\npage holds. ``?outcome_unknown=true`` lists the approved\nrequests whose outcome MEHO does not know (#5026), the same list the\nconsole, the CLI and MCP show; ``status`` is then ignored.",
         "operationId": "list_approvals_api_v1_approvals_get",
         "parameters": [
           {
@@ -13489,10 +13540,10 @@
               "maximum": 500,
               "minimum": 1,
               "nullable": true,
-              "description": "Return at most this many requests (1..500). Omit for no limit.",
+              "description": "Return at most this many requests (1..500). Omitted means 500. When more match, the X-Meho-More-Results header is 'true'.",
               "title": "Limit"
             },
-            "description": "Return at most this many requests (1..500). Omit for no limit."
+            "description": "Return at most this many requests (1..500). Omitted means 500. When more match, the X-Meho-More-Results header is 'true'."
           },
           {
             "name": "offset",
@@ -13557,6 +13608,14 @@
                     "$ref": "#/components/schemas/ApprovalRequestView"
                   },
                   "title": "Response List Approvals Api V1 Approvals Get"
+                }
+              }
+            },
+            "headers": {
+              "X-Meho-More-Results": {
+                "description": "'true' when more requests match than this page holds; read the next page with offset. Absent on the last page.",
+                "schema": {
+                  "type": "string"
                 }
               }
             }
@@ -14298,7 +14357,7 @@
           "service-principal-grants"
         ],
         "summary": "Create Grant",
-        "description": "Create a standing grant (the operator's upfront review).\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. MEHO makes no delete grant.\nA grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(the ``topology.*`` writes need ``tenant_admin``); below it the answer\nis 403 ``role_floor_required``. A grant for ``targets.register`` or\n``targets.update`` is refused, because a person approves each call of\nthese ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.\nThe caller must also be a person who may approve the calls the grant\ncovers, by the same approve rule and stored policy entries\n(``approvals.levels``, ``approvals.operations``) as an approval of a\nwaiting call; otherwise the answer is 403 ``approval_group_required``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.\n\nWith ``APPROVAL_PRESENCE_TOUCH=required`` the answer is 401\n``touch_required``: create the grant in the web console with a\npasskey touch (``detail.touch_url``).",
+        "description": "Create one standing grant per named target (the operator's upfront review).\n\n``target_ids`` names each target by its id; an empty list makes one\ngrant for an op that has no target. Each target is checked by itself,\nand when one is refused no grant is made.\n\nOnly a person may create one: a machine principal gets 403\n``human_principal_required`` before this runs.\nReturns 422 when the op is delete-shaped, a scope field carries a\nwildcard, ``expires_at`` is in the past, or an active grant for the\nsame fully-scoped key already exists. MEHO makes no delete grant.\nA grant lets the service principal run\nthe op with no approval, so the caller needs the op's role floor\n(the ``topology.*`` writes need ``tenant_admin``); below it the answer\nis 403 ``role_floor_required``. A grant for ``targets.register`` or\n``targets.update`` is refused, because a person approves each call of\nthese ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.\nThe caller must also be a person who may approve the calls the grant\ncovers, by the same approve rule and stored policy entries\n(``approvals.levels``, ``approvals.operations``) as an approval of a\nwaiting call; otherwise the answer is 403 ``approval_group_required``.\nAudited via the audit middleware; the\npayload's ``created_via`` is ``api``.\n\nWith ``APPROVAL_PRESENCE_TOUCH=required`` the answer is 401\n``touch_required``: create the grant in the web console with a\npasskey touch (``detail.touch_url``).",
         "operationId": "create_grant_api_v1_service_principals_grants_post",
         "parameters": [
           {
@@ -14328,7 +14387,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ServiceGrantRead"
+                  "$ref": "#/components/schemas/ServiceGrantListResponse"
                 }
               }
             }
@@ -16565,7 +16624,7 @@
           "ui-broadcast"
         ],
         "summary": "Ui Broadcast Overrides Create",
-        "description": "``POST /ui/broadcast/overrides`` -- create a rule, re-render the table.\n\ntenant_admin-gated (403 outright for a non-admin -- the form is not\nrendered for them). The form fields are validated into\n:class:`BroadcastOverrideCreate`, so the backend's glob-not-regex and\nscope-pair rules surface as a :class:`ValidationError` echoed inline; a\nduplicate ``(tenant_id, op_id_pattern, scope_field, scope_value)``\nsurfaces the 409 ``broadcast_override_already_exists`` inline. On\nsuccess the refreshed fragment is swapped back in.",
+        "description": "``POST /ui/broadcast/overrides`` -- create a rule, re-render the table.\n\nFor a person with tenant_admin (403 outright for a machine login or a\nnon-admin -- the form is not rendered for them). The form fields are validated into\n:class:`BroadcastOverrideCreate`, so the backend's glob-not-regex and\nscope-pair rules surface as a :class:`ValidationError` echoed inline; a\nduplicate ``(tenant_id, op_id_pattern, scope_field, scope_value)``\nsurfaces the 409 ``broadcast_override_already_exists`` inline. On\nsuccess the refreshed fragment is swapped back in.",
         "operationId": "ui_broadcast_overrides_create_ui_broadcast_overrides_post",
         "requestBody": {
           "required": true,
@@ -16607,7 +16666,7 @@
           "ui-broadcast"
         ],
         "summary": "Ui Broadcast Overrides Delete",
-        "description": "``DELETE /ui/broadcast/overrides/{override_id}`` -- delete, re-render.\n\ntenant_admin-gated. The cross-tenant / unknown-id case surfaces as the\nbackend's 404 ``broadcast_override_not_found`` (never 403 -- existence\nis not leaked across tenants), rendered as a \"rule already removed\"\nnotice; the refreshed table re-renders either way so the operator sees\nthe current state.",
+        "description": "``DELETE /ui/broadcast/overrides/{override_id}`` -- delete, re-render.\n\nFor a person with tenant_admin, like the create. The cross-tenant /\nunknown-id case surfaces as the backend's 404\n``broadcast_override_not_found`` (never 403 -- existence is not leaked\nacross tenants), rendered as a \"rule already removed\" notice; the\nrefreshed table re-renders either way so the operator sees the current\nstate.",
         "operationId": "ui_broadcast_overrides_delete_ui_broadcast_overrides__override_id__delete",
         "parameters": [
           {
@@ -20299,17 +20358,6 @@
         "summary": "Ui Conventions Create Modal",
         "description": "``GET /ui/conventions/create`` -- HTMX author modal fragment.",
         "operationId": "ui_conventions_create_modal_ui_conventions_create_get",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -20317,16 +20365,6 @@
               "text/html": {
                 "schema": {
                   "type": "string"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Validation Error",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }
@@ -20526,17 +20564,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -20580,17 +20607,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -20634,17 +20650,6 @@
             }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/UISessionContext",
-                "nullable": true,
-                "title": "Session Ctx"
-              }
-            }
-          }
-        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -31923,25 +31928,15 @@
             "title": "Connector Id",
             "default": ""
           },
-          "target_id": {
+          "target_ids": {
             "type": "string",
             "nullable": true,
-            "title": "Target Id"
+            "title": "Target Ids"
           },
           "target_scope": {
             "type": "string",
             "nullable": true,
             "title": "Target Scope"
-          },
-          "target_product": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Product"
-          },
-          "target_name_pattern": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Name Pattern"
           },
           "reason": {
             "type": "string",
@@ -33576,10 +33571,6 @@
             "minimum": -32768.0,
             "title": "Priority",
             "default": 0
-          },
-          "session_ctx": {
-            "$ref": "#/components/schemas/UISessionContext",
-            "nullable": true
           }
         },
         "type": "object",
@@ -33608,10 +33599,6 @@
             "maximum": 32767.0,
             "minimum": -32768.0,
             "title": "Priority"
-          },
-          "session_ctx": {
-            "$ref": "#/components/schemas/UISessionContext",
-            "nullable": true
           }
         },
         "type": "object",
@@ -33641,10 +33628,6 @@
             "maxLength": 200,
             "title": "Title",
             "default": ""
-          },
-          "session_ctx": {
-            "$ref": "#/components/schemas/UISessionContext",
-            "nullable": true
           }
         },
         "type": "object",
@@ -46021,7 +46004,7 @@
           "principal"
         ],
         "title": "RunnerWorkItem",
-        "description": "One centrally-authorized operation for the runner to execute.\n\nCarries the fields the runner needs to resolve and invoke a handler\nentirely locally: the dotted ``handler_ref`` (resolved via\n:func:`~meho_backplane.operations._handler_resolve.import_handler`),\nthe ``(product, version, impl_id)`` registry key used to rebind a\nbound-method handler against its connector instance, the validated\n``params``, the ``safety_level`` the runner re-checks (defence in\ndepth), the principal context, and the resolved target descriptor\n(``None`` for targetless synthetic ops such as ``net.*``).\n\nRemote-write signing (#3189): a ``caution`` / ``remote-write`` item\nadditionally carries the centre's Ed25519 ``signature`` over its\ncanonical payload and the ``expires_at`` freshness bound the signature\ncovers, both verified in\n:func:`~meho_backplane.runner.executor._screen_item` before execution.\nBoth are ``None`` for a ``safe`` read item (the recurring assignment\npath materialises only ``safe`` ops and never signs them) -- signing is\na write-tier property, so their absence on a ``safe`` item is correct,\nnot a missing field.\n\nConnector packages (#5038): ``package_set`` is the digest of the\nconnector package set the item needs\n(:func:`~meho_backplane.runner.package_set.package_set_digest`). The\ncentral MEHO sets it only when a connector package provides the op, and\nthe runner refuses the item when its own digest differs. ``None`` for an\nop built into MEHO."
+        "description": "One centrally-authorized operation for the runner to execute.\n\nCarries the fields the runner needs to resolve and invoke a handler\nentirely locally: the dotted ``handler_ref`` (resolved via\n:func:`~meho_backplane.operations._handler_resolve.import_handler`),\nthe ``(product, version, impl_id)`` registry key used to rebind a\nbound-method handler against its connector instance, the validated\n``params``, the ``safety_level`` the runner re-checks (defence in\ndepth), the principal context, and the resolved target descriptor\n(``None`` for targetless synthetic ops such as ``net.*``).\n\nSigning (#3189): an item delivered as a gateway command, at every tier,\ncarries the centre's Ed25519 ``signature`` over its canonical payload and\nthe ``expires_at`` freshness bound the signature covers, both verified in\n:func:`~meho_backplane.runner.executor._screen_item` before execution.\nBoth are ``None`` on a recurring assignment item (the materialiser builds\nthe assignment from ``safe`` ops only and does not sign it), so their\nabsence there is correct, not a missing field.\n\nConnector packages (#5038): ``package_set`` is the digest of the\nconnector package set the item needs\n(:func:`~meho_backplane.runner.package_set.package_set_digest`). The\ncentral MEHO sets it only when a connector package provides the op, and\nthe runner refuses the item when its own digest differs. ``None`` for an\nop built into MEHO."
       },
       "RunnerWriteAllowlistEntryRead": {
         "properties": {
@@ -47310,28 +47293,15 @@
             "title": "Connector Id",
             "description": "Exact '<impl_id>-<version>' connector id, e.g. 'gh-rest-3'."
           },
-          "target_id": {
-            "type": "string",
-            "format": "uuid",
-            "nullable": true,
-            "title": "Target Id",
-            "description": "Target UUID the grant is scoped to, or null for a targetless op or a selector grant. Mutually exclusive with target_product / target_name_pattern."
-          },
-          "target_product": {
-            "type": "string",
-            "maxLength": 256,
-            "minLength": 1,
-            "nullable": true,
-            "title": "Target Product",
-            "description": "Target selector (#3349): match any dispatch whose target product equals this exact value (e.g. 'gh'). Requires target_id to be null."
-          },
-          "target_name_pattern": {
-            "type": "string",
-            "maxLength": 512,
-            "minLength": 1,
-            "nullable": true,
-            "title": "Target Name Pattern",
-            "description": "Target selector (#3349): match any dispatch whose target name matches this fnmatch glob (e.g. 'esx-site*'). Requires target_id to be null. This glob is the explicit any-target request \u2014 it is never implied by a null target_id."
+          "target_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Target Ids",
+            "description": "The ids of the targets the grant covers, each named on its own. MEHO stores one grant per target. An empty list makes one grant for an op that has no target; it never means any target."
           },
           "reason": {
             "type": "string",
@@ -47357,7 +47327,7 @@
           "reason"
         ],
         "title": "ServiceGrantCreate",
-        "description": "Body for creating a standing scoped auto-approval grant.\n\n``extra=\"forbid\"`` rejects unknown fields with 422. ``op_id`` and\n``connector_id`` name one exact operation on one exact connector, with\ndeliberately **no wildcards**. The target scope is one of three shapes:\n\n* a concrete ``target_id`` (the op on exactly that target),\n* a **selector** \u2014 ``target_product`` and/or ``target_name_pattern``\n  (#3349) \u2014 matching any dispatch whose target fingerprint satisfies it\n  (``product`` exact + ``name`` ``fnmatch`` glob), so an operator can\n  authorise an op on targets that **do not yet exist** (a blueprint that\n  registers its own appliances mid-run), or\n* neither \u2014 a targetless / tenant-wide op (``target_id IS NULL`` with no\n  selector).\n\nA selector and a concrete ``target_id`` are mutually exclusive: the\nselector stands **in place of** a concrete target. The service layer\nrefuses delete-shaped ops regardless of the target scope (a grant is the\nfloor of what runs unattended, not a bypass of a modeled destructive\ngate)."
+        "description": "Body for creating a standing scoped auto-approval grant.\n\n``extra=\"forbid\"`` rejects unknown fields with 422, so the removed\n``target_id``, ``target_product`` and ``target_name_pattern`` fields\nare refused too. ``op_id`` and ``connector_id`` name one exact operation\non one exact connector, with deliberately **no wildcards**.\n``target_ids`` is an explicit list of target ids. MEHO checks each\ntarget by itself and stores one grant per target, so a call is covered\nonly on a target the list names. An empty list makes one grant for an\nop that has no target; it never means \"any target\"."
       },
       "ServiceGrantListResponse": {
         "properties": {
@@ -47374,7 +47344,7 @@
           "grants"
         ],
         "title": "ServiceGrantListResponse",
-        "description": "Response envelope for ``GET /api/v1/service-principals/grants``."
+        "description": "Response envelope for ``GET`` and ``POST /api/v1/service-principals/grants``."
       },
       "ServiceGrantRead": {
         "properties": {
@@ -47405,16 +47375,6 @@
             "format": "uuid",
             "nullable": true,
             "title": "Target Id"
-          },
-          "target_product": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Product"
-          },
-          "target_name_pattern": {
-            "type": "string",
-            "nullable": true,
-            "title": "Target Name Pattern"
           },
           "reason": {
             "type": "string",
@@ -47475,8 +47435,6 @@
           "op_id",
           "connector_id",
           "target_id",
-          "target_product",
-          "target_name_pattern",
           "reason",
           "created_by_sub",
           "created_at",

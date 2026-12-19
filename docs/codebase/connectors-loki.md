@@ -82,6 +82,31 @@ handler `(operator, target, params)`. Each read handler:
 Ops: `loki.query`, `loki.query_range`, `loki.labels`, `loki.label_values`,
 `loki.series`, and the gated `loki.get` passthrough.
 
+The typed reads check the answer's shape before it is used
+(`connectors/loki/answer.py`). The answer must be a JSON object with
+`status: "success"`. For `loki.query` and `loki.query_range`, `data.result`
+must be a list of objects (`streams`, `vector`, `matrix`), or one
+`[time, value]` pair (`scalar`). Each stream must hold a `values` list. For
+`loki.labels` and `loki.label_values`, `data` must be a list of names. For
+`loki.series` it must be a list of label objects. Loki leaves `data` out
+when there are none, so a missing or `null` `data` reads as none. Any other
+shape raises `LokiAnswerError` with a fixed text that never repeats the
+answer. A broken answer never reads as "no logs". `loki.get` passes the
+answer through as it is.
+
+`loki.query` and `loki.query_range` always send a `limit`: the caller's
+value (1 to 5000, Loki's default cap per query), or Loki's default 100. The
+answer gets `complete`. It is `false` when
+the log lines of all streams reach the limit, because more lines may exist.
+A metric answer (`vector`, `matrix`, `scalar`) is not cut by the limit, so it
+gets `complete: true`.
+
+A label name in `loki.label_values` goes into the path through
+`vendor_path` (`connectors/_shared/url_safety.py`). It refuses a `.` or `..`
+name, a name with `/`, `\`, `?`, `#` or `%`, and control characters with
+`UnsafePathSegmentError`. The read-only gate then refuses the `push` /
+`delete*` names. Nothing is sent for these.
+
 The package declares that the time of each `[time, line]` pair of
 `loki.query`, `loki.query_range` and `loki.get` is at position 0
 (`declare_entry_time` in `meho_backplane.redaction.entry_time`). So the
@@ -111,7 +136,10 @@ byte-capped read the curated ops use (`_read_capped_json_response`; a body
 over the cap counts as a transport fault), so the fingerprint works
 on a freshly registered target before any secret exists — the argocd
 `/api/version` precedent. `probe()` uses the tenant-free `GET /ready`
-(`200 "ready"` → ok; `503`/transport error → not ok with a reason).
+(`200 "ready"` → ok; `503`/transport error → not ok with a reason). The
+reason holds only the error class and the failure kind
+(`redact_fingerprint_error`), never the error text, which can hold the URL or
+the server's answer.
 
 ### Spec-reconcile lane (#2991)
 

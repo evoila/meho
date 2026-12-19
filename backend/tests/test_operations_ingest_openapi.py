@@ -22,6 +22,7 @@ import socket
 import tracemalloc
 from collections.abc import Generator
 from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import httpx
@@ -43,9 +44,13 @@ from meho_backplane.operations.ingest import (
 )
 from meho_backplane.operations.ingest.openapi import (
     _INLINE_SPEC_ONRAMP_REMEDIATION,
+    _JSON_STRING_RE,
     _MAX_REDIRECTS,
+    _MAX_SPEC_JSON_DEPTH,
     _assert_fetchable_remote_url,
+    _collect_component_schema_closure,
     _decode_spec,
+    _json_chars,
     _pin_fetch_addresses,
     _screen_fetch_host,
     _server_base_path,
@@ -2684,6 +2689,119 @@ def test_spec_nested_too_deep_is_refused_as_invalid(content: str) -> None:
         read_spec_info_version("fuzz.yaml", content=content)
 
 
+def _json_spec_nested(levels: int) -> bytes:
+    """A JSON spec whose deepest value sits *levels* brackets down (the root counts)."""
+    inner = levels - 1
+    return b'{"openapi": "3.0.3", "x": ' + b"[" * inner + b"]" * inner + b"}"
+
+
+def test_json_spec_at_the_depth_cap_is_read() -> None:
+    """A spec exactly as deep as the cap still decodes."""
+    spec = _decode_spec(_json_spec_nested(_MAX_SPEC_JSON_DEPTH))
+    assert spec["openapi"] == "3.0.3"
+
+
+def _json_loads_must_not_run(*_args: object, **_kwargs: object) -> object:
+    raise AssertionError("json.loads ran on a spec over the depth cap")
+
+
+def test_json_spec_one_level_over_the_cap_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One level more is refused before the JSON parser runs, and the refusal names the cap."""
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
+    with pytest.raises(InvalidSpecError, match=f"nested too deep.*{_MAX_SPEC_JSON_DEPTH} levels"):
+        _decode_spec(_json_spec_nested(_MAX_SPEC_JSON_DEPTH + 1))
+
+
+def test_json_spec_too_deep_is_refused_before_the_json_parser_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The refusal does not wait for the stack to run out, so it is the same on every runner."""
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
+    with pytest.raises(InvalidSpecError, match="nested too deep"):
+        _decode_spec(b"[" * 100_000 + b"]" * 100_000)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        pytest.param("[" * 1000, id="open-brackets"),
+        pytest.param("{" * 1000, id="open-braces"),
+        pytest.param('"' + "[" * 1000, id="after-an-escaped-quote"),
+        pytest.param('\\"' + "[" * 1000, id="after-an-escaped-backslash-and-quote"),
+    ],
+)
+def test_brackets_inside_a_json_string_do_not_count(text: str) -> None:
+    """Only real nesting counts; a string full of brackets is a plain value."""
+    content = json.dumps({"openapi": "3.0.3", "x": text}).encode()
+    assert _decode_spec(content)["x"] == text
+
+
+def test_json_string_ending_in_an_escaped_backslash_closes_before_real_nesting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``"\\\\"`` ends the string, so the brackets after it count and go over the cap."""
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
+    deep = b"[" * (_MAX_SPEC_JSON_DEPTH + 1) + b"]" * (_MAX_SPEC_JSON_DEPTH + 1)
+    with pytest.raises(InvalidSpecError, match="nested too deep"):
+        _decode_spec(b'{"openapi": "3.0.3", "x": "a\\\\", "y": ' + deep + b"}")
+
+
+@pytest.mark.parametrize(
+    "tail",
+    [pytest.param(b"", id="ends-after-a-quote"), pytest.param(b"\\", id="ends-in-a-backslash")],
+)
+def test_json_string_left_open_is_one_match_to_the_end(tail: bytes) -> None:
+    """A string that never closes is matched once from its first quote to the end.
+
+    Without this, the regex starts over at every later quote and the scan
+    grows with the square of the input: 32 KB of escaped quotes took
+    seconds, a 20 MiB spec would take hours.
+    """
+    content = b'{"' + b'\\"' * 50_000 + tail
+    match = _JSON_STRING_RE.search(content.decode())
+    assert match is not None
+    assert match.span() == (1, len(content))
+    with pytest.raises(json.JSONDecodeError):
+        _decode_spec(content)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-32-le"])
+def test_json_spec_too_deep_in_utf16_or_utf32_is_refused(
+    encoding: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UTF-16 and UTF-32 specs without a BOM (read as JSON) get the same depth check.
+
+    U+2200 is the bytes ``00 22`` in UTF-16-LE: a byte scan takes the
+    ``22`` for a quote, thinks the brackets after it sit in a string, and
+    lets the spec through to ``json.loads``.
+    """
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
+    deep = "[" * (_MAX_SPEC_JSON_DEPTH + 1) + "]" * (_MAX_SPEC_JSON_DEPTH + 1)
+    text = '{"openapi": "3.0.3", "x": "\u2200", "y": ' + deep + "}"
+    with pytest.raises(InvalidSpecError, match="nested too deep"):
+        _decode_spec(text.encode(encoding))
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-32-le"])
+def test_shallow_json_spec_in_utf16_or_utf32_is_read(encoding: str) -> None:
+    """A normal spec in UTF-16 or UTF-32 still reads, escaped quotes and all."""
+    value = 'say "[[[" \u2200'
+    spec = _decode_spec(json.dumps({"openapi": "3.0.3", "x": value}).encode(encoding))
+    assert spec["x"] == value
+
+
+def test_json_spec_that_is_not_valid_utf8_is_refused_as_invalid() -> None:
+    """Bytes that do not decode are refused as an invalid spec, not a crash."""
+    with pytest.raises(InvalidSpecError, match="cannot be read"):
+        _decode_spec(b'{"openapi": "\xff"}')
+
+
+def test_json_spec_with_more_closing_brackets_keeps_the_decode_error() -> None:
+    """Broken JSON that never nests deep is left to the JSON parser and keeps its type."""
+    with pytest.raises(json.JSONDecodeError):
+        _decode_spec(b'{"openapi": "3.0.3"}' + b"]" * 1000)
+
+
 @pytest.mark.parametrize(
     "content",
     [
@@ -2765,3 +2883,389 @@ def test_yaml_spec_keeps_the_timestamp_scalar_as_text_after_the_two_step_parse()
     """Composing and constructing in two steps keeps the loader's date handling."""
     parsed = _decode_spec(b"openapi: 3.0.0\nexample: 2024-01-15\n")
     assert parsed["example"] == "2024-01-15"
+
+
+# ---------------------------------------------------------------------------
+# Fetch: one content coding at most, and a cap on the bytes on the wire
+# ---------------------------------------------------------------------------
+
+
+class _ChunkStream(httpx.SyncByteStream):
+    """A response body sent in fixed chunks, counting how many were read."""
+
+    def __init__(self, data: bytes, size: int) -> None:
+        self.chunks = [data[i : i + size] for i in range(0, len(data), size)]
+        self.sent = 0
+
+    def __iter__(self) -> Generator[bytes]:
+        for chunk in self.chunks:
+            self.sent += 1
+            yield chunk
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        pytest.param([("content-encoding", "gzip, gzip")], id="one-header"),
+        pytest.param(
+            [("content-encoding", "gzip"), ("content-encoding", "gzip")], id="two-headers"
+        ),
+        pytest.param([("content-encoding", "deflate, GZIP")], id="mixed-case"),
+    ],
+)
+def test_spec_response_with_stacked_content_codings_is_refused(
+    headers: list[tuple[str, str]],
+) -> None:
+    """Two codings would let one wire chunk expand twice before the size cap runs."""
+    body = gzip.compress(gzip.compress(PETSTORE_31_YAML.read_bytes()))
+    stream = _ChunkStream(body, 65536)
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{_FIXTURE_HOST}/stacked.yaml").mock(
+            return_value=httpx.Response(
+                200,
+                stream=stream,
+                headers=[("content-type", "application/yaml"), *headers],
+            )
+        )
+        with pytest.raises(InvalidSpecError, match=r"2 content codings.*at most one"):
+            parse_openapi(f"{_FIXTURE_HOST}/stacked.yaml")
+    assert stream.sent == 0
+
+
+def test_spec_response_shows_only_plain_coding_names() -> None:
+    """An odd coding name from the other server is shown as ``unknown``."""
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{_FIXTURE_HOST}/odd.yaml").mock(
+            return_value=httpx.Response(
+                200,
+                stream=_ChunkStream(b"x", 1),
+                headers={"content-type": "application/yaml", "content-encoding": "gzip, <b>x</b>"},
+            )
+        )
+        with pytest.raises(InvalidSpecError) as excinfo:
+            parse_openapi(f"{_FIXTURE_HOST}/odd.yaml")
+    assert "(gzip, unknown)" in str(excinfo.value)
+    assert "<b>" not in str(excinfo.value)
+
+
+def test_spec_response_with_identity_and_one_coding_still_parses() -> None:
+    """``identity`` is no coding, so ``identity, gzip`` is one coding and parses."""
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{_FIXTURE_HOST}/one.yaml").mock(
+            return_value=httpx.Response(
+                200,
+                content=gzip.compress(PETSTORE_31_YAML.read_bytes()),
+                headers={"content-type": "application/yaml", "content-encoding": "identity, gzip"},
+            )
+        )
+        rows = parse_openapi(f"{_FIXTURE_HOST}/one.yaml")
+    assert {r.op_id for r in rows} == {"GET:/vets", "POST:/vets"}
+
+
+def test_spec_response_wire_bytes_that_decode_to_nothing_still_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Padding after the end of a gzip stream decodes to nothing but is counted.
+
+    The decoded body stays tiny, so only the cap on bytes on the wire can
+    stop the read, and it stops it before the rest of the padding is read.
+    """
+    monkeypatch.setattr("meho_backplane.operations.ingest.openapi._MAX_SPEC_BYTES", 1024)
+    stream = _ChunkStream(gzip.compress(b"openapi: 3.0.0\n") + b"\0" * 8000, 256)
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{_FIXTURE_HOST}/padded.yaml").mock(
+            return_value=httpx.Response(
+                200,
+                stream=stream,
+                headers={"content-type": "application/yaml", "content-encoding": "gzip"},
+            )
+        )
+        with pytest.raises(InvalidSpecError, match="size limit on bytes on the wire"):
+            parse_openapi(f"{_FIXTURE_HOST}/padded.yaml")
+    assert stream.sent == 1024 // 256 + 1
+    assert stream.sent < len(stream.chunks)
+
+
+def test_spec_response_compression_bomb_is_refused_on_decoded_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A small gzip body that expands past the cap is refused, not buffered whole."""
+    monkeypatch.setattr("meho_backplane.operations.ingest.openapi._MAX_SPEC_BYTES", 64 * 1024)
+    body = gzip.compress(b"a" * (4 * 1024 * 1024))
+    assert len(body) < 64 * 1024
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{_FIXTURE_HOST}/bomb.yaml").mock(
+            return_value=httpx.Response(
+                200,
+                stream=_ChunkStream(body, 65536),
+                headers={"content-type": "application/yaml", "content-encoding": "gzip"},
+            )
+        )
+        with pytest.raises(InvalidSpecError, match="size limit"):
+            parse_openapi(f"{_FIXTURE_HOST}/bomb.yaml")
+
+
+# ---------------------------------------------------------------------------
+# YAML: a cap on the text that aliases repeat
+# ---------------------------------------------------------------------------
+
+
+def test_yaml_spec_with_one_long_text_repeated_by_aliases_is_refused() -> None:
+    """One anchored long text, repeated by a few aliases, passes the node cap.
+
+    It has few nodes, but each alias copies the whole text again, so the
+    cap on text characters refuses it.
+    """
+    content = (
+        b"openapi: 3.0.0\na: &a '" + b"x" * 4000 + b"'\nb: [" + b", ".join([b"*a"] * 20) + b"]\n"
+    )
+    with pytest.raises(InvalidSpecError, match="characters of text"):
+        _decode_spec(content)
+
+
+def test_yaml_spec_with_a_long_text_used_twice_still_loads() -> None:
+    """One extra use of a long anchored text stays inside the cap."""
+    parsed = _decode_spec(b"openapi: 3.0.0\na: &a '" + b"x" * 4000 + b"'\nb: *a\n")
+    assert parsed["b"] == "x" * 4000
+
+
+def test_yaml_spec_with_empty_texts_passes_the_text_cap() -> None:
+    """Empty scalars add no text, so a short file of them still loads."""
+    assert _decode_spec(b"openapi: ''\na: ''\nx: &x ''\ny: *x\n") == {
+        "openapi": "",
+        "a": "",
+        "x": "",
+        "y": "",
+    }
+
+
+@pytest.mark.parametrize("content", [b"''", b"[]"])
+def test_yaml_spec_that_is_one_empty_scalar_or_list_is_refused(content: bytes) -> None:
+    """A document that is no mapping is still refused after the caps pass."""
+    with pytest.raises(InvalidSpecError, match="must parse to a mapping"):
+        _decode_spec(content)
+
+
+# ---------------------------------------------------------------------------
+# $ref: a cap on the schema text all operations store together
+# ---------------------------------------------------------------------------
+
+
+def _shared_schema_spec(*, op_count: int, text_size: int) -> str:
+    """A spec whose *op_count* small operations all name one large shared schema."""
+    lines = [_SPEC_HEAD.rstrip("\n"), "paths:"]
+    for i in range(op_count):
+        lines += [
+            f"  /items/{i}:",
+            "    post:",
+            "      requestBody:",
+            "        content:",
+            "          application/json:",
+            "            schema:",
+            "              properties: {big: {$ref: '#/components/schemas/Big'}}",
+            "      responses: {'200': {description: ok}}",
+        ]
+    lines += [
+        "components:",
+        "  schemas:",
+        "    Big:",
+        "      type: object",
+        f"      description: '{'d' * text_size}'",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def test_spec_whose_operations_copy_one_large_shared_schema_too_often_is_refused() -> None:
+    """Each operation stores its own copy of the shared schema; too many copies are refused."""
+    content = _shared_schema_spec(op_count=400, text_size=100_000)
+    with pytest.raises(InvalidSpecError, match=r"characters of schema text .*\$ref copies"):
+        parse_openapi("ref-copies.yaml", content=content)
+
+
+def test_spec_with_a_few_copies_of_a_large_shared_schema_still_parses() -> None:
+    """The same shape with a few operations stays far below the cap."""
+    rows = parse_openapi(
+        "ref-copies.yaml", content=_shared_schema_spec(op_count=5, text_size=20_000)
+    )
+    assert len(rows) == 5
+    assert all("Big" in r.parameter_schema["components"]["schemas"] for r in rows)
+
+
+def test_stored_schema_text_has_an_upper_limit_whatever_the_spec_size(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The absolute limit holds even when the size of the spec allows more."""
+    monkeypatch.setattr("meho_backplane.operations.ingest.openapi._MAX_STORED_SCHEMA_CHARS", 100)
+    with pytest.raises(InvalidSpecError, match="more than 100 characters of schema text"):
+        parse_openapi("petstore.yaml", content=PETSTORE_30.read_text())
+
+
+# ---------------------------------------------------------------------------
+# Header parameters with a reserved name get no property
+# ---------------------------------------------------------------------------
+
+
+def test_reserved_header_parameters_are_left_out_of_the_stored_schema() -> None:
+    """``Authorization``, ``Cookie``, ``Host`` header params get no property.
+
+    MEHO sets these headers itself. An ordinary header parameter and a
+    query parameter that shares a reserved name stay.
+    """
+    content = _SPEC_HEAD + (
+        "paths:\n"
+        "  /items:\n"
+        "    get:\n"
+        "      parameters:\n"
+        "        - {name: Authorization, in: header, required: true, schema: {type: string}}\n"
+        "        - {name: cookie, in: header, schema: {type: string}}\n"
+        "        - {name: HOST, in: header, schema: {type: string}}\n"
+        "        - {name: Content-Length, in: header, schema: {type: integer}}\n"
+        "        - {name: Upgrade, in: header, schema: {type: string}}\n"
+        "        - {name: te, in: header, schema: {type: string}}\n"
+        "        - {name: X-Request-Id, in: header, schema: {type: string}}\n"
+        "        - {name: host, in: query, schema: {type: string}}\n"
+        "      responses: {'200': {description: ok}}\n"
+    )
+    [row] = parse_openapi("headers.yaml", content=content)
+    props = row.parameter_schema["properties"]
+    assert set(props) == {"X-Request-Id", "host"}
+    assert props["X-Request-Id"]["x-meho-param-loc"] == "header"
+    assert props["host"]["x-meho-param-loc"] == "query"
+    assert "required" not in row.parameter_schema
+    assert row.parameter_schema["additionalProperties"] is False
+
+
+# ---------------------------------------------------------------------------
+# One operation that repeats a large shared schema in many parameters
+# ---------------------------------------------------------------------------
+
+
+def _many_params_spec(*, param_count: int, big_schema: str) -> str:
+    """One operation whose *param_count* query parameters all name one shared schema."""
+    params = "".join(
+        f"        - {{name: p{i}, in: query, schema: {{$ref: '#/components/schemas/Big'}}}}\n"
+        for i in range(param_count)
+    )
+    return _SPEC_HEAD + (
+        "paths:\n"
+        "  /items:\n"
+        "    get:\n"
+        "      parameters:\n"
+        f"{params}"
+        "      responses: {'200': {description: ok}}\n"
+        "components:\n"
+        "  schemas:\n"
+        f"    Big: {big_schema}\n"
+    )
+
+
+_LONG_TEXT_SCHEMA = "{type: string, description: '" + "d" * 200_000 + "'}"
+_MANY_KEYS_SCHEMA = (
+    "{type: object, properties: {"
+    + ", ".join(f"k{i}: {{type: string}}" for i in range(10_000))
+    + "}}"
+)
+
+
+@pytest.mark.parametrize(
+    "big_schema",
+    [
+        pytest.param(_LONG_TEXT_SCHEMA, id="long-text"),
+        pytest.param(_MANY_KEYS_SCHEMA, id="many-keys"),
+    ],
+)
+def test_one_operation_with_many_parameters_naming_a_large_schema_is_refused_early(
+    big_schema: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each parameter copies the shared schema; the operation is refused as they add up.
+
+    The refusal comes while the parameters are added, before the whole
+    parameter schema is walked or encoded as one JSON text.
+    """
+    content = _many_params_spec(param_count=2_000, big_schema=big_schema)
+    longest: list[int] = []
+    real_dumps = json.dumps
+
+    def counting_dumps(value: object, *args: Any, **kwargs: Any) -> str:
+        text = real_dumps(value, *args, **kwargs)
+        longest.append(len(text))
+        return text
+
+    monkeypatch.setattr("meho_backplane.operations.ingest.openapi.json.dumps", counting_dumps)
+    walked = []
+    real_closure = _collect_component_schema_closure
+    monkeypatch.setattr(
+        "meho_backplane.operations.ingest.openapi._collect_component_schema_closure",
+        lambda *a, **k: walked.append(1) or real_closure(*a, **k),
+    )
+    with pytest.raises(InvalidSpecError, match=r"GET:/items: .*characters of schema text"):
+        parse_openapi("many-params.yaml", content=content)
+    assert not walked
+    assert max(longest) < 2 * len(content)
+
+
+def test_one_operation_with_a_few_parameters_naming_a_large_schema_still_parses() -> None:
+    """A few parameters that name one large shared schema stay below the cap."""
+    content = _many_params_spec(param_count=5, big_schema=_LONG_TEXT_SCHEMA)
+    [row] = parse_openapi("few-params.yaml", content=content)
+    assert {f"p{i}" for i in range(5)} == set(row.parameter_schema["properties"])
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        {},
+        [],
+        "",
+        None,
+        {"a": 1, "b": [1, 2], "c": {"d": {"e": {"f": 'x\u00e9"y'}}}},
+        {1: "x", False: None, 2.5: {}},
+        {"properties": {f"p{i}": {"type": "string"} for i in range(3)}},
+    ],
+)
+def test_measured_json_length_matches_the_encoded_text(value: object) -> None:
+    """Measuring in parts gives the same length as ``json.dumps``."""
+    seen: list[int] = []
+    assert _json_chars(value, check=seen.append) == len(json.dumps(value))
+    assert seen == sorted(seen)
+
+
+def test_measured_json_length_refuses_keys_json_cannot_hold() -> None:
+    """A key that ``json.dumps`` refuses is refused while measuring too."""
+    with pytest.raises(TypeError):
+        _json_chars({("a",): 1}, check=lambda n: None)
+
+
+@pytest.mark.parametrize("length", ["20971521", " 99999999999 "])
+def test_spec_response_with_an_oversize_content_length_is_refused_unread(length: str) -> None:
+    """An honest ``Content-Length`` over the cap is refused before the body is read."""
+    stream = _ChunkStream(b"openapi: 3.0.0\n", 4)
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{_FIXTURE_HOST}/huge.yaml").mock(
+            return_value=httpx.Response(
+                200,
+                stream=stream,
+                headers={"content-type": "application/yaml", "content-length": length},
+            )
+        )
+        with pytest.raises(InvalidSpecError, match=r"size limit \(Content-Length\)"):
+            parse_openapi(f"{_FIXTURE_HOST}/huge.yaml")
+    assert stream.sent == 0
+
+
+@pytest.mark.parametrize("length", ["", "abc", "1e9", "-1", "1" * 30])
+def test_spec_response_with_an_odd_content_length_is_left_to_the_wire_cap(length: str) -> None:
+    """A missing or odd ``Content-Length`` is not trusted; the body still parses."""
+    headers = {"content-type": "application/yaml"}
+    if length:
+        headers["content-length"] = length
+    with respx.mock(assert_all_called=False) as router:
+        router.get(f"{_FIXTURE_HOST}/odd-length.yaml").mock(
+            return_value=httpx.Response(
+                200,
+                stream=_ChunkStream(PETSTORE_31_YAML.read_bytes(), 4096),
+                headers=headers,
+            )
+        )
+        rows = parse_openapi(f"{_FIXTURE_HOST}/odd-length.yaml")
+    assert {r.op_id for r in rows} == {"GET:/vets", "POST:/vets"}

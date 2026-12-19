@@ -48,6 +48,12 @@ Design
   unauthenticated, so the fingerprint works on a freshly registered target
   before any secret is configured -- the same precedent as the argocd
   ``/api/version`` probe.
+
+* **Answers.** The typed reads check the answer's shape
+  (:mod:`~meho_backplane.connectors.loki.answer`) and raise on a wrong one,
+  so a broken answer never reads as "no logs". A log query always sends a
+  ``limit`` (Loki's default 100 when the caller sets none) and answers
+  ``complete: false`` when its lines reach that limit.
 """
 
 from __future__ import annotations
@@ -56,14 +62,19 @@ import base64
 import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 import structlog
 from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponential
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
+from meho_backplane.connectors._shared.fingerprint import (
+    failure_reason,
+    redact_fingerprint_error,
+    unreachable_fingerprint,
+)
+from meho_backplane.connectors._shared.url_safety import vendor_path
 from meho_backplane.connectors._shared.vault_creds import (
     VaultCredentialsReadError,
     load_vault_secret_data,
@@ -75,6 +86,7 @@ from meho_backplane.connectors.adapters.http import (
     _read_capped_json_response,
 )
 from meho_backplane.connectors.azure._http import NoRedirectClient
+from meho_backplane.connectors.loki.answer import checked_labels, checked_query, checked_series
 from meho_backplane.connectors.loki.ops import LOKI_OPS, LOKI_WHEN_TO_USE_BY_GROUP
 from meho_backplane.connectors.loki.read_only import assert_loki_read_only
 from meho_backplane.connectors.schemas import (
@@ -96,6 +108,9 @@ _BUILDINFO_PATH = "/loki/api/v1/status/buildinfo"
 _READY_PATH = "/ready"
 _LABELS_PATH = "/loki/api/v1/labels"
 _TENANT_HEADER = "X-Scope-OrgID"
+#: Loki's own default ``limit`` for a query. It is sent when the caller sets
+#: none, so the connector knows when a log answer may be cut.
+_DEFAULT_QUERY_LIMIT = 100
 
 
 class LokiTenantRequiredError(RuntimeError):
@@ -273,47 +288,55 @@ class LokiConnector(HttpConnector):
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``loki.query`` -- ``GET /loki/api/v1/query`` (LogQL instant query)."""
-        query = {"query": params["query"], **self._forward(params, ("time", "limit", "direction"))}
-        return await self._loki_get(
+        limit = params.get("limit") or _DEFAULT_QUERY_LIMIT
+        query = {
+            "query": params["query"],
+            **self._forward(params, ("time", "direction")),
+            "limit": limit,
+        }
+        answer = await self._loki_get(
             operator, target, "/loki/api/v1/query", params=query, tenant=params.get("tenant")
         )
+        return checked_query(answer, "query", limit)
 
     async def query_range(
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``loki.query_range`` -- ``GET /loki/api/v1/query_range`` (range query)."""
+        limit = params.get("limit") or _DEFAULT_QUERY_LIMIT
         query = {
             "query": params["query"],
-            **self._forward(
-                params, ("start", "end", "since", "step", "interval", "limit", "direction")
-            ),
+            **self._forward(params, ("start", "end", "since", "step", "interval", "direction")),
+            "limit": limit,
         }
-        return await self._loki_get(
+        answer = await self._loki_get(
             operator, target, "/loki/api/v1/query_range", params=query, tenant=params.get("tenant")
         )
+        return checked_query(answer, "query_range", limit)
 
     async def labels(
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``loki.labels`` -- ``GET /loki/api/v1/labels`` (known label names)."""
         query = self._forward(params, ("start", "end", "since", "query"))
-        return await self._loki_get(
+        answer = await self._loki_get(
             operator, target, _LABELS_PATH, params=query or None, tenant=params.get("tenant")
         )
+        return checked_labels(answer, "labels")
 
     async def label_values(
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``loki.label_values`` -- ``GET /loki/api/v1/label/{name}/values``."""
-        name = quote(str(params["name"]), safe="")
         query = self._forward(params, ("start", "end", "since", "query"))
-        return await self._loki_get(
+        answer = await self._loki_get(
             operator,
             target,
-            f"/loki/api/v1/label/{name}/values",
+            vendor_path("loki", "api", "v1", "label", params["name"], "values"),
             params=query or None,
             tenant=params.get("tenant"),
         )
+        return checked_labels(answer, "label_values")
 
     async def series(
         self, operator: Operator, target: Target, params: dict[str, Any]
@@ -323,9 +346,10 @@ class LokiConnector(HttpConnector):
         # pairs -- exactly Loki's expected wire shape for the selector param.
         query: dict[str, Any] = {"match[]": list(params["match"])}
         query.update(self._forward(params, ("start", "end", "since")))
-        return await self._loki_get(
+        answer = await self._loki_get(
             operator, target, "/loki/api/v1/series", params=query, tenant=params.get("tenant")
         )
+        return checked_series(answer, "series")
 
     async def get_passthrough(
         self, operator: Operator, target: Target, params: dict[str, Any]
@@ -464,7 +488,9 @@ class LokiConnector(HttpConnector):
         try:
             resp = await self._unauth_get(target, _READY_PATH)
         except (httpx.HTTPError, OSError, ResponseTooLargeError) as exc:
-            return _result(False, f"{type(exc).__name__}: {exc}")
+            # The class and the failure kind only: the error text can hold
+            # the URL or the server's answer.
+            return _result(False, redact_fingerprint_error(exc, failure_reason(exc)))
         if resp.status_code == 200 and "ready" in (resp.text or "").strip().lower():
             return _result(True, None)
         return _result(False, "not_ready")
@@ -537,33 +563,8 @@ class LokiConnector(HttpConnector):
         )
 
     async def execute(self, target: Target, op_id: str, params: dict[str, Any]) -> OperationResult:
-        """Legacy shim -- delegates to the G0.6 dispatcher.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        Mirrors :meth:`ArgoCdConnector.execute`. Post-G0.6 callers
-        (``/api/v1/operations/call``, MCP ``call_operation``, the CLI verbs)
-        construct a real :class:`Operator` and call
-        :func:`meho_backplane.operations.dispatch` directly. The connector's
-        natural key encodes as ``"loki-api-3.x"`` per ``parse_connector_id``.
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = Operator(
-            sub="system:loki-api-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        connector_id = f"{self.impl_id}-{self.version}"
-        return await dispatch(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        return await dispatch_as_shim(self, target, op_id, params)

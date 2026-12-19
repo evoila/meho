@@ -64,8 +64,11 @@ Source: `backend/src/meho_backplane/connectors/argocd/`.
   `"METHOD:/path"` constants; every handler in `connector.py` /
   `ops_write.py` derives its verb and its concrete request path
   (placeholder filled with the URL-encoded resource name) from the same
-  constant. Template segments carry the vendor's own gRPC-gateway
-  parameter names (`{name}` on most application routes,
+  constant. `route_path` refuses a name that is empty, `.` or `..`,
+  longer than 253 characters, or that holds `/`, `\`, `%`, `?`, `#`, a
+  space or a control character (no Kubernetes name can), so a name cannot
+  walk the call to another endpoint; the call fails before any request.
+  Template segments carry the vendor's own gRPC-gateway parameter names (`{name}` on most application routes,
   `{applicationName}` on `managed-resources` / `resource-tree`,
   `{project.metadata.name}` on the project-update PUT) because the
   spec-reconcile lane
@@ -182,6 +185,30 @@ against `targetState` (Git-rendered desired). The per-app ops URL-encode the
 forward the optional `project` scoping query. `app.list` serialises `projects`
 as repeated query pairs (the gRPC-gateway repeated-field shape).
 
+### Broken answers fail the call
+
+`answer.py` checks each 200 answer of the four list reads and of
+`argocd.app.diff` before the op uses it. A wrong shape raises
+`ArgoCdAnswerError`, so the call ends with `connector_error`. It never reads as
+"no applications" or "nothing differs".
+
+- `app.list`, `appproject.list`, `repo.list` and `cluster.list` need a JSON
+  object that holds `items`, with `items` set to `null` or a list of objects.
+  Argo CD always sends `items` on a list (the Go type has no `omitempty`), and
+  `null` means none. `{}`, an empty body, and a gRPC-gateway error body
+  (`{"error", "code", "message"}`) passed with a 200 status all fail, also
+  when the error body holds `items`.
+- `app.diff` needs `{}` or a JSON object that holds `items`, with `items` set
+  to `null` or a list of objects, and no `error` or `code` field. `{}` is a
+  real answer here: the managed-resources message leaves out `items` when
+  nothing is managed. Any other object without `items`, such as
+  `{"message": "login required"}` from a sign-in proxy, fails. The shared
+  reader turns an empty body into `{}` too, so an empty body reads as
+  "nothing managed".
+
+The error text is fixed: the op id and the expected shape. It never holds the
+answer body.
+
 `argocd.app.list` (#3672) adds three flat string columns to each app, next to
 the raw fields:
 
@@ -203,8 +230,8 @@ When a value is missing, empty, or not a string, the column is the lowercase
 `"unknown"`, so every app lands in a group (no NULL gap). ArgoCD's own
 `"Unknown"` is kept as is, so the two stay separate. The helper
 `_augment_app_health` in `connector.py` changes the parsed body in place and
-leaves the raw `status` / `metadata` objects byte-identical. A body without an
-`items` list (ArgoCD sends `items: null` when there are no apps) is returned
+leaves the raw `status` / `metadata` objects byte-identical. A body with
+`items: null` (ArgoCD sends this when there are no apps) is returned
 unchanged. This is the same in-place shape as the Prometheus
 `_augment_numeric_samples` helper (see
 [`connectors-prometheus.md`](connectors-prometheus.md)).
@@ -245,6 +272,14 @@ with the free-form values of every Application source masked
   `map`;
 - `kustomize`: each `patches[].patch`;
 - `jsonnet`: each `extVars[].value` and `tlas[].value`.
+
+It also masks the client private keys of clusters and repositories:
+`keyData` inside any `tlsClientConfig` (`Cluster.config`) and
+`tlsClientCertKey`. The shared filter does not see these names as secret,
+and the key is base64 text with no PEM header to find. `argocd.cluster.list`
+drops `config` from the caller's answer, but the trace sees the raw answer.
+A `tlsClientConfig` that is not an object (a list, or JSON text) cannot be
+checked key by key, so the whole value is left out.
 
 Why a mask and not the `no-trace-body` tag: the hook sees the answer of
 every call through the shared JSON reader, so one rule covers the curated
@@ -382,8 +417,9 @@ write without this content type with HTTP 415.
 
 ### execute() shim
 
-`execute()` synthesises a system `Operator` with
-`sub="system:argocd-api-connector-shim"` and delegates to
+`execute()` calls the shared `dispatch_as_shim` in
+`connectors/_shared/execute_shim.py`. It runs as a system `Operator` with
+`sub="system:argocd-api-connector-shim"` through
 `meho_backplane.operations.dispatch(connector_id="argocd-api-3.x", ...)`.
 Post-G0.6 callers (CLI verbs, MCP `call_operation`, `/api/v1/operations/call`)
 construct a real `Operator` and call `dispatch` directly — they do not use
@@ -457,6 +493,13 @@ the op through the backplane with `connector_id="argocd-api-3.x"`.
   operationState poll to a terminal phase, the `app.set`/`delete`/`appproject.update`
   `proposed_effect` snapshots, and that the bearer token rides every
   request but never appears in a result.
+- `tests/test_connectors_argocd_route_path.py` — on every named route,
+  `route_path` refuses `..`, `.`, an empty or too long name and any name
+  with `/`, `\`, `%`, `?`, `#`, a space or a control character.
+- `tests/test_connectors_argocd_list_answers.py` — the list reads and
+  `app.diff` refuse a 200 answer in the wrong shape and show nothing from it,
+  keep Argo CD's real empty answers, hide an echoed token on 403 and 500, and
+  a second tenant's target of the same name gets its own answer.
 - `tests/test_connectors_argocd_trace_mask.py` — the trace mask: the hook
   alone for each source kind and for a managed-resource state, and
   `app.get` / `app.list` / `app.diff` dispatched with the recorder on, where

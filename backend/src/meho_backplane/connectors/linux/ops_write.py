@@ -66,8 +66,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -1272,6 +1273,52 @@ def build_script_run_wrapper(
     return "\n".join(lines) + "\n"
 
 
+#: What ``linux.script.run`` puts in its output in place of a ``secret_env``
+#: value that the script printed.
+SECRET_ENV_HIDDEN: Final[str] = "[REDACTED:secret_env]"
+
+
+def hide_secret_env_values(text: str, values: Iterable[str]) -> str:
+    """Return *text* with each of the ``secret_env`` *values* replaced.
+
+    A value with line breaks is hidden whole and line by line, so a key
+    printed one line at a time is hidden too. Longer values go first, so a
+    value that holds a shorter one is hidden whole. All values are replaced
+    in one pass, so a value that is part of the replacement text never
+    changes a replacement made before. An empty or blank value or line is
+    skipped. A value the script changed (for example, as base64) stays.
+    """
+    parts: set[str] = set()
+    for value in values:
+        parts.add(value)
+        parts.update(line.rstrip("\r") for line in value.splitlines())
+    ordered = sorted((p for p in parts if p.strip()), key=len, reverse=True)
+    if not ordered:
+        return text
+    pattern = re.compile("|".join(re.escape(p) for p in ordered))
+    return pattern.sub(lambda _match: SECRET_ENV_HIDDEN, text)
+
+
+def _script_run_output(proc: Any, secrets: Iterable[str]) -> tuple[list[str], str]:
+    """Return the stdout lines and the capped stderr of a run, secrets hidden.
+
+    A script can print a ``secret_env`` value. Each one is hidden here,
+    before the result goes to the caller and to the audit row. Stderr is cut
+    to its cap after this, so a value at the cap is never cut in two first.
+    Output that is not text is refused: an empty answer would look like a
+    clean run.
+    """
+    raw_stdout = getattr(proc, "stdout", None)
+    raw_stderr = getattr(proc, "stderr", None)
+    if not isinstance(raw_stdout, str) or not isinstance(raw_stderr, str):
+        raise LinuxWriteOwnMessageError(
+            "the host's answer to the script run is not text, so the result is unknown"
+        )
+    secrets = list(secrets)
+    stdout_lines = hide_secret_env_values(raw_stdout, secrets).splitlines()
+    return stdout_lines, hide_secret_env_values(raw_stderr, secrets)[:_STDERR_CAP]
+
+
 async def linux_script_run(
     connector: LinuxSshConnector,
     target: Target,
@@ -1293,7 +1340,9 @@ async def linux_script_run(
     -- under the dispatching operator, and injected as an env var alongside
     ``env``. Only the mapping (never a resolved value) is persisted on the
     approval row / audit params, so a script can receive a credential without a
-    bare secret ever landing on the durable park.
+    bare secret ever landing on the durable park. A resolved value the script
+    prints is hidden in ``stdout`` and ``stderr`` (:func:`hide_secret_env_values`),
+    so it reaches neither the caller nor the audit row.
     """
     script = params["script"]
     if not isinstance(script, str):
@@ -1359,11 +1408,11 @@ async def linux_script_run(
             stdin=wrapper,
         )
 
-    stdout_lines = _stdout(proc).splitlines()
+    stdout_lines, stderr = _script_run_output(proc, resolved_secret_env.values())
     return {
         "stdout": stdout_lines,
         "total": len(stdout_lines),
-        "stderr": _stderr(proc),
+        "stderr": stderr,
         "exit_code": getattr(proc, "exit_status", None),
         "interpreter": interpreter,
         "used_sudo": use_sudo,

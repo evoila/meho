@@ -1042,18 +1042,26 @@ callback redirects to `/ui/tenant`. With one tenant nothing changes.
 the `Meho-Tenant` header of every htmx request and as the hidden
 `meho_tenant` field of every plain POST form (the run console's cancel
 `fetch` sends the header too). `CSRFMiddleware` compares it with the
-session's tenant, for read and write methods. A mismatch gives `409`
+session's tenant, for read and write methods. A request can carry the
+marker in more than one place (the header, the form field, the
+`meho_tenant` query parameter, a field more than once); every one must
+name the session's tenant. A form-urlencoded write body is read for the
+field also when the token comes in the header. A mismatch gives `409`
 with `{"detail": "The tenant changed. Reload the page."}` and the header
 `x-meho-tenant-changed`; nothing runs, and the script shows a reload
 banner. A request without the marker passes, except a plain form: a
 POST form whose token is in the form body, with no `Meho-Tenant` header,
-must carry the `meho_tenant` field, or it gets the same `409`. The
-switch route is not checked.
+must carry the `meho_tenant` field or the `meho_tenant` query parameter,
+or it gets the same `409`. The switch route is not checked. The log line
+`ui_page_tenant_changed` names the console area (the first part of the
+path under `/ui/`, for example `approvals`, or `other`), never the path:
+a path can hold an id.
 
 **Where a write comes from.** For POST, PUT, PATCH and DELETE under
 `/ui/`, `CSRFMiddleware` also checks the browser's own origin headers,
 before the token. `Sec-Fetch-Site` of `cross-site` or `same-site` gives
-`403 csrf_token_invalid`. Without `Sec-Fetch-Site`, an `Origin` header
+`403 csrf_token_invalid`; `same-origin` and `none` pass. Without
+`Sec-Fetch-Site`, or with an empty or unknown value, an `Origin` header
 that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
 set, MEHO's own origin has the scheme, host and port of `BACKPLANE_URL`
 (a port that is not written is the default port of the scheme). With it
@@ -1061,7 +1069,8 @@ empty, the `Origin` must name the host and port of the request's `Host`
 header, with no scheme check. There, a port that is not written, in the
 `Origin` or in `Host`, is the default port of the `Origin`'s scheme. The log line `ui_csrf_rejected` of such a
 refusal has an `origin_check` field that names the setting it was
-compared with. A request with neither header
+compared with. Every `ui_csrf_rejected` line names the console area like
+`ui_page_tenant_changed`, never the path. A request with neither header
 goes on to the token check. GET, HEAD and OPTIONS are not checked, so a
 link from another site and the sign-in callback keep working.
 

@@ -22238,13 +22238,11 @@
 <li><code>--backplane</code> — backplane URL (defaults to the URL from <code>meho login</code>)</li>
 <li><code>--connector-id</code> — exact connector id; globs are refused (required)</li>
 <li><code>--expires</code> — optional ISO 8601 UTC expiry</li>
-<li><code>--json</code> — emit raw ServiceGrantRead JSON</li>
+<li><code>--json</code> — emit raw ServiceGrantListResponse JSON</li>
 <li><code>--op-id</code> — exact operation id; globs are refused. MEHO makes no grant for a delete operation; the server decides (required)</li>
 <li><code>--principal</code> — JWT sub of the service principal (required)</li>
 <li><code>--reason</code> — operator justification for this standing grant (required)</li>
-<li><code>--target</code> — target UUID (optional; targetless is not a wildcard)</li>
-<li><code>--target-name-pattern</code> — explicit fnmatch target-name selector (optional)</li>
-<li><code>--target-product</code> — exact target-product selector (optional)</li>
+<li><code>--target</code> — target UUID; repeat the flag or separate with commas to name more targets. MEHO makes one grant per target. Leave it out for an op that has no target (optional; no wildcard)</li>
 </ul>
 <h4 id="meho-service-principals-grants-list"><code>meho service-principals grants list</code><a class="headerlink" href="#meho-service-principals-grants-list" title="Permanent link">&para;</a></h4>
 <p>List service-principal grants in your tenant (operator)</p>

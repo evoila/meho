@@ -30,7 +30,12 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.http import follow_no_redirect
-from meho_backplane.connectors.prometheus.answer import PrometheusAnswerError
+from meho_backplane.connectors.prometheus.answer import (
+    PrometheusAnswerError,
+    checked_data_list,
+    checked_data_member,
+    checked_query_result,
+)
 
 if TYPE_CHECKING:
     # These attributes are provided by the concrete PrometheusConnector the
@@ -299,7 +304,7 @@ class PrometheusReadOps(_Base):
             if value is not None:
                 query[key] = value
         payload = await self._api_get(target, "/api/v1/query", operator=operator, params=query)
-        return _augment_numeric_samples(payload)
+        return _augment_numeric_samples(checked_query_result(payload, "query"))
 
     async def query_range(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -324,7 +329,7 @@ class PrometheusReadOps(_Base):
         payload = await self._api_get(
             target, "/api/v1/query_range", operator=operator, params=query
         )
-        return _augment_numeric_samples(payload)
+        return _augment_numeric_samples(checked_query_result(payload, "query_range"))
 
     async def series(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -340,7 +345,8 @@ class PrometheusReadOps(_Base):
             value = params.get(key)
             if value is not None:
                 query[key] = value
-        return await self._api_get(target, "/api/v1/series", operator=operator, params=query)
+        payload = await self._api_get(target, "/api/v1/series", operator=operator, params=query)
+        return checked_data_list(payload, "series", dict)
 
     async def labels(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -354,9 +360,10 @@ class PrometheusReadOps(_Base):
             value = params.get(key)
             if value is not None:
                 query[key] = value
-        return await self._api_get(
+        payload = await self._api_get(
             target, "/api/v1/labels", operator=operator, params=query or None
         )
+        return checked_data_list(payload, "labels", str)
 
     async def targets(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -379,14 +386,18 @@ class PrometheusReadOps(_Base):
         rule_type = params.get("type")
         if rule_type is not None:
             query["type"] = rule_type
-        return await self._api_get(target, "/api/v1/rules", operator=operator, params=query or None)
+        payload = await self._api_get(
+            target, "/api/v1/rules", operator=operator, params=query or None
+        )
+        return checked_data_member(payload, "rules", "groups")
 
     async def alerts(
         self, operator: Operator, target: Any, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``prometheus.alerts`` -- ``GET /api/v1/alerts``."""
         del params  # declared empty in schema
-        return await self._api_get(target, "/api/v1/alerts", operator=operator)
+        payload = await self._api_get(target, "/api/v1/alerts", operator=operator)
+        return checked_data_member(payload, "alerts", "alerts")
 
     async def raw_get(
         self, operator: Operator, target: Any, params: dict[str, Any]

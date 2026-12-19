@@ -4495,9 +4495,11 @@ Three invariants make the hook safe to wire on the park path:
    marker that is not only readable certificates shows only
    `readable: false`, a `reason` and `text_length`, never the text: a
    private key block, a block with no end line, bad base64, other text
-   around a certificate, more than 16 certificates, or more than 64 KiB.
-   A text with no PEM marker stays as it is. The call still sends the
-   full text.
+   around a certificate, more than 16 certificates, or more than 64 KiB
+   (counted in UTF-8 bytes, not characters). A text with no PEM marker
+   stays as it is. The secret hiding runs before the summary and again
+   over it, so a secret in a certificate field (for example a password in
+   a URI name) stays hidden. The call still sends the full text.
 2. **Fail-soft, never silent.** A builder that raises (a dry-run that
    hits the API and errors, a preview listing read that can't execute)
    never blocks the park — the safety-relevant action always proceeds.

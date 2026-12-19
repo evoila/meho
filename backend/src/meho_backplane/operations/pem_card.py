@@ -135,9 +135,9 @@ def summarize_pem_certificates(text: str) -> dict[str, Any] | None:
     """The card summary of *text*, or ``None`` when *text* has no PEM marker."""
     if not any(marker in text for marker in _MARKERS):
         return None
-    # Valid PEM is ASCII, so a text with more characters than the cap has
-    # more bytes too; a shorter text with other characters fails the scan.
-    if len(text) > MAX_PEM_BYTES:
+    # The cap counts UTF-8 bytes, not characters: a character such as
+    # U+2003 (a wide space) takes 3 bytes.
+    if len(text.encode("utf-8", "surrogatepass")) > MAX_PEM_BYTES:
         return _unreadable(text, "too_large")
     try:
         blocks = _blocks(text)

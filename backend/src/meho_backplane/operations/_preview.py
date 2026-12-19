@@ -393,6 +393,31 @@ def _redact_echoed_params(
     return redacted if isinstance(redacted, dict) else {}
 
 
+def _echoed_params(
+    params: Mapping[str, Any],
+    *,
+    connector_id: str | None,
+    tenant: str | None,
+    op_id: str,
+) -> Any:
+    """The params as a params echo shows them.
+
+    The two passes of :func:`_redact_echoed_params` and the text step run
+    over the raw params first: the engine reads a key line together with
+    the rows around it. Then a text that holds only PEM certificates
+    becomes a summary a person can check, and the same steps run again
+    over that summary, because a certificate field (a name, the subject,
+    the issuer) can hold a secret too.
+    """
+
+    def hidden(value: dict[str, Any]) -> Any:
+        return hide_secret_text_leaves(
+            _redact_echoed_params(value, connector_id=connector_id, tenant=tenant, op_id=op_id)
+        )
+
+    return hidden(with_pem_certificates_summarized(hidden(dict(params))))
+
+
 def _generic_params_echo(ctx: PreviewContext, *, op_class: str) -> dict[str, Any] | None:
     """Build the generic params-echo default for an op with no builder (#1856).
 
@@ -409,18 +434,8 @@ def _generic_params_echo(ctx: PreviewContext, *, op_class: str) -> dict[str, Any
     tenant = str(ctx.operator.tenant_id) if ctx.operator.tenant_id is not None else None
     return {
         "op_class": op_class,
-        # The text step after the two passes: it hides a secret-named field
-        # inside a text param, on top of what they hid. Then a text that
-        # holds only PEM certificates becomes a summary a person can check.
-        "params_echo": with_pem_certificates_summarized(
-            hide_secret_text_leaves(
-                _redact_echoed_params(
-                    ctx.params,
-                    connector_id=ctx.connector_id,
-                    tenant=tenant,
-                    op_id=ctx.descriptor.op_id,
-                )
-            )
+        "params_echo": _echoed_params(
+            ctx.params, connector_id=ctx.connector_id, tenant=tenant, op_id=ctx.descriptor.op_id
         ),
     }
 
@@ -926,12 +941,8 @@ def proposed_effect_for_agent(
         shown.pop(BLAST_RADIUS_KEY, None)
         shown.pop("preview_reason", None)
         if params:
-            shown["params_echo"] = with_pem_certificates_summarized(
-                hide_secret_text_leaves(
-                    _redact_echoed_params(
-                        dict(params), connector_id=connector_id, tenant=tenant, op_id=op_id
-                    )
-                )
+            shown["params_echo"] = _echoed_params(
+                params, connector_id=connector_id, tenant=tenant, op_id=op_id
             )
         populated, reason = describe_preview_provenance(
             shown if params else None, op_id=op_id, stored_op_class=shown.get("op_class")

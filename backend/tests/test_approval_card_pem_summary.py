@@ -16,6 +16,8 @@
 * The agent's read of a stored request with its builder switch off shows the
   same summary.
 * Two tenants: each card shows the fingerprint of its own call only.
+* A secret in a certificate field (a name, the subject or the issuer) is
+  hidden on both the card a person reads and the agent's read.
 """
 
 from __future__ import annotations
@@ -210,6 +212,29 @@ def test_a_text_at_the_size_cap_is_still_read() -> None:
     assert summary["count"] == 1
 
 
+def test_the_size_cap_counts_bytes_not_characters() -> None:
+    # U+2003 (a wide space) is one character but three UTF-8 bytes.
+    pem = _pem(_cert("Example Root CA"))
+    wide = "\u2003" * ((MAX_PEM_BYTES - len(pem)) // 3 + 1)
+    text = pem + wide
+    assert len(text) <= MAX_PEM_BYTES < len(text.encode("utf-8"))
+    assert summarize_pem_certificates(text) == _unreadable(text, "too_large")
+
+
+def test_wide_spaces_up_to_the_byte_cap_are_still_read() -> None:
+    pem = _pem(_cert("Example Root CA"))
+    text = pem + "\u2003" * ((MAX_PEM_BYTES - len(pem)) // 3)
+    assert len(text.encode("utf-8")) <= MAX_PEM_BYTES
+    summary = summarize_pem_certificates(text)
+    assert summary is not None
+    assert summary["count"] == 1
+
+
+def test_a_lone_surrogate_in_a_marked_text_shows_only_a_reason_and_its_length() -> None:
+    text = _pem(_cert("Example Root CA")) + "\ud800"
+    assert summarize_pem_certificates(text) == _unreadable(text, "not_only_certificates")
+
+
 @pytest.mark.parametrize(
     "body",
     ["bm90IGEgY2VydGlmaWNhdGU=", "", "AAAA" * 40, "AAA", "AA!A", "QUFBé"],
@@ -364,3 +389,39 @@ def test_the_agent_read_with_the_builder_switch_off_shows_the_summary(
     assert shown is not None
     assert shown["params_echo"]["ca"]["certificates"][0]["sha256"] == _sha256(cert)
     assert "preview" not in shown
+
+
+def _cert_with_secrets() -> x509.Certificate:
+    return _cert(
+        f"password={_MADE_UP_SECRET}",
+        issuer=f"token={_MADE_UP_SECRET}",
+        sans=[x509.UniformResourceIdentifier(f"https://user:{_MADE_UP_SECRET}@example.test/")],
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_secret_in_a_certificate_field_stays_hidden_on_the_card() -> None:
+    cert = _cert_with_secrets()
+    effect = await build_proposed_effect(_ctx({"ca": _pem(cert)}))
+    assert effect is not None
+    assert _MADE_UP_SECRET not in str(effect)
+    shown = effect["params_echo"]["ca"]["certificates"][0]
+    assert shown["sha256"] == _sha256(cert)
+    assert shown["sans"][0].endswith("@example.test/")
+
+
+def test_a_secret_in_a_certificate_field_stays_hidden_on_the_agent_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    cert = _cert_with_secrets()
+    monkeypatch.setitem(_preview._PREVIEW_BUILDER_SWITCHES, _OP, lambda: False)
+    shown = proposed_effect_for_agent(
+        _OP,
+        {"op_class": "write", "preview": {"diff": "x"}},
+        params={"ca": _pem(cert)},
+        connector_id="acme-1.x",
+        tenant=str(_TENANT_A),
+    )
+    assert shown is not None
+    assert _MADE_UP_SECRET not in str(shown)
+    assert shown["params_echo"]["ca"]["certificates"][0]["sha256"] == _sha256(cert)

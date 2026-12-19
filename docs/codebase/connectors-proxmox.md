@@ -147,10 +147,10 @@ shared rule: a read follows a redirect on the same origin.
 ### Reads that wait for a person
 
 Most `proxmox.api.get` calls run at once: nodes, VM lists, VM status and
-`config`, snapshots, storage, tasks. Some paths can return a secret, so
+`config`, snapshots, storage, tasks. Some paths can return a secret or make the node send a request to an address the caller chooses, so
 such a call is a credential call: it counts at least as `dangerous`, so
 it waits for a person, also for a person's own call. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call"). `op_classes.py` of the connector tells them apart by
-the path (`path_reads_guest_or_secret`, registered with
+the path (`path_waits_for_a_person`, registered with
 `declare_credential_check`):
 
 - a read inside a guest: a guest agent read under
@@ -168,6 +168,13 @@ the path (`path_reads_guest_or_secret`, registered with
   `cluster/metrics/server`, `cluster/sdn/ipams`, `cluster/sdn/dns`,
   `access/domains/<realm>` and `nodes/<node>/subscription`, each with
   everything under it.
+- a path where the node itself sends a request to an address the caller
+  puts in the query: the storage scans `nodes/<node>/scan/nfs`, `cifs`,
+  `pbs`, `iscsi` and `nvmeof`, `nodes/<node>/query-url-metadata`, and
+  `cluster/acme/meta` and `cluster/acme/tos`, each with everything under
+  it. The list is every `GET` path with a `server`, `portal`, `url` or
+  `directory` parameter in the Proxmox VE API description. The local scans
+  (`lvm`, `lvmthin`, `zfs`) run at once.
 
 MEHO compares the path in lower case. A path it cannot read (not text, an
 empty or a `.` segment) waits too. The `query` param does not change the

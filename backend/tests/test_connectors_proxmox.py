@@ -1106,3 +1106,71 @@ async def test_api_get_keeps_the_refusal_of_a_location_that_is_not_plain_ascii(
     places = {"answer": json.dumps(result), "audit": await _audit_text(), "log": meho_logs.text()}
     for place, text in places.items():
         assert word not in text, f"the made-up path is in the {place}"
+
+
+# --- Paths where the node fetches an address the caller chooses -----------
+# Made-up addresses from the documentation ranges.
+_NODE_FETCH_CALLS = [
+    ("nodes/pve/scan/nfs", {"server": "192.0.2.10"}),
+    ("nodes/pve/scan/cifs", {"server": "192.0.2.11"}),
+    ("nodes/pve/scan/pbs", {"server": "192.0.2.12"}),
+    ("nodes/pve/scan/iscsi", {"portal": "192.0.2.13"}),
+    ("nodes/pve/scan/nvmeof", {"portal": "192.0.2.14"}),
+    ("nodes/pve/query-url-metadata", {"url": "https://example.test/disk.iso"}),
+    ("cluster/acme/meta", {"directory": "https://example.test/directory"}),
+    ("cluster/acme/tos", {"directory": "https://example.test/directory"}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["agent", "person"])
+@pytest.mark.parametrize(
+    ("path", "query"), _NODE_FETCH_CALLS, ids=[path for path, _ in _NODE_FETCH_CALLS]
+)
+async def test_api_get_where_the_node_fetches_a_caller_address_waits_and_sends_nothing(
+    proxmox_dispatch: ProxmoxConnector, who: str, path: str, query: dict[str, str]
+) -> None:
+    operator = _AGENT_OPERATOR if who == "agent" else _OPERATOR
+    if who == "agent":
+        await give_read_everything(_TENANT_ID, operator.sub)
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"data": []})
+        result = await dispatch(
+            operator=operator,
+            connector_id=_CONNECTOR_ID,
+            op_id="proxmox.api.get",
+            target=target,
+            params={"path": path, "query": query},
+        )
+    dumped = result.model_dump(mode="json")
+    assert dumped["status"] == "awaiting_approval", dumped
+    assert route.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["agent", "person"])
+async def test_api_get_of_a_plain_read_runs_at_once_for_every_login(
+    proxmox_dispatch: ProxmoxConnector, who: str
+) -> None:
+    operator = _AGENT_OPERATOR if who == "agent" else _OPERATOR
+    if who == "agent":
+        await give_read_everything(_TENANT_ID, operator.sub)
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.get("/api2/json/cluster/resources").respond(200, json={"data": []})
+        result = await dispatch(
+            operator=operator,
+            connector_id=_CONNECTOR_ID,
+            op_id="proxmox.api.get",
+            target=target,
+            params={"path": "cluster/resources"},
+        )
+    assert result.model_dump(mode="json")["status"] == "ok"
+    assert route.call_count == 1

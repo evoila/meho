@@ -42,7 +42,10 @@ from meho_backplane.connectors.kubernetes.ingested_paths import ingested_op_is_c
 from meho_backplane.connectors.kubernetes.op_classes import manifest_holds_credential
 from meho_backplane.connectors.kubernetes.ops_write_dangerous import ApplyRejectedError
 from meho_backplane.connectors.kubernetes.ops_write_preview import RUN_COMMANDS_KEY
-from meho_backplane.connectors.proxmox.op_classes import path_reads_guest_or_secret
+from meho_backplane.connectors.proxmox.op_classes import (
+    path_reads_guest_or_secret,
+    path_waits_for_a_person,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.op_classes import call_always_waits, is_credential_capable
@@ -155,16 +158,29 @@ _SERVICE_ACCOUNT = _manifest("ServiceAccount")
         "nodes/pve1/qemu/100/./agent/file-read",
         "nodes//qemu/100/agent/file-read",
         "",
+        "nodes/pve1/scan/nfs",
+        "nodes/pve1/scan/cifs",
+        "nodes/pve1/scan/pbs",
+        "nodes/pve1/scan/iscsi",
+        "nodes/pve1/scan/nvmeof",
+        "nodes/pve1/query-url-metadata",
+        "cluster/acme/meta",
+        "cluster/acme/tos",
+        "NODES/pve1/SCAN/NFS",
+        "nodes/pve1/scan/nfs/",
+        "nodes/pve1/./query-url-metadata",
+        "cluster//acme/tos",
     ],
 )
 def test_a_read_inside_a_guest_or_of_a_secret_waits(path: str) -> None:
-    assert path_reads_guest_or_secret({"path": path}) is True
+    assert path_waits_for_a_person({"path": path}) is True
     assert call_always_waits("proxmox.api.get", {"path": path}) is True
 
 
 @pytest.mark.parametrize("path", [None, 42, ["nodes"]])
 def test_a_path_meho_cannot_read_waits(path: Any) -> None:
     assert path_reads_guest_or_secret({"path": path}) is True
+    assert path_waits_for_a_person({"path": path}) is True
 
 
 @pytest.mark.parametrize(
@@ -186,11 +202,16 @@ def test_a_path_meho_cannot_read_waits(path: Any) -> None:
         "nodes/pve1/tasks/UPID:pve1:0001:task:100:root@pam:/status",
         "access/domains",
         "cluster/acme/account",
+        "cluster/acme/directories",
+        "nodes/pve1/scan",
+        "nodes/pve1/scan/lvm",
+        "nodes/pve1/scan/lvmthin",
+        "nodes/pve1/scan/zfs",
         "storage",
     ],
 )
 def test_a_plain_read_runs_at_once(path: str) -> None:
-    assert path_reads_guest_or_secret({"path": path}) is False
+    assert path_waits_for_a_person({"path": path}) is False
     assert call_always_waits("proxmox.api.get", {"path": path}) is False
 
 
@@ -383,8 +404,11 @@ def _row(rows: list[EndpointDescriptor], op_id: str) -> EndpointDescriptor:
         "nodes/pve1/qemu/100/agent/file-read",
         "nodes/pve1/qemu/100/agent/exec-status",
         "nodes/pve1/qemu/100/cloudinit/dump",
+        "nodes/pve1/scan/nfs",
+        "nodes/pve1/query-url-metadata",
+        "cluster/acme/meta",
     ],
-    ids=["file-read", "exec-status", "cloudinit-dump"],
+    ids=["file-read", "exec-status", "cloudinit-dump", "scan-nfs", "url-metadata", "acme-meta"],
 )
 async def test_a_proxmox_read_inside_a_guest_waits_for_every_login(path: str) -> None:
     rows = await _register_all()

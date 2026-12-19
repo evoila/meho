@@ -59,6 +59,23 @@ _SECRET_PATHS: Final[tuple[tuple[str, ...], ...]] = (
     ("nodes", "*", "subscription"),
 )
 
+#: Paths, as segments, where the node itself sends a request to an address
+#: the caller puts in the query: a storage scan of a remote server
+#: (``server`` or ``portal``), the metadata of a URL (``url``) and the
+#: directory of an ACME CA (``directory``). The list is every ``GET`` path
+#: with such a parameter in the Proxmox VE API description
+#: (``pve-docs/api-viewer/apidoc.js``, as published on 25 November 2026).
+_CALLER_ADDRESS_PATHS: Final[tuple[tuple[str, ...], ...]] = (
+    ("cluster", "acme", "meta"),
+    ("cluster", "acme", "tos"),
+    ("nodes", "*", "query-url-metadata"),
+    ("nodes", "*", "scan", "cifs"),
+    ("nodes", "*", "scan", "iscsi"),
+    ("nodes", "*", "scan", "nfs"),
+    ("nodes", "*", "scan", "nvmeof"),
+    ("nodes", "*", "scan", "pbs"),
+)
+
 
 def _starts_with(segments: list[str], prefix: tuple[str, ...]) -> bool:
     if len(segments) < len(prefix):
@@ -75,6 +92,23 @@ def _reads_from_guest(segments: list[str]) -> bool:
     return _starts_with(segments, ("nodes", "*", "storage", "*", "file-restore"))
 
 
+def _segments(params: Mapping[str, Any]) -> list[str] | None:
+    """The path of *params* in lower-case segments, or ``None`` when MEHO cannot read it.
+
+    MEHO cannot read a path that is not text, is empty, or has an empty or
+    a ``.`` segment. One ``/`` at the end is dropped.
+    """
+    path = params.get("path")
+    if not isinstance(path, str) or not path:
+        return None
+    segments = path.lower().split("/")
+    if segments[-1] == "":
+        segments.pop()
+    if any(segment in ("", ".") for segment in segments):
+        return None
+    return segments
+
+
 def path_reads_guest_or_secret(params: Mapping[str, Any]) -> bool:
     """True when the ``proxmox.api.get`` call in *params* can return a secret.
 
@@ -84,13 +118,8 @@ def path_reads_guest_or_secret(params: Mapping[str, Any]) -> bool:
     The path is compared in lower case. A path MEHO cannot read counts too:
     it is not text, or it has an empty or a ``.`` segment.
     """
-    path = params.get("path")
-    if not isinstance(path, str) or not path:
-        return True
-    segments = path.lower().split("/")
-    if segments[-1] == "":
-        segments.pop()
-    if any(segment in ("", ".") for segment in segments):
+    segments = _segments(params)
+    if segments is None:
         return True
     if any(segment in _CONSOLE_SEGMENTS for segment in segments):
         return True
@@ -99,7 +128,24 @@ def path_reads_guest_or_secret(params: Mapping[str, Any]) -> bool:
     return any(_starts_with(segments, prefix) for prefix in _SECRET_PATHS)
 
 
-# A read inside a guest or of a stored secret is a credential read: such a
-# call waits for a person on every call. The plain reads (nodes, VM status
-# and config, storage, tasks) keep the rules of proxmox.api.get.
-declare_credential_check("proxmox.api.get", path_reads_guest_or_secret)
+def path_waits_for_a_person(params: Mapping[str, Any]) -> bool:
+    """True when the ``proxmox.api.get`` call in *params* waits for a person.
+
+    A path of :func:`path_reads_guest_or_secret`, or a path of
+    :data:`_CALLER_ADDRESS_PATHS`, where the node sends a request to an
+    address the caller chooses. A path MEHO cannot read waits too.
+    """
+    if path_reads_guest_or_secret(params):
+        return True
+    segments = _segments(params)
+    if segments is None:
+        return True
+    return any(_starts_with(segments, prefix) for prefix in _CALLER_ADDRESS_PATHS)
+
+
+# A read inside a guest or of a stored secret is a credential read, and a
+# read where the node fetches an address the caller chooses gets the same
+# rule: such a call waits for a person on every call. The plain reads
+# (nodes, VM status and config, storage, tasks) keep the rules of
+# proxmox.api.get.
+declare_credential_check("proxmox.api.get", path_waits_for_a_person)

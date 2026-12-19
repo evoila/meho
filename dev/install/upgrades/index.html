@@ -5508,6 +5508,11 @@ Rows of the next release are in this table at once.</p>
 <td>An imported operation that an older release stored without the catalog's safety rules for its version label no longer runs. A call or preview of a row under a label that belongs to none of the product's catalog versions (for example <code>0.2.0</code> when the catalog has <code>0.1.0</code>) is refused with <code>unknown_version_label</code>. A row stored before v0.50.2 under a label more exact than its catalog version (for example <code>9.0.2</code> for <code>9.0</code>) is refused with <code>rules_not_applied</code>, and so is a row whose stored catalog version is not the one the catalog now gives its label. Nothing is sent and no approval request is made; the rows stay stored.</td>
 <td>For <code>rules_not_applied</code>, import the same API file again under the same label. For <code>unknown_version_label</code>, import the API file under a label that starts with one of the catalog versions the refusal names, switch on its operations, and remove the old import when you no longer need it.</td>
 </tr>
+<tr>
+<td><strong>v0.51.2</strong></td>
+<td><code>targets.probe</code> moves from risk level <code>caution</code> back to <code>safe</code>, with no approval. It only reads the system, at the address a person approved when the target was registered and with the target's own stored login, and it stores what the system answered on MEHO's own target row. So an agent or a service login probes a registered target at once, with no second approval after the registration. A Reader is still refused, a health check never runs it, and a satellite runner never takes it as a read. The first start after the upgrade sets the stored row to the new level, unless the row is turned off or holds other values set by hand.</td>
+<td>None. If agents must wait for a person before a probe, raise its risk level with <code>meho connector edit-op targets-registry-1.x targets.probe --safety caution</code>.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

@@ -1116,11 +1116,10 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
         handler_attr="openvpn_csc_sync",
         summary="Create or extend OpenVPN client overrides; can compare only.",
         description=(
-            "Creates or extends client-specific overrides: one per user and server, with "
-            "the fixed tunnel address, the pushed routes and, optionally, name servers, "
-            "push reset and allowed extra option lines. Checks every entry before it "
-            "writes. Never deletes, never removes a route or option, and does not restart "
-            "OpenVPN."
+            "Creates or extends client-specific overrides per user and server: fixed tunnel "
+            "address, pushed routes, and optional name servers, push reset, and extra option "
+            "lines. Checks every entry before writing. Never deletes or removes routes/options, "
+            "and never restarts OpenVPN."
         ),
         parameter_schema={
             **_CSC_SYNC_PARAMETER_SCHEMA,

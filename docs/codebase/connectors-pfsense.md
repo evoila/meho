@@ -1260,7 +1260,7 @@ the user has no certificate). They are in the group `vpn`.
 |---|---|---|
 | `pfsense.openvpn.address.next_free` | Finds the lowest address offset that is free on every user-login server. Read only. | `safe` |
 | `pfsense.openvpn.user.create` | Makes the user. The password is made on the firewall and written to Vault. | `dangerous`, approval of each call |
-| `pfsense.openvpn.csc.sync` | Creates or extends client overrides (fixed address and pushed routes). Has a compare-only mode. | `dangerous`, approval |
+| `pfsense.openvpn.csc.sync` | Creates or extends client overrides (fixed address, pushed routes, and optionally name servers, push reset and allowed extra options). Has a compare-only mode. | `dangerous`, approval |
 | `pfsense.openvpn.rule.sync` | Adds the missing tagged per-user pass rules on the OpenVPN rule tab. Has a compare-only mode. | `dangerous`, approval |
 | `pfsense.openvpn.user.delete` | Removes a VPN user and the overrides with its name. | `dangerous`, approval of each call |
 
@@ -1315,6 +1315,26 @@ let a user's tunnel address in). Checked against the pfSense 2.7.2 sources
   fragment also checks again, just before it writes, that a local user with
   each name still exists. When one is gone, it prints `MEHO_CSC_NO_USER` and
   writes nothing, and the op is refused (`user_not_found`).
+- **Name servers, push reset, extra options** (`openvpn_csc_extras.py`).
+  An entry can also carry `dns_servers` (up to 4 IPv4 addresses, stored as
+  `dns_server1`..`dns_server4`), `push_reset` (stored as `<push_reset>yes`;
+  pfSense only checks that the element is there) and `custom_options`
+  (lines from an allowlist only: `push "flush-dns"`, `push "register-dns"`,
+  `push "topology subnet"`, `push "route-gateway <IPv4>"`,
+  `push "dhcp-option DNS <IPv4>"`; anything else is refused before any SSH
+  call). These are the fields the web page stores; `openvpn_resync_csc()`
+  writes them to the client's file. A new entry gets them as given. An
+  existing entry only gets what it lacks: name servers when it has none,
+  push reset when it is off, and option lines that are missing, appended
+  after `;` to the text it has. A different name server list (also another
+  order) is refused (`dns_conflict`), and so is a different `route-gateway`
+  or `topology` line (`option_conflict`); nothing is written. Push reset is
+  never turned off. The override's current option text and name servers
+  never go into the fragment: it appends to the text on the firewall, and
+  its stale check compares a SHA-256 of both (after PHP `trim()`) and
+  whether `push_reset` is there. The plan, the approval card and the result
+  show `dns_servers`, `push_reset` and `custom_options_added` per entry, and
+  the read-back checks all three.
 - **User names.** Every pfSense user operation uses one name rule
   (`USER_NAME_RE` in `ops_user_write.py`): letters, digits, dot, dash and
   underscore, at most 32 characters, and no leading dot or dash. This holds

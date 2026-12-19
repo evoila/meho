@@ -85,6 +85,14 @@ from meho_backplane.connectors.pfsense.openvpn_config import (
     read_rendered_addresses,
     used_addresses,
 )
+from meho_backplane.connectors.pfsense.openvpn_csc_extras import (
+    option_lines,
+    php_trim_sha256,
+    plan_extras,
+    validate_custom_options,
+    validate_dns_servers,
+    validate_push_reset,
+)
 from meho_backplane.connectors.pfsense.ops import PfSenseOp
 from meho_backplane.connectors.pfsense.ops_user_write import (
     USER_NAME_RE,
@@ -236,7 +244,16 @@ def _validate_routes(value: Any) -> list[str]:
 def _validate_entry(raw: Any) -> dict[str, Any]:
     if not isinstance(raw, dict):
         raise ValueError("each entry must be an object")
-    unknown = set(raw) - {"name", "server_vpnid", "tunnel_address", "routes", "description"}
+    unknown = set(raw) - {
+        "name",
+        "server_vpnid",
+        "tunnel_address",
+        "routes",
+        "description",
+        "dns_servers",
+        "push_reset",
+        "custom_options",
+    }
     if unknown:
         raise ValueError(f"unknown entry field(s): {', '.join(sorted(map(str, unknown)))}")
     vpnid = raw.get("server_vpnid")
@@ -257,6 +274,9 @@ def _validate_entry(raw: Any) -> dict[str, Any]:
         "tunnel_address": address,
         "routes": _validate_routes(raw.get("routes")),
         "description": _validate_descr(raw.get("description"), f"meho: vpn user {name}"),
+        "dns_servers": validate_dns_servers(raw.get("dns_servers")),
+        "push_reset": validate_push_reset(raw.get("push_reset")),
+        "custom_options": validate_custom_options(raw.get("custom_options")),
     }
 
 
@@ -328,6 +348,9 @@ def _plan_one(
         "tunnel_network": None,
         "routes_added": [],
         "routes": [],
+        "dns_servers": [],
+        "push_reset": False,
+        "custom_options_added": [],
         "description": entry["description"],
     }
 
@@ -353,9 +376,11 @@ def _plan_one(
         if bad is not None:
             return refuse(*bad)
         claimed[(vpnid, want)] = name
+        extras, _ = plan_extras(entry, None)
         return {
             **row,
-            "_expect": {"tunnel": "", "routes": ""},
+            **extras,
+            "_expect": {"tunnel": "", "routes": "", "dns": "", "push_reset": False, "custom": ""},
             "action": "create",
             "tunnel_network": f"{want}/{prefix}",
             "routes_added": list(entry["routes"]),
@@ -393,15 +418,19 @@ def _plan_existing(
                 return refuse(*bad)
             claimed[(vpnid, want)] = name
             new_tunnel = f"{want}/{prefix}"
+    extras, conflict = plan_extras(entry, current)
+    if conflict is not None:
+        return refuse(*conflict)
     have = [_canonical_route(r) for r in current.routes]
     added = [r for r in entry["routes"] if r not in have]
     shown = {
         **row,
+        **extras,
         "tunnel_network": new_tunnel or current.tunnel_raw or None,
         "routes_added": added,
         "routes": [*current.routes, *added],
     }
-    if new_tunnel is None and not added:
+    if new_tunnel is None and not added and not extras["changed"]:
         return {**shown, "action": "unchanged"}
     if current.server_list != [vpnid]:
         return refuse(
@@ -409,7 +438,13 @@ def _plan_existing(
             f"the override of {name!r} is shared by several servers or all servers; "
             "change it in the pfSense web page",
         )
-    expect = {"tunnel": current.tunnel_raw, "routes": ",".join(current.routes)}
+    expect = {
+        "tunnel": current.tunnel_raw,
+        "routes": ",".join(current.routes),
+        "dns": php_trim_sha256(",".join(current.dns_servers)),
+        "push_reset": current.push_reset,
+        "custom": php_trim_sha256(current.custom_options),
+    }
     return {**shown, "_expect": expect, "action": "update"}
 
 
@@ -441,6 +476,7 @@ def _user_names(xml_text: str) -> frozenset[str]:
 
 def _php_change(row: dict[str, Any]) -> str:
     create = "true" if row["action"] == "create" else "false"
+    to_set, expect = row["_set"], row["_expect"]
     return (
         "  array("
         f"'name' => {_php_squote(row['name'])}, "
@@ -450,6 +486,12 @@ def _php_change(row: dict[str, Any]) -> str:
         f"'descr' => {_php_squote(row['description'])}, "
         f"'was_tunnel' => {_php_squote(row['_expect']['tunnel'])}, "
         f"'was_routes' => {_php_squote(row['_expect']['routes'])}, "
+        f"'dns' => {_php_squote(to_set['dns'])}, "
+        f"'push_reset' => {'true' if to_set['push_reset'] else 'false'}, "
+        f"'custom_add' => {_php_squote(to_set['custom_add'])}, "
+        f"'was_dns' => {_php_squote(expect['dns'])}, "
+        f"'was_push_reset' => {'true' if expect['push_reset'] else 'false'}, "
+        f"'was_custom' => {_php_squote(expect['custom'])}, "
         f"'create' => {create}),"
     )
 
@@ -463,6 +505,20 @@ _PHP_STALE_CHECK: Final = [
     "function meho_csv($meho_v) {",
     "  return implode(',', array_values(array_filter(array_map('trim',",
     "    explode(',', (string)$meho_v)), 'strlen')));",
+    "}",
+    "function meho_dns($meho_e) {",
+    "  $meho_d = array();",
+    "  for ($meho_n = 1; $meho_n <= 4; $meho_n++) {",
+    "    $meho_v = isset($meho_e['dns_server' . $meho_n])",
+    "      ? trim((string)$meho_e['dns_server' . $meho_n]) : '';",
+    "    if ($meho_v !== '') {",
+    "      $meho_d[] = $meho_v;",
+    "    }",
+    "  }",
+    "  return implode(',', $meho_d);",
+    "}",
+    "function meho_custom($meho_e) {",
+    "  return isset($meho_e['custom_options']) ? trim((string)$meho_e['custom_options']) : '';",
     "}",
     "function meho_hits($meho_list, $meho_c) {",
     "  $meho_hits = array();",
@@ -495,7 +551,10 @@ _PHP_STALE_CHECK: Final = [
     "      && $meho_c['was_tunnel'] === trim(isset($meho_e['tunnel_network'])",
     "        ? (string)$meho_e['tunnel_network'] : '')",
     "      && $meho_c['was_routes'] === meho_csv(isset($meho_e['local_network'])",
-    "        ? $meho_e['local_network'] : '');",
+    "        ? $meho_e['local_network'] : '')",
+    "      && $meho_c['was_dns'] === hash('sha256', meho_dns($meho_e))",
+    "      && $meho_c['was_push_reset'] === isset($meho_e['push_reset'])",
+    "      && $meho_c['was_custom'] === hash('sha256', meho_custom($meho_e));",
     "  }",
     "  if (!$meho_ok) {",
     "    $meho_stale[] = $meho_c['name'] . '@' . $meho_c['vpnid'];",
@@ -529,6 +588,28 @@ _PHP_USER_CHECK: Final = [
 ]
 
 
+# Sets the name servers, push reset and the new option lines of one
+# override. The name servers are only set on an override that has none,
+# and option lines are appended to the text the override has.
+_PHP_SET_EXTRAS: Final = [
+    "function meho_set_extras(&$meho_e, $meho_c) {",
+    "  if ($meho_c['dns'] !== '') {",
+    "    foreach (explode(',', $meho_c['dns']) as $meho_n => $meho_d) {",
+    "      $meho_e['dns_server' . ($meho_n + 1)] = $meho_d;",
+    "    }",
+    "  }",
+    "  if ($meho_c['push_reset']) {",
+    "    $meho_e['push_reset'] = 'yes';",
+    "  }",
+    "  if ($meho_c['custom_add'] !== '') {",
+    '    $meho_old = rtrim(meho_custom($meho_e), "; \\t\\r\\n");',
+    "    $meho_e['custom_options'] = $meho_old === ''",
+    "      ? $meho_c['custom_add'] : $meho_old . ';' . $meho_c['custom_add'];",
+    "  }",
+    "}",
+]
+
+
 def build_csc_sync_playback(plan: list[dict[str, Any]], csc_count: int) -> str:
     """Return the raw-PHP fragment that creates or updates the planned overrides.
 
@@ -539,7 +620,8 @@ def build_csc_sync_playback(plan: list[dict[str, Any]], csc_count: int) -> str:
     (*csc_count* overrides, see ``_PHP_STALE_CHECK``). When one is not, it
     prints ``MEHO_CSC_CHANGED=<name@vpnid ...>`` and writes nothing. Else it
     adds each new override and edits each planned one. It touches
-    ``tunnel_network`` and ``local_network`` and, for a new entry,
+    ``tunnel_network``, ``local_network``, ``dns_server1``..``4``,
+    ``push_reset`` and ``custom_options`` and, for a new entry,
     ``server_list``, ``common_name`` and ``description``. It calls
     ``openvpn_resync_csc()`` for each edited entry (writes that user's file)
     and ``write_config()`` once. It never deletes and restarts nothing.
@@ -549,6 +631,7 @@ def build_csc_sync_playback(plan: list[dict[str, Any]], csc_count: int) -> str:
     lines = [
         "global $config;",
         "require_once('openvpn.inc');",
+        *_PHP_SET_EXTRAS,
         "$meho_changes = array(",
         *[_php_change(r) for r in rows],
         ");",
@@ -579,6 +662,7 @@ def build_csc_sync_playback(plan: list[dict[str, Any]], csc_count: int) -> str:
         "    if ($meho_c['routes'] !== '') {",
         "      $meho_new['local_network'] = $meho_c['routes'];",
         "    }",
+        "    meho_set_extras($meho_new, $meho_c);",
         f"    {path}[] = $meho_new;",
         "    openvpn_resync_csc($meho_new);",
         "    $meho_done++;",
@@ -590,6 +674,7 @@ def build_csc_sync_playback(plan: list[dict[str, Any]], csc_count: int) -> str:
         "    if ($meho_c['routes'] !== '') {",
         f"      {path}[$meho_k]['local_network'] = $meho_c['routes'];",
         "    }",
+        f"    meho_set_extras({path}[$meho_k], $meho_c);",
         f"    openvpn_resync_csc({path}[$meho_k]);",
         "    $meho_done++;",
         "  }",
@@ -644,6 +729,9 @@ def _verify_sync(before: str, after: str, plan: list[dict[str, Any]]) -> None:
             len(hits) != 1
             or (row["tunnel_network"] and hits[0].tunnel_raw != row["tunnel_network"])
             or not wanted_routes <= {_canonical_route(r) for r in hits[0].routes}
+            or hits[0].dns_servers != row["dns_servers"]
+            or hits[0].push_reset != row["push_reset"]
+            or not set(row["custom_options_added"]) <= option_lines(hits[0].custom_options)
         ):
             raise RuntimeError(
                 f"openvpn.csc.sync verification failed for {row['name']!r} on server "
@@ -672,7 +760,7 @@ def _summary(plan: list[dict[str, Any]]) -> dict[str, int]:
 
 
 def _public_row(row: dict[str, Any]) -> dict[str, Any]:
-    return {k: v for k, v in row.items() if k not in ("description", "_expect")}
+    return {k: v for k, v in row.items() if k not in ("description", "_expect", "_set", "changed")}
 
 
 def _refused_guidance(plan: list[dict[str, Any]]) -> str:
@@ -837,6 +925,35 @@ _CSC_ENTRY_PARAMETER_SCHEMA: dict[str, Any] = {
             "type": "string",
             "description": "Optional text for a NEW entry (one line, at most 200 characters).",
         },
+        "dns_servers": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 4,
+            "description": (
+                "Optional. Up to 4 IPv4 name servers pushed to the client "
+                "(``dns_server1``..``4``). Set only on an entry that has none; a different "
+                "list already there is refused (``dns_conflict``)."
+            ),
+        },
+        "push_reset": {
+            "type": "boolean",
+            "description": (
+                "Optional. true: the client gets only what this entry gives, not the "
+                "server's options. Never turned off by the sync."
+            ),
+        },
+        "custom_options": {
+            "type": "array",
+            "items": {"type": "string"},
+            "maxItems": 10,
+            "description": (
+                "Optional extra lines, appended when missing. Allowed only: "
+                '``push "flush-dns"``, ``push "register-dns"``, ``push "topology subnet"``, '
+                '``push "route-gateway <IPv4>"``, ``push "dhcp-option DNS <IPv4>"``. A '
+                "different route-gateway or topology already there is refused "
+                "(``option_conflict``)."
+            ),
+        },
     },
     "required": ["name", "server_vpnid"],
     "additionalProperties": False,
@@ -900,6 +1017,9 @@ _CSC_SYNC_RESPONSE_SCHEMA: dict[str, Any] = {
                     "tunnel_network": {"type": ["string", "null"]},
                     "routes_added": {"type": "array", "items": {"type": "string"}},
                     "routes": {"type": "array", "items": {"type": "string"}},
+                    "dns_servers": {"type": "array", "items": {"type": "string"}},
+                    "push_reset": {"type": "boolean"},
+                    "custom_options_added": {"type": "array", "items": {"type": "string"}},
                 },
                 "required": [
                     "name",
@@ -910,6 +1030,9 @@ _CSC_SYNC_RESPONSE_SCHEMA: dict[str, Any] = {
                     "tunnel_network",
                     "routes_added",
                     "routes",
+                    "dns_servers",
+                    "push_reset",
+                    "custom_options_added",
                 ],
                 "additionalProperties": False,
             },
@@ -994,8 +1117,10 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
         summary="Create or extend OpenVPN client overrides; can compare only.",
         description=(
             "Creates or extends client-specific overrides: one per user and server, with "
-            "the fixed tunnel address and the pushed routes. Checks every entry before it "
-            "writes. Never deletes, never removes a route, and does not restart OpenVPN."
+            "the fixed tunnel address, the pushed routes and, optionally, name servers, "
+            "push reset and allowed extra option lines. Checks every entry before it "
+            "writes. Never deletes, never removes a route or option, and does not restart "
+            "OpenVPN."
         ),
         parameter_schema={
             **_CSC_SYNC_PARAMETER_SCHEMA,
@@ -1023,7 +1148,10 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
             {
                 "when_to_call": (
                     "Use to give a VPN user a fixed address and routes on each server, or to "
-                    "add a route to an existing user. Safe to run twice: an entry that is "
+                    "add a route to an existing user. To make a new user's settings the same "
+                    "as another user's, copy its name servers, push reset and extra options "
+                    "(``pfsense.config.show`` of the ``openvpn`` section shows them). Safe to run "
+                    "twice: an entry that is "
                     "already right is ``unchanged``. The approval card shows the plan."
                 ),
                 "preconditions": (
@@ -1033,7 +1161,12 @@ OPENVPN_CSC_OPS: tuple[PfSenseOp, ...] = (
                     "true`` first and read the counts."
                 ),
                 "parameter_hints": {
-                    "entries": "Required. One object per user and server.",
+                    "entries": (
+                        "Required. One object per user and server. ``dns_servers``, "
+                        "``push_reset`` and ``custom_options`` are optional and only add: a "
+                        "different value already there refuses the entry "
+                        "(``dns_conflict`` / ``option_conflict``)."
+                    ),
                     "compare_only": (
                         "Optional. true returns the plan and writes nothing. The call still "
                         "waits for approval."

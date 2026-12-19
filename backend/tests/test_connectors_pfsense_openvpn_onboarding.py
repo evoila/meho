@@ -100,6 +100,9 @@ def _csc(name: str, vpnid: str, tunnel: str = "", routes: str = "", server_list:
         f"<openvpn-csc><common_name>{name}</common_name>"
         f"<server_list>{server_list or vpnid}</server_list><description>d {name}</description>"
         f"<tunnel_network>{tunnel}</tunnel_network><local_network>{routes}</local_network>"
+        # The same option text as ``_csc_row`` (the PHP side): the fragment's
+        # check compares it.
+        "<custom_options>keep-me</custom_options>"
         "</openvpn-csc>"
     )
 

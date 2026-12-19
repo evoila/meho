@@ -1,0 +1,378 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""``pfsense.openvpn.csc.sync`` sets name servers, push reset and allowed extra options.
+
+A new override gets them with the entry. An existing override only gets
+what it lacks; a different value already there refuses the entry and
+nothing is written. Option lines outside a short allowlist are refused
+before any SSH call. The fragment's stale check covers the three fields.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+import pytest
+from jsonschema import Draft202012Validator
+
+from meho_backplane.connectors.pfsense.ops_openvpn_csc import (
+    OPENVPN_CSC_OPS,
+    build_csc_sync_playback,
+)
+from meho_backplane.connectors.pfsense.refusal import PfSenseRefusedError
+from tests.test_connectors_pfsense_openvpn_onboarding import (  # noqa: F401 -- fixture
+    _after_config,
+    _config,
+    _csc_row,
+    _entry,
+    _env,
+    _Fake,
+    _needs_php,
+    _php_csc_config,
+    _plan_for,
+    _run_php,
+    _sync,
+    _users,
+)
+
+_DNS = ["192.0.2.53", "192.0.2.54"]
+_OPTS = [
+    'push "flush-dns"',
+    'push "register-dns"',
+    'push "route-gateway 198.51.100.1"',
+    'push "topology subnet"',
+]
+
+
+def _csc_x(
+    name: str,
+    tunnel: str = "",
+    *,
+    dns: list[str] | None = None,
+    reset: bool = False,
+    custom: str = "",
+) -> str:
+    """An override on server 1 with the three extra fields."""
+    extra = "".join(f"<dns_server{i}>{d}</dns_server{i}>" for i, d in enumerate(dns or [], 1))
+    extra += "<push_reset>yes</push_reset>" if reset else ""
+    extra += f"<custom_options>{custom}</custom_options>" if custom else ""
+    return (
+        f"<openvpn-csc><common_name>{name}</common_name><server_list>1</server_list>"
+        f"<description>d {name}</description><tunnel_network>{tunnel}</tunnel_network>"
+        f"<local_network></local_network>{extra}</openvpn-csc>"
+    )
+
+
+# ---------------------------------------------------------------------------
+# Input
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"dns_servers": "192.0.2.53"},
+        {"dns_servers": ["192.0.2.1"] * 1 + ["192.0.2.2", "192.0.2.3", "192.0.2.4", "192.0.2.5"]},
+        {"dns_servers": ["not-an-address"]},
+        {"dns_servers": ["2001:db8::1"]},
+        {"dns_servers": ["192.0.2.53", "192.0.2.53"]},
+        {"dns_servers": [53]},
+        {"push_reset": "yes"},
+        {"push_reset": 1},
+        {"custom_options": 'push "flush-dns"'},
+        {"custom_options": ['push "route 10.0.0.0 255.0.0.0"']},
+        {"custom_options": ["script-security 2"]},
+        {"custom_options": ['push "route-gateway not-an-address"']},
+        {"custom_options": ['push "flush-dns";up /tmp/x']},
+        {"custom_options": ['push "flush-dns"\n!rm -rf /']},
+        {"custom_options": ["push 'flush-dns'"]},
+        {"custom_options": [None]},
+        {"custom_options": ['push "flush-dns"'] * 11},
+        {
+            "custom_options": [
+                'push "route-gateway 198.51.100.1"',
+                'push "route-gateway 198.51.100.2"',
+            ]
+        },
+    ],
+)
+async def test_bad_input_is_refused_before_any_ssh_call(extra: dict[str, Any]) -> None:
+    fake = _Fake([_config(users=_users("guest-1"))])
+    with pytest.raises(ValueError):
+        await _sync(fake, [_entry(tunnel_address="198.51.100.9", **extra)])
+    assert fake.commands == []
+
+
+def test_option_lines_are_written_in_their_plain_form() -> None:
+    (row,) = _plan_for(
+        _config(),
+        [
+            _entry(
+                tunnel_address="198.51.100.9",
+                custom_options=[
+                    '  push   "topology   subnet" ',
+                    'push "dhcp-option DNS 192.0.2.7"',
+                ],
+            )
+        ],
+    )
+    assert row["custom_options_added"] == [
+        'push "topology subnet"',
+        'push "dhcp-option DNS 192.0.2.7"',
+    ]
+
+
+# ---------------------------------------------------------------------------
+# The plan
+# ---------------------------------------------------------------------------
+
+
+def test_new_entry_gets_every_field() -> None:
+    (row,) = _plan_for(
+        _config(),
+        [
+            _entry(
+                tunnel_address="198.51.100.9",
+                dns_servers=_DNS,
+                push_reset=True,
+                custom_options=_OPTS,
+            )
+        ],
+    )
+    assert row["action"] == "create"
+    assert row["dns_servers"] == _DNS
+    assert row["push_reset"] is True
+    assert row["custom_options_added"] == _OPTS
+
+
+def test_existing_entry_gets_what_it_lacks() -> None:
+    csc = _csc_x("guest-1", "198.51.100.5/24", custom='push "flush-dns"')
+    (row,) = _plan_for(
+        _config(csc=csc),
+        [_entry(dns_servers=_DNS, push_reset=True, custom_options=_OPTS)],
+    )
+    assert row["action"] == "update"
+    assert row["dns_servers"] == _DNS and row["push_reset"] is True
+    assert row["custom_options_added"] == _OPTS[1:]
+
+
+def test_existing_entry_with_the_same_values_is_unchanged() -> None:
+    csc = _csc_x(
+        "guest-1",
+        "198.51.100.5/24",
+        dns=_DNS,
+        reset=True,
+        custom='push "flush-dns";push  "topology subnet"\npush "register-dns"',
+    )
+    (row,) = _plan_for(
+        _config(csc=csc),
+        [
+            _entry(
+                dns_servers=_DNS,
+                push_reset=False,  # never turned off
+                custom_options=['push "topology subnet"', 'push "register-dns"'],
+            )
+        ],
+    )
+    assert row["action"] == "unchanged"
+    assert row["push_reset"] is True and row["custom_options_added"] == []
+
+
+@pytest.mark.parametrize(
+    ("csc", "entry", "reason"),
+    [
+        (
+            _csc_x("guest-1", "198.51.100.5/24", dns=["192.0.2.99"]),
+            {"dns_servers": _DNS},
+            "dns_conflict",
+        ),
+        # The same servers in another order is a different list.
+        (
+            _csc_x("guest-1", "198.51.100.5/24", dns=list(reversed(_DNS))),
+            {"dns_servers": _DNS},
+            "dns_conflict",
+        ),
+        (
+            _csc_x("guest-1", "198.51.100.5/24", custom='push "route-gateway 198.51.100.254"'),
+            {"custom_options": ['push "route-gateway 198.51.100.1"']},
+            "option_conflict",
+        ),
+        (
+            _csc_x("guest-1", "198.51.100.5/24", custom='push "topology net30"'),
+            {"custom_options": ['push "topology subnet"']},
+            "option_conflict",
+        ),
+    ],
+)
+def test_a_different_value_already_there_is_refused(
+    csc: str, entry: dict[str, Any], reason: str
+) -> None:
+    (row,) = _plan_for(_config(csc=csc), [_entry(**entry)])
+    assert row["action"] == "refused" and row["reason"] == reason
+
+
+async def test_a_conflict_writes_nothing() -> None:
+    csc = _csc_x("guest-1", "198.51.100.5/24", dns=["192.0.2.99"])
+    fake = _Fake([_config(csc=csc, users=_users("guest-1"))])
+    with pytest.raises(PfSenseRefusedError, match="dns_conflict"):
+        await _sync(fake, [_entry(dns_servers=_DNS)])
+    assert not fake.wrote
+
+
+# ---------------------------------------------------------------------------
+# The handler
+# ---------------------------------------------------------------------------
+
+
+async def test_sync_writes_and_reads_back_the_new_fields() -> None:
+    users = _users("guest-1")
+    after = _after_config(
+        _csc_x("guest-1", "198.51.100.9/24", dns=_DNS, reset=True, custom=";".join(_OPTS)),
+        users=users,
+    )
+    fake = _Fake([_config(users=users), after])
+    out = await _sync(
+        fake,
+        [
+            _entry(
+                tunnel_address="198.51.100.9",
+                dns_servers=_DNS,
+                push_reset=True,
+                custom_options=_OPTS,
+            )
+        ],
+    )
+    assert out["status"] == "synced" and out["verified"] is True
+    Draft202012Validator(
+        next(op for op in OPENVPN_CSC_OPS if op.op_id == "pfsense.openvpn.csc.sync").response_schema
+    ).validate(out)
+
+
+@pytest.mark.parametrize(
+    "after_csc",
+    [
+        _csc_x("guest-1", "198.51.100.9/24", reset=True, custom=";".join(_OPTS)),
+        _csc_x("guest-1", "198.51.100.9/24", dns=_DNS, custom=";".join(_OPTS)),
+        _csc_x("guest-1", "198.51.100.9/24", dns=_DNS, reset=True, custom='push "flush-dns"'),
+    ],
+)
+async def test_sync_fails_when_the_read_back_misses_a_new_field(after_csc: str) -> None:
+    users = _users("guest-1")
+    fake = _Fake([_config(users=users), _after_config(after_csc, users=users)])
+    with pytest.raises(RuntimeError, match="verification failed"):
+        await _sync(
+            fake,
+            [
+                _entry(
+                    tunnel_address="198.51.100.9",
+                    dns_servers=_DNS,
+                    push_reset=True,
+                    custom_options=_OPTS,
+                )
+            ],
+        )
+
+
+async def test_compare_only_shows_the_new_fields_and_writes_nothing() -> None:
+    fake = _Fake([_config(users=_users("guest-1"))])
+    out = await _sync(
+        fake,
+        [
+            _entry(
+                tunnel_address="198.51.100.9",
+                dns_servers=_DNS,
+                push_reset=True,
+                custom_options=_OPTS,
+            )
+        ],
+        compare_only=True,
+    )
+    (row,) = out["entries"]
+    assert (row["dns_servers"], row["push_reset"], row["custom_options_added"]) == (
+        _DNS,
+        True,
+        _OPTS,
+    )
+    assert "_set" not in row and "changed" not in row
+    assert not fake.wrote
+
+
+def test_the_current_option_text_never_goes_into_the_fragment() -> None:
+    hostile = 'push "flush-dns"\n!touch /tmp/owned\n=evil'
+    (row,) = _plan_for(
+        _config(csc=_csc_x("guest-1", "198.51.100.5/24", dns=["192.0.2.1\n!x"], custom=hostile)),
+        [_entry(custom_options=['push "register-dns"'])],
+    )
+    fragment = build_csc_sync_playback([row], 1)
+    assert "touch" not in fragment and "evil" not in fragment and "!x" not in fragment
+    assert all(not line.lstrip().startswith(("!", "=")) for line in fragment.splitlines())
+
+
+# ---------------------------------------------------------------------------
+# The PHP fragment, run for real
+# ---------------------------------------------------------------------------
+
+
+def _php_row(**fields: Any) -> dict[str, Any]:
+    row = _csc_row("old", "1", "198.51.100.5/24")
+    row.update(fields)
+    return row
+
+
+@_needs_php
+def test_php_creates_an_entry_with_every_field(tmp_path: Path) -> None:
+    plan = _plan_for(
+        _config(),
+        [
+            _entry(
+                "new",
+                tunnel_address="198.51.100.9",
+                dns_servers=_DNS,
+                push_reset=True,
+                custom_options=_OPTS,
+            )
+        ],
+    )
+    printed, out = _run_php(tmp_path, _php_csc_config([]), build_csc_sync_playback(plan, 0))
+    assert printed == ""
+    (entry,) = out["config"]["openvpn"]["openvpn-csc"]
+    assert entry["dns_server1"] == _DNS[0] and entry["dns_server2"] == _DNS[1]
+    assert "dns_server3" not in entry
+    assert entry["push_reset"] == "yes"
+    assert entry["custom_options"] == ";".join(_OPTS)
+
+
+@_needs_php
+def test_php_appends_to_the_option_text_and_keeps_it(tmp_path: Path) -> None:
+    # The XML side and the PHP side hold the same override ("keep-me" options).
+    xml = _config(csc=_csc_x("old", "198.51.100.5/24", custom="keep-me;"))
+    plan = _plan_for(xml, [_entry("old", dns_servers=_DNS, custom_options=['push "flush-dns"'])])
+    before = _php_csc_config([_php_row(custom_options="keep-me;\n")])
+    printed, out = _run_php(tmp_path, before, build_csc_sync_playback(plan, 1))
+    assert printed == ""
+    (entry,) = out["config"]["openvpn"]["openvpn-csc"]
+    assert entry["custom_options"] == 'keep-me;push "flush-dns"'
+    assert (entry["dns_server1"], entry["dns_server2"]) == tuple(_DNS)
+    assert "push_reset" not in entry
+
+
+@_needs_php
+@pytest.mark.parametrize(
+    "now",
+    [
+        _php_row(custom_options='keep-me;push "route-gateway 198.51.100.254"'),
+        _php_row(custom_options="keep-me", dns_server1="192.0.2.99"),
+        _php_row(custom_options="keep-me", push_reset="yes"),
+    ],
+)
+def test_php_writes_nothing_when_a_new_field_changed_after_the_plan(
+    tmp_path: Path, now: dict[str, Any]
+) -> None:
+    xml = _config(csc=_csc_x("old", "198.51.100.5/24", custom="keep-me"))
+    plan = _plan_for(xml, [_entry("old", custom_options=['push "flush-dns"'])])
+    config = _php_csc_config([now])
+    printed, out = _run_php(tmp_path, config, build_csc_sync_playback(plan, 1))
+    assert printed == "MEHO_CSC_CHANGED=old@1\n"
+    assert out["config"] == config and out["calls"] == []

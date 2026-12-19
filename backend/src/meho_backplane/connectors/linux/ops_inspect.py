@@ -43,6 +43,7 @@ from meho_backplane.connectors.linux.ops import (
     LINUX_READ_ROOTS,
     MAX_TAIL_LINES,
     PathConfinementError,
+    PathOutsideFoldersError,
     _is_denied,
     ensure_path_under_root,
     normalise_json_rows,
@@ -169,15 +170,16 @@ def confine_dir_path(requested: Any, *, allow_filesystem_root: bool = False) -> 
     canonical = posixpath.normpath(requested)
     if allow_filesystem_root and canonical == "/":
         return "/"
+    roots = dir_list_roots()
     confined: str | None = None
-    for root in dir_list_roots():
+    for root in roots:
         try:
             confined = ensure_path_under_root(requested, root)
             break
         except PathConfinementError:
             continue
     if confined is None:
-        raise PathConfinementError(f"path {requested!r} is outside every allowed directory root")
+        raise PathOutsideFoldersError(roots)
     if _is_denied(confined):
         raise PathConfinementError(
             f"path {confined!r} holds keys, tokens or password hashes; it is not read"

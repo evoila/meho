@@ -313,7 +313,9 @@ allow-list**: `LINUX_READ_ROOTS` plus `/srv`, `/mnt`, `/media`, `/data`,
 `LINUX_DIR_LIST_ROOTS` environment variable of the backplane (separated by
 `:`; `/` is refused and a wrong entry raises an error). The key and
 password deny list of `file.read` applies too. Overlap with the host
-readiness reads: `linux.fs.usage` is the one `df` read.
+readiness reads: `linux.fs.usage` is the one `df` read. A path outside the
+list is refused the same way as a `file.read` path outside its roots
+(`path_not_allowed`, see Path confinement).
 
 ### Password expiry of a local user (`linux.user.password_status`)
 
@@ -513,7 +515,12 @@ The check runs twice:
    (`LinuxFileReadError`, with the host's error line). `log.tail` gives
    no rows for a file that cannot be opened.
 
-Every refusal raises `PathConfinementError`. A root that is itself a
+Every refusal raises `PathConfinementError`. A path outside every root
+raises its subclass `PathOutsideFoldersError` before any command runs: the
+answer is `status: error` with `error_code: path_not_allowed`, a message
+that names the allowed folders, and the same folders in
+`extras.allowed_folders`. Its audit row records status 400, not 500, so it
+reads as a refusal of the call and not as a fault of MEHO. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
 too, because the real path is outside the list. `file.read` caps content
 itself (`head -c`, default 64 KiB, hard cap 1 MiB) with a `truncated`

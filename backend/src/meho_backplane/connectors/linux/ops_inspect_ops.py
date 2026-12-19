@@ -206,7 +206,11 @@ _DIR_LIST_OP = LinuxOp(
     handler_attr="dir_list",
     summary="List the names, types, sizes, times, modes and owners in a directory.",
     description=(
-        "Lists one directory (depth 1 or 2) under the directory allow-list. Returns {rows, "
+        "Lists one directory (depth 1 or 2) under the directory allow-list: /etc, /var/log, "
+        "/var/lib, /run, /srv, /mnt, /media, /data, /export, /exports, /opt and the folders "
+        "the server setting LINUX_DIR_LIST_ROOTS adds. A path outside them is refused before "
+        "any command runs, with error_code path_not_allowed and the allowed folders in "
+        "allowed_folders. Returns {rows, "
         "total, path, exists, truncated, incomplete}; each row is {name, type, size_bytes, "
         "mtime, mode, owner}. Read-only. At most 5000 rows."
     ),

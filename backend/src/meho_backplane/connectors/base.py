@@ -29,6 +29,7 @@ from meho_backplane.own_message import ConnectorOwnMessage
 __all__ = [
     "Connector",
     "ConnectorOwnMessage",
+    "ConnectorPathNotAllowedError",
     "ConnectorResourceNotFoundError",
     "ConnectorUpstreamError",
     "ShimKind",
@@ -52,6 +53,21 @@ class ConnectorResourceNotFoundError(Exception):
     def __init__(self, resource_ids: list[str], message: str) -> None:
         super().__init__(message)
         self.resource_ids = resource_ids
+
+
+class ConnectorPathNotAllowedError(ValueError, ConnectorOwnMessage):
+    """A path of the call is outside the folders the operation may use.
+
+    The connector raises it before it sends anything to the target. The
+    dispatcher answers ``status="error"`` with
+    ``extras.error_code="path_not_allowed"`` and the list of folders in
+    ``extras.allowed_folders``, and the audit row records status 400. The
+    message is MEHO's own sentence and holds no value of the call.
+    """
+
+    def __init__(self, message: str, *, allowed_folders: tuple[str, ...]) -> None:
+        super().__init__(message)
+        self.allowed_folders = allowed_folders
 
 
 class ConnectorUpstreamError(Exception):

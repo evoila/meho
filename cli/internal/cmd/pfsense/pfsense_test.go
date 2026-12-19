@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -768,7 +769,7 @@ func TestConfigShowHelpShowsTheStepsOfAWaitingCall(t *testing.T) {
 	// leaves the file of the last export as it is.
 	for _, want := range []string{
 		"tmp=$(mktemp \"$out.XXXXXX\")",
-		".result.result.config_xml > \"$tmp\"; then mv \"$tmp\" \"$out\"; else rm -f \"$tmp\"; fi",
+		"jq -er " + exportXMLFilter + " > \"$tmp\"; then mv \"$tmp\" \"$out\"; else rm -f \"$tmp\"; fi",
 	} {
 		if !strings.Contains(cmd.Example, want) {
 			t.Errorf("example missing %q; got:\n%s", want, cmd.Example)
@@ -776,5 +777,47 @@ func TestConfigShowHelpShowsTheStepsOfAWaitingCall(t *testing.T) {
 	}
 	if strings.Contains(cmd.Example, "config_xml > config.xml") {
 		t.Errorf("example writes straight to the export file; got:\n%s", cmd.Example)
+	}
+}
+
+// TestConfigShowExportFilterKeepsAnOlderExport runs the jq filter of the
+// help on stored results. It prints the XML only when the XML is text that
+// is not empty; for an empty string, white space, null or no result jq ends
+// with an error, so the example does not replace the export file. The
+// onboarding page uses the same filter.
+func TestConfigShowExportFilterKeepsAnOlderExport(t *testing.T) {
+	jq, err := exec.LookPath("jq")
+	if err != nil {
+		t.Fatal("this test runs jq; install jq")
+	}
+	filter := strings.Trim(exportXMLFilter, "'")
+	run := func(result string) (string, error) {
+		cmd := exec.Command(jq, "-er", filter)
+		cmd.Stdin = strings.NewReader(result)
+		out, err := cmd.Output()
+		return string(out), err
+	}
+	for _, result := range []string{
+		`{"result":{"result":{"config_xml":""}}}`,
+		`{"result":{"result":{"config_xml":" \n\t"}}}`,
+		`{"result":{"result":{"config_xml":null}}}`,
+		`{"result":{"result":{"config_xml":1}}}`,
+		`{"result":null}`,
+	} {
+		if out, err := run(result); err == nil {
+			t.Errorf("jq ended with 0 for %s; output %q", result, out)
+		}
+	}
+	out, err := run(`{"result":{"result":{"config_xml":"<pfsense></pfsense>"}}}`)
+	if err != nil || out != "<pfsense></pfsense>\n" {
+		t.Errorf("jq did not print the XML: out %q, err %v", out, err)
+	}
+
+	page, err := os.ReadFile(filepath.Join("..", "..", "..", "..", "docs", "cross-repo", "pfsense-onboarding.md"))
+	if err != nil {
+		t.Fatalf("read the onboarding page: %v", err)
+	}
+	if !strings.Contains(string(page), "jq -er "+exportXMLFilter+" > \"$tmp\"") {
+		t.Error("the onboarding page does not use the export filter of the help")
 	}
 }

@@ -341,11 +341,13 @@ FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d
 #   libzstd (libzstd1)        >= 1.5.7+dfsg-1+deb13u1
 #   openssl (libssl3t64, openssl, openssl-provider-legacy)
 #                             >= 3.5.10-1~deb13u1
+#   shadow (login.defs, passwd)
+#                             >= 1:4.17.5-0+deb13u1
 # Drop a package from `pkgs` once a base-digest bump lands a rebuilt base
 # already carrying it at (or above) its floor, and drop a floor once no
 # package of its source is left. When `pkgs` is empty, drop this layer.
 RUN set -eu; \
-    pkgs='libc6 libc-bin libzstd1 libssl3t64 openssl openssl-provider-legacy'; \
+    pkgs='libc6 libc-bin libzstd1 libssl3t64 openssl openssl-provider-legacy login.defs passwd'; \
     apt-get update; \
     apt-get install -y --no-install-recommends --only-upgrade $pkgs; \
     rm -rf /var/lib/apt/lists/*; \
@@ -356,6 +358,7 @@ RUN set -eu; \
         glibc)      floor='2.41-12+deb13u6' ;; \
         libzstd)    floor='1.5.7+dfsg-1+deb13u1' ;; \
         openssl)    floor='3.5.10-1~deb13u1' ;; \
+        shadow)     floor='1:4.17.5-0+deb13u1' ;; \
         *) echo "ERROR: ${pkg} (source ${src}) has no security floor in this layer -- add one to the case list" >&2; exit 1 ;; \
       esac; \
       if ! dpkg --compare-versions "${have}" ge "${floor}"; then \
@@ -381,8 +384,12 @@ RUN python -m pip uninstall -y pip
 #                --build-arg BUILD_DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)`
 # (G2.4-T2 wires the exact invocation). When unset, /version falls back
 # to "unknown" so locally-built images don't crash on startup.
+# MEHO_VERSION is the release this image was built for (`v0.52.0`); CI
+# passes it only on a v* tag build. The UI version badge shows it, so the
+# badge is right also when the chart comes from a git checkout (#8359).
 ARG GIT_SHA=unknown
 ARG BUILD_DATE=unknown
+ARG MEHO_VERSION=unknown
 
 # OCI image annotations — the published image is self-describing and the
 # registry can link back to the source repo, license, and revision without
@@ -400,7 +407,8 @@ ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     GIT_SHA=${GIT_SHA} \
-    BUILD_DATE=${BUILD_DATE}
+    BUILD_DATE=${BUILD_DATE} \
+    MEHO_VERSION=${MEHO_VERSION}
 
 WORKDIR /app
 

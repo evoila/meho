@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.17",
+  "kit_version": "1.19",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -7,6 +7,19 @@
     },
     "AuthModel": {
       "kind": "class"
+    },
+    "AuthenticatedTls": {
+      "kind": "class",
+      "parts": {
+        "server_name": {
+          "kind": "field",
+          "type": "str"
+        },
+        "ssl_context": {
+          "kind": "field",
+          "type": "ssl.SSLContext"
+        }
+      }
     },
     "CALLER_ADDRESS_MARKER": {
       "kind": "value",
@@ -147,6 +160,9 @@
           "returns": "Any"
         }
       }
+    },
+    "InsecureTransportError": {
+      "kind": "class"
     },
     "OperationResult": {
       "kind": "class"
@@ -294,6 +310,30 @@
       "kind": "function",
       "returns": "str"
     },
+    "declare_op_classes": {
+      "inputs": [
+        "*",
+        "credential_read: Iterable[str] = ()",
+        "credential_mint: Iterable[str] = ()",
+        "credential_write: Iterable[str] = ()",
+        "credential_use: Iterable[str] = ()",
+        "write: Iterable[str] = ()",
+        "product: str | None = None",
+        "impl_id: str | None = None"
+      ],
+      "kind": "function",
+      "returns": "None"
+    },
+    "declare_per_call_approval": {
+      "inputs": [
+        "op_ids: Iterable[str]",
+        "*",
+        "product: str | None = None",
+        "impl_id: str | None = None"
+      ],
+      "kind": "function",
+      "returns": "None"
+    },
     "declare_root_shell": {
       "inputs": [
         "op_ids: Iterable[str]"
@@ -428,6 +468,13 @@
       ],
       "kind": "function",
       "returns": "None"
+    },
+    "require_authenticated_tls": {
+      "inputs": [
+        "target: object"
+      ],
+      "kind": "function",
+      "returns": "AuthenticatedTls"
     },
     "send_login_request": {
       "inputs": [

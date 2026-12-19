@@ -119,6 +119,8 @@ from redis.exceptions import RedisError
 from meho_backplane.agent.invocation import (
     AgentDisabledError,
     AgentNotFoundError,
+    AgentNotOwnedError,
+    AgentRevokedError,
     AgentRunNotFoundError,
     BudgetExceededError,
     get_agent_invoker,
@@ -327,6 +329,25 @@ async def submit_run(
             message="No such agent in this tenant. It may have been deleted.",
             status_code=status.HTTP_404_NOT_FOUND,
         )
+    except AgentNotOwnedError:
+        return _render_run_error(
+            request,
+            session_ctx,
+            agent_name=name,
+            message="This login may run only its own agent.",
+            status_code=status.HTTP_403_FORBIDDEN,
+        )
+    except AgentRevokedError:
+        return _render_run_error(
+            request,
+            session_ctx,
+            agent_name=name,
+            message=(
+                "This agent cannot run: its agent login is revoked. "
+                "Point the agent at an active agent login to run it again."
+            ),
+            status_code=status.HTTP_409_CONFLICT,
+        )
     except AgentDisabledError:
         return _render_run_error(
             request,
@@ -392,6 +413,11 @@ async def _start_run(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="agent_not_found",
+        ) from exc
+    except AgentNotOwnedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="agent_not_owned",
         ) from exc
     except AgentDisabledError as exc:
         raise HTTPException(
@@ -459,6 +485,7 @@ async def stream_run_events(
     structlog.contextvars.bind_contextvars(
         audit_op_id="agent.run_events",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=name,
     )
     run_id = await _start_run(operator, name=name, input_=decoded.input, work_ref=decoded.work_ref)
@@ -512,6 +539,7 @@ async def cancel_run(
     structlog.contextvars.bind_contextvars(
         audit_op_id="agent.cancel_run",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=name,
     )
     invoker = get_agent_invoker()

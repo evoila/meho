@@ -36,7 +36,7 @@ from contextlib import contextmanager
 from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock
 
 import pytest
@@ -83,6 +83,7 @@ from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
 from meho_backplane.mcp.server import McpExecutionFailedError
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.mcp.tools import docs as docs_tools
 from meho_backplane.memory.audit import INTERNAL_METHOD, write_internal_audit_row
 from meho_backplane.memory.rbac import PermissionDeniedError
@@ -113,6 +114,8 @@ _CONNECTOR = "stub-1.x"
 _OK_OP = "stub.thing.get"
 _FAILING_OP = "stub.thing.fail"
 _WRITE_OP = "stub.thing.create"
+#: A stand-in that declares a change: a Reader's call of it is refused at the door.
+_CHANGE_OP = "stub.thing.delete"
 
 
 # ---------------------------------------------------------------------------
@@ -515,7 +518,7 @@ async def _failing_handler(
 
 @pytest.fixture
 async def stub_ops() -> AsyncIterator[None]:
-    """Register the stub connector and three typed ops."""
+    """Register the stub connector and four typed ops."""
     clear_registry()
     reset_dispatcher_caches()
     service = AsyncMock()
@@ -523,11 +526,13 @@ async def stub_ops() -> AsyncIterator[None]:
     service.encode.return_value = [[0.0] * EMBEDDING_DIMENSION]
     service.dimension = EMBEDDING_DIMENSION
     register_connector_v2(product="stub", version="", impl_id="", cls=_StubConnector)
-    for op_id, handler in (
-        (_OK_OP, _ok_handler),
-        (_FAILING_OP, _failing_handler),
-        (_WRITE_OP, _ok_handler),
-    ):
+    stubs: tuple[tuple[str, Any, Literal["change"] | None], ...] = (
+        (_OK_OP, _ok_handler, None),
+        (_FAILING_OP, _failing_handler, None),
+        (_WRITE_OP, _ok_handler, None),
+        (_CHANGE_OP, _ok_handler, "change"),
+    )
+    for op_id, handler, effect in stubs:
         await register_typed_operation(
             product="stub",
             version="1.x",
@@ -539,6 +544,7 @@ async def stub_ops() -> AsyncIterator[None]:
             parameter_schema={"type": "object"},
             when_to_use=None,
             embedding_service=service,
+            effect=effect,
         )
     yield
     clear_registry()
@@ -798,11 +804,12 @@ async def test_rest_audit_uncertain_result_is_explicit_and_adds_no_wrapper_row(
     assert await _audit_rows() == []
 
 
+@pytest.mark.usefixtures("stub_ops")
 async def test_rest_refusals_are_policy_decisions(rest: tuple[TestClient, _Caller]) -> None:
     client, caller = rest
     caller.role = TenantRole.READ_ONLY
     # A refused write, a refused read (the role gate), a refused probe.
-    assert client.post("/api/v1/operations/call", json=_call_body(_OK_OP)).status_code == 403
+    assert client.post("/api/v1/operations/call", json=_call_body(_CHANGE_OP)).status_code == 403
     assert client.get(f"/api/v1/operations/groups?connector_id={_CONNECTOR}").status_code == 403
     caller.role = TenantRole.OPERATOR
     assert client.post("/api/v1/cutover-probe/refused").status_code == 403
@@ -1279,7 +1286,7 @@ async def test_mcp_connector_edit_by_a_platform_admin_names_the_role_source() ->
     production_app.dependency_overrides[verify_mcp_jwt_and_bind] = _verify
     try:
         with TestClient(production_app) as client:
-            result = _edit_inventory_group(client, uuid.uuid4())
+            result = _edit_inventory_group(client, issue_session_id(op))
             assert "error" not in result, result
     finally:
         production_app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
@@ -1300,7 +1307,7 @@ async def test_mcp_connector_edit_keeps_the_session_and_actor_on_its_own_record(
     and the request's usage event must point at the same request.
     """
     op = build_operator(TenantRole.TENANT_ADMIN)
-    session_id = uuid.uuid4()
+    session_id = issue_session_id(op)
     await _seed_inventory_group()
 
     async def _delegated_verify() -> Operator:

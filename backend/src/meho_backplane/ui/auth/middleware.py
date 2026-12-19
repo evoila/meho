@@ -117,6 +117,7 @@ from meho_backplane.db.models import Tenant
 from meho_backplane.health import ui_readiness_verdict
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.ui.audit import bind_ui_view_audit
+from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.revalidation import (
     StoredTokenTenantRemovedError,
     revalidate_read_session,
@@ -150,8 +151,10 @@ __all__ = [
     "UISessionContext",
     "UISessionMiddleware",
     "require_ui_admin",
+    "require_ui_admin_person",
+    "require_ui_any_role",
+    "require_ui_call_role",
     "require_ui_operator",
-    "require_ui_operator_for_call",
     "require_ui_operator_read",
     "require_ui_session",
 ]
@@ -828,6 +831,28 @@ async def require_ui_admin(
     )
 
 
+async def require_ui_admin_person(
+    session: UISessionContext = Depends(require_ui_session),
+) -> UISessionContext:
+    """:func:`require_ui_admin` that also needs a person, checked first.
+
+    For the console authoring pages that only a person may use (runbook
+    template writes and a run reassign). A console session of a machine
+    login (agent, service or runner) gets ``403 human_principal_required``
+    whatever its role; a person below ``tenant_admin`` then gets ``403
+    tenant_admin_required``.
+    """
+    from meho_backplane.auth.operator import TenantRole
+
+    return await _require_ui_role(
+        session,
+        minimum=TenantRole.TENANT_ADMIN,
+        detail="tenant_admin_required",
+        log_prefix="ui_admin_gate",
+        person_only=True,
+    )
+
+
 async def require_ui_operator(
     request: Request,
     session: UISessionContext = Depends(require_ui_session),
@@ -835,8 +860,7 @@ async def require_ui_operator(
     """FastAPI dependency: assert at least the ``operator`` role for the BFF session.
 
     The console twin of the REST ``require_role(TenantRole.OPERATOR)``
-    floor and the MCP ``required_role=OPERATOR`` on ``call_operation``.
-    Every console route that runs or queues an operation, or starts,
+    floor. Every console route that queues an operation, or starts,
     advances or aborts a runbook run, declares it: ``operator`` and
     ``tenant_admin`` pass, ``read_only`` gets ``403 operator_required``
     before the handler body runs. On a route that does not only read (any
@@ -882,28 +906,46 @@ async def require_ui_operator_read(
     )
 
 
-async def require_ui_operator_for_call(
+async def require_ui_call_role(
     request: Request,
     session: UISessionContext = Depends(require_ui_session),
 ) -> UISessionContext:
-    """:func:`require_ui_operator` for the console call form ``POST /ui/operations/call``.
+    """The role check of the console call form ``POST /ui/operations/call``.
 
-    A Reader's answer depends on the operation, so this check looks it up
-    from the form first, the same way the REST call route does
-    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`).
-    An operation that asks for a change gets ``403 insufficient_role`` with
-    the sentence in ``message``. A plain read, an operation that cannot be
-    found and a form that names no operation get ``403 operator_required``.
-    MEHO stores nothing and runs nothing.
+    Every role may call; the policy gate then decides. A Reader's call that
+    asks for a change is refused here already, the same way as on the REST
+    call route
+    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`):
+    ``403 insufficient_role`` with the sentence in ``message``, and MEHO
+    stores nothing and runs nothing. A Reader's read, an operation that
+    cannot be found and a form that names no operation go on to the call.
     """
     from meho_backplane.auth.operator import TenantRole
 
     return await _require_ui_role(
         session,
-        minimum=TenantRole.OPERATOR,
+        minimum=TenantRole.READ_ONLY,
         detail="operator_required",
         log_prefix="ui_operator_gate",
         call_request=request,
+    )
+
+
+async def require_ui_any_role(
+    session: UISessionContext = Depends(require_ui_session),
+) -> UISessionContext:
+    """Every role passes: the console preview of an operation, where the policy gate decides.
+
+    The same load and token check as :func:`require_ui_operator`, so a
+    session whose token no longer checks out gets ``401``.
+    """
+    from meho_backplane.auth.operator import TenantRole
+
+    return await _require_ui_role(
+        session,
+        minimum=TenantRole.READ_ONLY,
+        detail="operator_required",
+        log_prefix="ui_operator_gate",
     )
 
 
@@ -948,13 +990,15 @@ async def _require_ui_role(
     log_prefix: str,
     is_change: bool = False,
     call_request: Request | None = None,
+    person_only: bool = False,
 ) -> UISessionContext:
     """Shared body of the role-gated console dependencies.
 
     Loads the decrypted session row, re-verifies its access token through
     the refresh-aware JWT chain, and raises ``403 <detail>`` when the token's
-    role ranks below *minimum*. Binds the operator identity into the audit
-    contextvars on success.
+    role ranks below *minimum*. With *person_only*, a machine login gets
+    ``403 human_principal_required`` before the role check. Binds the
+    operator identity into the audit contextvars on success.
     """
     # Deferred import avoids a circular dependency: auth.middleware →
     # auth.jwt (ok) but auth.jwt → settings → (no ui module import).
@@ -997,6 +1041,9 @@ async def _require_ui_role(
             status_code=exc.status_code,
         )
         raise
+
+    if person_only:
+        ensure_ui_human(operator)
 
     if call_request is not None:
         sentence = await _reader_call_sentence(operator, call_request)

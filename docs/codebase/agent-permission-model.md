@@ -95,7 +95,7 @@ unless the scope has the "no target" entry. Changes keep the rules above
 
 ## Key types
 
-### `PermissionVerdict` (db/models.py)
+### `PermissionVerdict` (db/models/grants.py)
 
 `StrEnum` with three closed values:
 
@@ -108,7 +108,7 @@ unless the scope has the "no target" entry. Changes keep the rules above
 The vocabulary is closed at the DB layer via a `CHECK` constraint on
 `agent_permission.verdict`.
 
-### `AgentPermission` (db/models.py, migration 0022)
+### `AgentPermission` (db/models/grants.py, migration 0022)
 
 One row = one permission grant for a principal.
 
@@ -145,8 +145,11 @@ checked for the floor (see
 call that an agent grant refuses. Then it reads the level in force and
 the column of the caller (see "Safety levels at a glance"). A service
 account with a read scope is still refused on a call that would run at
-once on a target outside the scope (#4992, `_service_read_scope_denial`),
-unless a standing grant or a run approval covers the call.
+once on a target outside the scope (#4992, `_service_read_scope_denial`).
+The scope is asked for every read, also when a standing grant or a run
+approval covers the call: a read outside the scope is refused, and the
+cover is not used (`decide_call._read_scope_refusal`). A change under a
+cover keeps the rules of the cover.
 
 - **`agent`** — the per-(principal, op, target) resolver below runs, and
   only its `deny` counts (`model:agent_grant_refused`). An `allow` grant
@@ -400,7 +403,9 @@ with the platform admin claim keeps its own role.
   read (`step_as_stored` in `operations/call_level.py`);
 - a write, also at level `safe`: an operation of class `write`
   (`resolve_op_class`), or one that its connector marks as a safe write
-  (`declare_safe_writes`, `is_safe_write`);
+  (`declare_safe_writes`, `is_safe_write`). A safe write is a change at
+  every level, also when it declares the effect `read` (`targets.probe`,
+  raised by an admin), and it is never a declared read step;
 - a credential write or mint;
 - a change of rights;
 - an operation whose stored facts say it changes rights
@@ -417,12 +422,16 @@ with the platform admin claim keeps its own role.
   the operation's own stored facts say no change and every step on its
   list is a declared read. Both use the same three facts (`says_no_change`):
   the effect `read`, `changes_rights=False` and a `credential` that is
-  declared and is not `write` or `mint`; for a step, its own registered
-  row holds them (`is_declared_read`). A step with its own list is checked the same way,
+  declared and is not `write` or `mint`. For a step they come from the
+  stored row a call of the step would use, found as the dispatcher finds it:
+  the tenant's own row first, then the built-in row (`is_declared_read`). So
+  a confirmed read of an imported API counts as a read step, and a tenant's
+  own row that declares a change counts for that tenant only. A step with its own list is checked the same way,
   at every level, and each operation once. A step with no row or no
   declared effect counts as a change, and so does a step list registered
-  under another connector than the operation's own. MEHO records a declared effect only for an
-  operation that is not left out at registration. MEHO takes no class of a step from its op id. A multi-step
+  under another connector than the operation's own. An operation that is
+  left out at registration, or whose registration was rolled back, has no
+  stored row and so is no declared read. MEHO takes no class of a step from its op id. A multi-step
   operation with no step list counts by its own class, as a single call
   does. The migration inventories of `connectors/inventory/` declare
   their read steps, so a Reader runs them.
@@ -475,24 +484,28 @@ Where MEHO checks it:
     `insufficient_role: <the sentence>`. A read tool keeps
     `forbidden: '<tool>' requires a higher role`.
   - The general call route `POST /api/v1/operations/call`
-    (`require_operator_for_call`) and the MCP tool `call_operation` look the
-    operation up first, the same way `dispatch` does
-    (`operations/reader_call.py`). An operation that asks for a change gets
-    the code and the sentence. A `safe` read that needs no approval, and an
-    operation that cannot be found, get the plain answer of the door:
-    `403 {"detail": "insufficient_role"}` on REST, and
-    `forbidden: 'call_operation' requires a higher role` on MCP.
+    (`require_call_role`) and the MCP tool `call_operation` take every
+    role. For a Reader they look the operation up first, the same way
+    `dispatch` does (`operations/reader_call.py`). An operation that asks
+    for a change gets the code and the sentence before the policy gate:
+    MEHO stores nothing and runs nothing. A read, and an operation that
+    cannot be found, go on to the call, and the policy gate decides: a
+    `safe` read runs, a read above `safe` waits for a person.
+  - The preview doors (REST `POST /api/v1/operations/preview`, MCP
+    `preview_operation`, console `POST /ui/operations/preview`) and
+    `POST /api/v1/policy/explain` with `me` take every role. The policy
+    gate decides; it refuses a Reader's change with the code and the
+    sentence (rule `gate:reader_change`).
   - The console `require_ui_operator`: on a route that does not only read,
     the answer is `403` with the same body as REST. A `POST` form that only
     reads (the preview, the knowledge search and the editor preview, the
     retrieval pages, the docs search and a docs text read) uses
     `require_ui_operator_read` and keeps `403 operator_required`.
   - The console call form `POST /ui/operations/call`
-    (`require_ui_operator_for_call`) looks the operation up first, the same
-    way the REST call route does. An operation that asks for a change gets
-    the code and the sentence. A `safe` read that needs no approval, an
-    operation that cannot be found and a form that names no operation get
-    `403 operator_required`.
+    (`require_ui_call_role`) looks the operation up first, the same way the
+    REST call route does. An operation that asks for a change gets the code
+    and the sentence. A read, an operation that cannot be found and a form
+    that names no operation go on to the call, and the policy gate decides.
   - A Reader who asks for a change gets the Reader sentence only when MEHO
     can read that it is a change; a body it cannot read gets the plain
     refusal of the door. The three call doors count a call as a change
@@ -690,7 +703,7 @@ The audit row has a column for the kind: `audit_log.caller_kind`
 empty. Only the code below writes it, with no switch (since release 0.50). The
 five kinds are listed once in the code, as `CALLER_KINDS` in
 `meho_backplane/caller_kinds.py`. That module imports nothing from MEHO,
-so `db/models.py` builds its CHECK from it, and `auth/caller_kind.py`
+so `db/models/` builds its CHECK from it, and `auth/caller_kind.py`
 gives the same tuple. Migration `0191` writes the five kinds out, because
 a migration never imports the code.
 `tests/migrations/test_migration_0191_add_audit_log_caller_kind.py` fails
@@ -736,6 +749,34 @@ records who called.
   its session, same tenant and same login
   (`mcp/caller_tool.py::bind_tool_name`). MEHO never decides anything on
   the tool name.
+- **The row of an audit query has no `caller` block.** Its `caller_kind`
+  is still written. An audit query is a read of MEHO's own records of
+  past calls: the audit log (query, counts, session replay, loose rows),
+  the policy shadow results, the retrieval usage and picks, the reflex
+  counts, and the topology timeline, history and diff. Its row keeps only
+  aggregate keys. Every other row of a personal agent keeps its block:
+  also an approval row about an audit-query operation, a settings change,
+  and the reveal of a secret.
+- **The writer of each row says whether it is an audit query**, and
+  nothing else decides it. No code guesses it from a payload field, a
+  class or a path:
+  - every `AuditLog(...)` passes `audit_query=` (an attribute, not a
+    column);
+  - `apply_caller_block` takes `audit_query`. An operation row and the row
+    of a call MEHO stopped at shutdown say it with `is_audit_query_op`
+    (`operations/op_class_of.py`). Only the op id gives the audit-query
+    class, and no connector may store it. An approval row always says
+    `False`;
+  - a REST route binds `row_is_audit_query=` next to its `audit_op_id`;
+    the request row (`audit.py::_build_audit_row`) reads it with
+    `bound_audit_query`. A route that binds no op id is never an audit
+    query;
+  - an MCP tool says it in its registration (`ToolDefinition.audit_query`):
+    `query_audit` and `meho_audit_replay`. Also a refused call of such a
+    tool has no block.
+
+  `tests/cross/test_audit_query_statement.py` fails when an `AuditLog(...)`
+  or a REST `audit_op_id` binding does not say it.
 - **A call that runs after an approval** writes the kind of the login that
   runs it, the same login as the row's `operator_sub`: the approver when a
   person approves on a console, CLI or REST surface, the agent when MEHO's
@@ -774,7 +815,7 @@ knows nobody behind the agent, only an admin may approve. See
 - `meho_backplane/auth/caller_record.py` — the kind of caller on the audit row
 - `meho_backplane/caller_kinds.py` — `CALLER_KINDS`, the one list of kinds
 - `meho_backplane/db/engine.py` — `get_sessionmaker`
-- `meho_backplane/db/models.py` — `AgentPermission`, `PermissionVerdict`
+- `meho_backplane/db/models/grants.py` — `AgentPermission`, `PermissionVerdict`
 - `meho_backplane/operations/_errors.py` — `result_denied`,
   `result_awaiting_approval`, `status_code_for_result` (202 for
   `awaiting_approval`, 403 for denied)
@@ -811,7 +852,7 @@ knows nobody behind the agent, only an admin may approve. See
   create-time principal check (#2489)
 - `backend/src/meho_backplane/agents/identity_ref.py` — the sibling
   write-boundary validator this check mirrors
-- `backend/src/meho_backplane/db/models.py` — `AgentPermission`, `PermissionVerdict`
+- `backend/src/meho_backplane/db/models/grants.py` — `AgentPermission`, `PermissionVerdict`
 - `backend/alembic/versions/0022_create_agent_permission.py`
 - `backend/tests/test_permission_resolver.py`,
   `backend/tests/test_operations_dispatcher.py`

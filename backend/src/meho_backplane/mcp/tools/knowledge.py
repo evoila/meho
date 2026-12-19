@@ -72,7 +72,7 @@ from __future__ import annotations
 import uuid
 from typing import Any, Final
 
-from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.docs_search import DocsChunk
 from meho_backplane.kb.schemas import (
     InvalidKbSlugError,
@@ -125,7 +125,11 @@ from meho_backplane.mcp.tools._short_tool_texts import (
 )
 from meho_backplane.operations.delivery_budget import measure_delivered_wire_bytes
 from meho_backplane.settings import get_settings
-from meho_backplane.untrusted_text import wrap_untrusted_text
+from meho_backplane.untrusted_text import (
+    with_data_notice,
+    wrap_untrusted_strings,
+    wrap_untrusted_text,
+)
 
 __all__: list[str] = []
 
@@ -216,7 +220,7 @@ async def _search_knowledge_handler(
     if slug is not None:
         entry = await read_kb_entry(operator, slug)
         await record_kb_retrievals(operator.tenant_id, [(slug, None)])
-        return {"entry": entry}
+        return with_data_notice({"entry": entry})
     query = arguments.get("query")
     if query is None:
         raise McpInvalidParamsError(
@@ -255,7 +259,7 @@ async def _search_knowledge_handler(
     response = _bounded_search_response(
         [payload for payload, _ in ordered],
         get_settings().result_complete_response_wire_max_bytes,
-        extra={**extra, **word_hint_extra(hits)},
+        extra=with_data_notice({**extra, **word_hint_extra(hits)}),
         in_turns=get_settings().kb_wiki_interleave,
     )
     delivered = [hit for _, hit in ordered[: len(response["hits"])] if hit is not None]
@@ -290,6 +294,7 @@ def _hit_payload(hit: KbEntrySearchHit) -> dict[str, Any]:
     """Dump one hit and wrap every piece of stored kb text as untrusted."""
     data = hit.model_dump(mode="json")
     data["snippet"] = wrap_untrusted_text(data["snippet"])
+    data["metadata"] = wrap_untrusted_strings(data["metadata"])
     for passage in data["passages"]:
         passage["text"] = wrap_untrusted_text(passage["text"])
         locator = passage["locator"]
@@ -298,9 +303,11 @@ def _hit_payload(hit: KbEntrySearchHit) -> dict[str, Any]:
 
 
 def _wiki_hit_payload(chunk: DocsChunk) -> dict[str, Any]:
-    """Dump one wiki hit, marked ``source: wiki``, with its text wrapped as untrusted."""
+    """Dump one wiki hit, marked ``source: wiki``, with its text and title wrapped as untrusted."""
     data = chunk.model_dump(mode="json")
     data["content"] = wrap_untrusted_text(data["content"])
+    if data["title"] is not None:
+        data["title"] = wrap_untrusted_text(data["title"])
     return {"source": "wiki", **data}
 
 
@@ -432,6 +439,10 @@ async def _add_to_knowledge_handler(
     expected_revision = _parse_expected_revision(arguments.get("expected_revision"))
     _refuse_confirm_without_review(operator, metadata, slug)
     may_change_any = _may_change_any_entry(operator)
+    # Only a person who is tenant_admin may set `shared` or `source_kind`.
+    may_set_curation_keys = (
+        is_human_principal(operator) and operator.effective_tenant_role == TenantRole.TENANT_ADMIN
+    )
 
     service = KbService()
     try:
@@ -442,7 +453,7 @@ async def _add_to_knowledge_handler(
             metadata,
             actor_sub=operator.sub,
             may_change_any=may_change_any,
-            may_set_curation_keys=operator.effective_tenant_role == TenantRole.TENANT_ADMIN,
+            may_set_curation_keys=may_set_curation_keys,
             create_anyway=bool(arguments.get("create_anyway", False)),
             dry_run=bool(arguments.get("dry_run", False)),
             expected_revision=expected_revision,
@@ -456,7 +467,7 @@ async def _add_to_knowledge_handler(
             metadata=metadata,
             actor_sub=operator.sub,
             own_entries_only=not may_change_any,
-            may_set_curation_keys=operator.effective_tenant_role == TenantRole.TENANT_ADMIN,
+            may_set_curation_keys=may_set_curation_keys,
             may_confirm=may_confirm(operator),
             expected_revision=expected_revision,
         )
@@ -498,7 +509,7 @@ def _similar_check_payload(check: KbSimilarCheck) -> dict[str, Any]:
         for key in ("summary", "product", "version", "status", "snippet"):
             if entry[key] is not None:
                 entry[key] = wrap_untrusted_text(entry[key])
-    return data
+    return with_data_notice(data)
 
 
 # ---------------------------------------------------------------------------

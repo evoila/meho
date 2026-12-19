@@ -141,6 +141,10 @@ from fastapi import status as http_status
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from meho_backplane.api.v1._errors import http_for, register_error
+from meho_backplane.api.v1._person_writes import (
+    MACHINE_RUNBOOK_WRITE_REMEDIATION,
+    require_admin_person,
+)
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_role
 from meho_backplane.kb.schemas import InvalidKbSlugError, validate_slug
@@ -181,7 +185,7 @@ router = APIRouter(prefix="/api/v1/runbooks/templates", tags=["runbooks"])
 #: (calls in default argument positions are disallowed). Same shape as
 #: :mod:`meho_backplane.api.v1.kb`.
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
-_require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+_require_admin_person = require_admin_person(MACHINE_RUNBOOK_WRITE_REMEDIATION)
 
 #: Canonical operation identifiers bound into ``audit_op_id`` per route.
 #: Pinned as module constants so the contract is greppable from tests +
@@ -320,7 +324,7 @@ class _VersionBody(BaseModel):
 )
 async def draft_template(
     request: DraftTemplateRequest,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> DraftTemplateResponse:
     """Create a new draft template for ``request.slug``.
 
@@ -342,6 +346,7 @@ async def draft_template(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_OP_IDS["draft"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=request.slug,
     )
     service = RunbookTemplateService()
@@ -398,6 +403,7 @@ async def list_templates(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     template_filter = ListTemplatesFilter(status=status, target_kind=target_kind)
     service = RunbookTemplateService()
@@ -452,6 +458,7 @@ async def show_template(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_OP_IDS["show"],
         audit_op_class="read",
+        row_is_audit_query=False,
         audit_slug=slug,
     )
     template_service = RunbookTemplateService()
@@ -593,7 +600,7 @@ def _template_body_validation_failed(
 async def edit_template(
     slug: str,
     body: RunbookTemplateBody,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> EditTemplateResponse:
     """Edit a draft in place, or fork a new draft from the latest published.
 
@@ -626,6 +633,7 @@ async def edit_template(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_OP_IDS["edit"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=slug,
     )
     edit_request = EditTemplateRequest(slug=slug, body=body)
@@ -647,7 +655,7 @@ async def edit_template(
 async def publish_template(
     slug: str,
     body: _VersionBody,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> PublishTemplateResponse:
     """Promote ``(slug, body.version)`` from draft to published.
 
@@ -675,6 +683,7 @@ async def publish_template(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_OP_IDS["publish"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=slug,
         audit_version=body.version,
     )
@@ -698,7 +707,7 @@ async def publish_template(
 async def deprecate_template(
     slug: str,
     body: _VersionBody,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> DeprecateTemplateResponse:
     """Retire ``(slug, body.version)`` from published to deprecated.
 
@@ -727,6 +736,7 @@ async def deprecate_template(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_OP_IDS["deprecate"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=slug,
         audit_version=body.version,
     )
@@ -750,7 +760,7 @@ async def deprecate_template(
 async def discard_template(
     slug: str,
     body: _VersionBody,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> DiscardTemplateResponse:
     """Delete an **unpublished draft** ``(slug, body.version)``.
 
@@ -780,6 +790,7 @@ async def discard_template(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_RUNBOOK_OP_IDS["discard"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_slug=slug,
         audit_version=body.version,
     )

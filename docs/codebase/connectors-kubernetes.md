@@ -1151,6 +1151,21 @@ raises from aiohttp). The discovery reads that
 path, but a denied discovery read still ends in an error (usually
 `ResourceNotFoundError`), not a false success.
 
+**Error text of an `ApiException`.** `str()` of an `ApiException` puts
+the whole `HTTP response headers` dump before the body, so the
+256-character cap of `extras.exception_message` cut off the API server's
+message, and the headers can hold a cookie or a token. The error builder
+`result_connector_error` uses `kubernetes_api_error_text`
+(`connectors/_shared/k8s_api_error.py`) instead: `HTTP <status> <reason>:
+<message>`, where the message is the `message` of the JSON `Status` body,
+else its `reason`, else the body text. The headers are never part of it.
+For an answer with a status, the result also has `extras.http_status` and
+the message in `extras.upstream_message`, like an httpx error. The
+`k8s.ls` count row and the `k8s.apply` dry-run note use the same text,
+and so does the reason of any preview builder that raises an
+`ApiException` (`preview_failure_reason` in `operations/_preview.py`), which
+a refused park shows as `the preview builder failed: ...`.
+
 **`k8s.apply` API-server warnings (#3842).** The API server can accept
 an apply and still send `Warning` response headers, for example when the
 manifest uses a deprecated `apiVersion`. Each entry in `applied` has a
@@ -1387,9 +1402,13 @@ match. `ops_secret_compare.py` answers that without showing the value.
   caller's tenant), `not_found` or `key_not_found`; the call does not
   fail. Other Kubernetes errors, a Vault login failure or an unreachable
   Vault fail the call.
-- `safe`, no approval. The op id is declared `credential_read` in `kubernetes/op_classes.py`, so the
+- `safe`. The op id is declared `credential_read` in `kubernetes/op_classes.py`, so the
   flight recorder never stores the Secret body and the broadcast shows
   only the outcome.
+- The `ref` input names the Vault secret MEHO reads, so it carries the
+  schema mark `x-meho-secret-ref: true` (`operations/secret_ref.py`).
+  Every call waits for a person: no standing grant, no agent rule and no
+  run approval covers it, and the approval card reads nothing.
 
 ### Shared list-op request shape (`ops_listparams.py`)
 
@@ -1562,6 +1581,31 @@ its own parameters.
   read fails with an error. In a window the error of `k8s.logs` names its
   time.
 - No result handle is built here; the result reduction does it.
+
+### Newest lines in `k8s.logs` are streamed
+
+Without `since_time`, `k8s.logs` reads the log through the same streamed
+call as the window read (`open_pod_log` in `ops_logs_window.py`), with the
+query of `read_namespaced_pod_log` (`container`, `previous`, `tailLines`,
+`sinceSeconds`). `collect_newest` holds only the last 1 MiB and two bytes
+while the body comes in, so 5000 very long lines are never held at once.
+It keeps the newest whole lines that fit in 1 MiB and reports
+`truncated_byte_count` for the rest. A newest line that is larger than
+1 MiB by itself cannot be returned: the call fails with
+`NewestLogLineTooLargeError`, whose message holds no log text. A line
+counts with its size after decoding (a byte that is not UTF-8 becomes the
+3-byte replacement letter), so the answer stays under 1 MiB; the window
+read counts the same way. The read stops once the cluster sent more than
+32 MiB (`MAX_STREAM_BYTES`) and fails with `LogStreamTooLargeError`,
+which asks for a smaller `tail` or `since`.
+
+### Kubeconfig YAML is read with limits
+
+`parse_kubeconfig_yaml` and the `/wcp/login` `kube_config` string are read
+with `load_yaml_text` (`connectors/_shared/yaml_text.py`): text over 1 MiB
+and YAML anchors or aliases are refused, and every error, also a value
+YAML cannot convert such as `token: !!int ...`, names at most the line
+number. The parser's own message is never used, since it can quote a token.
 
 ### Init container logs in `k8s.logs` (#3686)
 
@@ -2009,6 +2053,19 @@ conditional on a versioned entry being present.
    #750) — large row lists materialize into a `ResultHandle`, small
    ones pass through — writes the audit row, fires the broadcast event,
    and wraps the result in `OperationResult.status="ok"`.
+
+### Path check per API request (`_path_parts.py`)
+
+The client puts a value into the path with `/` encoded as `%2F`, but the API
+server decodes the path before it routes it. So a name like
+`node-a/proxy/configz` in a safe read (`k8s.cr.info`) would reach the node
+proxy, and a `.` or `..` name would drop a part of the path. The wrapper
+that `instrument_api_client()` puts on `RESTClientObject.request` first calls
+`check_path_parts(url)`: a path with an encoded `/`, or with a `.` / `..` part
+after one decode, raises `HiddenPathPartError` (a `ValueError`) and nothing is
+sent. A Kubernetes name never holds these, so no real call is refused. The
+check covers every typed call and `k8s.apply`; the `k8s.exec` websocket uses
+the name of the pod it found, not a caller value.
 
 ### Flight-recorder span per API request (`_wire_span.py`, #3841)
 

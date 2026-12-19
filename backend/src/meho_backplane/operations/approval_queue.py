@@ -90,11 +90,12 @@ from typing import Any, Final, Literal, NamedTuple, cast
 
 import structlog
 from sqlalchemy import CursorResult, and_, exists, func, or_, select, text, update
+from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 
-from meho_backplane.auth.approval_sign_in import ApprovalAuth
+from meho_backplane.auth.approval_sign_in import ApprovalAuth, approval_method
 from meho_backplane.auth.caller_kind import caller_kind
 from meho_backplane.auth.caller_record import (
     CALLER_KIND_KEY,
@@ -144,6 +145,32 @@ from meho_backplane.op_classes import (
     hidden_stored_map_values,
     hidden_stored_param,
 )
+from meho_backplane.operations._approval_queue.errors import (
+    CANNOT_TELL,
+    NO_PERSON_WAITS_TEXT,
+    ApprovalAskerBlockedError,
+    ApprovalCardUnreadableError,
+    ApprovalError,
+    ApprovalGroupForbiddenError,
+    ApprovalNotFoundError,
+    ApprovalRequestAlreadyDecidedError,
+    ApprovalRequestExpiredError,
+    ApprovalRoleFloorError,
+    ApprovalSignInTooOldError,
+    ApprovalTouchRequiredError,
+    DelegatedDecisionForbiddenError,
+    DelegatedReasonInvalidError,
+    IdempotencyKeyConflictError,
+    NonHumanApprovalError,
+    NoPersonWaitsError,
+    ParamsMismatchError,
+    PreviewBindingMissingError,
+    ResultAccessForbiddenError,
+    RightsChangeApprovalError,
+    SelfApprovalForbiddenError,
+    UnauthorizedApprovalError,
+    WithdrawForbiddenError,
+)
 from meho_backplane.operations._audit import (
     SESSION_FROM_CLIENT_KEY,
     agent_session_id_var,
@@ -184,6 +211,12 @@ from meho_backplane.operations._validate import (
     params_hash_candidates,
     params_hash_matches,
 )
+from meho_backplane.operations.approval_card_inputs import (
+    approved_card,
+    card_for_store,
+    card_with_call_facts,
+    stored_card_cleaned,
+)
 from meho_backplane.operations.approval_handoff import (
     ApprovalHandoffError,
 )
@@ -217,26 +250,26 @@ from meho_backplane.operations.approval_resume_checks import (
     target_changed_since_record,
     target_hash_of,
 )
-from meho_backplane.operations.approval_sign_in_writes import approval_sign_in_check
 from meho_backplane.operations.approval_state_pin import state_changed_since_request
+from meho_backplane.operations.approval_stored_call import stored_call_cannot_run
 from meho_backplane.operations.approved_reveal import (
     result_waiting_for_requester,
     waits_for_requester,
     without_secret_values,
 )
 from meho_backplane.operations.audit_changed_target import card_target_id
+from meho_backplane.operations.deciding_person import DecidingPerson
 from meho_backplane.operations.grant_approval import (
     ASKED_IN_WEB_CONSOLE,
-    RIGHTS_CHANGE_REFUSAL,
-    RIGHTS_CHANGE_RULE,
     asker_never_approves,
+    change_is_for_login,
     check_grant_approval,
     check_rights_change_approval,
     grant_audit_fields,
     grant_changed_since_request,
     grant_facts,
     is_rights_change,
-    nobody_approves_reason,
+    same_login,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.people_behind import (
@@ -264,7 +297,7 @@ from meho_backplane.policy.approve_rule import (
     roles_in_words,
     roles_that_may_approve,
 )
-from meho_backplane.policy.fixed_rules import AGENT_NEVER_APPROVES
+from meho_backplane.redaction.address_secret import hide_address_secrets, holds_address_secret
 from meho_backplane.redaction.secret_text import hide_secret_text_leaves
 from meho_backplane.targets.caller_view import asker_view
 from meho_backplane.version import running_release_id
@@ -272,12 +305,15 @@ from meho_backplane.work_ref import work_ref_filter_values
 from meho_backplane.yolo_mode import TEST_MODE_ROBOT_RULE, is_test_mode_robot
 
 __all__ = [
+    "CANNOT_TELL",
     "EXPIRED_REASON_MESSAGES",
     "EXPIRY_OPERATOR_SUB",
     "MAX_REASON_LENGTH",
     "POLICY_NOT_READABLE_RULE",
     "ROLE_FLOOR_RULE",
+    "TOUCH_RISK_LEVELS",
     "ApprovalAskerBlockedError",
+    "ApprovalCardUnreadableError",
     "ApprovalError",
     "ApprovalExpiredReason",
     "ApprovalGroupForbiddenError",
@@ -288,6 +324,7 @@ __all__ = [
     "ApprovalResultState",
     "ApprovalRoleFloorError",
     "ApprovalSignInTooOldError",
+    "ApprovalTouchRequiredError",
     "ApproveDecision",
     "ApprovePolicy",
     "ChainPosition",
@@ -329,6 +366,7 @@ __all__ = [
     "expire_older_release_requests",
     "expire_stale_requests",
     "expiry_operator",
+    "failed_start_without_input",
     "find_remote_write_approval",
     "get_decision_delegation",
     "get_request",
@@ -360,6 +398,8 @@ __all__ = [
     "stop_signal_result",
     "take_approval_lock",
     "tenant_role_of",
+    "touch_missing",
+    "touch_needed",
     "withdraw_request",
 ]
 
@@ -421,98 +461,6 @@ _OWN_RELATIONS: Final[frozenset[str]] = frozenset({"own", "own_agent"})
 ROLE_FLOOR_RULE: Final[str] = "approve:operation_role"
 
 
-class ApprovalError(Exception):
-    """Base class for approval queue failures."""
-
-
-class ApprovalNotFoundError(ApprovalError):
-    """No :class:`ApprovalRequest` row exists for the requested id.
-
-    Raised by :func:`approve_request` / :func:`reject_request` when the id
-    does not resolve or belongs to a different tenant. The two cases are
-    indistinguishable to callers (tenant isolation); the route layer maps
-    this to 404.
-    """
-
-    def __init__(self, request_id: uuid.UUID) -> None:
-        self.request_id = request_id
-        super().__init__(f"no approval_request row for id {request_id}")
-
-
-class ApprovalRequestAlreadyDecidedError(ApprovalError):
-    """The approval request is already in a terminal state.
-
-    Raised when :func:`approve_request` / :func:`reject_request` is
-    called on a row that is not ``pending``. The route layer maps this to
-    409 (conflict).
-    """
-
-    def __init__(self, request_id: uuid.UUID, status: str) -> None:
-        self.request_id = request_id
-        self.status = status
-        super().__init__(f"approval_request {request_id} is already in terminal state {status!r}")
-
-
-class ApprovalRequestExpiredError(ApprovalError):
-    """The pending request's deadline has passed; it cannot be approved.
-
-    Raised by :func:`approve_request` when a still-``pending`` row is past
-    its ``expires_at`` deadline at decision time (security F12 / #274). The
-    deadline is re-checked on the approve path rather than trusting the
-    background expiry sweep (:mod:`~meho_backplane.operations.approval_expiry`),
-    whose default cadence is 300s and whose per-tick failures are
-    swallowed to keep the loop alive: an overdue intent must be
-    un-approvable *immediately*, not only after the next successful sweep.
-    The row is left ``pending`` for the sweeper to transition to
-    ``expired`` with its decision audit row — this exception only refuses
-    the approval. The route layer maps it to 409 (conflict), the same
-    class as an already-decided row.
-    """
-
-    def __init__(self, request_id: uuid.UUID) -> None:
-        self.request_id = request_id
-        super().__init__(f"approval_request {request_id} deadline has passed")
-
-
-class ParamsMismatchError(ApprovalError):
-    """The params hash does not match the stored hash on the request.
-
-    Raised by :func:`approve_request` when the caller-supplied params
-    hash against a value that differs from the stored
-    :attr:`~meho_backplane.db.models.ApprovalRequest.params_hash`. This
-    guards against param-substitution between queue and approve time.
-    The route layer maps this to 422.
-    """
-
-    def __init__(self, request_id: uuid.UUID) -> None:
-        self.request_id = request_id
-        super().__init__(
-            f"params hash mismatch on approval_request {request_id}; "
-            "original params must be supplied unchanged"
-        )
-
-
-class NoPersonWaitsError(ApprovalError):
-    """No person and no agent session waits for this call, and the stored policy cannot be read.
-
-    Raised by :func:`create_pending_request` for a call of a login that
-    MEHO's own code builds with no person behind it, or of a runner login,
-    that waits by ``model:policy_not_readable_waits``. Such a caller would
-    store a new request on every run while the policy cannot be read, so the
-    call is refused instead and nothing is stored.
-    """
-
-    #: The reason code of the refusal.
-    code = "policy_not_readable"
-
-
-#: The answer to a call that no person waits for while the stored policy cannot be read.
-NO_PERSON_WAITS_TEXT: Final[str] = (
-    "the stored policy cannot be read, and no person waits for this call: MEHO stores no "
-    "approval request; the call runs when a Platform Admin has stored a readable policy"
-)
-
-
 def _no_person_waits(operator: Operator) -> bool:
     """True when the call waits by the unreadable policy and no person or agent session waits.
 
@@ -537,403 +485,6 @@ def _no_person_waits(operator: Operator) -> bool:
         operator.in_code_kind in ("system", "runner")
         or operator.principal_kind is PrincipalKind.RUNNER
     )
-
-
-class IdempotencyKeyConflictError(ApprovalError):
-    """An ``idempotency_key`` is already used by a different call (#3486).
-
-    Raised by :func:`create_pending_request` when the same principal sends a
-    key that a live (``pending`` or ``approved``) request already holds, but
-    the new call is not the same call: a different ``op_id``,
-    ``connector_id``, target, params, ``preview_hash`` or ``work_ref``.
-    Returning the old request would tell the caller that the wrong call is
-    waiting for approval, so the new call is refused and nothing is parked.
-    """
-
-    def __init__(self, request_id: uuid.UUID) -> None:
-        self.request_id = request_id
-        super().__init__(
-            f"idempotency_key is already used by approval_request {request_id} "
-            "for a different call; send the identical call to get that request "
-            "back, or use a new key"
-        )
-
-
-class PreviewBindingMissingError(ApprovalError):
-    """A ``destructive`` request is missing its preview-result-hash binding.
-
-    Raised by :func:`approve_request` (via :func:`_load_pending_for_approval`)
-    when a ``destructive``-tier request — identified by
-    ``proposed_effect.safety_level == "destructive"`` — carries no
-    ``preview_hash``. The dispatcher refuses to *park* a destructive op
-    without a verified binding (#3197, decision requirement 2), so a
-    well-formed pending row always has one; this is the fail-closed
-    re-verification at *approve* time, extending the existing
-    :class:`ParamsMismatchError` swap-defence to the preview binding. The
-    route layer maps it to 422. It fires only if a destructive row reached
-    the queue through some path that bypassed the dispatcher's park gate —
-    the approval is refused rather than clearing an unbound destructive op.
-    """
-
-    def __init__(self, request_id: uuid.UUID) -> None:
-        self.request_id = request_id
-        super().__init__(
-            f"approval_request {request_id} is destructive-tier but carries no "
-            "preview_hash binding; approval refused (the preview-result-hash "
-            "binding is mandatory for the destructive tier, #3197)"
-        )
-
-
-class ApprovalAskerBlockedError(ApprovalError):
-    """The login that asked is blocked, so its request is not approved.
-
-    :func:`approve_request` refuses before anything is stored, also when the
-    block list cannot be read (*unavailable*). The request waits: a person
-    approves it after the block is lifted, or rejects it. The REST doors
-    answer ``409`` with ``principal_blocked``, the console shows a banner.
-    """
-
-    def __init__(self, request_id: uuid.UUID, *, unavailable: bool) -> None:
-        self.request_id = request_id
-        self.unavailable = unavailable
-        why = (
-            "MEHO cannot read the block list" if unavailable else "the login that asked is blocked"
-        )
-        super().__init__(
-            f"approval_request {request_id}: {why}, so it is not approved. The request "
-            "waits: approve it when the block is lifted, or reject it"
-        )
-
-
-class ApprovalSignInTooOldError(ApprovalError):
-    """The sign-in is too old to approve the person's own change of rights.
-
-    A person who approves their own change of rights needs a sign-in at
-    most ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` old
-    (:func:`fresh_sign_in_missing`). ``max_age_seconds`` is that limit. The
-    REST layer answers ``401`` with the fresh sign-in challenge and that
-    ``max_age``. No other approve raises it.
-    """
-
-    def __init__(self, request_id: uuid.UUID, *, max_age_seconds: int) -> None:
-        self.request_id = request_id
-        self.max_age_seconds = max_age_seconds
-        super().__init__(
-            f"approval_request {request_id}: the sign-in is older than "
-            f"{max_age_seconds} seconds; approving your own change of rights, or an edit "
-            "that turns approval off or lowers a risk level, needs a newer one"
-        )
-
-
-class SelfApprovalForbiddenError(ApprovalError):
-    """The approve rule refuses the person's own request, or their own agent's.
-
-    Raised by :func:`approve_request` when the relation of the approver to
-    the request is ``own`` or ``own_agent`` and the one approve rule
-    (:func:`~meho_backplane.policy.approve_rule.may_approve`) says no.
-    *reason_text* names the rule and the role that may approve. The route
-    layer maps this to 403.
-
-    :func:`reject_request` raises it too: the same rule decides who may
-    reject. The person who asked takes their own request back with
-    :func:`withdraw_request`.
-    """
-
-    def __init__(
-        self,
-        request_id: uuid.UUID,
-        *,
-        principal_sub: str,
-        reason_text: str,
-        behind: bool,
-        rule: str | None = None,
-    ) -> None:
-        self.request_id = request_id
-        self.principal_sub = principal_sub
-        self.behind = behind
-        #: The rule id of the approve rule that refused.
-        self.rule = rule
-        #: The plain refusal text, without ids, for the web interface.
-        self.reason_text = reason_text
-        super().__init__(
-            f"operator {principal_sub!r} may not approve approval_request "
-            f"{request_id}: {self.reason_text}"
-        )
-
-
-class UnauthorizedApprovalError(ApprovalError):
-    """The operator lacks the access required to approve / reject a request.
-
-    Raised when the operator's ``tenant_role`` is ``read_only`` **and** it
-    does not carry the orthogonal ``approver`` capability (#3243). An
-    ``operator``-or-higher principal, or a ``read_only`` principal with
-    ``approver=true``, passes. The route layer maps this to 403.
-    """
-
-    #: The rule id of the refusal, when it has one.
-    rule: str | None = None
-
-    def __init__(
-        self,
-        *,
-        operator_sub: str,
-        role: str,
-        message: str | None = None,
-        rule: str | None = None,
-    ) -> None:
-        self.operator_sub = operator_sub
-        self.role = role
-        self.rule = rule
-        super().__init__(
-            message
-            if message is not None
-            else (
-                f"operator {operator_sub!r} with role {role!r} may not "
-                "approve/reject an approval request (requires at least 'operator')"
-            )
-        )
-
-
-class ApprovalGroupForbiddenError(UnauthorizedApprovalError):
-    """The approve rule refuses the person for another person's or an agent's request.
-
-    Raised by :func:`approve_request` when the one approve rule
-    (:func:`~meho_backplane.policy.approve_rule.may_approve`) says no for
-    the approver's role at the request's level in force. *reason* names the
-    rule and the role that may approve. Subclasses
-    :class:`UnauthorizedApprovalError`, so every handler of that error still
-    answers 403; the approve routes catch this one first to show its text.
-    """
-
-    def __init__(
-        self,
-        request_id: uuid.UUID,
-        *,
-        operator_sub: str,
-        role: str,
-        safety_level: str,
-        reason: str,
-        rule: str | None = None,
-    ) -> None:
-        self.request_id = request_id
-        self.safety_level = safety_level
-        #: The plain refusal text, without ids, for the web interface.
-        self.reason_text = reason
-        super().__init__(
-            operator_sub=operator_sub,
-            role=role,
-            message=(
-                f"operator {operator_sub!r} may not approve approval_request "
-                f"{request_id}: {self.reason_text}"
-            ),
-            rule=rule,
-        )
-
-
-class NonHumanApprovalError(UnauthorizedApprovalError):
-    """A machine (non-human) principal tried to decide an approval request.
-
-    Approving / rejecting / deciding a parked op is a **human** decision
-    (v0.1-spec §7). Raised by :func:`_check_reviewer_role`
-    when ``operator.principal_kind`` is a machine kind (agent / service /
-    runner), independent of tenant role or the ``approver`` capability — an
-    agent principal is minted ``tenant_admin``, so a role/approver check
-    alone would admit it.
-
-    Subclasses :class:`UnauthorizedApprovalError` so the existing
-    ``except UnauthorizedApprovalError`` handlers in the REST and console
-    routes still map it to HTTP 403. This service-layer refusal is the
-    transport-independent backstop behind the REST human-principal
-    dependency (:func:`~meho_backplane.auth.rbac.require_human_principal`):
-    a caller reaching the service directly (agent runtime, tests) sees the
-    same human-only policy.
-    """
-
-    #: The fixed rule of this refusal, as ``source:rule_id``.
-    rule = f"floor:{AGENT_NEVER_APPROVES}"
-
-    def __init__(self, *, operator_sub: str, principal_kind: str) -> None:
-        self.operator_sub = operator_sub
-        self.principal_kind = principal_kind
-        # ``role`` is populated for base-class compatibility (nothing reads
-        # it apart from the message); the refusal is kind-based, not role-
-        # based, so mirror the kind into it rather than a tenant role.
-        self.role = principal_kind
-        # Skip ``UnauthorizedApprovalError.__init__`` (its message talks about
-        # roles); build the kind-aware message off the shared base instead.
-        ApprovalError.__init__(
-            self,
-            f"principal {operator_sub!r} of kind {principal_kind!r} may not "
-            "decide an approval request — approval is a human decision "
-            f"(v0.1-spec §7; rule {self.rule})",
-        )
-
-
-class ApprovalRoleFloorError(UnauthorizedApprovalError):
-    """The approver's role is below the role floor of the parked operation.
-
-    Raised by :func:`approve_request` when the operation needs a role from
-    the person who runs it (:mod:`meho_backplane.operations.role_floors`)
-    and the approver's ``tenant_role`` is below it. The approver is read as
-    recorded at the decision, on whichever resume path wins, so the person
-    who approves must hold the role the operation needs.
-    Checked before any state change: the request stays ``pending`` and no
-    decision audit row is written. Subclasses
-    :class:`UnauthorizedApprovalError`, so every handler of that error still
-    answers 403; the decision routes catch this one first to show its text.
-    *rule* is the rule id of the check that refused. Every refusal has one,
-    and the audit row of the attempt names it
-    (:func:`refusal_rule_on_audit_row`).
-
-    :func:`reject_request` raises it too (*decision* is ``reject``): a
-    person who may not approve the request may not reject it.
-    """
-
-    def __init__(
-        self,
-        request_id: uuid.UUID,
-        *,
-        operator_sub: str,
-        role: str,
-        denial: str,
-        rule: str,
-        decision: str = "approve",
-    ) -> None:
-        self.request_id = request_id
-        #: The plain refusal text, without ids, for the web interface.
-        self.reason_text = f"You cannot {decision} this change: {denial}."
-        super().__init__(
-            operator_sub=operator_sub,
-            role=role,
-            message=(
-                f"operator {operator_sub!r} may not {decision} approval_request "
-                f"{request_id}: {denial}"
-            ),
-            rule=rule,
-        )
-
-
-class RightsChangeApprovalError(ApprovalRoleFloorError):
-    """The person may not approve this change of rights.
-
-    Raised by :func:`approve_request` when the request carries the
-    rights-change mark and the person is not an admin
-    (:meth:`~meho_backplane.auth.operator.Operator.may_approve_rights_change`),
-    or approves on the command line or over REST instead of with a click in
-    the web console. *reason* is :data:`RIGHTS_CHANGE_REFUSAL` or
-    :data:`~meho_backplane.operations.grant_approval.RIGHTS_CHANGE_CONSOLE_ONLY`.
-    Subclasses :class:`ApprovalRoleFloorError`, so every decision route
-    answers 403 with its text.
-
-    :func:`reject_request` raises it too (*decision* is ``reject``), with
-    the reject texts of the same two reasons.
-    """
-
-    def __init__(
-        self,
-        request_id: uuid.UUID,
-        *,
-        operator_sub: str,
-        role: str,
-        reason: str = RIGHTS_CHANGE_REFUSAL,
-        decision: str = "approve",
-    ) -> None:
-        super().__init__(
-            request_id,
-            operator_sub=operator_sub,
-            role=role,
-            denial=reason,
-            rule=RIGHTS_CHANGE_RULE,
-            decision=decision,
-        )
-        self.reason_text = reason
-
-
-class ResultAccessForbiddenError(ApprovalError):
-    """A principal other than the request owner tried to read its result.
-
-    Raised by :func:`read_approval_result` when
-    ``operator.sub != request.principal_sub``. The approved re-dispatch's
-    result is surfaced only to the **originating** principal — the consumer
-    that parked the op (#3209) — so it can resume a non-idempotent parked op
-    (VCF ``bringup.start``) by poll instead of a second submit. Any other
-    principal, including an operator who could approve the request, is refused;
-    the route layer maps this to 403. Tenant isolation is handled upstream by
-    :func:`get_request` (a cross-tenant id is a 404, never reaching this guard).
-    """
-
-    def __init__(self, *, request_id: uuid.UUID, principal_sub: str) -> None:
-        self.request_id = request_id
-        self.principal_sub = principal_sub
-        super().__init__(
-            f"principal {principal_sub!r} is not the owner of approval_request "
-            f"{request_id}; its result is readable only by the originating principal"
-        )
-
-
-class WithdrawForbiddenError(ApprovalError):
-    """A principal other than the sender tried to withdraw a request (#4987).
-
-    Raised by :func:`withdraw_request` when
-    ``operator.sub != request.principal_sub``. Only the principal that sent
-    the request may take it back; an approver may not. The route layer maps
-    this to 403.
-    """
-
-    def __init__(self, *, request_id: uuid.UUID, principal_sub: str) -> None:
-        self.request_id = request_id
-        self.principal_sub = principal_sub
-        super().__init__(
-            f"principal {principal_sub!r} did not send approval_request {request_id}; "
-            "only the sender can withdraw it"
-        )
-
-
-class DelegatedReasonInvalidError(ApprovalError):
-    """A decision reason names an instructing human but is incomplete.
-
-    Raised by :func:`parse_delegation` (called from :func:`approve_request`
-    and :func:`reject_request`) when the reason carries an
-    ``Instructed-by:`` line but the trailer block at its end is missing
-    ``Instruction:`` or ``Refs:``, has an empty value, repeats a key, or is
-    not one contiguous block of ``Key: value`` lines (#3692). Fail-closed:
-    a delegated decision that cannot say who instructed, what they wrote,
-    and where it is tracked is refused, not recorded half-way. The route
-    layer maps this to 422.
-    """
-
-    def __init__(self, problem: str) -> None:
-        self.problem = problem
-        super().__init__(
-            f"delegated decision reason is invalid: {problem}. End the reason "
-            "with a block of three lines: 'Instructed-by: <who>', "
-            "'Instruction: \"<their words>\"', 'Refs: <issue or change ref>'"
-        )
-
-
-class DelegatedDecisionForbiddenError(ApprovalError):
-    """A delegated decision was made on an install without test mode.
-
-    Raised by :func:`approve_request` and :func:`reject_request` when the
-    decision ``reason`` carries a valid delegation block (#3692) and test
-    mode (``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is off. On
-    every other install an approve or reject must be the approver's own
-    call, not one made on another person's instruction. Test mode is read
-    from the environment at boot, so no request field can change the
-    outcome. The route layer maps this to 403.
-    """
-
-    def __init__(self, request_id: uuid.UUID, *, operator_sub: str, instructed_by: str) -> None:
-        self.request_id = request_id
-        self.operator_sub = operator_sub
-        self.instructed_by = instructed_by
-        super().__init__(
-            f"operator {operator_sub!r} may not decide approval_request "
-            f"{request_id} on the instruction of {instructed_by!r}: delegated "
-            "decisions are allowed only while test mode is on "
-            "(YOLO_MODE=true). Decide on your own "
-            "judgement, without the Instructed-by: block"
-        )
 
 
 #: Upper bound on a decision ``reason``, shared by the REST bodies and the
@@ -1665,10 +1216,7 @@ async def _find_same_call_pending_request(
             and asker.asked(existing)
             and not _is_overdue_pending(existing)
             # A request whose card cannot run now is not given out again.
-            and await nobody_approves_reason(
-                op_id, existing.proposed_effect, existing.params, tenant_id, stored=True
-            )
-            is None
+            and await stored_call_cannot_run(existing) is None
         ):
             return existing
     return None
@@ -2079,8 +1627,9 @@ async def _write_audit_row(
     # a "request" row, the reviewer on a "decision" row), when
     # AUDIT_CLIENT_IDENTITY is on.
     apply_client_block(payload, operator)
-    # The login client and tool of a personal agent who acted.
-    apply_caller_block(payload, operator)
+    # The login client and tool of a personal agent who acted. An approval
+    # row is never the row of an audit query, also when it is about one.
+    apply_caller_block(payload, operator, audit_query=False)
     # The group kinds and the routing entry that an older request stores.
     # MEHO stamps neither on a new request.
     if request.approver_rule is not None:
@@ -2159,6 +1708,7 @@ async def _write_audit_row(
         parent_audit_id = parent_audit_id_var.get()
     row = AuditLog(
         id=audit_id,
+        audit_query=False,
         occurred_at=_now(),
         operator_sub=operator.sub,
         tenant_id=operator.tenant_id,
@@ -2512,6 +2062,17 @@ async def create_pending_request(
         session, tenant_id=operator.tenant_id, target=target if target_id is not None else None
     )
     proposed_effect = {**proposed_effect, CALL_TARGET_KEY: {"fqdn": call_host}}
+    # The stored card shows no secret part of an address and not the param a
+    # connector hides. A preview that this changes stays, as it was built,
+    # in the encrypted one-time handoff for the approved run.
+    cleaned_card, built_preview = await asyncio.to_thread(
+        card_for_store,
+        proposed_effect,
+        op_id=op_id,
+        params=params,
+        resume_parent=resume_parent,
+    )
+    proposed_effect = cleaned_card
 
     # RFC 8693 ``act`` (#1481): the agent principal acting on the human
     # subject's behalf on a delegated run, read from the same
@@ -2554,10 +2115,12 @@ async def create_pending_request(
     stored_resume_parent = resume_parent
     # A credential write or use, a step of a multi-step operation that is a
     # credential write or use, a call whose param a connector hides (the
-    # manifest of a k8s.apply of a Secret), and a call whose params or
-    # parent's params hold a value under a secret name, keep their params and
-    # the parent's params only in the encrypted one-time handoff: the row
-    # never holds them, also not when the request is approved and never runs.
+    # manifest of a k8s.apply of a Secret), a call whose params or parent's
+    # params hold a value under a secret name, and a call whose params,
+    # parent or card preview hold a secret part of an address, keep their
+    # params and the parent's params only in the encrypted one-time handoff:
+    # the row never holds them, also not when the request is approved and
+    # never runs.
     parent_op_id = resume_parent.get("op_id") if resume_parent is not None else None
     if (
         request_op_class(op_id, proposed_effect) in SECRET_REQUEST_OP_CLASSES
@@ -2566,11 +2129,17 @@ async def create_pending_request(
         )
         or (params is not None and hidden_stored_param(op_id, params) is not None)
         or await params_hold_secret_named_value(params, resume_parent)
+        or await asyncio.to_thread(holds_address_secret, [params, resume_parent])
+        or built_preview is not None
     ):
         handoff_payload = {"params": params, "resume_parent": resume_parent}
+        if built_preview is not None:
+            handoff_payload["preview"] = built_preview
         stored_params = None
         if resume_parent is not None:
             stored_resume_parent = row_parent(resume_parent)
+        # The approve checks still decide on the call as the caller sent it.
+        proposed_effect = card_with_call_facts(cleaned_card, op_id=op_id, params=params)
     request = ApprovalRequest(
         id=uuid.uuid4(),
         tenant_id=operator.tenant_id,
@@ -2667,22 +2236,21 @@ async def create_pending_request(
 
 
 async def rights_change_note(request: ApprovalRequest) -> str | None:
-    """The note for a waiting change of rights that no other admin could approve.
+    """The note for a waiting change of rights that no admin could approve.
 
     * A sure count of zero admins gives the "no admin" note for every
       waiting change of rights (:func:`is_rights_change`), also
       ``policy.apply``, ``policy.classify`` and a change in any other realm.
-    * The note that MEHO found no other platform admin shows only where
-      a platform admin must approve: the card's ``login_realm`` fact is true
+    * The note that MEHO found no platform admin shows only where a
+      platform admin must approve: the card's ``login_realm`` fact is true
       (:func:`~meho_backplane.operations.grant_approval.grant_facts`; a
-      missing realm fact counts as true). There the person who asked
-      approves it only as a platform admin who asked in the web console.
+      missing realm fact counts as true). A platform admin who asked may
+      approve it themselves, so one platform admin is enough. Only for a
+      change that sets the password of the asker's own login
+      (:func:`~meho_backplane.operations.grant_approval.asker_never_approves`)
+      the note says that MEHO found no other platform admin.
 
-    For a change that can change the approval sign-in, the people behind
-    the agent, service or runner login that asked count like the person who
-    asked: the approve refuses them too.
-
-    ``None`` for every other request, when another platform admin is found,
+    ``None`` for every other request, when a platform admin who may approve is found,
     and when MEHO cannot count the admins
     (:func:`~meho_backplane.auth.tenant_admins.only_admin_note`). The request
     is stored all the same, so an admin added later can still approve it.
@@ -2699,9 +2267,6 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
             request.principal_sub,
             login_realm=facts is not None and facts.login_realm,
             asker_never_approves=asker_never_approves(request),
-            also_refused=(
-                behind_subs(request.people_behind) if approval_sign_in_check(request) else ()
-            ),
         )
     except Exception:
         _log().warning("rights_change_note_failed", request_id=str(request.id), exc_info=True)
@@ -2767,6 +2332,48 @@ def fresh_sign_in_missing(
     age = _now().timestamp() - approval_auth.auth_time
     max_age = get_settings().per_action_sign_in_max_age_seconds
     return not -CLOCK_SKEW_SECONDS <= age <= max_age
+
+
+#: The risk levels whose approve needs a passkey touch while
+#: ``APPROVAL_PRESENCE_TOUCH`` is not ``off`` (#6215, #6216).
+TOUCH_RISK_LEVELS: Final[frozenset[str]] = frozenset({"dangerous", "destructive"})
+
+
+def touch_needed(request: ApprovalRequest) -> bool:
+    """Whether the approve of *request* needs a passkey touch with the switch on ``required``.
+
+    A ``dangerous`` or ``destructive`` request (:func:`approval_risk_level`;
+    an unknown level counts as ``destructive``, #6216), and a change of
+    rights at every risk level (:func:`is_rights_change`, #6220). The rule
+    that a second admin approves a change of rights stays as it is.
+    """
+    return approval_risk_level(request) in TOUCH_RISK_LEVELS or is_rights_change(request)
+
+
+def touch_missing(request: ApprovalRequest, approval_auth: ApprovalAuth | None) -> bool:
+    """Whether the approve of *request* needs a passkey touch it does not have (#6216).
+
+    Only with ``APPROVAL_PRESENCE_TOUCH=required``, and only for a request
+    that needs it (:func:`touch_needed`). Then the proof must be a
+    passkey touch: method ``passkey_touch``, with what Keycloak said about
+    the touch, and a binding that names this request. No proof, the proof
+    of a sign-in only, or a touch for another request is missing (fail
+    closed). The robot login of test mode cannot touch, so it is refused
+    too. ``off`` and ``observe`` never ask.
+    """
+    from meho_backplane.settings import get_settings
+
+    if get_settings().approval_presence_touch != "required":
+        return False
+    if not touch_needed(request):
+        return False
+    return (
+        approval_auth is None
+        or approval_method(approval_auth) != "passkey_touch"
+        or approval_auth.presence is None
+        or approval_auth.binding is None
+        or str(request.id) not in approval_auth.binding.request_ids
+    )
 
 
 #: The policy edits whose approved run reads the sign-in of the person who clicks.
@@ -2957,6 +2564,10 @@ async def approve_request(
         ApprovalAskerBlockedError: The login that asked is blocked, by its
             id or its agent name, or the block list cannot be read. Nothing
             is stored, so no approval of a blocked asker's request exists.
+        ApprovalTouchRequiredError: ``APPROVAL_PRESENCE_TOUCH=required``,
+            the request is ``dangerous`` or ``destructive`` or a change of
+            rights, and *approval_auth* is not a passkey touch that names it
+            (:func:`touch_missing`).
     """
     request, rule = await _load_pending_for_approval(
         session, request_id, operator=operator, params=params
@@ -2970,6 +2581,14 @@ async def approve_request(
     robot = _is_test_mode_robot_proof(approval_auth, operator)
     if fresh_sign_in_missing(operator, request, approval_auth):
         _raise_sign_in_too_old(request, operator)
+    if touch_missing(request, approval_auth):
+        _log().warning(
+            "approval_touch_required",
+            approval_request_id=str(request.id),
+            operator_sub=operator.sub,
+            method=approval_method(approval_auth),
+        )
+        raise ApprovalTouchRequiredError(request.id)
     if approval_auth is not None:
         # The removal of a person's own block refuses a sign-in that already
         # approved a request, and takes this lock before it reads the audit
@@ -3002,6 +2621,9 @@ async def approve_request(
         # meaning until the steps and the run after approval ask the approve
         # rule (#7981): the approver is an admin.
         "approver_may_approve_high_risk": _approver_is_admin(operator),
+        # A platform admin may approve their own change of rights in MEHO's
+        # own login realm (#7651); with ``self_approved`` this finds them.
+        "approver_platform_admin": operator.platform_admin,
         **grant_audit_fields(request, operator),
         **_behind_audit_fields(operator.sub, request),
     }
@@ -3278,12 +2900,15 @@ def params_with_secret_fields_hidden(
     *op_id* named with
     :func:`~meho_backplane.op_classes.declare_hidden_stored_map_values` is
     replaced too; its key names stay (the ``extras_changes`` of
-    ``targets.update``). The other fields keep their value, as in the audit
-    row's raw copy.
+    ``targets.update``). Each secret part of an address is replaced too
+    (:func:`~meho_backplane.redaction.address_secret.hide_address_secrets`).
+    The other fields keep their value, as in the audit row's raw copy.
     """
     if params is None:
         return None
     hidden, found = scrub_secret_named_values(params, hide_numbers=True)
+    hidden, address_found = hide_address_secrets(hidden)
+    found = found or address_found
     name = hidden_stored_param(op_id, params)
     if name is not None:
         hidden = {**hidden, name: HIDDEN_PARAM_MARKER}
@@ -3325,14 +2950,24 @@ async def end_run_input(session: AsyncSession, request: ApprovalRequest) -> None
     Deletes the encrypted custody row of a credential write
     (:func:`~meho_backplane.operations.approval_handoff.discard`) and
     replaces each secret-named value in the stored ``params`` (a password or
-    a licence key inside a deployment spec) with a marker. The parent of a
-    step of a multi-step operation keeps only its ``op_id``
+    a licence key inside a deployment spec) with a marker. The stored card
+    of a request made by an older release gets each secret input replaced
+    too (:func:`~meho_backplane.operations.approval_card_inputs.stored_card_cleaned`).
+    The parent of a step of a multi-step operation keeps only its ``op_id``
     (:func:`resume_parent_without_inputs`). The caller holds
     the row lock, flushes and commits. Rejected, withdrawn and expired
     requests end here; a request that runs has its values hidden when the
     run claim is won (:func:`claim_resume`).
     """
     await discard_handoff(session, request.id, request.tenant_id)
+    card = stored_card_cleaned(
+        request.proposed_effect,
+        op_id=request.op_id,
+        params=request.params,
+        resume_parent=request.resume_parent,
+    )
+    if card is not None:
+        request.proposed_effect = card
     hidden = params_with_secret_fields_hidden(request.params, op_id=request.op_id)
     if hidden is not None:
         request.params = hidden
@@ -3463,6 +3098,9 @@ async def claim_resume(
     a marker: the row keeps them only until the run starts. A later re-run
     of a failed run needs the params sent again
     (:func:`~meho_backplane.operations.approval_rerun.rerun_failed_request`).
+    The stored card of a request made by an older release gets each secret
+    input replaced in the same step
+    (:func:`~meho_backplane.operations.approval_card_inputs.stored_card_cleaned`).
 
     *on_claim* runs in the same transaction when the claim is won, before
     the commit. The run of the one who asked writes its audit row there, so
@@ -3492,17 +3130,26 @@ async def claim_resume(
             statement = statement.where(asker_not_blocked(asker))
         claimed = await session.execute(
             statement.values(resumed_at=stamp)
-            .returning(ApprovalRequest.params, ApprovalRequest.op_id)
+            .returning(
+                ApprovalRequest.params, ApprovalRequest.op_id, ApprovalRequest.proposed_effect
+            )
             .execution_options(synchronize_session=False)
         )
         row = claimed.first()
         won = row is not None
-        hidden = params_with_secret_fields_hidden(row[0], op_id=row[1]) if row is not None else None
-        if hidden is not None:
+        cleaned: dict[str, Any] = {}
+        if row is not None:
+            hidden = params_with_secret_fields_hidden(row[0], op_id=row[1])
+            if hidden is not None:
+                cleaned["params"] = hidden
+            card = stored_card_cleaned(row[2], op_id=row[1], params=row[0])
+            if card is not None:
+                cleaned["proposed_effect"] = card
+        if cleaned:
             await session.execute(
                 update(ApprovalRequest)
                 .where(ApprovalRequest.id == request_id)
-                .values(params=hidden)
+                .values(**cleaned)
                 .execution_options(synchronize_session=False)
             )
         if won and on_claim is not None:
@@ -3789,23 +3436,19 @@ async def resume_dispatch_after_approval(
     # Only the durable claim winner may touch the one-time ciphertext.  A
     # losing concurrent resume returns above without consuming its payload.
     resume_parent_override: dict[str, Any] | None = None
+    handoff: dict[str, Any] | None = None
     if request.execution_handle is not None:
-        from meho_backplane.db.engine import get_sessionmaker
-
-        async with get_sessionmaker()() as handoff_session:
-            handoff = await consume_handoff(
-                handoff_session, request.execution_handle, request.id, request.tenant_id
-            )
-            await handoff_session.commit()
+        stored = await consume_run_input(operator, request)
+        if isinstance(stored, OperationResult):
+            return stored
+        # Never assign decrypted composite inputs to the ORM row: an
+        # attached request could autoflush them back into approval_request.
+        handoff = stored
         effective_params = cast(dict[str, Any], handoff["params"])
-        if not params_hash_matches(effective_params, request.params_hash):
-            raise ApprovalHandoffError(
-                "approval execution payload does not match the approved request"
-            )
-        if handoff.get("resume_parent") is not None:
-            # Never assign decrypted composite inputs to the ORM row: an
-            # attached request could autoflush them back into approval_request.
-            resume_parent_override = cast(dict[str, Any], handoff["resume_parent"])
+        resume_parent_override = cast(dict[str, Any] | None, handoff.get("resume_parent"))
+
+    # The preview as it was built, when the stored card shows another one.
+    card = approved_card(request.proposed_effect, handoff)
 
     parent_refusal = await refuse_resume_if_parent_changed(
         operator,
@@ -3817,7 +3460,7 @@ async def resume_dispatch_after_approval(
         return parent_refusal
 
     preview_refusal = await refuse_resume_if_preview_changed(
-        operator, request, targets.own, cast(dict[str, Any], effective_params)
+        operator, request, targets.own, cast(dict[str, Any], effective_params), card=card
     )
     if preview_refusal is not None:
         return preview_refusal
@@ -3831,6 +3474,7 @@ async def resume_dispatch_after_approval(
         resume_parent_override=resume_parent_override,
         reveal_secret=reveal_secret,
         console_value_page=console_value_page,
+        card=card,
     )
 
 
@@ -3883,6 +3527,17 @@ async def refuse_resume_if_parent_changed(
     ):
         return None
     _log_parent_mismatch(request, resume_parent, from_store=from_store)
+    return await _store_params_unavailable(operator, request)
+
+
+async def _store_params_unavailable(
+    operator: Operator, request: ApprovalRequest
+) -> OperationResult:
+    """End a claimed run that has no input MEHO can run with as a failed run.
+
+    One audit row records the refusal (it holds no input), and the refusal
+    is stored as the run result.
+    """
     refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
     error_code = str((refusal.extras or {}).get("error_code"))
     audit_id = await _audit_resume_refusal(
@@ -3890,8 +3545,68 @@ async def refuse_resume_if_parent_changed(
     )
     if audit_id is not None:
         refusal = refusal.model_copy(update={"audit_id": audit_id})
-    await persist_resume_result(request.id, refusal, parked_op_id=request.op_id)
+    await persist_resume_result(
+        request.id,
+        refusal,
+        parked_op_id=request.op_id,
+        parked_op_class=request_op_class(request.op_id, request.proposed_effect),
+    )
     return refusal
+
+
+async def failed_start_without_input(
+    operator: Operator, request: ApprovalRequest, error: ApprovalHandoffError
+) -> OperationResult:
+    """End a claimed run whose stored input MEHO cannot read as a failed run.
+
+    The stored input is missing, the key does not open it, or it is not the
+    input of this request. Nothing runs. The refusal and its audit row hold
+    no input (:func:`_store_params_unavailable`), and the unreadable input is
+    deleted. The request is a failed run, not a run that never ends, so the
+    one who asked can run it again with the input, or ask again.
+    """
+    _log().warning(
+        "approval_run_input_unreadable",
+        approval_request_id=str(request.id),
+        op_id=request.op_id,
+        error_class=type(error).__name__,
+    )
+    refusal = await _store_params_unavailable(operator, request)
+    try:
+        await _discard_refused_handoff(request)
+    except Exception:
+        _log().exception("approval_run_input_discard_failed", approval_request_id=str(request.id))
+    return refusal
+
+
+async def consume_run_input(
+    operator: Operator, request: ApprovalRequest
+) -> dict[str, Any] | OperationResult:
+    """Read and delete the stored input of a claimed run: its params, its parent and its preview.
+
+    A failed run (:func:`failed_start_without_input`) when MEHO cannot read
+    it, when its params do not match the approved request, or when either
+    ``params`` or ``resume_parent`` has an unexpected shape.
+    """
+    from meho_backplane.db.engine import get_sessionmaker
+
+    try:
+        async with get_sessionmaker()() as session:
+            handoff = await consume_handoff(
+                session, cast(uuid.UUID, request.execution_handle), request.id, request.tenant_id
+            )
+            await session.commit()
+        params = handoff.get("params")
+        if not isinstance(params, dict) or not params_hash_matches(params, request.params_hash):
+            raise ApprovalHandoffError(
+                "approval execution payload does not match the approved request"
+            )
+        resume_parent = handoff.get("resume_parent")
+        if resume_parent is not None and not isinstance(resume_parent, dict):
+            raise ApprovalHandoffError("approval execution payload has a malformed parent")
+    except ApprovalHandoffError as error:
+        return await failed_start_without_input(operator, request, error)
+    return handoff
 
 
 def _stored_call(
@@ -4026,18 +3741,23 @@ def asker_agent_name(request: ApprovalRequest) -> str | None:
     Read from the request's own record of who asked
     (:func:`~meho_backplane.operations.secondary_target_policy.request_asker`),
     so a block of the agent's name stops the approved run and its steps.
-    ``None`` for a person, and when the request has no readable record: such
-    a request does not run after an approval (``requester_record_missing``).
-    A card that is not an object holds no record either: the run of such a
-    request ends with an error, and nothing runs.
+    A person's request that a hosted agent asked for in a run the person
+    started gives that agent's name (``principal_act``), so a block of the
+    agent stops it too. ``None`` for a person on their own, and for an agent
+    request with no readable record: such a request does not run after an
+    approval (``requester_record_missing``). A card that is not an object
+    holds no record either: the run of such a request ends with an error,
+    and nothing runs.
     """
-    from meho_backplane.auth.principal_block_agents import agent_name_of_token
+    from meho_backplane.auth.principal_block_agents import agent_name_of_token, is_agent_name
     from meho_backplane.operations.secondary_target_policy import request_asker
 
+    act = request.principal_act if is_agent_name(request.principal_act) else None
     if not isinstance(request.proposed_effect, dict):
-        return None
+        return act
     asker = request_asker(request)
-    return None if asker is None else agent_name_of_token(asker)
+    own = None if asker is None else agent_name_of_token(asker)
+    return own or act
 
 
 async def _shutting_down_result_of(
@@ -4472,13 +4192,35 @@ async def _record_refusal(
     return refusal
 
 
+def _with_card(request: ApprovalRequest, card: dict[str, Any] | None) -> ApprovalRequest:
+    """A copy of *request* with *card* as its card, for the checks of the approved run.
+
+    *request* itself when *card* is ``None`` or its own card. The copy is
+    never added to a session, so the card as it was built is not stored.
+    """
+    if card is None or card is request.proposed_effect:
+        return request
+    values = {
+        attr.key: getattr(request, attr.key) for attr in sa_inspect(ApprovalRequest).column_attrs
+    }
+    values["proposed_effect"] = card
+    return ApprovalRequest(**values)
+
+
 async def refuse_resume_if_preview_changed(
     operator: Operator,
     request: ApprovalRequest,
     target: Any,
     params: dict[str, Any],
+    *,
+    card: dict[str, Any] | None = None,
 ) -> OperationResult | None:
     """Refuse an approved run whose preview, or whose object, is not the approved one.
+
+    *card* is the approval card with the preview as it was built
+    (:func:`~meho_backplane.operations.approval_card_inputs.approved_card`);
+    ``None`` is the card on the row. The checks of the object, of the login
+    and the group, and of the state compare the live system with it.
 
     Two checks, for a request that stored a preview hash. The preview built
     now for *target* and *params* must have the stored hash. Then the
@@ -4520,11 +4262,12 @@ async def refuse_resume_if_preview_changed(
         with checks_as_the_asker(request):
             preview_changed = await preview_changed_since_request(operator, request, target, params)
             if not preview_changed:
-                reason = await object_changed_since_request(operator, request, target, params)
+                as_built = _with_card(request, card)
+                reason = await object_changed_since_request(operator, as_built, target, params)
                 if reason is None:
-                    reason = await grant_changed_since_request(operator, request, target, params)
+                    reason = await grant_changed_since_request(operator, as_built, target, params)
                 if reason is None:
-                    reason = await state_changed_since_request(operator, request, target, params)
+                    reason = await state_changed_since_request(operator, as_built, target, params)
     except PrincipalBlockUnavailableError:
         refusal = unavailable_refusal(
             request.op_id,
@@ -4709,6 +4452,7 @@ async def persist_resume_result(
     dumped = _dump_result_envelope(result)
     if dumped is None:
         return
+    _log_failed_run(request_id, parked_op_id, dumped)
     if (parked_op_class or request_op_class(parked_op_id, None)) == "credential_mint":
         dumped = _without_new_credential(dumped)
     dumped = with_approval_guidance(
@@ -4727,6 +4471,28 @@ async def persist_resume_result(
             approval_request_id=str(request_id),
             exc_info=True,
         )
+
+
+def _log_failed_run(request_id: uuid.UUID, parked_op_id: str, dumped: dict[str, Any]) -> None:
+    """Log one error event when the approved run ended with ``status="error"`` (#7623).
+
+    The event holds codes and ids only, never the error text or the answer:
+    those can hold vendor text. The full answer is on the request
+    (``resume_result``) and on the audit row named by ``audit_id``.
+    """
+    if dumped.get("status") != "error":
+        return
+    extras = dumped.get("extras")
+    extras = extras if isinstance(extras, dict) else {}
+    _log().error(
+        "approval_run_failed",
+        approval_request_id=str(request_id),
+        op_id=parked_op_id,
+        error_code=extras.get("error_code"),
+        execution_outcome=extras.get("execution_outcome"),
+        has_remediation=bool(extras.get("remediation")),
+        audit_id=dumped.get("audit_id"),
+    )
 
 
 async def _write_resume_result(request_id: uuid.UUID, dumped: dict[str, Any]) -> None:
@@ -5064,8 +4830,14 @@ async def _dispatch_resume_with_bound_context(
     rerun_attempt: int | None = None,
     reveal_secret: bool = False,
     console_value_page: bool = False,
+    card: dict[str, Any] | None = None,
 ) -> Any:
     """Re-bind the parked row's stored context, then dispatch ``_approved=True``.
+
+    *card* is the approval card the run reads its preview from; ``None`` is
+    the card on the row. The first run of a request whose built preview is
+    in the encrypted one-time store passes the card with that preview
+    (:func:`~meho_backplane.operations.approval_card_inputs.approved_card`).
 
     The decision surfaces run on a fresh task whose vars are unset, so the
     executed op's audit row would otherwise lose everything the parked
@@ -5151,7 +4923,7 @@ async def _dispatch_resume_with_bound_context(
                 subop_params_hash=request.params_hash,
                 resume_parent=resume_parent,
                 requester=requester_of(request),
-                proposed_effect=request.proposed_effect,
+                proposed_effect=card if card is not None else request.proposed_effect,
             ) as parent_call,
         ):
             dispatch_op_id, dispatch_params = (
@@ -5636,26 +5408,31 @@ def _check_reviewer_role(operator: Operator) -> None:
     caller reaching the service directly (agent runtime, tests) sees the
     same decoupled-from-dispatch access model, and keeps ``read_only``
     (no flag) failing closed exactly as before.
+
+    The doors ask it before they read the request. It asks the same check
+    as :func:`may_decide` (:func:`_check_person_may_decide`).
     """
-    from meho_backplane.auth.operator import TenantRole, is_human_principal
+    _check_person_may_decide(
+        _person_of(operator, relation="other_person", change_is_for_them=False)
+    )
 
-    # Human-only governance (v0.1-spec §7): a machine
-    # principal (agent / service / runner) can never decide an approval,
-    # regardless of tenant role or the ``approver`` capability. Checked
-    # first so a machine token minted ``tenant_admin`` is refused here too.
-    # This mirrors the REST require_human_principal dependency as the
-    # transport-independent backstop for direct service callers.
-    if not is_human_principal(operator):
-        raise NonHumanApprovalError(
-            operator_sub=operator.sub,
-            principal_kind=operator.principal_kind.value,
-        )
 
-    if operator.effective_tenant_role == TenantRole.READ_ONLY and not operator.approver:
+def _check_person_may_decide(who: DecidingPerson) -> None:
+    """Raise unless *who* is a person whose role may decide at all.
+
+    Human-only governance (v0.1-spec §7): a machine principal (agent /
+    service / runner) can never decide an approval, regardless of tenant
+    role or the ``approver`` capability. Checked first so a machine token
+    minted ``tenant_admin`` is refused here too. Then a Reader without the
+    ``approver`` flag is refused.
+    """
+    if not who.human:
+        raise NonHumanApprovalError(operator_sub=who.sub, principal_kind=who.principal_kind)
+    if who.role == "Reader" and not who.approver:
         raise UnauthorizedApprovalError(
-            operator_sub=operator.sub,
-            role=operator.tenant_role.value,
-            rule=reader_refusal_rule(operator),
+            operator_sub=who.sub,
+            role=who.role_label,
+            rule=may_approve("Reader", "destructive", relation="other_person").rule,
         )
 
 
@@ -5698,7 +5475,8 @@ _RISK_LEVELS = frozenset({"safe", "caution", "dangerous", "destructive"})
 
 def _request_safety_level(request: ApprovalRequest) -> str | None:
     """Return the risk level the dispatcher stamped on *request*, or ``None``."""
-    level = (request.proposed_effect or {}).get("safety_level")
+    effect = request.proposed_effect
+    level = effect.get("safety_level") if isinstance(effect, dict) else None
     return level if isinstance(level, str) else None
 
 
@@ -5709,13 +5487,14 @@ def approval_risk_level(request: ApprovalRequest) -> str:
     the level of the operation's own row in ``registered_level``. A card
     with no level, with a value that is not one of the four level names, or
     with no ``registered_level`` key (a card made before release 0.50)
-    counts as ``destructive``, the strictest level.
+    counts as ``destructive``, the strictest level. So does a card that is
+    not an object.
     """
-    effect = request.proposed_effect or {}
-    level = _request_safety_level(request)
-    if level not in _RISK_LEVELS or "registered_level" not in effect:
+    effect = request.proposed_effect
+    if not isinstance(effect, dict) or "registered_level" not in effect:
         return "destructive"
-    return level
+    level = _request_safety_level(request)
+    return level if level in _RISK_LEVELS else "destructive"
 
 
 @dataclass(frozen=True)
@@ -5843,7 +5622,7 @@ def approval_relation(sub: str, request: ApprovalRequest) -> Relation:
     For a person who did not ask and is not behind the request, the answer
     is :func:`second_person_relation`.
     """
-    if sub == request.principal_sub:
+    if same_login(request.principal_sub, sub):
         return "own"
     if people_behind_unknown(request.principal_kind, request.people_behind):
         return "unknown_requester"
@@ -5902,7 +5681,7 @@ def is_self_approval(sub: str, request: ApprovalRequest) -> bool:
     *sub* is the requester, or one of the people behind the agent, service
     or runner login that asked (``request.people_behind``).
     """
-    return sub == request.principal_sub or is_person_behind(sub, request.people_behind)
+    return same_login(request.principal_sub, sub) or is_person_behind(sub, request.people_behind)
 
 
 def _behind_audit_fields(sub: str, request: ApprovalRequest) -> dict[str, Any]:
@@ -5911,6 +5690,65 @@ def _behind_audit_fields(sub: str, request: ApprovalRequest) -> dict[str, Any]:
     if not whys:
         return {}
     return {"approver_behind_requester": True, "approver_behind_why": whys}
+
+
+def _person_of(
+    operator: Operator, *, relation: Relation, change_is_for_them: bool
+) -> DecidingPerson:
+    """*operator* as the values the checks of who may decide read.
+
+    The Platform Admin mark counts only for a person in a chosen tenant
+    whose role there is ``Platform Admin``, as for the rights checks.
+    """
+    role = approver_role(operator)
+    return DecidingPerson(
+        role=role,
+        relation=relation,
+        platform_admin=role == "Platform Admin"
+        and operator.tenant_chosen
+        and is_human_principal(operator),
+        web_console=operator.web_session,
+        change_is_for_them=change_is_for_them,
+        principal_kind=operator.principal_kind.value,
+        approver=operator.approver,
+        tenant_chosen=operator.tenant_chosen,
+        sub=operator.sub,
+        role_label=operator.tenant_role.value,
+    )
+
+
+def deciding_person(operator: Operator, request: ApprovalRequest) -> DecidingPerson:
+    """The person who clicks approve or reject on *request*, as values.
+
+    The relation comes from :func:`approval_relation`, and whether the
+    request sets the password of the person's own login from
+    :func:`~meho_backplane.operations.grant_approval.change_is_for_login`.
+    """
+    return _person_of(
+        operator,
+        relation=approval_relation(operator.sub, request),
+        change_is_for_them=change_is_for_login(operator.sub, request),
+    )
+
+
+def second_person(role: Role, request: ApprovalRequest) -> DecidingPerson:
+    """A second person with *role* who clicks approve on *request* in the web console.
+
+    The list of who may approve asks :func:`may_decide` with it, once per
+    role. A ``Platform Admin`` has the Platform Admin mark.
+    """
+    return DecidingPerson(
+        role=role,
+        relation=second_person_relation(request),
+        platform_admin=role == "Platform Admin",
+        web_console=True,
+        change_is_for_them=False,
+        principal_kind=PrincipalKind.USER.value,
+        approver=False,
+        tenant_chosen=True,
+        sub="",
+        role_label=tenant_role_of(role).value,
+    )
 
 
 def check_may_decide(
@@ -5922,14 +5760,31 @@ def check_may_decide(
 ) -> ApproveDecision:
     """May *operator* decide *request*? Return why they may, or raise the refusal.
 
-    The one function for an approve and a reject of a waiting request, and
-    for the "may I approve?" answer the surfaces show
-    (:func:`~meho_backplane.operations.approval_rights.approve_right`). A
-    person who may not approve a request may not reject it. The checks, in
-    this order:
+    The door of an approve and a reject of a waiting request, and of the
+    "may I approve?" answer the surfaces show
+    (:func:`~meho_backplane.operations.approval_rights.approve_right`): it
+    turns the login into values (:func:`deciding_person`) and asks
+    :func:`may_decide`. A person who may not approve a request may not
+    reject it.
+    """
+    return may_decide(deciding_person(operator, request), request, policy, decision=decision)
 
-    1. A machine login never decides, and a ``read_only`` person without
-       the ``approver`` flag cannot decide (:func:`_check_reviewer_role`).
+
+def may_decide(
+    who: DecidingPerson,
+    request: ApprovalRequest,
+    policy: ApprovePolicy,
+    *,
+    decision: str = "approve",
+) -> ApproveDecision:
+    """May the person *who* decide *request*? Return why they may, or raise the refusal.
+
+    The one function for an approve, a reject and the list of who may
+    approve (:func:`~meho_backplane.operations.approval_deciders.deciders_of`).
+    It takes values, not a login. The checks, in this order:
+
+    1. A machine login never decides, and a Reader without the
+       ``approver`` flag cannot decide (:func:`_check_person_may_decide`).
     2. The role rules that stay next to the approve rule: a change of
        rights inside MEHO only for an Admin or a Platform Admin, in the
        web console
@@ -5939,61 +5794,65 @@ def check_may_decide(
     3. The one approve rule
        (:func:`~meho_backplane.policy.approve_rule.may_approve`): the
        person's role, the level in force (:func:`approval_risk_level`), the
-       relation (:func:`approval_relation`) and the stricter entries of
-       *policy*. A Reader decides nothing, also with the ``approver`` flag.
+       relation and the stricter entries of *policy*. A Reader decides
+       nothing, also with the ``approver`` flag.
     4. The role floor of the operation (:func:`_check_approver_role_floor`).
+
+    A stored card that is not an object refuses every person first
+    (:class:`ApprovalCardUnreadableError`, :data:`CANNOT_TELL`): MEHO
+    cannot tell who may decide it.
 
     *decision* is ``approve`` or ``reject``. It changes only the words of
     a refusal, never the answer. It reads nothing and writes nothing: the
     caller loads *policy* once (:func:`load_approve_policy`).
     """
-    _check_reviewer_role(operator)
-    check_rights_change_approval(operator, request, policy, decision=decision)
-    check_grant_approval(operator, request, decision=decision)
-    answer = _check_approve_rule(operator, request, policy, decision=decision)
-    _check_approver_role_floor(operator, request, decision=decision)
+    if not isinstance(request.proposed_effect, dict):
+        raise ApprovalCardUnreadableError(request.id, operator_sub=who.sub, role=who.role_label)
+    _check_person_may_decide(who)
+    check_rights_change_approval(who, request, policy, decision=decision)
+    check_grant_approval(who, request, decision=decision)
+    answer = _check_approve_rule(who, request, policy, decision=decision)
+    _check_approver_role_floor(who, request, decision=decision)
     return answer
 
 
 def _check_approve_rule(
-    operator: Operator,
+    who: DecidingPerson,
     request: ApprovalRequest,
     policy: ApprovePolicy,
     *,
     decision: str = "approve",
 ) -> ApproveDecision:
-    """Ask the one approve rule whether *operator* may decide *request*, or raise.
+    """Ask the one approve rule whether *who* may decide *request*, or raise.
 
     :func:`~meho_backplane.policy.approve_rule.may_approve` with the
     approver's role, the level in force, the relation and the stricter
-    entries of *policy*. The part of :func:`check_may_decide` after the
+    entries of *policy*. The part of :func:`may_decide` after the
     role rules. *decision* is ``approve`` or ``reject``: it sets the words
     of the refusal.
     """
-    role = approver_role(operator)
     level = approval_risk_level(request)
-    relation = approval_relation(operator.sub, request)
     stricter = policy.stricter(request.op_id)
-    answer = may_approve(role, level, relation=relation, stricter=stricter)
+    answer = may_approve(who.role, level, relation=who.relation, stricter=stricter)
     if not answer.yes:
-        text = approve_rule_refusal(level, relation, stricter, answer.rule, decision=decision)
-        if relation in _OWN_RELATIONS:
+        text = approve_rule_refusal(level, who.relation, stricter, answer.rule, decision=decision)
+        if who.relation in _OWN_RELATIONS:
             raise SelfApprovalForbiddenError(
                 request.id,
-                principal_sub=operator.sub,
+                principal_sub=who.sub,
                 reason_text=text,
-                behind=relation == "own_agent",
+                behind=who.relation == "own_agent",
                 rule=answer.rule,
             )
         raise ApprovalGroupForbiddenError(
             request.id,
-            operator_sub=operator.sub,
-            role=operator.tenant_role.value,
+            operator_sub=who.sub,
+            role=who.role_label,
             safety_level=level,
             reason=text,
             rule=answer.rule,
         )
-    return ApproveDecision(answer.rule, role, relation)
+    return ApproveDecision(answer.rule, who.role, who.relation)
 
 
 def _approver_is_admin(operator: Operator) -> bool:
@@ -6007,7 +5866,7 @@ def _approver_is_admin(operator: Operator) -> bool:
 
 
 def _check_approver_role_floor(
-    operator: Operator, request: ApprovalRequest, *, decision: str = "approve"
+    who: DecidingPerson, request: ApprovalRequest, *, decision: str = "approve"
 ) -> None:
     """Raise :class:`ApprovalRoleFloorError` when the approver is below the op's floor.
 
@@ -6020,12 +5879,12 @@ def _check_approver_role_floor(
     without a floor is not affected. A reject asks it too (*decision* is
     ``reject``), with the same answer.
     """
-    denial = role_floor_denial(request.op_id, operator.effective_tenant_role)
+    denial = role_floor_denial(request.op_id, tenant_role_of(who.role))
     if denial is not None:
         raise ApprovalRoleFloorError(
             request.id,
-            operator_sub=operator.sub,
-            role=operator.tenant_role.value,
+            operator_sub=who.sub,
+            role=who.role_label,
             denial=denial,
             rule=ROLE_FLOOR_RULE,
             decision=decision,
@@ -6085,10 +5944,13 @@ async def _load_pending_for_approval(
     request = await _load_pending(session, request_id, operator)
     if _deadline_has_passed(request, _now(), _resolve_default_ttl()):
         raise ApprovalRequestExpiredError(request_id)
+    # A card that is not an object: MEHO cannot tell who may decide; the op's check never reads it.
+    if not isinstance(request.proposed_effect, dict):
+        raise ApprovalCardUnreadableError(
+            request_id, operator_sub=operator.sub, role=operator.tenant_role.value
+        )
     # A change that cannot run now is refused for every person (``register_nobody_approves``).
-    cannot_run = await nobody_approves_reason(
-        request.op_id, request.proposed_effect, request.params, request.tenant_id, stored=True
-    )
+    cannot_run = await stored_call_cannot_run(request)
     if cannot_run is not None:
         raise RightsChangeApprovalError(
             request_id,
@@ -6131,9 +5993,11 @@ def registered_level(request: ApprovalRequest) -> str | None:
     call: who may approve reads it (:func:`approval_risk_level`).
     ``registered_level`` is the level of the operation's row with the stored
     raises of an edit: the preview binding reads it, here and when the call
-    was stored. ``None`` when the card has no ``registered_level``.
+    was stored. ``None`` when the card has no ``registered_level`` or is not
+    an object.
     """
-    level = (request.proposed_effect or {}).get("registered_level")
+    card = request.proposed_effect
+    level = card.get("registered_level") if isinstance(card, dict) else None
     return level if isinstance(level, str) else None
 
 

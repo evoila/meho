@@ -960,6 +960,21 @@ const (
 	StepBodyVerifyTypeOperationCall StepBodyVerifyType = "operation_call"
 )
 
+// Defines values for StoredFactsCredential.
+const (
+	StoredFactsCredentialMint  StoredFactsCredential = "mint"
+	StoredFactsCredentialNone  StoredFactsCredential = "none"
+	StoredFactsCredentialRead  StoredFactsCredential = "read"
+	StoredFactsCredentialUse   StoredFactsCredential = "use"
+	StoredFactsCredentialWrite StoredFactsCredential = "write"
+)
+
+// Defines values for StoredFactsEffect.
+const (
+	StoredFactsEffectChange StoredFactsEffect = "change"
+	StoredFactsEffectRead   StoredFactsEffect = "read"
+)
+
 // Defines values for SurfaceMetricsSurface.
 const (
 	SurfaceMetricsSurfaceAgent   SurfaceMetricsSurface = "agent"
@@ -3003,17 +3018,15 @@ type BodyCreateUiEventSourcesPost struct {
 
 // BodyCreateUiGrantsCreatePost defines model for Body__create_ui_grants_create_post.
 type BodyCreateUiGrantsCreatePost struct {
-	ConnectorId       *string `json:"connector_id,omitempty"`
-	ExpiresAt         *string `json:"expires_at"`
-	Kind              *string `json:"kind,omitempty"`
-	Op                *string `json:"op,omitempty"`
-	PrincipalSub      *string `json:"principal_sub,omitempty"`
-	Reason            *string `json:"reason"`
-	TargetId          *string `json:"target_id"`
-	TargetNamePattern *string `json:"target_name_pattern"`
-	TargetProduct     *string `json:"target_product"`
-	TargetScope       *string `json:"target_scope"`
-	Verdict           *string `json:"verdict,omitempty"`
+	ConnectorId  *string `json:"connector_id,omitempty"`
+	ExpiresAt    *string `json:"expires_at"`
+	Kind         *string `json:"kind,omitempty"`
+	Op           *string `json:"op,omitempty"`
+	PrincipalSub *string `json:"principal_sub,omitempty"`
+	Reason       *string `json:"reason"`
+	TargetIds    *string `json:"target_ids"`
+	TargetScope  *string `json:"target_scope"`
+	Verdict      *string `json:"verdict,omitempty"`
 }
 
 // BodyEditUiEventSourcesSlugEditPost defines model for Body__edit_ui_event_sources__slug__edit_post.
@@ -3093,6 +3106,12 @@ type BodyCorpusSearchUiCorpusSearchPost struct {
 	Mode       *string `json:"mode,omitempty"`
 	Q          *string `json:"q,omitempty"`
 	Target     *string `json:"target,omitempty"`
+}
+
+// BodyGrantTouchStartUiGrantsTouchStartPost defines model for Body_grant_touch_start_ui_grants_touch_start_post.
+type BodyGrantTouchStartUiGrantsTouchStartPost struct {
+	Card        string             `json:"card"`
+	ChallengeId openapi_types.UUID `json:"challenge_id"`
 }
 
 // BodyKbEditorPreviewUiKbEditorPreviewPost defines model for Body_kb_editor_preview_ui_kb_editor_preview_post.
@@ -3938,103 +3957,22 @@ type BodyUiConventionsCreateSubmitUiConventionsCreatePost struct {
 	Body     string `json:"body"`
 	Kind     string `json:"kind"`
 	Priority *int   `json:"priority,omitempty"`
-
-	// SessionCtx Per-request session identity exposed on ``request.state``.
-	//
-	// Frozen so a route handler that stashes the context on a logger
-	// or forwards it to a service layer cannot accidentally mutate
-	// fields downstream. The shape mirrors :class:`Operator` for the
-	// fields T5 (#866) needs to render an authenticated page header;
-	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
-	// the session-cookie path does not load them today (the encrypted
-	// row carries only the access token, not the decoded claims).
-	//
-	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
-	// from a same-request lookup against the ``tenant`` table (keyed on
-	// :attr:`tenant_id`). The fields are surfaced into every UI template
-	// by the chassis context processor so the page header's tenant chip
-	// renders the operator-readable name without each route having to
-	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
-	// tenant row was deleted between session-creation and the request
-	// (an ops anomaly; the operator still authenticates fine, the chip
-	// just falls back to the tenant UUID).
-	//
-	// ``tenant_id`` is the session's current tenant (#5240).
-	// ``tenant_chosen`` is ``False`` while a person with several tenants
-	// has not picked one; the middleware then lets the request reach only
-	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
-	// a switch.
-	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
-	Slug       string            `json:"slug"`
-	Title      string            `json:"title"`
+	Slug     string `json:"slug"`
+	Title    string `json:"title"`
 }
 
 // BodyUiConventionsPatchUiConventionsSlugPatch defines model for Body_ui_conventions_patch_ui_conventions__slug__patch.
 type BodyUiConventionsPatchUiConventionsSlugPatch struct {
 	Body     string `json:"body"`
 	Priority int    `json:"priority"`
-
-	// SessionCtx Per-request session identity exposed on ``request.state``.
-	//
-	// Frozen so a route handler that stashes the context on a logger
-	// or forwards it to a service layer cannot accidentally mutate
-	// fields downstream. The shape mirrors :class:`Operator` for the
-	// fields T5 (#866) needs to render an authenticated page header;
-	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
-	// the session-cookie path does not load them today (the encrypted
-	// row carries only the access token, not the decoded claims).
-	//
-	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
-	// from a same-request lookup against the ``tenant`` table (keyed on
-	// :attr:`tenant_id`). The fields are surfaced into every UI template
-	// by the chassis context processor so the page header's tenant chip
-	// renders the operator-readable name without each route having to
-	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
-	// tenant row was deleted between session-creation and the request
-	// (an ops anomaly; the operator still authenticates fine, the chip
-	// just falls back to the tenant UUID).
-	//
-	// ``tenant_id`` is the session's current tenant (#5240).
-	// ``tenant_chosen`` is ``False`` while a person with several tenants
-	// has not picked one; the middleware then lets the request reach only
-	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
-	// a switch.
-	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
-	Title      string            `json:"title"`
+	Title    string `json:"title"`
 }
 
 // BodyUiConventionsPreviewUiConventionsPreviewPost defines model for Body_ui_conventions_preview_ui_conventions_preview_post.
 type BodyUiConventionsPreviewUiConventionsPreviewPost struct {
-	Body *string `json:"body,omitempty"`
-	Kind *string `json:"kind,omitempty"`
-
-	// SessionCtx Per-request session identity exposed on ``request.state``.
-	//
-	// Frozen so a route handler that stashes the context on a logger
-	// or forwards it to a service layer cannot accidentally mutate
-	// fields downstream. The shape mirrors :class:`Operator` for the
-	// fields T5 (#866) needs to render an authenticated page header;
-	// ``raw_jwt`` / ``tenant_role`` are intentionally absent because
-	// the session-cookie path does not load them today (the encrypted
-	// row carries only the access token, not the decoded claims).
-	//
-	// ``tenant_slug`` / ``tenant_name`` are populated by the middleware
-	// from a same-request lookup against the ``tenant`` table (keyed on
-	// :attr:`tenant_id`). The fields are surfaced into every UI template
-	// by the chassis context processor so the page header's tenant chip
-	// renders the operator-readable name without each route having to
-	// re-fetch the row (G0.15-T9 #1217). Both are ``None`` only when the
-	// tenant row was deleted between session-creation and the request
-	// (an ops anomaly; the operator still authenticates fine, the chip
-	// just falls back to the tenant UUID).
-	//
-	// ``tenant_id`` is the session's current tenant (#5240).
-	// ``tenant_chosen`` is ``False`` while a person with several tenants
-	// has not picked one; the middleware then lets the request reach only
-	// the tenant picker. ``can_switch_tenant`` makes the sidebar tenant box
-	// a switch.
-	SessionCtx *UISessionContext `json:"session_ctx,omitempty"`
-	Title      *string           `json:"title,omitempty"`
+	Body  *string `json:"body,omitempty"`
+	Kind  *string `json:"kind,omitempty"`
+	Title *string `json:"title,omitempty"`
 }
 
 // BodyUiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPost defines model for Body_ui_corpus_chunk_read_ui_corpus_chunks__collection_key___chunk_id__post.
@@ -5266,6 +5204,7 @@ type ConnectorReviewOp struct {
 	Summary                    *string            `json:"summary"`
 	Tags                       []string           `json:"tags"`
 	TenantEnabled              *bool              `json:"tenant_enabled"`
+	TokenCallWaits             *bool              `json:"token_call_waits"`
 }
 
 // ConnectorReviewPayload Top-level review payload returned by :meth:`ReviewService.get_review_payload`.
@@ -7185,6 +7124,19 @@ type ExplainToday struct {
 // ExplainTodayVerdict defines model for ExplainToday.Verdict.
 type ExplainTodayVerdict string
 
+// FactsConfirmation Who confirmed the facts of an imported operation's group, and when.
+//
+// “confirmed“ is “false“ when nobody confirmed the group, when the
+// operation is in no group, or when the confirmation is not whole; then
+// “confirmed_by“ and “confirmed_at“ are “null“. “confirmed_by“ is a
+// person's sign-in id, or “pack:<product>/<version>“ when a connector
+// pack confirmed the group. “confirmed_at“ is in UTC.
+type FactsConfirmation struct {
+	Confirmed   bool       `json:"confirmed"`
+	ConfirmedAt *time.Time `json:"confirmed_at"`
+	ConfirmedBy *string    `json:"confirmed_by"`
+}
+
 // FeatureStatus One gated feature from “/ready“'s “features“ block (#4830).
 //
 // “configured“ is the feature's state; “missing_env“ lists the
@@ -8995,9 +8947,13 @@ type OperationCatalogStatus struct {
 // “tenant_admin“ so the per-op agent prompt stays out of read-only
 // operators' hands.
 type OperationDescriptor struct {
-	CustomDescription *string                 `json:"custom_description"`
-	CustomNotes       *string                 `json:"custom_notes"`
-	Description       *string                 `json:"description"`
+	CustomDescription *string `json:"custom_description"`
+	CustomNotes       *string `json:"custom_notes"`
+	Description       *string `json:"description"`
+
+	// Facts The nine facts the policy model reads. ``null`` means "not stored".
+	Facts             StoredFacts             `json:"facts"`
+	FactsConfirmation *FactsConfirmation      `json:"facts_confirmation"`
 	GroupId           *openapi_types.UUID     `json:"group_id"`
 	GroupKey          *string                 `json:"group_key"`
 	HandlerRef        *string                 `json:"handler_ref"`
@@ -9841,13 +9797,16 @@ type PreviewOperationResponse struct {
 	// RedactedBody The would-be request body after the connector-boundary redaction pipeline; null when the op declares no body (status=ok).
 	RedactedBody interface{} `json:"redacted_body,omitempty"`
 
+	// RegisteredLevel The risk level of the operation's own registered row. Present whenever `safety_level` is.
+	RegisteredLevel *string `json:"registered_level"`
+
 	// RequiresApproval True when the op is marked as needing a human approval before it runs. Present whenever `safety_level` is.
 	RequiresApproval *bool `json:"requires_approval"`
 
 	// ResolvedPath Fully resolved request path, placeholders substituted and mount prefix applied (status=ok); the op id for a synthetic preview.
 	ResolvedPath *string `json:"resolved_path"`
 
-	// SafetyLevel The op's risk level: safe, caution, dangerous or destructive. Present on every preview whose op resolved (every status except unknown_op / unknown_connector).
+	// SafetyLevel The risk level MEHO decides this call at: safe, caution, dangerous or destructive. It is the level in force, never below `registered_level` (a multi-step operation with a write step counts at least dangerous), also when the call runs at once. Present on every preview whose op resolved (every status except unknown_op / unknown_connector).
 	SafetyLevel *string `json:"safety_level"`
 
 	// SourceKind `ingested`, `typed` or `composite`; absent when the op is unknown.
@@ -10977,15 +10936,13 @@ type RunnerResultBatch struct {
 // depth), the principal context, and the resolved target descriptor
 // (“None“ for targetless synthetic ops such as “net.*“).
 //
-// Remote-write signing (#3189): a “caution“ / “remote-write“ item
-// additionally carries the centre's Ed25519 “signature“ over its
-// canonical payload and the “expires_at“ freshness bound the signature
-// covers, both verified in
+// Signing (#3189): an item delivered as a gateway command, at every tier,
+// carries the centre's Ed25519 “signature“ over its canonical payload and
+// the “expires_at“ freshness bound the signature covers, both verified in
 // :func:`~meho_backplane.runner.executor._screen_item` before execution.
-// Both are “None“ for a “safe“ read item (the recurring assignment
-// path materialises only “safe“ ops and never signs them) -- signing is
-// a write-tier property, so their absence on a “safe“ item is correct,
-// not a missing field.
+// Both are “None“ on a recurring assignment item (the materialiser builds
+// the assignment from “safe“ ops only and does not sign it), so their
+// absence there is correct, not a missing field.
 //
 // Connector packages (#5038): “package_set“ is the digest of the
 // connector package set the item needs
@@ -11940,24 +11897,14 @@ type SensorUpdateStatus string
 
 // ServiceGrantCreate Body for creating a standing scoped auto-approval grant.
 //
-// “extra="forbid"“ rejects unknown fields with 422. “op_id“ and
-// “connector_id“ name one exact operation on one exact connector, with
-// deliberately **no wildcards**. The target scope is one of three shapes:
-//
-//   - a concrete “target_id“ (the op on exactly that target),
-//   - a **selector** — “target_product“ and/or “target_name_pattern“
-//     (#3349) — matching any dispatch whose target fingerprint satisfies it
-//     (“product“ exact + “name“ “fnmatch“ glob), so an operator can
-//     authorise an op on targets that **do not yet exist** (a blueprint that
-//     registers its own appliances mid-run), or
-//   - neither — a targetless / tenant-wide op (“target_id IS NULL“ with no
-//     selector).
-//
-// A selector and a concrete “target_id“ are mutually exclusive: the
-// selector stands **in place of** a concrete target. The service layer
-// refuses delete-shaped ops regardless of the target scope (a grant is the
-// floor of what runs unattended, not a bypass of a modeled destructive
-// gate).
+// “extra="forbid"“ rejects unknown fields with 422, so the removed
+// “target_id“, “target_product“ and “target_name_pattern“ fields
+// are refused too. “op_id“ and “connector_id“ name one exact operation
+// on one exact connector, with deliberately **no wildcards**.
+// “target_ids“ is an explicit list of target ids. MEHO checks each
+// target by itself and stores one grant per target, so a call is covered
+// only on a target the list names. An empty list makes one grant for an
+// op that has no target; it never means "any target".
 type ServiceGrantCreate struct {
 	// ConnectorId Exact '<impl_id>-<version>' connector id, e.g. 'gh-rest-3'.
 	ConnectorId string `json:"connector_id"`
@@ -11974,17 +11921,11 @@ type ServiceGrantCreate struct {
 	// Reason Operator's upfront justification (creating the grant is the review).
 	Reason string `json:"reason"`
 
-	// TargetId Target UUID the grant is scoped to, or null for a targetless op or a selector grant. Mutually exclusive with target_product / target_name_pattern.
-	TargetId *openapi_types.UUID `json:"target_id"`
-
-	// TargetNamePattern Target selector (#3349): match any dispatch whose target name matches this fnmatch glob (e.g. 'esx-site*'). Requires target_id to be null. This glob is the explicit any-target request — it is never implied by a null target_id.
-	TargetNamePattern *string `json:"target_name_pattern"`
-
-	// TargetProduct Target selector (#3349): match any dispatch whose target product equals this exact value (e.g. 'gh'). Requires target_id to be null.
-	TargetProduct *string `json:"target_product"`
+	// TargetIds The ids of the targets the grant covers, each named on its own. MEHO stores one grant per target. An empty list makes one grant for an op that has no target; it never means any target.
+	TargetIds *[]openapi_types.UUID `json:"target_ids,omitempty"`
 }
 
-// ServiceGrantListResponse Response envelope for “GET /api/v1/service-principals/grants“.
+// ServiceGrantListResponse Response envelope for “GET“ and “POST /api/v1/service-principals/grants“.
 type ServiceGrantListResponse struct {
 	Grants []ServiceGrantRead `json:"grants"`
 }
@@ -12017,8 +11958,6 @@ type ServiceGrantRead struct {
 	RevokedBySub      *string             `json:"revoked_by_sub"`
 	RevokedReason     *string             `json:"revoked_reason"`
 	TargetId          *openapi_types.UUID `json:"target_id"`
-	TargetNamePattern *string             `json:"target_name_pattern"`
-	TargetProduct     *string             `json:"target_product"`
 	TenantId          openapi_types.UUID  `json:"tenant_id"`
 }
 
@@ -12463,6 +12402,25 @@ type StepPosition struct {
 	N     int `json:"n"`
 	Total int `json:"total"`
 }
+
+// StoredFacts The nine facts the policy model reads. “null“ means "not stored".
+type StoredFacts struct {
+	CallerAddress     *bool                  `json:"caller_address"`
+	CannotBeUndone    *bool                  `json:"cannot_be_undone"`
+	ChangesRights     *bool                  `json:"changes_rights"`
+	Credential        *StoredFactsCredential `json:"credential"`
+	Deletes           *bool                  `json:"deletes"`
+	Effect            *StoredFactsEffect     `json:"effect"`
+	InterruptsService *bool                  `json:"interrupts_service"`
+	RunsCallerCode    *bool                  `json:"runs_caller_code"`
+	TurnsOffSafeguard *bool                  `json:"turns_off_safeguard"`
+}
+
+// StoredFactsCredential defines model for StoredFacts.Credential.
+type StoredFactsCredential string
+
+// StoredFactsEffect defines model for StoredFacts.Effect.
+type StoredFactsEffect string
 
 // SurfaceMetrics The four reflex metrics for one surface (“agent“ / “cli_rest“).
 //
@@ -13493,6 +13451,18 @@ type TopologyTimelineResult struct {
 	Rows       []TopologyTimelineEntry `json:"rows"`
 }
 
+// TouchLinkView Response for “…/touch-link“ (#6217): where and how the person makes the passkey touch.
+type TouchLinkView struct {
+	// ExpiresInSeconds How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS).
+	ExpiresInSeconds int `json:"expires_in_seconds"`
+
+	// MatchCode The 6 characters the console page shows next to the touch button.
+	MatchCode string `json:"match_code"`
+
+	// TouchUrl The path of the console page of the touch, on the same server. The person opens it in a browser with a console session.
+	TouchUrl string `json:"touch_url"`
+}
+
 // TraceSpanView One ordered span of a dispatch trace, safe to serve to the operator.
 //
 // Mirrors :class:`~meho_backplane.db.models.DispatchTraceSpan` field-for-field
@@ -14136,7 +14106,7 @@ type ListApprovalsApiV1ApprovalsGetParams struct {
 	// WorkRef Filter by external change-ticket reference, e.g. 'gh:evoila/meho#1' — the requests authorised by change ticket X (work_ref I2-T1 #1659). Omit for no work_ref filter. Ticket id to search for. It finds the id with white space at both ends removed and in Unicode form NFC, and also the text exactly as typed. A blank value, control or invisible characters, or more than 256 characters after cleaning (white space removed, one Unicode form) are refused.
 	WorkRef *string `form:"work_ref,omitempty" json:"work_ref,omitempty"`
 
-	// Limit Return at most this many requests (1..500). Omit for no limit.
+	// Limit Return at most this many requests (1..500). Omitted means 500. When more match, the X-Meho-More-Results header is 'true'.
 	Limit *int `form:"limit,omitempty" json:"limit,omitempty"`
 
 	// Offset Skip this many requests first, in the chosen order. Defaults to 0.
@@ -14192,6 +14162,11 @@ type GetApprovalResultApiV1ApprovalsRequestIdResultGetParams struct {
 type GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetParams struct {
 	// Page Page number, from 1.
 	Page          *int    `form:"page,omitempty" json:"page,omitempty"`
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostParams defines parameters for MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPost.
+type MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -14438,6 +14413,11 @@ type GetTargetFormApiV1ConnectorsTargetFormGetParams struct {
 
 // DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams defines parameters for DeleteEndpointApiV1ConnectorsConnectorIdDelete.
 type DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
+// GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams defines parameters for GetConnectorEndpointApiV1ConnectorsConnectorIdGet.
+type GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
@@ -15238,6 +15218,11 @@ type RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostP
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostParams defines parameters for MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPost.
+type MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // ListAgentSessionsApiV1SessionsGetParams defines parameters for ListAgentSessionsApiV1SessionsGet.
 type ListAgentSessionsApiV1SessionsGetParams struct {
 	Project *string                                       `form:"project,omitempty" json:"project,omitempty"`
@@ -15571,6 +15556,11 @@ type ApprovalScriptPageUiApprovalsRequestIdScriptGetParams struct {
 	Page *int `form:"page,omitempty" json:"page,omitempty"`
 }
 
+// ApprovalTouchUiApprovalsRequestIdTouchGetParams defines parameters for ApprovalTouchUiApprovalsRequestIdTouchGet.
+type ApprovalTouchUiApprovalsRequestIdTouchGetParams struct {
+	Challenge *openapi_types.UUID `form:"challenge,omitempty" json:"challenge,omitempty"`
+}
+
 // ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams defines parameters for ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGet.
 type ApprovalTouchFinishUiApprovalsRequestIdTouchFinishGetParams struct {
 	State *string `form:"state,omitempty" json:"state,omitempty"`
@@ -15787,6 +15777,11 @@ type IndexUiGrantsGetParams struct {
 	ServiceOffset  *int    `form:"service_offset,omitempty" json:"service_offset,omitempty"`
 	AgentOffset    *int    `form:"agent_offset,omitempty" json:"agent_offset,omitempty"`
 	Limit          *int    `form:"limit,omitempty" json:"limit,omitempty"`
+}
+
+// GrantTouchFinishUiGrantsTouchFinishGetParams defines parameters for GrantTouchFinishUiGrantsTouchFinishGet.
+type GrantTouchFinishUiGrantsTouchFinishGetParams struct {
+	State *string `form:"state,omitempty" json:"state,omitempty"`
 }
 
 // KbIndexUiKbGetParams defines parameters for KbIndexUiKbGet.
@@ -16504,26 +16499,14 @@ type UiConnectorsReprobeUiConnectorsNameProbePostJSONRequestBody = UISessionCont
 // UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody defines body for UiConnectorsTestConnectionUiConnectorsNameTestConnectionPost for application/x-www-form-urlencoded ContentType.
 type UiConnectorsTestConnectionUiConnectorsNameTestConnectionPostFormdataRequestBody = BodyUiConnectorsTestConnectionUiConnectorsNameTestConnectionPost
 
-// UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody defines body for UiConventionsCreateModalUiConventionsCreateGet for application/json ContentType.
-type UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody = UISessionContext
-
 // UiConventionsCreateSubmitUiConventionsCreatePostFormdataRequestBody defines body for UiConventionsCreateSubmitUiConventionsCreatePost for application/x-www-form-urlencoded ContentType.
 type UiConventionsCreateSubmitUiConventionsCreatePostFormdataRequestBody = BodyUiConventionsCreateSubmitUiConventionsCreatePost
 
 // UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody defines body for UiConventionsPreviewUiConventionsPreviewPost for application/x-www-form-urlencoded ContentType.
 type UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody = BodyUiConventionsPreviewUiConventionsPreviewPost
 
-// UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody defines body for UiConventionsDeleteUiConventionsSlugDelete for application/json ContentType.
-type UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody = UISessionContext
-
 // UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody defines body for UiConventionsPatchUiConventionsSlugPatch for application/x-www-form-urlencoded ContentType.
 type UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody = BodyUiConventionsPatchUiConventionsSlugPatch
-
-// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody defines body for UiConventionsDeleteConfirmUiConventionsSlugDeleteGet for application/json ContentType.
-type UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody = UISessionContext
-
-// UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody defines body for UiConventionsEditModalUiConventionsSlugEditGet for application/json ContentType.
-type UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody = UISessionContext
 
 // UiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPostFormdataRequestBody defines body for UiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPost for application/x-www-form-urlencoded ContentType.
 type UiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPostFormdataRequestBody = BodyUiCorpusChunkReadUiCorpusChunksCollectionKeyChunkIdPost
@@ -16563,6 +16546,9 @@ type EditUiEventSourcesSlugEditPostFormdataRequestBody = BodyEditUiEventSourcesS
 
 // CreateUiGrantsCreatePostFormdataRequestBody defines body for CreateUiGrantsCreatePost for application/x-www-form-urlencoded ContentType.
 type CreateUiGrantsCreatePostFormdataRequestBody = BodyCreateUiGrantsCreatePost
+
+// GrantTouchStartUiGrantsTouchStartPostFormdataRequestBody defines body for GrantTouchStartUiGrantsTouchStartPost for application/x-www-form-urlencoded ContentType.
+type GrantTouchStartUiGrantsTouchStartPostFormdataRequestBody = BodyGrantTouchStartUiGrantsTouchStartPost
 
 // KbEditorPreviewUiKbEditorPreviewPostFormdataRequestBody defines body for KbEditorPreviewUiKbEditorPreviewPost for application/x-www-form-urlencoded ContentType.
 type KbEditorPreviewUiKbEditorPreviewPostFormdataRequestBody = BodyKbEditorPreviewUiKbEditorPreviewPost
@@ -16877,6 +16863,14 @@ func (a *PreviewOperationResponse) UnmarshalJSON(b []byte) error {
 		delete(object, "redacted_body")
 	}
 
+	if raw, found := object["registered_level"]; found {
+		err = json.Unmarshal(raw, &a.RegisteredLevel)
+		if err != nil {
+			return fmt.Errorf("error reading 'registered_level': %w", err)
+		}
+		delete(object, "registered_level")
+	}
+
 	if raw, found := object["requires_approval"]; found {
 		err = json.Unmarshal(raw, &a.RequiresApproval)
 		if err != nil {
@@ -17037,6 +17031,13 @@ func (a PreviewOperationResponse) MarshalJSON() ([]byte, error) {
 	object["redacted_body"], err = json.Marshal(a.RedactedBody)
 	if err != nil {
 		return nil, fmt.Errorf("error marshaling 'redacted_body': %w", err)
+	}
+
+	if a.RegisteredLevel != nil {
+		object["registered_level"], err = json.Marshal(a.RegisteredLevel)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'registered_level': %w", err)
+		}
 	}
 
 	if a.RequiresApproval != nil {
@@ -18981,6 +18982,9 @@ type ClientInterface interface {
 	// GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGet request
 	GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGet(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPost request
+	MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPost(ctx context.Context, requestId openapi_types.UUID, params *MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBody request with any body
 	WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBody(ctx context.Context, requestId openapi_types.UUID, params *WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -19118,6 +19122,9 @@ type ClientInterface interface {
 
 	// DeleteEndpointApiV1ConnectorsConnectorIdDelete request
 	DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GetConnectorEndpointApiV1ConnectorsConnectorIdGet request
+	GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody request with any body
 	ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19573,6 +19580,9 @@ type ClientInterface interface {
 
 	RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePost(ctx context.Context, runApprovalId openapi_types.UUID, params *RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostParams, body RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPost request
+	MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPost(ctx context.Context, runApprovalId openapi_types.UUID, params *MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ListAgentSessionsApiV1SessionsGet request
 	ListAgentSessionsApiV1SessionsGet(ctx context.Context, params *ListAgentSessionsApiV1SessionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -19952,7 +19962,7 @@ type ClientInterface interface {
 	ApprovalScriptPageUiApprovalsRequestIdScriptGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalScriptPageUiApprovalsRequestIdScriptGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ApprovalTouchUiApprovalsRequestIdTouchGet request
-	ApprovalTouchUiApprovalsRequestIdTouchGet(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
+	ApprovalTouchUiApprovalsRequestIdTouchGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// ApprovalTouchCardUiApprovalsRequestIdTouchPostWithBody request with any body
 	ApprovalTouchCardUiApprovalsRequestIdTouchPostWithBody(ctx context.Context, requestId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -19994,8 +20004,11 @@ type ClientInterface interface {
 	// UiAuthLoginUiAuthLoginGet request
 	UiAuthLoginUiAuthLoginGet(ctx context.Context, params *UiAuthLoginUiAuthLoginGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiAuthLogoutUiAuthLogoutGet request
-	UiAuthLogoutUiAuthLogoutGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiAuthLogoutPageUiAuthLogoutGet request
+	UiAuthLogoutPageUiAuthLogoutGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiAuthLogoutUiAuthLogoutPost request
+	UiAuthLogoutUiAuthLogoutPost(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiAutomationListUiAutomationGet request
 	UiAutomationListUiAutomationGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20217,10 +20230,8 @@ type ClientInterface interface {
 	// UiConventionsListUiConventionsGet request
 	UiConventionsListUiConventionsGet(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConventionsCreateModalUiConventionsCreateGetWithBody request with any body
-	UiConventionsCreateModalUiConventionsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsCreateModalUiConventionsCreateGet request
+	UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsCreateSubmitUiConventionsCreatePostWithBody request with any body
 	UiConventionsCreateSubmitUiConventionsCreatePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20232,10 +20243,8 @@ type ClientInterface interface {
 
 	UiConventionsPreviewUiConventionsPreviewPostWithFormdataBody(ctx context.Context, body UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConventionsDeleteUiConventionsSlugDeleteWithBody request with any body
-	UiConventionsDeleteUiConventionsSlugDeleteWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsDeleteUiConventionsSlugDelete request
+	UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsDetailUiConventionsSlugGet request
 	UiConventionsDetailUiConventionsSlugGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20245,15 +20254,11 @@ type ClientInterface interface {
 
 	UiConventionsPatchUiConventionsSlugPatchWithFormdataBody(ctx context.Context, slug string, body UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody request with any body
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGet request
+	UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	// UiConventionsEditModalUiConventionsSlugEditGetWithBody request with any body
-	UiConventionsEditModalUiConventionsSlugEditGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
-
-	UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	// UiConventionsEditModalUiConventionsSlugEditGet request
+	UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConventionsHistoryUiConventionsSlugHistoryGet request
 	UiConventionsHistoryUiConventionsSlugHistoryGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20352,6 +20357,14 @@ type ClientInterface interface {
 	CreateUiGrantsCreatePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	CreateUiGrantsCreatePostWithFormdataBody(ctx context.Context, body CreateUiGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GrantTouchFinishUiGrantsTouchFinishGet request
+	GrantTouchFinishUiGrantsTouchFinishGet(ctx context.Context, params *GrantTouchFinishUiGrantsTouchFinishGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// GrantTouchStartUiGrantsTouchStartPostWithBody request with any body
+	GrantTouchStartUiGrantsTouchStartPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	GrantTouchStartUiGrantsTouchStartPostWithFormdataBody(ctx context.Context, body GrantTouchStartUiGrantsTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// RevokeUiGrantsKindGrantIdRevokePost request
 	RevokeUiGrantsKindGrantIdRevokePost(ctx context.Context, kind string, grantId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -21455,6 +21468,18 @@ func (c *Client) GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGet(ctx conte
 	return c.Client.Do(req)
 }
 
+func (c *Client) MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPost(ctx context.Context, requestId openapi_types.UUID, params *MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostRequest(c.Server, requestId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBody(ctx context.Context, requestId openapi_types.UUID, params *WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewWithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostRequestWithBody(c.Server, requestId, params, contentType, body)
 	if err != nil {
@@ -22045,6 +22070,18 @@ func (c *Client) GetTargetFormApiV1ConnectorsTargetFormGet(ctx context.Context, 
 
 func (c *Client) DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(c.Server, connectorId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest(c.Server, connectorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -24071,6 +24108,18 @@ func (c *Client) RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalI
 	return c.Client.Do(req)
 }
 
+func (c *Client) MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPost(ctx context.Context, runApprovalId openapi_types.UUID, params *MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewMakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostRequest(c.Server, runApprovalId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
 func (c *Client) ListAgentSessionsApiV1SessionsGet(ctx context.Context, params *ListAgentSessionsApiV1SessionsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewListAgentSessionsApiV1SessionsGetRequest(c.Server, params)
 	if err != nil {
@@ -25763,8 +25812,8 @@ func (c *Client) ApprovalScriptPageUiApprovalsRequestIdScriptGet(ctx context.Con
 	return c.Client.Do(req)
 }
 
-func (c *Client) ApprovalTouchUiApprovalsRequestIdTouchGet(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewApprovalTouchUiApprovalsRequestIdTouchGetRequest(c.Server, requestId)
+func (c *Client) ApprovalTouchUiApprovalsRequestIdTouchGet(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewApprovalTouchUiApprovalsRequestIdTouchGetRequest(c.Server, requestId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -25943,8 +25992,20 @@ func (c *Client) UiAuthLoginUiAuthLoginGet(ctx context.Context, params *UiAuthLo
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiAuthLogoutUiAuthLogoutGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiAuthLogoutUiAuthLogoutGetRequest(c.Server)
+func (c *Client) UiAuthLogoutPageUiAuthLogoutGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAuthLogoutPageUiAuthLogoutGetRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiAuthLogoutUiAuthLogoutPost(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiAuthLogoutUiAuthLogoutPostRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -26963,20 +27024,8 @@ func (c *Client) UiConventionsListUiConventionsGet(ctx context.Context, params *
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsCreateModalUiConventionsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(c.Server, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsCreateModalUiConventionsCreateGetRequest(c.Server, body)
+func (c *Client) UiConventionsCreateModalUiConventionsCreateGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsCreateModalUiConventionsCreateGetRequest(c.Server)
 	if err != nil {
 		return nil, err
 	}
@@ -27035,20 +27084,8 @@ func (c *Client) UiConventionsPreviewUiConventionsPreviewPostWithFormdataBody(ct
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsDeleteUiConventionsSlugDeleteWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(c.Server, slug, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteUiConventionsSlugDeleteRequest(c.Server, slug, body)
+func (c *Client) UiConventionsDeleteUiConventionsSlugDelete(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsDeleteUiConventionsSlugDeleteRequest(c.Server, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -27095,8 +27132,8 @@ func (c *Client) UiConventionsPatchUiConventionsSlugPatchWithFormdataBody(ctx co
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(c.Server, slug, contentType, body)
+func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(c.Server, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -27107,32 +27144,8 @@ func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ct
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(c.Server, slug, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsEditModalUiConventionsSlugEditGetWithBody(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(c.Server, slug, contentType, body)
-	if err != nil {
-		return nil, err
-	}
-	req = req.WithContext(ctx)
-	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
-		return nil, err
-	}
-	return c.Client.Do(req)
-}
-
-func (c *Client) UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConventionsEditModalUiConventionsSlugEditGetRequest(c.Server, slug, body)
+func (c *Client) UiConventionsEditModalUiConventionsSlugEditGet(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConventionsEditModalUiConventionsSlugEditGetRequest(c.Server, slug)
 	if err != nil {
 		return nil, err
 	}
@@ -27577,6 +27590,42 @@ func (c *Client) CreateUiGrantsCreatePostWithBody(ctx context.Context, contentTy
 
 func (c *Client) CreateUiGrantsCreatePostWithFormdataBody(ctx context.Context, body CreateUiGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCreateUiGrantsCreatePostRequestWithFormdataBody(c.Server, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GrantTouchFinishUiGrantsTouchFinishGet(ctx context.Context, params *GrantTouchFinishUiGrantsTouchFinishGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantTouchFinishUiGrantsTouchFinishGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GrantTouchStartUiGrantsTouchStartPostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantTouchStartUiGrantsTouchStartPostRequestWithBody(c.Server, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GrantTouchStartUiGrantsTouchStartPostWithFormdataBody(ctx context.Context, body GrantTouchStartUiGrantsTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGrantTouchStartUiGrantsTouchStartPostRequestWithFormdataBody(c.Server, body)
 	if err != nil {
 		return nil, err
 	}
@@ -32065,6 +32114,55 @@ func NewGetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetRequest(server stri
 	return req, nil
 }
 
+// NewMakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostRequest generates requests for MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPost
+func NewMakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostRequest(server string, requestId openapi_types.UUID, params *MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "request_id", runtime.ParamLocationPath, requestId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/approvals/%s/touch-link", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewWithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostRequest calls the generic WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPost builder with application/json body
 func NewWithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostRequest(server string, requestId openapi_types.UUID, params *WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostParams, body WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -34710,6 +34808,55 @@ func NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(server string, con
 	}
 
 	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest generates requests for GetConnectorEndpointApiV1ConnectorsConnectorIdGet
+func NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest(server string, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -42768,6 +42915,55 @@ func NewRevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePo
 	return req, nil
 }
 
+// NewMakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostRequest generates requests for MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPost
+func NewMakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostRequest(server string, runApprovalId openapi_types.UUID, params *MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "run_approval_id", runtime.ParamLocationPath, runApprovalId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/service-principals/run-approvals/%s/touch-link", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
 // NewListAgentSessionsApiV1SessionsGetRequest generates requests for ListAgentSessionsApiV1SessionsGet
 func NewListAgentSessionsApiV1SessionsGetRequest(server string, params *ListAgentSessionsApiV1SessionsGetParams) (*http.Request, error) {
 	var err error
@@ -48106,7 +48302,7 @@ func NewApprovalScriptPageUiApprovalsRequestIdScriptGetRequest(server string, re
 }
 
 // NewApprovalTouchUiApprovalsRequestIdTouchGetRequest generates requests for ApprovalTouchUiApprovalsRequestIdTouchGet
-func NewApprovalTouchUiApprovalsRequestIdTouchGetRequest(server string, requestId openapi_types.UUID) (*http.Request, error) {
+func NewApprovalTouchUiApprovalsRequestIdTouchGetRequest(server string, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -48129,6 +48325,28 @@ func NewApprovalTouchUiApprovalsRequestIdTouchGetRequest(server string, requestI
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Challenge != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "challenge", runtime.ParamLocationQuery, *params.Challenge); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -49142,8 +49360,8 @@ func NewUiAuthLoginUiAuthLoginGetRequest(server string, params *UiAuthLoginUiAut
 	return req, nil
 }
 
-// NewUiAuthLogoutUiAuthLogoutGetRequest generates requests for UiAuthLogoutUiAuthLogoutGet
-func NewUiAuthLogoutUiAuthLogoutGetRequest(server string) (*http.Request, error) {
+// NewUiAuthLogoutPageUiAuthLogoutGetRequest generates requests for UiAuthLogoutPageUiAuthLogoutGet
+func NewUiAuthLogoutPageUiAuthLogoutGetRequest(server string) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -49162,6 +49380,33 @@ func NewUiAuthLogoutUiAuthLogoutGetRequest(server string) (*http.Request, error)
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiAuthLogoutUiAuthLogoutPostRequest generates requests for UiAuthLogoutUiAuthLogoutPost
+func NewUiAuthLogoutUiAuthLogoutPostRequest(server string) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/auth/logout")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -51884,19 +52129,8 @@ func NewUiConventionsListUiConventionsGetRequest(server string, params *UiConven
 	return req, nil
 }
 
-// NewUiConventionsCreateModalUiConventionsCreateGetRequest calls the generic UiConventionsCreateModalUiConventionsCreateGet builder with application/json body
-func NewUiConventionsCreateModalUiConventionsCreateGetRequest(server string, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(server, "application/json", bodyReader)
-}
-
-// NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody generates requests for UiConventionsCreateModalUiConventionsCreateGet with any type of body
-func NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsCreateModalUiConventionsCreateGetRequest generates requests for UiConventionsCreateModalUiConventionsCreateGet
+func NewUiConventionsCreateModalUiConventionsCreateGetRequest(server string) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -51914,12 +52148,10 @@ func NewUiConventionsCreateModalUiConventionsCreateGetRequestWithBody(server str
 		return nil, err
 	}
 
-	req, err := http.NewRequest("GET", queryURL.String(), body)
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -52004,19 +52236,8 @@ func NewUiConventionsPreviewUiConventionsPreviewPostRequestWithBody(server strin
 	return req, nil
 }
 
-// NewUiConventionsDeleteUiConventionsSlugDeleteRequest calls the generic UiConventionsDeleteUiConventionsSlugDelete builder with application/json body
-func NewUiConventionsDeleteUiConventionsSlugDeleteRequest(server string, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(server, slug, "application/json", bodyReader)
-}
-
-// NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody generates requests for UiConventionsDeleteUiConventionsSlugDelete with any type of body
-func NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsDeleteUiConventionsSlugDeleteRequest generates requests for UiConventionsDeleteUiConventionsSlugDelete
+func NewUiConventionsDeleteUiConventionsSlugDeleteRequest(server string, slug string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52041,12 +52262,10 @@ func NewUiConventionsDeleteUiConventionsSlugDeleteRequestWithBody(server string,
 		return nil, err
 	}
 
-	req, err := http.NewRequest("DELETE", queryURL.String(), body)
+	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -52132,19 +52351,8 @@ func NewUiConventionsPatchUiConventionsSlugPatchRequestWithBody(server string, s
 	return req, nil
 }
 
-// NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest calls the generic UiConventionsDeleteConfirmUiConventionsSlugDeleteGet builder with application/json body
-func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(server string, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(server, slug, "application/json", bodyReader)
-}
-
-// NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody generates requests for UiConventionsDeleteConfirmUiConventionsSlugDeleteGet with any type of body
-func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest generates requests for UiConventionsDeleteConfirmUiConventionsSlugDeleteGet
+func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequest(server string, slug string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52169,29 +52377,16 @@ func NewUiConventionsDeleteConfirmUiConventionsSlugDeleteGetRequestWithBody(serv
 		return nil, err
 	}
 
-	req, err := http.NewRequest("GET", queryURL.String(), body)
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
 
-// NewUiConventionsEditModalUiConventionsSlugEditGetRequest calls the generic UiConventionsEditModalUiConventionsSlugEditGet builder with application/json body
-func NewUiConventionsEditModalUiConventionsSlugEditGetRequest(server string, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody) (*http.Request, error) {
-	var bodyReader io.Reader
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	bodyReader = bytes.NewReader(buf)
-	return NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(server, slug, "application/json", bodyReader)
-}
-
-// NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody generates requests for UiConventionsEditModalUiConventionsSlugEditGet with any type of body
-func NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(server string, slug string, contentType string, body io.Reader) (*http.Request, error) {
+// NewUiConventionsEditModalUiConventionsSlugEditGetRequest generates requests for UiConventionsEditModalUiConventionsSlugEditGet
+func NewUiConventionsEditModalUiConventionsSlugEditGetRequest(server string, slug string) (*http.Request, error) {
 	var err error
 
 	var pathParam0 string
@@ -52216,12 +52411,10 @@ func NewUiConventionsEditModalUiConventionsSlugEditGetRequestWithBody(server str
 		return nil, err
 	}
 
-	req, err := http.NewRequest("GET", queryURL.String(), body)
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
-
-	req.Header.Add("Content-Type", contentType)
 
 	return req, nil
 }
@@ -53239,6 +53432,95 @@ func NewCreateUiGrantsCreatePostRequestWithBody(server string, contentType strin
 	}
 
 	operationPath := fmt.Sprintf("/ui/grants/create")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
+// NewGrantTouchFinishUiGrantsTouchFinishGetRequest generates requests for GrantTouchFinishUiGrantsTouchFinishGet
+func NewGrantTouchFinishUiGrantsTouchFinishGetRequest(server string, params *GrantTouchFinishUiGrantsTouchFinishGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/grants/touch/finish")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.State != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "state", runtime.ParamLocationQuery, *params.State); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewGrantTouchStartUiGrantsTouchStartPostRequestWithFormdataBody calls the generic GrantTouchStartUiGrantsTouchStartPost builder with application/x-www-form-urlencoded body
+func NewGrantTouchStartUiGrantsTouchStartPostRequestWithFormdataBody(server string, body GrantTouchStartUiGrantsTouchStartPostFormdataRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	bodyStr, err := runtime.MarshalForm(body, nil)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = strings.NewReader(bodyStr.Encode())
+	return NewGrantTouchStartUiGrantsTouchStartPostRequestWithBody(server, "application/x-www-form-urlencoded", bodyReader)
+}
+
+// NewGrantTouchStartUiGrantsTouchStartPostRequestWithBody generates requests for GrantTouchStartUiGrantsTouchStartPost with any type of body
+func NewGrantTouchStartUiGrantsTouchStartPostRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/grants/touch/start")
 	if operationPath[0] == '/' {
 		operationPath = "." + operationPath
 	}
@@ -58769,6 +59051,9 @@ type ClientWithResponsesInterface interface {
 	// GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetWithResponse request
 	GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetParams, reqEditors ...RequestEditorFn) (*GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetResponse, error)
 
+	// MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostWithResponse request
+	MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostWithResponse(ctx context.Context, requestId openapi_types.UUID, params *MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse, error)
+
 	// WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBodyWithResponse request with any body
 	WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBodyWithResponse(ctx context.Context, requestId openapi_types.UUID, params *WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostResponse, error)
 
@@ -58906,6 +59191,9 @@ type ClientWithResponsesInterface interface {
 
 	// DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse request
 	DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse, error)
+
+	// GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse request
+	GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error)
 
 	// ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse request with any body
 	ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse, error)
@@ -59361,6 +59649,9 @@ type ClientWithResponsesInterface interface {
 
 	RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostWithResponse(ctx context.Context, runApprovalId openapi_types.UUID, params *RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostParams, body RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostJSONRequestBody, reqEditors ...RequestEditorFn) (*RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostResponse, error)
 
+	// MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostWithResponse request
+	MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostWithResponse(ctx context.Context, runApprovalId openapi_types.UUID, params *MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse, error)
+
 	// ListAgentSessionsApiV1SessionsGetWithResponse request
 	ListAgentSessionsApiV1SessionsGetWithResponse(ctx context.Context, params *ListAgentSessionsApiV1SessionsGetParams, reqEditors ...RequestEditorFn) (*ListAgentSessionsApiV1SessionsGetResponse, error)
 
@@ -59740,7 +60031,7 @@ type ClientWithResponsesInterface interface {
 	ApprovalScriptPageUiApprovalsRequestIdScriptGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalScriptPageUiApprovalsRequestIdScriptGetParams, reqEditors ...RequestEditorFn) (*ApprovalScriptPageUiApprovalsRequestIdScriptGetResponse, error)
 
 	// ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse request
-	ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApprovalTouchUiApprovalsRequestIdTouchGetResponse, error)
+	ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*ApprovalTouchUiApprovalsRequestIdTouchGetResponse, error)
 
 	// ApprovalTouchCardUiApprovalsRequestIdTouchPostWithBodyWithResponse request with any body
 	ApprovalTouchCardUiApprovalsRequestIdTouchPostWithBodyWithResponse(ctx context.Context, requestId openapi_types.UUID, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ApprovalTouchCardUiApprovalsRequestIdTouchPostResponse, error)
@@ -59782,8 +60073,11 @@ type ClientWithResponsesInterface interface {
 	// UiAuthLoginUiAuthLoginGetWithResponse request
 	UiAuthLoginUiAuthLoginGetWithResponse(ctx context.Context, params *UiAuthLoginUiAuthLoginGetParams, reqEditors ...RequestEditorFn) (*UiAuthLoginUiAuthLoginGetResponse, error)
 
-	// UiAuthLogoutUiAuthLogoutGetWithResponse request
-	UiAuthLogoutUiAuthLogoutGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAuthLogoutUiAuthLogoutGetResponse, error)
+	// UiAuthLogoutPageUiAuthLogoutGetWithResponse request
+	UiAuthLogoutPageUiAuthLogoutGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAuthLogoutPageUiAuthLogoutGetResponse, error)
+
+	// UiAuthLogoutUiAuthLogoutPostWithResponse request
+	UiAuthLogoutUiAuthLogoutPostWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAuthLogoutUiAuthLogoutPostResponse, error)
 
 	// UiAutomationListUiAutomationGetWithResponse request
 	UiAutomationListUiAutomationGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAutomationListUiAutomationGetResponse, error)
@@ -60005,10 +60299,8 @@ type ClientWithResponsesInterface interface {
 	// UiConventionsListUiConventionsGetWithResponse request
 	UiConventionsListUiConventionsGetWithResponse(ctx context.Context, params *UiConventionsListUiConventionsGetParams, reqEditors ...RequestEditorFn) (*UiConventionsListUiConventionsGetResponse, error)
 
-	// UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse request with any body
-	UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error)
-
-	UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error)
+	// UiConventionsCreateModalUiConventionsCreateGetWithResponse request
+	UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error)
 
 	// UiConventionsCreateSubmitUiConventionsCreatePostWithBodyWithResponse request with any body
 	UiConventionsCreateSubmitUiConventionsCreatePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsCreateSubmitUiConventionsCreatePostResponse, error)
@@ -60020,10 +60312,8 @@ type ClientWithResponsesInterface interface {
 
 	UiConventionsPreviewUiConventionsPreviewPostWithFormdataBodyWithResponse(ctx context.Context, body UiConventionsPreviewUiConventionsPreviewPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsPreviewUiConventionsPreviewPostResponse, error)
 
-	// UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse request with any body
-	UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error)
-
-	UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error)
+	// UiConventionsDeleteUiConventionsSlugDeleteWithResponse request
+	UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error)
 
 	// UiConventionsDetailUiConventionsSlugGetWithResponse request
 	UiConventionsDetailUiConventionsSlugGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDetailUiConventionsSlugGetResponse, error)
@@ -60033,15 +60323,11 @@ type ClientWithResponsesInterface interface {
 
 	UiConventionsPatchUiConventionsSlugPatchWithFormdataBodyWithResponse(ctx context.Context, slug string, body UiConventionsPatchUiConventionsSlugPatchFormdataRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsPatchUiConventionsSlugPatchResponse, error)
 
-	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse request with any body
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error)
+	// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse request
+	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error)
 
-	UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error)
-
-	// UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse request with any body
-	UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error)
-
-	UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error)
+	// UiConventionsEditModalUiConventionsSlugEditGetWithResponse request
+	UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error)
 
 	// UiConventionsHistoryUiConventionsSlugHistoryGetWithResponse request
 	UiConventionsHistoryUiConventionsSlugHistoryGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsHistoryUiConventionsSlugHistoryGetResponse, error)
@@ -60140,6 +60426,14 @@ type ClientWithResponsesInterface interface {
 	CreateUiGrantsCreatePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateUiGrantsCreatePostResponse, error)
 
 	CreateUiGrantsCreatePostWithFormdataBodyWithResponse(ctx context.Context, body CreateUiGrantsCreatePostFormdataRequestBody, reqEditors ...RequestEditorFn) (*CreateUiGrantsCreatePostResponse, error)
+
+	// GrantTouchFinishUiGrantsTouchFinishGetWithResponse request
+	GrantTouchFinishUiGrantsTouchFinishGetWithResponse(ctx context.Context, params *GrantTouchFinishUiGrantsTouchFinishGetParams, reqEditors ...RequestEditorFn) (*GrantTouchFinishUiGrantsTouchFinishGetResponse, error)
+
+	// GrantTouchStartUiGrantsTouchStartPostWithBodyWithResponse request with any body
+	GrantTouchStartUiGrantsTouchStartPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantTouchStartUiGrantsTouchStartPostResponse, error)
+
+	GrantTouchStartUiGrantsTouchStartPostWithFormdataBodyWithResponse(ctx context.Context, body GrantTouchStartUiGrantsTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*GrantTouchStartUiGrantsTouchStartPostResponse, error)
 
 	// RevokeUiGrantsKindGrantIdRevokePostWithResponse request
 	RevokeUiGrantsKindGrantIdRevokePostWithResponse(ctx context.Context, kind string, grantId openapi_types.UUID, reqEditors ...RequestEditorFn) (*RevokeUiGrantsKindGrantIdRevokePostResponse, error)
@@ -61510,6 +61804,29 @@ func (r GetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetResponse) StatusCod
 	return 0
 }
 
+type MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TouchLinkView
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -62377,6 +62694,29 @@ func (r DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse) Status() string 
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ConnectorListItem
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -64831,7 +65171,7 @@ func (r ListGrantsApiV1ServicePrincipalsGrantsGetResponse) StatusCode() int {
 type CreateGrantApiV1ServicePrincipalsGrantsPostResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON201      *ServiceGrantRead
+	JSON201      *ServiceGrantListResponse
 	JSON422      *HTTPValidationError
 }
 
@@ -65096,6 +65436,29 @@ func (r RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePo
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r RevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TouchLinkView
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -67630,13 +67993,13 @@ func (r UiAuthLoginUiAuthLoginGetResponse) StatusCode() int {
 	return 0
 }
 
-type UiAuthLogoutUiAuthLogoutGetResponse struct {
+type UiAuthLogoutPageUiAuthLogoutGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
 }
 
 // Status returns HTTPResponse.Status
-func (r UiAuthLogoutUiAuthLogoutGetResponse) Status() string {
+func (r UiAuthLogoutPageUiAuthLogoutGetResponse) Status() string {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.Status
 	}
@@ -67644,7 +68007,28 @@ func (r UiAuthLogoutUiAuthLogoutGetResponse) Status() string {
 }
 
 // StatusCode returns HTTPResponse.StatusCode
-func (r UiAuthLogoutUiAuthLogoutGetResponse) StatusCode() int {
+func (r UiAuthLogoutPageUiAuthLogoutGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type UiAuthLogoutUiAuthLogoutPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+}
+
+// Status returns HTTPResponse.Status
+func (r UiAuthLogoutUiAuthLogoutPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiAuthLogoutUiAuthLogoutPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -68814,7 +69198,6 @@ func (r UiConventionsListUiConventionsGetResponse) StatusCode() int {
 type UiConventionsCreateModalUiConventionsCreateGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
-	JSON422      *HTTPValidationError
 }
 
 // Status returns HTTPResponse.Status
@@ -69507,6 +69890,52 @@ func (r CreateUiGrantsCreatePostResponse) Status() string {
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r CreateUiGrantsCreatePostResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GrantTouchFinishUiGrantsTouchFinishGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *interface{}
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GrantTouchFinishUiGrantsTouchFinishGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GrantTouchFinishUiGrantsTouchFinishGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GrantTouchStartUiGrantsTouchStartPostResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *interface{}
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GrantTouchStartUiGrantsTouchStartPostResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GrantTouchStartUiGrantsTouchStartPostResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -72382,6 +72811,15 @@ func (c *ClientWithResponses) GetApprovalScriptPageApiV1ApprovalsRequestIdScript
 	return ParseGetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetResponse(rsp)
 }
 
+// MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostWithResponse request returning *MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse
+func (c *ClientWithResponses) MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostWithResponse(ctx context.Context, requestId openapi_types.UUID, params *MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse, error) {
+	rsp, err := c.MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPost(ctx, requestId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse(rsp)
+}
+
 // WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBodyWithResponse request with arbitrary body returning *WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostResponse
 func (c *ClientWithResponses) WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBodyWithResponse(ctx context.Context, requestId openapi_types.UUID, params *WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostResponse, error) {
 	rsp, err := c.WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithBody(ctx, requestId, params, contentType, body, reqEditors...)
@@ -72818,6 +73256,15 @@ func (c *ClientWithResponses) DeleteEndpointApiV1ConnectorsConnectorIdDeleteWith
 		return nil, err
 	}
 	return ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse(rsp)
+}
+
+// GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse request returning *GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse
+func (c *ClientWithResponses) GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error) {
+	rsp, err := c.GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx, connectorId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse(rsp)
 }
 
 // ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse request with arbitrary body returning *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse
@@ -74282,6 +74729,15 @@ func (c *ClientWithResponses) RevokeRunApprovalApiV1ServicePrincipalsRunApproval
 	return ParseRevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevokePostResponse(rsp)
 }
 
+// MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostWithResponse request returning *MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse
+func (c *ClientWithResponses) MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostWithResponse(ctx context.Context, runApprovalId openapi_types.UUID, params *MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostParams, reqEditors ...RequestEditorFn) (*MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse, error) {
+	rsp, err := c.MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPost(ctx, runApprovalId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseMakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse(rsp)
+}
+
 // ListAgentSessionsApiV1SessionsGetWithResponse request returning *ListAgentSessionsApiV1SessionsGetResponse
 func (c *ClientWithResponses) ListAgentSessionsApiV1SessionsGetWithResponse(ctx context.Context, params *ListAgentSessionsApiV1SessionsGetParams, reqEditors ...RequestEditorFn) (*ListAgentSessionsApiV1SessionsGetResponse, error) {
 	rsp, err := c.ListAgentSessionsApiV1SessionsGet(ctx, params, reqEditors...)
@@ -75507,8 +75963,8 @@ func (c *ClientWithResponses) ApprovalScriptPageUiApprovalsRequestIdScriptGetWit
 }
 
 // ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse request returning *ApprovalTouchUiApprovalsRequestIdTouchGetResponse
-func (c *ClientWithResponses) ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse(ctx context.Context, requestId openapi_types.UUID, reqEditors ...RequestEditorFn) (*ApprovalTouchUiApprovalsRequestIdTouchGetResponse, error) {
-	rsp, err := c.ApprovalTouchUiApprovalsRequestIdTouchGet(ctx, requestId, reqEditors...)
+func (c *ClientWithResponses) ApprovalTouchUiApprovalsRequestIdTouchGetWithResponse(ctx context.Context, requestId openapi_types.UUID, params *ApprovalTouchUiApprovalsRequestIdTouchGetParams, reqEditors ...RequestEditorFn) (*ApprovalTouchUiApprovalsRequestIdTouchGetResponse, error) {
+	rsp, err := c.ApprovalTouchUiApprovalsRequestIdTouchGet(ctx, requestId, params, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -75639,13 +76095,22 @@ func (c *ClientWithResponses) UiAuthLoginUiAuthLoginGetWithResponse(ctx context.
 	return ParseUiAuthLoginUiAuthLoginGetResponse(rsp)
 }
 
-// UiAuthLogoutUiAuthLogoutGetWithResponse request returning *UiAuthLogoutUiAuthLogoutGetResponse
-func (c *ClientWithResponses) UiAuthLogoutUiAuthLogoutGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAuthLogoutUiAuthLogoutGetResponse, error) {
-	rsp, err := c.UiAuthLogoutUiAuthLogoutGet(ctx, reqEditors...)
+// UiAuthLogoutPageUiAuthLogoutGetWithResponse request returning *UiAuthLogoutPageUiAuthLogoutGetResponse
+func (c *ClientWithResponses) UiAuthLogoutPageUiAuthLogoutGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAuthLogoutPageUiAuthLogoutGetResponse, error) {
+	rsp, err := c.UiAuthLogoutPageUiAuthLogoutGet(ctx, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
-	return ParseUiAuthLogoutUiAuthLogoutGetResponse(rsp)
+	return ParseUiAuthLogoutPageUiAuthLogoutGetResponse(rsp)
+}
+
+// UiAuthLogoutUiAuthLogoutPostWithResponse request returning *UiAuthLogoutUiAuthLogoutPostResponse
+func (c *ClientWithResponses) UiAuthLogoutUiAuthLogoutPostWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiAuthLogoutUiAuthLogoutPostResponse, error) {
+	rsp, err := c.UiAuthLogoutUiAuthLogoutPost(ctx, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiAuthLogoutUiAuthLogoutPostResponse(rsp)
 }
 
 // UiAutomationListUiAutomationGetWithResponse request returning *UiAutomationListUiAutomationGetResponse
@@ -76372,17 +76837,9 @@ func (c *ClientWithResponses) UiConventionsListUiConventionsGetWithResponse(ctx 
 	return ParseUiConventionsListUiConventionsGetResponse(rsp)
 }
 
-// UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse request with arbitrary body returning *UiConventionsCreateModalUiConventionsCreateGetResponse
-func (c *ClientWithResponses) UiConventionsCreateModalUiConventionsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error) {
-	rsp, err := c.UiConventionsCreateModalUiConventionsCreateGetWithBody(ctx, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsCreateModalUiConventionsCreateGetResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, body UiConventionsCreateModalUiConventionsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error) {
-	rsp, err := c.UiConventionsCreateModalUiConventionsCreateGet(ctx, body, reqEditors...)
+// UiConventionsCreateModalUiConventionsCreateGetWithResponse request returning *UiConventionsCreateModalUiConventionsCreateGetResponse
+func (c *ClientWithResponses) UiConventionsCreateModalUiConventionsCreateGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiConventionsCreateModalUiConventionsCreateGetResponse, error) {
+	rsp, err := c.UiConventionsCreateModalUiConventionsCreateGet(ctx, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -76423,17 +76880,9 @@ func (c *ClientWithResponses) UiConventionsPreviewUiConventionsPreviewPostWithFo
 	return ParseUiConventionsPreviewUiConventionsPreviewPostResponse(rsp)
 }
 
-// UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse request with arbitrary body returning *UiConventionsDeleteUiConventionsSlugDeleteResponse
-func (c *ClientWithResponses) UiConventionsDeleteUiConventionsSlugDeleteWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error) {
-	rsp, err := c.UiConventionsDeleteUiConventionsSlugDeleteWithBody(ctx, slug, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsDeleteUiConventionsSlugDeleteResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, body UiConventionsDeleteUiConventionsSlugDeleteJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error) {
-	rsp, err := c.UiConventionsDeleteUiConventionsSlugDelete(ctx, slug, body, reqEditors...)
+// UiConventionsDeleteUiConventionsSlugDeleteWithResponse request returning *UiConventionsDeleteUiConventionsSlugDeleteResponse
+func (c *ClientWithResponses) UiConventionsDeleteUiConventionsSlugDeleteWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteUiConventionsSlugDeleteResponse, error) {
+	rsp, err := c.UiConventionsDeleteUiConventionsSlugDelete(ctx, slug, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -76466,34 +76915,18 @@ func (c *ClientWithResponses) UiConventionsPatchUiConventionsSlugPatchWithFormda
 	return ParseUiConventionsPatchUiConventionsSlugPatchResponse(rsp)
 }
 
-// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse request with arbitrary body returning *UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse
-func (c *ClientWithResponses) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error) {
-	rsp, err := c.UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithBody(ctx, slug, contentType, body, reqEditors...)
+// UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse request returning *UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse
+func (c *ClientWithResponses) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error) {
+	rsp, err := c.UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx, slug, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseUiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConventionsDeleteConfirmUiConventionsSlugDeleteGetWithResponse(ctx context.Context, slug string, body UiConventionsDeleteConfirmUiConventionsSlugDeleteGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse, error) {
-	rsp, err := c.UiConventionsDeleteConfirmUiConventionsSlugDeleteGet(ctx, slug, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsDeleteConfirmUiConventionsSlugDeleteGetResponse(rsp)
-}
-
-// UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse request with arbitrary body returning *UiConventionsEditModalUiConventionsSlugEditGetResponse
-func (c *ClientWithResponses) UiConventionsEditModalUiConventionsSlugEditGetWithBodyWithResponse(ctx context.Context, slug string, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error) {
-	rsp, err := c.UiConventionsEditModalUiConventionsSlugEditGetWithBody(ctx, slug, contentType, body, reqEditors...)
-	if err != nil {
-		return nil, err
-	}
-	return ParseUiConventionsEditModalUiConventionsSlugEditGetResponse(rsp)
-}
-
-func (c *ClientWithResponses) UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, body UiConventionsEditModalUiConventionsSlugEditGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error) {
-	rsp, err := c.UiConventionsEditModalUiConventionsSlugEditGet(ctx, slug, body, reqEditors...)
+// UiConventionsEditModalUiConventionsSlugEditGetWithResponse request returning *UiConventionsEditModalUiConventionsSlugEditGetResponse
+func (c *ClientWithResponses) UiConventionsEditModalUiConventionsSlugEditGetWithResponse(ctx context.Context, slug string, reqEditors ...RequestEditorFn) (*UiConventionsEditModalUiConventionsSlugEditGetResponse, error) {
+	rsp, err := c.UiConventionsEditModalUiConventionsSlugEditGet(ctx, slug, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -76818,6 +77251,32 @@ func (c *ClientWithResponses) CreateUiGrantsCreatePostWithFormdataBodyWithRespon
 		return nil, err
 	}
 	return ParseCreateUiGrantsCreatePostResponse(rsp)
+}
+
+// GrantTouchFinishUiGrantsTouchFinishGetWithResponse request returning *GrantTouchFinishUiGrantsTouchFinishGetResponse
+func (c *ClientWithResponses) GrantTouchFinishUiGrantsTouchFinishGetWithResponse(ctx context.Context, params *GrantTouchFinishUiGrantsTouchFinishGetParams, reqEditors ...RequestEditorFn) (*GrantTouchFinishUiGrantsTouchFinishGetResponse, error) {
+	rsp, err := c.GrantTouchFinishUiGrantsTouchFinishGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGrantTouchFinishUiGrantsTouchFinishGetResponse(rsp)
+}
+
+// GrantTouchStartUiGrantsTouchStartPostWithBodyWithResponse request with arbitrary body returning *GrantTouchStartUiGrantsTouchStartPostResponse
+func (c *ClientWithResponses) GrantTouchStartUiGrantsTouchStartPostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*GrantTouchStartUiGrantsTouchStartPostResponse, error) {
+	rsp, err := c.GrantTouchStartUiGrantsTouchStartPostWithBody(ctx, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGrantTouchStartUiGrantsTouchStartPostResponse(rsp)
+}
+
+func (c *ClientWithResponses) GrantTouchStartUiGrantsTouchStartPostWithFormdataBodyWithResponse(ctx context.Context, body GrantTouchStartUiGrantsTouchStartPostFormdataRequestBody, reqEditors ...RequestEditorFn) (*GrantTouchStartUiGrantsTouchStartPostResponse, error) {
+	rsp, err := c.GrantTouchStartUiGrantsTouchStartPostWithFormdataBody(ctx, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGrantTouchStartUiGrantsTouchStartPostResponse(rsp)
 }
 
 // RevokeUiGrantsKindGrantIdRevokePostWithResponse request returning *RevokeUiGrantsKindGrantIdRevokePostResponse
@@ -79534,6 +79993,39 @@ func ParseGetApprovalScriptPageApiV1ApprovalsRequestIdScriptGetResponse(rsp *htt
 	return response, nil
 }
 
+// ParseMakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse parses an HTTP response from a MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostWithResponse call
+func ParseMakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse(rsp *http.Response) (*MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MakeApprovalTouchLinkApiV1ApprovalsRequestIdTouchLinkPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TouchLinkView
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParseWithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostResponse parses an HTTP response from a WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostWithResponse call
 func ParseWithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostResponse(rsp *http.Response) (*WithdrawApprovalRequestApiV1ApprovalsRequestIdWithdrawPostResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -80757,6 +81249,39 @@ func ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse(rsp *http.Respo
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse parses an HTTP response from a GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse call
+func ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse(rsp *http.Response) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ConnectorListItem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
@@ -84216,7 +84741,7 @@ func ParseCreateGrantApiV1ServicePrincipalsGrantsPostResponse(rsp *http.Response
 
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 201:
-		var dest ServiceGrantRead
+		var dest ServiceGrantListResponse
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -84566,6 +85091,39 @@ func ParseRevokeRunApprovalApiV1ServicePrincipalsRunApprovalsRunApprovalIdRevoke
 	switch {
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
 		var dest RunApprovalRead
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseMakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse parses an HTTP response from a MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostWithResponse call
+func ParseMakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse(rsp *http.Response) (*MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &MakeRunApprovalTouchLinkApiV1ServicePrincipalsRunApprovalsRunApprovalIdTouchLinkPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TouchLinkView
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
 			return nil, err
 		}
@@ -87809,15 +88367,31 @@ func ParseUiAuthLoginUiAuthLoginGetResponse(rsp *http.Response) (*UiAuthLoginUiA
 	return response, nil
 }
 
-// ParseUiAuthLogoutUiAuthLogoutGetResponse parses an HTTP response from a UiAuthLogoutUiAuthLogoutGetWithResponse call
-func ParseUiAuthLogoutUiAuthLogoutGetResponse(rsp *http.Response) (*UiAuthLogoutUiAuthLogoutGetResponse, error) {
+// ParseUiAuthLogoutPageUiAuthLogoutGetResponse parses an HTTP response from a UiAuthLogoutPageUiAuthLogoutGetWithResponse call
+func ParseUiAuthLogoutPageUiAuthLogoutGetResponse(rsp *http.Response) (*UiAuthLogoutPageUiAuthLogoutGetResponse, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
 	defer func() { _ = rsp.Body.Close() }()
 	if err != nil {
 		return nil, err
 	}
 
-	response := &UiAuthLogoutUiAuthLogoutGetResponse{
+	response := &UiAuthLogoutPageUiAuthLogoutGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseUiAuthLogoutUiAuthLogoutPostResponse parses an HTTP response from a UiAuthLogoutUiAuthLogoutPostWithResponse call
+func ParseUiAuthLogoutUiAuthLogoutPostResponse(rsp *http.Response) (*UiAuthLogoutUiAuthLogoutPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiAuthLogoutUiAuthLogoutPostResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
 	}
@@ -89212,16 +89786,6 @@ func ParseUiConventionsCreateModalUiConventionsCreateGetResponse(rsp *http.Respo
 		HTTPResponse: rsp,
 	}
 
-	switch {
-	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
-		var dest HTTPValidationError
-		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
-			return nil, err
-		}
-		response.JSON422 = &dest
-
-	}
-
 	return response, nil
 }
 
@@ -89990,6 +90554,72 @@ func ParseCreateUiGrantsCreatePostResponse(rsp *http.Response) (*CreateUiGrantsC
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGrantTouchFinishUiGrantsTouchFinishGetResponse parses an HTTP response from a GrantTouchFinishUiGrantsTouchFinishGetWithResponse call
+func ParseGrantTouchFinishUiGrantsTouchFinishGetResponse(rsp *http.Response) (*GrantTouchFinishUiGrantsTouchFinishGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GrantTouchFinishUiGrantsTouchFinishGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest interface{}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGrantTouchStartUiGrantsTouchStartPostResponse parses an HTTP response from a GrantTouchStartUiGrantsTouchStartPostWithResponse call
+func ParseGrantTouchStartUiGrantsTouchStartPostResponse(rsp *http.Response) (*GrantTouchStartUiGrantsTouchStartPostResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GrantTouchStartUiGrantsTouchStartPostResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest interface{}
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

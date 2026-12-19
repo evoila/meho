@@ -79,6 +79,7 @@ from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
 )
+from meho_backplane.operations.live_read_gate import ensure_live_read_allowed
 from meho_backplane.topology.history import (
     edge_snapshot,
     node_snapshot,
@@ -86,7 +87,6 @@ from meho_backplane.topology.history import (
     record_node_change,
 )
 from meho_backplane.topology.identity_mode import read_identity_mode, scope_for_discovered_node
-from meho_backplane.topology.refresh_read_scope import ensure_refresh_in_read_scope
 
 __all__ = ["RefreshResult", "refresh_target_topology"]
 
@@ -1026,6 +1026,7 @@ async def _write_audit(
         AuditLog(
             id=audit_id,
             event_class=AuditEventClass.OPERATION_EXECUTION,
+            audit_query=False,
             occurred_at=datetime.now(UTC),
             operator_sub=operator.sub,
             agent_session_id=resolve_audit_session_id(),
@@ -1352,11 +1353,12 @@ async def refresh_target_topology(
         coverage gap rather than a clean no-op (#2093).
 
     Raises:
-        RefreshReadScopeDeniedError: *operator* is a service login and
+        LiveReadDeniedError: *operator* is an agent whose grants do not
+            let it refresh *target* at once, or a service login and
             *target* is outside its read scope. MEHO checks this first,
             so the connector is not called.
     """
-    await ensure_refresh_in_read_scope(operator, target)
+    await ensure_live_read_allowed(operator, op_id=_REFRESH_OP_ID, target=target)
     started = time.perf_counter()
     target_id: uuid.UUID = target.id
     discovered_by = getattr(target, "product", "unknown")

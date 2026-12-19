@@ -89,18 +89,19 @@ from collections.abc import Callable, Mapping
 from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi import status as http_status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
-from meho_backplane.api.v1._approval_step_limit import CountedFirstRoute
+from meho_backplane.api.v1._approval_step_limit import CountedFirstRoute, limit_touch_link
 from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.approval_sign_in import (
     ApprovalAuth,
     approval_sign_in_auth,
     fresh_sign_in_required,
+    touch_required,
 )
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.auth.rbac import (
@@ -115,6 +116,8 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations._preview import (
+    BLAST_RADIUS_KEY,
+    blast_radius_hidden_for_agent,
     proposed_effect_for_agent,
     without_internal_effect_keys,
     without_person_only_effect_keys,
@@ -138,9 +141,11 @@ from meho_backplane.operations.approval_outcome_check import (
 from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown as outcome_unknown_of,
 )
+from meho_backplane.operations.approval_presence import start_touch, touch_link_page
 from meho_backplane.operations.approval_queue import (
     EXPIRED_REASON_MESSAGES,
     MAX_REASON_LENGTH,
+    TOUCH_RISK_LEVELS,
     ApprovalAskerBlockedError,
     ApprovalExpiredReason,
     ApprovalGroupForbiddenError,
@@ -151,6 +156,7 @@ from meho_backplane.operations.approval_queue import (
     ApprovalResultState,
     ApprovalRoleFloorError,
     ApprovalSignInTooOldError,
+    ApprovalTouchRequiredError,
     DelegatedDecisionForbiddenError,
     DelegatedReasonInvalidError,
     Delegation,
@@ -162,8 +168,10 @@ from meho_backplane.operations.approval_queue import (
     SelfApprovalForbiddenError,
     UnauthorizedApprovalError,
     WithdrawForbiddenError,
+    _is_overdue_pending,
     approval_expired_reason,
     approval_result_state,
+    approval_risk_level,
     approve_request,
     get_decision_delegation,
     get_request,
@@ -852,7 +860,9 @@ def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, 
     so the ``env`` values of ``linux.script.run`` and the ``run_commands``
     of ``k8s.apply`` stay out. Every other card
     is the stored one, without the person-only keys for a caller that is not
-    a person (:func:`without_person_only_effect_keys`). No caller reads the
+    a person (:func:`without_person_only_effect_keys`), and without its
+    ``blast_radius`` block while that caller may not read it
+    (:func:`blast_radius_hidden_for_agent`). No caller reads the
     internal keys (:func:`without_internal_effect_keys`). The view of the op
     and the parts that only a platform admin reads shape the card for its
     reader in one step
@@ -864,12 +874,24 @@ def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, 
     return shown
 
 
+def _without_blast_radius(effect: dict[str, Any]) -> dict[str, Any]:
+    """*effect* without its ``blast_radius`` block, at the top and in the preview."""
+    shown = {key: value for key, value in effect.items() if key != BLAST_RADIUS_KEY}
+    preview = shown.get("preview")
+    if isinstance(preview, dict) and BLAST_RADIUS_KEY in preview:
+        shown["preview"] = {key: value for key, value in preview.items() if key != BLAST_RADIUS_KEY}
+    return shown
+
+
 def _effect_for_kind(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
     """The ``proposed_effect`` of *row* for the kind of login *operator* is."""
     if _reads_whole_card(operator):
         return without_internal_effect_keys(row.proposed_effect)
     if row.op_id not in _PERSON_ONLY_REST_CARD_OPS and not has_effect_sentence(row.op_id):
-        return without_person_only_effect_keys(row.proposed_effect)
+        stored = without_person_only_effect_keys(row.proposed_effect)
+        if blast_radius_hidden_for_agent(row.op_id):
+            return _without_blast_radius(stored)
+        return stored
     shown = proposed_effect_for_agent(
         row.op_id,
         row.proposed_effect,
@@ -1129,6 +1151,10 @@ async def _capture_operator_decision(
         raise fresh_sign_in_required(
             reason="fresh_sign_in_required", max_age_seconds=exc.max_age_seconds
         ) from exc
+    except ApprovalTouchRequiredError as exc:
+        # APPROVAL_PRESENCE_TOUCH=required (#6216): a dangerous or destructive
+        # approve needs a passkey touch, which only the web console makes.
+        raise touch_required(message=str(exc), touch_url=exc.touch_url) from exc
     except DelegatedReasonInvalidError as exc:
         raise _delegated_reason_http_error(exc) from exc
     except DelegatedDecisionForbiddenError as exc:
@@ -1140,9 +1166,35 @@ async def _capture_operator_decision(
 # Routes
 # ---------------------------------------------------------------------------
 
+#: The most requests one list call returns, and the page size when the caller
+#: sends no ``limit``, so a single call can never read a tenant's whole
+#: approval history into memory.
+LIST_MAX_LIMIT = 500
 
-@router.get("", response_model=list[ApprovalRequestView])
+#: Response header set to ``true`` when more requests match than this page
+#: holds; the caller reads the next page with ``offset``.
+MORE_RESULTS_HEADER = "X-Meho-More-Results"
+
+
+@router.get(
+    "",
+    response_model=list[ApprovalRequestView],
+    responses={
+        200: {
+            "headers": {
+                MORE_RESULTS_HEADER: {
+                    "description": (
+                        "'true' when more requests match than this page holds; "
+                        "read the next page with offset. Absent on the last page."
+                    ),
+                    "schema": {"type": "string"},
+                }
+            }
+        }
+    },
+)
 async def list_approvals(
+    response: Response,
     status: str = Query(
         default="pending",
         description=(
@@ -1165,8 +1217,11 @@ async def list_approvals(
     limit: int | None = Query(
         default=None,
         ge=1,
-        le=500,
-        description="Return at most this many requests (1..500). Omit for no limit.",
+        le=LIST_MAX_LIMIT,
+        description=(
+            "Return at most this many requests (1..500). Omitted means 500. "
+            "When more match, the X-Meho-More-Results header is 'true'."
+        ),
     ),
     offset: int = Query(
         default=0,
@@ -1205,25 +1260,31 @@ async def list_approvals(
     oldest-first (``created_at ASC``, ties broken on ``id``) so a chain of
     requests under one change ticket reads in the order it was sent
     (#3596). ``limit`` / ``offset`` page through the result; no ``limit``
-    returns every match. ``?outcome_unknown=true`` lists the approved
+    returns the first 500 matches (the cap), and the
+    ``X-Meho-More-Results: true`` header says more requests match than the
+    page holds. ``?outcome_unknown=true`` lists the approved
     requests whose outcome MEHO does not know (#5026), the same list the
     console, the CLI and MCP show; ``status`` is then ignored.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.list",
         audit_op_class="read",
+        row_is_audit_query=False,
     )
+    # No limit means the cap, never every match.
+    page_limit = LIST_MAX_LIMIT if limit is None else limit
     if outcome_unknown:
         async with get_sessionmaker()() as session:
             unknown_rows = await list_outcome_unknown(
                 session,
                 tenant_id=operator.tenant_id,
                 work_ref=work_ref,
-                limit=limit,
+                limit=page_limit + 1,
                 offset=offset,
                 order=order,
             )
             policy = await load_approve_policy(operator.tenant_id, session)
+        unknown_rows = _cut_page(unknown_rows, page_limit, response)
         return [
             _view(r, right=approve_right(operator, r, policy=policy), operator=operator)
             for r in unknown_rows
@@ -1252,17 +1313,23 @@ async def list_approvals(
         if order == "oldest":
             stmt = stmt.order_by(ApprovalRequest.created_at.asc(), ApprovalRequest.id.asc())
         else:
-            stmt = stmt.order_by(ApprovalRequest.created_at.desc())
-        stmt = stmt.offset(offset)
-        if limit is not None:
-            stmt = stmt.limit(limit)
+            stmt = stmt.order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
+        # One row past the page tells whether more requests match.
+        stmt = stmt.offset(offset).limit(page_limit + 1)
         result = await session.execute(stmt)
-        rows = list(result.scalars().all())
+        rows = _cut_page(list(result.scalars().all()), page_limit, response)
         policy = await load_approve_policy(operator.tenant_id, session)
 
     return [
         _view(r, right=approve_right(operator, r, policy=policy), operator=operator) for r in rows
     ]
+
+
+def _cut_page(rows: list[ApprovalRequest], limit: int, response: Response) -> list[ApprovalRequest]:
+    """Return the first *limit* rows; flag the answer when more matched."""
+    if len(rows) > limit:
+        response.headers[MORE_RESULTS_HEADER] = "true"
+    return rows[:limit]
 
 
 @router.get("/{request_id}", response_model=ApprovalRequestView)
@@ -1297,7 +1364,11 @@ async def get_approval_request(
         # resolver never raises, so a resolution miss just omits the block.
         reviewer_context = _reviewer_context_view(await resolve_reviewer_context(session, row))
         if not _reads_whole_card(operator):
-            shown = without_switched_object_field(row.op_id, reviewer_context.blast_radius)
+            shown = (
+                None
+                if blast_radius_hidden_for_agent(row.op_id)
+                else without_switched_object_field(row.op_id, reviewer_context.blast_radius)
+            )
             reviewer_context = reviewer_context.model_copy(update={"blast_radius": shown})
         delegation = await get_decision_delegation(session, row)
         policy = await load_approve_policy(operator.tenant_id, session)
@@ -1393,6 +1464,7 @@ async def get_approval_result(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.result",
         audit_op_class="read",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     sessionmaker = get_sessionmaker()
@@ -1513,6 +1585,10 @@ async def _record_approval_decision(
         raise fresh_sign_in_required(
             reason="fresh_sign_in_required", max_age_seconds=exc.max_age_seconds
         ) from exc
+    except ApprovalTouchRequiredError as exc:
+        # APPROVAL_PRESENCE_TOUCH=required (#6216): a dangerous or destructive
+        # approve needs a passkey touch, which only the web console makes.
+        raise touch_required(message=str(exc), touch_url=exc.touch_url) from exc
     except DelegatedReasonInvalidError as exc:
         raise _delegated_reason_http_error(exc) from exc
     except DelegatedDecisionForbiddenError as exc:
@@ -1556,6 +1632,12 @@ async def approve_approval_request(
       answer carries
       ``WWW-Authenticate: Bearer error="insufficient_user_authentication"``
       with ``max_age`` (RFC 9470). The request stays pending.
+    * 401 — ``touch_required`` (``APPROVAL_PRESENCE_TOUCH=required``,
+      #6216): the request is ``dangerous`` or ``destructive`` and needs a
+      passkey touch, which only the web console makes. The body's
+      ``detail.touch_url`` is the console page of the touch; the challenge
+      has ``acr_values`` of the touch level and ``max_age=0``. The request
+      stays pending.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
       nor the ``approver`` capability, #3243), **or** the one approve rule
       does not let the approver's role approve the request at its level.
@@ -1571,6 +1653,7 @@ async def approve_approval_request(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.approve",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     request = await _record_approval_decision(
@@ -1658,6 +1741,7 @@ async def reject_approval_request(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.reject",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     sessionmaker = get_sessionmaker()
@@ -1739,6 +1823,7 @@ async def withdraw_approval_request(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.withdraw",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     sessionmaker = get_sessionmaker()
@@ -1804,6 +1889,7 @@ async def mark_approval_outcome_checked(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.outcome_check",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     try:
@@ -1838,6 +1924,123 @@ async def mark_approval_outcome_checked(
             operator, request, policy=await load_approve_policy(operator.tenant_id)
         ),
         operator=operator,
+    )
+
+
+class TouchLinkView(BaseModel):
+    """Response for ``…/touch-link`` (#6217): where and how the person makes the passkey touch."""
+
+    model_config = ConfigDict(frozen=True)
+
+    touch_url: str = Field(
+        description=(
+            "The path of the console page of the touch, on the same server. "
+            "The person opens it in a browser with a console session."
+        ),
+    )
+    match_code: str = Field(
+        description="The 6 characters the console page shows next to the touch button.",
+    )
+    expires_in_seconds: int = Field(
+        description="How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS).",
+    )
+
+
+@router.post(
+    "/{request_id}/touch-link",
+    response_model=TouchLinkView,
+    dependencies=[_require_human],
+)
+async def make_approval_touch_link(
+    request_id: Annotated[uuid.UUID, Path()],
+    operator: Operator = _require_approvals_access,
+) -> TouchLinkView:
+    """The console link of the passkey touch of one request (#6217).
+
+    With ``APPROVAL_PRESENCE_TOUCH=required`` a ``dangerous`` or
+    ``destructive`` request is approved only with a passkey touch in the
+    web console (#6216). The command line calls this route and shows the
+    link, its match code and a QR code, so the person can make the touch on
+    any device, a phone for example. The touch link approves nothing: the
+    person opens it, checks that the match code is the same, and touches.
+
+    MEHO makes the touch challenge row here (channel ``cli_link``), so the
+    match code on the command line is the code the console page shows. No
+    passkey prompt starts until the person opens the link and clicks
+    "Touch to approve". Only that person can use the row, in this tenant,
+    until it ends.
+
+    HTTP status codes:
+
+    * 200 — the link, the match code and how long the link can be used.
+    * 403 — not a person (an agent or a service login), a role that may
+      not decide approvals, or the approve rule does not let this person
+      approve the request (``detail`` is ``may_not_approve``).
+    * 404 — request not found (or belongs to another tenant).
+    * 409 — ``touch_not_required`` when the setting is not ``required`` or
+      the request is ``safe`` or ``caution``: approve it as before. Or
+      ``approval_request_already_<status>`` when it no longer waits, or
+      ``approval_request_expired`` when its deadline has passed.
+    * 429 — the person made too many touch links and started touches in a
+      short time (``APPROVAL_TOUCH_START_LIMIT``, counted per person and
+      tenant). ``Retry-After`` says how many seconds to wait. No link is
+      made.
+    * 503 — MEHO could not count the link, so it made none.
+    """
+    structlog.contextvars.bind_contextvars(
+        audit_op_id="approval.touch_link",
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_approval_request_id=str(request_id),
+    )
+    settings = get_settings()
+    async with get_sessionmaker()() as session:
+        try:
+            row = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND, detail="approval_request_not_found"
+            ) from exc
+        if row.status != ApprovalRequestStatus.PENDING.value:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail=f"approval_request_already_{row.status}",
+            )
+        if _is_overdue_pending(row):
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT, detail="approval_request_expired"
+            )
+        if (
+            settings.approval_presence_touch != "required"
+            or approval_risk_level(row) not in TOUCH_RISK_LEVELS
+        ):
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT, detail="touch_not_required"
+            )
+        policy = await load_approve_policy(operator.tenant_id, session)
+        if not approve_right(operator, row, policy=policy).may_approve:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN, detail="may_not_approve"
+            )
+        await limit_touch_link(operator)
+        try:
+            challenge = await start_touch(
+                session,
+                operator=operator,
+                request_ids=[request_id],
+                channel="cli_link",
+                session_kind="cli",
+            )
+        except ApprovalRequestAlreadyDecidedError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail=f"approval_request_already_{exc.status}",
+            ) from exc
+        await session.commit()
+    return TouchLinkView(
+        touch_url=touch_link_page(request_id, challenge.id),
+        match_code=challenge.match_code,
+        expires_in_seconds=settings.approval_presence_touch_valid_seconds,
     )
 
 
@@ -1913,6 +2116,7 @@ async def rerun_approval_request(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.rerun",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     try:
@@ -2155,7 +2359,10 @@ async def decide_approval_request(
     ``approval_sign_in_required`` with
     ``WWW-Authenticate: Bearer error="insufficient_user_authentication"``
     and ``max_age`` (RFC 9470), and the request stays pending. A rejection
-    needs no approval sign-in.
+    needs no approval sign-in. With ``APPROVAL_PRESENCE_TOUCH=required`` an
+    approval of a ``dangerous`` or ``destructive`` request answers 401
+    ``touch_required`` with the console link of the passkey touch, as
+    ``/approve`` does (#6216).
 
     With ``async: true`` an approval answers at once (#5110): the decision
     is saved and audited as above, the operation starts in the background
@@ -2169,6 +2376,7 @@ async def decide_approval_request(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.decide",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     decision = body.decision.strip().lower()

@@ -271,6 +271,10 @@ NOT_REACHED: Final[Mapping[ReadKey, str]] = {
     ): "it reads MEHO's own operation rows and stored policy, no HTTP",
     ("spaces-records-1.x", "spaces.drift"): "it reads MEHO's own space records, no HTTP",
     ("spaces-records-1.x", "spaces.overview"): "it reads MEHO's own space records, no HTTP",
+    ("targets-registry-1.x", "targets.probe"): (
+        "it loads the named target from MEHO's own table, and the test target is never "
+        "stored; on a stored target it sends only the product check of that target's connector"
+    ),
 }
 
 #: (read, connector, operation it calls that is declared a change) -> why the read
@@ -702,7 +706,7 @@ NET_PROBE_ALLOWLIST: Final[str] = (
 )
 
 
-def _fake_google_login(_self: GcloudConnector, _target: object) -> tuple[str, object]:
+def _fake_google_login(_self: GcloudConnector, _sa: str) -> tuple[str, object]:
     return "fake-token", SimpleNamespace(token="fake-token", valid=True, expired=False)
 
 
@@ -713,6 +717,8 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("MEHO_NETDIAG_PROBE_ALLOWLIST", NET_PROBE_ALLOWLIST)
+    gcloud_sa = TARGET_SETTINGS["gcloud-rest"]["extras"]["gcp_impersonate_sa"]
+    monkeypatch.setenv("GCLOUD_IMPERSONATION_BY_TENANT", f"{_TENANT_ID}={gcloud_sa}")
     # The Google login runs google-auth over ``requests``, not ``httpx``.
     monkeypatch.setattr(GcloudConnector, "_fetch_token_sync", _fake_google_login)
     monkeypatch.setitem(credential_backend.CREDENTIAL_BACKEND_REGISTRY, "fake", _FakeSecretStore())

@@ -499,6 +499,7 @@ meho approvals approve <id> [<id>...] | --filter-work-ref REF --in-order [flags]
 - `--filter-work-ref` — with --in-order: the change ticket whose pending requests to approve, oldest first
 - `--in-order` — approve every pending request of --filter-work-ref oldest first; stop at the first failure
 - `--json` — emit raw JSON response instead of summary
+- `--no-wait` — for a request that needs a passkey touch: print the touch link and exit, do not wait (one id only)
 - `--reason` — optional rationale for the approval; the command help explains the Instructed-by: layout
 - `--wait` — wait until the approved operation has ended, then print how it ended (asks again every few seconds)
 
@@ -513,7 +514,7 @@ meho approvals list [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--filter-work-ref` — filter by ticket id (whole id; white space at the ends is ignored)
 - `--json` — emit raw JSON array instead of the human table
-- `--limit` — max requests to return (1..500; no limit when omitted)
+- `--limit` — max requests to return (1..500; 500 when omitted)
 - `--offset` — skip this many requests first (default 0)
 - `--order` — sort order: oldest or newest (default: newest; oldest when --filter-work-ref is set)
 - `--outcome-unknown` — list approved changes whose outcome MEHO does not know, for you to check
@@ -574,6 +575,7 @@ meho approvals runs approve <run-approval-id> [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--confirm` — approve without showing the list and asking
 - `--json` — emit raw RunApprovalRead JSON
+- `--no-wait` — with a passkey touch: print the touch link and exit
 
 #### `meho approvals runs list`
 
@@ -5157,13 +5159,11 @@ meho service-principals grants create [flags]
 - `--backplane` — backplane URL (defaults to the URL from `meho login`)
 - `--connector-id` — exact connector id; globs are refused (required)
 - `--expires` — optional ISO 8601 UTC expiry
-- `--json` — emit raw ServiceGrantRead JSON
+- `--json` — emit raw ServiceGrantListResponse JSON
 - `--op-id` — exact operation id; globs are refused. MEHO makes no grant for a delete operation; the server decides (required)
 - `--principal` — JWT sub of the service principal (required)
 - `--reason` — operator justification for this standing grant (required)
-- `--target` — target UUID (optional; targetless is not a wildcard)
-- `--target-name-pattern` — explicit fnmatch target-name selector (optional)
-- `--target-product` — exact target-product selector (optional)
+- `--target` — target UUID; repeat the flag or separate with commas to name more targets. MEHO makes one grant per target. Leave it out for an op that has no target (optional; no wildcard)
 
 #### `meho service-principals grants list`
 

@@ -221,6 +221,24 @@ so does every person's call of these operations, with a token or in the
 web interface. The console graph pages do not call these operations; they
 call the topology services directly (see below).
 
+**A write that cannot succeed does not wait.** Before a call of
+`topology.delete_node`, `topology.unannotate`, `topology.annotate` or
+`topology.bulk_import` waits for approval, the operation runs the same
+read-only guard its handler runs (`connectors/topology/ops_checks.py`,
+turned on with `register_park_check`). A malformed id, a node or edge that
+is missing in the caller's tenant (a row of another tenant counts as
+missing), a probe-owned node, a node with live edges, an unknown endpoint
+and a bad bulk row are refused at once. The answer is the same
+`connector_error` the approved run would give (the MCP tools answer
+-32602 with the same text), no approval request is made, and one `denied`
+audit row is written. The checks read MEHO's database only and change
+nothing; `preview_operation` gives the same answer. `topology.create_node`
+has no check: it takes no id and makes a missing node
+(`tests/test_topology_writes_checked_before_wait.py`). The bulk check
+(`validate_bulk_import_rows`) checks only the kind and both endpoints of
+each row; it reads no edge, and it looks up each `(name, kind)` endpoint
+once per batch.
+
 `topology.delete_node` carries `hard_to_undo: deletes`. A node made again
 with the same kind and name gets a new id, and the edges of the old node do
 not come back (`tests/test_topology_delete_node_hard_to_undo.py`). Since release
@@ -258,9 +276,15 @@ the login is a person (`ensure_human_principal` in `auth/rbac.py`). So:
 - A service login with a read scope (see `service-principal-grants.md`)
   refreshes only the targets inside that scope. For any other target the
   REST route and the console route `POST /ui/topology/refresh/{target_name}`
-  answer 403 `read_scope_denied`. `refresh_target_topology` runs this check
-  first (`ensure_refresh_in_read_scope` in `topology/refresh_read_scope.py`),
-  so MEHO does not call the connector and does not change the graph.
+  answer 403 `read_scope_denied`. An agent needs a grant that lets it run
+  `topology.refresh` on the target at once; else it gets 403
+  `agent_no_grant` or `agent_grant_denied` (a `needs-approval` grant
+  refuses too: a refresh cannot wait for approval). In a hosted agent run
+  that a person started, the run's agent needs that grant. A revoked agent
+  login, or a runner login, gets 403 `policy_denied`. `refresh_target_topology`
+  runs these checks first (`ensure_live_read_allowed` in
+  `operations/live_read_gate.py`), so MEHO does not call the connector and
+  does not change the graph.
 
 **The console graph writes are for people too.** The console pages call
 the topology services as plain functions, so the REST gate does not run
@@ -379,7 +403,7 @@ the place to record where a name is unique, and changes no writer.
 - **Columns.** `graph_node.source_scope` (nullable text) and
   `graph_node.source_scope_provenance` (nullable text: what set the
   scope; the backfill writes `migration:0108`).
-- **Vocabulary** (`SOURCE_SCOPE_PATTERN` in `db/models.py`):
+- **Vocabulary** (`SOURCE_SCOPE_PATTERN` in `db/models/topology.py`):
   - `global` — the name means the same thing for the whole tenant.
   - `target:<uuid>` — the name is unique only inside one target
     (`targets.id`).
@@ -553,7 +577,7 @@ the `0111` downgrade refuses too (as does `0108`'s, on `target:` /
 `legacy:` values).
 
 **Schema after the cut-over** differs from the ORM declaration in
-`db/models.py`, which still declares the pre-cut-over shape (old unique
+`db/models/`, which still declares the pre-cut-over shape (old unique
 key, nullable `source_scope`). Fresh installs and the test database
 start `legacy`, so the ORM matches them. A later migration can require
 `scoped` and update the model.
@@ -1424,12 +1448,32 @@ reference it.
 
 ### Bulk import composition
 
-`bulk_import_edges` (G9.2-T8 #600) calls `annotate_edge_in_txn` once
-per row inside a shared `session.begin()` block — every per-row
-history emission lands inside the same batch transaction and rolls
-back atomically with the batch. No additional wiring was needed for
-G9.3-T2: the hook is on the call path the bulk importer already
-uses.
+`bulk_import_edges` (G9.2-T8 #600) annotates every row inside a
+shared `session.begin()` block — every per-row history row lands
+inside the same batch transaction and rolls back atomically with the
+batch. Each row writes what `annotate_edge_in_txn` writes: both call
+`record_annotate` and the same §6 marker helpers (`_stamp_superseded`,
+`_stamp_conflicts`).
+
+The batch does not run one annotate per row against the database.
+Each pass reads the endpoint nodes (`resolve_nodes`, one `IN` query
+per 500 names) and the edges the rows read or mark into memory
+(`_BatchGraph`). Those edges leave a `from` node of the batch and
+either go to a `to` node of the batch or are auto edges of a kind the
+batch writes, so a busy node's other edges are not loaded. The two
+kinds are read in separate queries, and every `IN` list (`from` ids,
+`to` ids, kinds) holds at most 500 values (`_IDS_PER_QUERY`). An auto
+edge to a `to` node matches both and is added once. An edge a row adds
+goes into that set so later rows see it. An auto edge that an earlier
+row made curated is never superseded by a later row, as in the
+single-edge annotate. Both reads use `populate_existing`: the apply pass sees what
+another writer changed after the validation pass, not the copy the
+session kept. The apply pass writes the edges and audit rows in one
+flush and the history rows in one `insert` (`edge_change_values`):
+`graph_edge_history` has a database-made key, so rows added one by one
+would be inserted one statement each. A batch runs a fixed number of
+statements, whatever its size (8 for 120 rows on SQLite, where it was
+1,640).
 
 ## Timeline query (read half — G9.3-T5 #861)
 
@@ -1688,7 +1732,11 @@ row.
 graph-level **net delta** between two timestamps -- the heavy temporal
 query that surfaces what changed between `ts1` (exclusive) and `ts2`
 (inclusive). Each entry folds one resource's in-window history rows
-into one of `created` / `updated` / `removed`:
+into one of `created` / `updated` / `removed`. The fold itself, and the
+one-line timeline summaries, live in `topology/_query_helpers.py`:
+plain functions that read no settings and open no session. `query.py`
+imports every one of them back under the same name.
+
 
 * First in-window row is `created` AND last is not `removed` ->
   `created`.
@@ -1918,6 +1966,11 @@ shell loop.
 
 **Service entry point (async, write half):**
 
+- `validate_bulk_import_rows(session, tenant_id, rows) -> None` — raises
+  the `BulkImportValidationError` pass 1 would raise (bad kind, missing
+  or ambiguous endpoint), without the edge reads. Each `(name, kind)`
+  endpoint is looked up once per batch. The `topology.bulk_import` check
+  before approval uses it.
 - `bulk_import_edges(session, operator, rows, *, dry_run=False) -> BulkImportResult`
   — runs a two-pass batch annotation. Pass 1 (validation) resolves
   every row's endpoints + kind inside one `session.begin()` block;

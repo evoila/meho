@@ -101,6 +101,32 @@ Examples in current use:
   registers` — see
   `docs/codebase/spec-ingestion.md`, "Which connector class ingested
   operations run on")
+- `unknown_version_label` (`call_operation` and `preview_operation`: a
+  stored ingested op whose version label, or stored catalog version,
+  belongs to none of its product's catalog versions. An older release
+  stored it; MEHO cannot tell which safety rules hold for it. Refused at
+  the same places as `ingested_ops_not_accepted`, with the same audit row;
+  nothing reaches the vendor. Message: `unknown_version_label: this
+  operation was imported under the version label '<label>', and MEHO has
+  safety rules for product '<product>' under the versions <versions> only.
+  ... Import the API file under a label that starts with one of these
+  versions`; when the catalog has no row of the product left, it says
+  `under no version any more` in place of the versions — see `docs/codebase/spec-ingestion.md`, "Rules version of an
+  import label")
+- `rules_not_applied` (`call_operation` and `preview_operation`: a stored
+  ingested op under a label more exact than its catalog version, for
+  example `9.0.2` for `9.0`, stored before MEHO kept the rules version.
+  The catalog's rules did not run on it. Refused like
+  `unknown_version_label` until the API file is imported again under the
+  same label. Message: `rules_not_applied: this operation was imported
+  under the label '<label>' before MEHO kept the catalog version whose
+  safety rules an import uses, ... It does not run until the API file is
+  imported again under the same label`. A row whose stored catalog
+  version is not the one today's catalog gives its label, because the
+  catalog took a more exact row after the import, gets the same code:
+  `rules_not_applied: this operation was imported under the label
+  '<label>' with the safety rules of version '<stored>', and MEHO now has
+  safety rules of version '<today>' for this label. ...`)
 - `target_connector_mismatch` (`call_operation` and `preview_operation`:
   a typed or multi-step operation whose handler is a method of one
   connector class, called on a target whose connector does not have that
@@ -313,6 +339,19 @@ secrecy bound — a credential inside the first 256 chars used to ride
 the envelope verbatim. Redaction runs first so a secret straddling
 the cap boundary cannot survive truncation as a cleartext fragment
 the patterns no longer match. See `docs/codebase/redaction.md`.
+
+**A connector never builds an error text from a raw answer body.** A body
+can hold a secret: a broken JSON answer to a token call can hold the
+token. So the text of an error a built-in connector raises says the status
+and the size of the body, or reads one named field such as the vendor's
+`message`. The vendor's text may go only in `upstream_message=` (for
+example on a `ConnectorUpstreamError`), which the dispatcher cleans as
+above. `tests/cross/test_connector_error_secret_hiding.py` reads every
+built-in connector module and fails on an error text that reads `.text`,
+`.content`, `.json()` or `.read()` of an answer. It also dispatches the
+errors of each failure path (HTTP 401, 403, 422, 500, a broken body, SSH
+output, an SQL connection string, the Kubernetes API) with a made-up
+secret, and checks the answer, the audit row and the log lines.
 
 **A refused input names the field and the kind of error, never the input.**
 One module builds every refusal of an input: `input_refusal.py`.

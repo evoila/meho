@@ -25,13 +25,19 @@ Route inventory
   the row and the agent's live grants
   (:class:`~meho_backplane.agents.schemas.AgentDefinitionSaved`) with
   HTTP 201; 409 on a duplicate ``(tenant, name)``. Role:
-  ``tenant_admin``.
+  ``tenant_admin``, person only.
 * ``PATCH /api/v1/agents/{name}`` -- partial update. Body:
   :class:`~meho_backplane.agents.schemas.AgentDefinitionUpdate`. Returns
   the updated row and the agent's live grants; 404 when absent. Role:
-  ``tenant_admin``.
+  ``tenant_admin``, person only.
 * ``DELETE /api/v1/agents/{name}`` -- delete a definition. Returns 204;
-  404 when absent / cross-tenant. Role: ``tenant_admin``.
+  404 when absent / cross-tenant. Role: ``tenant_admin``, person only.
+
+The three writes are for a person only: an agent, service or runner
+login gets 403 ``human_principal_required``, even with ``tenant_admin``
+and even without ``starting_grants``. A definition names the agent login
+a run uses, so a machine login could otherwise point a definition at a
+sibling agent and run with that agent's grants.
 
 Tenant scoping
 --------------
@@ -67,7 +73,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.agents.grant_sets import (
-    PERSON_ONLY_REMEDIATION,
+    AGENT_SETUP_PERSON_ONLY,
     StartingGrantsError,
     audit_fields,
     writes_rows,
@@ -86,6 +92,7 @@ from meho_backplane.agents.service import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
+from meho_backplane.operations.grant_touch import refuse_grant_change_without_touch
 
 __all__ = ["router"]
 
@@ -144,6 +151,7 @@ async def list_agents(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_AGENT_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = AgentDefinitionService()
     agents = await service.list_(operator.tenant_id, limit=limit, offset=offset)
@@ -164,6 +172,7 @@ async def show_agent(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_AGENT_OP_IDS["show"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = AgentDefinitionService()
     entry = await service.get(operator.tenant_id, name)
@@ -194,19 +203,22 @@ async def create_agent(
     (while the agent has no grant) or an unknown target name returns 422
     and writes nothing. A pick only adds grants and never takes one away;
     to narrow an agent that already has a wider grant, revoke that grant
-    (``meho agent grant revoke``). A pick that adds grants is for a
-    person only, the same rule as the grant routes: an agent, service or
-    runner login gets 403 ``human_principal_required``.
+    (``meho agent grant revoke``). An agent, service or runner login
+    gets 403 ``human_principal_required``, with or without a pick. With
+    ``APPROVAL_PRESENCE_TOUCH=required`` such a pick gets 401
+    ``touch_required`` and nothing is written (``set='none'`` works).
     The answer lists the live grants of the agent in ``live_grants``.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_AGENT_OP_IDS["create"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=body.name,
         **audit_fields(body.starting_grants, agent=body.identity_ref),
     )
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
     if writes_rows(body.starting_grants):
-        ensure_human_principal(operator, remediation=PERSON_ONLY_REMEDIATION)
+        refuse_grant_change_without_touch()
     service = AgentDefinitionService()
     try:
         entry = await service.create(
@@ -252,20 +264,23 @@ async def edit_agent(
     that names an agent with no grant needs ``starting_grants``, the same
     rules and errors as a create (#6389). A pick only adds grants and
     never takes one away; to narrow an agent that already has a wider
-    grant, revoke that grant (``meho agent grant revoke``).
+    grant, revoke that grant (``meho agent grant revoke``). An agent,
+    service or runner login gets 403 ``human_principal_required``.
     The answer lists the live grants of the agent in ``live_grants``.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_AGENT_OP_IDS["edit"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=name,
     )
     if body.identity_ref is not None:
         structlog.contextvars.bind_contextvars(
             **audit_fields(body.starting_grants, agent=body.identity_ref)
         )
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
     if writes_rows(body.starting_grants):
-        ensure_human_principal(operator, remediation=PERSON_ONLY_REMEDIATION)
+        refuse_grant_change_without_touch()
     service = AgentDefinitionService()
     try:
         entry = await service.update(operator.tenant_id, name, body, updated_by_sub=operator.sub)
@@ -300,13 +315,16 @@ async def delete_agent(
 
     ``tenant_admin`` only. A cross-tenant / absent name returns 404
     ``agent_not_found`` -- never 403, so the existence of a definition
-    is not leaked across the tenant boundary.
+    is not leaked across the tenant boundary. An agent, service or
+    runner login gets 403 ``human_principal_required``.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_AGENT_OP_IDS["delete"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=name,
     )
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
     service = AgentDefinitionService()
     deleted = await service.delete(operator.tenant_id, name)
     if not deleted:

@@ -253,15 +253,11 @@ def _readers_agent() -> Operator:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("door", ["rest", "mcp"])
-async def test_the_call_routes_refuse_a_reader_before_the_gate(
+async def test_the_call_routes_let_a_readers_agent_run_a_safe_read(
     stored_policy: uuid.UUID,  # noqa: F811
     door: str,
 ) -> None:
-    """REST and MCP ``call_operation`` need the Operator role: a Reader gets no answer of the gate.
-
-    So the Reader cells below ask through the call that a hosted agent run
-    and the web console make.
-    """
+    """REST and MCP ``call_operation`` take every role; the gate runs a Reader's ``safe`` read."""
     op_id = _op_id("safe")
     async with service_client() as client:
         ac, key = client
@@ -269,7 +265,8 @@ async def test_the_call_routes_refuse_a_reader_before_the_gate(
         headers = {"Authorization": f"Bearer {token}"}
         if door == "rest":
             response = await ac.post("/api/v1/operations/call", json=_body(op_id), headers=headers)
-            assert response.status_code == 403, response.text
+            assert response.status_code == 200, response.text
+            assert response.json()["status"] == "ok", response.text
         else:
             call = {"name": "call_operation", "arguments": _body(op_id)}
             response = await ac.post(
@@ -277,8 +274,9 @@ async def test_the_call_routes_refuse_a_reader_before_the_gate(
                 json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
                 headers=headers,
             )
-            assert "requires a higher role" in response.json()["error"]["message"]
-    assert await _rows(op_id) == []
+            content = response.json()["result"]["structuredContent"]
+            assert content["status"] == "ok", content
+    assert len(await _rows(op_id)) == 1
 
 
 @pytest.mark.asyncio
@@ -480,18 +478,19 @@ async def test_a_grant_that_names_a_high_risk_target_is_refused(
     async with service_client() as client:
         ac, key = client
         headers = {"Authorization": f"Bearer {_token(key, 'personal_agent', 'Admin')}"}
+        # Each target of the list is checked by itself: the high-risk one refuses the list.
         refused = await ac.post(
-            path, json=_grant_body(target_id=str(stored_policy)), headers=headers
+            path, json=_grant_body(target_ids=[str(other), str(stored_policy)]), headers=headers
         )
         assert refused.status_code == 422, refused.text
         assert "destructive on this target" in refused.json()["detail"]
         unknown = await ac.post(
-            path, json=_grant_body(target_id=str(uuid.uuid4())), headers=headers
+            path, json=_grant_body(target_ids=[str(uuid.uuid4())]), headers=headers
         )
         assert unknown.status_code == 422, unknown.text
         assert "was not found in this tenant" in unknown.json()["detail"]
         # The control: the same grant for a target without the mark is made.
-        made = await ac.post(path, json=_grant_body(target_id=str(other)), headers=headers)
+        made = await ac.post(path, json=_grant_body(target_ids=[str(other)]), headers=headers)
         assert made.status_code == 201, made.text
     async with get_sessionmaker()() as session:
         grants = (await session.scalars(select(ServicePrincipalGrant))).all()
@@ -826,7 +825,7 @@ async def test_a_hosted_run_of_a_person_below_the_role_is_refused_a_safe_read() 
     with actor_delegation("agent:hosted"):
         called = await call_operation(_caller("personal_agent", "Operator"), _PREVIEW_BODY)
     assert called["status"] == "denied", called
-    assert "needs the tenant_admin role" in str(called["error"])
+    assert "needs the Admin role" in str(called["error"])
 
 
 @pytest.mark.asyncio

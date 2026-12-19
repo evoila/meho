@@ -310,6 +310,9 @@ visible: the CLI does not check capabilities itself
   the `tenant_admin` role. They do not check the `meho-docs:<key>`
   entitlement. A caller below `tenant_admin` gets a 403. A key that does
   not exist gets a 404 (not for `create`).
+- These six writes also need a person login, on REST, MCP and the
+  console: an agent, service or runner login gets 403
+  `human_principal_required`, even with `tenant_admin`.
 - A global (not tenant-owned) collection has more rules. `probe`,
   `enable`, `disable`, and `update` answer 403 unless the caller is a
   platform admin. `delete` always answers 403 for a global collection.
@@ -671,7 +674,7 @@ explicitly out of scope per #1920).
 
 - SQLAlchemy 2.0 typed ORM (`Mapped[...]` / `mapped_column`), the
   `_PORTABLE_JSON` / `_PORTABLE_ARRAY` dialect-portable column aliases
-  in `db/models.py`, and the partial-unique-index `postgresql_where` /
+  in `db/models/`, and the partial-unique-index `postgresql_where` /
   `sqlite_where` pair.
 - Pydantic v2 frozen models (`ConfigDict(frozen=True)`).
 - Alembic migration `0037_create_doc_collections` (`down_revision =
@@ -724,7 +727,7 @@ explicitly out of scope per #1920).
 ## References
 
 - Mirror: `Target` ORM and `OperationGroup` global+tenant +
-  `review_status` in `backend/src/meho_backplane/db/models.py`;
+  `review_status` in `backend/src/meho_backplane/db/models/`;
   `targets/{schemas,resolver,__init__}.py`.
 - Migration precedent: `0004_create_targets_and_audit_target_id.py`
   (dialect-portable create_table) and `0005_create_endpoint_descriptor.py`

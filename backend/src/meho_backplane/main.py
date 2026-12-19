@@ -94,6 +94,9 @@ from meho_backplane.api.v1.checks_dashboard_files import (
 from meho_backplane.api.v1.checks_dashboards import (
     router as api_v1_checks_dashboards_router,
 )
+from meho_backplane.api.v1.connector_detail import (
+    router as api_v1_connector_detail_router,
+)
 from meho_backplane.api.v1.connector_tenant_settings import (
     router as api_v1_connector_tenant_settings_router,
 )
@@ -1374,6 +1377,9 @@ app.include_router(api_v1_policy_classification_router)
 app.include_router(api_v1_connector_classification_router)
 # #5029 -- each tenant turns built-in operations on or off for itself.
 app.include_router(api_v1_connector_tenant_settings_router)
+# One connector by id. After every other /api/v1/connectors router, so its
+# path parameter never takes a fixed path such as /operation-overrides.
+app.include_router(api_v1_connector_detail_router)
 # G4.1-T2 (#416) -- knowledge-base REST surface at /api/v1/kb*.
 # Five routes (GET / GET /{slug} / POST / DELETE /{slug} / POST /ingest)
 # that expose the T1 :class:`KbService` to operators + agents. Tenant-
@@ -1870,10 +1876,11 @@ async def metrics() -> Response:
     the legacy ``text/plain; version=0.0.4`` format that every
     Prometheus scraper understands.
 
-    Guarded by :func:`~meho_backplane.metrics_access.verify_metrics_access`
-    (#3499): open by default, but when ``METRICS_AUTH_TOKEN`` is set the
-    caller must present a matching bearer token or the request is refused
-    401 before any registry content is rendered.
+    Guarded by :func:`~meho_backplane.metrics_access.verify_metrics_access`:
+    the caller must present the ``METRICS_AUTH_TOKEN`` bearer
+    token or the request is refused 401 before any registry content is
+    rendered. With no token set it is refused too, unless
+    ``METRICS_ALLOW_UNAUTHENTICATED`` is on.
     """
     body, content_type = render_metrics()
     return Response(content=body, media_type=content_type)

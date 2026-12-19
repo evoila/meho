@@ -54,6 +54,7 @@ from meho_backplane.operations.approval_queue import (
     pending_chain_positions,
     result_state_of_envelope,
 )
+from meho_backplane.operations.approved_reveal import runs_when_called_again
 from meho_backplane.operations.grant_approval import is_rights_change, platform_admin_reason
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
 from meho_backplane.operations.platform_admin_card import card_for_reader
@@ -256,6 +257,10 @@ def project_request_to_view(
     values of the answer. Approving runs nothing: the operation runs once,
     when the requester gets the values.
 
+    ``calls_again`` is ``True`` when the answer of the operation has a field
+    only the caller gets (:func:`runs_when_called_again`). Approving runs
+    nothing here too: the person who asked sends the call again.
+
     ``withdrawn_at`` / ``withdraw_reason``: when and why the sender
     withdrew the request. ``result_state`` and ``outcome``: whether
     an approved request ran and how it ended (``None`` before that).
@@ -298,6 +303,7 @@ def project_request_to_view(
             row.op_id, row.proposed_effect, reader=reader, whole=True
         ),
         "reveal_secret": bool(row.reveal_secret),
+        "calls_again": runs_when_called_again(row),
         "status": row.status,
         "reviewed_by": row.reviewed_by,
         **_project_times(row),
@@ -335,6 +341,20 @@ def caller_line(row: ApprovalRequest, reader: Operator | None) -> str | None:
         "system": "MEHO itself asked.",
     }
     return lines.get(kind) if isinstance(kind, str) else None
+
+
+def asked_by_name(row: ApprovalRequest) -> str:
+    """Who asked, as one short name for the touch card.
+
+    The person's name; ``agent:<name>`` for an agent; the login id only
+    when MEHO has no name for it.
+    """
+    name = row.principal_name
+    if row.principal_kind == "agent":
+        if not name:
+            return _service_agent_name(row)
+        return name if name.startswith("agent:") else f"agent:{name}"
+    return name or row.principal_sub
 
 
 def _service_agent_name(row: ApprovalRequest) -> str:

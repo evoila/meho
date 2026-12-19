@@ -209,19 +209,26 @@ def _plan_response(
 
 
 async def _plan(
-    session: AsyncSession, operator: Operator, scope: PolicyScope, content: bytes
+    session: AsyncSession,
+    operator: Operator,
+    scope: PolicyScope,
+    content: bytes,
+    *,
+    runs_at_once: bool = True,
 ) -> PolicyPlan:
     return await build_plan(
         session,
         scope=scope,
         tenant_id=operator.tenant_id,
         content=content,
-        custom_policy=True,
+        runs_at_once=runs_at_once,
     )
 
 
 def _bind_audit(op_id: str, op_class: str) -> None:
-    structlog.contextvars.bind_contextvars(audit_op_id=op_id, audit_op_class=op_class)
+    structlog.contextvars.bind_contextvars(
+        audit_op_id=op_id, audit_op_class=op_class, row_is_audit_query=False
+    )
 
 
 @router.post("/validate", response_model=PolicyValidateResponse, openapi_extra=_FILE_BODY)
@@ -234,7 +241,8 @@ async def validate(
     """Check the file: its shape, its categories and levels, and the floors. Writes nothing."""
     _bind_audit("policy.file.validate", "read")
     _check_scope(operator, scope)
-    plan = await _plan(session, operator, scope, await _read_file(request))
+    # The answer has no diff, so the run lists of the card are not worked out.
+    plan = await _plan(session, operator, scope, await _read_file(request), runs_at_once=False)
     return PolicyValidateResponse(
         ok=not plan.mistakes, scope=scope, mistakes=plan.mistakes, warnings=plan.warnings
     )
@@ -329,7 +337,6 @@ async def export(
             session,
             scope=scope,
             tenant_id=operator.tenant_id,
-            custom_policy=True,
         )
     except PolicyExportError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -432,9 +439,6 @@ def _asker(operator: Operator, body: PolicyExplainBody) -> Operator:
         )
     if body.principal != "person":
         raise _unprocessable("principal works only with groups.")
-    if operator.effective_tenant_role == TenantRole.READ_ONLY:
-        # The same role the preview and the call need.
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="insufficient_role")
     if body.via is None:
         return operator
     if not is_human_principal(operator):
@@ -449,7 +453,8 @@ async def _file_document(
         return None
     _require_policy_admin(operator)
     _check_scope(operator, body.scope)
-    plan = await _plan(session, operator, body.scope, body.file.encode("utf-8"))
+    # Explain needs only the mistakes and the document, not the run lists of the card.
+    plan = await _plan(session, operator, body.scope, body.file.encode("utf-8"), runs_at_once=False)
     # The plan only read; end that transaction before explain opens its own.
     await session.rollback()
     if plan.mistakes:

@@ -225,6 +225,7 @@ from meho_backplane.operations._handler_resolve import (
     get_or_create_connector_instance,
 )
 from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS, compute_target_hash
+from meho_backplane.operations.live_read_gate import LiveReadDeniedError, ensure_live_read_allowed
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
 from meho_backplane.targets.high_risk import (
@@ -1490,10 +1491,19 @@ async def discover_targets(
     literal ``/discover`` segment is matched as this route rather than
     captured as a target name by the parametrised describe route
     (FastAPI resolves routes in declaration order).
+
+    Before any connector runs, an agent needs a grant that lets it run
+    ``targets.discover`` at once (on the seed target when one is given);
+    else it gets 403 ``agent_no_grant`` or ``agent_grant_denied``. In a
+    hosted agent run, the run's agent needs that grant. A revoked agent
+    login gets 403 ``policy_denied``. A service login with a read scope
+    gets 403 ``read_scope_denied`` when the scope does not cover the seed
+    target, or, with no seed, when the scope has no "no target" entry.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DISCOVER_OP_ID,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
 
     seed: TargetORM | None = None
@@ -1501,6 +1511,16 @@ async def discover_targets(
         # resolve_target raises HTTPException(404/409) directly and
         # binds target_id into contextvars for the audit row.
         seed = await resolve_target(session, operator.tenant_id, seed_target)
+    # The connectors below call the vendor system: check the caller's agent
+    # grants or service read scope first.
+    try:
+        await ensure_live_read_allowed(operator, op_id=_DISCOVER_OP_ID, target=seed)
+    except LiveReadDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": exc.code, "message": exc.reason},
+        ) from exc
+    if seed is not None:
         # A connector may log in to the seed below. When a person changed the
         # seed since this process last saw it, drop the logins kept for its
         # old values first, the same as a dispatch does.
@@ -2330,6 +2350,7 @@ async def delete_target(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DELETE_OP_ID,
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     t = await resolve_route_target(session, operator.tenant_id, name)
     await soft_delete_target(session, t, operator=operator, force=force)

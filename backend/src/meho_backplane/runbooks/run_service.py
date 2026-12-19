@@ -1030,11 +1030,11 @@ class RunbookRunService:
         skip-ahead leak Initiative #1198 (G12) closed — this method exists
         so the handler never has to touch the step list.
 
-        No role / assignee gate: reading the current step is the same
-        operator-floor read as :meth:`list_runs` (the BFF session gate is
-        the floor). The assignee gate is a **write**-side invariant on
-        :meth:`next_step`; the driver shows the step to any operator who
-        can see the run and gates the *Advance* control separately.
+        No role / assignee gate here: the caller checks who may read the
+        run. The driver shows the step only to the run's assignee or a
+        ``tenant_admin`` (the same scope as :meth:`list_runs`) and gates
+        the *Advance* control separately; the write-side assignee gate is
+        on :meth:`next_step`.
 
         Raises :class:`RunNotFoundError` when *run_id* does not resolve in
         this tenant (the driver maps it to a 404 page).
@@ -1591,7 +1591,9 @@ class RunbookRunService:
             kwargs["step_id"] = step_id
         if hasattr(AuditLog, "work_ref"):
             kwargs["work_ref"] = run.work_ref
-        return AuditLog(event_class=AuditEventClass.OPERATION_EXECUTION, **kwargs)
+        return AuditLog(
+            event_class=AuditEventClass.OPERATION_EXECUTION, audit_query=False, **kwargs
+        )
 
     def _build_abort_audit_row(
         self,
@@ -1655,7 +1657,9 @@ class RunbookRunService:
         # with a change ticket.
         if hasattr(AuditLog, "work_ref"):
             kwargs["work_ref"] = work_ref
-        return AuditLog(event_class=AuditEventClass.OPERATION_EXECUTION, **kwargs)
+        return AuditLog(
+            event_class=AuditEventClass.OPERATION_EXECUTION, audit_query=False, **kwargs
+        )
 
 
 # ---------------------------------------------------------------------------

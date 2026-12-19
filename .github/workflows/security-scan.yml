@@ -4,14 +4,20 @@
 # Semgrep static analysis.
 #
 # Runs on every push and PR. Uses Semgrep's curated registry packs
-# (p/python, p/typescript, p/security-audit, p/owasp-top-ten) rather
-# than vendored rules. The registry-packs trade-off — registry-side
-# changes can silently move suppression behavior — does not bite yet
-# because the codebase has no suppressions to break. When suppressions
-# accumulate, vendor a curated rule set under .semgrep/rules/ and
-# switch the --config flag.
+# (p/python, p/typescript, p/security-audit, p/owasp-top-ten) and MEHO's
+# own rules in .semgrep/rules/. The MEHO rules check what the packs
+# cannot know: command and PowerShell text built from operation params,
+# SQL built from strings, connector HTTP clients without the checked or
+# pinned transport, TLS checks turned off, direct Vault calls outside the
+# reviewed files, unsafe YAML and XML parsing, routes that take no
+# login, connector URL paths built from params without quoting, page
+# sizes with no upper bound, and YAML, compressed data or archives read
+# with no size cap. Every MEHO rule is error level. Each rule has a
+# fixture file in .semgrep/rules/tests/: "ruleid" lines it must report,
+# "ok" lines it must not. The step "Test the MEHO rules" runs them with semgrep --test.
 #
-# The job runs Semgrep twice, with the same four packs:
+# The job runs Semgrep twice, with the same four packs and the MEHO
+# rules:
 #
 # 1. "Report all findings" runs every rule (error, warning and info)
 #    and writes a SARIF file (the standard file format for scan
@@ -27,6 +33,12 @@
 # simple count of results with "level: error" is always 0, so it would
 # quietly turn the gate off. The second run uses only documented
 # Semgrep flags. It costs one more, smaller scan.
+#
+# Both scans run with "-j 2 --max-memory 2500": two workers and at most
+# 2500 MiB per rule and file. Semgrep's default starts one worker per CPU
+# with no memory limit. On the shared CI runner pods that ran out of
+# memory and semgrep-core crashed (exit -11), which failed green pull
+# requests in the merge queue. The limits change no rule and no pack.
 #
 # The upload keeps the category GitHub gives this job by default
 # (.github/workflows/security-scan.yml:semgrep), so the results stay in
@@ -114,6 +126,13 @@ jobs:
           SEMGREP_IMAGE: PROXY/semgrep/semgrep:1.160.0
           IMAGES
 
+      - name: Test the MEHO rules
+        # Each rule must report every "ruleid" line of its fixture file and
+        # no "ok" line. A rule that stops matching fails here, not silently.
+        run: >
+          docker run --rm -v "${GITHUB_WORKSPACE}:/src" -w /src "${SEMGREP_IMAGE}"
+          semgrep --test --config .semgrep/rules .semgrep/rules/tests
+
       - name: Report all findings
         # All rules and all severities. No --error, so findings do not
         # fail this step. A scan error (for example a rule pack that
@@ -125,6 +144,9 @@ jobs:
           --config p/typescript
           --config p/security-audit
           --config p/owasp-top-ten
+          --config .semgrep/rules
+          -j 2
+          --max-memory 2500
           --sarif
           -o semgrep-results.sarif
 
@@ -154,6 +176,9 @@ jobs:
           --config p/typescript
           --config p/security-audit
           --config p/owasp-top-ten
+          --config .semgrep/rules
+          -j 2
+          --max-memory 2500
           --error
           --severity ERROR
 
@@ -178,29 +203,48 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
-      - name: Scan backend/uv.lock (trivy, fails on fixable CRITICAL/HIGH)
-        # Same action commit, severity filter, ignore-unfixed rule and
-        # exception file as the image scan in image.yml, so both scans use
-        # the same trivy version and the same rules.
+      - name: Scan backend/uv.lock (trivy)
+        # Same action commit, ignore-unfixed rule and exception file as the
+        # image scan in image.yml, so both scans use the same trivy version
+        # and the same rules.
         #   - `scan-type: fs` + `scan-ref: backend/uv.lock` read only the lock
         #     file, so only the Python packages are checked. trivy skips the
         #     dev, docs and build groups, like the image build
         #     (`uv sync --locked --no-dev`).
         #   - `scanners: vuln` looks only for known security bugs (no secret
         #     or misconfiguration scan).
-        #   - `format: table` prints the findings, with the package and the
-        #     fixed version, in the job log. Nothing is uploaded to the
-        #     Security tab, which keeps only the image and Semgrep results.
-        # A finding means: fix the package in backend/uv.lock, or add a dated
-        # exception to .trivyignore, on this pull request. The same finding
-        # fails the image scan on main after merge if it is not fixed.
+        #   - `format: json` and `exit-code: 0`: the next step decides. It
+        #     drops the findings that .vex.json marks as not affecting MEHO.
+        # Nothing is uploaded to the Security tab, which keeps only the image
+        # and Semgrep results.
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25  # v0.36.0
         with:
           scan-type: fs
           scan-ref: backend/uv.lock
           scanners: vuln
-          format: table
+          format: json
+          output: trivy-python.json
           severity: CRITICAL,HIGH
           ignore-unfixed: true
           trivyignores: .trivyignore
-          exit-code: '1'
+          exit-code: '0'
+
+      - name: Drop the findings .vex.json marks as not affecting MEHO (fails on fixable CRITICAL/HIGH)
+        # scripts/ci/vex_filter.py drops a finding only for a not_affected
+        # statement with a reason and the exact package version. A kept
+        # fixable CRITICAL or HIGH finding fails the job. The fix: update
+        # the package in backend/uv.lock (the next step prints how), add a
+        # VEX statement, or add a dated exception to .trivyignore, on this
+        # pull request. The same finding fails the image scan on main after
+        # merge if it is not fixed.
+        run: >
+          python3 scripts/ci/vex_filter.py --report trivy-python.json
+          --vex .vex.json --out trivy-python-kept.json --fail-on CRITICAL,HIGH
+
+      - name: Plan the patch pull request (dry run)
+        # Prints the branch, the title and the uv lock commands of the
+        # patch pull request for the kept findings. It changes and pushes
+        # nothing. It also runs when the step before failed, so the log
+        # shows the fix next to the finding.
+        if: ${{ !cancelled() && hashFiles('trivy-python-kept.json') != '' }}
+        run: python3 scripts/ci/cve_patch_plan.py --report trivy-python-kept.json --base backend

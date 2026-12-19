@@ -84,6 +84,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Protocol
 
 import structlog
+from kubernetes_asyncio.client.exceptions import ApiException
 
 from meho_backplane.auth.store_errors import log_store_error, text_without_store_detail
 from meho_backplane.broadcast.events import (
@@ -94,8 +95,16 @@ from meho_backplane.broadcast.events import (
     number_name_is_secret,
     resolve_op_class,
 )
-from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
+from meho_backplane.connectors._shared.k8s_api_error import kubernetes_api_error_text
+from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES, card_reads_no_secret_ref
 from meho_backplane.operations.op_class_of import descriptor_op_class
+from meho_backplane.operations.pem_card import with_pem_certificates_summarized
+from meho_backplane.operations.secret_ref import (
+    SECRET_REF_MARKER,
+    call_sets_secret_ref,
+    has_mark,
+    marked_inputs,
+)
 from meho_backplane.redaction import apply_connector_boundary_redaction, get_default_policy, redact
 from meho_backplane.redaction.secret_text import hide_secret_text, hide_secret_text_leaves
 from meho_backplane.settings import parse_bool_env
@@ -120,6 +129,7 @@ __all__ = [
     "PreviewContext",
     "approved_preview",
     "approved_preview_var",
+    "blast_radius_hidden_for_agent",
     "blast_radius_missing_reason",
     "build_card_warnings",
     "build_permission_preflight",
@@ -242,9 +252,14 @@ def preview_failure_reason(exc: Exception) -> str:
     longer match. If the redactor fails, the message is withheld. A null
     character becomes the two characters ``\\0``, as PostgreSQL cannot
     store it in the row. A secret store error shows a sentence MEHO wrote,
-    without the store's address.
+    without the store's address. A Kubernetes API error shows its status
+    and the ``Status`` message, never the response headers (#8240).
     """
-    message = text_without_store_detail(exc)
+    message = (
+        kubernetes_api_error_text(exc)
+        if isinstance(exc, ApiException)
+        else text_without_store_detail(exc)
+    )
     if message:
         message = _redact_preview_message(message).replace("\x00", "\\0")
     reason = f"{type(exc).__name__}: {message}" if message else type(exc).__name__
@@ -378,6 +393,31 @@ def _redact_echoed_params(
     return redacted if isinstance(redacted, dict) else {}
 
 
+def _echoed_params(
+    params: Mapping[str, Any],
+    *,
+    connector_id: str | None,
+    tenant: str | None,
+    op_id: str,
+) -> Any:
+    """The params as a params echo shows them.
+
+    The two passes of :func:`_redact_echoed_params` and the text step run
+    over the raw params first: the engine reads a key line together with
+    the rows around it. Then a text that holds only PEM certificates
+    becomes a summary a person can check, and the same steps run again
+    over that summary, because a certificate field (a name, the subject,
+    the issuer) can hold a secret too.
+    """
+
+    def hidden(value: dict[str, Any]) -> Any:
+        return hide_secret_text_leaves(
+            _redact_echoed_params(value, connector_id=connector_id, tenant=tenant, op_id=op_id)
+        )
+
+    return hidden(with_pem_certificates_summarized(hidden(dict(params))))
+
+
 def _generic_params_echo(ctx: PreviewContext, *, op_class: str) -> dict[str, Any] | None:
     """Build the generic params-echo default for an op with no builder (#1856).
 
@@ -394,15 +434,8 @@ def _generic_params_echo(ctx: PreviewContext, *, op_class: str) -> dict[str, Any
     tenant = str(ctx.operator.tenant_id) if ctx.operator.tenant_id is not None else None
     return {
         "op_class": op_class,
-        # The text step last: it hides a secret-named field inside a text
-        # param, on top of what the two passes hid.
-        "params_echo": hide_secret_text_leaves(
-            _redact_echoed_params(
-                ctx.params,
-                connector_id=ctx.connector_id,
-                tenant=tenant,
-                op_id=ctx.descriptor.op_id,
-            )
+        "params_echo": _echoed_params(
+            ctx.params, connector_id=ctx.connector_id, tenant=tenant, op_id=ctx.descriptor.op_id
         ),
     }
 
@@ -752,10 +785,20 @@ REQUESTER_RECORD_KEY: Final[str] = "requester_record"
 #: Top-level keys of a stored ``proposed_effect`` that MEHO keeps for its own
 #: checks: where a change of rights was asked
 #: (:data:`~meho_backplane.operations.grant_approval.ASKED_IN_WEB_CONSOLE`),
+#: what the approve checks read from the params of the call
+#: (:data:`~meho_backplane.operations.grant_approval.CALL_FACTS`), whether
+#: the stored preview is the one MEHO built
+#: (:data:`~meho_backplane.operations.approval_card_inputs.STORED_PREVIEW_DIFFERS`),
 #: and the record of the caller that asked. The REST and MCP approval tools
 #: leave them out.
 INTERNAL_EFFECT_KEYS: Final[frozenset[str]] = frozenset(
-    {"asked_in_web_console", AGENT_REQUESTER_RECORD_KEY, REQUESTER_RECORD_KEY}
+    {
+        "asked_in_web_console",
+        "call_facts",
+        "stored_preview_differs",
+        AGENT_REQUESTER_RECORD_KEY,
+        REQUESTER_RECORD_KEY,
+    }
 )
 
 
@@ -832,6 +875,21 @@ def without_person_only_effect_keys(effect: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in effect.items() if key not in hidden}
 
 
+def blast_radius_hidden_for_agent(op_id: str) -> bool:
+    """True when a caller that is not a person reads no :data:`BLAST_RADIUS_KEY` block of *op_id*.
+
+    That is while the op's builder switch is off
+    (:func:`register_preview_builder_switch`), or while its person-only
+    keys are off and :data:`BLAST_RADIUS_KEY` is one of them
+    (:func:`register_person_only_preview_keys`).
+    """
+    switch = _PREVIEW_BUILDER_SWITCHES.get(op_id)
+    if switch is not None and not switch():
+        return True
+    person_only = _PERSON_ONLY_PREVIEW_KEYS.get(op_id)
+    return person_only is not None and BLAST_RADIUS_KEY in person_only[1] and not person_only[0]()
+
+
 def proposed_effect_for_agent(
     op_id: str,
     effect: dict[str, Any] | None,
@@ -847,9 +905,11 @@ def proposed_effect_for_agent(
     ``preview_operation`` gives while a card's switch is off:
 
     * the generic params echo of the stored params, for an op whose builder
-      switch is off (:func:`register_preview_builder_switch`);
+      switch is off (:func:`register_preview_builder_switch`), with no
+      top-level :data:`BLAST_RADIUS_KEY` copy of the card's block either;
     * the preview without the person-only keys
-      (:func:`register_person_only_preview_keys`);
+      (:func:`register_person_only_preview_keys`), and without the top-level
+      :data:`BLAST_RADIUS_KEY` copy when that key is one of them;
     * the preview as the op's filter gives it back
       (:func:`register_agent_preview_filter`), after the person-only keys
       are gone.
@@ -872,14 +932,17 @@ def proposed_effect_for_agent(
             key: value for key, value in effect.items() if key not in PREVIEW_FAILURE_ECHO_KEYS
         }
     switch = _PREVIEW_BUILDER_SWITCHES.get(op_id)
-    if switch is not None and not switch() and any(key in effect for key in _BUILDER_RESULT_KEYS):
+    if (
+        switch is not None
+        and not switch()
+        and any(key in effect for key in (*_BUILDER_RESULT_KEYS, BLAST_RADIUS_KEY))
+    ):
         shown = {key: value for key, value in effect.items() if key not in _BUILDER_RESULT_KEYS}
+        shown.pop(BLAST_RADIUS_KEY, None)
         shown.pop("preview_reason", None)
         if params:
-            shown["params_echo"] = hide_secret_text_leaves(
-                _redact_echoed_params(
-                    dict(params), connector_id=connector_id, tenant=tenant, op_id=op_id
-                )
+            shown["params_echo"] = _echoed_params(
+                params, connector_id=connector_id, tenant=tenant, op_id=op_id
             )
         populated, reason = describe_preview_provenance(
             shown if params else None, op_id=op_id, stored_op_class=shown.get("op_class")
@@ -888,15 +951,20 @@ def proposed_effect_for_agent(
         if reason is not None:
             shown["preview_reason"] = reason
         return shown
+    person_only = _PERSON_ONLY_PREVIEW_KEYS.get(op_id)
+    hidden_keys = (
+        person_only[1] if person_only is not None and not person_only[0]() else frozenset()
+    )
+    if BLAST_RADIUS_KEY in hidden_keys and BLAST_RADIUS_KEY in effect:
+        effect = {key: value for key, value in effect.items() if key != BLAST_RADIUS_KEY}
     preview = effect.get("preview")
     if not isinstance(preview, dict):
         return effect
-    person_only = _PERSON_ONLY_PREVIEW_KEYS.get(op_id)
     preview_filter = _AGENT_PREVIEW_FILTERS.get(op_id)
-    if person_only is None and preview_filter is None:
+    if not hidden_keys and preview_filter is None:
         return effect
-    if person_only is not None and not person_only[0]():
-        preview = {key: value for key, value in preview.items() if key not in person_only[1]}
+    if hidden_keys:
+        preview = {key: value for key, value in preview.items() if key not in hidden_keys}
     if preview_filter is not None:
         preview = preview_filter(preview)
     return {**effect, "preview": preview}
@@ -933,6 +1001,90 @@ def _preview_builder(op_id: str, *, for_agent: bool) -> PreviewBuilder | None:
     return _PREVIEW_BUILDERS.get(op_id)
 
 
+def _names_own_secret(ctx: PreviewContext, hook: str) -> bool:
+    """True when the card runs no *hook*: the call sets an input that names a secret.
+
+    Then the card runs no hook of the connector (:mod:`.secret_ref`): MEHO
+    reads the named secret only in the call a person approved. A connector
+    that declared its hooks read no such secret
+    (:func:`~meho_backplane.op_classes.declare_card_reads_no_secret_ref`)
+    keeps them.
+    """
+    if card_reads_no_secret_ref(ctx.descriptor.op_id):
+        return False
+    if not call_sets_secret_ref(ctx.descriptor, ctx.params):
+        return False
+    _log.info("card_hook_skipped_secret_ref", op_id=ctx.descriptor.op_id, hook=hook)
+    return True
+
+
+def _ref_leaves(value: Any) -> Any:
+    """The text leaves of a secret reference; any other leaf is left out."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, Mapping):
+        return {str(key): _ref_leaves(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_ref_leaves(item) for item in value]
+    return None
+
+
+def _marked_part(schema: Mapping[str, Any], value: Any) -> Any:
+    """The part of *value* that the marks of *schema* cover; the rest is left out.
+
+    A value under a ``true`` mark keeps its text leaves. Inside an object
+    only the fields whose schema holds a mark stay, so a field next to the
+    reference (a password, say) never reaches the card.
+    """
+    if schema.get(SECRET_REF_MARKER) is True:
+        return _ref_leaves(value)
+    if isinstance(value, Mapping):
+        fields = schema.get("properties")
+        fields = fields if isinstance(fields, Mapping) else {}
+        return {
+            str(key): _marked_part(fields[key], item)
+            for key, item in value.items()
+            if isinstance(fields.get(key), Mapping) and has_mark(fields[key])
+        }
+    items = schema.get("items")
+    if isinstance(value, list) and isinstance(items, Mapping) and has_mark(items):
+        return [_marked_part(items, item) for item in value]
+    return None
+
+
+def _secret_ref_summary(ctx: PreviewContext, *, op_class: str) -> dict[str, Any]:
+    """The card of a call that names its own secret: the marked parts only.
+
+    Reads nothing: it copies the text leaves of the marked parts (a Vault
+    mount, path or key) from the params. No other param or field is shown,
+    so an inline value next to the reference never reaches the card. A
+    token typed into the reference by mistake is hidden by the
+    connector-boundary scrub and then the text step. Runs in a worker
+    thread.
+    """
+    names = marked_inputs(ctx.descriptor) or frozenset()
+    params = ctx.params if isinstance(ctx.params, Mapping) else {}
+    schema = getattr(ctx.descriptor, "parameter_schema", None)
+    fields = schema.get("properties") if isinstance(schema, Mapping) else None
+    fields = fields if isinstance(fields, Mapping) else {}
+    refs: dict[str, Any] = {}
+    for name in sorted(names):
+        if name not in params:
+            continue
+        field = fields.get(name)
+        if isinstance(field, Mapping) and has_mark(field):
+            refs[name] = _marked_part(field, params[name])
+        else:
+            # Marked by the registration only: the stored schema says no more.
+            refs[name] = _ref_leaves(params[name])
+    tenant = str(ctx.operator.tenant_id) if ctx.operator.tenant_id is not None else None
+    shown = apply_connector_boundary_redaction(
+        refs, connector_id=ctx.connector_id, tenant=tenant, op=ctx.descriptor.op_id
+    ).redacted
+    shown = shown if isinstance(shown, dict) else {}
+    return {"op_class": op_class, "params_echo": hide_secret_text_leaves(shown)}
+
+
 def has_preview_builder(op_id: str) -> bool:
     """True when *op_id* has a bespoke preview builder for the caller's preview."""
     return _preview_builder(op_id, for_agent=True) is not None
@@ -963,7 +1115,7 @@ async def build_card_warnings(ctx: PreviewContext) -> list[str]:
     the park: the failure is logged and the card has no such line.
     """
     builder = _CARD_WARNINGS.get(ctx.descriptor.op_id)
-    if builder is None:
+    if builder is None or _names_own_secret(ctx, "card_warnings"):
         return []
     try:
         return list(await builder(ctx))
@@ -1023,6 +1175,16 @@ async def build_proposed_effect(ctx: PreviewContext) -> dict[str, Any] | None:
     op_id = ctx.descriptor.op_id
     op_class = descriptor_op_class(ctx.descriptor)
     builder = _preview_builder(op_id, for_agent=ctx.agent_preview)
+    if builder is not None and _names_own_secret(ctx, "preview"):
+        builder = None
+    if (
+        op_class in _SENSITIVE_CLASSES
+        and builder is None
+        and call_sets_secret_ref(ctx.descriptor, ctx.params)
+    ):
+        # The card still shows which secrets the call names, read from the
+        # params alone: no hook runs, and no other param is shown.
+        return await asyncio.to_thread(_secret_ref_summary, ctx, op_class=op_class)
     if op_class in _SENSITIVE_CLASSES and builder is None:
         # A credential-class op with NO bespoke builder must not surface
         # request/response detail in a durable row -- the *generic*
@@ -1269,7 +1431,7 @@ async def build_permission_preflight(ctx: PreviewContext) -> dict[str, Any] | No
     """
     op_id = ctx.descriptor.op_id
     preflight = _PERMISSION_PREFLIGHTS.get(op_id)
-    if preflight is None:
+    if preflight is None or _names_own_secret(ctx, "permission_preflight"):
         return None
 
     try:

@@ -138,8 +138,8 @@ Source: `backend/src/meho_backplane/connectors/pfsense/`.
   `pfsense_alias_member_remove`), the mandatory blast-radius preview builders
   (one per op, registered at import via
   `register_pfsense_delete_preview_builders`), and the `DELETE_OPS` tuple. All
-  fold into the destructive-tier service-grant refusal (safety_level +
-  `destructive` tag; `alias.member.remove`, whose op-id does not end in
+  fold into the destructive-tier service-grant refusal (safety_level;
+  `alias.member.remove`, whose op-id does not end in
   `.delete`, is refused via the tier rather than the `*.delete` glob) with no
   new pattern list.
 
@@ -274,7 +274,8 @@ shim and mapped to a `connector_error` `OperationResult` (`status="error"`).
 
 ### Dispatcher shim (`execute`)
 
-`execute()` is identical in shape to `Bind9Connector.execute`: it reads the
+`execute()` calls the shared `run_without_dispatcher` in
+`connectors/_shared/execute_shim.py`, like `Bind9Connector.execute`: it reads the
 `endpoint_descriptor` table for the `(pfsense, 2.7, pfsense-ssh, op_id)` row,
 validates params against the descriptor's JSON Schema, resolves the
 `handler_ref` dotted path, and dispatches. Unknown ops return the `unknown_op`

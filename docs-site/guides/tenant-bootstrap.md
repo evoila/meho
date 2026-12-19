@@ -26,8 +26,8 @@ first people log in.
     - **Create a user** (Step 4) and **add a person to a group**
       (Step 5): these are changes of rights. An admin approves them with
       a click in the web console. In MEHO's own login realm only a
-      platform admin approves them, and the person who asked approves
-      only a request they asked in the web console. Outside it a tenant
+      platform admin approves them, and that may be the platform admin
+      who asked, whatever way they asked. Outside it a tenant
       admin or a platform admin approves them, and may be the person who
       asked. An Operator cannot approve them.
       See [Changes of rights](approvals-and-break-glass.md#changes-of-rights).
@@ -98,9 +98,11 @@ each change is approved and stored in the audit log.
 
 !!! note "On a Linux server (install form 2)"
 
-    You cannot follow this guide yourself yet. The Keycloak target needs
-    a Keycloak admin login, and on this form that login is inside the
-    built-in Kubernetes. See
+    This guide works through a Keycloak target: MEHO's own Keycloak,
+    registered in MEHO with a Keycloak admin login. The install of this
+    form registers no such target. To add people to your tenant, open the
+    Keycloak admin console with `sudo meho-host keycloak-console on`, and
+    follow
     [Add more people](../install/form-2-linux-server.md#add-more-people).
 
 ## Step 1: Make the tenant UUID

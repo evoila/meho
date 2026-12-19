@@ -24,6 +24,11 @@ Route inventory
   transition is terminal; the row is retained for audit). Returns 204.
   Role: ``tenant_admin``.
 
+Create and cancel are for a person only: an agent, service or runner
+login gets 403 ``human_principal_required``, even with ``tenant_admin``.
+A trigger starts agent runs, so a machine login could otherwise schedule
+runs of a sibling agent.
+
 Tenant scoping + cross-tenant admin
 -----------------------------------
 
@@ -62,8 +67,13 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi import status as http_status
 from fastapi.responses import Response
 
+from meho_backplane.agents.grant_sets import AGENT_SETUP_PERSON_ONLY
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import authorize_tenant_scope, require_role
+from meho_backplane.auth.rbac import (
+    authorize_tenant_scope,
+    ensure_human_principal,
+    require_role,
+)
 from meho_backplane.scheduler.schemas import (
     KindFilter,
     ScheduledTriggerCreate,
@@ -145,6 +155,7 @@ async def list_triggers(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_SCHEDULER_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     _bind_tenant_scope_contextvar(
         operator_tenant_id=operator.tenant_id,
@@ -185,12 +196,14 @@ async def create_trigger(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_SCHEDULER_OP_IDS["create"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_trigger_kind=body.kind.value,
     )
     _bind_tenant_scope_contextvar(
         operator_tenant_id=operator.tenant_id,
         target_tenant_id=target_tenant,
     )
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
     service = SchedulerAdminService()
     try:
         entry = await service.create(
@@ -244,12 +257,14 @@ async def cancel_trigger(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_SCHEDULER_OP_IDS["cancel"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_trigger_id=str(trigger_id),
     )
     _bind_tenant_scope_contextvar(
         operator_tenant_id=operator.tenant_id,
         target_tenant_id=target_tenant,
     )
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
     service = SchedulerAdminService()
     # Look up first so we can distinguish 404 (absent / cross-tenant)
     # from 409 (already terminal-fired). The service's cancel()

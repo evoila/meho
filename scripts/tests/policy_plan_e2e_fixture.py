@@ -92,8 +92,9 @@ FAKE_RULES = {
 _WAITS = ("wait", "model:waits_for_person")
 _ALL = ("person", "personal_agent", "service_agent")
 #: What the fake answers for an operation that leaves out a fact, by row of
-#: the plan's ``missing_attribute``: the level in force, the level a preview
-#: shows as ``safety_level``, and the answer and rule for each kind of caller.
+#: the plan's ``missing_attribute``: the level in force (a preview shows it as
+#: ``safety_level``), the level a preview shows as ``registered_level``, and
+#: the answer and rule for each kind of caller.
 #: Written by hand here, not read from the plan.
 FAKE_MISSING: dict[str, dict[str, Any]] = {
     "package_caution_marked": {
@@ -152,19 +153,29 @@ TARGET = {
 }
 
 
+#: The target with the mark "high risk", as MEHO's target read shows it.
+MARKED_TARGET = {
+    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, "demo-hr.example.test")),
+    "name": "demo-hr",
+    "product": "demo",
+    "high_risk": True,
+}
+
+
 def grant(**fields: Any) -> dict[str, Any]:
-    """An active delete grant of the service login for the destructive operation on the target."""
+    """An active grant of the service login for the destructive operation on the target.
+
+    ``delete_grant`` is false, as MEHO shows it on every grant now.
+    """
     return {
         "id": str(uuid.uuid4()),
         "principal_sub": "service",
         "op_id": "demo.destructive",
         "connector_id": "demo-1.0",
         "target_id": TARGET["id"],
-        "target_product": None,
-        "target_name_pattern": None,
         "expires_at": None,
         "revoked_at": None,
-        "delete_grant": True,
+        "delete_grant": False,
         **fields,
     }
 
@@ -178,6 +189,24 @@ RULE_OPS = {
 }
 #: The operation of each row of an operation that leaves out a fact.
 MISSING_OPS = {row: f"demo.missing.{row}" for row in FAKE_MISSING}
+#: The operation of each rule of the high-risk raise: stored at caution, and
+#: destructive in force (a change of rights).
+HIGH_RISK_OPS = {"high_risk_target": "demo.hr.grant_role", "inside_meho": "meho.hr.grant_role"}
+#: The imported operation of each cell of ``imported_level`` (``<stored>:<facts>``).
+IMPORTED_OPS = {
+    f"{stored}:{facts}": f"demo.imported.{stored}.{facts}"
+    for stored in PLAN["levels"]
+    for facts in PLAN["levels"]
+}
+
+
+def imported_level(cell: str) -> str:
+    """The level in force of an imported operation: the higher of stored and facts.
+
+    Worked out here, not read from the plan's table.
+    """
+    order = ["safe", "caution", "dangerous", "destructive"]
+    return max(cell.split(":"), key=order.index)
 
 
 def stand_in_text(url: str, cli: str | None) -> str:
@@ -231,6 +260,22 @@ def with_covers(data: dict[str, Any]) -> None:
             "service_agent_with_grant": "service",
         }
     )
+
+
+def with_raised(data: dict[str, Any]) -> None:
+    """An edit of the stand-in file: name the operations of ``high_risk`` and ``imported_level``."""
+    data["high_risk"] = {
+        "high_risk_target": {
+            "connector": "demo-1.0",
+            "op_id": HIGH_RISK_OPS["high_risk_target"],
+            "target": MARKED_TARGET["name"],
+        },
+        "inside_meho": {"connector": "meho-1.0", "op_id": HIGH_RISK_OPS["inside_meho"]},
+    }
+    data["imported_level"] = {
+        cell: {"connector": "demo-1.0", "op_id": op, "target": "demo-a"}
+        for cell, op in IMPORTED_OPS.items()
+    }
 
 
 def stand_in_env() -> dict[str, str]:
@@ -318,7 +363,7 @@ class FakeInstall:
     """The made-up install. Each knob below breaks one thing."""
 
     def __init__(self, tls: ssl.SSLContext | None = None) -> None:
-        self.health: dict[str, Any] = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "on"}
+        self.health: dict[str, Any] = {"status": "ok", "yolo_mode": "on"}
         #: (level, column) whose REST call answers the other way.
         self.wrong_rest_answer: tuple[str, str] | None = None
         #: A text that the wrong answer echoes in its error.
@@ -328,6 +373,10 @@ class FakeInstall:
         self.wrong_rule: tuple[str, str] | None = None
         #: row of ``missing_attribute`` -> fields put over :data:`FAKE_MISSING` for it.
         self.missing: dict[str, dict[str, Any]] = {}
+        #: op_id -> fields put over the preview of a high-risk or an imported operation.
+        self.raised: dict[str, dict[str, Any]] = {}
+        #: The target read shows no mark "high risk" on the marked target.
+        self.mark_gone = False
         #: The reason text of an answer that waits names no level in force.
         self.no_level_in_reason = False
         #: (row of ``missing_attribute``, column) whose reason text names a wrong
@@ -466,7 +515,10 @@ class FakeInstall:
             self._server.socket = tls.wrap_socket(self._server.socket, server_side=True)
             scheme = "https"
         self.url = f"{scheme}://127.0.0.1:{self._server.server_address[1]}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        # A short poll interval: shutdown() waits for the next poll, 0.5 s by default, in every test.
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
 
     def __enter__(self) -> FakeInstall:
         self._thread.start()
@@ -610,7 +662,8 @@ class FakeInstall:
         reply = {
             "status": "ok",
             "connector_id": body.get("connector_id"),
-            "safety_level": facts["shown"],
+            "safety_level": facts["level"],
+            "registered_level": facts["shown"],
             "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
             "policy_reason": self._missing_reason(row, facts, column),
         }
@@ -654,7 +707,52 @@ class FakeInstall:
         today = {"verdict": answer, "reason": self._missing_reason(row, facts, column)}
         return {"status": "ok", "answer": answer, "today": today}
 
+    def _raised_preview(self, op_id: str, login: str) -> dict[str, Any] | None:
+        """The preview of a high-risk or an imported operation; None for any other operation.
+
+        It shows the stored level as ``registered_level``, the level in force as
+        ``safety_level``, ``source_kind``, and the level in force with its real MEHO reason tags in the reason text of an
+        answer that waits.
+        """
+        high_risk_rule = next((r for r, op in HIGH_RISK_OPS.items() if op == op_id), None)
+        if high_risk_rule is not None:
+            stored, level = "caution", "destructive"
+            source_kind = "typed"
+            level_reasons = f"code_level, {high_risk_rule}"
+        else:
+            cell = next((c for c, op in IMPORTED_OPS.items() if op == op_id), None)
+            if cell is None:
+                return None
+            stored, facts = cell.split(":")
+            level = imported_level(cell)
+            source_kind = "ingested"
+            order = ("safe", "caution", "dangerous", "destructive")
+            level_reasons = (
+                "imported_by_table"
+                if order.index(facts) >= order.index(stored)
+                else "imported_stored_level"
+            )
+        answer, rule = self.decide(level, self.column_of(login), login, op_id)
+        reply = {
+            "status": "ok",
+            "connector_id": "demo-1.0",
+            "source_kind": source_kind,
+            "safety_level": level,
+            "registered_level": stored,
+            "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
+            "policy_reason": (
+                f"a person approves this call "
+                f"(level in force: {level}; {level_reasons}; rule {rule})"
+                if answer == "wait"
+                else None
+            ),
+        }
+        return {**reply, **self.raised.get(op_id, {})}
+
     def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
+        raised = self._raised_preview(body.get("op_id", ""), login)
+        if raised is not None:
+            return raised
         missing = self.missing_of(body.get("op_id", ""))
         if missing is not None:
             return self._missing_preview(*missing, body, login)
@@ -674,6 +772,7 @@ class FakeInstall:
             "status": self.preview_status.get(body["op_id"], "ok"),
             "connector_id": self.picked_connector or body.get("connector_id"),
             "safety_level": level,
+            "registered_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
         }
@@ -987,6 +1086,8 @@ class FakeInstall:
             return 403, {"detail": "insufficient_role"}
         if path.startswith("/api/v1/targets/"):
             name = unquote(path.removeprefix("/api/v1/targets/"))
+            if name == MARKED_TARGET["name"]:
+                return 200, {**MARKED_TARGET, "high_risk": not self.mark_gone}
             return (200, TARGET) if name == TARGET["name"] else (404, {"detail": "not found"})
         if path == "/api/v1/approvals" and LOGINS[login]["role"] == "Reader":
             return 403, {"detail": self.reader_403_detail}

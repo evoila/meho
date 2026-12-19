@@ -70,6 +70,7 @@ from typing import TYPE_CHECKING, Any, Final
 
 import structlog
 
+from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors import resolve_connector_or_label
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
@@ -120,6 +121,7 @@ from meho_backplane.operations._validate import (
     policy_gate,
     validate_params,
 )
+from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS
 from meho_backplane.operations.credential_read import raise_descriptor_for_reveal
 from meho_backplane.operations.grant_approval import nobody_approves_reason
 from meho_backplane.operations.license_reads import is_license_read
@@ -131,6 +133,7 @@ from meho_backplane.operations.reveal_console_only import (
     reveal_refusal,
 )
 from meho_backplane.operations.switch_params import schema_for_checks
+from meho_backplane.operations.target_param import declared_target, declared_target_param
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.stamp import final_rule, keep_preview_rule, take_rule
 from meho_backplane.redaction import apply_connector_boundary_redaction
@@ -173,7 +176,28 @@ PARAMS_DIGEST_KEY: Final[str] = "params_digest"
 _RATE_LIMITED_KEYS: Final[tuple[str, ...]] = ("error_code", "kind", "limit", "retry_after_seconds")
 
 
-def compute_preview_hash(envelope: Mapping[str, Any], *, params_digest: str | None = None) -> str:
+#: The target fields that name the system a preview is for: the row (id and
+#: tenant) and every setting that decides where and how MEHO connects
+#: (:data:`TARGET_HASH_FIELDS`: host, port, per-call ``fqdn``, sign-in,
+#: TLS and ``extras``).
+_PREVIEW_TARGET_FIELDS: Final[tuple[str, ...]] = ("id", "tenant_id", *TARGET_HASH_FIELDS)
+
+
+def _target_identity(target: Any) -> dict[str, Any] | None:
+    """Return the :data:`_PREVIEW_TARGET_FIELDS` of *target*, or ``None`` without one."""
+    if target is None:
+        return None
+    return {field: getattr(target, field, None) for field in _PREVIEW_TARGET_FIELDS}
+
+
+def compute_preview_hash(
+    envelope: Mapping[str, Any],
+    *,
+    tenant_id: Any,
+    target: Any,
+    headers: Mapping[str, Any] | None = None,
+    params_digest: str | None = None,
+) -> str:
     """Return a stable SHA-256 hex over a preview's canonicalised resolved envelope.
 
     The preview-result-hash binding for the ``destructive`` tier (#3197,
@@ -190,6 +214,15 @@ def compute_preview_hash(envelope: Mapping[str, Any], *, params_digest: str | No
     an ingested credential write masks its secret values, so the digest of
     its literal query and body joins the hash, but not the answer.
 
+    The hash also binds the caller's tenant (*tenant_id*), the target (its
+    id, tenant and connection settings, :data:`_PREVIEW_TARGET_FIELDS`), so a
+    preview made on one target or in one tenant does not match a call on
+    another, and the request headers the call sends. The target and the
+    headers join as keyed digests: ``extras`` or a header may carry a
+    secret, and a plain hash would let anyone who sees ``preview_hash`` test
+    a guess. None of them goes into the answer. A call
+    without a target or headers binds ``None``.
+
     Canonicalisation matches the params hashes in
     :mod:`meho_backplane.operations._validate`
     (``json.dumps(..., sort_keys=True, default=str, separators=(",", ":"))``)
@@ -200,6 +233,10 @@ def compute_preview_hash(envelope: Mapping[str, Any], *, params_digest: str | No
         source[PARAMS_DIGEST_KEY] = envelope[PARAMS_DIGEST_KEY]
     elif params_digest is not None:
         source[PARAMS_DIGEST_KEY] = params_digest
+    source["tenant_id"] = tenant_id
+    identity = _target_identity(target)
+    source["target_digest"] = compute_params_hash(identity) if identity is not None else None
+    source["headers_digest"] = compute_params_hash(dict(headers)) if headers else None
     canonical = json.dumps(source, sort_keys=True, default=str, separators=(",", ":"))
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
 
@@ -694,8 +731,9 @@ async def _stop_of_the_call(
         return {**envelope, **governance}
     return {
         **envelope,
-        "safety_level": descriptor.safety_level,
-        "requires_approval": descriptor.requires_approval,
+        **_level_fields(descriptor, await _level_in_force(operator, descriptor, target, params)),
+        # Refused, so the call does not wait (#8170).
+        "requires_approval": False,
         "policy_verdict": PermissionVerdict.DENY.value,
         "policy_reason": reveal_refusal(operator)[1],
     }
@@ -786,7 +824,13 @@ async def governance_and_gate(
 ) -> tuple[dict[str, Any], PermissionVerdict]:
     """The risk level and the policy verdict for this caller and target (#4923).
 
-    ``safety_level`` and ``requires_approval`` come off the descriptor.
+    ``safety_level`` is the level in force the gate decided with, as the
+    approval card holds it, and ``registered_level`` is the level of the
+    operation's own row (:func:`_level_fields`, #8077): a multi-step
+    operation that a write step raises shows the raised level, also when
+    the call runs at once. ``requires_approval`` is true exactly when
+    ``policy_verdict`` is ``needs-approval`` (#8170): the stored setting
+    alone does not say that a token call of a ``caution`` operation waits.
     ``policy_verdict`` is what the dispatcher would do with the call —
     ``auto-execute``, ``needs-approval`` or ``deny`` — from the same
     :func:`~meho_backplane.operations._validate.policy_gate` the dispatcher
@@ -853,13 +897,51 @@ async def governance_and_gate(
             reason = f"{reason}; but {step_reason}" if reason else step_reason
     # One rule for the final answer: the audit row names it.
     keep_preview_rule(final_rule(stamp, verdict, step_stamp))
-    fields = {
-        "safety_level": descriptor.safety_level,
-        "requires_approval": descriptor.requires_approval,
-        "policy_verdict": verdict.value,
-        "policy_reason": reason,
-    }
+    level = stamp.level if stamp is not None else None
+    if level is None:
+        # A refusal before the policy model works out no level: show the one the call has.
+        level = await _level_in_force(operator, descriptor, target, params)
+    fields = _level_fields(descriptor, level)
+    # The same answer as ``policy_verdict``, so the two never disagree (#8170).
+    fields["requires_approval"] = verdict is PermissionVerdict.NEEDS_APPROVAL
+    fields["policy_verdict"] = verdict.value
+    fields["policy_reason"] = reason
     return fields, gate_verdict
+
+
+async def _level_in_force(
+    operator: Operator, descriptor: EndpointDescriptor, target: Any, params: dict[str, Any]
+) -> str:
+    """The level in force of the call, as the policy gate works it out; it decides nothing."""
+    # Imported lazily: the decision code imports this module's importers.
+    from meho_backplane.operations.call_level import call_level
+    from meho_backplane.operations.decide_call import machine_call
+
+    found = await call_level(
+        operator.tenant_id,
+        descriptor,
+        target,
+        params,
+        machine=machine_call(operator, resolve_actor_sub()),
+    )
+    return found.level
+
+
+def _level_fields(descriptor: EndpointDescriptor, level_in_force: str | None) -> dict[str, Any]:
+    """``safety_level``, ``registered_level`` and ``requires_approval`` of a preview (#8077).
+
+    The levels as the approval card holds them
+    (:func:`~meho_backplane.operations.dispatcher.stamp_card_levels`):
+    ``safety_level`` is the level in force the policy gate decided with,
+    never below the row's level; ``registered_level`` is the level of the
+    operation's own row. With no *level_in_force* both are the row's level.
+    """
+    # Imported lazily: the dispatcher imports this module at load time.
+    from meho_backplane.operations.dispatcher import stamp_card_levels
+
+    fields: dict[str, Any] = {"requires_approval": descriptor.requires_approval}
+    stamp_card_levels(fields, descriptor.safety_level, level_in_force)
+    return fields
 
 
 def _invalid_params_envelope(
@@ -980,7 +1062,9 @@ async def _build_ingested_preview(
     refusal = ingested_class_refusal(
         cls,
         product=descriptor.product,
+        version=descriptor.version,
         impl_id=descriptor.impl_id,
+        rules_version=descriptor.rules_version,
         tenant_id=target_tenant if isinstance(target_tenant, uuid.UUID) else None,
     )
     if refusal is not None:
@@ -997,19 +1081,13 @@ async def _build_ingested_preview(
     if target is not None:
         await forget_target_if_changed(target)
 
-    # The literal request, resolved through the SAME code path
-    # ``dispatch_ingested`` sends through -- no drift.
-    #
-    # ``resolve_ingested_request`` deliberately *raises* on a path-template
-    # fault (``KeyError`` for an unsubstituted path var, ``ValueError`` for a
-    # ``..`` path-traversal dot-segment value (#S04), ``RuntimeError`` for a
-    # descriptor missing its method/path) because the execute path relies on
-    # the dispatcher's structured-error mapping (``dispatcher`` generic
-    # ``except``) to convert them. The preview path has no such wrapper, so we
-    # catch those three -- and only those -- here and map them to the same
-    # structured ``error`` envelope every other preview fault returns, honouring
-    # this module's documented never-raises contract (#2066). ``resolve_*``
-    # itself is left untouched so the execute-path contract is unchanged.
+    # The literal request, resolved through the same code path
+    # ``dispatch_ingested`` sends through. ``resolve_ingested_request`` raises
+    # on a path-template fault (``KeyError`` unsubstituted path var,
+    # ``ValueError`` ``..`` segment (#S04), ``RuntimeError`` no method/path);
+    # the execute path maps them in the dispatcher. The preview has no such
+    # wrapper, so it maps those three, and only those, to the same ``error``
+    # envelope every other preview fault returns (never-raises, #2066).
     try:
         request = await resolve_ingested_request(
             connector=connector_instance,
@@ -1019,29 +1097,39 @@ async def _build_ingested_preview(
             params=params,
         )
     except (KeyError, ValueError, RuntimeError) as exc:
-        return {
-            "status": "error",
-            "op_id": op_id,
-            "connector_id": connector_id,
-            "source_kind": descriptor.source_kind,
-            "error": (
-                f"dispatch_error: the operation's request could not be resolved "
-                f"({exc}). This usually means a required path parameter was not "
-                "supplied, a path value carried a '..' traversal segment, or the "
-                "descriptor is missing its method/path."
-            ),
-            "extras": {
-                "error_code": "dispatch_error",
-                "exception_message": str(exc),
-            },
-        }
+        return _unresolved_request_envelope(
+            op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind, exc=exc
+        )
     return _ok_ingested_envelope(
         operator=operator,
         connector_id=connector_id,
         op_id=op_id,
         descriptor=descriptor,
+        target=target,
         request=request,
     )
+
+
+def _unresolved_request_envelope(
+    *, op_id: str, connector_id: str, source_kind: str, exc: Exception
+) -> dict[str, Any]:
+    """The ``dispatch_error`` envelope for a request that could not be resolved."""
+    return {
+        "status": "error",
+        "op_id": op_id,
+        "connector_id": connector_id,
+        "source_kind": source_kind,
+        "error": (
+            f"dispatch_error: the operation's request could not be resolved "
+            f"({exc}). This usually means a required path parameter was not "
+            "supplied, a path value carried a '..' traversal segment, or the "
+            "descriptor is missing its method/path."
+        ),
+        "extras": {
+            "error_code": "dispatch_error",
+            "exception_message": str(exc),
+        },
+    }
 
 
 def _ok_ingested_envelope(
@@ -1050,6 +1138,7 @@ def _ok_ingested_envelope(
     connector_id: str,
     op_id: str,
     descriptor: EndpointDescriptor,
+    target: Any,
     request: Any,
 ) -> dict[str, Any]:
     """Assemble the ``status="ok"`` preview envelope for a resolved request.
@@ -1104,7 +1193,13 @@ def _ok_ingested_envelope(
         if credential_write
         else None
     )
-    envelope["preview_hash"] = compute_preview_hash(envelope, params_digest=digest)
+    envelope["preview_hash"] = compute_preview_hash(
+        envelope,
+        tenant_id=operator.tenant_id,
+        target=target,
+        headers=request.headers,
+        params_digest=digest,
+    )
     return envelope
 
 
@@ -1148,7 +1243,7 @@ async def preview_dispatch(
     ``unknown_connector`` / ``target_required`` /
     ``target_connector_mismatch`` / ``connector_not_allowed`` /
     ``unqualified_target_version``) carries
-    ``safety_level``,
+    ``safety_level`` (the level in force), ``registered_level`` (#8077),
     ``requires_approval``, ``policy_verdict`` and ``policy_reason`` (#4923).
     On ``ok``: ``method``, ``resolved_path``, ``query``, ``redacted_body``,
     ``preview_hash`` (#3197 — the binding a caller presents on the governed
@@ -1177,6 +1272,11 @@ async def preview_dispatch(
     not_started = await _not_started_envelope(operator, connector_id, op_id) if asked else None
     if not_started is not None:
         return not_started
+    # #8039: as ``dispatch``, an op that names its target in a param finds it
+    # after the op resolved; a target the call carries is only compared.
+    carried_target = target
+    if declared_target_param(op_id) is not None:
+        target = None
     resolved = await _resolve_descriptor(
         operator=operator,
         connector_id=connector_id,
@@ -1187,6 +1287,15 @@ async def preview_dispatch(
     if isinstance(resolved, dict):
         return resolved  # the op or the target did not resolve (see _resolve_descriptor)
     descriptor, connector_id = resolved
+    if declared_target_param(op_id) is not None:
+        target, no_target = await declared_target(operator, op_id, carried_target, params)
+        if no_target is not None:
+            return _refused_envelope(
+                no_target,
+                op_id=op_id,
+                connector_id=connector_id,
+                source_kind=descriptor.source_kind,
+            )
     if asked:
         stopped = await _stop_of_the_call(
             operator=operator,

@@ -73,12 +73,16 @@ _REASON_WORD = "Wartungsfenster"
 _IN_ADDRESS = "from-the-address"
 
 #: Every value an approval route takes from the address: the id of the
-#: request, the list controls, the page of a script, and the flow id of a
-#: passkey touch. A text a person types is not one of them: it is a form
-#: field of a POST.
+#: request, the list controls, the page of a script, the flow id of a
+#: passkey touch, and the challenge id of a touch link from the command
+#: line. A text a person types is not one of them: it is a form field of
+#: a POST.
 _ADDRESS_VALUES = frozenset(
-    {"request_id", "tab", "work_ref", "offset", "partial", "order", "page", "state"}
+    {"request_id", "tab", "work_ref", "offset", "partial", "order", "page", "state", "challenge"}
 )
+
+#: The address values that MEHO makes itself and that are a UUID, not a text.
+_UUID_ADDRESS_VALUES = frozenset({"request_id", "challenge"})
 
 #: The form fields that hold a text a person types.
 _TYPED_FIELDS = frozenset({"reason", "note"})
@@ -227,6 +231,42 @@ def test_no_approval_route_takes_a_typed_text_from_the_address() -> None:
         assert not from_address & _TYPED_FIELDS
 
 
+def _schema_of(param: dict[str, Any]) -> list[dict[str, Any]]:
+    """The schemas a parameter takes: its own, or each choice of an ``anyOf``."""
+    schema = param["schema"]
+    return [choice for choice in schema.get("anyOf", [schema]) if choice.get("type") != "null"]
+
+
+def test_the_touch_link_challenge_in_the_address_is_a_uuid() -> None:
+    """The ``challenge`` of a touch link is a UUID that MEHO made, never a typed text."""
+    seen = set()
+    for method, path, entry in _approval_operations():
+        for param in entry.get("parameters", []):
+            if param["name"] not in _UUID_ADDRESS_VALUES:
+                continue
+            seen.add((method, path, param["name"]))
+            kinds = [(schema.get("type"), schema.get("format")) for schema in _schema_of(param)]
+            assert kinds == [("string", "uuid")], (
+                f"{method.upper()} {path} takes {param['name']} that is not only a UUID"
+            )
+    assert ("get", "/ui/approvals/{request_id}/touch", "challenge") in seen
+
+
+@pytest.mark.usefixtures("touch_on")
+@pytest.mark.parametrize("challenge", [_IN_ADDRESS, "", "1 OR 1=1", "not-a-uuid-" + "x" * 300])
+def test_a_touch_link_with_a_challenge_that_is_no_uuid_is_refused(challenge: str) -> None:
+    touch = _Touch()
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        page = touch.client.get(
+            f"/ui/approvals/{touch.rid}/touch",
+            params={"challenge": challenge},
+            headers=_HX_HEADERS,
+        )
+    assert page.status_code == 422, page.text
+    assert _challenges() == []
+    assert _request_status(touch.rid) == ApprovalRequestStatus.PENDING.value
+
+
 def test_every_route_that_takes_a_typed_text_is_a_post() -> None:
     with_reason = set()
     with_note = set()
@@ -301,16 +341,34 @@ def test_every_form_that_sends_a_typed_text_is_a_post() -> None:
         assert _HTML_POST.search(attrs), (
             f'a form of {name} sends a typed text and has no method="post": {attrs}'
         )
-        assert "hx-post=" in attrs, f"a form of {name} sends a typed text without a POST: {attrs}"
         assert "hx-get=" not in attrs, f"a form of {name} sends a typed text in the address"
+        if "data-passkey-touch" in attrs:
+            # The passkey touch: approval-passkey-touch.js posts it with
+            # the CSRF header; the hidden field covers a submit without it.
+            assert 'action="/ui/approvals/' in attrs, f"the passkey form of {name}: {attrs}"
+            continue
+        assert "hx-post=" in attrs, f"a form of {name} sends a typed text without a POST: {attrs}"
         assert "X-CSRF-Token" in attrs, f"a POST form of {name} sends no CSRF token"
-    # Deny, the touch card step, approve and the outcome check; the two
-    # forms of the card; the in-order approve.
+    # Deny, the touch card step, approve and the outcome check; the three
+    # forms of the card (the sign-in page, the passkey touch, without a
+    # passkey); the in-order approve.
     assert sorted(name for name, _attrs in forms) == [
         "approvals/_in_order.html",
         *["approvals/_modal.html"] * 4,
-        *["approvals/_touch.html"] * 2,
+        *["approvals/_touch.html"] * 3,
     ]
+
+
+def test_the_passkey_touch_form_carries_the_csrf_token() -> None:
+    """The passkey form sends the CSRF token as a field when the browser sends it itself."""
+    markup = _markup(_TEMPLATES / "_touch.html")
+    bodies = [
+        form.group("body")
+        for form in _FORM.finditer(markup)
+        if "data-passkey-touch" in form.group("attrs")
+    ]
+    assert len(bodies) == 1
+    assert '<input type="hidden" name="csrf_token" value="{{ csrf_token }}">' in bodies[0]
 
 
 @pytest.mark.parametrize(

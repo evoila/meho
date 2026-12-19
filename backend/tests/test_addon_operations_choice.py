@@ -40,7 +40,7 @@ from meho_backplane.auth.addon_routes import (
 )
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AddonPairing, ServicePrincipalGrant, Tenant
+from meho_backplane.db.models import AddonPairing, ServicePrincipalGrant, Target, Tenant
 from meho_backplane.operations import register_typed_operation
 from meho_backplane.operations.addon_pairing_contract import BACKPLANE_CONTRACT_VERSION
 from tests._grant_rows import seed_grant_row
@@ -205,13 +205,18 @@ async def _three_routes(ac: httpx.AsyncClient, headers: dict[str, str]) -> list[
 
 
 async def _grant(sub: str, op_id: str) -> None:
+    """A standing grant of *sub* on the target ``box-in``."""
+    async with get_sessionmaker()() as session:
+        target_id = (
+            await session.execute(select(Target.id).where(Target.name == "box-in"))
+        ).scalar_one()
     await seed_grant_row(
         model=ServicePrincipalGrant,
         tenant_id=TENANT,
         principal_sub=sub,
         op_id=op_id,
         connector_id=_CONNECTOR,
-        target_name_pattern="box-*",
+        target_id=target_id,
     )
 
 
@@ -369,13 +374,15 @@ async def test_a_person_reader_and_an_unpaired_service_reader_keep_their_answers
         {"Authorization": f"Bearer {service}"},
     ):
         targets, search, call = await _three_routes(ac, headers)
-        assert targets.status_code == search.status_code == call.status_code == 403
+        assert targets.status_code == search.status_code == 403
         assert targets.json() == {"detail": "insufficient_role"}
         assert search.json() == {"detail": "insufficient_role"}
-        assert call.json() == {"detail": "insufficient_role"}
+        # The call takes every role: the policy gate runs the safe read.
+        assert call.status_code == 200, call.text
+        assert call.json()["status"] == "ok", call.text
         memory = await ac.get("/api/v1/memory", headers=headers)
         assert memory.status_code == 200, memory.text
-    assert _RUNS == []
+    assert _RUNS == [_READ, _READ]
 
 
 async def _unpair(client: tuple[httpx.AsyncClient, Any], name: str) -> None:

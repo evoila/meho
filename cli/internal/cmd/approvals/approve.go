@@ -121,6 +121,7 @@ func newApproveCmd() *cobra.Command {
 		workRef           string
 		inOrder           bool
 		wait              bool
+		noWait            bool
 		jsonOut           bool
 		backplaneOverride string
 	)
@@ -131,15 +132,25 @@ func newApproveCmd() *cobra.Command {
 			"decision=approved to flip the request status, write the " +
 			"decision audit row, and broadcast approval_decided. The " +
 			"paused agent run resumes off the broadcast (T9 #1117). " +
-			"Only pending requests can be approved; any other status " +
-			"returns 409. --reason attaches a human-readable " +
+			"Only pending requests can be approved: for a request in " +
+			"any other status, approve says its status and stops before " +
+			"the sign-in. --reason attaches a human-readable " +
 			"rationale to the decision row.\n\n" + approveWaitHelp + "\n\n" + severalIDsHelp + "\n\n" + scriptStepHelp +
-			"\n\n" + approveRightsHelp + "\n\n" + inOrderHelp + "\n\n" + approveSignInHelp +
+			"\n\n" + approveRightsHelp + "\n\n" + inOrderHelp + "\n\n" + approveSignInHelp + "\n\n" + touchHelp +
 			"\n\n" + delegatedReasonHelp("approve"),
 		Args:          approveArgs(&workRef, &inOrder),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// The flag checks come first, so a wrong mix sends nothing.
+			if wait && noWait {
+				return output.RenderError(cmd.ErrOrStderr(),
+					output.Usage("--wait and --no-wait cannot be used together. Nothing was approved."), jsonOut)
+			}
+			if noWait && (inOrder || len(args) > 1) {
+				return output.RenderError(cmd.ErrOrStderr(),
+					output.Usage("--no-wait works with one id only. Nothing was approved."), jsonOut)
+			}
 			if inOrder {
 				return runInOrder(cmd, inOrderOpts{
 					WorkRef:           workRef,
@@ -151,12 +162,16 @@ func newApproveCmd() *cobra.Command {
 			if len(args) > 1 {
 				return runApproveMany(cmd, args, reason, jsonOut, backplaneOverride)
 			}
-			return runDecision(cmd, args[0], "approve", reason, decisionOpts{Wait: wait, JSONOut: jsonOut, BackplaneOverride: backplaneOverride})
+			return runDecision(cmd, args[0], "approve", reason, decisionOpts{
+				Wait: wait, NoWait: noWait, JSONOut: jsonOut, BackplaneOverride: backplaneOverride,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "", "optional rationale for the approval; the command help explains the Instructed-by: layout")
 	cmd.Flags().BoolVar(&wait, "wait", false,
 		"wait until the approved operation has ended, then print how it ended (asks again every few seconds)")
+	cmd.Flags().BoolVar(&noWait, "no-wait", false,
+		"for a request that needs a passkey touch: print the touch link and exit, do not wait (one id only)")
 	cmd.Flags().StringVar(&workRef, workref.FilterFlag, "",
 		"with --in-order: the change ticket whose pending requests to approve, oldest first")
 	cmd.Flags().BoolVar(&inOrder, "in-order", false,
@@ -236,26 +251,19 @@ func runDecision(
 	if cerr != nil {
 		return cerr
 	}
+	var before *api.ApprovalRequestView
 	if verb == "approve" {
-		// A request that runs a script is shown, and the person is asked,
-		// before the decision goes out (#6630).
-		before, ferr := fetchDetail(cmd.Context(), client, requestID)
-		if ferr != nil {
-			return routeRequestError(cmd, backplaneURL, ferr, jsonOut)
-		}
-		if before == nil || before.Id != requestID || !knownStatus(before.Status) {
-			return output.RenderError(cmd.ErrOrStderr(),
-				output.Unexpected(noRequestRead),
-				jsonOut,
-			)
-		}
-		if before.Status == api.ApprovalRequestStatusPending {
-			if why := confirmScript(cmd, idArg, before); why != "" {
-				return output.RenderError(cmd.ErrOrStderr(), output.Usage(why), jsonOut)
-			}
+		var done bool
+		before, done, err = beforeApprove(cmd, client, backplaneURL, idArg, requestID, reason, opts)
+		if done {
+			return err
 		}
 	}
 	detail, answer, err := postDecision(cmd.Context(), client, requestID, verb, reason)
+	if verb == "approve" && isTouchRequired(err) {
+		out, _, terr := touchAfter(cmd.Context(), cmd, client, backplaneURL, before, opts.NoWait, reason, true)
+		return finishTouch(cmd, client, backplaneURL, idArg, out, terr, opts)
+	}
 	var noBrowser *auth.NoBrowserError
 	if errors.As(err, &noBrowser) {
 		return output.RenderError(cmd.ErrOrStderr(), noBrowserError(noBrowser.URL), jsonOut)
@@ -306,6 +314,53 @@ func runDecision(
 		printRunHint(cmd.OutOrStdout(), idArg, detail, endedWithoutResult)
 	}
 	return nil
+}
+
+// beforeApprove reads the request before an approve and returns it.
+// done is true when the command ends here, with err as its result: the
+// read failed, the request is not pending, the person did not confirm a
+// script, or the passkey touch took over. A request that is not pending
+// stops before the approval sign-in, so no browser opens for it.
+func beforeApprove(
+	cmd *cobra.Command,
+	client *api.AuthedClient,
+	backplaneURL, idArg string,
+	requestID uuid.UUID,
+	reason string,
+	opts decisionOpts,
+) (*api.ApprovalRequestView, bool, error) {
+	jsonOut := opts.JSONOut
+	before, err := fetchDetail(cmd.Context(), client, requestID)
+	if err != nil {
+		return nil, true, routeRequestError(cmd, backplaneURL, err, jsonOut)
+	}
+	if before == nil || before.Id != requestID || !knownStatus(before.Status) {
+		return nil, true, output.RenderError(cmd.ErrOrStderr(), output.Unexpected(noRequestRead), jsonOut)
+	}
+	if before.Status != api.ApprovalRequestStatusPending {
+		return nil, true, output.RenderError(cmd.ErrOrStderr(),
+			output.Unexpected(notPendingStop(idArg, before.Status)), jsonOut)
+	}
+	// A request that runs a script is shown, and the person is asked,
+	// before the decision goes out.
+	if why := confirmScript(cmd, idArg, before); why != "" {
+		return nil, true, output.RenderError(cmd.ErrOrStderr(), output.Usage(why), jsonOut)
+	}
+	// A passkey touch is made in the web console; the approval
+	// sign-in is never opened for such a request.
+	out, handled, terr := touchFirst(cmd.Context(), cmd, client, backplaneURL, before, opts.NoWait, reason)
+	if handled {
+		return nil, true, finishTouch(cmd, client, backplaneURL, idArg, out, terr, opts)
+	}
+	return before, false, nil
+}
+
+// notPendingStop says why approve stopped for a request that is no
+// longer pending.
+func notPendingStop(idArg string, status api.ApprovalRequestStatus) string {
+	return fmt.Sprintf("request %s is %s, not pending, so it cannot be approved. "+
+		"Nothing was sent and no sign-in was opened. See it with `meho approvals show %s`.",
+		idArg, status, idArg)
 }
 
 // printDecision renders the post-decision summary: the new status, who
@@ -450,7 +505,9 @@ func sendApprove(
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode() == 401 && needsFreshSignIn(resp.HTTPResponse) {
+	// A touch_required 401 carries the same challenge header, but a new
+	// sign-in cannot help: the approve needs a passkey touch (#6217).
+	if resp.StatusCode() == 401 && needsFreshSignIn(resp.HTTPResponse) && !touchRequiredBody(resp.Body) {
 		signIn.forget()
 		if resp, err = post(); err != nil {
 			return nil, err

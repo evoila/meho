@@ -86,6 +86,7 @@ from meho_backplane.auth.operator import Operator, TenantRole, is_human_principa
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_exclusive
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
+from meho_backplane.operations.caller_waits import token_call_waits
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.ingest._internals import (
     _UNSET,
@@ -232,6 +233,14 @@ def _scope_name(tenant_id: UUID | None) -> Literal["tenant", "install"]:
     return "install" if tenant_id is None else "tenant"
 
 
+def _is_enabled_fields(is_enabled: bool | None, row: EndpointDescriptor) -> dict[str, Any]:
+    """The ``edit_op`` audit fields of an ``is_enabled`` edit: the value and whose row changed."""
+    if is_enabled is None:
+        return {}
+    row_tenant_id = None if row.tenant_id is None else str(row.tenant_id)
+    return {"is_enabled_set_to": is_enabled, "row_tenant_id": row_tenant_id}
+
+
 def _several_copies_error(
     connector_id: str, scope: ConnectorScope, copies: list[ConnectorCopy]
 ) -> AmbiguousConnectorScopeError:
@@ -264,15 +273,18 @@ def _review_op(
     settings for a built-in connector (#5029); empty otherwise.
     """
     policy = (policies or {}).get(OpKey.of(op))
+    safety_level = policy.safety_level if policy else op.safety_level
+    requires_approval = policy.requires_approval if policy else op.requires_approval
     return ConnectorReviewOp(
         op_id=op.op_id,
         summary=op.summary,
         description=op.description,
         custom_description=op.custom_description,
-        safety_level=policy.safety_level if policy else op.safety_level,
-        requires_approval=policy.requires_approval if policy else op.requires_approval,
+        safety_level=safety_level,
+        requires_approval=requires_approval,
         classified_safety_level=op.safety_level,
         classified_requires_approval=op.requires_approval,
+        token_call_waits=token_call_waits(safety_level, requires_approval),
         is_enabled=op.is_enabled,
         tags=list(op.tags),
         needs_reingest=op.needs_reingest,
@@ -1321,7 +1333,8 @@ class ReviewService:
         approval requirement through an install-wide change.
         The ``is_enabled_set_to`` key is included verbatim only
         when ``is_enabled`` was edited — that's the key the cascade
-        query reads. The ``llm_instructions`` value itself is NOT
+        query reads — with ``row_tenant_id``, the tenant of the edited
+        row (``None`` for a built-in row). The ``llm_instructions`` value itself is NOT
         echoed into the payload (operator-authored blobs are big
         enough to bloat the audit table without value, same
         rationale ``edit_group`` uses for ``when_to_use``).
@@ -1437,8 +1450,7 @@ class ReviewService:
                 "approval_ended_for_tenants": [str(t) for t in policy.approval_ended_for_tenants],
                 "reason": reason,
             }
-            if is_enabled is not None:
-                payload["is_enabled_set_to"] = is_enabled
+            payload.update(_is_enabled_fields(is_enabled, op_row))
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,

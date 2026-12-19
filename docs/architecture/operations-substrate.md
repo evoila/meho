@@ -22,7 +22,7 @@ Three connector kinds share the substrate:
 
 ### `endpoint_descriptor`
 
-One row per `(product, version, impl_id, op_id)` — covers every operation the dispatcher might route to, regardless of source kind. Source: [`db/models.py::EndpointDescriptor`](../../backend/src/meho_backplane/db/models.py).
+One row per `(product, version, impl_id, op_id)` — covers every operation the dispatcher might route to, regardless of source kind. Source: [`db/models/operations.py::EndpointDescriptor`](../../backend/src/meho_backplane/db/models/operations.py).
 
 | Column                | Type       | Notes                                                                                                                                |
 |-----------------------|------------|--------------------------------------------------------------------------------------------------------------------------------------|
@@ -59,7 +59,7 @@ One row per `(product, version, impl_id, op_id)` — covers every operation the 
 
 ### `operation_group`
 
-Named groupings within one connector implementation — `vmware-rest/9.0` → `vm-lifecycle` / `cluster` / `network`; `vault/1.x` → `kv` / `sys` / `auth`. Source: [`db/models.py::OperationGroup`](../../backend/src/meho_backplane/db/models.py).
+Named groupings within one connector implementation — `vmware-rest/9.0` → `vm-lifecycle` / `cluster` / `network`; `vault/1.x` → `kv` / `sys` / `auth`. Source: [`db/models/operations.py::OperationGroup`](../../backend/src/meho_backplane/db/models/operations.py).
 
 Each row carries an LLM-summarised `when_to_use` blurb that `list_operation_groups` returns verbatim so the agent picks the right group before calling `search_operations` against it.
 
@@ -495,7 +495,7 @@ Per [CLAUDE.md](../../CLAUDE.md) postulate 5, the agent never sees per-op MCP to
 - `POST /api/v1/operations/result-query` (body: `ResultQueryBody`) — the REST twin of the MCP `result_query` tool; both wrap the shared `read_result_window` core so a REST consumer that received a reduced handle off `/call` can page it back (#3179)
 - `POST /api/v1/operations/preview` — `preview_operation`
 - `GET /api/v1/operations/governed-subops` — the governed sub-operations of multi-step operations
-- `GET /api/v1/operations/{descriptor_id}` — inspect a single descriptor (gated on `tenant_admin` because `llm_instructions` is the per-op agent prompt and reading it amounts to a prompt leak)
+- `GET /api/v1/operations/{descriptor_id}` — inspect a single descriptor (gated on `tenant_admin` because `llm_instructions` is the per-op agent prompt and reading it amounts to a prompt leak). It also shows the nine stored facts the policy model reads (`facts`) and, for an imported operation, who confirmed its group and when (`facts_confirmation`)
 
 The CLI `meho operation ...` verbs mirror the same surface. Wire identity across MCP + REST + CLI is the contract every CLI verb relies on.
 

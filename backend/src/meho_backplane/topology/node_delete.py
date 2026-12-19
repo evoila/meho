@@ -35,7 +35,7 @@ Three guards, in order (mirroring the §3 auto-edge rule the edge-half
    (``last_seen IS NOT NULL``) references the node
    (:class:`NodeHasLiveEdgesError`), echoing the blocking edge ids. The
    DB ``ON DELETE CASCADE`` on ``graph_edge`` stays a backstop only
-   (``db/models.py``): a bare cascade would drop the referencing edges
+   (``db/models/``): a bare cascade would drop the referencing edges
    without their ``graph_edge_history`` ``removed`` tombstones. The
    caller unannotates the edges first.
 
@@ -45,7 +45,7 @@ The happy path, in one transaction: one ``graph_node_history``
 ``method='DELETE_NODE'``), then the hard delete of the live row. The
 node's ``graph_node_history`` rows (the fresh tombstone included) survive
 the delete with ``node_id`` NULL via the ``ON DELETE SET NULL`` FK
-(``db/models.py``) so the timeline facet still renders them.
+(``db/models/``) so the timeline facet still renders them.
 """
 
 from __future__ import annotations
@@ -81,6 +81,7 @@ __all__ = [
     "NodeNotDeletableError",
     "NodeNotFoundForDeleteError",
     "delete_node",
+    "find_deletable_node",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -167,7 +168,7 @@ class NodeHasLiveEdgesError(ValueError):
     ``last_seen IS NOT NULL`` references the node on either endpoint. The
     DB ``ON DELETE CASCADE`` on ``graph_edge.from_node_id`` /
     ``.to_node_id`` exists only as a backstop for tenant purges + test
-    cleanup (``db/models.py``); letting it fire on an operator delete
+    cleanup (``db/models/``); letting it fire on an operator delete
     would drop the referencing edges **without** their
     ``graph_edge_history`` ``removed`` tombstones, silently losing the
     curated cross-system context the graph exists to hold. The service
@@ -239,6 +240,7 @@ def _build_audit_row(
     return AuditLog(
         id=audit_id,
         event_class=AuditEventClass.OPERATION_EXECUTION,
+        audit_query=False,
         occurred_at=datetime.now(UTC),
         operator_sub=operator.sub,
         actor_sub=resolve_actor_sub(),
@@ -280,18 +282,15 @@ async def _live_edge_ids(
     return list((await session.execute(stmt)).scalars().all())
 
 
-async def _delete_in_txn(
-    session: AsyncSession,
-    operator: Operator,
-    *,
-    node_id: uuid.UUID,
-    audit_id: uuid.UUID,
-) -> DeleteNodeResult:
-    """In-transaction body of :func:`delete_node`.
+async def find_deletable_node(
+    session: AsyncSession, operator: Operator, node_id: uuid.UUID
+) -> GraphNode:
+    """The node :func:`delete_node` would remove, after its three guards.
 
-    Resolves + guards the row, emits the ``removed`` tombstone and the
-    audit row, then hard-deletes the live row. Raises the three guard errors documented on
-    :func:`delete_node`.
+    Reads only, in the operator's tenant. Raises the three guard errors
+    documented on :func:`delete_node`. The ``topology.delete_node``
+    operation also runs it before its call waits for approval, so a call
+    that cannot succeed is refused at once with the same error.
     """
     node = (
         await session.execute(
@@ -310,6 +309,23 @@ async def _delete_in_txn(
     live_edges = await _live_edge_ids(session, tenant_id=operator.tenant_id, node_id=node_id)
     if live_edges:
         raise NodeHasLiveEdgesError(node_id, edge_ids=live_edges)
+    return node
+
+
+async def _delete_in_txn(
+    session: AsyncSession,
+    operator: Operator,
+    *,
+    node_id: uuid.UUID,
+    audit_id: uuid.UUID,
+) -> DeleteNodeResult:
+    """In-transaction body of :func:`delete_node`.
+
+    Resolves + guards the row, emits the ``removed`` tombstone and the
+    audit row, then hard-deletes the live row. Raises the three guard errors documented on
+    :func:`delete_node`.
+    """
+    node = await find_deletable_node(session, operator, node_id)
 
     # Capture the pre-delete identity + snapshot before the row is gone.
     # ``kind`` / ``name`` are read off the live row now because the

@@ -140,6 +140,11 @@ func mockBackplane(t *testing.T, routes map[string]mockHandler) *httptest.Server
 			h(w, r)
 			return
 		}
+		if r.Method == http.MethodPost && strings.HasSuffix(r.URL.Path, "/touch-link") {
+			// A MEHO with APPROVAL_PRESENCE_TOUCH off: no passkey touch (#6217).
+			writeJSON(t, w, http.StatusConflict, map[string]string{"detail": "touch_not_required"})
+			return
+		}
 		t.Errorf("mockBackplane: unhandled route %s", key)
 		w.WriteHeader(http.StatusNotFound)
 	}))
@@ -253,7 +258,7 @@ func TestListPassesTypedStatusParam(t *testing.T) {
 	defer srv.Close()
 	client := newTestClient(t, srv)
 
-	items, err := fetchList(context.Background(), client, listOpts{StatusFilter: "pending"})
+	items, _, err := fetchList(context.Background(), client, listOpts{StatusFilter: "pending"})
 	if err != nil {
 		t.Fatalf("fetchList: %v", err)
 	}
@@ -290,7 +295,7 @@ func TestListOmitsStatusWhenUnset(t *testing.T) {
 	defer srv.Close()
 	client := newTestClient(t, srv)
 
-	if _, err := fetchList(context.Background(), client, listOpts{}); err != nil {
+	if _, _, err := fetchList(context.Background(), client, listOpts{}); err != nil {
 		t.Fatalf("fetchList: %v", err)
 	}
 }
@@ -608,7 +613,7 @@ func TestFetchList401RefreshFailureSurfacesAuthExpired(t *testing.T) {
 	defer srv.Close()
 	client := newTestClient(t, srv) // bearer has no refresh_token
 
-	_, err := fetchList(context.Background(), client, listOpts{StatusFilter: "pending"})
+	_, _, err := fetchList(context.Background(), client, listOpts{StatusFilter: "pending"})
 	if err == nil {
 		t.Fatal("expected error from 401 + no-refresh-token; got nil")
 	}

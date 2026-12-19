@@ -41,6 +41,7 @@ from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.registry import ToolDefinition, ToolSurface, register_mcp_tool
 from meho_backplane.mcp.schemas import INTERNAL_ERROR, INVALID_PARAMS, INVALID_REQUEST
 from meho_backplane.mcp.server import McpInvalidParamsError
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.operations._validate import compute_audit_params_hash
 from meho_backplane.operations.ingest.boot_stamp import BOOT_STAMP_OPERATOR_SUB
 from meho_backplane.settings import get_settings
@@ -424,6 +425,7 @@ async def test_write_mcp_audit_row_persists_every_field() -> None:
         duration_ms=12.34,
         payload=payload,
         request_id=request_id,
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -462,8 +464,8 @@ async def test_session_header_propagates_to_agent_session_id(
     client_with_operator: tuple[TestClient, Operator],
 ) -> None:
     """AC: a ``Mcp-Session-Id`` header lands on ``audit_log.agent_session_id``."""
-    client, _op = client_with_operator
-    session_id = uuid4()
+    client, op = client_with_operator
+    session_id = issue_session_id(op)
 
     response = post_mcp(
         client,
@@ -583,10 +585,10 @@ async def test_require_session_id_accepts_when_header_present(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """AC: require-mode still succeeds when the header is supplied."""
-    client, _op = client_with_operator
+    client, op = client_with_operator
     monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
     get_settings.cache_clear()
-    session_id = uuid4()
+    session_id = issue_session_id(op)
 
     response = post_mcp(
         client,
@@ -667,6 +669,7 @@ async def test_write_helper_leaves_agent_session_id_null_without_contextvar() ->
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "test.tool", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -725,6 +728,7 @@ async def test_principal_name_and_email_merged_from_operator() -> None:
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "meho_status", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -772,6 +776,7 @@ async def test_operator_without_name_or_email_writes_no_principal_keys() -> None
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "meho_status", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -816,6 +821,7 @@ async def test_explicit_payload_principal_name_wins_over_operator() -> None:
             "op_class": "read",
             "principal_name": "Acting Agent Name",
         },
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -851,6 +857,7 @@ async def test_target_id_and_name_hoisted_from_contextvars() -> None:
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "call_operation", "op_class": "tool_call"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -885,6 +892,7 @@ async def test_target_id_malformed_contextvar_logs_and_falls_back_to_null() -> N
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "call_operation", "op_class": "tool_call"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()
@@ -914,6 +922,7 @@ async def test_no_target_contextvar_leaves_target_id_null_and_no_name() -> None:
         status_code=200,
         duration_ms=1.0,
         payload={"op_id": "meho_status", "op_class": "read"},
+        audit_query=False,
     )
 
     rows = await _audit_rows()

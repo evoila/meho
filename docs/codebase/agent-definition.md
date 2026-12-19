@@ -30,7 +30,7 @@ this surface copies.
 
 ## Key types
 
-### `AgentDefinition` (`db/models.py`)
+### `AgentDefinition` (`db/models/agents.py`)
 
 The ORM table `agent_definition`. Columns: `id` (UUID PK), `tenant_id`
 (UUID, real FK to `tenant.id`), `name` (per-tenant slug), `identity_ref`
@@ -175,6 +175,15 @@ the CLI relies on the backend's 403, rendered as `insufficient_role`.
 The service itself does not enforce roles — it assumes the caller has
 validated the tenant role, keeping it callable from unattended contexts.
 
+The REST, MCP and console writes are also for a person only. An agent, service or
+runner login gets 403 `human_principal_required` (MCP: the same prefix;
+the console create, edit, toggle and delete pages and their modals too),
+even with `tenant_admin` and even without `starting_grants`. A definition
+names the agent login a run uses (`identity_ref`), so a machine login
+could otherwise point a definition at a sibling agent and run with that
+agent's grants. The same rule covers scheduled triggers
+([scheduler.md](scheduler.md)).
+
 ## Audit + broadcast
 
 Every route / MCP handler binds `audit_op_id` (`agent.list` /
@@ -187,8 +196,9 @@ event regardless of transport (REST vs MCP).
 
 ## Dependencies
 
-- `db/models.py` — the `AgentDefinition` ORM table + the shared
-  `_PORTABLE_JSON` (JSON → JSONB) column type.
+- `db/models/agents.py` — the `AgentDefinition` ORM table.
+- `db/models/_base.py` — the shared `_PORTABLE_JSON` (JSON → JSONB)
+  column type.
 - `alembic/versions/0016_create_agent_definition.py` — the additive
   migration creating the table + index (down_revision `0015`).
 - `auth/operator.py` + `auth/rbac.py` — `Operator`, `TenantRole`,
@@ -223,7 +233,7 @@ event regardless of transport (REST vs MCP).
 ## References
 
 - Initiative #802 (G11.1 agent runtime) / Goal #800 (G11).
-- Precedent: `BroadcastOverride` (`db/models.py`,
+- Precedent: `BroadcastOverride` (`db/models/broadcast.py`,
   `api/v1/broadcast_overrides.py`, `mcp/tools/broadcast_overrides.py`,
   `cli/internal/cmd/broadcast/`).
 - Session-per-method service precedents: `memory/service.py`,

@@ -25,9 +25,12 @@ Route inventory
   ``offset``. Role: ``operator``.
 * ``GET /api/v1/service-principals/grants/{grant_id}`` — fetch one grant.
   404 when absent / cross-tenant. Role: ``operator``.
-* ``POST /api/v1/service-principals/grants`` — create a grant. Body:
+* ``POST /api/v1/service-principals/grants`` — create grants. Body:
   :class:`~meho_backplane.operations.service_grant_schemas.ServiceGrantCreate`.
-  201 on success; 422 on a wildcard, a delete-shaped op, a past expiry, or
+  The body names an explicit list of targets (``target_ids``); MEHO makes
+  one grant per target, all or none, and answers the list. 201 on success;
+  422 on a target the tenant does not have, a removed target selector
+  field, a wildcard, a delete-shaped op, a past expiry, or
   a duplicate active grant. Role: ``operator`` + human principal; a grant
   for an op with a role floor (the ``topology.*`` writes) needs
   ``tenant_admin``: 403 ``role_floor_required``. A grant for
@@ -38,6 +41,12 @@ Route inventory
   (soft-delete). Query: optional ``reason``, stored on the grant row and
   on the audit row. 204 on success; 404 when absent / already revoked /
   cross-tenant. Role: ``operator`` + human principal.
+
+With ``APPROVAL_PRESENCE_TOUCH=required`` (#6220) create and revoke
+answer 401 ``touch_required``: a standing grant change needs a passkey
+touch, which only the web console makes. The body's ``detail.touch_url``
+is the console page (``/ui/grants``). With ``off`` or ``observe`` nothing
+changes.
 
 Role: ``operator`` (not ``tenant_admin``) — mirrors the approvals surface,
 because a standing grant is the persistent form of the same approve
@@ -61,12 +70,14 @@ from fastapi.responses import Response
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import require_human_principal, require_role
+from meho_backplane.operations.grant_touch import refuse_grant_change_without_touch
 from meho_backplane.operations.service_grant_schemas import (
     ServiceGrantCreate,
     ServiceGrantListResponse,
     ServiceGrantRead,
 )
 from meho_backplane.operations.service_grants import (
+    GrantApproveRuleError,
     GrantRoleFloorError,
     GrantValidationError,
     ServicePrincipalGrantService,
@@ -114,6 +125,7 @@ async def list_grants(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_GRANT_OP_IDS["list"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = ServicePrincipalGrantService()
     grants = await service.list_(
@@ -136,6 +148,7 @@ async def show_grant(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_GRANT_OP_IDS["show"],
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     service = ServicePrincipalGrantService()
     entry = await service.get(operator.tenant_id, grant_id)
@@ -149,15 +162,19 @@ async def show_grant(
 
 @router.post(
     "",
-    response_model=ServiceGrantRead,
+    response_model=ServiceGrantListResponse,
     status_code=http_status.HTTP_201_CREATED,
     dependencies=[_require_human],
 )
 async def create_grant(
     payload: ServiceGrantCreate,
     operator: Operator = _require_operator,
-) -> ServiceGrantRead:
-    """Create a standing grant (the operator's upfront review).
+) -> ServiceGrantListResponse:
+    """Create one standing grant per named target (the operator's upfront review).
+
+    ``target_ids`` names each target by its id; an empty list makes one
+    grant for an op that has no target. Each target is checked by itself,
+    and when one is refused no grant is made.
 
     Only a person may create one: a machine principal gets 403
     ``human_principal_required`` before this runs.
@@ -170,23 +187,40 @@ async def create_grant(
     is 403 ``role_floor_required``. A grant for ``targets.register`` or
     ``targets.update`` is refused, because a person approves each call of
     these ops: 422, or 403 ``role_floor_required`` below ``tenant_admin``.
+    The caller must also be a person who may approve the calls the grant
+    covers, by the same approve rule and stored policy entries
+    (``approvals.levels``, ``approvals.operations``) as an approval of a
+    waiting call; otherwise the answer is 403 ``approval_group_required``.
     Audited via the audit middleware; the
     payload's ``created_via`` is ``api``.
+
+    With ``APPROVAL_PRESENCE_TOUCH=required`` the answer is 401
+    ``touch_required``: create the grant in the web console with a
+    passkey touch (``detail.touch_url``).
     """
+    # After the sign-in and role checks, so a caller without them gets 401/403 first.
+    refuse_grant_change_without_touch()
     structlog.contextvars.bind_contextvars(
         audit_op_id=_GRANT_OP_IDS["create"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_agent_name=payload.principal_sub,
         audit_created_via="api",
     )
     service = ServicePrincipalGrantService()
     try:
-        entry = await service.create(
+        entries = await service.create(
             operator.tenant_id,
             operator.sub,
             payload,
             creator_role=operator.effective_tenant_role,
+            creator_platform_admin=operator.platform_admin,
         )
+    except GrantApproveRuleError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"approval_group_required: {exc.message}",
+        ) from exc
     except GrantRoleFloorError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
@@ -197,7 +231,7 @@ async def create_grant(
             status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=exc.message,
         ) from exc
-    return entry
+    return ServiceGrantListResponse(grants=entries)
 
 
 @router.delete(
@@ -227,10 +261,17 @@ async def revoke_grant(
 
     Returns 204 on success; 404 when the grant is absent, already revoked,
     or belongs to another tenant. Audited via the audit middleware.
+
+    With ``APPROVAL_PRESENCE_TOUCH=required`` the answer is 401
+    ``touch_required``: revoke the grant in the web console with a
+    passkey touch (``detail.touch_url``).
     """
+    # After the sign-in and role checks, so a caller without them gets 401/403 first.
+    refuse_grant_change_without_touch()
     structlog.contextvars.bind_contextvars(
         audit_op_id=_GRANT_OP_IDS["revoke"],
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_reason=reason,
     )
     service = ServicePrincipalGrantService()

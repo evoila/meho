@@ -906,6 +906,7 @@ async def bind9_config_apply_views(
             connector,
             target,
             {path: content for path, content in staged.items() if not staged_is_zone[path]},
+            bind_root=bind_root,
             operator=operator,
             sudo_password=sudo_password,
         )

@@ -16,6 +16,7 @@ from __future__ import annotations
 import base64
 import os
 import shlex
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -30,6 +31,7 @@ from meho_backplane.connectors.bind9._atomic import AtomicApplyResult
 from meho_backplane.connectors.bind9._view_guard import (
     ViewGuardReadError,
     ViewRemovalRefusedError,
+    _build_read_script,
     view_and_acl_names,
 )
 from meho_backplane.connectors.bind9.ops_config import (
@@ -39,6 +41,7 @@ from meho_backplane.connectors.bind9.ops_config import (
 from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
+from tests._time_limits import wallclock_limit
 
 _VAULT_SECRETS: dict[str, dict[str, Any]] = {}
 
@@ -178,6 +181,10 @@ class TestNames:
             ('view "ext" IN {\n};', {'view "ext"'}),
             ("acl trusted{ 10.0.0.1; };", {'acl "trusted"'}),
             ('view\n"spaced"\n{ };', {'view "spaced"'}),
+            ('VIEW "upper" { };', {'view "upper"'}),
+            ('ACL "upper-acl" { any; };', {'acl "upper-acl"'}),
+            ('View"nospace" { };', {'view "nospace"'}),
+            ('acl"tight-acl"{ any; };', {'acl "tight-acl"'}),
         ],
     )
     def test_quoted_bare_and_class_forms(self, text: str, expected: set[str]) -> None:
@@ -192,13 +199,44 @@ class TestNames:
             '# view "old" { };\n',
             '/* view "old" {\n }; */\n',
             'zone "z" { in-view "a"; };',
+            "zone view IN { type master; };",
             'options { directory "/var/cache/bind // view x {"; };',
+            'options { view "nested" { }; };',
             "masters view-list { 192.0.2.1; };",
             'view "unclosed"',
         ],
     )
     def test_comments_strings_and_other_words_are_not_blocks(self, text: str) -> None:
         assert view_and_acl_names(text) == set()
+
+    @pytest.mark.parametrize(
+        "bad_live",
+        [
+            '/* unclosed comment\nview "default" { };',
+            'view "unclosed string\nview "default" { };',
+        ],
+    )
+    def test_strict_mode_fails_closed_on_unclosed_comment_or_string(self, bad_live: str) -> None:
+        with pytest.raises(ViewGuardReadError, match="nothing was written"):
+            view_and_acl_names(bad_live, strict=True)
+
+    @pytest.mark.parametrize(
+        "payload",
+        ["/* " * 30_000, '\\"' * 30_000, '"' + "a" * 30_000],
+        ids=["unclosed-block-comments", "escaped-quotes", "unclosed-string"],
+    )
+    def test_scanner_runs_in_linear_time_on_adversarial_inputs(self, payload: str) -> None:
+        started = time.monotonic()
+        view_and_acl_names(payload)
+        assert (time.monotonic() - started) < wallclock_limit(1.0)
+
+
+def test_read_script_confines_realpath_under_bind_root_and_checks_regular_file() -> None:
+    script = _build_read_script(["/etc/bind/named.conf.local"], bind_root="/etc/bind")
+    assert "REAL_ROOT=$(realpath -e -- /etc/bind)" in script
+    assert 'REAL_P=$(realpath -m -- "$p")' in script
+    assert '"$REAL_ROOT"/*)' in script
+    assert '[ -f "$p" ] || exit 7' in script
 
 
 # ---------------------------------------------------------------------------
@@ -320,6 +358,14 @@ class TestApplyViewsGuard:
         assert isinstance(outcome, ViewRemovalRefusedError)
         assert made_up not in str(outcome)
         assert "match-clients" not in str(outcome)
+
+    async def test_unclosed_live_config_refuses_write_fail_closed(self) -> None:
+        _, atomic, outcome = await _apply(
+            {"files": {"named.conf.local": _BLOCK_ONLY}},
+            _answer('/* unclosed\nview "default" { };\n'),
+        )
+        assert isinstance(outcome, ViewGuardReadError)
+        assert atomic.await_count == 0
 
     async def test_the_read_goes_to_the_called_target_only(self) -> None:
         other = _target("dns-b")

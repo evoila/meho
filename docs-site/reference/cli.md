@@ -1091,6 +1091,7 @@ Apply a views fragment + zonefile tree (atomic; rollback on failure)
 meho bind9 config apply-views <local-views.conf> <zones-dir> [flags]
 ```
 
+- `--allow-removal` — let the call remove a view or an ACL that the server has now
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--json` — emit the full OperationResult envelope as JSON
 - `--primary-path` — which staged file's content the audit row captures (defaults to first key sorted)

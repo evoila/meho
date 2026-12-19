@@ -24,7 +24,6 @@ sets ``allow_removal`` for that case too.
 from __future__ import annotations
 
 import base64
-import re
 import shlex
 from typing import TYPE_CHECKING, Any
 
@@ -54,50 +53,161 @@ class ViewGuardReadError(RuntimeError):
     """The current config files could not be read, so the removal check cannot run."""
 
 
-# A quoted string, a comment, or anything else. Strings are matched
-# first, so a ``#`` or ``//`` inside quotes is not taken as a comment.
-_TOKEN = re.compile(r'"(?:[^"\\\n]|\\.)*"|/\*.*?\*/|//[^\n]*|#[^\n]*|[^"/#]+|[/#"]', re.DOTALL)
+def _scan_tokens(text: str, *, strict: bool) -> list[tuple[str, str]]:
+    """Linear O(N) single-pass scanner over BIND9 config text.
 
-# ``acl <name> {`` and ``view <name> [<class>] {`` once every string is
-# replaced by ``"<n>"`` (its index). The name is a string or a bare word.
-# ``in-view`` and other words that only end in ``view`` do not match.
-_BLOCK = re.compile(r'(?<![\w-])(acl|view)\s+(?:"(\d+)"|([^\s{;"]+))(?:\s+[A-Za-z]+)?\s*\{')
-
-
-def view_and_acl_names(text: str) -> set[str]:
-    """Return ``{'view "<name>"', 'acl "<name>"', ...}`` for the blocks in *text*.
-
-    Comments (``#``, ``//``, ``/* */``) are skipped, so a view that is
-    commented out does not count, and text inside a string is never
-    read as a block.
+    Emits ``('word', text)``, ``('string', content)``, or ``('punct', ch)`` for
+    ``{``, ``}``, ``;``. Comments (``/* */``, ``//``, ``#``) are skipped. When
+    *strict* is True (live server files), an unclosed block comment or string
+    raises :class:`ViewGuardReadError` so MEHO fails closed instead of returning
+    a partial view/ACL set.
     """
-    strings: list[str] = []
-    parts: list[str] = []
-    for token in _TOKEN.findall(text):
-        if token.startswith(("/*", "//", "#")):
-            parts.append(" ")
-        elif len(token) >= 2 and token.startswith('"') and token.endswith('"'):
-            parts.append(f'"{len(strings)}"')
-            strings.append(token[1:-1])
-        else:
-            parts.append(token)
-    return {
-        f'{m.group(1)} "{strings[int(m.group(2))] if m.group(2) is not None else m.group(3)}"'
-        for m in _BLOCK.finditer("".join(parts))
-    }
+    tokens: list[tuple[str, str]] = []
+    n = len(text)
+    i = 0
+    while i < n:
+        ch = text[i]
+        if ch.isspace():
+            i += 1
+            continue
+        if ch == "#":
+            nl = text.find("\n", i + 1)
+            i = n if nl == -1 else nl + 1
+            continue
+        if ch == "/" and i + 1 < n:
+            nxt = text[i + 1]
+            if nxt == "/":
+                nl = text.find("\n", i + 2)
+                i = n if nl == -1 else nl + 1
+                continue
+            if nxt == "*":
+                end = text.find("*/", i + 2)
+                if end == -1:
+                    if strict:
+                        raise ViewGuardReadError(
+                            "a live config file has an unclosed block comment, so MEHO cannot "
+                            "safely list its views and ACLs; nothing was written"
+                        )
+                    break
+                i = end + 2
+                continue
+        if ch == '"':
+            j = i + 1
+            closed = False
+            while j < n:
+                c = text[j]
+                if c == "\\":
+                    j += 2
+                    continue
+                if c == "\n":
+                    break
+                if c == '"':
+                    closed = True
+                    break
+                j += 1
+            if not closed:
+                if strict:
+                    raise ViewGuardReadError(
+                        "a live config file has an unclosed quoted string, so MEHO cannot "
+                        "safely list its views and ACLs; nothing was written"
+                    )
+                i = j + 1 if j < n else n
+                continue
+            tokens.append(("string", text[i + 1 : j]))
+            i = j + 1
+            continue
+        if ch in "{};":
+            tokens.append(("punct", ch))
+            i += 1
+            continue
+        j = i + 1
+        while j < n:
+            c = text[j]
+            if c.isspace() or c in '{};"#' or (c == "/" and j + 1 < n and text[j + 1] in "/*"):
+                break
+            j += 1
+        tokens.append(("word", text[i:j]))
+        i = j
+    return tokens
 
 
-def _build_read_script(paths: list[str]) -> str:
-    """Print one line per path: ``-`` when it does not exist, else ``+<base64>``."""
+def view_and_acl_names(text: str, *, strict: bool = False) -> set[str]:
+    """Return ``{'view "<name>"', 'acl "<name>"', ...}`` for top-level blocks in *text*.
+
+    Comments (``#``, ``//``, ``/* */``) are skipped, keywords are matched
+    case-insensitively at top-level brace depth 0, and text inside a string is
+    never read as a block. When *strict* is True, unclosed comments or strings
+    raise :class:`ViewGuardReadError`.
+    """
+    tokens = _scan_tokens(text, strict=strict)
+    found: set[str] = set()
+    depth = 0
+    stmt_start = True
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        kind, val = tokens[idx]
+        if kind == "punct":
+            if val == "{":
+                depth += 1
+                stmt_start = False
+            elif val == "}":
+                if depth > 0:
+                    depth -= 1
+                if depth == 0:
+                    stmt_start = True
+            elif val == ";" and depth == 0:
+                stmt_start = True
+            idx += 1
+            continue
+        if depth == 0 and stmt_start and kind == "word" and val.lower() in ("acl", "view"):
+            kw = val.lower()
+            pos = idx + 1
+            if pos < total and tokens[pos][0] in ("string", "word"):
+                name = tokens[pos][1]
+                pos += 1
+                if (
+                    kw == "view"
+                    and pos < total
+                    and tokens[pos][0] == "word"
+                    and tokens[pos][1].isalpha()
+                ):
+                    pos += 1
+                if pos < total and tokens[pos] == ("punct", "{"):
+                    found.add(f'{kw} "{name}"')
+                    depth = 1
+                    stmt_start = False
+                    idx = pos + 1
+                    continue
+        if depth == 0:
+            stmt_start = False
+        idx += 1
+    return found
+
+
+def _build_read_script(paths: list[str], *, bind_root: str) -> str:
+    """Print one line per path: ``-`` when it does not exist, else ``+<base64>``.
+
+    Verifies under the shared server lock that every resolved path stays inside
+    ``realpath -e -- <bind_root>`` and is a regular file when present.
+    """
     lock_step = _build_lock_step(
         lock_path=_LOCK_PATH, lock_wait_seconds=_LOCK_WAIT_SECONDS, shared=True
     )
+    quoted_root = shlex.quote(bind_root)
     quoted = " ".join(shlex.quote(p) for p in paths)
     return (
         "set -e -u -o pipefail\n"
         f"{lock_step}"
+        f"REAL_ROOT=$(realpath -e -- {quoted_root})\n"
         f"for p in {quoted}; do\n"
+        '    REAL_P=$(realpath -m -- "$p")\n'
+        '    case "$REAL_P" in\n'
+        '        "$REAL_ROOT"/*) ;;\n'
+        "        *) exit 7 ;;\n"
+        "    esac\n"
         '    if [ -e "$p" ]; then\n'
+        '        [ -f "$p" ] || exit 7\n'
         '        b=$(base64 -w0 -- "$p")\n'
         "        printf '+%s\\n' \"$b\"\n"
         "    else\n"
@@ -112,12 +222,13 @@ async def _read_current_files(
     target: Any,
     paths: list[str],
     *,
+    bind_root: str,
     operator: Operator | None,
     sudo_password: str,
 ) -> list[str | None]:
     proc = await connector._remote_bash_with_sudo(
         target,
-        _build_read_script(paths),
+        _build_read_script(paths, bind_root=bind_root),
         operator=operator,
         sudo_password=sudo_password,
         timeout=90.0,
@@ -149,6 +260,7 @@ async def ensure_no_view_removed(
     target: Any,
     config_files: dict[str, str],
     *,
+    bind_root: str,
     operator: Operator | None,
     sudo_password: str,
 ) -> None:
@@ -161,7 +273,12 @@ async def ensure_no_view_removed(
         return
     paths = sorted(config_files)
     current = await _read_current_files(
-        connector, target, paths, operator=operator, sudo_password=sudo_password
+        connector,
+        target,
+        paths,
+        bind_root=bind_root,
+        operator=operator,
+        sudo_password=sudo_password,
     )
     new_names: set[str] = set()
     for content in config_files.values():
@@ -170,7 +287,7 @@ async def ensure_no_view_removed(
     for path, text in zip(paths, current, strict=True):
         if text is None:
             continue
-        for name in sorted(view_and_acl_names(text) - new_names):
+        for name in sorted(view_and_acl_names(text, strict=True) - new_names):
             removed.append(f"{name} in {path}")
     if removed:
         raise ViewRemovalRefusedError(

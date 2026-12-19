@@ -13,6 +13,7 @@ request leaves MEHO.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID, uuid4
@@ -21,7 +22,10 @@ import pytest
 import respx
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.connectors._shared.url_safety import UnsafePathSegmentError
+from meho_backplane.connectors._shared.url_safety import (
+    MAX_SEGMENT_LENGTH,
+    UnsafePathSegmentError,
+)
 from meho_backplane.connectors.harbor import HarborConnector
 from meho_backplane.connectors.harbor._paths import (
     _ARTIFACT_PATH,
@@ -31,6 +35,7 @@ from meho_backplane.connectors.harbor._paths import (
 )
 from meho_backplane.connectors.harbor.typed_reads import (
     harbor_artifact_info_impl,
+    harbor_artifact_list_impl,
     harbor_project_info_impl,
     harbor_repository_info_impl,
     harbor_repository_list_impl,
@@ -44,7 +49,7 @@ _SECRET = "p4ss-made-up-harbor-path-secret"
 
 
 @pytest.fixture(autouse=True)
-def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
+def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[Any]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
@@ -52,9 +57,9 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
     monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.delenv("VAULT_NAMESPACE", raising=False)
-    install_fake_client(monkeypatch, secret={"username": "svc-harbor", "password": _SECRET})
+    fake = install_fake_client(monkeypatch, secret={"username": "svc-harbor", "password": _SECRET})
     get_settings.cache_clear()
-    yield
+    yield fake
     get_settings.cache_clear()
 
 
@@ -145,6 +150,19 @@ def test_safe_value_is_kept_inside_one_part(value: str, encoded: str) -> None:
     assert path == f"/api/v2.0/projects/{encoded}/repositories"
 
 
+def test_long_repository_name_made_of_short_parts_is_refused() -> None:
+    value = "a/" * (MAX_SEGMENT_LENGTH // 2) + "a"
+    with pytest.raises(UnsafePathSegmentError) as info:
+        encode_segment(value, nested=True)
+    assert info.value.reason == "too_long"
+
+
+def test_repository_name_at_the_length_limit_is_kept() -> None:
+    value = "a/" * (MAX_SEGMENT_LENGTH // 2 - 1) + "aa"
+    assert len(value) == MAX_SEGMENT_LENGTH
+    assert encode_segment(value, nested=True) == value.replace("/", "%2F")
+
+
 @pytest.mark.parametrize(
     ("value", "encoded"),
     [("nginx", "nginx"), ("team/nginx", "team%2Fnginx"), ("a/b.c/d", "a%2Fb.c%2Fd")],
@@ -153,8 +171,10 @@ def test_repository_name_may_hold_slashes(value: str, encoded: str) -> None:
     assert encode_segment(value, nested=True) == encoded
 
 
-@pytest.mark.parametrize("value", ["", ".", ".."])
-def test_fill_path_refuses_empty_and_dot_values_given_without_encoding(value: str) -> None:
+@pytest.mark.parametrize(
+    "value", ["", ".", "..", "a/b", "a\\b", "a?b", "a#b", "..;x", "a b", "a\tb", "a\x00b"]
+)
+def test_fill_path_refuses_values_given_without_encoding(value: str) -> None:
     with pytest.raises(UnsafePathSegmentError):
         fill_path(_PROJECT_REPOSITORIES_PATH, {"project_name": value})
 
@@ -180,6 +200,8 @@ _BAD_CALLS: list[tuple[Any, dict[str, Any]]] = [
     (harbor_project_info_impl, {"project_name": "."}),
     (harbor_repository_info_impl, {"project_name": "p", "repository_name": "../../robots"}),
     (harbor_repository_info_impl, {"project_name": "p", "repository_name": "a%2F..%2Fb"}),
+    (harbor_artifact_list_impl, {"project_name": "..", "repository_name": "r"}),
+    (harbor_artifact_list_impl, {"project_name": "p", "repository_name": "r/.."}),
     (
         harbor_artifact_info_impl,
         {"project_name": "p", "repository_name": "r", "reference": ".."},
@@ -219,16 +241,34 @@ async def test_typed_read_with_bad_path_value_sends_nothing(
         ),
         ("artifact_copy", {"project": "apps", "repository": "nginx", "from": "../x/nginx:1"}),
         ("artifact_copy", {"project": "apps", "repository": "nginx", "from": "cache/nginx:.."}),
+        # Tag mode reads the source first: a bad target must still stop it.
+        ("artifact_copy", {"project": "..", "repository": "nginx", "from": "cache/nginx:1.27"}),
+        ("artifact_copy", {"project": "apps", "repository": "../x", "from": "cache/nginx:1.27"}),
+        # Digest mode reads no source: the source parts must still be checked.
+        (
+            "artifact_copy",
+            {"project": "apps", "repository": "nginx", "from": f"../x/img@sha256:{'a' * 64}"},
+        ),
+        (
+            "artifact_copy",
+            {"project": "apps", "repository": "nginx", "from": f"%2e%2e/img@sha256:{'a' * 64}"},
+        ),
+        (
+            "artifact_copy",
+            {"project": "apps", "repository": "nginx", "from": f"cache/a/../b@sha256:{'a' * 64}"},
+        ),
     ],
 )
 async def test_connector_op_with_bad_path_value_sends_nothing(
-    method: str, params: dict[str, Any]
+    method: str, params: dict[str, Any], _settings_env: Any
 ) -> None:
+    kv = _settings_env.secrets.kv.v2
     connector = HarborConnector()
     with respx.mock(assert_all_mocked=False) as mock:
         with pytest.raises(UnsafePathSegmentError):
             await getattr(connector, method)(_operator(), _TARGET_A, params)
         assert mock.calls.call_count == 0
+    assert kv.read_calls == []
     await connector.aclose()
 
 

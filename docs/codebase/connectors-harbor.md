@@ -459,9 +459,13 @@ character. Percent-encoding alone leaves dots as they are, and the HTTP
 client resolves a `..` part before it sends: a `project_name` of `..` would
 turn one project's repository list into `GET /api/v2.0/repositories`, the
 list across all projects. Only a `repository_name`
-(`encode_segment(..., nested=True)`) may hold `/`; each part between the
-slashes is checked on its own and the `/` is sent as `%2F`. `fill_path`
-also refuses an empty, `.` or `..` value. Tests:
+(`encode_segment(..., nested=True)`) may hold `/`; the whole value is held
+to the same length limit, each part between the slashes is checked on its
+own, and the `/` is sent as `%2F`. `fill_path` also refuses an empty, `.`
+or `..` value, and one that holds `/`, `\`, `?`, `#`, `;`, a space or a
+control character. `harbor.artifact.copy` checks the target and the source
+parts before it reads Vault or sends anything, in both tag and digest mode,
+because the source parts also go into the copy's `from`. Tests:
 `backend/tests/test_connectors_harbor_path_values.py`.
 
 **Spec-reconcile lane (#2990).** Every request path the connector dispatches

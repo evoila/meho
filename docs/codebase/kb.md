@@ -444,7 +444,9 @@ who is `tenant_admin`; a machine `tenant_admin` gets the same 403.
 A header with a YAML anchor (`&`) or alias (`*`) is refused as a parse
 error, so a small header cannot stand for a huge value. A YAML header
 over 64 KiB, nested more than 32 levels, or with more than 2000 values
-is refused too, and so is a JSON header too deep to read.
+is refused too, and so is a JSON header nested more than 32 levels.
+The JSON depth is counted before the json module reads the header, so
+the result does not depend on the Python version or the stack size.
 Only a person who is `tenant_admin` may set the curation keys
 (`may_set_curation_keys`), on REST and in `add_to_knowledge`. For every other caller the service:
 

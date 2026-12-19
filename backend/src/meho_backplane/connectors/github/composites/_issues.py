@@ -45,6 +45,7 @@ from typing import TYPE_CHECKING, Any, Final
 import httpx
 
 from meho_backplane.connectors.github.answer import (
+    GitHubAnswerError,
     checked_count,
     checked_flag,
     checked_object,
@@ -349,37 +350,65 @@ async def issue_search_composite(
     return await _search(repo, q, mode=mode, limit=params.get("limit", 30))
 
 
-async def _get_or_none(
+#: What :func:`_get_or_not_found` answers for a 404.
+_NOT_FOUND: Final = object()
+
+
+async def _get_or_not_found(
     repo: GitRepo, template: str, number: str, params: dict[str, Any] | None = None
 ) -> Any:
-    """GET ``template``; a 404 (no parent, or a pull request) answers ``None``."""
+    """GET ``template``; a 404 (no parent, or a pull request) answers :data:`_NOT_FOUND`.
+
+    Any 200 answer, ``null`` too, is passed on for the caller to check.
+    """
     try:
         return await repo.get(template, params=params, number=number)
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code == 404:
-            return None
+            return _NOT_FOUND
         raise
 
 
 async def current_parent(repo: GitRepo, number: str) -> dict[str, Any] | None:
-    """The parent of issue ``number`` (number, repository, ...), or ``None``."""
-    payload = await _get_or_none(repo, _PARENT_PATH, number)
-    return _linked(payload) if isinstance(payload, dict) and payload else None
+    """The parent of issue ``number`` (number, repository, ...), or ``None``.
+
+    A 404 means no parent. A 200 answer must be an object with a whole
+    ``number``, else :class:`GitHubAnswerError` is raised.
+    """
+    payload = await _get_or_not_found(repo, _PARENT_PATH, number)
+    if payload is _NOT_FOUND:
+        return None
+    parent = checked_object(payload, "the parent issue")
+    checked_count(parent.get("number"), "the parent issue number")
+    return _linked(parent)
 
 
 async def _sub_issues(repo: GitRepo, number: str) -> list[dict[str, Any]]:
+    """Every sub-issue of issue ``number``.
+
+    A 404 on page 1 means none (the number is a pull request). A 404 on a
+    later page, an answer that is not a list of objects, or more pages than
+    :data:`_MAX_SUB_ISSUE_PAGES` raises :class:`GitHubAnswerError`, so the
+    list is never cut short without saying so.
+    """
     found: list[dict[str, Any]] = []
     for page in range(1, _MAX_SUB_ISSUE_PAGES + 1):
-        payload = await _get_or_none(
+        payload = await _get_or_not_found(
             repo, _SUB_ISSUES_PATH, number, {"per_page": _PAGE_SIZE, "page": page}
         )
-        if payload is None:
-            break
+        if payload is _NOT_FOUND:
+            if page == 1:
+                return []
+            raise GitHubAnswerError(
+                "GitHub answered 404 for a later page of the sub-issue list; the list is not used"
+            )
         rows = checked_rows(payload, "the sub-issue list")
         found.extend(_linked(row) for row in rows)
         if len(rows) < _PAGE_SIZE:
-            break
-    return found
+            return found
+    raise GitHubAnswerError(
+        "GitHub answered more sub-issue pages than MEHO reads; the list is not used"
+    )
 
 
 async def _newest_comments(repo: GitRepo, number: str, count: int, limit: int) -> list[Any]:

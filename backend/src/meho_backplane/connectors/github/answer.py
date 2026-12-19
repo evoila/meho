@@ -22,6 +22,7 @@ __all__ = [
     "checked_flag",
     "checked_object",
     "checked_rows",
+    "checked_text",
 ]
 
 
@@ -71,4 +72,11 @@ def checked_flag(value: Any, what: str) -> bool:
     """Return *value* when it is ``true`` or ``false``, else raise."""
     if not isinstance(value, bool):
         raise _wrong_shape(what, "true or false")
+    return value
+
+
+def checked_text(value: Any, what: str) -> str:
+    """Return *value* when it is non-empty text, else raise."""
+    if not isinstance(value, str) or not value:
+        raise _wrong_shape(what, "non-empty text")
     return value

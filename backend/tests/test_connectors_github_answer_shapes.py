@@ -8,8 +8,8 @@ a count of 0, or a whole tree. A target ``host`` whose ``owner/repo`` is not
 two plain GitHub names sends no request. A failed workflow read names only
 the error class and HTTP status.
 
-All names are made up; no live GitHub. The made-up secret is built at run
-time so no secret scanner flags this file.
+All names are made up; no live GitHub. The made-up secret is a fixed text,
+so every pytest-xdist worker collects the same test ids.
 """
 
 from __future__ import annotations
@@ -33,8 +33,9 @@ from meho_backplane.connectors.github.answer import (
     checked_object,
     checked_rows,
 )
-from meho_backplane.connectors.github.composites._git import git_tree_view_composite
+from meho_backplane.connectors.github.composites._git import GitRepo, git_tree_view_composite
 from meho_backplane.connectors.github.composites._issues import (
+    current_parent,
     issue_search_composite,
     issue_view_composite,
 )
@@ -52,7 +53,7 @@ from meho_backplane.connectors.github.session import (
 from meho_backplane.connectors.github.workflow_check import ticket_event_workflow_check
 from meho_backplane.connectors.schemas import AuthModel
 
-_SECRET = "made-up-" + uuid.uuid4().hex
+_SECRET = "made-up-github-secret-in-answer-5d1c"
 _TENANT_A = UUID("00000000-0000-0000-0000-00000000aaaa")
 _TENANT_B = UUID("00000000-0000-0000-0000-00000000bbbb")
 _ISSUES = "/repos/acme/widgets/issues"
@@ -272,6 +273,9 @@ async def test_a_404_on_sub_issues_reads_as_none() -> None:
         {_ISSUE: {"number": 7, "title": _SECRET}},
         {_ISSUE: _issue(7, comments="1")},
         {f"{_ISSUE}/sub_issues": {"message": _SECRET}},
+        {f"{_ISSUE}/sub_issues": None},
+        {f"{_ISSUE}/parent": None},
+        {f"{_ISSUE}/parent": {"message": _SECRET}},
         {f"{_ISSUE}/sub_issues": [_issue(8), None]},
         {f"{_ISSUE}/comments": {"message": _SECRET}},
     ],
@@ -280,6 +284,64 @@ async def test_an_issue_view_part_in_the_wrong_shape_fails(over: dict[str, Any])
     with pytest.raises(GitHubAnswerError) as caught:
         await _view(_view_answers(**over))
     assert _SECRET not in str(caught.value)
+
+
+def _full_page(params: dict[str, Any]) -> Any:
+    """A full page of 100 sub-issues for page 1, then a 404."""
+    if params.get("page") == 1:
+        return [_issue(100 + i) for i in range(100)]
+    return _status_error(404)
+
+
+async def test_a_404_on_a_later_sub_issue_page_fails_not_short() -> None:
+    with pytest.raises(GitHubAnswerError, match="later page"):
+        await _view(_view_answers(**{f"{_ISSUE}/sub_issues": _full_page}))
+
+
+async def test_more_sub_issue_pages_than_meho_reads_fails_not_short() -> None:
+    always_full = [_issue(100 + i) for i in range(100)]
+    with pytest.raises(GitHubAnswerError, match="more sub-issue pages"):
+        await _view(_view_answers(**{f"{_ISSUE}/sub_issues": always_full}))
+
+
+async def test_a_full_sub_issue_page_then_an_empty_one_is_whole() -> None:
+    def pages(params: dict[str, Any]) -> Any:
+        return [_issue(100 + i) for i in range(100)] if params.get("page") == 1 else []
+
+    result = await _view(_view_answers(**{f"{_ISSUE}/sub_issues": pages}))
+    assert len(result["sub_issues"]) == 100
+
+
+def _parent_repo(answer: Any) -> GitRepo:
+    session = _Session({f"{_ISSUE}/parent": answer})
+    return GitRepo(session, object(), _operator(), "acme", "widgets")  # type: ignore[arg-type]
+
+
+async def test_a_404_on_the_parent_reads_as_no_parent() -> None:
+    assert await current_parent(_parent_repo(_status_error(404)), "7") is None
+
+
+async def test_a_real_parent_is_read() -> None:
+    parent = await current_parent(_parent_repo(_issue(3)), "7")
+    assert parent is not None
+    assert parent["number"] == 3
+    assert parent["repository"] == "acme/widgets"
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [None, {}, [], {"message": _SECRET}, {"number": "3"}, {"number": -1}, {"number": True}],
+)
+async def test_a_parent_answer_in_the_wrong_shape_fails(answer: Any) -> None:
+    with pytest.raises(GitHubAnswerError) as caught:
+        await current_parent(_parent_repo(answer), "7")
+    assert _SECRET not in str(caught.value)
+
+
+@pytest.mark.parametrize("code", [403, 500])
+async def test_a_parent_error_status_other_than_404_is_raised(code: int) -> None:
+    with pytest.raises(httpx.HTTPStatusError):
+        await current_parent(_parent_repo(_status_error(code)), "7")
 
 
 @pytest.mark.parametrize("code", [403, 500])
@@ -354,6 +416,9 @@ async def test_a_tree_answer_in_the_wrong_shape_fails_not_whole(payload: Any) ->
         ("api.github.com/repos/acme/widgets", "acme/widgets"),
         ("api.github.com/repos/acme/widgets/", "acme/widgets"),
         ("api.github.com/repos/acme/.github", "acme/.github"),
+        ("/acme/widgets/", "acme/widgets"),
+        ("github.example.com:8443/repos/acme/widgets", "acme/widgets"),
+        ("127.0.0.1", None),
     ],
 )
 def test_a_good_host_gives_owner_and_repo(host: str, expected: str | None) -> None:
@@ -374,11 +439,42 @@ def test_a_good_host_gives_owner_and_repo(host: str, expected: str | None) -> No
         "api.github.com/repos/acme/wid gets",
         "api.github.com//widgets",
         "api.github.com/repos/acme//widgets",
+        "../acme/widgets",
+        "a?x=1/acme/widgets",
+        "acme/widgets/actions",
+        "localhost/acme/widgets",
+        "..",
+        "api.github.com?x=1",
+        "api.github.com#x",
+        "",
+        "/",
+        "//api.github.com",
+        "api.github.com//",
+        "api.github.com/acme",
+        "api.github.com\\acme/widgets",
+        "api.github.com/repos/acme/widgets\n",
+        "user@api.github.com/repos/acme/widgets",
+        "api..github.com/repos/acme/widgets",
+        "-api.github.com/repos/acme/widgets",
+        "api.github.com/repos/ac.me/widgets",
+        "api.github.com/repos/-acme/widgets",
     ],
 )
 def test_a_bad_host_is_refused(host: str) -> None:
     with pytest.raises(GitHubHostError):
         _extract_repo_path(host)
+
+
+@pytest.mark.parametrize("host", [None, 7, b"acme/widgets", ["acme", "widgets"]])
+def test_a_host_that_is_not_text_is_refused(host: Any) -> None:
+    with pytest.raises(GitHubHostError):
+        _extract_repo_path(host)
+
+
+def test_the_host_error_never_holds_the_host() -> None:
+    with pytest.raises(GitHubHostError) as caught:
+        _extract_repo_path(f"api.github.com/repos/acme/{_SECRET}/actions")
+    assert _SECRET not in str(caught.value)
 
 
 def test_a_bad_host_names_no_repository_for_ticket_writes() -> None:
@@ -416,6 +512,9 @@ def _connector() -> GitHubRestConnector:
         f"api.github.com/repos/acme/{_SECRET}/actions/secrets",
         "api.github.com/repos/acme/..",
         f"acme/{_SECRET}?x",
+        "..",
+        "",
+        f"../{_SECRET}/widgets",
     ],
 )
 @respx.mock(assert_all_called=False)
@@ -436,6 +535,82 @@ async def test_a_failed_probe_hides_the_server_text(code: int) -> None:
     fp = await _connector().fingerprint(_Target(name="gh", host="acme/widgets"))
     assert fp.reachable is False
     assert _SECRET not in fp.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        httpx.Response(200, json={}),
+        httpx.Response(200, json=[]),
+        httpx.Response(200, json={"message": _SECRET}),
+        httpx.Response(200, json={"id": 1}),
+        httpx.Response(200, json={"id": "1", "full_name": "acme/widgets"}),
+        httpx.Response(200, json={"id": 1, "full_name": ""}),
+        httpx.Response(200, content=f"<html>{_SECRET}</html>".encode()),
+    ],
+)
+@respx.mock
+async def test_a_broken_repository_answer_is_not_reachable(answer: httpx.Response) -> None:
+    respx.get(f"{DEFAULT_GITHUB_API_URL}/repos/acme/widgets").mock(return_value=answer)
+    workflows = respx.get(
+        f"{DEFAULT_GITHUB_API_URL}/repos/acme/widgets/contents/.github/workflows"
+    ).mock(return_value=httpx.Response(404, json={"message": "Not Found"}))
+    fp = await _connector().fingerprint(_Target(name="gh", host="acme/widgets"))
+    assert fp.reachable is False
+    assert fp.reason == "other"
+    assert not workflows.called
+    assert _SECRET not in fp.model_dump_json()
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {},
+        {"total_count": 1},
+        {"installations": []},
+        {"total_count": "1", "installations": []},
+        {"total_count": 1, "installations": [_SECRET]},
+        {"total_count": 1, "installations": {"id": 1}},
+        {"message": _SECRET},
+        [],
+    ],
+)
+@respx.mock
+async def test_a_broken_installation_answer_is_not_reachable(body: Any) -> None:
+    respx.get(f"{DEFAULT_GITHUB_API_URL}/user/installations").mock(
+        return_value=httpx.Response(200, json=body)
+    )
+    fp = await _connector().fingerprint(_Target(name="gh", host="api.github.com"))
+    assert fp.reachable is False
+    assert fp.reason == "other"
+    assert _SECRET not in fp.model_dump_json()
+
+
+@respx.mock
+async def test_a_real_installation_answer_is_reachable() -> None:
+    respx.get(f"{DEFAULT_GITHUB_API_URL}/user/installations").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "total_count": 2,
+                "installations": [{"id": 5, "account": {"login": "acme"}, "app_slug": "meho"}],
+            },
+        )
+    )
+    fp = await _connector().fingerprint(_Target(name="gh", host="api.github.com"))
+    assert fp.reachable is True
+    assert fp.extras["installations_count"] == 2
+    assert fp.extras["installation_account"] == "acme"
+
+
+@respx.mock
+async def test_no_installations_is_a_real_answer() -> None:
+    respx.get(f"{DEFAULT_GITHUB_API_URL}/user/installations").mock(
+        return_value=httpx.Response(200, json={"total_count": 0, "installations": []})
+    )
+    fp = await _connector().fingerprint(_Target(name="gh", host="api.github.com"))
+    assert fp.reachable is True
+    assert fp.extras == {"installations_count": 0}
 
 
 @respx.mock

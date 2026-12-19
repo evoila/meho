@@ -21,7 +21,6 @@ board; the message says what to add to the target.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from typing import Any, Final
 
@@ -40,10 +39,6 @@ __all__ = [
 
 #: The target ``extras`` key that holds the node id of the target's board.
 BOARD_EXTRAS_KEY: Final = "project_id"
-
-# A GitHub owner login. It has no dot, so a bare host such as
-# ``api.github.com/<owner>`` is never read as ``owner/repo``.
-_OWNER: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 
 class TicketWriteScopeError(ValueError):
@@ -66,8 +61,6 @@ def target_repo(target: Any) -> tuple[str, str] | None:
     if path is None:
         return None
     owner, _, repo = path.partition("/")
-    if not _OWNER.fullmatch(owner) or not repo:
-        return None
     return owner, repo
 
 

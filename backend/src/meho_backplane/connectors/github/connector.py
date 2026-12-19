@@ -95,7 +95,8 @@ import asyncio
 import re
 import time
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
+from urllib.parse import quote
 
 import httpx
 import structlog
@@ -114,6 +115,13 @@ from meho_backplane.connectors._shared.vault_creds import (
     _require_secret_ref,
 )
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.github.answer import (
+    GitHubAnswerError,
+    checked_count,
+    checked_object,
+    checked_rows,
+    checked_text,
+)
 from meho_backplane.connectors.github.session import (
     DEFAULT_GITHUB_API_URL,
     GitHubAmbiguousVaultPayloadError,
@@ -505,7 +513,8 @@ class GitHubRestConnector(HttpConnector):
             path = "/user/installations"
         else:
             probe_method = f"GET /repos/{repo_path}"
-            path = f"/repos/{repo_path}"
+            owner, _, repo = repo_path.partition("/")
+            path = f"/repos/{quote(owner, safe='')}/{quote(repo, safe='')}"
 
         try:
             payload = await self._get_json(target, path, operator=eff_operator)
@@ -529,13 +538,18 @@ class GitHubRestConnector(HttpConnector):
                 probe_method=probe_method,
                 probed_at=probed_at,
             )
+        except ValueError as exc:
+            # A 200 answer that is not JSON. The error text is not kept.
+            return _unusable_answer(exc, probed_at, probe_method)
 
-        if repo_path is None:
-            return _fingerprint_from_installations(payload, probed_at, probe_method)
-        workflows: dict[str, Any] = {}
-        if isinstance(payload, dict):
-            workflows = await ticket_event_workflow_check(self, target, eff_operator, repo_path)
-        return _fingerprint_from_repo(payload, probed_at, probe_method, workflows)
+        try:
+            if repo_path is None:
+                return _fingerprint_from_installations(payload, probed_at, probe_method)
+            checked_repo = _checked_repo(payload)
+        except GitHubAnswerError as exc:
+            return _unusable_answer(exc, probed_at, probe_method)
+        workflows = await ticket_event_workflow_check(self, target, eff_operator, repo_path)
+        return _fingerprint_from_repo(checked_repo, probed_at, probe_method, workflows)
 
     async def probe(self, target: GitHubTargetLike) -> ProbeResult:
         """Lightweight reachability check.
@@ -669,53 +683,104 @@ class GitHubHostError(ValueError):
     """The target ``host`` names a repository in a shape MEHO does not use."""
 
 
-#: What GitHub allows in a user, organisation or repository name. The same
-#: rule as :func:`.composites._names.check_github_name` (not imported here:
-#: the composites package imports this module).
+#: What GitHub allows in a repository name. The same rule as
+#: :func:`.composites._names.check_github_name` (not imported here: the
+#: composites package imports this module).
 _GITHUB_NAME = re.compile(r"[A-Za-z0-9._-]+")
 
+#: A GitHub owner login (user or organisation). It has no dot, so
+#: ``acme/widgets/actions`` is never read as ``<host>/<owner>/<repo>`` and a
+#: bare ``api.github.com/<owner>`` is never read as ``owner/repo``.
+_OWNER_LOGIN: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
-def _extract_repo_path(host: str) -> str | None:
+#: A DNS host name with at least one dot, and an optional port.
+_HOST_NAME = re.compile(
+    r"(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+"
+    r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?(?::[0-9]{1,5})?"
+)
+
+#: The only characters a target host may hold. This keeps out whitespace,
+#: control characters, ``\``, ``%``, ``?``, ``#`` and ``@``.
+_HOST_CHARS = re.compile(r"[A-Za-z0-9._:/-]+")
+
+
+def _host_error(problem: str) -> GitHubHostError:
+    return GitHubHostError(
+        f"{problem}; use api.github.com/repos/<owner>/<repo> or a bare host name"
+    )
+
+
+def _extract_repo_path(host: object) -> str | None:
     """Return ``owner/repo`` when *host* carries repo coordinates.
 
     Accepts ``api.github.com/repos/owner/repo``,
     ``api.github.com/owner/repo``, and ``owner/repo`` shapes (the last
     is the operator-friendly form the v0.x onboarding doc uses). Returns
-    ``None`` for any bare host (no slash after the FQDN) — the
-    fingerprint falls back to ``GET /user/installations``. A ``/`` at
+    ``None`` for a bare host name such as ``api.github.com`` -- the
+    fingerprint falls back to ``GET /user/installations``. One ``/`` at
     either end is ignored.
 
-    Raises :class:`GitHubHostError` for any other shape, or when the owner
-    or repository is not a plain GitHub name (letters, digits, ``.``, ``-``
-    and ``_``; not ``.`` or ``..``). The value goes into ``/repos/{owner}/
+    Raises :class:`GitHubHostError` for any other shape: a value that is not
+    text, a character outside letters, digits, ``.``, ``-``, ``_``, ``:``
+    and ``/``, an empty path part, a host name with no dot, an owner that is
+    not a GitHub login (no dot), or a repository that is not a plain GitHub
+    name (not ``.`` or ``..``). The value goes into ``/repos/{owner}/
     {repo}`` paths, so ``acme/..`` or ``acme/widgets/actions/secrets``
-    would reach another API path.
+    would reach another API path. The error text never holds the host.
     """
-    host = host.strip("/")
-    if "/" not in host:
+    if not isinstance(host, str) or not _HOST_CHARS.fullmatch(host):
+        raise _host_error("the target host is empty or holds a character MEHO does not use")
+    parts = host.removeprefix("/").removesuffix("/").split("/")
+    if "" in parts:
+        raise _host_error("the target host has an empty path part")
+    if len(parts) == 1:
+        if not _HOST_NAME.fullmatch(parts[0]):
+            raise _host_error("the target host is not a host name")
         return None
-    parts = host.split("/")
     if len(parts) == 2:
         # Bare ``owner/repo``.
         owner, repo = parts
-    elif len(parts) == 4 and parts[1] == "repos":
+    elif len(parts) == 4 and parts[1] == "repos" and _HOST_NAME.fullmatch(parts[0]):
         # api.github.com/repos/owner/repo
         owner, repo = parts[2], parts[3]
-    elif len(parts) == 3:
+    elif len(parts) == 3 and _HOST_NAME.fullmatch(parts[0]):
         # api.github.com/owner/repo
         owner, repo = parts[1], parts[2]
     else:
-        raise GitHubHostError(
-            "the target host holds more than a host name and owner/repo; "
-            "use api.github.com/repos/<owner>/<repo>"
+        raise _host_error("the target host holds more than a host name and owner/repo")
+    if not _OWNER_LOGIN.fullmatch(owner):
+        raise _host_error("the owner in the target host is not a GitHub login")
+    if repo in (".", "..") or not _GITHUB_NAME.fullmatch(repo):
+        raise _host_error(
+            "the repository in the target host is not a plain GitHub name "
+            "(letters, digits, '.', '-' and '_'; not '.' or '..')"
         )
-    for name in (owner, repo):
-        if name in (".", "..") or not _GITHUB_NAME.fullmatch(name):
-            raise GitHubHostError(
-                "the owner or repository in the target host is not a plain GitHub name "
-                "(letters, digits, '.', '-' and '_'; not '.' or '..')"
-            )
     return f"{owner}/{repo}"
+
+
+def _unusable_answer(exc: ValueError, probed_at: datetime, probe_method: str) -> FingerprintResult:
+    """A ``reachable=False`` result for a 200 answer MEHO cannot use."""
+    return unreachable_fingerprint(
+        exc,
+        vendor="github",
+        product="gh",
+        probe_method=probe_method,
+        probed_at=probed_at,
+        reason="other",
+    )
+
+
+def _checked_repo(payload: Any) -> dict[str, Any]:
+    """Return the ``GET /repos/{owner}/{repo}`` answer, or raise.
+
+    The answer must be a JSON object with a whole ``id`` and a non-empty
+    ``full_name``, so an empty or broken 200 answer never reads as "this
+    repository is reachable".
+    """
+    repo = checked_object(payload, "the repository")
+    checked_count(repo.get("id"), "the repository id")
+    checked_text(repo.get("full_name"), "the repository full_name")
+    return repo
 
 
 def _fingerprint_from_installations(
@@ -730,22 +795,25 @@ def _fingerprint_from_installations(
     the count appears as ``installations_count`` so the operator can
     confirm "yes my App reaches multiple installations" without a
     second call.
+
+    Raises :class:`GitHubAnswerError` when the answer is not an object, the
+    installations are not a list of objects, or ``total_count`` is not a
+    whole number of 0 or more.
     """
-    installations = (payload.get("installations") if isinstance(payload, dict) else None) or []
-    total = (payload.get("total_count") if isinstance(payload, dict) else None) or len(
-        installations
-    )
-    extras: dict[str, Any] = {"installations_count": int(total)}
+    answer = checked_object(payload, "the installation list")
+    installations = checked_rows(answer.get("installations"), "the installations")
+    total = checked_count(answer.get("total_count"), "the installation total_count")
+    extras: dict[str, Any] = {"installations_count": total}
     if installations:
         first = installations[0]
-        account = first.get("account") if isinstance(first, dict) else None
+        account = first.get("account")
         extras.update(
             {
-                "installation_id": first.get("id") if isinstance(first, dict) else None,
+                "installation_id": first.get("id"),
                 "installation_account": account.get("login") if isinstance(account, dict) else None,
-                "target_type": first.get("target_type") if isinstance(first, dict) else None,
-                "app_slug": first.get("app_slug") if isinstance(first, dict) else None,
-                "permissions": first.get("permissions") if isinstance(first, dict) else None,
+                "target_type": first.get("target_type"),
+                "app_slug": first.get("app_slug"),
+                "permissions": first.get("permissions"),
             }
         )
     return FingerprintResult(
@@ -760,30 +828,21 @@ def _fingerprint_from_installations(
 
 
 def _fingerprint_from_repo(
-    payload: Any,
+    payload: dict[str, Any],
     probed_at: datetime,
     probe_method: str,
     workflows: dict[str, Any] | None = None,
 ) -> FingerprintResult:
-    """Build a :class:`FingerprintResult` from ``GET /repos/{owner}/{repo}``.
+    """Build a :class:`FingerprintResult` from a checked ``GET /repos/{owner}/{repo}``.
 
     Returns the repo's identity (``full_name``, ``id``, ``private``)
     plus the owner's account type — sufficient for an operator to
     confirm "yes my App is installed on this repo" without a second
-    call. *workflows* is the result of
+    call. *payload* has passed :func:`_checked_repo`. *workflows* is the
+    result of
     :func:`~meho_backplane.connectors.github.workflow_check.ticket_event_workflow_check`,
     merged into ``extras`` so the target shows the ticket-write warning.
     """
-    if not isinstance(payload, dict):
-        return FingerprintResult(
-            vendor="github",
-            product="gh",
-            reachable=False,
-            probed_at=probed_at,
-            probe_method=probe_method,
-            reason="other",
-            extras={"error": f"unexpected response shape: {type(payload).__name__}"},
-        )
     owner = payload.get("owner") if isinstance(payload.get("owner"), dict) else None
     return FingerprintResult(
         vendor="github",

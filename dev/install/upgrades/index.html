@@ -5475,23 +5475,8 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.51.2</strong></td>
-<td>Install form 2 (the Linux server) has a new command: <code>sudo meho-host keycloak-console on</code>. It opens the Keycloak admin console on the MEHO address. There you add people, connect an AD or LDAP directory and put people in their groups. The command also writes the login of the console admin to <code>/var/lib/meho/console-admin-password</code>, for root only. <code>sudo meho-host keycloak-console off</code> closes the console and deletes that file. <code>sudo meho-host check</code> shows a warning while the console is open. An update writes the key <code>keycloak_console</code> to <code>/etc/meho/install.json</code> and <code>coreKeycloak.ingress.exposeAdmin</code> to <code>/etc/meho/values-place.yaml</code>. It keeps the console open or closed, as it was. The first update with this version keeps it closed. See https://evoila.github.io/meho/latest/install/form-2-linux-server/#add-more-people.</td>
-<td>None.</td>
-</tr>
-<tr>
-<td><strong>v0.51.2</strong></td>
 <td>A gcloud target may only act as a service account that the new setting <code>GCLOUD_IMPERSONATION_BY_TENANT</code> (through the chart's <code>extraEnv</code>) lists for the target's tenant, as comma-separated <code>&lt;tenant-uuid&gt;=&lt;service-account-email&gt;</code> pairs. All tenants share the server's own Google identity, so without this list one tenant could name another tenant's service account. When the setting is empty, every gcloud call is refused with <code>connector_error: GcloudImpersonationNotAllowedError</code>. A wrong entry stops MEHO from starting. gcloud list calls now stop with an error after 100 pages, and a Google answer over the connector byte cap is refused.</td>
 <td>If you use gcloud targets: for each tenant, run <code>meho tenants use &lt;tenant&gt;</code>, then <code>meho targets list --json</code>, and note the <code>gcp_impersonate_sa</code> of each gcloud target. Set <code>GCLOUD_IMPERSONATION_BY_TENANT</code> to one <code>&lt;tenant-uuid&gt;=&lt;service-account-email&gt;</code> pair for each of them, then restart MEHO. Without gcloud targets, no action is needed.</td>
-</tr>
-<tr>
-<td><strong>v0.51.2</strong></td>
-<td>An MCP session id now works only for the login, and the tenant, MEHO gave it to. A request with the <code>Mcp-Session-Id</code> of another login or from another tenant, or with an id MEHO did not give out, gets HTTP 404 and does not run, so no call shows up in the audit replay of another person's session. Session ids given out before the upgrade are refused once: the client gets HTTP 404 on its next call and starts a new session with <code>initialize</code>, as the MCP spec says. A new <code>PARAMS_HASH_KEY</code> (or, without it, a new <code>DATABASE_URL</code>) does the same. The <code>Meho-Session-Id</code> header of the CLI is no longer read on <code>/mcp</code>.</td>
-<td>None. A client that does not start a new session after HTTP 404 needs a restart.</td>
-</tr>
-<tr>
-<td><strong>v0.51.2</strong></td>
-<td>The read scope of a service login is asked for every read, also when a standing grant or a run approval covers the call. A read on a target outside the scope is refused with the error code <code>read_scope_denied</code>, and the standing grant or run approval is not used for it. A read is a call with the HTTP method <code>GET</code> or <code>HEAD</code>, a <code>safe</code> call with no HTTP method, or an operation that declares a read that changes nothing. A level that a person raised does not make a read a change, and neither does the level a multi-step operation gives its step. A change under a standing grant or a run approval keeps the rules of the grant or the run approval. A service login with no read scope gets the same answers as before.</td>
-<td>If a service login with a read scope must read a target under a standing grant or a run approval, add the target to its read scope with <code>meho service-principals read-scope set</code>. No other action.</td>
 </tr>
 <tr>
 <td><strong>v0.51.2</strong></td>
@@ -5512,6 +5497,21 @@ Rows of the next release are in this table at once.</p>
 <td><strong>v0.51.2</strong></td>
 <td><code>targets.probe</code> moves from risk level <code>caution</code> back to <code>safe</code>, with no approval. It only reads the system, at the address a person approved when the target was registered and with the target's own stored login, and it stores what the system answered on MEHO's own target row. So an agent or a service login probes a registered target at once, with no second approval after the registration. A Reader is still refused, a health check never runs it, and a satellite runner never takes it as a read. The first start after the upgrade sets the stored row to the new level, unless the row is turned off or holds other values set by hand.</td>
 <td>None. If agents must wait for a person before a probe, raise its risk level with <code>meho connector edit-op targets-registry-1.x targets.probe --safety caution</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.52.0</strong></td>
+<td>Install form 2 (the Linux server) has a new command: <code>sudo meho-host keycloak-console on</code>. It opens the Keycloak admin console on the MEHO address. There you add people, connect an AD or LDAP directory and put people in their groups. The command also writes the login of the console admin to <code>/var/lib/meho/console-admin-password</code>, for root only. <code>sudo meho-host keycloak-console off</code> closes the console and deletes that file. <code>sudo meho-host check</code> shows a warning while the console is open. An update writes the key <code>keycloak_console</code> to <code>/etc/meho/install.json</code> and <code>coreKeycloak.ingress.exposeAdmin</code> to <code>/etc/meho/values-place.yaml</code>. It keeps the console open or closed, as it was. The first update with this version keeps it closed. See https://evoila.github.io/meho/latest/install/form-2-linux-server/#add-more-people.</td>
+<td>None.</td>
+</tr>
+<tr>
+<td><strong>v0.52.0</strong></td>
+<td>An MCP session id now works only for the login, and the tenant, MEHO gave it to. A request with the <code>Mcp-Session-Id</code> of another login or from another tenant, or with an id MEHO did not give out, gets HTTP 404 and does not run, so no call shows up in the audit replay of another person's session. Session ids given out before the upgrade are refused once: the client gets HTTP 404 on its next call and starts a new session with <code>initialize</code>, as the MCP spec says. A new <code>PARAMS_HASH_KEY</code> (or, without it, a new <code>DATABASE_URL</code>) does the same. The <code>Meho-Session-Id</code> header of the CLI is no longer read on <code>/mcp</code>.</td>
+<td>None. A client that does not start a new session after HTTP 404 needs a restart.</td>
+</tr>
+<tr>
+<td><strong>v0.52.0</strong></td>
+<td>The read scope of a service login is asked for every read, also when a standing grant or a run approval covers the call. A read on a target outside the scope is refused with the error code <code>read_scope_denied</code>, and the standing grant or run approval is not used for it. A read is a call with the HTTP method <code>GET</code> or <code>HEAD</code>, a <code>safe</code> call with no HTTP method, or an operation that declares a read that changes nothing. A level that a person raised does not make a read a change, and neither does the level a multi-step operation gives its step. A change under a standing grant or a run approval keeps the rules of the grant or the run approval. A service login with no read scope gets the same answers as before.</td>
+<td>If a service login with a read scope must read a target under a standing grant or a run approval, add the target to its read scope with <code>meho service-principals read-scope set</code>. No other action.</td>
 </tr>
 </tbody>
 </table>

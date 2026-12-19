@@ -1038,7 +1038,7 @@ names, so its render does not change. See
 | Service `<release>-keycloak` | port 8080, plain HTTP inside the namespace |
 | two more paths on the backplane's Ingress (parent chart, `templates/_core-keycloak.tpl`) | on `ingress.host`: `/auth/realms/meho` and `/auth/resources` only (`Prefix`), to the Keycloak Service; `coreKeycloak.ingress.exposeAdmin: true` adds `/auth/admin` and `/auth/realms/master`. One Ingress keeps one set of annotations and one TLS certificate for the host |
 | NetworkPolicy `<release>-keycloak` | on by default; admits port 8080 from the backplane pods, the core hook Jobs, the built-in OpenBao and its `vault-init` Job, and `networkPolicy.extraFrom`. The management port 9000 is admitted from no pod |
-| NetworkPolicy `<release>-keycloak-ingress` (parent chart, `templates/core-keycloak-networkpolicy.yaml`) | rendered with the Keycloak NetworkPolicy; admits port 8080 from the namespace in the parent's `networkPolicy.ingressControllerNamespace`, for browser and CLI logins. The subchart cannot read that parent key |
+| NetworkPolicy `<release>-keycloak-ingress` (parent chart, `templates/core-keycloak-networkpolicy.yaml`) | rendered with the Keycloak NetworkPolicy; admits port 8080 from the namespace in the parent's `networkPolicy.ingressControllerNamespace` (with `global.openshift: true`, from OpenShift's router by its label `policy-group.network.openshift.io/ingress`), for browser and CLI logins. The subchart cannot read that parent key |
 
 **Addresses.** Browsers, the CLI and the `iss` claim use the public URL
 `https://<coreKeycloak.hostname>/auth` (`KC_HOSTNAME`,

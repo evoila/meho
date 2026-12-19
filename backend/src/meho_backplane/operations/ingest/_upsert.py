@@ -12,8 +12,11 @@ live here.
 
 The three persistence branches -- skip-re-embed, re-embed, and
 first-register -- each have a dedicated helper. Their orchestrator
-:func:`_upsert_one_operation` is what
-:func:`register_ingested_operations` calls per row in the batch.
+:func:`upsert_operations` is what :func:`register_ingested_operations`
+calls once per spec: it reads the stored rows of all operations in a few
+``IN`` queries, embeds all changed texts in a few batched calls, and
+writes the rows 50 at a time, pausing every 25 operations so the event
+loop stays free during a large import.
 
 Nothing here is part of the public ``meho_backplane.operations.ingest``
 surface; the underscore prefix is the contract. v0.2.next refactors
@@ -22,6 +25,7 @@ are free to reshape the helpers.
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -36,7 +40,7 @@ from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations.embed import (
     build_embedding_text,
     compute_embedding_text_hash,
-    encode_endpoint_text,
+    encode_endpoint_texts,
 )
 from meho_backplane.operations.ingest.catalog import attributes_overlay_for
 from meho_backplane.operations.ingest.declared_attributes import AttributesOverlayEntry
@@ -61,13 +65,26 @@ from meho_backplane.retrieval.embedding import EmbeddingService
 
 _SPEC_TAG_PREFIX = "spec:"
 
+#: Operation ids per ``IN`` query of :func:`_lookup_existing_descriptors`.
+_LOOKUP_BATCH = 500
+
+#: Operations handled between two pauses of :func:`let_loop_run`.
+_YIELD_EVERY = 25
+
+#: Operations written per flush of :func:`upsert_operations`: one flush of
+#: a whole large spec holds the event loop for its whole length.
+_FLUSH_EVERY = 50
+
 __all__ = [
     "SafetyLevelChange",
     "UpsertContext",
+    "UpsertOutcome",
     "build_upsert_context",
+    "let_loop_run",
     "source_identity",
     "source_of_tags",
     "upsert_one_operation",
+    "upsert_operations",
     "with_source_marker",
     "without_source_marker",
 ]
@@ -90,6 +107,11 @@ class SafetyLevelChange:
     op_id: str
     old_safety_level: str
     new_safety_level: str
+
+
+#: What :func:`upsert_operations` gives back per operation:
+#: ``(action, safety_change, answer_changes, cleared_mark)``.
+UpsertOutcome = tuple[str, SafetyLevelChange | None, list[AnswerChange], tuple[UUID, str] | None]
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,6 +141,18 @@ class UpsertContext:
     #: (:mod:`~meho_backplane.operations.ingest.rules_version`); ``None``
     #: when the product has no catalog row, and the rules run under *version*.
     rules_version: str | None = None
+
+
+async def let_loop_run(index: int) -> None:
+    """Pause once every 25 operations so other tasks on the event loop can run.
+
+    Reading, hashing and writing a large spec's operations does no I/O
+    between the batched queries, so without a pause one import holds the
+    loop until it ends, and health checks and requests wait. A pause costs
+    no query.
+    """
+    if index % _YIELD_EVERY == _YIELD_EVERY - 1:
+        await asyncio.sleep(0)
 
 
 def with_source_marker(tags: Sequence[str], spec_source: str) -> list[str]:
@@ -277,61 +311,74 @@ def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertConte
     )
 
 
-async def _lookup_existing_descriptor(
+async def _lookup_existing_descriptors(
     session: AsyncSession,
-    ctx: UpsertContext,
-    *,
-    fresh: bool = False,
-) -> EndpointDescriptor | None:
-    """Find an existing row matching the natural key + tenant partial index.
+    contexts: Sequence[UpsertContext],
+) -> dict[str, EndpointDescriptor]:
+    """Find the stored rows of all *contexts* by natural key + tenant, ``{op_id: row}``.
 
-    The natural key is unique across every ``source_kind``, so this returns
-    a typed or composite row too. :func:`upsert_one_operation` updates only
-    a row an import made and refuses the operation otherwise. *fresh* reads
-    the stored values again.
+    One ``IN`` query per 500 operation ids. All *contexts* share the
+    connector and tenant (one import). The natural key is unique across
+    every ``source_kind``, so this returns typed or composite rows too.
+    :func:`upsert_operations` updates only a row an import made and refuses
+    the operation otherwise. Every read takes the stored values from the
+    database, also when the session already holds the row.
     """
-    stmt = select(EndpointDescriptor).where(
-        EndpointDescriptor.product == ctx.product,
-        EndpointDescriptor.version == ctx.version,
-        EndpointDescriptor.impl_id == ctx.impl_id,
-        EndpointDescriptor.op_id == ctx.proto.op_id,
-    )
-    if ctx.tenant_id is None:
-        stmt = stmt.where(EndpointDescriptor.tenant_id.is_(None))
-    else:
-        stmt = stmt.where(EndpointDescriptor.tenant_id == ctx.tenant_id)
-    if fresh:
+    if not contexts:
+        return {}
+    first = contexts[0]
+    op_ids = list(dict.fromkeys(ctx.proto.op_id for ctx in contexts))
+    rows: dict[str, EndpointDescriptor] = {}
+    for start in range(0, len(op_ids), _LOOKUP_BATCH):
+        stmt = select(EndpointDescriptor).where(
+            EndpointDescriptor.product == first.product,
+            EndpointDescriptor.version == first.version,
+            EndpointDescriptor.impl_id == first.impl_id,
+            EndpointDescriptor.op_id.in_(op_ids[start : start + _LOOKUP_BATCH]),
+        )
+        if first.tenant_id is None:
+            stmt = stmt.where(EndpointDescriptor.tenant_id.is_(None))
+        else:
+            stmt = stmt.where(EndpointDescriptor.tenant_id == first.tenant_id)
         stmt = stmt.execution_options(populate_existing=True)
-    return (await session.execute(stmt)).scalar_one_or_none()
+        for row in (await session.execute(stmt)).scalars():
+            rows[row.op_id] = row
+    return rows
 
 
 async def _lookup_under_group_lock(
     session: AsyncSession,
-    ctx: UpsertContext,
-) -> EndpointDescriptor | None:
-    """Find the existing row, lock its group, then read the row again.
+    contexts: Sequence[UpsertContext],
+) -> dict[str, EndpointDescriptor]:
+    """Find the stored rows, lock their groups, then read the rows again.
 
-    Every read takes the stored values from the database, also when the
-    session already holds the row: the import holds the connector's lock
+    The import holds the connector's lock
     (:func:`~.group_attributes.lock_connector_groups`), so the first read
     sees the facts a console step stored for an operation in no group. The
-    group is locked before the import writes the row, the same order a
-    confirmation takes (:func:`~.group_attributes.confirm_group`), so the
-    two never wait for each other in a circle. The second read sees the
-    answers a confirmation stored while the import ran.
+    groups are locked in the order of their id before the import writes a
+    row, the same lock a confirmation takes first
+    (:func:`~.group_attributes.confirm_group`), so the two never wait for
+    each other in a circle. The second read sees the answers a confirmation
+    stored while the import ran. A row that moved into a group not yet
+    locked gets one more round.
     """
-    existing = await _lookup_existing_descriptor(session, ctx, fresh=True)
+    rows = await _lookup_existing_descriptors(session, contexts)
     locked: set[UUID] = set()
-    while (
-        existing is not None
-        and existing.source_kind == "ingested"
-        and existing.group_id is not None
-        and existing.group_id not in locked
-    ):
-        await lock_group(session, existing.group_id)
-        locked.add(existing.group_id)
-        existing = await _lookup_existing_descriptor(session, ctx, fresh=True)
-    return existing
+    while True:
+        to_lock = sorted(
+            {
+                row.group_id
+                for row in rows.values()
+                if row.source_kind == "ingested" and row.group_id is not None
+            }
+            - locked
+        )
+        if not to_lock:
+            return rows
+        for group_id in to_lock:
+            await lock_group(session, group_id)
+            locked.add(group_id)
+        rows = await _lookup_existing_descriptors(session, contexts)
 
 
 def _apply_skip_reembed(existing: EndpointDescriptor, ctx: UpsertContext) -> None:
@@ -559,6 +606,7 @@ async def _apply_attributes(
     *,
     same_shape: bool,
     before: dict[str, object],
+    unconfirmed: set[UUID],
 ) -> tuple[list[AnswerChange], str | None]:
     """Keep, declare or clear the nine attributes of an imported row.
 
@@ -577,10 +625,14 @@ async def _apply_attributes(
     who held the group's mark that this step cleared (``None`` when it
     cleared none). The caller writes them into the audit row of a group a
     person confirmed (:func:`clear_marks_of_changed_answers`).
+
+    *unconfirmed* holds the groups this import already cleared: a second
+    row of such a group clears nothing more and costs no query.
     """
     cleared_by = None
-    if not same_shape and row.group_id is not None:
+    if not same_shape and row.group_id is not None and row.group_id not in unconfirmed:
         cleared_by = await unconfirm_group(session, row.group_id)
+        unconfirmed.add(row.group_id)
     if not apply_overlay(row, ctx.overlay) and not same_shape:
         clear_attributes(row)
     return answer_changes(row, before), cleared_by
@@ -615,15 +667,79 @@ def _new_delete_changes(
     return changes
 
 
-async def upsert_one_operation(
-    session: AsyncSession,
-    ctx: UpsertContext,
+def _stored_text_hash(row: EndpointDescriptor) -> str:
+    """The hash of the search text of a stored row (:func:`build_embedding_text`)."""
+    return compute_embedding_text_hash(
+        build_embedding_text(
+            summary=row.summary or "",
+            description=row.description or "",
+            custom_description=row.custom_description,
+            tags=row.tags,
+        )
+    )
+
+
+async def _embed_changed_texts(
+    contexts: Sequence[UpsertContext],
+    rows: Mapping[str, EndpointDescriptor],
     *,
     embedding_service: EmbeddingService | None,
-) -> tuple[str, SafetyLevelChange | None, list[AnswerChange], tuple[UUID, str] | None]:
-    """Upsert one :class:`EndpointDescriptor` row from a parser proto.
+) -> dict[str, list[float]]:
+    """Embed, in batched calls, the text of each operation that is new or whose text changed.
 
-    Returns ``(action, safety_change, answer_changes, cleared_mark)``: *action* is one of
+    Returns ``{text: vector}``. Each text is embedded once, also when
+    several operations share it. A typed row's operation is refused and
+    needs no vector.
+    """
+    texts: list[str] = []
+    for index, ctx in enumerate(contexts):
+        await let_loop_run(index)
+        row = rows.get(ctx.proto.op_id)
+        if row is not None and (
+            row.source_kind != "ingested" or _stored_text_hash(row) == ctx.incoming_hash
+        ):
+            continue
+        texts.append(ctx.incoming_text)
+    unique = list(dict.fromkeys(texts))
+    vectors = await encode_endpoint_texts(unique, service=embedding_service)
+    return dict(zip(unique, vectors, strict=True))
+
+
+async def _vector_for(
+    ctx: UpsertContext,
+    vectors: dict[str, list[float]],
+    *,
+    embedding_service: EmbeddingService | None,
+) -> list[float]:
+    """The vector of *ctx*'s text: from the batch, else embedded now.
+
+    The batch misses a text only when one import names an operation twice
+    and the first write changed what the second compares against.
+    """
+    vector = vectors.get(ctx.incoming_text)
+    if vector is None:
+        vector = (await encode_endpoint_texts([ctx.incoming_text], service=embedding_service))[0]
+        vectors[ctx.incoming_text] = vector
+    return list(vector)
+
+
+async def upsert_operations(
+    session: AsyncSession,
+    contexts: Sequence[UpsertContext],
+    *,
+    embedding_service: EmbeddingService | None,
+    unconfirmed: set[UUID] | None = None,
+) -> list[UpsertOutcome]:
+    """Upsert one :class:`EndpointDescriptor` row per parser proto of one import.
+
+    All *contexts* share the connector and tenant. The stored rows are read
+    in a few ``IN`` queries (:func:`_lookup_under_group_lock`), the changed
+    texts are embedded in a few batched calls, and the writes flush 50 rows
+    at a time (:data:`_FLUSH_EVERY`). A clash with another source raises before any text is embedded
+    or any row changes.
+
+    Returns one ``(action, safety_change, answer_changes, cleared_mark)``
+    per context, in order: *action* is one of
     ``"inserted"`` / ``"updated"`` / ``"skipped"`` / ``"refused"`` so the caller can
     tally the counts for :class:`IngestionResult`; *safety_change* is a
     :class:`SafetyLevelChange` when an existing row's ``safety_level``
@@ -636,56 +752,103 @@ async def upsert_one_operation(
     ``(group_id, confirmed_by)`` when the update
     cleared the mark of the row's group, ``None`` otherwise. The three
     branches (skip-re-embed / re-embed / first-register) live in dedicated
-    helpers; this function is the orchestrator that chooses between them.
+    helpers.
 
     ``"refused"`` means a row that no import made (a typed or composite
     operation) already has this natural key. Nothing is written for the
     operation: an import never changes the row of a hand-written operation.
+
+    *unconfirmed* holds the groups whose mark this import already cleared
+    (:func:`_apply_attributes`); the caller passes one set for all specs of
+    one import.
     """
-    existing = await _lookup_under_group_lock(session, ctx)
+    if len({(ctx.tenant_id, ctx.product, ctx.version, ctx.impl_id) for ctx in contexts}) > 1:
+        raise ValueError("upsert_operations takes the operations of one connector and tenant")
+    if unconfirmed is None:
+        unconfirmed = set()
+    rows = await _lookup_under_group_lock(session, contexts)
+    for ctx in contexts:
+        existing = rows.get(ctx.proto.op_id)
+        if existing is not None and existing.source_kind == "ingested":
+            # Same-spec re-ingest falls through to the skip-re-embed /
+            # re-embed branches below; only a genuine cross-source op_id
+            # clash raises (see the helper for the normalization rationale).
+            _check_cross_source_collision(existing, ctx)
+    vectors = await _embed_changed_texts(contexts, rows, embedding_service=embedding_service)
 
-    if existing is not None and existing.source_kind != "ingested":
-        return "refused", None, [], None
-
-    if existing is not None:
-        # Same-spec re-ingest falls through to the skip-re-embed /
-        # re-embed branches below; only a genuine cross-source op_id
-        # clash raises (see the helper for the normalization rationale).
+    outcomes: list[UpsertOutcome] = []
+    for index, ctx in enumerate(contexts):
+        await let_loop_run(index)
+        if index and index % _FLUSH_EVERY == 0:
+            await session.flush()
+        existing = rows.get(ctx.proto.op_id)
+        if existing is not None and existing.source_kind != "ingested":
+            outcomes.append(("refused", None, [], None))
+            continue
+        if existing is None:
+            descriptor = _build_new_descriptor(
+                ctx, await _vector_for(ctx, vectors, embedding_service=embedding_service)
+            )
+            apply_overlay(descriptor, ctx.overlay)
+            session.add(descriptor)
+            rows[ctx.proto.op_id] = descriptor
+            outcomes.append(("inserted", None, [], None))
+            continue
+        # An operation named twice in one import meets its first write here.
         _check_cross_source_collision(existing, ctx)
-
-        # The answers the person saw, before any update below changes them.
-        before = stored_answers(existing)
-        decision_before = existing.deletes_at_import
-        safety_change = _capture_safety_change(existing, ctx)
-        same_shape = _same_shape(existing, ctx)
-
-        existing_text = build_embedding_text(
-            summary=existing.summary or "",
-            description=existing.description or "",
-            custom_description=existing.custom_description,
-            tags=existing.tags,
+        outcomes.append(
+            await _update_existing(
+                session,
+                existing,
+                ctx,
+                vectors,
+                embedding_service=embedding_service,
+                unconfirmed=unconfirmed,
+            )
         )
-        action = "skipped"
-        if compute_embedding_text_hash(existing_text) == ctx.incoming_hash:
-            _apply_skip_reembed(existing, ctx)
-        else:
-            embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
-            _apply_reembed_update(existing, ctx, embedding)
-            action = "updated"
-        group_id = existing.group_id
-        answer_changes, cleared_by = await _apply_attributes(
-            session, existing, ctx, same_shape=same_shape, before=before
-        )
-        answer_changes.extend(_new_delete_changes(existing, ctx, decision_before, before))
-        await session.flush()
-        cleared_mark = None
-        if group_id is not None and cleared_by is not None:
-            cleared_mark = (group_id, cleared_by)
-        return action, safety_change, answer_changes, cleared_mark
-
-    embedding = await encode_endpoint_text(ctx.incoming_text, service=embedding_service)
-    descriptor = _build_new_descriptor(ctx, embedding)
-    apply_overlay(descriptor, ctx.overlay)
-    session.add(descriptor)
     await session.flush()
-    return "inserted", None, [], None
+    return outcomes
+
+
+async def _update_existing(
+    session: AsyncSession,
+    existing: EndpointDescriptor,
+    ctx: UpsertContext,
+    vectors: dict[str, list[float]],
+    *,
+    embedding_service: EmbeddingService | None,
+    unconfirmed: set[UUID],
+) -> UpsertOutcome:
+    """Update a stored imported row: skip-re-embed or re-embed, then its attributes."""
+    # The answers the person saw, before any update below changes them.
+    before = stored_answers(existing)
+    decision_before = existing.deletes_at_import
+    safety_change = _capture_safety_change(existing, ctx)
+    same_shape = _same_shape(existing, ctx)
+
+    action = "skipped"
+    if _stored_text_hash(existing) == ctx.incoming_hash:
+        _apply_skip_reembed(existing, ctx)
+    else:
+        embedding = await _vector_for(ctx, vectors, embedding_service=embedding_service)
+        _apply_reembed_update(existing, ctx, embedding)
+        action = "updated"
+    group_id = existing.group_id
+    answer_changes, cleared_by = await _apply_attributes(
+        session, existing, ctx, same_shape=same_shape, before=before, unconfirmed=unconfirmed
+    )
+    answer_changes.extend(_new_delete_changes(existing, ctx, decision_before, before))
+    cleared_mark = None
+    if group_id is not None and cleared_by is not None:
+        cleared_mark = (group_id, cleared_by)
+    return action, safety_change, answer_changes, cleared_mark
+
+
+async def upsert_one_operation(
+    session: AsyncSession,
+    ctx: UpsertContext,
+    *,
+    embedding_service: EmbeddingService | None,
+) -> UpsertOutcome:
+    """Upsert one operation: :func:`upsert_operations` with one context."""
+    return (await upsert_operations(session, [ctx], embedding_service=embedding_service))[0]

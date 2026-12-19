@@ -116,7 +116,7 @@ async def _import(product: str, tenant_id: uuid.UUID | None) -> None:
     """Import the API file as the tenant's copy, or as the install-wide copy for ``None``."""
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.25] * 384
-    embedding.encode.return_value = [[0.25] * 384, [0.25] * 384]
+    embedding.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     embedding.dimension = 384
     model = _GroupingModel()
     await IngestionPipelineService(

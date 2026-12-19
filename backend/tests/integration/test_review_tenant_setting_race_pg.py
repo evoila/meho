@@ -170,7 +170,7 @@ async def _import_for_the_other_tenant(product: str) -> None:
             session.add(Tenant(id=_OTHER_TENANT, slug="tenant-other", name="Tenant other"))
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.25] * 384
-    embedding.encode.return_value = [[0.25] * 384, [0.25] * 384]
+    embedding.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     embedding.dimension = 384
     model = _GroupingModel()
     importer = Operator(

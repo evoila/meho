@@ -221,7 +221,9 @@ call, it calls `consult_and_record_run_approval`:
   role, and the row covers no call, when:
   - the person is gone, or their login is turned off;
   - the person is in two role groups of any one tenant (`meho_tenant`), as
-    sign-in refuses such a login;
+    sign-in refuses such a login; a value MEHO cannot read that starts with
+    the UUID of a listed tenant counts as a second group there
+    (`bad_entries_of_listed_tenants` in `auth/jwt.py`);
   - the person has no `meho_tenant` value for the row's tenant and is not
     a platform admin;
   - one of their groups and its parent groups carry `meho_tenant` values at

@@ -44,6 +44,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.permissions import resolve_verdict
 from meho_backplane.connectors.adapters.http import SsrfBlockedError
+from meho_backplane.connectors.github.answer import GitHubAnswerError
 from meho_backplane.connectors.github.composites import (
     _register,
     register_github_composite_operations,
@@ -688,10 +689,16 @@ async def test_dispatch_refuses_a_spaced_key_before_any_call_to_github(
 
 
 @pytest.mark.asyncio
-async def test_sub_issue_add_first_read_that_names_no_parent_lets_github_decide() -> None:
-    """A first read with no parent name and number refuses nothing; the write goes to GitHub."""
-    connector = _ParentReads({"message": "temporarily unavailable"})
+@pytest.mark.parametrize(
+    "first_read",
+    [{"message": "temporarily unavailable"}, {}, None, [{"number": 50}], {"number": "50"}],
+)
+async def test_sub_issue_add_first_read_in_the_wrong_shape_fails_before_the_write(
+    first_read: object,
+) -> None:
+    """A 200 parent read that is not an issue fails the call; nothing is written."""
+    connector = _ParentReads(first_read)
     connector._response = {"number": 100}
-    result = await _link(connector)
-    assert result["status"] == "linked"
-    assert len(connector.post_calls) == 1
+    with pytest.raises(GitHubAnswerError):
+        await _link(connector)
+    assert connector.post_calls == []

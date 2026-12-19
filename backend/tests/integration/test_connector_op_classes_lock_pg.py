@@ -256,7 +256,7 @@ paths:
 async def test_an_ingest_waits_until_the_start_commits(pg_engine: None) -> None:
     embedder = AsyncMock()
     embedder.encode_one.return_value = [0.25] * 384
-    embedder.encode.return_value = [[0.25] * 384]
+    embedder.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     embedder.dimension = 384
     try:
         with kept_op_class_state():

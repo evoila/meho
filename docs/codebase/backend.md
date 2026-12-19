@@ -73,7 +73,10 @@ this stage it exposes:
     `tenant_id` / `tenant_role` / `approver` claims and the `groups`
     check. The rule becomes **one role group per tenant**: two entries
     for the same tenant give `401 multiple_role_groups: …` naming the
-    entries (`reject_duplicate_tenants`). Entries for two tenants are
+    entries (`reject_duplicate_tenants`). A bad entry that starts with
+    the UUID of a listed tenant counts as a second entry there
+    (`bad_entries_of_listed_tenants`, also used by the run-approval role
+    check). Entries for two tenants are
     fine. The Operator starts in the first entry's tenant. A token
     without a list keeps today's path exactly.
   - `verify_jwt_for_audience(..., requested_tenant, allow_unchosen)` ends

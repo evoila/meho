@@ -1727,12 +1727,65 @@ def _extract_email(claims: Any, sub: str) -> str | None:
     return None
 
 
+def bad_entries_of_listed_tenants(raw: Iterable[object], listed: set[UUID]) -> list[str]:
+    """The bad entries of *raw* that start with the UUID of a tenant in *listed*.
+
+    A bad entry is one :func:`parse_tenant_entry` cannot read. When it
+    still starts with a listed tenant's UUID (spaces around the UUID
+    allowed), it is a second role group of that tenant. Sign-in and the
+    run-approval role check both refuse such a person.
+    """
+    bad: list[str] = []
+    for entry in raw:
+        if not isinstance(entry, str) or parse_tenant_entry(entry) is not None:
+            continue
+        try:
+            tenant_id = UUID(entry.split(":", 1)[0].strip())
+        except ValueError:
+            continue
+        if tenant_id in listed:
+            bad.append(entry)
+    return bad
+
+
+def _reject_bad_entry_of_a_listed_tenant(
+    claims: Any, settings: Settings, tenants: tuple[TenantMembership, ...]
+) -> None:
+    """Refuse a login whose bad list entry names a tenant of a good entry.
+
+    :func:`_extract_tenants` drops a bad ``meho_tenants`` entry. When the
+    bad entry still starts with the UUID of a tenant in *tenants*, it is a
+    second role group of that tenant, for example a group whose
+    ``meho_tenant`` attribute has a typo in the group kind. The role in
+    that tenant is then not clear, so the login gets ``401
+    multiple_role_groups``, as with two good entries
+    (:func:`~meho_backplane.auth.current_tenant.reject_duplicate_tenants`).
+    The entries come from the trusted issuer's signed token, so they are
+    safe to log and to send back.
+    """
+    raw = claims.get(settings.jwt_tenants_claim_name)
+    if not isinstance(raw, list):
+        return
+    bad = bad_entries_of_listed_tenants(raw, {entry.tenant_id for entry in tenants})
+    if not bad:
+        return
+    log = structlog.get_logger(__name__)
+    log.warning("multiple_role_groups", claim_name=settings.jwt_tenants_claim_name, groups=bad)
+    raise _http_401(
+        f"multiple_role_groups: this login is in more than one MEHO role group "
+        f"of the same tenant, and MEHO cannot read the group of {', '.join(bad)}. "
+        "A person must be in one role group per tenant. Ask your admin to keep "
+        "you in one group of that tenant."
+    )
+
+
 def _start_tenant(
     claims: Any, settings: Settings, tenants: tuple[TenantMembership, ...]
 ) -> tuple[UUID, TenantRole, bool]:
     """Return the tenant, role and ``approver`` flag the Operator starts with.
 
-    A token with a tenant list (#5239): one role group per tenant, and the
+    A token with a tenant list (#5239): one role group per tenant, also
+    counting a bad entry that names a listed tenant, and the
     first entry is the start value; the flat claims are not used.
     :func:`~meho_backplane.auth.current_tenant.select_current_tenant` then
     picks the tenant the request names. A token without a list: today's
@@ -1742,6 +1795,7 @@ def _start_tenant(
     """
     if tenants:
         reject_duplicate_tenants(tenants)
+        _reject_bad_entry_of_a_listed_tenant(claims, settings, tenants)
         grant = group_grant(tenants[0].group)
         return tenants[0].tenant_id, grant.role, grant.approver
     _reject_multiple_role_groups(claims, settings)

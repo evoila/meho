@@ -49,6 +49,13 @@ Design
   liveness). All three are issued tenant-free and unauthenticated, so the
   fingerprint works on a freshly registered target before any secret is
   configured -- the same precedent as the loki ``buildinfo`` probe.
+
+* **Answers.** The typed reads check the answer's shape
+  (:mod:`~meho_backplane.connectors.tempo.answer`) and raise on a wrong one,
+  so a broken answer never reads as "no traces". A search always sends a
+  ``limit`` (Tempo's default 20 when the caller sets none) and answers
+  ``complete: false`` when its traces reach that limit or not all of
+  Tempo's search jobs finished.
 """
 
 from __future__ import annotations
@@ -57,7 +64,6 @@ import base64
 import time
 from datetime import UTC, datetime
 from typing import Any
-from urllib.parse import quote
 
 import httpx
 import structlog
@@ -65,7 +71,12 @@ from tenacity import retry, retry_if_exception, stop_after_attempt, wait_exponen
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
-from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.fingerprint import (
+    failure_reason,
+    redact_fingerprint_error,
+    unreachable_fingerprint,
+)
+from meho_backplane.connectors._shared.url_safety import vendor_path
 from meho_backplane.connectors._shared.vault_creds import (
     VaultCredentialsReadError,
     load_vault_secret_data,
@@ -83,6 +94,11 @@ from meho_backplane.connectors.schemas import (
     ProbeResult,
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
+from meho_backplane.connectors.tempo.answer import (
+    checked_member_list,
+    checked_search,
+    checked_trace,
+)
 from meho_backplane.connectors.tempo.ops import TEMPO_OPS, TEMPO_WHEN_TO_USE_BY_GROUP
 from meho_backplane.connectors.tempo.read_only import assert_tempo_read_only
 
@@ -98,6 +114,9 @@ _BUILDINFO_PATH = "/api/status/buildinfo"
 _READY_PATH = "/ready"
 _ECHO_PATH = "/api/echo"
 _TENANT_HEADER = "X-Scope-OrgID"
+#: Tempo's own default ``limit`` for a search. It is sent when the caller
+#: sets none, so the connector knows when a search answer may be cut.
+_DEFAULT_SEARCH_LIMIT = 20
 
 
 class TempoTenantRequiredError(RuntimeError):
@@ -272,53 +291,59 @@ class TempoConnector(HttpConnector):
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``tempo.search`` -- ``GET /api/search`` (TraceQL or tag search)."""
-        query = self._forward(
-            params, ("q", "tags", "minDuration", "maxDuration", "start", "end", "limit", "spss")
+        limit = params.get("limit") or _DEFAULT_SEARCH_LIMIT
+        query = {
+            **self._forward(
+                params, ("q", "tags", "minDuration", "maxDuration", "start", "end", "spss")
+            ),
+            "limit": limit,
+        }
+        answer = await self._tempo_get(
+            operator, target, "/api/search", params=query, tenant=params.get("tenant")
         )
-        return await self._tempo_get(
-            operator, target, "/api/search", params=query or None, tenant=params.get("tenant")
-        )
+        return checked_search(answer, limit)
 
     async def trace(
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``tempo.trace`` -- ``GET /api/traces/{trace_id}`` (full trace by id)."""
-        trace_id = quote(str(params["trace_id"]), safe="")
         query = self._forward(params, ("start", "end"))
-        return await self._tempo_get(
+        answer = await self._tempo_get(
             operator,
             target,
-            f"/api/traces/{trace_id}",
+            vendor_path("api", "traces", params["trace_id"]),
             params=query or None,
             tenant=params.get("tenant"),
         )
+        return checked_trace(answer)
 
     async def search_tags(
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``tempo.search_tags`` -- ``GET /api/v2/search/tags`` (tag names by scope)."""
         query = self._forward(params, ("scope", "q", "start", "end", "limit", "maxStaleValues"))
-        return await self._tempo_get(
+        answer = await self._tempo_get(
             operator,
             target,
             "/api/v2/search/tags",
             params=query or None,
             tenant=params.get("tenant"),
         )
+        return checked_member_list(answer, "search_tags", "scopes", dict)
 
     async def search_tag_values(
         self, operator: Operator, target: Target, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``tempo.search_tag_values`` -- ``GET /api/v2/search/tag/{tag}/values``."""
-        tag = quote(str(params["tag"]), safe="")
         query = self._forward(params, ("q", "start", "end", "limit", "maxStaleValues"))
-        return await self._tempo_get(
+        answer = await self._tempo_get(
             operator,
             target,
-            f"/api/v2/search/tag/{tag}/values",
+            vendor_path("api", "v2", "search", "tag", params["tag"], "values"),
             params=query or None,
             tenant=params.get("tenant"),
         )
+        return checked_member_list(answer, "search_tag_values", "tagValues", dict)
 
     async def metrics_query_range(
         self, operator: Operator, target: Target, params: dict[str, Any]
@@ -328,13 +353,14 @@ class TempoConnector(HttpConnector):
             "q": params["q"],
             **self._forward(params, ("start", "end", "since", "step", "exemplars")),
         }
-        return await self._tempo_get(
+        answer = await self._tempo_get(
             operator,
             target,
             "/api/metrics/query_range",
             params=query,
             tenant=params.get("tenant"),
         )
+        return checked_member_list(answer, "metrics_query_range", "series", dict)
 
     async def get_passthrough(
         self, operator: Operator, target: Target, params: dict[str, Any]
@@ -475,7 +501,9 @@ class TempoConnector(HttpConnector):
         try:
             resp = await self._unauth_get(target, _READY_PATH)
         except (httpx.HTTPError, OSError, ResponseTooLargeError) as exc:
-            return _result(False, f"{type(exc).__name__}: {exc}")
+            # The class and the failure kind only: the error text can hold
+            # the URL or the server's answer.
+            return _result(False, redact_fingerprint_error(exc, failure_reason(exc)))
         if resp.status_code == 200 and "ready" in (resp.text or "").strip().lower():
             return _result(True, None)
         return _result(False, "not_ready")

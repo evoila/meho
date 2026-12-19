@@ -40,7 +40,15 @@ The pipeline is broken into work items per Initiative #389:
   import writes nothing for that operation. Its answer lists it in
   `refused_ops`, with a sentence that names the id. The other
   operations of the spec are imported as usual
-  (`ingest/_upsert.py`, `upsert_one_operation`).
+  (`ingest/_upsert.py`, `upsert_operations`).
+  Each spec is written in batches, not one operation at a time: the
+  stored rows are read in one `IN` query per 500 operation ids, the new
+  or changed texts are embedded in calls of up to 64 texts
+  (`encode_endpoint_texts` in `operations/embed.py`), and the writes
+  flush once. The number of statements does not grow with the number of
+  operations (`tests/test_ingest_batched_upsert.py`). A service that
+  gives back another number of vectors than texts stops the import, and
+  nothing is stored.
 * **T3 — LLM-summarised grouping** (`ingest/llm_groups.py` +
   `ingest/_llm_grouping_internals.py` + `ingest/prompts/`). Two-pass
   LLM run: (1) propose 8–15 groups from the full op list, (2) assign
@@ -2230,9 +2238,9 @@ one order, never in a circle. In detail:
   model call, before it puts an operation into a group. So it waits for
   an import that runs at the same moment, the import never waits for it,
   and a confirmation never waits for the model.
-- The import locks the group of an existing row before it writes the row
-  (`upsert_one_operation` in `ingest/_upsert.py`), then reads the row
-  again. So it sees the answers a confirmation stored while the import
+- The import locks the groups of the existing rows of a spec, in the
+  order of the group id, before it writes a row (`upsert_operations` in
+  `ingest/_upsert.py`), then reads the rows again. So it sees the answers a confirmation stored while the import
   ran, and its audit row names the right value before.
 - `unconfirm_group` reads who held the mark under the lock, so the read
   and the clearing are one step.
@@ -3103,7 +3111,7 @@ A connector `version` is a stable product-line label (`9.0` / `2.x` /
 `2026-04`), never a per-run timestamp. A consumer-side probe-then-ingest
 loop stamped each probe run's Unix epoch as the `version`, so every run
 rendered a fresh `(product, version, impl_id)` triple. The ingest upsert
-dedups on that exact triple (`_upsert.upsert_one_operation`), so a
+dedups on that exact triple (`_upsert.upsert_operations`), so a
 changed `version` never matched an existing row — it INSERTed a new
 connector each time, and no reaper exists for `endpoint_descriptor` /
 `operation_group` rows, so the `fleet-rest-probe-<epoch>` catalog rows
@@ -3192,7 +3200,7 @@ when the run is genuinely non-dispatchable — either `inserted_count == 0`
 on a connector the probe cannot resolve (an empty/first-run spec), or
 `inserted_count > 0` yet the probe returns `False` (the mis-keyed-product
 case). Crucially, the zero-insert branch is **not** unconditional: a
-benign idempotent re-run skips every op (`_upsert.upsert_one_operation`
+benign idempotent re-run skips every op (`_upsert.upsert_operations`
 returns `"skipped"`, so `inserted_count == 0`) on an already-dispatchable
 connector, and the probe keeps that `succeeded` rather than flipping a
 no-op re-run into a non-zero CLI failure. A probe that *raises* fails
@@ -4278,16 +4286,19 @@ register_ingested_specs        # register_ingested_operations = one spec
 │  ├─ class(es) exist but none accepts label → raise UncoveredVersionLabel (→ HTTP 422)
 │  └─ at least one accepts → return
 ├─ _register_in_session         # caller-owned or helper-owned session, every spec
-│  ├─ upsert_one_operation      # per proto
+│  ├─ upsert_operations         # once per spec, all its protos
 │  │  ├─ build_embedding_text   # canonical text per typed-register parity
 │  │  ├─ compute_embedding_text_hash
-│  │  ├─ natural-key lookup     # (product, version, impl_id, op_id)
-│  │  │                         # + partial tenant_id index match
+│  │  ├─ natural-key lookup     # (product, version, impl_id, op_id IN ...)
+│  │  │                         # + partial tenant_id index match, 500 ids per query
+│  │  ├─ lock the rows' groups  # in id order, then read the rows again
 │  │  ├─ cross-call collision   # existing row's spec:<src> tag != ctx.spec_source
-│  │  │                         # → raise OpIdCollision (cross-call branch)
+│  │  │                         # → raise OpIdCollision before any embed or write
+│  │  ├─ encode_endpoint_texts  # new or changed texts, 64 per model call
 │  │  ├─ skip-re-embed path     # hash matches persisted row
 │  │  ├─ re-embed path          # row exists, embedding text changed
-│  │  └─ first-register path    # brand-new row, embedding computed
+│  │  ├─ first-register path    # brand-new row
+│  │  └─ one flush              # for the whole spec
 │  └─ clear_marks_of_changed_answers  # once, all specs, before the commit
 └─ ensure_connector_class_registered  # after the commit (before it with a caller's session)
    ├─ all_connectors_v2()       # check v2 registry for (product, version, impl_id)

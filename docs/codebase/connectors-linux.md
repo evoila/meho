@@ -718,9 +718,9 @@ without a `validate_command`.
   running does not hold it.
 - The `validate_command` may run 40 seconds. Then the script stops it and
   the processes it started (a normal stop signal, and a hard one 5 seconds
-  later), and undoes the write as for a failed check. The answer says
-  `written: false`, `rolled_back: true` and an `error` with a fixed
-  sentence. The script needs no `timeout` tool for this.
+  later), undoes the write, and the call ends in an error with a fixed
+  sentence (so callers and the audit log record an error). The script needs
+  no `timeout` tool for this.
 - MEHO keeps its own `linux.file.write` calls apart.
 
 **The real folder of the file.** Right after the script has the lock, it

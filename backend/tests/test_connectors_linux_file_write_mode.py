@@ -1818,21 +1818,14 @@ def test_a_check_that_does_not_end_is_stopped_and_the_old_content_is_back(
         )
     )
     took = time.monotonic() - started
-    result = parse_file_write_output(
-        str(target), proc.stdout, proc.returncode, backup=backup, validated=True
-    )
-
     assert took < wallclock_limit(5.0)
     assert target.read_text() == "old\n"
     assert _names(folder) == ["app.conf"]
-    assert result == {
-        "written": False,
-        "path": str(target),
-        "backup_path": None,
-        "validated": False,
-        "rolled_back": True,
-        "error": _CHECK_TIMED_OUT_SENTENCE,
-    }
+    with pytest.raises(LinuxWriteOwnMessageError) as caught:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=backup, validated=True
+        )
+    assert str(caught.value) == _CHECK_TIMED_OUT_SENTENCE
 
 
 def test_after_a_stopped_check_the_next_write_to_the_host_works(

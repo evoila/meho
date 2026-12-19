@@ -889,7 +889,8 @@ def _file_write_sentence(template: str, lines: list[str]) -> str:
 
 
 #: The error of a write whose check did not end in time. The write is undone
-#: as for a failed check, so the answer is not an exception.
+#: first, then the call raises :class:`LinuxWriteOwnMessageError` so callers
+#: and the audit log record an error rather than a successful write.
 _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE: str = (
     f"the check did not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds, so MEHO stopped it "
     "and undid the write: the old content is back, or a new file is removed"
@@ -943,16 +944,15 @@ def parse_file_write_output(
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in status:
-        rolled_back: dict[str, Any] = {
+        if _FILE_WRITE_CHECK_TIMED_OUT in status:
+            raise LinuxWriteOwnMessageError(_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE)
+        return {
             "written": False,
             "path": confined_path,
             "backup_path": None,
             "validated": False,
             "rolled_back": True,
         }
-        if _FILE_WRITE_CHECK_TIMED_OUT in status:
-            rolled_back["error"] = _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
-        return rolled_back
     if _FILE_WRITE_OK in status and exit_status in (0, None):
         return {
             "written": True,
@@ -1830,8 +1830,8 @@ _FILE_WRITE_OP = LinuxOp(
         "the old content back when it fails, also with backup=false, so a bad "
         "config never stays live. "
         f"A validate_command that does not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds "
-        "is stopped with the processes it started, and the write is undone as for a "
-        "failed check. "
+        "is stopped with the processes it started, the write is undone, and the call "
+        "ends in an error. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "

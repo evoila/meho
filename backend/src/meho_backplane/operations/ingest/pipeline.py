@@ -82,7 +82,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import re
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
 from datetime import UTC, datetime
 from typing import Literal
 from uuid import UUID
@@ -182,8 +182,11 @@ class _DryRunEmbedding(EmbeddingService):
 
     def __init__(self) -> None:
         # The base class loads its model on the first encode only, and
-        # :meth:`encode_one` below never asks for it.
+        # :meth:`encode` and :meth:`encode_one` below never ask for it.
         super().__init__(model_name="dry-run-zero-vector", cache_dir="")
+
+    async def encode(self, texts: Iterable[str]) -> list[list[float]]:
+        return [[0.0] * EMBEDDING_DIMENSION for _ in texts]
 
     async def encode_one(self, text: str) -> list[float]:
         return [0.0] * EMBEDDING_DIMENSION

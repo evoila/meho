@@ -35,7 +35,7 @@ shape on restart.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 
 from meho_backplane.redaction.flight_recorder.families import has_no_trace_body_tag
 from meho_backplane.retrieval.embedding import (
@@ -50,7 +50,11 @@ __all__ = [
     "build_embedding_text",
     "compute_embedding_text_hash",
     "encode_endpoint_text",
+    "encode_endpoint_texts",
 ]
+
+#: Texts per call of :meth:`EmbeddingService.encode` in :func:`encode_endpoint_texts`.
+_ENCODE_BATCH = 64
 
 
 def build_embedding_text(
@@ -140,3 +144,33 @@ async def encode_endpoint_text(
             return [0.0] * EMBEDDING_DIMENSION
         service = get_embedding_service()
     return await service.encode_one(text)
+
+
+async def encode_endpoint_texts(
+    texts: Sequence[str],
+    *,
+    service: EmbeddingService | None = None,
+) -> list[list[float]]:
+    """Embed many *texts* at once: one :meth:`EmbeddingService.encode` call per 64 texts.
+
+    The answer has one vector per text, in the order of *texts*. A service
+    that gives back another number of vectors raises :exc:`ValueError`, so
+    no row ever gets the vector of another text. ``service=None`` works like
+    :func:`encode_endpoint_text`, the test stub included.
+    """
+    if not texts:
+        return []
+    if service is None:
+        if get_settings().test_stub_descriptor_embedding:
+            return [[0.0] * EMBEDDING_DIMENSION for _ in texts]
+        service = get_embedding_service()
+    vectors: list[list[float]] = []
+    for start in range(0, len(texts), _ENCODE_BATCH):
+        chunk = list(texts[start : start + _ENCODE_BATCH])
+        encoded = await service.encode(chunk)
+        if len(encoded) != len(chunk):
+            raise ValueError(
+                f"the embedding service gave {len(encoded)} vectors for {len(chunk)} texts"
+            )
+        vectors.extend(encoded)
+    return vectors

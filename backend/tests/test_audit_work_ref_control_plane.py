@@ -71,7 +71,7 @@ from .fixtures.catalog import (
 _WORK_REF = "gh:evoila/meho#3804"
 _WITH_REF = {"Meho-Work-Ref": _WORK_REF}
 _TENANT = uuid.UUID("33333333-3333-3333-3333-333333333333")
-_EMBEDDING_PATCH = "meho_backplane.operations.ingest._upsert.encode_endpoint_text"
+_EMBEDDING_PATCH = "meho_backplane.operations.ingest._upsert.encode_endpoint_texts"
 
 
 # ---------------------------------------------------------------------------
@@ -270,7 +270,7 @@ async def test_targets_add_request_row_found_by_work_ref() -> None:
     """
     embedder = AsyncMock()
     embedder.encode_one.return_value = [0.1] * 384
-    embedder.encode.return_value = [[0.1] * 384]
+    embedder.encode.side_effect = lambda texts: [[0.1] * 384 for _ in texts]
     embedder.dimension = 384
     await register_targets_registry_operations(embedding_service=embedder)
     key = make_rsa_keypair("kid-wr-targets")
@@ -366,7 +366,10 @@ async def test_connector_ingest_sync_action_rows_found_by_work_ref(
     key = make_rsa_keypair("kid-wr-ingest")
     with (
         respx.mock as router,
-        patch(_EMBEDDING_PATCH, AsyncMock(return_value=[0.25] * 384)),
+        patch(
+            _EMBEDDING_PATCH,
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
+        ),
     ):
         mock_discovery_and_jwks(router, public_jwks(key))
         response = TestClient(app).post(
@@ -402,7 +405,10 @@ async def test_connector_ingest_background_job_rows_found_by_work_ref(
     key = make_rsa_keypair("kid-wr-ingest-job")
     with (
         respx.mock as router,
-        patch(_EMBEDDING_PATCH, AsyncMock(return_value=[0.25] * 384)),
+        patch(
+            _EMBEDDING_PATCH,
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
+        ),
     ):
         mock_discovery_and_jwks(router, public_jwks(key))
         async with httpx.AsyncClient(

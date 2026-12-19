@@ -143,8 +143,9 @@ def test_values_openshift_renders_the_built_in_core() -> None:
 def test_values_openshift_turns_every_network_rule_on_and_lets_the_router_in() -> None:
     docs = _render_values_openshift()
     backplane = _network_policy(docs, "meho")
-    assert backplane["ingress"][0]["from"] == [_FROM_ROUTER]
-    assert backplane["ingress"][0]["ports"] == [{"port": 8000, "protocol": "TCP"}]
+    assert backplane["ingress"] == [
+        {"from": [_FROM_ROUTER], "ports": [{"port": 8000, "protocol": "TCP"}]}
+    ]
     # OpenShift's DNS pods answer on 5353: with the CoreDNS rule MEHO could
     # not look up its own database and the install stopped (found on a
     # real OpenShift 4.22 cluster).
@@ -158,8 +159,13 @@ def test_values_openshift_turns_every_network_rule_on_and_lets_the_router_in() -
     assert _FROM_ROUTER not in keycloak["ingress"][0]["from"]
     vault = _network_policy(docs, "meho-vault")
     assert _FROM_ROUTER not in vault["ingress"][0]["from"]
+    # The router reaches only MEHO and the Keycloak login port, never the
+    # database or the broadcast store.
     for name in ("meho-postgres", "meho-broadcast"):
-        _network_policy(docs, name)
+        rules = _network_policy(docs, name)["ingress"]
+        assert rules, name
+        # A rule without "from" lets every source in, the router too.
+        assert all(rule.get("from") and _FROM_ROUTER not in rule["from"] for rule in rules), name
 
 
 def test_openshift_ignores_the_ingress_controller_namespace() -> None:

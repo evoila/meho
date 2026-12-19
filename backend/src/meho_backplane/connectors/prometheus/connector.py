@@ -62,6 +62,7 @@ from __future__ import annotations
 import base64
 import json
 import time
+import urllib.parse
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
@@ -72,7 +73,11 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
-from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.fingerprint import (
+    failure_reason,
+    redact_fingerprint_error,
+    unreachable_fingerprint,
+)
 from meho_backplane.connectors._shared.path_segments import cleaned_path, has_dot_segment
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vault_creds import (
@@ -161,6 +166,24 @@ class PrometheusReadOnlyError(ValueError):
     ``prometheus.get`` passthrough (or a future coding error) can never
     reach a mutating endpoint.
     """
+
+
+def _split_query(wire_path: str) -> tuple[str, dict[str, Any]]:
+    """Split *wire_path* into the path and its query params.
+
+    A key given more than once (``match[]``) becomes a list of its values,
+    in order. A blank value is kept.
+    """
+    path_part, _, raw_qs = wire_path.partition("?")
+    query: dict[str, Any] = {}
+    for key, value in urllib.parse.parse_qsl(raw_qs, keep_blank_values=True):
+        if key not in query:
+            query[key] = value
+        elif isinstance(query[key], list):
+            query[key].append(value)
+        else:
+            query[key] = [query[key], value]
+    return path_part, query
 
 
 def _enforce_read_only(method: str, logical_path: str) -> None:
@@ -389,14 +412,26 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
         the base :meth:`HttpConnector._request_json` (idempotent-GET retry
         + ``auth_headers``).
 
+        A query string in the path (``/api/v1/query?query=up``) is split
+        off and sent as params, because httpx drops it when params are
+        given. Caller params win over the same key in the path.
+
+        Every read sends ``partial_response=false`` unless the caller set
+        it. Thanos Query then answers an error when a store is down, not a
+        ``success`` that holds only part of the data. Prometheus and Mimir
+        ignore the parameter.
+
         A 200 answer must be a Prometheus success envelope
         (:func:`success_envelope`); a body that is not JSON, not an object,
         or not ``"status": "success"`` raises :class:`PrometheusAnswerError`.
         """
         _enforce_read_only("GET", logical_path)
         wire_path = self._wire_path(target, logical_path)
+        path_part, merged = _split_query(wire_path)
+        merged.update(params or {})
+        merged.setdefault("partial_response", "false")
         try:
-            payload = await self._get_json(target, wire_path, operator=operator, params=params)
+            payload = await self._get_json(target, path_part, operator=operator, params=merged)
         except json.JSONDecodeError as exc:
             raise PrometheusAnswerError(
                 "prometheus answered with a body that is not JSON; the answer is not used"
@@ -544,7 +579,8 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
 
         Returns ``ok=True`` when buildinfo is fetched. Any transport,
         status, auth, or gate failure maps to ``ok=False`` with the
-        exception class + message as ``reason`` -- the probe never raises
+        exception class and the failure reason (never the error text, which
+        can hold the URL or the server's answer) as ``reason`` -- the probe never raises
         (#986). Runs under the synthesised system operator; an
         unauthenticated target needs no credential.
         """
@@ -563,7 +599,7 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
         ) as exc:
             return ProbeResult(
                 ok=False,
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=redact_fingerprint_error(exc, failure_reason(exc)),
                 latency_ms=(time.monotonic() - start) * 1000.0,
                 probed_at=probed_at,
             )

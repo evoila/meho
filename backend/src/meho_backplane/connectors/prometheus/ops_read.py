@@ -30,7 +30,12 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.http import follow_no_redirect
-from meho_backplane.connectors.prometheus.answer import PrometheusAnswerError
+from meho_backplane.connectors.prometheus.answer import (
+    PrometheusAnswerError,
+    checked_data_list,
+    checked_data_member,
+    checked_query_result,
+)
 
 if TYPE_CHECKING:
     # These attributes are provided by the concrete PrometheusConnector the
@@ -206,17 +211,21 @@ def _augment_target_health(payload: dict[str, Any], state: str | None = None) ->
 
     The totals are only given for a real list: without ``data.activeTargets``
     the call raises :class:`PrometheusAnswerError`, so a broken answer never
-    reads as zero targets down. Only a ``state="dropped"`` read, which asks
-    for no active targets, may leave the list out.
+    reads as zero targets down. An entry that is not an object raises too.
+    A ``state="dropped"`` read must hold ``data.droppedTargets`` as ``null``
+    or a list of objects, even when ``activeTargets`` is an empty list (as
+    real Prometheus sends it). Only that read may leave ``activeTargets`` out.
 
     Mutates *payload* in place (the freshly parsed body ``_api_get`` owns per
     call) and returns it.
     """
+    if state == "dropped":
+        checked_data_member(payload, "targets", "droppedTargets")
     data = payload.get("data")
     active = data.get("activeTargets") if isinstance(data, dict) else None
-    if isinstance(active, list):
-        rows = [_target_health_row(entry) for entry in active if isinstance(entry, dict)]
-    elif state == "dropped" and isinstance(data, dict) and active is None:
+    if isinstance(active, list) and all(isinstance(entry, dict) for entry in active):
+        rows = [_target_health_row(entry) for entry in active]
+    elif state == "dropped" and active is None:
         rows = []
     else:
         raise PrometheusAnswerError(
@@ -299,7 +308,7 @@ class PrometheusReadOps(_Base):
             if value is not None:
                 query[key] = value
         payload = await self._api_get(target, "/api/v1/query", operator=operator, params=query)
-        return _augment_numeric_samples(payload)
+        return _augment_numeric_samples(checked_query_result(payload, "query"))
 
     async def query_range(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -324,7 +333,7 @@ class PrometheusReadOps(_Base):
         payload = await self._api_get(
             target, "/api/v1/query_range", operator=operator, params=query
         )
-        return _augment_numeric_samples(payload)
+        return _augment_numeric_samples(checked_query_result(payload, "query_range"))
 
     async def series(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -340,7 +349,8 @@ class PrometheusReadOps(_Base):
             value = params.get(key)
             if value is not None:
                 query[key] = value
-        return await self._api_get(target, "/api/v1/series", operator=operator, params=query)
+        payload = await self._api_get(target, "/api/v1/series", operator=operator, params=query)
+        return checked_data_list(payload, "series", dict)
 
     async def labels(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -354,9 +364,10 @@ class PrometheusReadOps(_Base):
             value = params.get(key)
             if value is not None:
                 query[key] = value
-        return await self._api_get(
+        payload = await self._api_get(
             target, "/api/v1/labels", operator=operator, params=query or None
         )
+        return checked_data_list(payload, "labels", str)
 
     async def targets(
         self, operator: Operator, target: Any, params: dict[str, Any]
@@ -379,14 +390,18 @@ class PrometheusReadOps(_Base):
         rule_type = params.get("type")
         if rule_type is not None:
             query["type"] = rule_type
-        return await self._api_get(target, "/api/v1/rules", operator=operator, params=query or None)
+        payload = await self._api_get(
+            target, "/api/v1/rules", operator=operator, params=query or None
+        )
+        return checked_data_member(payload, "rules", "groups")
 
     async def alerts(
         self, operator: Operator, target: Any, params: dict[str, Any]
     ) -> dict[str, Any]:
         """``prometheus.alerts`` -- ``GET /api/v1/alerts``."""
         del params  # declared empty in schema
-        return await self._api_get(target, "/api/v1/alerts", operator=operator)
+        payload = await self._api_get(target, "/api/v1/alerts", operator=operator)
+        return checked_data_member(payload, "alerts", "alerts")
 
     async def raw_get(
         self, operator: Operator, target: Any, params: dict[str, Any]

@@ -273,7 +273,9 @@ async def test_query_bearer_token_sends_authorization() -> None:
         return {"token": "s3cr3t-bearer\n"}
 
     route = respx.get(f"{_BASE}/api/v1/query").mock(
-        return_value=httpx.Response(200, json={"status": "success", "data": {}})
+        return_value=httpx.Response(
+            200, json={"status": "success", "data": {"resultType": "vector", "result": []}}
+        )
     )
     connector = PrometheusConnector(secret_loader=_loader)
     await connector.query(_operator(), _target(secret_ref="kv/prom"), {"query": "up"})
@@ -288,7 +290,9 @@ async def test_query_basic_auth_sends_authorization() -> None:
         return {"username": "u", "password": "p"}
 
     route = respx.get(f"{_BASE}/api/v1/query").mock(
-        return_value=httpx.Response(200, json={"status": "success", "data": {}})
+        return_value=httpx.Response(
+            200, json={"status": "success", "data": {"resultType": "vector", "result": []}}
+        )
     )
     connector = PrometheusConnector(secret_loader=_loader)
     await connector.query(_operator(), _target(secret_ref="kv/prom"), {"query": "up"})
@@ -305,7 +309,9 @@ async def test_query_basic_auth_sends_authorization() -> None:
 @respx.mock
 async def test_path_prefix_applied_to_wire_but_gate_checks_logical() -> None:
     route = respx.get(f"{_BASE}/prometheus/api/v1/query").mock(
-        return_value=httpx.Response(200, json={"status": "success", "data": {}})
+        return_value=httpx.Response(
+            200, json={"status": "success", "data": {"resultType": "vector", "result": []}}
+        )
     )
     connector = PrometheusConnector()
     target = _target(extras={"path_prefix": "/prometheus", "flavour": "mimir"})
@@ -467,7 +473,6 @@ def test_augment_target_health_buckets_missing_and_odd_health_as_unknown() -> No
                 {"labels": {"job": "b"}},
                 {"health": "", "lastError": None},
                 {"health": "UP"},
-                "not-a-target",
             ],
             "droppedTargets": [],
         },
@@ -1051,6 +1056,51 @@ def test_targets_dropped_read_may_leave_out_active_list() -> None:
         _augment_target_health({"status": "success", "data": None}, "dropped")
 
 
+@pytest.mark.parametrize("state", [None, "active", "dropped"])
+@pytest.mark.parametrize(
+    "active", [[{"health": "up"}, _CANARY], [None], [["up"]]], ids=["string", "null", "list"]
+)
+def test_targets_active_entry_not_an_object_raises(state: str | None, active: Any) -> None:
+    """One active target that is not an object fails the answer, never skips it."""
+    payload = {"status": "success", "data": {"activeTargets": active, "droppedTargets": []}}
+    with pytest.raises(PrometheusAnswerError) as caught:
+        _augment_target_health(payload, state)
+    assert _CANARY not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"droppedTargets": _CANARY},
+        {"droppedTargets": [_CANARY]},
+        {"droppedTargets": {}},
+        {"activeTargets": []},
+        {"activeTargets": [], "droppedTargets": [_CANARY]},
+    ],
+    ids=[
+        "no-dropped",
+        "dropped-string",
+        "dropped-entry-string",
+        "dropped-object",
+        "empty-active-no-dropped",
+        "empty-active-dropped-entry-string",
+    ],
+)
+def test_targets_dropped_read_needs_dropped_list(data: Any) -> None:
+    """A dropped read without a dropped list of objects is not used."""
+    with pytest.raises(PrometheusAnswerError) as caught:
+        _augment_target_health({"status": "success", "data": data}, "dropped")
+    assert _CANARY not in str(caught.value)
+
+
+@pytest.mark.parametrize("dropped", [None, [], [{"scrapePool": "node"}]])
+def test_targets_dropped_read_takes_null_or_object_list(dropped: Any) -> None:
+    payload = {"status": "success", "data": {"droppedTargets": dropped}}
+    out = _augment_target_health(payload, "dropped")
+    assert out["target_health_totals"] == {"up": 0, "down": 0, "unknown": 0}
+
+
 @respx.mock
 async def test_targets_empty_active_list_still_counts_zero() -> None:
     """A real empty list is a real answer: zero targets, nothing unknown."""
@@ -1166,5 +1216,298 @@ async def test_second_tenant_bad_answer_does_not_touch_first() -> None:
 
     assert out_a["target_health_totals"]["up"] >= 1
     assert seen == [(tenant_b, tenant_b), (uuid.UUID(int=1), uuid.UUID(int=1))]
+    assert route_b.calls.last.request.headers["Authorization"] == "Bearer token-2"
+    assert route_a.calls.last.request.headers["Authorization"] == "Bearer token-1"
+
+
+# ---------------------------------------------------------------------------
+# A success answer whose data has the wrong shape fails closed
+# ---------------------------------------------------------------------------
+
+#: Per op: the path, the params, the ``data`` of real answers (empty ones
+#: too), and ``data`` values in the wrong shape. The canary sits in the bad
+#: shapes, so a check can prove the error never echoes them.
+_DATA_SHAPES: dict[str, tuple[str, dict[str, Any], list[Any], list[Any]]] = {
+    "query": (
+        "/api/v1/query",
+        {"query": "up"},
+        [
+            {"resultType": "vector", "result": []},
+            {"resultType": "scalar", "result": [1.0, "1"]},
+            {"resultType": "string", "result": [1.0, _CANARY]},
+        ],
+        [
+            {},
+            None,
+            [_CANARY],
+            {"resultType": "vector"},
+            {"resultType": "vector", "result": None},
+            {"resultType": "vector", "result": [_CANARY]},
+            {"resultType": "vector", "result": {"metric": _CANARY}},
+            {"resultType": "scalar", "result": []},
+            {"resultType": "scalar", "result": _CANARY},
+            {"resultType": _CANARY, "result": []},
+            {"result": []},
+            {"resultType": ["vector"], "result": []},
+            {"resultType": {"type": "vector"}, "result": []},
+        ],
+    ),
+    "query_range": (
+        "/api/v1/query_range",
+        {"query": "up", "start": "1", "end": "2", "step": "1"},
+        [{"resultType": "matrix", "result": []}],
+        [{}, {"resultType": "matrix", "result": None}, {"resultType": "matrix", "result": [1]}],
+    ),
+    "series": (
+        "/api/v1/series",
+        {"match": ["up"]},
+        [[], [{"__name__": "up"}]],
+        [{}, None, _CANARY, [_CANARY], [{"__name__": "up"}, None]],
+    ),
+    "labels": (
+        "/api/v1/labels",
+        {},
+        [[], ["job"]],
+        [{}, None, _CANARY, [{"name": _CANARY}], ["job", 1]],
+    ),
+    "rules": (
+        "/api/v1/rules",
+        {},
+        [{"groups": []}, {"groups": None}, {"groups": [{"name": "node"}]}],
+        [{}, None, [], {"groups": _CANARY}, {"groups": [_CANARY]}, {"group": []}],
+    ),
+    "alerts": (
+        "/api/v1/alerts",
+        {},
+        [{"alerts": []}, {"alerts": None}, {"alerts": [{"state": "firing"}]}],
+        [{}, None, [], {"alerts": _CANARY}, {"alerts": [_CANARY]}, {"alerts": {}}],
+    ),
+}
+
+
+def _shape_cases(index: int) -> list[Any]:
+    return [
+        pytest.param(op, data, id=f"{op}-{n}")
+        for op, shapes in _DATA_SHAPES.items()
+        for n, data in enumerate(shapes[index])
+    ]
+
+
+@pytest.mark.parametrize(("op", "data"), _shape_cases(3))
+@respx.mock
+async def test_wrong_data_shape_raises_without_echo(op: str, data: Any) -> None:
+    """A success answer with data in the wrong shape raises, never reads as none."""
+    path, params, _good, _bad = _DATA_SHAPES[op]
+    respx.get(f"{_BASE}{path}").mock(
+        return_value=httpx.Response(200, json={"status": "success", "data": data})
+    )
+    connector = PrometheusConnector()
+    with pytest.raises(PrometheusAnswerError) as caught:
+        await getattr(connector, op)(_operator(), _target(), params)
+    await connector.aclose()
+    assert _CANARY not in str(caught.value)
+    assert op in str(caught.value)
+
+
+@pytest.mark.parametrize(("op", "data"), _shape_cases(2))
+@respx.mock
+async def test_real_answers_and_real_empty_answers_pass(op: str, data: Any) -> None:
+    """Real answers pass, also an empty list and a Thanos null."""
+    path, params, _good, _bad = _DATA_SHAPES[op]
+    respx.get(f"{_BASE}{path}").mock(
+        return_value=httpx.Response(200, json={"status": "success", "data": data})
+    )
+    connector = PrometheusConnector()
+    out = await getattr(connector, op)(_operator(), _target(), params)
+    await connector.aclose()
+    assert out["data"] == data
+
+
+@pytest.mark.parametrize("op", list(_DATA_SHAPES))
+@respx.mock
+async def test_every_read_asks_for_no_partial_response(op: str) -> None:
+    """Thanos answers an error, not a partial success, when a store is down."""
+    path, params, good, _bad = _DATA_SHAPES[op]
+    route = respx.get(f"{_BASE}{path}").mock(
+        return_value=httpx.Response(200, json={"status": "success", "data": good[0]})
+    )
+    connector = PrometheusConnector()
+    await getattr(connector, op)(_operator(), _target(), params)
+    await connector.aclose()
+    assert route.calls.last.request.url.params["partial_response"] == "false"
+
+
+@respx.mock
+async def test_targets_and_get_ask_for_no_partial_response_unless_set() -> None:
+    targets = respx.get(f"{_BASE}/api/v1/targets").mock(
+        return_value=httpx.Response(200, json=_TARGETS_FIXTURE)
+    )
+    labels = respx.get(f"{_BASE}/api/v1/labels").mock(
+        return_value=httpx.Response(200, json=_LABELS_FIXTURE)
+    )
+    connector = PrometheusConnector()
+    await connector.targets(_operator(), _target(), {"state": "active"})
+    await connector.raw_get(_operator(), _target(), {"path": "/api/v1/labels"})
+    assert labels.calls.last.request.url.params["partial_response"] == "false"
+    await connector.raw_get(
+        _operator(),
+        _target(),
+        {"path": "/api/v1/labels", "query": {"partial_response": "true"}},
+    )
+    await connector.aclose()
+    assert targets.calls.last.request.url.params["partial_response"] == "false"
+    assert targets.calls.last.request.url.params["state"] == "active"
+    assert labels.calls.last.request.url.params.get_list("partial_response") == ["true"]
+
+
+@respx.mock
+async def test_get_keeps_the_query_string_in_the_path() -> None:
+    """A query string in the path reaches the server, not dropped by httpx."""
+    route = respx.get(f"{_BASE}/api/v1/query").mock(
+        return_value=httpx.Response(200, json=_QUERY_FIXTURE)
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(_operator(), _target(), {"path": "/api/v1/query?query=up&time="})
+    await connector.aclose()
+    sent = route.calls.last.request.url.params
+    assert sent["query"] == "up"
+    assert sent.get_list("time") == [""]
+    assert sent["partial_response"] == "false"
+
+
+@respx.mock
+async def test_get_keeps_a_repeated_key_in_the_path() -> None:
+    route = respx.get(f"{_BASE}/api/v1/series").mock(
+        return_value=httpx.Response(200, json={"status": "success", "data": []})
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(
+        _operator(), _target(), {"path": "/api/v1/series?match[]=up&match[]=node_load1"}
+    )
+    await connector.aclose()
+    sent = route.calls.last.request.url.params
+    assert sent.get_list("match[]") == ["up", "node_load1"]
+    assert sent["partial_response"] == "false"
+
+
+@respx.mock
+async def test_get_partial_response_in_the_path_is_kept() -> None:
+    route = respx.get(f"{_BASE}/api/v1/labels").mock(
+        return_value=httpx.Response(200, json=_LABELS_FIXTURE)
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(
+        _operator(), _target(), {"path": "/api/v1/labels?partial_response=true"}
+    )
+    await connector.aclose()
+    assert route.calls.last.request.url.params.get_list("partial_response") == ["true"]
+
+
+@respx.mock
+async def test_get_query_param_wins_over_the_same_key_in_the_path() -> None:
+    route = respx.get(f"{_BASE}/prometheus/api/v1/query").mock(
+        return_value=httpx.Response(200, json=_QUERY_FIXTURE)
+    )
+    connector = PrometheusConnector()
+    await connector.raw_get(
+        _operator(),
+        _target(extras={"path_prefix": "/prometheus", "flavour": "mimir"}),
+        {"path": "/api/v1/query?query=up&limit=5", "query": {"query": "node_load1"}},
+    )
+    await connector.aclose()
+    sent = route.calls.last.request.url.params
+    assert sent.get_list("query") == ["node_load1"]
+    assert sent["limit"] == "5"
+    assert sent["partial_response"] == "false"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op", ["rules", "alerts", "series"])
+async def test_dispatch_wrong_data_shape_is_an_error(
+    _prometheus_dispatch: None, meho_logs: MehoLogs, op: str
+) -> None:
+    """Through the dispatcher: an error result, and no body text in it or the log."""
+    path, params, _good, _bad = _DATA_SHAPES[op]
+    with respx.mock(base_url=_BASE) as mock:
+        mock.get(path).respond(200, json={"status": "success", "data": {"x": _CANARY}})
+        result = await _dispatch_prometheus(f"prometheus.{op}", params)
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_error"
+    for text in (str(result.model_dump(mode="json")), meho_logs.text()):
+        assert _CANARY not in text
+
+
+# ---------------------------------------------------------------------------
+# The probe reason never holds the error text
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("answer", "reason"),
+    [
+        (httpx.Response(401, text=_CANARY), "HTTPStatusError: auth_failed"),
+        (httpx.Response(403, text=_CANARY), "HTTPStatusError: access_denied"),
+        (httpx.Response(404, text=_CANARY), "HTTPStatusError: other"),
+        (httpx.Response(500, text=_CANARY), "HTTPStatusError: other"),
+        (httpx.ConnectError(f"no route to {_CANARY}"), "ConnectError: connect_failed"),
+        (httpx.ReadTimeout(f"timed out at {_CANARY}"), "ReadTimeout: connect_failed"),
+    ],
+    ids=["401", "403", "404", "500", "connect", "timeout"],
+)
+@respx.mock
+async def test_probe_reason_has_no_error_text(answer: Any, reason: str) -> None:
+    """A path prefix with a mark in the URL and a mark in the answer: neither is in the reason."""
+    prefix_mark = "zq" + secrets.token_hex(12)
+    route = respx.get(f"{_BASE}/{prefix_mark}/api/v1/status/buildinfo")
+    if isinstance(answer, Exception):
+        route.mock(side_effect=answer)
+    else:
+        route.mock(return_value=answer)
+    connector = PrometheusConnector()
+    probe = await connector.probe(_target(extras={"path_prefix": f"/{prefix_mark}"}))
+    await connector.aclose()
+    assert probe.ok is False
+    assert probe.reason == reason
+    text = str(probe.model_dump(mode="json"))
+    assert _CANARY not in text
+    assert prefix_mark not in text
+
+
+# ---------------------------------------------------------------------------
+# Second tenant: a broken answer stays with the tenant that got it
+# ---------------------------------------------------------------------------
+
+
+@respx.mock
+async def test_second_tenant_same_target_name_broken_alerts_stay_its_own() -> None:
+    """Two tenants with a target of the same name: B's broken alerts answer fails only B."""
+    host_b = "prometheus-b.test.invalid"
+    tenant_b = uuid.UUID(int=2)
+    operator_b = _operator().model_copy(update={"tenant_id": tenant_b, "sub": "operator@b"})
+    target_b = _target(secret_ref="kv/prom")
+    target_b.host, target_b.tenant_id, target_b.id = host_b, tenant_b, uuid.UUID(int=8)
+    target_a = _target(secret_ref="kv/prom")
+    assert target_a.name == target_b.name
+
+    async def _loader(target: Any, operator: Operator) -> dict[str, object]:
+        assert target.tenant_id == operator.tenant_id
+        return {"token": f"token-{target.tenant_id.int}"}
+
+    route_a = respx.get(f"{_BASE}/api/v1/alerts").mock(
+        return_value=httpx.Response(
+            200, json={"status": "success", "data": {"alerts": [{"state": "firing"}]}}
+        )
+    )
+    route_b = respx.get(f"https://{host_b}/api/v1/alerts").mock(
+        return_value=httpx.Response(200, json={"status": "success", "data": {"x": _CANARY}})
+    )
+    connector = PrometheusConnector(secret_loader=_loader)
+    with pytest.raises(PrometheusAnswerError) as caught:
+        await connector.alerts(operator_b, target_b, {})
+    out_a = await connector.alerts(_operator(), target_a, {})
+    await connector.aclose()
+
+    assert _CANARY not in str(caught.value)
+    assert out_a["data"]["alerts"] == [{"state": "firing"}]
     assert route_b.calls.last.request.headers["Authorization"] == "Bearer token-2"
     assert route_a.calls.last.request.headers["Authorization"] == "Bearer token-1"

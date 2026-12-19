@@ -127,12 +127,18 @@ def test_tool_lists_contains_and_no_match(
     assert "no_match" in tool["outputSchema"]["properties"]
 
 
-def test_registered_tool_is_not_changed(small_form: None) -> None:
-    """The small form changes the tool a session gets, not the registered one."""
+def test_registered_tool_includes_contains_and_no_match(small_form: None) -> None:
+    """The registered tool itself carries ``contains`` and ``no_match``."""
     found = get_tool("result_query")
     assert found is not None
     registered, _handler = found
-    assert "contains" not in str(registered.inputSchema)
+    op = registered.inputSchema["properties"]["query"]["properties"]["filter"]["items"][
+        "properties"
+    ]["op"]
+    assert op["enum"][-1] == "contains"
+    assert "contains" in op["description"]
+    assert registered.outputSchema is not None
+    assert "no_match" in registered.outputSchema["properties"]
 
 
 @_as_operator

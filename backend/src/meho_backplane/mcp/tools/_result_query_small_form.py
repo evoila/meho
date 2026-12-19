@@ -23,47 +23,15 @@ change.
 
 from __future__ import annotations
 
-import copy
-from typing import Any, Final
-
 from pydantic import ValidationError
 
 from meho_backplane.jsonflux.query.contract import QueryContractError
 from meho_backplane.mcp.field_path import field_path
-from meho_backplane.mcp.registry import ToolDefinition
 
 __all__ = [
     "contract_error_text",
     "spec_error_text",
-    "with_small_form",
 ]
-
-#: The description of ``query.filter[].op``.
-_OP_DESCRIPTION: Final = "`contains`: the text holds `value`, in any case."
-
-#: The ``no_match`` part of the answer.
-_NO_MATCH_SCHEMA: Final[dict[str, Any]] = {
-    "type": "object",
-    "description": (
-        "Only when the filter matched no row: `values` has values each filter "
-        "field really has. Fix the filter and query again."
-    ),
-    "properties": {
-        "note": {"type": "string"},
-        "values": {"type": "object"},
-    },
-}
-
-
-def with_small_form(definition: ToolDefinition) -> ToolDefinition:
-    """Return ``result_query`` with ``contains`` and ``no_match`` in its schemas."""
-    schema = copy.deepcopy(definition.inputSchema)
-    op = schema["properties"]["query"]["properties"]["filter"]["items"]["properties"]["op"]
-    op["enum"] = [*op["enum"], "contains"]
-    op["description"] = _OP_DESCRIPTION
-    output = copy.deepcopy(definition.outputSchema or {})
-    output.setdefault("properties", {})["no_match"] = _NO_MATCH_SCHEMA
-    return definition.model_copy(update={"inputSchema": schema, "outputSchema": output})
 
 
 def spec_error_text(exc: ValidationError) -> str:

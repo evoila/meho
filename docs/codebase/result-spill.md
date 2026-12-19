@@ -308,11 +308,12 @@ The MCP tool has it (`mcp/tools/_result_query_small_form.py`):
   parameter, `%` and `_` are plain characters, and case does not matter.
   It works only on text columns and needs a non-empty text value.
 
-There is no new parameter. `tools/list` shows `contains` in the operator
-list and `no_match` in the output schema. The registered tool (and so
-`backend/contracts/mcp-tools-list.json`) has neither: `with_small_form`
-adds them to the tool a session gets. The REST route keeps `ResultQuerySpec`, so its body, its OpenAPI schema and its
-answers do not change. Tests: `tests/test_result_query_small_form_core.py`,
+There is no new parameter. Both the registered tool (and so
+`backend/contracts/mcp-tools-list.json` and hosted agents) and
+`tools/list` carry `contains` in the operator list and `no_match` in the
+output schema. The REST route keeps `ResultQuerySpec`, so its body, its
+OpenAPI schema and its answers do not change. Tests:
+`tests/test_result_query_small_form_core.py`,
 `tests/test_mcp_result_query_small_form.py` (also the tool text budget).
 
 ### Source coverage and storage coverage (#3676)

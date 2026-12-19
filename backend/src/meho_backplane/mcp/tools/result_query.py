@@ -54,7 +54,6 @@ from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._result_query_small_form import (
     contract_error_text,
     spec_error_text,
-    with_small_form,
 )
 from meho_backplane.mcp.tools._short_tool_texts import RESULT_QUERY_SHORT
 from meho_backplane.operations.result_query import (
@@ -210,7 +209,7 @@ register_mcp_tool(
         name="result_query",
         annotations=READ_ONLY,
         surface=ToolSurface.WORKING,
-        for_settings=with_short_text(RESULT_QUERY_SHORT, then=with_small_form),
+        for_settings=with_short_text(RESULT_QUERY_SHORT),
         description=(
             "Read the full data behind a result handle. When "
             "`call_operation` (or `list_targets`) returns a large list, you "
@@ -274,7 +273,20 @@ register_mcp_tool(
                                     "field": {"type": "string", "minLength": 1},
                                     "op": {
                                         "type": "string",
-                                        "enum": ["=", "!=", "<", "<=", ">", ">=", "IN", "IS NULL"],
+                                        "enum": [
+                                            "=",
+                                            "!=",
+                                            "<",
+                                            "<=",
+                                            ">",
+                                            ">=",
+                                            "IN",
+                                            "IS NULL",
+                                            "contains",
+                                        ],
+                                        "description": (
+                                            "`contains`: the text holds `value`, in any case."
+                                        ),
                                     },
                                     "value": {
                                         "description": (
@@ -429,6 +441,17 @@ register_mcp_tool(
                         "Path reads of a text value only. The full length of the "
                         "text, in characters."
                     ),
+                },
+                "no_match": {
+                    "type": "object",
+                    "description": (
+                        "Only when the filter matched no row: `values` has values each filter "
+                        "field really has. Fix the filter and query again."
+                    ),
+                    "properties": {
+                        "note": {"type": "string"},
+                        "values": {"type": "object"},
+                    },
                 },
             },
             "required": [

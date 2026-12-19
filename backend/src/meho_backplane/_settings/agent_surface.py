@@ -61,13 +61,6 @@ class AgentSurfaceSettings(BaseModel):
         session without the scope does not list it, and a call answers
         with the same message as for the other admin tools. This saves
         its text in every session that has no use for the tool.
-    agent_topology_off_with_connector_list:
-        Off by default. When on, a hosted agent whose definition has a
-        ``connectors`` list does not get ``query_topology`` (disabled
-        reason ``outside_connector_list``): the topology links objects of
-        every connector. When off, such an agent gets ``query_topology``
-        when its definition asks for it. Env
-        ``AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST``.
     topology_estate_graph:
         Off by default. When on, turns on the estate-graph features:
         identity indexing and cross-target auto-stitching during topology
@@ -168,9 +161,6 @@ class AgentSurfaceSettings(BaseModel):
     agent_operation_tools_from_mcp: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     operation_contract_guidance: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    agent_topology_off_with_connector_list: bool = Field(
-        default=False, json_schema_extra=AGENT_FACING
-    )
     topology_estate_graph: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_filtered_search: bool = Field(default=True, json_schema_extra=AGENT_FACING)
@@ -434,9 +424,6 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         mcp_topology_off_default_list=parse_bool_env(
             os.environ.get("MCP_TOPOLOGY_OFF_DEFAULT_LIST"),
-        ),
-        agent_topology_off_with_connector_list=parse_bool_env(
-            os.environ.get("AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST"),
         ),
         topology_estate_graph=parse_bool_env(
             os.environ.get("TOPOLOGY_ESTATE_GRAPH"),

@@ -683,9 +683,10 @@ this step rewrites the question into a small set of query variants:
   into the expansion prompt, so the model expands acronyms and product
   synonyms in the corpus's own domain terms. Empty optional fields are
   omitted rather than framed as bare `None` lines.
-- **Fail-closed, like synthesis.** It reuses the **same** #1386 fail-closed
-  Anthropic Messages client (`build_anthropic_ingest_llm_client`) via the
-  shared `LlmClient` Protocol. No `ANTHROPIC_API_KEY` raises
+- **Fail-closed, like synthesis.** It uses the **same** fail-closed model
+  client as synthesis (`build_docs_answer_llm_client`, which follows
+  `AGENT_MODEL_BACKEND`; see "Fail-closed synthesis client" below) via the
+  shared `LlmClient` Protocol. A model server that is not set up raises
   `LlmClientUnavailable`; a model that returns non-JSON or a wrong shape
   raises `DocsQueryExpansionError`. Neither is caught in the handler — both
   bubble to `-32603` (the MCP analogue of 503). The pipeline never silently
@@ -750,9 +751,23 @@ acceptance criterion:
   model — the one answer path produced with no LLM call, precisely so it
   cannot hallucinate.
 - **Fail-closed synthesis client.** The default client is
-  `build_anthropic_ingest_llm_client` (the #1386 Anthropic-Messages
-  adapter, reused via the shared `LlmClient` Protocol). No
-  `ANTHROPIC_API_KEY` raises `LlmClientUnavailable`; a model that runs but
+  `build_docs_answer_llm_client` (`docs_search/answer_model.py`), which
+  picks the client from `AGENT_MODEL_BACKEND`:
+  - `anthropic` (the default): the #1386 Anthropic Messages adapter
+    (`build_anthropic_ingest_llm_client`), as before.
+  - `openai`: `OpenAICompatJsonLlmClient`
+    (`operations/ingest/openai_compat_client.py`) on `OPENAI_BASE_URL` with
+    `OPENAI_API_KEY` and the bare `OPENAI_DEFAULT_MODEL`. The answer schema
+    goes out as the Chat Completions `json_schema` response format, and a
+    `length` stop comes back as `max_tokens` (so `cause=truncated` works).
+    No base URL, key or model name, or a server that refuses the request
+    (HTTP 400 / 404 / 422, for example an unknown model or no JSON-schema
+    support), raises
+    `LlmClientUnavailable`. No request goes to Anthropic.
+  - `bedrock` / `vcf-paif`: not supported for docs answers yet; raises
+    `LlmClientUnavailable`.
+
+  A model server that is not set up raises `LlmClientUnavailable`; a model that runs but
   breaks the JSON / citation contract raises `DocsSynthesisError`. Neither
   is caught in the handler — both surface as `-32603` (the MCP analogue of
   503). The synthesis model is never relaxed into an ungrounded answer.

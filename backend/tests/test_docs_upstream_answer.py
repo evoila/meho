@@ -74,8 +74,8 @@ from meho_backplane.settings import get_settings
 _ASK_SEAM = "meho_backplane.docs_search.backends.corpus_http.ask_corpus"
 #: The ``corpus-http`` adapter's search transport seam.
 _SEARCH_SEAM = "meho_backplane.docs_search.backends.corpus_http.search_corpus"
-_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_anthropic_ingest_llm_client"
-_BUILD_SYNTH_CLIENT = "meho_backplane.docs_search.synthesis.build_anthropic_ingest_llm_client"
+_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_docs_answer_llm_client"
+_BUILD_SYNTH_CLIENT = "meho_backplane.docs_search.synthesis.build_docs_answer_llm_client"
 
 _FIXTURE = Path(__file__).parent / "fixtures" / "docs" / "upstream_ask_include_hits.json"
 _SEARCH_URL = "https://corpus.test/search"

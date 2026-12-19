@@ -238,11 +238,9 @@ JSON-shaped (so it can grow without a migration):
   - The list does not limit Memory, knowledge or the broadcast
     (`search_memory`, `search_knowledge`, `read_context_resource`,
     `broadcast_recent`, `broadcast_watch`). These are shared on purpose.
-  - With `AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST=true`
-    (`Settings.agent_topology_off_with_connector_list`, off by default),
-    `query_topology` is not registered for a spec with a list (disabled
+  - `query_topology` is not registered for a spec with a list (disabled
     reason `outside_connector_list`): the topology links objects of every
-    connector. With the setting off, the spec gets it when it names it.
+    connector. A call under a bound list is refused too.
   This keeps the "connector-ops ∩ identity permissions" intersection honest
   without putting vendor identifiers in tool names (postulate 5). Per-op RBAC
   + tenant scoping + audit + sanitization still fire unchanged inside
@@ -550,7 +548,7 @@ hosted tool also needs its role floor, and the docs tools need the tenant's
 | `meho_broadcast_announce` | yes | Default, named `broadcast_announce`. |
 | `meho_broadcast_recent` | yes | Default, named `broadcast_recent`. |
 | `meho_broadcast_watch` | yes | Default, named `broadcast_watch`. |
-| `query_topology` | yes | Opt-in. Not for a spec with a `connectors` list when `AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST` is on. |
+| `query_topology` | yes | Opt-in. Not for a spec with a `connectors` list. |
 | `search_memory` | yes | Opt-in. |
 | `search_knowledge` | yes | Opt-in. |
 | `add_to_memory` | yes | Opt-in. Writes with the agent's limits: only a `tenant_admin` writes `tenant` scope, and a direct run narrows a `tenant_admin` caller to `operator`. |
@@ -1346,7 +1344,19 @@ event-triggered runs, agents started by an agent, and the investigator.
 | `bedrock` | AWS Bedrock | `BEDROCK_DEFAULT_MODEL` |
 | `vcf-paif` | VCF Private AI Foundation | `VCF_PAIF_MODEL` |
 
-An unknown value stops the start. How a run gets its model:
+An unknown value stops the start.
+
+**Other features that follow the setting.** The two model steps of
+`ask_docs` (question expansion and answer writing) use the same setting,
+through `build_docs_answer_llm_client()` (`docs_search/answer_model.py`):
+
+| Feature | Follows `AGENT_MODEL_BACKEND` |
+|---|---|
+| Agent runs (all kinds above) | Yes |
+| `ask_docs` question expansion and answer writing | `anthropic` and `openai` only. `openai` needs `OPENAI_BASE_URL` and `OPENAI_API_KEY`, or `ask_docs` answers `model_unavailable` (`expand_failed` on the first step) with a sentence that names the setting. `bedrock` and `vcf-paif` stop `ask_docs` the same way; nothing falls back to Anthropic. |
+| Group summaries at connector ingest | No. They keep the Anthropic client (`build_anthropic_ingest_llm_client`). |
+
+How a run gets its model:
 
 1. **Risk level to tier.** A stored agent has a model tier: `fast`,
    `standard` or `deep`. `AgentInvoker._to_agent_definition` maps it

@@ -17,6 +17,8 @@ tests read exactly what would go on the wire. No network is used.
 * A missing key fails the run without any request and without a fallback.
 * The stored tier maps to the resolver tier; the ``openai:`` prefix is
   removed only at the start of a name.
+* The ``ask_docs`` model steps follow the setting too; the ingest group
+  summaries do not.
 """
 
 from __future__ import annotations
@@ -51,9 +53,16 @@ from meho_backplane.agents.service import AgentDefinitionService
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPrincipal, AgentRunStatus, Tenant
+from meho_backplane.docs_search.answer_model import build_docs_answer_llm_client
 from meho_backplane.operations import agent_run as run_lifecycle
 from meho_backplane.operations._audit import AgentRunAuditMeta, agent_run_audit_meta_var
 from meho_backplane.operations.budget_enforcement import TIER_DOWNGRADE_LADDER
+from meho_backplane.operations.ingest import (
+    AnthropicMessagesLlmClient,
+    LlmClientUnavailable,
+    OpenAICompatJsonLlmClient,
+    build_anthropic_ingest_llm_client,
+)
 from meho_backplane.settings import get_settings
 
 from ._httpx2_capture import OPENAI_TEXT_REPLY, capture_httpx2_requests, no_httpx2_egress
@@ -507,3 +516,56 @@ async def test_vcf_paif_builder_sends_bare_name(monkeypatch: pytest.MonkeyPatch)
     await Agent(model).run("hi")
 
     assert json.loads(sent[0].content)["model"] == _OPENAI_MODEL
+
+
+# ---------------------------------------------------------------------------
+# Which features follow the setting
+# ---------------------------------------------------------------------------
+#
+# Agent runs (above) and the two ask_docs model steps (question expansion
+# and answer writing) follow AGENT_MODEL_BACKEND. The group summaries at
+# connector ingest do not: they keep the Anthropic client.
+
+
+def _set_every_model_server(monkeypatch: pytest.MonkeyPatch, backend: str) -> None:
+    """Set up both Anthropic and the OpenAI endpoint, so a wrong pick is possible."""
+    monkeypatch.setenv("AGENT_MODEL_BACKEND", backend)
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    monkeypatch.setenv("OPENAI_BASE_URL", _OPENAI_BASE_URL)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-endpoint-key")
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    ("backend", "expected"),
+    [
+        ("anthropic", AnthropicMessagesLlmClient),
+        ("openai", OpenAICompatJsonLlmClient),
+    ],
+)
+async def test_docs_answer_client_follows_the_setting(
+    monkeypatch: pytest.MonkeyPatch, backend: str, expected: type
+) -> None:
+    """``ask_docs`` uses the client of the model server the setting names."""
+    _set_every_model_server(monkeypatch, backend)
+    assert type(build_docs_answer_llm_client()) is expected
+
+
+@pytest.mark.parametrize("backend", ["bedrock", "vcf-paif"])
+async def test_docs_answer_client_refuses_a_backend_it_does_not_support(
+    monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """Bedrock and VCF PAIF stop ``ask_docs``; nothing falls back to Anthropic."""
+    _set_every_model_server(monkeypatch, backend)
+    with no_httpx2_egress(), pytest.raises(LlmClientUnavailable) as excinfo:
+        build_docs_answer_llm_client()
+    assert f"AGENT_MODEL_BACKEND={backend}" in str(excinfo.value)
+
+
+@pytest.mark.parametrize("backend", ["anthropic", "openai"])
+async def test_ingest_grouping_client_does_not_follow_the_setting(
+    monkeypatch: pytest.MonkeyPatch, backend: str
+) -> None:
+    """The ingest group summaries keep the Anthropic client under every setting."""
+    _set_every_model_server(monkeypatch, backend)
+    assert type(build_anthropic_ingest_llm_client()) is AnthropicMessagesLlmClient

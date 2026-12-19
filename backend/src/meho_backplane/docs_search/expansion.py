@@ -33,10 +33,10 @@ front of a model.
 Fail-closed posture (mirrors synthesis)
 =======================================
 
-Expansion reuses the **same** #1386 fail-closed Anthropic Messages client
-that synthesis uses (:func:`~meho_backplane.operations.ingest.build_anthropic_ingest_llm_client`),
-via the shared ``generate_json`` seam. The fail-closed posture matches
-synthesis exactly:
+Expansion uses the **same** fail-closed model client that synthesis uses
+(:func:`~meho_backplane.docs_search.answer_model.build_docs_answer_llm_client`,
+which follows ``AGENT_MODEL_BACKEND``), via the shared ``generate_json`` seam.
+The fail-closed posture matches synthesis exactly:
 
 * **No client configured** — :class:`~meho_backplane.operations.ingest.LlmClientUnavailable`
   propagates **uncaught**. The answer pipeline never degrades to retrieving
@@ -63,10 +63,10 @@ from typing import TYPE_CHECKING, Final
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from meho_backplane.docs_search.answer_model import build_docs_answer_llm_client
 from meho_backplane.docs_search.call_log import log_query_text
 from meho_backplane.operations.ingest import (
     LlmClient,
-    build_anthropic_ingest_llm_client,
     extract_json_object,
 )
 
@@ -262,7 +262,7 @@ async def expand_docs_query(
         collection: The resolved doc collection whose manifest fields
             ground the expansion in domain terms.
         llm_client: Expansion client; defaults to the same fail-closed
-            Anthropic Messages adapter synthesis uses (#1386). Injectable
+            client synthesis uses, picked by ``AGENT_MODEL_BACKEND``. Injectable
             so tests pin a deterministic stub.
 
     Returns:
@@ -281,7 +281,7 @@ async def expand_docs_query(
             a shape-violating object. Also surfaces as ``-32603``, and is
             distinguishable for the #1918 ``expand_failed`` leg.
     """
-    client = llm_client if llm_client is not None else build_anthropic_ingest_llm_client()
+    client = llm_client if llm_client is not None else build_docs_answer_llm_client()
 
     user_prompt = (
         f"Collection manifest:\n{_render_manifest_for_prompt(collection)}\n\n"

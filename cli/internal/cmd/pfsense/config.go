@@ -25,6 +25,13 @@ func newConfigCmd() *cobra.Command {
 	return cmd
 }
 
+// exportXMLFilter is the jq filter, quoted for a shell, that the help
+// uses to write the XML of a stored result to a file. It prints the XML
+// only when it is a string with at least one character that is not white
+// space; for an empty string, null or no result jq ends with an error, so
+// the example keeps an older export.
+const exportXMLFilter = `'.result.result.config_xml | select(type == "string" and test("[^[:space:]]"))'`
+
 // newConfigShowCmd returns the `meho pfsense config show` command.
 //
 // Maps to op_id `pfsense.config.show`. Reads `/cf/conf/config.xml`
@@ -79,9 +86,9 @@ func newConfigShowCmd() *cobra.Command {
 			"  # A person approves the request. Then wait until the result is stored:\n" +
 			"  until meho approvals result \"$id\" --json | jq -e '.result != null or (.status != \"pending\" and .status != \"approved\")' >/dev/null; do sleep 5; done\n" +
 			"  # Write to a temporary file that only you can read. It replaces\n" +
-			"  # config.xml only when jq found the XML:\n" +
+			"  # config.xml only when jq found XML text that is not empty:\n" +
 			"  out=config.xml; tmp=$(mktemp \"$out.XXXXXX\")\n" +
-			"  if meho approvals result \"$id\" --json | jq -er .result.result.config_xml > \"$tmp\"; then mv \"$tmp\" \"$out\"; else rm -f \"$tmp\"; fi",
+			"  if meho approvals result \"$id\" --json | jq -er " + exportXMLFilter + " > \"$tmp\"; then mv \"$tmp\" \"$out\"; else rm -f \"$tmp\"; fi",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,

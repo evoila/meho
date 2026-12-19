@@ -373,10 +373,11 @@ $ until meho approvals result "$id" --json \
     >/dev/null; do sleep 5; done
 
 # 4. Read the XML from the stored result into a temporary file that only
-#    you can read. It replaces the export file only when jq found the XML.
-#    With no XML, jq exits with 1 and an older export stays as it is.
+#    you can read. It replaces the export file only when jq found XML text
+#    with at least one character that is not white space. Otherwise jq exits
+#    with an error and an older export stays as it is.
 $ out=pfsense-config-$(date +%Y%m%d).xml; tmp=$(mktemp "$out.XXXXXX")
-$ if meho approvals result "$id" --json | jq -er .result.result.config_xml > "$tmp"; then mv "$tmp" "$out"; else rm -f "$tmp"; fi
+$ if meho approvals result "$id" --json | jq -er '.result.result.config_xml | select(type == "string" and test("[^[:space:]]"))' > "$tmp"; then mv "$tmp" "$out"; else rm -f "$tmp"; fi
 ```
 
 A service login with a standing grant for the operation gets the result at

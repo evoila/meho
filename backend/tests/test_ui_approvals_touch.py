@@ -1825,7 +1825,8 @@ def test_a_normal_console_login_still_makes_a_session(monkeypatch: pytest.Monkey
         assert "nonce" not in query
         assert "acr_values" not in query
         response = client.get(f"/ui/auth/callback?code=c&state={query['state'][0]}")
-    assert response.status_code == 302, response.text
+    assert response.status_code == 200, response.text
+    assert 'content="0;url=/ui/approvals"' in response.text
     assert SESSION_COOKIE_NAME in response.headers["set-cookie"]
 
 

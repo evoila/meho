@@ -36,6 +36,7 @@ from tests.test_ui_auth_flow import (
     _https_client,
     _mock_oidc_metadata,
     _patch_oauth_token_transport,
+    sign_in_return_url,
 )
 
 __all__ = ["_bff_env"]
@@ -137,8 +138,7 @@ def test_the_approval_sign_in_uses_the_approval_client_and_keeps_its_token(
     assert query["max_age"] == ["0"]
     assert query["redirect_uri"] == [_CALLBACK]
     assert query["code_challenge_method"] == ["S256"]
-    assert callback.status_code == 302, callback.text
-    assert callback.headers["location"] == "/ui/approvals"
+    assert sign_in_return_url(callback) == "/ui/approvals"
     stored = asyncio.run(_stored(session_id))
     assert stored is not None
     assert approval_access.encode() not in stored

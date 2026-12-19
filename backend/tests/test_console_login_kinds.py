@@ -59,7 +59,12 @@ from tests.test_ui_approvals import (
     _seed_request,
 )
 from tests.test_ui_approvals import _build_app as _approvals_app
-from tests.test_ui_auth_flow import _bff_env, _https_client, _mock_oidc_metadata
+from tests.test_ui_auth_flow import (
+    _bff_env,
+    _https_client,
+    _mock_oidc_metadata,
+    sign_in_return_url,
+)
 
 __all__ = ["_bff_env"]
 
@@ -165,11 +170,11 @@ def _sign_in_then_approval_sign_in(
     login = client.get("/ui/auth/login?return_to=/ui/approvals")
     state = _query(login.headers["location"])["state"][0]
     callback = client.get(f"/ui/auth/callback?code=login-code&state={state}")
-    assert callback.status_code == 302, callback.text
+    assert sign_in_return_url(callback) == "/ui/approvals"
     start = client.get("/ui/auth/approval-sign-in?return_to=/ui/approvals")
     query = _query(start.headers["location"])
     kept = client.get(f"/ui/auth/approval-callback?code=approval-code&state={query['state'][0]}")
-    assert kept.status_code == 302, kept.text
+    assert sign_in_return_url(kept) == "/ui/approvals"
     return uuid.UUID(client.cookies[SESSION_COOKIE_NAME])
 
 

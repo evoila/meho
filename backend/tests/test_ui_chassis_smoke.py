@@ -94,6 +94,7 @@ from tests.conftest import (
     mint_token,
     public_jwks,
 )
+from tests.test_ui_auth_flow import sign_in_return_url
 
 from ._ui_role_helpers import allow_ui_operator_role
 
@@ -483,9 +484,8 @@ def test_callback_creates_session_and_redirects_to_dashboard(
         callback = client.get(
             f"/ui/auth/callback?code=test-code&state={state}",
         )
-    assert callback.status_code == 302
     # Default return_to is /ui/ (the login route's safe default).
-    assert callback.headers["location"] == "/ui/"
+    assert sign_in_return_url(callback) == "/ui/"
     cookie_value = callback.cookies[SESSION_COOKIE_NAME]
     # Cookie parses as a UUID -- the session row's PK.
     uuid.UUID(cookie_value)
@@ -968,8 +968,7 @@ def test_full_flow_unauth_login_callback_then_dashboard(monkeypatch: pytest.Monk
         callback = client.get(
             f"/ui/auth/callback?code=test-code&state={state}",
         )
-        assert callback.status_code == 302
-        assert callback.headers["location"] == "/ui/"
+        assert sign_in_return_url(callback) == "/ui/"
         # The HTTPS client keeps the session cookie from the callback
         # and sends it once. A second copy set by hand would make the
         # request carry it twice, which counts as no session.

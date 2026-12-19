@@ -95,6 +95,7 @@ from meho_backplane.ui.routes.kb import routes as kb_routes
 from meho_backplane.ui.templating import reset_templating_for_testing
 from tests._oidc_jwt_helpers import AUDIENCE, ISSUER, make_rsa_keypair, mint_token, public_jwks
 from tests._oidc_jwt_helpers import mock_discovery_and_jwks as _mock_discovery_and_jwks
+from tests.test_ui_auth_flow import sign_in_return_url
 
 from ._ui_role_helpers import allow_ui_operator_role
 
@@ -295,8 +296,7 @@ def test_login_with_two_tenants_opens_the_picker(
     _seed_tenants((_TENANT_A, "team-a"), (_TENANT_B, "team-b"))
     response, row = _login(monkeypatch, _two_tenant_token(keypair))
 
-    assert response.status_code == 302
-    assert response.headers["location"] == "/ui/tenant"
+    assert sign_in_return_url(response) == "/ui/tenant"
     assert row.tenant_chosen is False
     assert row.can_switch_tenant is True
 
@@ -319,7 +319,7 @@ def test_login_with_one_tenant_shows_no_picker(
     token = mint_token(keypair, sub=_PERSON, tenant_id=str(_TENANT_A), tenant_role="operator")
     response, row = _login(monkeypatch, token)
 
-    assert response.headers["location"] == "/ui/connectors"
+    assert sign_in_return_url(response) == "/ui/connectors"
     assert row.tenant_chosen is True
     assert row.can_switch_tenant is False
     page = _client(row.id).get("/ui/connectors")
@@ -852,8 +852,7 @@ def test_login_with_the_first_tenant_blocked_opens_the_picker(
 
     response, row = _login(monkeypatch, _two_tenant_token(keypair))
 
-    assert response.status_code == 302
-    assert response.headers["location"] == "/ui/tenant"
+    assert sign_in_return_url(response) == "/ui/tenant"
     client = _client(row.id)
     assert client.get("/ui/tenant").status_code == 200
     refused = _switch(client, row.id, str(_TENANT_A))

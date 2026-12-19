@@ -15,7 +15,9 @@ from urllib.parse import quote
 
 import pytest
 import respx
+from starlette.requests import Request
 
+from meho_backplane.ui.auth.routes import sign_in_return_response
 from tests.conftest import DEFAULT_AUDIENCE, make_rsa_keypair, mint_token, public_jwks
 from tests.test_ui_approval_sign_in_routes import (
     _approval_token,
@@ -23,7 +25,12 @@ from tests.test_ui_approval_sign_in_routes import (
     _query,
     _token_body,
 )
-from tests.test_ui_auth_flow import _bff_env, _https_client, _mock_oidc_metadata
+from tests.test_ui_auth_flow import (
+    _bff_env,
+    _https_client,
+    _mock_oidc_metadata,
+    sign_in_return_url,
+)
 
 __all__ = ["_bff_env"]
 
@@ -57,6 +64,8 @@ _GO_HOME = [
     "/ui/topology/history/VM%20",
     "/ui/kb/a%09b",
     "/ui/kb/a%0Ab",
+    "/ui/kb/a\rb",
+    "/ui/kb/a\nb",
     "/ui/kb/a%C2%85b",
     "/ui/kb/a%E2%80%8Bb",
     "/ui/kb/a%2",
@@ -105,8 +114,7 @@ def _final_address(monkeypatch: pytest.MonkeyPatch, raw: str, *, approval: bool)
             start = client.get(f"/ui/auth/approval-sign-in?return_to={return_to}")
             state = _query(start.headers["location"])["state"][0]
             callback = client.get(f"/ui/auth/approval-callback?code=approval-code&state={state}")
-    assert callback.status_code == 302, callback.text
-    return callback.headers["location"]
+    return sign_in_return_url(callback)
 
 
 @pytest.mark.parametrize("approval", [False, True], ids=["console-login", "approval-sign-in"])
@@ -136,3 +144,62 @@ def test_a_name_with_a_printable_mark_is_kept_written_encoded_or_as_itself(
 ) -> None:
     # U+034F is in the Unicode group Mark, not Other or Separator, so MEHO keeps it.
     assert _final_address(monkeypatch, raw, approval=approval) == "/ui/topology/history/My%CD%8FVM"
+
+
+@pytest.mark.parametrize("approval", [False, True], ids=["console-login", "approval-sign-in"])
+def test_sign_in_return_page_escapes_query_characters_without_html_breakout(
+    monkeypatch: pytest.MonkeyPatch, approval: bool
+) -> None:
+    raw = "/ui/operations/search?q=\"'><script>alert(1)</script>&a=1;b=2\r\nc=3"
+    key = make_rsa_keypair("test-kid")
+    answers = [_token_body(mint_token(key, sub="op-42", audience=DEFAULT_AUDIENCE))]
+    if approval:
+        answers.append(_token_body(_approval_token(key), refresh=False))
+    client = _https_client()
+    return_to = quote(raw, safe="")
+    with respx.mock(assert_all_called=False) as router:
+        _mock_oidc_metadata(router, jwks=public_jwks(key))
+        _patch_token_answers(monkeypatch, answers)
+        login = client.get(f"/ui/auth/login?return_to={'%2Fui%2F' if approval else return_to}")
+        state = _query(login.headers["location"])["state"][0]
+        callback = client.get(f"/ui/auth/callback?code=login-code&state={state}")
+        if approval:
+            start = client.get(f"/ui/auth/approval-sign-in?return_to={return_to}")
+            state = _query(start.headers["location"])["state"][0]
+            callback = client.get(f"/ui/auth/approval-callback?code=approval-code&state={state}")
+    assert "<script>" not in callback.text
+    assert "\r" not in callback.text
+    assert (
+        sign_in_return_url(callback)
+        == "/ui/operations/search?q=%22'%3E%3Cscript%3Ealert(1)%3C/script%3E&a=1;b=2%0D%0Ac=3"
+    )
+
+
+@pytest.mark.parametrize(
+    "unsafe_target",
+    [
+        "javascript:alert(1)",
+        "//evil.example/phish",
+        "https://evil.example/phish",
+        "/api/v1/connectors",
+        "",
+    ],
+)
+def test_sign_in_return_response_sanitizes_unsafe_direct_targets(unsafe_target: str) -> None:
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/ui/auth/callback",
+            "headers": [],
+            "query_string": b"",
+            "scheme": "https",
+            "server": ("meho.test", 443),
+        }
+    )
+    response = sign_in_return_response(request, next_url=unsafe_target)
+    body = bytes(response.body).decode("utf-8")
+    assert response.status_code == 200
+    assert response.headers["cache-control"] == "no-store"
+    assert '<meta http-equiv="refresh" content="0;url=/ui/" />' in body
+    assert 'href="/ui/"' in body

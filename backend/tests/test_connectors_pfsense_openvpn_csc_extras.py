@@ -275,6 +275,46 @@ async def test_sync_fails_when_the_read_back_misses_a_new_field(after_csc: str) 
         )
 
 
+async def test_sync_fails_when_read_back_drops_an_existing_option() -> None:
+    users = _users("guest-1")
+    before = _config(
+        users=users,
+        csc=_csc_x("guest-1", "198.51.100.9/24", custom='push "flush-dns"'),
+    )
+    after = _after_config(
+        _csc_x("guest-1", "198.51.100.9/24", custom='push "register-dns"'),
+        users=users,
+    )
+    fake = _Fake([before, after])
+    with pytest.raises(RuntimeError, match="verification failed"):
+        await _sync(
+            fake,
+            [
+                _entry(
+                    custom_options=['push "flush-dns"', 'push "register-dns"'],
+                )
+            ],
+        )
+
+
+@pytest.mark.parametrize(
+    "existing_custom",
+    [
+        'push "topology subnet";push "topology net30"',
+        'push "topology net30";push "topology subnet"',
+    ],
+)
+def test_plan_refuses_when_override_holds_matching_and_conflicting_option(
+    existing_custom: str,
+) -> None:
+    (row,) = _plan_for(
+        _config(csc=_csc_x("guest-1", "198.51.100.5/24", custom=existing_custom)),
+        [_entry(custom_options=['push "topology subnet"'])],
+    )
+    assert row["action"] == "refused"
+    assert row["reason"] == "option_conflict"
+
+
 async def test_compare_only_shows_the_new_fields_and_writes_nothing() -> None:
     fake = _Fake([_config(users=_users("guest-1"))])
     out = await _sync(

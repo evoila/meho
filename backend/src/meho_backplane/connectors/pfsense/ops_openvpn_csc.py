@@ -717,6 +717,7 @@ def _rest_of_config(xml_text: str, touched: set[tuple[str, str]]) -> dict[str, l
 
 def _verify_sync(before: str, after: str, plan: list[dict[str, Any]]) -> None:
     written = [r for r in plan if r["action"] in ("create", "update")]
+    before_entries = {(e.common_name, tuple(e.server_list)): e for e in parse_csc_entries(before)}
     after_entries = parse_csc_entries(after)
     for row in written:
         hits = [
@@ -724,14 +725,18 @@ def _verify_sync(before: str, after: str, plan: list[dict[str, Any]]) -> None:
             for e in after_entries
             if e.common_name == row["name"] and e.server_list == [row["server_vpnid"]]
         ]
+        prev = before_entries.get((row["name"], (row["server_vpnid"],)))
         wanted_routes = {_canonical_route(r) for r in row["routes"]}
+        wanted_options = (option_lines(prev.custom_options) if prev is not None else set()) | set(
+            row["custom_options_added"]
+        )
         if (
             len(hits) != 1
             or (row["tunnel_network"] and hits[0].tunnel_raw != row["tunnel_network"])
             or not wanted_routes <= {_canonical_route(r) for r in hits[0].routes}
             or hits[0].dns_servers != row["dns_servers"]
             or hits[0].push_reset != row["push_reset"]
-            or not set(row["custom_options_added"]) <= option_lines(hits[0].custom_options)
+            or not wanted_options <= option_lines(hits[0].custom_options)
         ):
             raise RuntimeError(
                 f"openvpn.csc.sync verification failed for {row['name']!r} on server "

@@ -175,17 +175,21 @@ def plan_extras(
     have_plain = option_lines(current.custom_options) if current is not None else set()
     added: list[str] = []
     for line in want_lines:
-        if line in have_plain:
-            continue
         key = _key(line)
         clash = [
-            h for h in have_lines if key is not None and _key(_canonical_option(h) or h) == key
+            h
+            for h in have_lines
+            if key is not None
+            and _key(_canonical_option(h) or h) == key
+            and (_canonical_option(h) or h) != line
         ]
         if clash:
             return {}, (
                 "option_conflict",
                 f"the override already has {clash[0]!r}; the sync does not change it",
             )
+        if line in have_plain:
+            continue
         added.append(line)
     set_reset = want_reset and not have_reset
     fields = {

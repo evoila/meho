@@ -697,7 +697,7 @@ async def _vector_for(
     if vector is None:
         vector = (await encode_endpoint_texts([ctx.incoming_text], service=embedding_service))[0]
         vectors[ctx.incoming_text] = vector
-    return vector
+    return list(vector)
 
 
 async def upsert_operations(

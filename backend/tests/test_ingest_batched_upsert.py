@@ -214,6 +214,43 @@ async def test_a_service_with_the_wrong_number_of_vectors_stores_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_failure_in_the_second_embedding_batch_stores_nothing(
+    embedding: AsyncMock,
+) -> None:
+    """The first 64 texts embed, the next call fails: no row of the file is written."""
+    calls: list[int] = []
+
+    def _second_call_fails(texts: list[str]) -> list[list[float]]:
+        calls.append(len(texts))
+        if len(calls) == 2:
+            raise RuntimeError("embedding service is down")
+        return [_vector(text) for text in texts]
+
+    embedding.encode.side_effect = _second_call_fails
+    with pytest.raises(RuntimeError, match="embedding service is down"):
+        await _import(embedding, [_proto(i) for i in range(70)])
+    assert calls == [64, 6]
+    assert await _rows() == {}
+
+
+@pytest.mark.asyncio
+async def test_one_import_inserts_updates_and_skips_together(embedding: AsyncMock) -> None:
+    """Old rows kept, one changed and one new op: one embedding call for the two texts."""
+    await _import(embedding, [_proto(i) for i in range(3)])
+    embedding.encode.reset_mock()
+
+    result = await _import(
+        embedding, [_proto(0), _proto(1, summary="Changed one"), _proto(2), _proto(3)]
+    )
+
+    assert (result.inserted_count, result.updated_count, result.skipped_count) == (1, 1, 2)
+    assert [len(call.args[0]) for call in embedding.encode.await_args_list] == [2]
+    rows = await _rows()
+    assert set(rows) == {f"GET:/items{i}" for i in range(4)}
+    assert rows["GET:/items1"].summary == "Changed one"
+
+
+@pytest.mark.asyncio
 async def test_the_test_stub_gives_one_zero_vector_per_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

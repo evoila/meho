@@ -191,14 +191,12 @@ RULE_TEXTS: Final[dict[str, str]] = {
 #: The rule of a call that waits by the check of its input.
 REALM_RULE: Final[str] = "model:protected_realm_waits"
 
+#: Named beside the unreadable-policy rule when the realm check also makes the
+#: call wait (:data:`REALM_RULE`): a protected realm, or a realm MEHO could not read.
+PROTECTED_REALM_NOTE: Final[str] = f"also, {RULE_TEXTS[REALM_RULE]}"
+
 #: The text of that rule for an asker that gives no params: the policy lets the
 #: call run, and the realm it writes is not known.
-#: Named beside the unreadable-policy rule when the call is also a Keycloak
-#: write in a protected realm (:data:`REALM_RULE`).
-PROTECTED_REALM_NOTE: Final[str] = (
-    "the call is also a Keycloak write in a protected realm, which a person approves"
-)
-
 REALM_NOT_KNOWN: Final[str] = (
     "this check does not know the realm of the write: in an ordinary realm the realm "
     "check lets it pass, and the other checks of the call still apply; in a protected "

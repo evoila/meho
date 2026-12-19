@@ -484,6 +484,14 @@ its `meho` mark when its address changes.
   A fail-closed answer does not count here.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
+- At start-up MEHO runs this rule again for every live target whose
+  `high_risk_source` is empty (`targets/high_risk_catch_up.py`), until a
+  round marks nothing. So a target saved while MEHO could not read its
+  settings gets its mark with no new save. The step does nothing while the
+  settings cannot be read, never takes a mark off, leaves a lowered target
+  as it is, and is safe to run twice. One `config_change` audit row per
+  tenant (path `targets.high_risk.catch_up`) names the targets that got a
+  mark. A failure is logged and the start goes on.
 
 **A target change never sets or clears the mark by a sent value.** Only
 `targets.mark_high_risk` and `targets.unmark_high_risk` do. A target change

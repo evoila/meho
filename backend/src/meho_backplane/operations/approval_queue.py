@@ -232,6 +232,7 @@ from meho_backplane.operations.approval_handoff import (
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_outcome import with_approval_guidance
 from meho_backplane.operations.approval_parent_check import (
+    is_step,
     parent_can_run,
     parent_check_value,
     row_parent,
@@ -2273,6 +2274,24 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
         return None
 
 
+def with_policy_wait_reason(note: str | None) -> str | None:
+    """*note*, with the reason of the unreadable stored policy when that rule made the call wait.
+
+    The note of :func:`rights_change_note` says who must approve a change of
+    rights, for example in a protected realm. The same call may also wait
+    because the stored policy cannot be read; then the caller reads that
+    reason too, in the text the stored request keeps (the kept rule's text).
+    *note* unchanged when there is no note or the call waits by another rule.
+    """
+    from meho_backplane.operations._audit import policy_rule_var
+    from meho_backplane.policy.model import POLICY_NOT_READABLE_WAITS
+
+    rule = policy_rule_var.get()
+    if not note or rule is None or f"{rule.source}:{rule.rule_id}" != POLICY_NOT_READABLE_WAITS:
+        return note
+    return f"{note} The call also waits because {rule.text}."
+
+
 def _approval_lock_key(scope: str, key: str) -> int:
     """Map *key* under *scope* to a stable, non-negative 63-bit advisory-lock key.
 
@@ -3481,12 +3500,11 @@ async def resume_dispatch_after_approval(
 def _log_parent_mismatch(
     request: ApprovalRequest, resume_parent: dict[str, Any] | None, *, from_store: bool
 ) -> None:
-    """Log, without values, that a step's parent is not the one stored with it."""
+    """Log, without any stored parent value, that a step's parent is not the one stored with it."""
     _log().warning(
         "approval_parent_does_not_match",
         approval_request_id=str(request.id),
         op_id=request.op_id,
-        parent_op_id=resume_parent.get("op_id") if resume_parent is not None else None,
         has_parent=resume_parent is not None,
         has_parent_check_value=bool(request.resume_parent_params_hash),
         parent_from_store=from_store,
@@ -3508,16 +3526,17 @@ async def refuse_resume_if_parent_changed(
     one-resumer claim, when the parent the run re-enters is known.
     *resume_parent* is the parent the run re-enters: the one on the row, or
     the one read from the one-time store (*from_store*). ``None`` for a
-    request that is not a step (no *resume_parent* and no stored
-    ``resume_parent_params_hash``) and for a step whose whole parent
-    matches the check value stored with the request
+    request that is not a step (no *resume_parent*, and the row names no
+    parent and keeps no ``resume_parent_params_hash``) and for a step whose
+    whole parent matches the check value stored with the request
     (:func:`~meho_backplane.operations.approval_parent_check.parent_can_run`).
+    A store copy with no parent, for a row that names one, does not run.
     Else the step does not run: the answer
     is the one for stored params that cannot run
     (``approval_resume_params_unavailable``), one audit row records the
     refusal, and the refusal is stored as the run result.
     """
-    if resume_parent is None and not request.resume_parent_params_hash:
+    if resume_parent is None and not is_step(request):
         return None
     if parent_can_run(
         request.resume_parent_params_hash,
@@ -3538,7 +3557,9 @@ async def _store_params_unavailable(
     One audit row records the refusal (it holds no input), and the refusal
     is stored as the run result.
     """
-    refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
+    refusal = result_resume_params_unavailable(
+        request.op_id, approval_request_id=request.id, step=is_step(request)
+    )
     error_code = str((refusal.extras or {}).get("error_code"))
     audit_id = await _audit_resume_refusal(
         operator, request, extra_payload={"result_status": error_code}
@@ -4528,7 +4549,9 @@ async def _refuse_resume_params_unavailable(
         connector_id=request.connector_id,
         operator_sub=operator.sub,
     )
-    refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
+    refusal = result_resume_params_unavailable(
+        request.op_id, approval_request_id=request.id, step=is_step(request)
+    )
     return await _refuse_resume(operator, request, refusal, audit_payload={})
 
 

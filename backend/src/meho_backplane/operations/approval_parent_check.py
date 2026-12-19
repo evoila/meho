@@ -23,6 +23,10 @@ When the parent's inputs are kept only in the encrypted one-time store,
 the row keeps ``op_id`` and ``request_sent`` only (:func:`row_parent`).
 The check then also requires these row fields to be the ones of the parent
 from the store.
+
+A request is a step (:func:`is_step`) when its row names a parent or keeps
+a check value. A parent with no text ``op_id`` or no ``params`` map never
+runs, also when its check value matches.
 """
 
 from __future__ import annotations
@@ -31,11 +35,14 @@ import hmac
 import json
 import math
 from decimal import Decimal
-from typing import Any, Final
+from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.operations._validate import compute_params_hash
 
-__all__ = ["ROW_PARENT_KEYS", "parent_can_run", "parent_check_value", "row_parent"]
+if TYPE_CHECKING:
+    from meho_backplane.db.models import ApprovalRequest
+
+__all__ = ["ROW_PARENT_KEYS", "is_step", "parent_can_run", "parent_check_value", "row_parent"]
 
 #: The fields of the parent that stay on the row when its inputs are kept
 #: only in the encrypted one-time store.
@@ -70,6 +77,14 @@ def row_parent(resume_parent: dict[str, Any]) -> dict[str, Any]:
     return {key: resume_parent[key] for key in ROW_PARENT_KEYS if key in resume_parent}
 
 
+def is_step(request: ApprovalRequest) -> bool:
+    """True when *request* is a step of a multi-step operation.
+
+    Its row names a parent, or keeps the check value of one.
+    """
+    return request.resume_parent is not None or bool(request.resume_parent_params_hash)
+
+
 def parent_check_value(resume_parent: dict[str, Any] | None) -> str | None:
     """The keyed check value of the whole parent of a step, or ``None`` for no step."""
     if resume_parent is None:
@@ -91,9 +106,14 @@ def parent_can_run(
     check value must equal *stored_value*, which MEHO made when it stored
     the request. Only the keyed value counts. When the parent comes from the
     store, the parent on the row (*row*) must also be the part of it that
-    the row keeps. No stored value, or no parent, never runs.
+    the row keeps. No stored value, no parent, or a parent with no text
+    ``op_id`` or no ``params`` map, never runs.
     """
     if resume_parent is None or not stored_value:
+        return False
+    if not isinstance(resume_parent.get("op_id"), str) or not isinstance(
+        resume_parent.get("params"), dict
+    ):
         return False
     if from_store and _store_form(row) != _store_form(row_parent(resume_parent)):
         return False

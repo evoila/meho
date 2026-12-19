@@ -503,10 +503,28 @@ def result_release_changed_while_waiting(
     )
 
 
+#: The reason of :func:`result_resume_params_unavailable` for a single call.
+PARAMS_UNAVAILABLE_REASON: Final[str] = (
+    "The request was approved, but MEHO does not have the settings it needs "
+    "to run it. The operation did not run. The requester can run it again "
+    "and send the settings with it, or ask again."
+)
+
+#: The reason of :func:`result_resume_params_unavailable` for a step of a
+#: multi-step operation: earlier steps may have run.
+STEP_PARAMS_UNAVAILABLE_REASON: Final[str] = (
+    "The request was approved, but MEHO does not have the settings it needs "
+    "to run this step of a multi-step operation. This step and the steps after "
+    "it did not run. Steps before it may have made changes: check them before "
+    "the operation is started again."
+)
+
+
 def result_resume_params_unavailable(
     op_id: str,
     *,
     approval_request_id: uuid.UUID,
+    step: bool = False,
 ) -> OperationResult:
     """An approved request did not run: MEHO does not have its params (#6064).
 
@@ -514,12 +532,13 @@ def result_resume_params_unavailable(
     MEHO can run with: there are none, or MEHO already replaced the secret
     values with a marker. Nothing was sent. The request ends as a failed
     run, so the requester can run it again and send the params with it.
+
+    *step* is true for a step of a multi-step operation. Its reason says
+    that only this step and the ones after it did not run, and asks to
+    check the earlier steps before the operation starts again. The error
+    code is the same.
     """
-    reason = (
-        "The request was approved, but MEHO does not have the settings it needs "
-        "to run it. The operation did not run. The requester can run it again "
-        "and send the settings with it, or ask again."
-    )
+    reason = STEP_PARAMS_UNAVAILABLE_REASON if step else PARAMS_UNAVAILABLE_REASON
     return OperationResult(
         status="denied",
         op_id=op_id,

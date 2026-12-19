@@ -688,13 +688,17 @@ Two kinds of rows carry a keyed hash of a call's params:
     keyed value counts; a plain SHA-256 in this column does not match, and
     a value over the parent's params only (made by the version that added
     the column) does not match either. A parent with any field changed,
-    added or removed, a request that has the value but no parent, and a
-    step request with no value (a request stored before migration `0197`)
-    never run: the resume ends with `approval_resume_params_unavailable`,
-    one audit row records the refusal, and nothing reaches the vendor. The
-    log line `approval_parent_does_not_match` holds the request id, the op
-    ids, whether the row has a value and whether the parent came from the
-    handoff, no values. The value uses the params hash key, so a step that
+    added or removed, a parent with no text `op_id` or no `params` map, a
+    request that has the value but no parent, a handoff with no parent for
+    a row that names one, and a step request with no value (a request
+    stored before migration `0197`) never run: the resume ends with
+    `approval_resume_params_unavailable`, one audit row records the
+    refusal, and nothing reaches the vendor. For a step, the reason of that
+    answer (and the console) says that this step and the steps after it did
+    not run, and asks to check the earlier steps before the operation is
+    started again. The log line `approval_parent_does_not_match` holds the
+    request id, the op id of the step, whether the row has a value and
+    whether the parent came from the handoff, no stored parent value. The value uses the params hash key, so a step that
     waits while `PARAMS_HASH_KEY` is set or changed does not run and must
     be asked again.
     The direct call of the in-process agent waiter runs the agent's own
@@ -2429,7 +2433,10 @@ shows no platform-admin note there.
   always refused (`asker_never_approves` in `grant_approval.py`): the
   asker does not count, and the note leaves out the sentence "A platform
   admin who asked for it may approve it themselves." and ends "MEHO found no
-  other platform admin in this tenant." The request is still stored, so an admin
+  other platform admin in this tenant." When the call also waits because the
+  stored policy cannot be read, the note ends with "The call also waits
+  because" and the text of that rule as the stored request keeps it
+  (`with_policy_wait_reason`). The request is still stored, so an admin
   added later can approve it. `meho operation call` prints the note under
   the parked hint. The web console shows it in the waiting answer of the
   Keycloak pages, the operation run window, and the classify page.
@@ -3076,7 +3083,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | The caller made the request (`sub == principal_sub`). | 403 `not_request_owner` |
 | `result_state` is `failed`. Not `executed`, not `uncertain` (MEHO does not know if the change happened, so it never runs it again), not `started` (still running), not a request that is not `approved`. | 409 `approval_rerun_not_allowed` |
 | The stored result is not the refusal of a blocked asker (`principal_blocked`). That refusal is final: the block came after the approve, ahead of the run or between two steps of it, so the approval covers no later run, also after the block is lifted. (The approve of a request whose asker is blocked is refused, and nothing is stored.) MEHO checks this rule first, also for a secret reveal and a call whose answer only the caller gets. The claim does not match such a result either. | 409 `approval_rerun_needs_new_approval` (`asker_blocked`) |
-| The request is not for a step of a multi-step operation (`resume_parent` is not set). A re-run would send the steps after the approved step again, so the requester starts a new run of the operation. | 409 `approval_rerun_needs_new_approval` (`multi_step_run`) |
+| The request is not for a step of a multi-step operation (neither `resume_parent` nor `resume_parent_params_hash` is set). A re-run would send the steps after the approved step again, so the requester starts a new run of the operation. | 409 `approval_rerun_needs_new_approval` (`multi_step_run`) |
 | MEHO has params to run with: the caller sent them, or the request stored them. | 422 `approval_rerun_params_required` |
 | The `expires_at` deadline has not passed. | 409 `approval_rerun_needs_new_approval` (`deadline_passed`) |
 | MEHO was not updated since the request was made (same check as `refuse_resume_if_release_changed`). | same (`release_changed`) |

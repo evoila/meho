@@ -44,8 +44,8 @@ writes one too. The run itself writes its usual run row, which also carries
 the attempt. The new result replaces ``resume_result``, so ``/result`` and
 the approval views show the latest attempt.
 
-A request of a step of a multi-step operation (``resume_parent`` set) never
-runs again: a re-run would send the steps after the approved step again. The
+A request of a step of a multi-step operation (``resume_parent`` or its
+check value set) never runs again: a re-run would send the steps after the approved step again. The
 requester starts a new run of the operation.
 
 Credential writes keep their params only in one-time encrypted custody, which
@@ -90,6 +90,7 @@ from meho_backplane.operations._secret_values import asks_reveal
 from meho_backplane.operations._validate import params_hash_matches
 from meho_backplane.operations.approval_card_inputs import stored_preview_differs
 from meho_backplane.operations.approval_object_check import object_changed_since_request
+from meho_backplane.operations.approval_parent_check import is_step
 from meho_backplane.operations.approval_queue import (
     ApprovalError,
     ApprovalNotFoundError,
@@ -706,7 +707,7 @@ async def _check_rerun(
             code=f"state_{state}",
             status=_CONFLICT_STATUS_CODE,
         )
-    if request.resume_parent is not None:
+    if is_step(request):
         raise await _refuse(
             operator,
             request,

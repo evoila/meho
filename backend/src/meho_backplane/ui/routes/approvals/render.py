@@ -23,6 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from meho_backplane.auth.caller_record import CALLER_KIND_KEY, caller_record_on
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations._errors.approval import (
+    PARAMS_UNAVAILABLE_REASON,
+    STEP_PARAMS_UNAVAILABLE_REASON,
+)
 from meho_backplane.operations._preview import stored_requester_record
 from meho_backplane.operations.approval_chain_blocks import (
     ChainBlock,
@@ -43,6 +47,7 @@ from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown,
     run_started_at,
 )
+from meho_backplane.operations.approval_parent_check import is_step
 from meho_backplane.operations.approval_queue import (
     EXPIRED_REASON_MESSAGES,
     ApprovalNotFoundError,
@@ -155,11 +160,7 @@ RESUME_REFUSAL_MESSAGES: dict[str, str] = {
         "after the request was made. The operation did not run. The requester "
         "must ask again."
     ),
-    "approval_resume_params_unavailable": (
-        "The request was approved, but MEHO does not have the settings it needs "
-        "to run it. The operation did not run. The requester can run it again "
-        "and send the settings with it, or ask again."
-    ),
+    "approval_resume_params_unavailable": PARAMS_UNAVAILABLE_REASON,
     "preview_changed_since_approval": (
         "The preview of this request is not the one that was approved, so the "
         "approval does not cover the run. The operation did not run. The "
@@ -168,14 +169,25 @@ RESUME_REFUSAL_MESSAGES: dict[str, str] = {
 }
 
 
-def project_outcome(outcome: ResumeOutcome | None) -> dict[str, Any] | None:
+#: The message for the same refusals of a step of a multi-step operation, where
+#: earlier steps may have run. Codes not listed here use :data:`RESUME_REFUSAL_MESSAGES`.
+STEP_REFUSAL_MESSAGES: dict[str, str] = {
+    "approval_resume_params_unavailable": STEP_PARAMS_UNAVAILABLE_REASON,
+}
+
+
+def project_outcome(outcome: ResumeOutcome | None, *, step: bool = False) -> dict[str, Any] | None:
     """Project a run summary (#3543) into a template dict, with an audit link.
 
     ``refused_message`` is set for a run MEHO refused before it ran
     (:data:`RESUME_REFUSAL_MESSAGES`), and ``None`` for a run that happened.
+    *step* is true for a request of a step of a multi-step operation
+    (:data:`STEP_REFUSAL_MESSAGES`).
     """
     if outcome is None:
         return None
+    code = outcome.error_code or ""
+    refused = (STEP_REFUSAL_MESSAGES if step else {}).get(code) or RESUME_REFUSAL_MESSAGES.get(code)
     audit_id = str(outcome.audit_id) if outcome.audit_id else None
     waiting_id = str(outcome.waiting_request_id) if outcome.waiting_request_id else None
     return {
@@ -187,26 +199,32 @@ def project_outcome(outcome: ResumeOutcome | None) -> dict[str, Any] | None:
         "guidance": outcome.guidance,
         "execution_outcome": outcome.execution_outcome,
         "exit_code": outcome.exit_code,
-        "refused_message": RESUME_REFUSAL_MESSAGES.get(outcome.error_code or ""),
+        "refused_message": refused,
         "waiting_request_id": waiting_id,
         "waiting_request_href": f"/ui/approvals/{waiting_id}" if waiting_id else None,
     }
 
 
 def project_run_envelope(
-    envelope: dict[str, Any], *, parked_op_id: str, parked_op_class: str | None = None
+    envelope: dict[str, Any],
+    *,
+    parked_op_id: str,
+    parked_op_class: str | None = None,
+    step: bool = False,
 ) -> dict[str, Any]:
     """Project the result of an approved run into ``result_state`` + ``outcome`` (#3543).
 
     *envelope* is the run's result in its JSON form: the stored result of
-    the background run the console started (#5110).
+    the background run the console started (#5110). *step*: see
+    :func:`project_outcome`.
     """
     outcome = project_outcome(
         resume_outcome_from_envelope(
             with_approval_guidance(
                 envelope, parked_op_id=parked_op_id, parked_op_class=parked_op_class
             )
-        )
+        ),
+        step=step,
     )
     return {
         "result_state": console_result_state(result_state_of_envelope(envelope).value, outcome),
@@ -514,7 +532,7 @@ def _project_times(row: ApprovalRequest) -> dict[str, str | None]:
 def _project_run(row: ApprovalRequest) -> dict[str, Any]:
     """``result_state`` (the console's, see :func:`console_result_state`) and ``outcome``."""
     result_state = approval_result_state(row)
-    outcome = project_outcome(resume_outcome(row))
+    outcome = project_outcome(resume_outcome(row), step=is_step(row))
     state = result_state.value if result_state is not None else None
     return {"result_state": console_result_state(state, outcome), "outcome": outcome}
 

@@ -1778,3 +1778,173 @@ def test_a_write_root_whose_real_path_holds_a_line_break_is_refused(
     assert proc.stdout.splitlines() == ["===MEHO_WRITE_CONTROL_SIGN==="]
     assert target.read_text() == "old\n"
     assert _names(good) == ["app.conf"]
+
+
+_CHECK_TIMED_OUT_SENTENCE = (
+    "the check did not end within 40 seconds, so MEHO stopped it and undid the write: "
+    "the old content is back, or a new file is removed"
+)
+
+
+@pytest.fixture
+def short_stop_wait(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One second between the normal stop signal and the hard one, so no test waits long."""
+    monkeypatch.setattr(ops_write, "_FILE_WRITE_CHECK_STOP_WAIT_S", 1)
+
+
+def test_the_check_has_a_time_limit_of_40_seconds() -> None:
+    """The product value: below the 60 seconds of the call, with room for the other steps."""
+    script = build_file_write_script(
+        "/etc/app.conf", "new\n", backup=False, validate_command="true"
+    )
+
+    assert ops_write._FILE_WRITE_CHECK_LIMIT_S == 40
+    assert "wait_while 'kill -0 $check 2>/dev/null' 400" in script
+    assert "timeout " not in script
+
+
+@pytest.mark.parametrize("backup", [True, False])
+def test_a_check_that_does_not_end_is_stopped_and_the_old_content_is_back(
+    folder: Path, short_stop_wait: None, backup: bool
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+
+    started = time.monotonic()
+    proc = _run(
+        build_file_write_script(
+            str(target), "new\n", backup=backup, validate_command="sleep 300", check_limit_s=1
+        )
+    )
+    took = time.monotonic() - started
+    result = parse_file_write_output(
+        str(target), proc.stdout, proc.returncode, backup=backup, validated=True
+    )
+
+    assert took < 5
+    assert target.read_text() == "old\n"
+    assert _names(folder) == ["app.conf"]
+    assert result == {
+        "written": False,
+        "path": str(target),
+        "backup_path": None,
+        "validated": False,
+        "rolled_back": True,
+        "error": _CHECK_TIMED_OUT_SENTENCE,
+    }
+
+
+def test_after_a_stopped_check_the_next_write_to_the_host_works(
+    folder: Path, short_stop_wait: None
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+
+    first = _run(
+        build_file_write_script(
+            str(target), "first\n", backup=False, validate_command="sleep 300", check_limit_s=1
+        )
+    )
+    second = _run(
+        build_file_write_script(str(target), "second\n", backup=False, validate_command=None)
+    )
+
+    assert "===MEHO_WRITE_CHECK_TIMED_OUT===" in first.stdout
+    assert second.returncode == 0, second.stdout
+    assert "===MEHO_WRITE_OK===" in second.stdout
+    assert target.read_text() == "second\n"
+
+
+def test_a_stopped_check_leaves_no_process_also_one_that_ignores_the_stop_signal(
+    tmp_path: Path, folder: Path, short_stop_wait: None
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    pids = tmp_path / "pids"
+    validator = (
+        f"(trap '' TERM; sleep 300) & echo $! > {pids}; "
+        f"sh -c 'trap \"\" TERM; sleep 300' & echo $! >> {pids}; wait"
+    )
+
+    proc = _run(
+        build_file_write_script(
+            str(target), "new\n", backup=False, validate_command=validator, check_limit_s=1
+        )
+    )
+
+    assert "===MEHO_WRITE_CHECK_TIMED_OUT===" in proc.stdout
+    assert target.read_text() == "old\n"
+    for pid in pids.read_text().split():
+        with pytest.raises(ProcessLookupError):
+            os.kill(int(pid), 0)
+
+
+@pytest.mark.parametrize(("validator", "written"), [("true", True), ("false", False)])
+def test_a_check_that_ends_in_time_passes_or_fails_as_its_exit_says(
+    folder: Path, validator: str, written: bool
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+
+    proc = _run(
+        build_file_write_script(
+            str(target), "new\n", backup=False, validate_command=validator, check_limit_s=1
+        )
+    )
+    result = parse_file_write_output(
+        str(target), proc.stdout, proc.returncode, backup=False, validated=True
+    )
+
+    assert result["written"] is written
+    assert result["rolled_back"] is not written
+    assert "error" not in result
+    assert target.read_text() == ("new\n" if written else "old\n")
+
+
+def test_a_stopped_check_whose_old_content_cannot_be_put_back_is_the_restore_error(
+    folder: Path, short_stop_wait: None
+) -> None:
+    target = folder / "app.conf"
+    target.write_text("old\n")
+    # The check removes the saved copy, then does not end.
+    validator = f'rm -f -- "$(dirname "$MEHO_FILE")"/{ops_write._KEEP_PREFIX}*; sleep 300'
+
+    proc = _run(
+        build_file_write_script(
+            str(target), "new\n", backup=False, validate_command=validator, check_limit_s=1
+        )
+    )
+
+    with pytest.raises(LinuxWriteOwnMessageError) as caught:
+        parse_file_write_output(
+            str(target), proc.stdout, proc.returncode, backup=False, validated=True
+        )
+    assert str(caught.value).startswith(
+        "validate failed and the old content could not be put back:"
+    )
+    assert "is gone" in str(caught.value)
+
+
+def test_a_path_under_a_write_root_that_is_not_on_the_host_says_so(
+    tmp_path: Path, folder: Path
+) -> None:
+    missing = tmp_path / "srv"
+
+    proc = _run(
+        build_file_write_script(
+            str(missing / "app.conf"),
+            "new\n",
+            backup=False,
+            validate_command=None,
+            write_roots=(str(folder), str(missing)),
+        )
+    )
+
+    with pytest.raises(LinuxWriteOwnMessageError) as caught:
+        parse_file_write_output(
+            str(missing / "app.conf"), proc.stdout, proc.returncode, backup=False, validated=False
+        )
+    assert str(caught.value) == (
+        "the write root of the path is not there on the host, so nothing was changed"
+    )
+    assert not missing.exists()

@@ -28,7 +28,7 @@ from collections.abc import Iterator
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 import pytest
 
@@ -44,6 +44,7 @@ _TENANT_B = uuid.UUID("bbbbbbbb-1111-1111-1111-111111111111")
 _TARGET_ID = uuid.UUID("22222222-2222-2222-2222-222222222222")
 _T0 = datetime(2026, 1, 1, tzinfo=UTC)
 _T1 = datetime(2026, 1, 2, tzinfo=UTC)
+_T2 = datetime(2026, 1, 3, tzinfo=UTC)
 _SECRET = {"username": "svc", "password": "-".join(("made", "up")), "known_hosts_insecure": True}
 _LATER = ssh_adapter._POOL_TTL_S + 1
 
@@ -90,25 +91,36 @@ class _HeldStream:
 class _Login:
     """Stands in for one open ``asyncssh.SSHClientConnection``.
 
-    While ``hold`` is set, each command runs until the event is set.
+    While ``hold`` is set, each command runs until the event is set. While
+    ``close_wait`` is set, closing waits until the event is set.
+    ``close_error`` makes ``close`` or ``wait_closed`` (per ``fail_in``) raise.
     """
 
     def __init__(self, sub: str) -> None:
         self.sub = sub
         self.closed = False
         self.hold: asyncio.Event | None = None
+        self.close_wait: asyncio.Event | None = None
+        self.close_error: Exception | None = None
+        self.fail_in = "wait_closed"
         self.commands = 0
 
     def is_closed(self) -> bool:
         return self.closed
 
     def close(self) -> None:
+        if self.close_error is not None and self.fail_in == "close":
+            raise self.close_error
         self.closed = True
 
     async def wait_closed(self) -> None:
-        return None
+        if self.close_wait is not None:
+            await self.close_wait.wait()
+        if self.close_error is not None and self.fail_in == "wait_closed":
+            raise self.close_error
 
     def create_process(self, cmd: str, **_kwargs: Any) -> FakeSshProcess:
+        assert not self.closed, "a command ran on a closed connection"
         self.commands += 1
         process = FakeSshProcess(command=cmd, stdout="ok\n")
         if self.hold is not None:
@@ -379,3 +391,126 @@ async def test_aclose_closes_held_old_connections_too(harness: _Harness) -> None
     assert conn._close_when_free == set()
     old_login.hold.set()
     await command
+
+
+_CLOSE_SECRET = "-".join(("made", "up", "close", "secret"))
+
+
+def _break_close(login: _Login, fail_in: str) -> None:
+    login.close_error = OSError(f"close failed for {_CLOSE_SECRET}")
+    login.fail_in = fail_in
+
+
+def _close_warnings(log: MagicMock) -> list[Any]:
+    return [c for c in log.warning.call_args_list if c.args == ("ssh_connection_close_failed",)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_in", ["close", "wait_closed"])
+async def test_failed_close_in_the_idle_sweep_does_not_stop_the_others(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, fail_in: str
+) -> None:
+    log = MagicMock()
+    monkeypatch.setattr(ssh_adapter, "logger", log)
+    conn = LinuxSshConnector()
+    await _run(conn, _Target(), _person("alice"))
+    await _run(conn, _Target(), _person("bob"))
+    broken, other = harness.logins
+    _break_close(broken, fail_in)
+
+    harness.now += _LATER
+    # A second tenant's login runs the sweep and still logs in.
+    result = await _run(conn, _Target(tenant_id=_TENANT_B), _person("carol", _TENANT_B))
+
+    assert result.exit_status == 0
+    assert other.closed
+    assert [key[0] for key in conn._connections] == [str(_TENANT_B)]
+    warnings = _close_warnings(log)
+    assert [c.kwargs for c in warnings] == [{"error": "OSError"}]
+    assert _CLOSE_SECRET not in repr(log.mock_calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("fail_in", ["close", "wait_closed"])
+async def test_failed_close_in_aclose_does_not_stop_the_others(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch, fail_in: str
+) -> None:
+    log = MagicMock()
+    monkeypatch.setattr(ssh_adapter, "logger", log)
+    conn = LinuxSshConnector()
+    await _run(conn, _Target(), _person("alice"))
+    await _run(conn, _Target(tenant_id=_TENANT_B), _person("alice", _TENANT_B))
+    broken, other = harness.logins
+    _break_close(broken, fail_in)
+
+    await conn.aclose()
+
+    assert other.closed
+    assert conn._connections == {}
+    assert [c.kwargs for c in _close_warnings(log)] == [{"error": "OSError"}]
+    assert _CLOSE_SECRET not in repr(log.mock_calls)
+    # The pool still works afterwards.
+    result = await _run(conn, _Target(tenant_id=_TENANT_B), _person("bob", _TENANT_B))
+    assert result.exit_status == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_close_in_a_target_drop_does_not_stop_the_others(
+    harness: _Harness, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(ssh_adapter, "logger", MagicMock())
+    conn = LinuxSshConnector()
+    await _run(conn, _Target(), _person("alice"))
+    await _run(conn, _Target(), _person("bob"))
+    broken, other = harness.logins
+    _break_close(broken, "wait_closed")
+
+    await conn.invalidate_credentials(_Target())  # type: ignore[arg-type]
+
+    assert other.closed
+    assert conn._connections == {}
+
+
+@pytest.mark.asyncio
+async def test_login_is_never_handed_out_closed_when_the_target_changes_during_its_login(
+    harness: _Harness,
+) -> None:
+    """A newer target update while a login closes the older ones wins; that login is dropped.
+
+    Before, the login went into the pool before the older connections
+    closed. The newer call's own sweep then closed it, and the first call
+    ran its command on a closed connection.
+    """
+    conn = LinuxSshConnector()
+    await _run(conn, _Target(), _person("alice"))
+    oldest = harness.logins[0]
+    oldest.close_wait = asyncio.Event()
+
+    # Bob logs in with newer values; closing alice's login waits.
+    bob_call = asyncio.create_task(_run(conn, _Target(connection_changed_at=_T1), _person("bob")))
+    for _ in range(100):
+        if len(harness.logins) == 2 and oldest.closed:
+            break
+        await asyncio.sleep(0)
+    bob_login = harness.logins[1]
+
+    # Meanwhile the target changes again and carol runs a long command.
+    carol_target = _Target(connection_changed_at=_T2)
+    await _run(conn, carol_target, _person("carol"))
+    carol_login = harness.logins[2]
+    carol_login.hold = asyncio.Event()
+    carol_call = asyncio.create_task(_run(conn, carol_target, _person("carol")))
+    await _started(carol_call, carol_login, 2)
+
+    oldest.close_wait.set()
+    with pytest.raises(ssh_adapter.SshTargetChangedError):
+        await bob_call
+
+    assert bob_login.closed
+    assert bob_login.commands == 0
+    assert not carol_login.closed
+    assert conn._in_use == {carol_login: 1}
+    assert [key[4] for key in conn._connections] == ["carol"]
+    carol_login.hold.set()
+    assert (await carol_call).exit_status == 0
+    assert not carol_login.closed

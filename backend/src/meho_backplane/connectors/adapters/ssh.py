@@ -539,11 +539,19 @@ async def _dial(
 
 
 async def _close_all(conns: Iterable[asyncssh.SSHClientConnection]) -> None:
-    """Close each connection that is still open and wait until it is closed."""
+    """Close each connection that is still open and wait until it is closed.
+
+    A connection that fails to close is logged by the error's class name
+    only (its text may name the host or the login), and the next one still
+    closes.
+    """
     for conn in conns:
-        if not conn.is_closed():
-            conn.close()
-            await conn.wait_closed()
+        try:
+            if not conn.is_closed():
+                conn.close()
+                await conn.wait_closed()
+        except Exception as exc:
+            logger.warning("ssh_connection_close_failed", error=type(exc).__name__)
 
 
 class SshConnector(Connector):
@@ -725,9 +733,10 @@ class SshConnector(Connector):
             # Evict closed or idle-expired entry. It leaves the pool
             # before the wait, so a drop that runs meanwhile finds it gone.
             async with self._pool_lock:
-                self._connections.pop(cache_key, None)
+                popped = self._connections.pop(cache_key, None)
                 self._read_as.pop(cache_key, None)
-            await _close_all([conn])
+            if popped is not None:
+                await _close_all([popped[0]])
 
         if self._values_are_old(cache_key, generation):
             # The target changed while this call waited for the lock, or
@@ -758,10 +767,23 @@ class SshConnector(Connector):
             await _close_all([conn])
             logger.info("ssh_login_dropped_target_changed", target=target.name)
             raise SshTargetChangedError(target.name)
+        self._newest_change[target_key] = max(self._newest_change.get(target_key, ""), cache_key[5])
+        # Close the older connections before this one goes into the pool.
+        # Until then no other call can find it, so none closes it. From
+        # here to the return, and on to :meth:`_lease_connection`, there is
+        # no wait, so the lease holds it before anything else runs.
+        try:
+            await self._close_older_entries(cache_key)
+        except BaseException:
+            conn.close()
+            raise
+        if self._values_are_old(cache_key, generation):
+            # The target changed while the older connections closed.
+            await _close_all([conn])
+            logger.info("ssh_login_dropped_target_changed", target=target.name)
+            raise SshTargetChangedError(target.name)
         self._connections[cache_key] = (conn, time.monotonic())
         self._read_as[cache_key] = current_secret_read_as()
-        self._newest_change[target_key] = max(self._newest_change.get(target_key, ""), cache_key[5])
-        await self._close_older_entries(cache_key)
         logger.info("ssh_connected", target=target.name, host=target.host)
         return conn
 
@@ -778,14 +800,14 @@ class SshConnector(Connector):
         idle and stays. Returns the connections; the caller closes them
         after it lets go of the lock.
         """
-        keys = [
-            key
-            for key, (conn, last_used) in self._connections.items()
-            if conn.is_closed() or self._is_idle(conn, last_used, now)
-        ]
-        for key in keys:
-            self._read_as.pop(key, None)
-        return [self._connections.pop(key)[0] for key in keys]
+        taken: list[asyncssh.SSHClientConnection] = []
+        for key in list(self._connections):
+            conn, last_used = self._connections[key]
+            if conn.is_closed() or self._is_idle(conn, last_used, now):
+                del self._connections[key]
+                self._read_as.pop(key, None)
+                taken.append(conn)
+        return taken
 
     @contextlib.asynccontextmanager
     async def _lease_connection(
@@ -962,10 +984,7 @@ class SshConnector(Connector):
             for key in [key for key in self._read_as if key[:2] == target_key]:
                 del self._read_as[key]
             self._pool_generations[target_key] = self._pool_generations.get(target_key, 0) + 1
-        for conn, _ in dropped:
-            if not conn.is_closed():
-                conn.close()
-                await conn.wait_closed()
+        await _close_all(conn for conn, _ in dropped)
 
     async def aclose(self) -> None:
         """Close all pooled connections. Called by lifespan or cleanup."""

@@ -1982,5 +1982,5 @@ class HttpConnector(Connector):
             clients = [*self._clients.values(), *(old for old, _ in self._set_aside)]
             self._clients.clear()
             self._set_aside.clear()
-            for client in clients:
-                await _close_quietly(client)
+        for client in clients:
+            await _close_quietly(client)

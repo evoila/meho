@@ -47,6 +47,11 @@ EXEMPT: Final[dict[tuple[str, str], str]] = {
         "A lock per pfSense host, so two writes to one box never overlap. It "
         "holds no data; two tenants that name one host wait for each other."
     ),
+    ("adapters/ssh.py", "SshConnector._in_use"): (
+        "Keyed on one open SSH connection, not on a target: it counts the "
+        "commands that hold that connection now. The connection itself sits "
+        "in the pool under a tenant-scoped key."
+    ),
     ("pfsense/redaction.py", "_Scan.open_names"): "Made for one scan of one text.",
     ("hetzner_robot/_topology.py", "_Snapshot.nodes"): "Made for one topology read.",
     ("hetzner_robot/_topology.py", "_Snapshot.edges"): "Made for one topology read.",
@@ -316,7 +321,8 @@ def test_the_check_reads_the_caches_of_the_tree() -> None:
         n for n in ast.walk(tree) if isinstance(n, ast.ClassDef) and n.name == "SshConnector"
     )
     assert "_connections" in _cache_attrs(ssh)
-    assert unscoped_cache_uses(source, "adapters/ssh.py") == []
+    found = unscoped_cache_uses(source, "adapters/ssh.py")
+    assert [f for f in found if (f.path, f.cache) not in EXEMPT] == []
 
 
 # --- The test fails on a cache keyed without the tenant ----------------------

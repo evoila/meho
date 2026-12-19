@@ -26,6 +26,7 @@ from meho_backplane.connectors.linux.ops_write import (
     build_file_write_script,
     parse_file_write_output,
 )
+from tests._time_limits import wallclock_limit
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="the write script uses GNU stat -c")
 
@@ -1821,7 +1822,7 @@ def test_a_check_that_does_not_end_is_stopped_and_the_old_content_is_back(
         str(target), proc.stdout, proc.returncode, backup=backup, validated=True
     )
 
-    assert took < 5
+    assert took < wallclock_limit(5.0)
     assert target.read_text() == "old\n"
     assert _names(folder) == ["app.conf"]
     assert result == {

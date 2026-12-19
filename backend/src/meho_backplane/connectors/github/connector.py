@@ -92,6 +92,7 @@ Out of scope (per T1)
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from datetime import UTC, datetime
 from typing import Any
@@ -486,7 +487,19 @@ class GitHubRestConnector(HttpConnector):
         """
         probed_at = datetime.now(UTC)
         eff_operator = operator if operator is not None else synthesise_system_operator()
-        repo_path = _extract_repo_path(target.host)
+        try:
+            repo_path = _extract_repo_path(target.host)
+        except GitHubHostError as exc:
+            # Nothing is sent: the host would put other path parts after /repos/.
+            return unreachable_fingerprint(
+                exc,
+                vendor="github",
+                product="gh",
+                probe_method="GET /repos/{owner}/{repo}",
+                probed_at=probed_at,
+                reason="other",
+                extras={"host_problem": str(exc)},
+            )
         if repo_path is None:
             probe_method = "GET /user/installations"
             path = "/user/installations"
@@ -652,6 +665,16 @@ def _is_acceptable_auth_model(value: object) -> bool:
 # ---------------------------------------------------------------------------
 
 
+class GitHubHostError(ValueError):
+    """The target ``host`` names a repository in a shape MEHO does not use."""
+
+
+#: What GitHub allows in a user, organisation or repository name. The same
+#: rule as :func:`.composites._names.check_github_name` (not imported here:
+#: the composites package imports this module).
+_GITHUB_NAME = re.compile(r"[A-Za-z0-9._-]+")
+
+
 def _extract_repo_path(host: str) -> str | None:
     """Return ``owner/repo`` when *host* carries repo coordinates.
 
@@ -659,25 +682,40 @@ def _extract_repo_path(host: str) -> str | None:
     ``api.github.com/owner/repo``, and ``owner/repo`` shapes (the last
     is the operator-friendly form the v0.x onboarding doc uses). Returns
     ``None`` for any bare host (no slash after the FQDN) — the
-    fingerprint falls back to ``GET /user/installations``.
+    fingerprint falls back to ``GET /user/installations``. A ``/`` at
+    either end is ignored.
+
+    Raises :class:`GitHubHostError` for any other shape, or when the owner
+    or repository is not a plain GitHub name (letters, digits, ``.``, ``-``
+    and ``_``; not ``.`` or ``..``). The value goes into ``/repos/{owner}/
+    {repo}`` paths, so ``acme/..`` or ``acme/widgets/actions/secrets``
+    would reach another API path.
     """
+    host = host.strip("/")
     if "/" not in host:
         return None
-    # Strip any ``api.github.com`` / ``api.github.com/repos`` prefix; the
-    # tail is ``owner/repo`` (or longer for nested URLs we ignore).
-    parts = host.split("/", maxsplit=3)
+    parts = host.split("/")
     if len(parts) == 2:
-        # Bare ``owner/repo`` — the operator-friendly form the v0.x
-        # onboarding doc uses (no FQDN prefix).
-        return f"{parts[0]}/{parts[1]}"
-    # parts[0] is the host portion (api.github.com); the rest is path.
-    if len(parts) < 3:
-        return None
-    if parts[1] == "repos" and len(parts) >= 4:
+        # Bare ``owner/repo``.
+        owner, repo = parts
+    elif len(parts) == 4 and parts[1] == "repos":
         # api.github.com/repos/owner/repo
-        return f"{parts[2]}/{parts[3]}"
-    # api.github.com/owner/repo
-    return f"{parts[1]}/{parts[2]}"
+        owner, repo = parts[2], parts[3]
+    elif len(parts) == 3:
+        # api.github.com/owner/repo
+        owner, repo = parts[1], parts[2]
+    else:
+        raise GitHubHostError(
+            "the target host holds more than a host name and owner/repo; "
+            "use api.github.com/repos/<owner>/<repo>"
+        )
+    for name in (owner, repo):
+        if name in (".", "..") or not _GITHUB_NAME.fullmatch(name):
+            raise GitHubHostError(
+                "the owner or repository in the target host is not a plain GitHub name "
+                "(letters, digits, '.', '-' and '_'; not '.' or '..')"
+            )
+    return f"{owner}/{repo}"
 
 
 def _fingerprint_from_installations(

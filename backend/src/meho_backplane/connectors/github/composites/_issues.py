@@ -44,6 +44,12 @@ from typing import TYPE_CHECKING, Any, Final
 
 import httpx
 
+from meho_backplane.connectors.github.answer import (
+    checked_count,
+    checked_flag,
+    checked_object,
+    checked_rows,
+)
 from meho_backplane.connectors.github.composites._git import GitRepo
 from meho_backplane.connectors.github.composites._scope import require_target_repo
 
@@ -191,10 +197,6 @@ def _linked(raw: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def _rows(payload: object) -> list[dict[str, Any]]:
-    return [row for row in payload if isinstance(row, dict)] if isinstance(payload, list) else []
-
-
 def _repo(
     connector: GitHubRestConnector, target: Any, operator: Operator, params: dict[str, Any]
 ) -> GitRepo:
@@ -230,7 +232,9 @@ async def _list_issues(
     hits: list[dict[str, Any]] = []
     page = 1
     while True:
-        rows = _rows(await repo.get(_ISSUES_PATH, params={**query, "page": page}))
+        rows = checked_rows(
+            await repo.get(_ISSUES_PATH, params={**query, "page": page}), "the issue list"
+        )
         hits.extend(
             _hit(row, suggestion=False)
             for row in rows
@@ -261,10 +265,14 @@ async def _search(repo: GitRepo, q: str, *, mode: str, limit: int | None) -> dic
     total_count = 0
     incomplete = False
     for page in range(1, SEARCH_RESULT_LIMIT // page_size + 1):
-        payload = await repo.get(_SEARCH_PATH, params={**query, "page": page})
-        rows = _rows(payload.get("items"))
-        total_count = int(payload.get("total_count") or 0)
-        incomplete = incomplete or bool(payload.get("incomplete_results"))
+        payload = checked_object(
+            await repo.get(_SEARCH_PATH, params={**query, "page": page}), "the issue search"
+        )
+        rows = checked_rows(payload.get("items"), "the search hits")
+        total_count = checked_count(payload.get("total_count"), "the search total_count")
+        incomplete = incomplete or checked_flag(
+            payload.get("incomplete_results"), "the search incomplete_results"
+        )
         hits.extend(_hit(row, suggestion=ranked) for row in rows)
         if ranked or len(rows) < page_size or len(hits) >= total_count:
             break
@@ -362,11 +370,12 @@ async def current_parent(repo: GitRepo, number: str) -> dict[str, Any] | None:
 async def _sub_issues(repo: GitRepo, number: str) -> list[dict[str, Any]]:
     found: list[dict[str, Any]] = []
     for page in range(1, _MAX_SUB_ISSUE_PAGES + 1):
-        rows = _rows(
-            await _get_or_none(
-                repo, _SUB_ISSUES_PATH, number, {"per_page": _PAGE_SIZE, "page": page}
-            )
+        payload = await _get_or_none(
+            repo, _SUB_ISSUES_PATH, number, {"per_page": _PAGE_SIZE, "page": page}
         )
+        if payload is None:
+            break
+        rows = checked_rows(payload, "the sub-issue list")
         found.extend(_linked(row) for row in rows)
         if len(rows) < _PAGE_SIZE:
             break
@@ -386,10 +395,11 @@ async def _newest_comments(repo: GitRepo, number: str, count: int, limit: int) -
     for page in (last_page, last_page - 1):
         if page < 1 or len(rows) >= limit:
             break
-        page_rows = _rows(
+        page_rows = checked_rows(
             await repo.get(
                 _COMMENTS_PATH, params={"per_page": _PAGE_SIZE, "page": page}, number=number
-            )
+            ),
+            "the comment list",
         )
         rows = page_rows + rows
     return [
@@ -418,8 +428,8 @@ async def issue_view_composite(
     """
     repo = _repo(connector, target, operator, params)
     number = str(int(params["issue_number"]))
-    issue = await repo.get(_ISSUE_PATH, number=number)
-    comment_count = int(issue.get("comments") or 0)
+    issue = checked_object(await repo.get(_ISSUE_PATH, number=number), "the issue")
+    comment_count = checked_count(issue.get("comments"), "the issue's comment count")
     return {
         "number": issue.get("number"),
         "id": issue.get("id"),

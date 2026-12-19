@@ -96,6 +96,7 @@ from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprin
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.argocd import trace_mask
+from meho_backplane.connectors.argocd.answer import checked_diff, checked_list
 from meho_backplane.connectors.argocd.redaction import redact_argocd_credentials
 from meho_backplane.connectors.argocd.routes import (
     APP_GET_ROUTE,
@@ -196,7 +197,7 @@ def _augment_app_health(payload: dict[str, Any]) -> dict[str, Any]:
     A missing or non-string vendor field derives to ``"unknown"``, so a group
     has no NULL gap. Mutates *payload* in place -- it is the freshly parsed
     body ``_get_json`` owns per call -- and returns it. A body without an
-    ``items`` list (``items: null`` for no apps, errors) is untouched.
+    ``items`` list (``items: null`` for no apps) is untouched.
     """
     items = payload.get("items")
     if isinstance(items, list):
@@ -528,11 +529,10 @@ class ArgoCdConnector(HttpConnector):
         selector = params.get("selector")
         if selector:
             query["selector"] = selector
-        return _augment_app_health(
-            await self._get_json(
-                target, route_path(APP_LIST_ROUTE), operator=operator, params=query or None
-            )
+        payload = await self._get_json(
+            target, route_path(APP_LIST_ROUTE), operator=operator, params=query or None
         )
+        return _augment_app_health(checked_list(payload, "argocd.app.list"))
 
     async def app_get(
         self,
@@ -571,7 +571,8 @@ class ArgoCdConnector(HttpConnector):
         project = params.get("project")
         if project:
             query["project"] = project
-        return await self._get_json(target, path, operator=operator, params=query or None)
+        payload = await self._get_json(target, path, operator=operator, params=query or None)
+        return checked_diff(payload, "argocd.app.diff")
 
     async def app_resource_tree(
         self,
@@ -605,7 +606,8 @@ class ArgoCdConnector(HttpConnector):
         ``destinations`` / resource allow- and deny-lists).
         """
         del params  # schema declares the param object empty
-        return await self._get_json(target, route_path(PROJECT_LIST_ROUTE), operator=operator)
+        payload = await self._get_json(target, route_path(PROJECT_LIST_ROUTE), operator=operator)
+        return checked_list(payload, "argocd.appproject.list")
 
     async def repo_list(
         self,
@@ -629,7 +631,9 @@ class ArgoCdConnector(HttpConnector):
         """
         del params  # schema declares the param object empty
         payload = await self._get_json(target, route_path(REPO_LIST_ROUTE), operator=operator)
-        redacted: dict[str, Any] = redact_argocd_credentials(payload)
+        redacted: dict[str, Any] = redact_argocd_credentials(
+            checked_list(payload, "argocd.repo.list")
+        )
         return redacted
 
     async def cluster_list(
@@ -654,12 +658,12 @@ class ArgoCdConnector(HttpConnector):
         broad-RBAC token makes ``argocd-server`` include it.
         """
         del params  # schema declares the param object empty
-        payload = await self._get_json(target, route_path(CLUSTER_LIST_ROUTE), operator=operator)
-        items = payload.get("items")
-        if isinstance(items, list):
-            for item in items:
-                if isinstance(item, dict):
-                    item.pop("config", None)
+        payload = checked_list(
+            await self._get_json(target, route_path(CLUSTER_LIST_ROUTE), operator=operator),
+            "argocd.cluster.list",
+        )
+        for item in payload["items"] or []:
+            item.pop("config", None)
         return payload
 
     # ------------------------------------------------------------------

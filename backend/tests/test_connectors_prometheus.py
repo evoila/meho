@@ -1070,8 +1070,22 @@ def test_targets_active_entry_not_an_object_raises(state: str | None, active: An
 
 @pytest.mark.parametrize(
     "data",
-    [{}, {"droppedTargets": _CANARY}, {"droppedTargets": [_CANARY]}, {"droppedTargets": {}}],
-    ids=["no-dropped", "dropped-string", "dropped-entry-string", "dropped-object"],
+    [
+        {},
+        {"droppedTargets": _CANARY},
+        {"droppedTargets": [_CANARY]},
+        {"droppedTargets": {}},
+        {"activeTargets": []},
+        {"activeTargets": [], "droppedTargets": [_CANARY]},
+    ],
+    ids=[
+        "no-dropped",
+        "dropped-string",
+        "dropped-entry-string",
+        "dropped-object",
+        "empty-active-no-dropped",
+        "empty-active-dropped-entry-string",
+    ],
 )
 def test_targets_dropped_read_needs_dropped_list(data: Any) -> None:
     """A dropped read without a dropped list of objects is not used."""

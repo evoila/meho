@@ -14416,6 +14416,11 @@ type DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams struct {
 	Authorization *string `json:"authorization,omitempty"`
 }
 
+// GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams defines parameters for GetConnectorEndpointApiV1ConnectorsConnectorIdGet.
+type GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams struct {
+	Authorization *string `json:"authorization,omitempty"`
+}
+
 // ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams defines parameters for ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatch.
 type ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams struct {
 	Authorization *string `json:"authorization,omitempty"`
@@ -19118,6 +19123,9 @@ type ClientInterface interface {
 	// DeleteEndpointApiV1ConnectorsConnectorIdDelete request
 	DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// GetConnectorEndpointApiV1ConnectorsConnectorIdGet request
+	GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody request with any body
 	ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -22062,6 +22070,18 @@ func (c *Client) GetTargetFormApiV1ConnectorsTargetFormGet(ctx context.Context, 
 
 func (c *Client) DeleteEndpointApiV1ConnectorsConnectorIdDelete(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(c.Server, connectorId, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest(c.Server, connectorId, params)
 	if err != nil {
 		return nil, err
 	}
@@ -34788,6 +34808,55 @@ func NewDeleteEndpointApiV1ConnectorsConnectorIdDeleteRequest(server string, con
 	}
 
 	req, err := http.NewRequest("DELETE", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+
+		if params.Authorization != nil {
+			var headerParam0 string
+
+			headerParam0, err = runtime.StyleParamWithLocation("simple", false, "authorization", runtime.ParamLocationHeader, *params.Authorization)
+			if err != nil {
+				return nil, err
+			}
+
+			req.Header.Set("authorization", headerParam0)
+		}
+
+	}
+
+	return req, nil
+}
+
+// NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest generates requests for GetConnectorEndpointApiV1ConnectorsConnectorIdGet
+func NewGetConnectorEndpointApiV1ConnectorsConnectorIdGetRequest(server string, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "connector_id", runtime.ParamLocationPath, connectorId)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/v1/connectors/%s", pathParam0)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -59123,6 +59192,9 @@ type ClientWithResponsesInterface interface {
 	// DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse request
 	DeleteEndpointApiV1ConnectorsConnectorIdDeleteWithResponse(ctx context.Context, connectorId string, params *DeleteEndpointApiV1ConnectorsConnectorIdDeleteParams, reqEditors ...RequestEditorFn) (*DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse, error)
 
+	// GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse request
+	GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error)
+
 	// ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse request with any body
 	ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse, error)
 
@@ -62622,6 +62694,29 @@ func (r DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse) Status() string 
 
 // StatusCode returns HTTPResponse.StatusCode
 func (r DeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
+type GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ConnectorListItem
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse) StatusCode() int {
 	if r.HTTPResponse != nil {
 		return r.HTTPResponse.StatusCode
 	}
@@ -73163,6 +73258,15 @@ func (c *ClientWithResponses) DeleteEndpointApiV1ConnectorsConnectorIdDeleteWith
 	return ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse(rsp)
 }
 
+// GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse request returning *GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse
+func (c *ClientWithResponses) GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse(ctx context.Context, connectorId string, params *GetConnectorEndpointApiV1ConnectorsConnectorIdGetParams, reqEditors ...RequestEditorFn) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error) {
+	rsp, err := c.GetConnectorEndpointApiV1ConnectorsConnectorIdGet(ctx, connectorId, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse(rsp)
+}
+
 // ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse request with arbitrary body returning *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse
 func (c *ClientWithResponses) ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBodyWithResponse(ctx context.Context, connectorId string, params *ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchResponse, error) {
 	rsp, err := c.ClassifyConnectorApiV1ConnectorsConnectorIdClassificationPatchWithBody(ctx, connectorId, params, contentType, body, reqEditors...)
@@ -81145,6 +81249,39 @@ func ParseDeleteEndpointApiV1ConnectorsConnectorIdDeleteResponse(rsp *http.Respo
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse parses an HTTP response from a GetConnectorEndpointApiV1ConnectorsConnectorIdGetWithResponse call
+func ParseGetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse(rsp *http.Response) (*GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &GetConnectorEndpointApiV1ConnectorsConnectorIdGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ConnectorListItem
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

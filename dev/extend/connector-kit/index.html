@@ -3605,7 +3605,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.19</strong>.</p>
+<p>The kit version this page describes: <strong>1.20</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3879,6 +3879,11 @@ part that starts with an underscore is private by its name too.</p>
 <td>Send one login request for a target through the client of <code>HttpConnector</code>, named as a login. See "Logins and redirects" below. Needs kit 1.13 or higher.</td>
 </tr>
 <tr>
+<td>Requests</td>
+<td><code>follow_no_redirect</code></td>
+<td>Give back a redirect answer to the requests sent inside, unfollowed. See "Logins and redirects" below. Needs kit 1.20 or higher.</td>
+</tr>
+<tr>
 <td>Audit</td>
 <td><code>compute_audit_digest_hash</code></td>
 <td>A hash made with a secret key of MEHO, for a value that lands in an audit or approval row.</td>
@@ -4033,6 +4038,18 @@ of a read, so a login that is not named still follows a redirect on the
 same address. With it, such a login gets the change rule and can end on a
 redirect. A package that uses <code>kit.login_request</code> needs kit 1.13 or
 higher: <code>meho-connector-kit&gt;=1.13,&lt;2</code>.</p>
+<p>A read that sends a query to keep secret fields out of the answer (for
+example a field list) must not follow a redirect: a device that redirects
+to the same path without the query would then send those fields. Send such
+a read inside <code>with kit.follow_no_redirect():</code>, or pass
+<code>follow_redirects=False</code> on that call of the client of <code>HttpConnector</code>.
+Both run the same rule: MEHO sends exactly one request and gives back the
+redirect answer unfollowed, without its body. Check the answer before you
+read it. A login inside the block still follows a redirect on the same
+address. <code>follow_redirects=True</code> on a call changes nothing. Add a test that
+fails when such a read follows a redirect. A package that uses
+<code>kit.follow_no_redirect</code> needs kit 1.20 or higher:
+<code>meho-connector-kit&gt;=1.20,&lt;2</code>.</p>
 <p>The steps, with code, are in
 <a href="https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector">connector-packages.md, "Writing the connector"</a>.
 More to read:</p>

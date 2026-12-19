@@ -315,6 +315,24 @@ def test_plan_refuses_when_override_holds_matching_and_conflicting_option(
     assert row["reason"] == "option_conflict"
 
 
+@pytest.mark.parametrize(
+    ("existing_custom", "wanted"),
+    [
+        ("push 'topology net30'", 'push "topology subnet"'),
+        ("push 'route-gateway 192.0.2.1'", 'push "route-gateway 198.51.100.1"'),
+    ],
+)
+def test_plan_refuses_conflicting_single_quoted_existing_option(
+    existing_custom: str, wanted: str
+) -> None:
+    (row,) = _plan_for(
+        _config(csc=_csc_x("guest-1", "198.51.100.5/24", custom=existing_custom)),
+        [_entry(custom_options=[wanted])],
+    )
+    assert row["action"] == "refused"
+    assert row["reason"] == "option_conflict"
+
+
 async def test_compare_only_shows_the_new_fields_and_writes_nothing() -> None:
     fake = _Fake([_config(users=_users("guest-1"))])
     out = await _sync(

@@ -126,9 +126,13 @@ def validate_custom_options(value: Any) -> list[str]:
 
 def _key(line: str) -> str | None:
     """Return the option name of a one-value option line, else ``None``."""
-    inner = line.partition('"')[2]
-    name = inner.split(maxsplit=1)[0] if inner.split() else ""
-    return name if name in _ONE_VALUE else None
+    for quote in ('"', "'"):
+        if quote in line:
+            inner = line.partition(quote)[2]
+            name = inner.split(maxsplit=1)[0].rstrip(quote) if inner.split() else ""
+            if name in _ONE_VALUE:
+                return name
+    return None
 
 
 def _current_lines(raw: str) -> list[str]:

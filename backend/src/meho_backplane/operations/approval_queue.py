@@ -232,6 +232,7 @@ from meho_backplane.operations.approval_handoff import (
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_outcome import with_approval_guidance
 from meho_backplane.operations.approval_parent_check import (
+    earlier_step_sent,
     is_step,
     parent_can_run,
     parent_check_value,
@@ -3846,7 +3847,7 @@ async def refusal_if_claim_lost_to_a_block(
         return None
     refusal = blocked_refusal(
         request.op_id,
-        earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+        earlier_sent=earlier_step_sent(request),
     )
     return await _refuse_resume(
         operator, request, refusal, audit_payload={"asker_sub": request.principal_sub}
@@ -3892,7 +3893,7 @@ async def refuse_resume_if_asker_blocked(
         request.principal_sub,
         request.tenant_id,
         # The multi-step operation sent a step before it waited.
-        earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+        earlier_sent=earlier_step_sent(request),
         agent_name=asker_agent_name(request),
         fresh=fresh,
     )
@@ -4038,7 +4039,7 @@ async def _end_for_block(operator: Operator, request: ApprovalRequest) -> None:
 
     refusal = blocked_refusal(
         request.op_id,
-        earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+        earlier_sent=earlier_step_sent(request),
     )
     await _record_refusal(
         # The row goes into the request's tenant; the admin who blocked is the one who acted.
@@ -4292,7 +4293,7 @@ async def refuse_resume_if_preview_changed(
     except PrincipalBlockUnavailableError:
         refusal = unavailable_refusal(
             request.op_id,
-            earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+            earlier_sent=earlier_step_sent(request),
         )
         return await _store_preview_refusal(operator, request, refusal)
     if preview_changed:
@@ -5115,7 +5116,8 @@ async def rehydrate_run_target(
     (:func:`~meho_backplane.operations.approval_resume_checks.recorded_target`):
     a request whose record of its own target, or for a step of its parent's
     ``target``, is of neither allowed shape is refused with
-    ``target_not_recorded``: the requester sends a new request. The
+    ``target_not_recorded``: the requester sends a new request. A stored
+    parent that is not a map counts as such a record. The
     request's own target is loaded and checked against its own record
     (:func:`rehydrate_resume_target`). A step's parent is loaded by its own
     recorded id, gets its own recorded host only when its call named one,
@@ -5124,9 +5126,12 @@ async def rehydrate_run_target(
     """
     parent = request.resume_parent
     own_record = recorded_request_target(request)
-    record = (
-        recorded_parent_target(parent.get("target", _NO_RECORD)) if parent is not None else None
-    )
+    if parent is None:
+        record = None
+    elif isinstance(parent, dict):
+        record = recorded_parent_target(parent.get("target", _NO_RECORD))
+    else:
+        record = BROKEN
     if own_record is BROKEN or record is BROKEN:
         return None, result_target_not_recorded(request.op_id, approval_request_id=request.id)
     own, denied = await rehydrate_resume_target(operator, request, own_record)

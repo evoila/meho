@@ -72,7 +72,8 @@ def _request_op_ids(request: ApprovalRequest) -> set[str]:
     stored result is the result of the multi-step operation.
     """
     op_ids = {request.op_id}
-    parent_op_id = (request.resume_parent or {}).get("op_id")
+    parent = request.resume_parent
+    parent_op_id = parent.get("op_id") if isinstance(parent, dict) else None
     if isinstance(parent_op_id, str):
         op_ids.add(parent_op_id)
     return op_ids

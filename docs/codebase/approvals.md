@@ -688,15 +688,17 @@ Two kinds of rows carry a keyed hash of a call's params:
     keyed value counts; a plain SHA-256 in this column does not match, and
     a value over the parent's params only (made by the version that added
     the column) does not match either. A parent with any field changed,
-    added or removed, a parent with no text `op_id` or no `params` map, a
-    request that has the value but no parent, a handoff with no parent for
+    added or removed, a parent with no `op_id` text (a blank one counts as
+    none) or no `params` map, a request that has the value but no parent, a handoff with no parent for
     a row that names one, and a step request with no value (a request
     stored before migration `0197`) never run: the resume ends with
     `approval_resume_params_unavailable`, one audit row records the
     refusal, and nothing reaches the vendor. For a step, the reason of that
     answer (and the console) says that this step and the steps after it did
     not run, and asks to check the earlier steps before the operation is
-    started again. The log line `approval_parent_does_not_match` holds the
+    started again. A stored parent that is not a map at all is refused
+    before that, by the target check, with `target_not_recorded`, the same
+    way and with no call. The log line `approval_parent_does_not_match` holds the
     request id, the op id of the step, whether the row has a value and
     whether the parent came from the handoff, no stored parent value. The value uses the params hash key, so a step that
     waits while `PARAMS_HASH_KEY` is set or changed does not run and must

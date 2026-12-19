@@ -22,9 +22,10 @@ from sqlalchemy import select
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.targets import high_risk
+from meho_backplane.targets import high_risk, high_risk_catch_up
 from meho_backplane.targets.high_risk_catch_up import (
     CATCH_UP_PATH,
+    SettingsUnreadableError,
     catch_up_high_risk_marks,
     mark_unmarked,
 )
@@ -139,15 +140,17 @@ async def test_a_mark_reached_through_a_marked_target_is_stored_in_one_run() -> 
     assert await _run_step() == ["aaa-linked", "zzz-bridge", "zzz-login"]
 
 
-async def test_the_step_does_nothing_while_the_settings_cannot_be_read(
+async def test_the_step_fails_and_stores_nothing_while_the_settings_cannot_be_read(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     await _older_login_row()
     await _insert_target(name="db", product="postgres", host="far-away.test")
     monkeypatch.setattr(high_risk, "read_settings", lambda: None)
 
-    assert await _run_step() == []
-    assert await catch_up_high_risk_marks() == 0
+    with pytest.raises(SettingsUnreadableError):
+        await _run_step()
+    with pytest.raises(SettingsUnreadableError):
+        await catch_up_high_risk_marks()
     assert set((await _marks()).values()) == {(False, None)}
 
 
@@ -183,3 +186,31 @@ async def test_the_step_never_takes_a_mark_off() -> None:
 
     assert await _run_step() == []
     assert (await _marks())["marked"] == (True, "admin")
+
+
+async def test_a_high_risk_target_with_no_source_ends_the_step_and_is_not_counted() -> None:
+    await _insert_target(name="no-source", product="linux", host=_LOGIN_HOST, high_risk=True)
+    await _insert_target(name="next-to-it", product="linux", host=_LOGIN_HOST)
+
+    assert await _run_step() == ["next-to-it"]
+    marks = await _marks()
+    assert marks["no-source"] == (True, None)
+    assert marks["next-to-it"] == (True, "admin")
+    assert await catch_up_high_risk_marks() == 0
+
+
+async def test_no_mark_is_stored_when_its_audit_row_cannot_be_written(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _older_login_row()
+    await _insert_target(name="next-to-login", product="linux", host=_LOGIN_HOST)
+    # A row with none of its required columns: the commit fails at the database.
+    monkeypatch.setattr(high_risk_catch_up, "_audit_row", lambda *_: AuditLog(id=uuid.uuid4()))
+
+    with pytest.raises(Exception, match=r"(?i)null|integrity"):
+        await catch_up_high_risk_marks()
+
+    assert set((await _marks()).values()) == {(False, None)}
+    async with get_sessionmaker()() as session:
+        rows = (await session.scalars(select(AuditLog).where(AuditLog.path == CATCH_UP_PATH))).all()
+    assert rows == []

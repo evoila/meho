@@ -11,29 +11,38 @@ nobody saves again would then stay without its mark.
 
 :func:`catch_up_high_risk_marks` runs the same rule again, at start-up, for
 every live target that has never had a mark set (``high_risk_source`` is
-empty). It does nothing while the settings cannot be read. It never takes
-a mark away, never touches a target a Platform Admin lowered, and is safe
-to run twice. One audit row per tenant names the targets that got a mark.
+empty). While the settings cannot be read it stores nothing and raises.
+It never takes a mark away, never touches a target a Platform Admin
+lowered, and is safe to run twice. One audit row per tenant names the
+targets that got a mark; it commits with the marks.
 """
 
 from __future__ import annotations
 
 import time
 import uuid
+from datetime import UTC, datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING, Final
 
 import structlog
 from sqlalchemy import select
 
-from meho_backplane.db.models import AuditEventClass
+from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.db.models import Target as TargetORM
-from meho_backplane.memory.audit import INTERNAL_METHOD, write_internal_audit_row
-from meho_backplane.targets.high_risk import mark_after_write, read_settings
+from meho_backplane.memory.audit import INTERNAL_METHOD
+from meho_backplane.targets import high_risk
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
-__all__ = ["CATCH_UP_OPERATOR_SUB", "CATCH_UP_PATH", "catch_up_high_risk_marks", "mark_unmarked"]
+__all__ = [
+    "CATCH_UP_OPERATOR_SUB",
+    "CATCH_UP_PATH",
+    "SettingsUnreadableError",
+    "catch_up_high_risk_marks",
+    "mark_unmarked",
+]
 
 #: Who the audit row names: MEHO's own start-up step.
 CATCH_UP_OPERATOR_SUB: Final[str] = "system:high-risk-catch-up"
@@ -44,15 +53,22 @@ CATCH_UP_PATH: Final[str] = "targets.high_risk.catch_up"
 _log = structlog.get_logger(__name__)
 
 
+class SettingsUnreadableError(RuntimeError):
+    """MEHO could not read its settings, so the step stored no mark."""
+
+
 async def mark_unmarked(session: AsyncSession) -> list[TargetORM]:
     """Run :func:`mark_after_write` for each live target with no mark set; return the marked ones.
 
     A target that gets a mark can be the marked peer of another target, so
-    the rule runs again until a round marks nothing. Nothing happens while
-    the settings cannot be read.
+    the rule runs again until a round marks nothing. Each round reads only
+    the targets that are still not high risk and have no source, and a
+    target counts only when its mark changed, so the rounds always end.
+
+    Raises :class:`SettingsUnreadableError` while the settings cannot be read.
     """
-    if read_settings() is None:
-        return []
+    if high_risk.read_settings() is None:
+        raise SettingsUnreadableError("MEHO could not read its settings")
     marked: list[TargetORM] = []
     while True:
         rows = (
@@ -60,6 +76,7 @@ async def mark_unmarked(session: AsyncSession) -> list[TargetORM]:
                 select(TargetORM)
                 .where(
                     TargetORM.deleted_at.is_(None),
+                    TargetORM.high_risk.is_(False),
                     TargetORM.high_risk_source.is_(None),
                 )
                 .order_by(TargetORM.created_at, TargetORM.id)
@@ -67,7 +84,7 @@ async def mark_unmarked(session: AsyncSession) -> list[TargetORM]:
         ).all()
         found = []
         for row in rows:
-            await mark_after_write(session, row)
+            await high_risk.mark_after_write(session, row)
             if row.high_risk:
                 found.append(row)
         if not found:
@@ -76,38 +93,42 @@ async def mark_unmarked(session: AsyncSession) -> list[TargetORM]:
         await session.flush()
 
 
-async def _audit(tenant_id: uuid.UUID, rows: list[dict[str, str]], duration_ms: float) -> None:
-    try:
-        await write_internal_audit_row(
-            event_class=AuditEventClass.CONFIG_CHANGE,
-            operator_sub=CATCH_UP_OPERATOR_SUB,
-            tenant_id=tenant_id,
-            method=INTERNAL_METHOD,
-            path=CATCH_UP_PATH,
-            status_code=200,
-            duration_ms=duration_ms,
-            payload={"op_id": CATCH_UP_PATH, "targets": rows},
-        )
-    except Exception as exc:
-        # A database error text can quote the values of its statement.
-        _log.error("high_risk_catch_up_audit_failed", error_type=type(exc).__name__)
+def _audit_row(tenant_id: uuid.UUID, rows: list[dict[str, str]], duration_ms: float) -> AuditLog:
+    return AuditLog(
+        id=uuid.uuid4(),
+        occurred_at=datetime.now(UTC),
+        operator_sub=CATCH_UP_OPERATOR_SUB,
+        actor_sub=None,
+        tenant_id=tenant_id,
+        event_class=AuditEventClass.CONFIG_CHANGE,
+        audit_query=False,
+        method=INTERNAL_METHOD,
+        path=CATCH_UP_PATH,
+        status_code=200,
+        request_id=None,
+        duration_ms=Decimal(str(duration_ms)),
+        payload={"op_id": CATCH_UP_PATH, "targets": rows},
+    )
 
 
 async def catch_up_high_risk_marks() -> int:
-    """Store the missing marks, commit, and write one audit row per tenant; return the count."""
+    """Store the missing marks and one audit row per tenant in one commit; return the count.
+
+    The marks and the audit rows commit together: when an audit row cannot
+    be written, no mark is stored and the error goes to the caller.
+    """
     from meho_backplane.db.engine import get_sessionmaker
 
     started = time.monotonic()
     async with get_sessionmaker()() as session, session.begin():
         marked = await mark_unmarked(session)
-        # Read before the commit: a committed row's fields are not loaded again.
         by_tenant: dict[uuid.UUID, list[dict[str, str]]] = {}
         for row in marked:
             by_tenant.setdefault(row.tenant_id, []).append(
                 {"id": str(row.id), "high_risk_source": str(row.high_risk_source)}
             )
-    duration_ms = (time.monotonic() - started) * 1000
-    for tenant_id, rows in by_tenant.items():
-        await _audit(tenant_id, rows, duration_ms)
+        duration_ms = (time.monotonic() - started) * 1000
+        for tenant_id, rows in by_tenant.items():
+            session.add(_audit_row(tenant_id, rows, duration_ms))
     _log.info("high_risk_catch_up_done", marked=len(marked), tenants=len(by_tenant))
     return len(marked)

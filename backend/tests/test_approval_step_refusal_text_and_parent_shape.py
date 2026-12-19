@@ -207,6 +207,8 @@ async def test_a_parent_whose_op_id_was_swapped_never_runs(ops: AsyncSession) ->
         pytest.param({"op_id": None}, id="no-op-id"),
         pytest.param({"op_id": {"name": d.PARENT_OP_ID}}, id="op-id-a-map"),
         pytest.param({"op_id": 7}, id="op-id-a-number"),
+        pytest.param({"op_id": ""}, id="op-id-empty"),
+        pytest.param({"op_id": "   "}, id="op-id-blank"),
         pytest.param({"params": None}, id="no-params"),
         pytest.param({"params": ["vm-1"]}, id="params-a-list"),
     ],
@@ -221,6 +223,28 @@ async def test_a_parent_of_the_wrong_shape_is_refused_and_ended_even_with_a_matc
     request = await _damaged_parent(request, parent)
 
     await _assert_refused(await _run(request), request.id)
+
+
+@pytest.mark.parametrize(
+    "parent",
+    [
+        pytest.param([], id="a-list"),
+        pytest.param("bad", id="a-text"),
+        pytest.param(7, id="a-number"),
+    ],
+)
+async def test_a_parent_that_is_not_a_map_is_refused_and_ended(
+    ops: AsyncSession, parent: Any
+) -> None:
+    request = await _step_waits(_PARENT)
+    request = await _damaged_parent(request, parent)
+
+    result = await _run(request)
+
+    assert result.status == "denied", result
+    assert (result.extras or {})["error_code"] == "target_not_recorded"
+    assert len(d.received) == 1, "the parent operation never runs again"
+    assert approval_result_state(await h.request(request.id)) != "started"
 
 
 async def test_a_check_value_with_no_parent_is_refused_on_the_run_and_on_a_re_run(

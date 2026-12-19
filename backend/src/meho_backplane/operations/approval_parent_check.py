@@ -42,7 +42,14 @@ from meho_backplane.operations._validate import compute_params_hash
 if TYPE_CHECKING:
     from meho_backplane.db.models import ApprovalRequest
 
-__all__ = ["ROW_PARENT_KEYS", "is_step", "parent_can_run", "parent_check_value", "row_parent"]
+__all__ = [
+    "ROW_PARENT_KEYS",
+    "earlier_step_sent",
+    "is_step",
+    "parent_can_run",
+    "parent_check_value",
+    "row_parent",
+]
 
 #: The fields of the parent that stay on the row when its inputs are kept
 #: only in the encrypted one-time store.
@@ -85,6 +92,15 @@ def is_step(request: ApprovalRequest) -> bool:
     return request.resume_parent is not None or bool(request.resume_parent_params_hash)
 
 
+def earlier_step_sent(request: ApprovalRequest) -> bool:
+    """True when the stored parent says a step was sent before this one waited.
+
+    A stored parent that is not a map says nothing.
+    """
+    parent = request.resume_parent
+    return isinstance(parent, dict) and parent.get("request_sent") is True
+
+
 def parent_check_value(resume_parent: dict[str, Any] | None) -> str | None:
     """The keyed check value of the whole parent of a step, or ``None`` for no step."""
     if resume_parent is None:
@@ -106,14 +122,16 @@ def parent_can_run(
     check value must equal *stored_value*, which MEHO made when it stored
     the request. Only the keyed value counts. When the parent comes from the
     store, the parent on the row (*row*) must also be the part of it that
-    the row keeps. No stored value, no parent, or a parent with no text
-    ``op_id`` or no ``params`` map, never runs.
+    the row keeps. No stored value, a parent that is not a map, or a parent
+    with no ``op_id`` text or no ``params`` map, never runs. A blank
+    ``op_id`` counts as none.
     """
-    if resume_parent is None or not stored_value:
+    if not isinstance(resume_parent, dict) or not stored_value:
         return False
-    if not isinstance(resume_parent.get("op_id"), str) or not isinstance(
-        resume_parent.get("params"), dict
-    ):
+    op_id = resume_parent.get("op_id")
+    if not isinstance(op_id, str) or not op_id.strip():
+        return False
+    if not isinstance(resume_parent.get("params"), dict):
         return False
     if from_store and _store_form(row) != _store_form(row_parent(resume_parent)):
         return False

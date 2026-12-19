@@ -1457,12 +1457,16 @@ batch. Each row writes what `annotate_edge_in_txn` writes: both call
 
 The batch does not run one annotate per row against the database.
 Each pass reads the endpoint nodes (`resolve_nodes`, one `IN` query
-per 500 names) and the edges the rows read or mark (one query per 500
-`from` nodes) into memory (`_BatchGraph`). Those edges leave a `from`
-node of the batch and either go to a `to` node of the batch or are
-auto edges of a kind the batch writes, so a busy node's other edges
-are not loaded. An edge a row adds goes into that set so later rows
-see it. Both reads use `populate_existing`: the apply pass sees what
+per 500 names) and the edges the rows read or mark into memory
+(`_BatchGraph`). Those edges leave a `from` node of the batch and
+either go to a `to` node of the batch or are auto edges of a kind the
+batch writes, so a busy node's other edges are not loaded. The two
+kinds are read in separate queries, and every `IN` list (`from` ids,
+`to` ids, kinds) holds at most 500 values (`_IDS_PER_QUERY`). An auto
+edge to a `to` node matches both and is added once. An edge a row adds
+goes into that set so later rows see it. An auto edge that an earlier
+row made curated is never superseded by a later row, as in the
+single-edge annotate. Both reads use `populate_existing`: the apply pass sees what
 another writer changed after the validation pass, not the copy the
 session kept. The apply pass writes the edges and audit rows in one
 flush and the history rows in one `insert` (`edge_change_values`):

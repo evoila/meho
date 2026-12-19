@@ -50,7 +50,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 import structlog
-from sqlalchemy import and_, insert, or_, select
+from sqlalchemy import insert, select
 
 from meho_backplane.db.models import (
     GraphEdge,
@@ -359,9 +359,10 @@ async def bulk_import_edges(
             plan, row_history = _apply_row(session, operator, graph, row)
             plans.append(plan)
             history.extend(row_history)
-        # One insert for the history rows of the whole batch. It flushes
-        # the new edges first, which the rows point at.
+        # One insert for the history rows of the whole batch. The new
+        # edges, which the rows point at, are written first.
         if history:
+            await session.flush()
             await session.execute(insert(GraphEdgeHistory), history)
 
     # Re-build the row list with post-commit edge ids so the response
@@ -541,9 +542,15 @@ class _BatchGraph:
     def auto_same_kind_elsewhere(
         self, from_id: uuid.UUID, to_id: uuid.UUID, kind: str
     ) -> list[GraphEdge]:
-        """The auto edges of *kind* from *from_id* to another node (§6 class 1)."""
+        """The auto edges of *kind* from *from_id* to another node (§6 class 1).
+
+        Checks ``source`` again: an earlier row of the batch may have made
+        one of these edges curated, and a curated edge is never superseded.
+        """
         return [
-            edge for edge in self.auto_by_kind.get((from_id, kind), []) if edge.to_node_id != to_id
+            edge
+            for edge in self.auto_by_kind.get((from_id, kind), [])
+            if edge.to_node_id != to_id and edge.source == "auto"
         ]
 
     def other_kinds(self, from_id: uuid.UUID, to_id: uuid.UUID, kind: str) -> list[GraphEdge]:
@@ -557,8 +564,14 @@ class _BatchGraph:
             self.auto_by_kind.setdefault((edge.from_node_id, edge.kind), []).append(edge)
 
 
-#: ``from`` node ids per ``IN`` query of :func:`_load_batch_graph`.
+#: Most values per ``IN`` list in a query of :func:`_load_batch_graph`.
 _IDS_PER_QUERY = 500
+
+
+def _chunks(values: set[Any]) -> list[list[Any]]:
+    """*values* in a fixed order, cut into lists of at most :data:`_IDS_PER_QUERY`."""
+    ordered = sorted(values, key=str)
+    return [ordered[i : i + _IDS_PER_QUERY] for i in range(0, len(ordered), _IDS_PER_QUERY)]
 
 
 async def _load_batch_graph(
@@ -586,22 +599,32 @@ async def _load_batch_graph(
             to_ids.add(to_node.id)
         if is_valid_kind_slug(row.kind):
             kinds.add(row.kind)
-    ordered = sorted(from_ids, key=str)
-    for start in range(0, len(ordered), _IDS_PER_QUERY):
+    # Two kinds of query, each with every ``IN`` list cut to at most
+    # ``_IDS_PER_QUERY`` values: the edges to a ``to`` node of the batch,
+    # and the auto edges of a kind the batch writes. An auto edge to a
+    # ``to`` node matches both; it is added once.
+    from_chunks = _chunks(from_ids)
+    to_edges = [
+        (GraphEdge.from_node_id.in_(f), GraphEdge.to_node_id.in_(t))
+        for f in from_chunks
+        for t in _chunks(to_ids)
+    ]
+    auto_edges = [
+        (GraphEdge.from_node_id.in_(f), GraphEdge.source == "auto", GraphEdge.kind.in_(k))
+        for f in from_chunks
+        for k in _chunks(kinds)
+    ]
+    seen_edge_ids: set[uuid.UUID] = set()
+    for predicates in [*to_edges, *auto_edges]:
         stmt = (
             select(GraphEdge)
-            .where(
-                GraphEdge.tenant_id == tenant_id,
-                GraphEdge.from_node_id.in_(ordered[start : start + _IDS_PER_QUERY]),
-                or_(
-                    GraphEdge.to_node_id.in_(to_ids),
-                    and_(GraphEdge.source == "auto", GraphEdge.kind.in_(kinds)),
-                ),
-            )
+            .where(GraphEdge.tenant_id == tenant_id, *predicates)
             .execution_options(populate_existing=True)
         )
         for edge in (await session.execute(stmt)).scalars():
-            graph.add(edge)
+            if edge.id not in seen_edge_ids:
+                seen_edge_ids.add(edge.id)
+                graph.add(edge)
     return graph
 
 

@@ -489,3 +489,78 @@ async def test_edges_the_batch_never_reads_or_marks_are_not_loaded() -> None:
     assert result.rows[0].superseded == [str(superseded)]
     assert loaded == {superseded}
     assert not loaded & set(unrelated)
+
+
+@pytest.mark.asyncio
+async def test_edge_made_curated_by_an_earlier_row_is_not_superseded_by_a_later_row() -> None:
+    """Row 1 turns the auto vm→h1 edge into a curated one; row 2 writes vm→h2.
+
+    The single-edge annotate supersedes only auto edges, so row 2 must leave
+    the edge from row 1 unmarked, while it still supersedes the other auto edge.
+    """
+    tenant_id = await _tenant("bulk-promoted")
+    await _nodes(tenant_id, [("vm", "vm-p"), ("host", "h1"), ("host", "h2"), ("host", "h3")])
+    promoted = await _auto_edge(tenant_id, "vm-p", "h1", "runs-on")
+    still_auto = await _auto_edge(tenant_id, "vm-p", "h3", "runs-on")
+    rows = [
+        BulkImportRow(NodeRef("vm-p", "vm"), "runs-on", NodeRef("h1", "host")),
+        BulkImportRow(NodeRef("vm-p", "vm"), "runs-on", NodeRef("h2", "host")),
+    ]
+    async with get_sessionmaker()() as session:
+        result = await bulk_import_edges(session, _operator(tenant_id), rows)
+
+    first, second = result.rows
+    assert first.edge_id == str(promoted)
+    assert str(promoted) not in second.superseded
+    async with get_sessionmaker()() as session:
+        curated = await session.get(GraphEdge, promoted)
+        other = await session.get(GraphEdge, still_auto)
+    assert curated is not None
+    assert curated.source == "curated"
+    assert "superseded_by" not in (curated.properties or {})
+    assert other is not None
+    assert other.properties["superseded_by"] == second.edge_id
+
+
+@pytest.mark.asyncio
+async def test_edge_reads_keep_every_in_list_short_and_add_each_edge_once(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Many to nodes and kinds, cut to two values per list; an auto edge to a to node.
+
+    The auto vm→h0 edge matches both the to-node read and the auto-kind read.
+    It must be read into the batch once, so the plan lists it once.
+    """
+    from meho_backplane.topology import bulk_import
+
+    tenant_id = await _tenant("bulk-bounded")
+    kinds = ["runs-on", "depends-on", "routes-through", "backs-up-to", "replicates-to"]
+    await _nodes(tenant_id, [("vm", "vm-b")] + [("host", f"h{i}") for i in range(5)])
+    both = await _auto_edge(tenant_id, "vm-b", "h0", "runs-on")
+    rows = [
+        BulkImportRow(NodeRef("vm-b", "vm"), kind, NodeRef(f"h{i}", "host"))
+        for i, kind in enumerate(kinds)
+    ]
+    monkeypatch.setattr(bulk_import, "_IDS_PER_QUERY", 2)
+    params: list[int] = []
+
+    def _on_execute(_c: Any, _cur: Any, statement: str, parameters: Any, *_a: Any) -> None:
+        if "FROM graph_edge\n" in statement or "FROM graph_edge " in statement:
+            params.append(len(parameters))
+
+    engine = get_engine().sync_engine
+    event.listen(engine, "before_cursor_execute", _on_execute)
+    try:
+        async with get_sessionmaker()() as session:
+            graph = await bulk_import._load_batch_graph(session, tenant_id, rows)
+    finally:
+        event.remove(engine, "before_cursor_execute", _on_execute)
+
+    # One from list with three to lists, and with three kind lists.
+    assert len(params) == 6
+    # Tenant, at most two from ids, two to ids or kinds, and "auto".
+    assert max(params) <= 1 + 2 * 2 + 1
+    from_id = await _node_id(tenant_id, "vm-b")
+    to_id = await _node_id(tenant_id, "h0")
+    assert [e.id for e in graph.by_pair[(from_id, to_id)]] == [both]
+    assert [e.id for e in graph.auto_by_kind[(from_id, "runs-on")]] == [both]

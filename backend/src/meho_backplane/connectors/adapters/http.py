@@ -451,12 +451,13 @@ def _reject_stacked_content_codings(codings: list[str]) -> None:
     """Refuse a response that names more than one content coding.
 
     httpx decodes every layer of one wire chunk in a single step, before the
-    decoded-size check can run, so MEHO accepts at most one coding.
+    decoded-size check can run, so MEHO accepts at most one coding. The
+    message gives only the count: the coding names are the vendor's own text,
+    and callers log this message as it is.
     """
     if len(codings) > 1:
         raise ResponseTooLargeError(
-            f"vendor response names {len(codings)} content codings "
-            f"({', '.join(codings)}); MEHO accepts at most one"
+            f"vendor response names {len(codings)} content codings; MEHO accepts at most one"
         )
 
 

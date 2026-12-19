@@ -1,12 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""MCP tests for the small form of ``result_query`` (``RESULT_QUERY_SMALL_FORM``, #4174).
+"""MCP tests for the small form of ``result_query`` (#4174).
 
-With the switch off, the tool, its errors and its answers do not change.
-With it on: errors name the path of the wrong input, a filter that matches
-no row adds ``no_match``, ``contains`` is one more filter operator, and the
-tool text stays inside the size budget.
+Errors name the path of the wrong input, a filter that matches no row adds
+``no_match``, ``contains`` is one more filter operator, and the tool text
+stays inside the size budget. The tests set the gone switch
+``RESULT_QUERY_SMALL_FORM`` to ``false``, as an old install may: it changes
+nothing.
 """
 
 from __future__ import annotations
@@ -52,7 +53,7 @@ _ROWS: list[dict[str, Any]] = [
 
 @pytest.fixture
 def small_form(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("RESULT_QUERY_SMALL_FORM", "true")
+    monkeypatch.setenv("RESULT_QUERY_SMALL_FORM", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -113,79 +114,8 @@ _EXTRA_KEY = {"filter": [{"column": "name", "op": "=", "value": "x"}]}
 _PATH_AND_FILTER = {"path": "/a", "filter": [{"field": "name", "op": "=", "value": "x"}]}
 
 
-# ---------------------------------------------------------------------------
-# Switch off: nothing changes
-# ---------------------------------------------------------------------------
-
-
-def test_switch_is_off_by_default() -> None:
-    assert get_settings().result_query_small_form is False
-
-
 @_as_operator
-def test_off_the_listed_tool_is_the_registered_tool(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-) -> None:
-    client, _op = client_with_operator
-    tool = _listed(client)
-    found = get_tool("result_query")
-    assert found is not None
-    registered, _handler = found
-    assert tool["inputSchema"] == registered.to_wire()["inputSchema"]
-    assert tool["outputSchema"] == registered.outputSchema
-    assert "contains" not in _op_schema(tool)["enum"]
-    assert "no_match" not in tool["outputSchema"]["properties"]
-
-
-@_as_operator
-def test_off_contains_is_refused_as_before(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    handle: str,
-) -> None:
-    client, _op = client_with_operator
-    query = {"filter": [{"field": "name", "op": "contains", "value": "web"}]}
-    body = _call(client, {"handle_id": handle, "query": query})
-    assert body["error"]["code"] == INVALID_PARAMS
-    assert "query.filter[0].op: one of:" in body["error"]["message"]
-    assert "(enum)" in body["error"]["message"]
-
-
-@_as_operator
-def test_off_errors(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    handle: str,
-) -> None:
-    client, _op = client_with_operator
-    unknown = _call(client, {"handle_id": handle, "query": _UNKNOWN_FIELD})["error"]
-    assert unknown["message"].startswith("unknown field 'state'")
-    assert unknown["data"] == {"reason": "invalid_query"}
-    extra = _call(client, {"handle_id": handle, "query": _EXTRA_KEY})["error"]["message"]
-    assert extra.endswith(
-        'arguments failed inputSchema: query.filter[0]: undeclared property: "column" '
-        "(not in the op's declared params) (additionalProperties)"
-    )
-    spec = _call(client, {"handle_id": handle, "query": _PATH_AND_FILTER})["error"]["message"]
-    assert spec.startswith("invalid query spec: 1 validation error(s); first: Value error")
-
-
-@_as_operator
-def test_off_no_match_block_is_absent(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    handle: str,
-) -> None:
-    client, _op = client_with_operator
-    payload = _payload(_call(client, {"handle_id": handle, "query": _NO_MATCH}))
-    assert payload["rows"] == []
-    assert "no_match" not in payload
-
-
-# ---------------------------------------------------------------------------
-# Switch on
-# ---------------------------------------------------------------------------
-
-
-@_as_operator
-def test_on_tool_lists_contains_and_no_match(
+def test_tool_lists_contains_and_no_match(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     small_form: None,
 ) -> None:
@@ -197,8 +127,8 @@ def test_on_tool_lists_contains_and_no_match(
     assert "no_match" in tool["outputSchema"]["properties"]
 
 
-def test_on_registered_tool_is_not_changed(small_form: None) -> None:
-    """The switch changes the tool a session gets, not the registered one."""
+def test_registered_tool_is_not_changed(small_form: None) -> None:
+    """The small form changes the tool a session gets, not the registered one."""
     found = get_tool("result_query")
     assert found is not None
     registered, _handler = found
@@ -206,7 +136,7 @@ def test_on_registered_tool_is_not_changed(small_form: None) -> None:
 
 
 @_as_operator
-def test_on_unknown_field_names_the_path(
+def test_unknown_field_names_the_path(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     handle: str,
     small_form: None,
@@ -219,7 +149,7 @@ def test_on_unknown_field_names_the_path(
 
 
 @_as_operator
-def test_on_input_check_error_names_the_path(
+def test_input_check_error_names_the_path(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     handle: str,
     small_form: None,
@@ -238,7 +168,7 @@ def test_on_input_check_error_names_the_path(
 
 
 @_as_operator
-def test_on_spec_error_names_the_path(
+def test_spec_error_names_the_path(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     handle: str,
     small_form: None,
@@ -257,7 +187,7 @@ def test_on_spec_error_names_the_path(
 
 
 @_as_operator
-def test_on_path_that_is_not_in_the_document_names_query_path(
+def test_path_that_is_not_in_the_document_names_query_path(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
     small_form: None,
@@ -279,7 +209,7 @@ def test_on_path_that_is_not_in_the_document_names_query_path(
 
 
 @_as_operator
-def test_on_no_match_lists_real_values(
+def test_no_match_lists_real_values(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     handle: str,
     small_form: None,
@@ -292,7 +222,7 @@ def test_on_no_match_lists_real_values(
 
 
 @_as_operator
-def test_on_contains_filters_in_any_case(
+def test_contains_filters_in_any_case(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     handle: str,
     small_form: None,
@@ -305,7 +235,7 @@ def test_on_contains_filters_in_any_case(
 
 
 @_as_operator
-def test_on_paging_does_not_change(
+def test_paging_does_not_change(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     handle: str,
     small_form: None,
@@ -317,11 +247,11 @@ def test_on_paging_does_not_change(
 
 
 # ---------------------------------------------------------------------------
-# Tool text budget with the switch on
+# Tool text budget
 # ---------------------------------------------------------------------------
 
 
-def test_on_tool_text_stays_inside_the_budget(
+def test_tool_text_stays_inside_the_budget(
     monkeypatch: pytest.MonkeyPatch, small_form: None
 ) -> None:
     tools = _default_session_tools()

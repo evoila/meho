@@ -166,9 +166,8 @@ class Connector(ABC):
     summary: str | None = None
 
     #: Other names people and models use for :attr:`product`, for example
-    #: ``("vcenter", "vsphere")`` for a VMware connector. With the switch
-    #: ``CONNECTOR_LIST_PRODUCT_ALIASES`` on, a ``product`` filter of
-    #: ``meho_connector_list`` also matches these names (case is ignored).
+    #: ``("vcenter", "vsphere")`` for a VMware connector. A ``product`` filter
+    #: of ``meho_connector_list`` also matches these names (case is ignored).
     #: The connector declares them; the core only reads them.
     product_aliases: tuple[str, ...] = ()
 

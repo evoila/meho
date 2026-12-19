@@ -92,6 +92,10 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AGENT_GRANT_REQUIRED": (
         "an agent needs a matching grant on every install; nothing replaces this variable"
     ),
+    "CONNECTOR_LIST_PRODUCT_ALIASES": (
+        "the product filter of meho_connector_list always matches other product names"
+    ),
+    "RESULT_QUERY_SMALL_FORM": "the MCP tool result_query always has its small form",
 }
 
 #: The names that stop the start when set to a true value, with what

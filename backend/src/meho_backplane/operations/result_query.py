@@ -658,9 +658,9 @@ async def run_result_query(
     array value or to read a text value in parts. *offset* / *limit* are
     ignored for a relational query.
 
-    *small_form* is set by the MCP tool while ``RESULT_QUERY_SMALL_FORM`` is
-    on: a filter that matched no stored row then adds a ``no_match`` block
-    with values the filter fields really have.
+    *small_form* is set by the MCP tool (the REST route keeps its own body):
+    a filter that matched no stored row then adds a ``no_match`` block with
+    values the filter fields really have.
     """
     if spec.path is not None:
         return await _read_document_path(operator, handle_id, spec.path, offset, limit)

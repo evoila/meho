@@ -375,14 +375,6 @@ class AgentSurfaceSettings(BaseModel):
     #: (the default), they give back the same answers as before. Set via
     #: ``SECRET_MOVE_LINUX_TARGET_CARD``.
     secret_move_linux_target_card: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: Other product names in the ``product`` filter of
-    #: ``meho_connector_list`` (#6560), behind a switch that is off by
-    #: default. When on, the filter ignores case, also matches the names a
-    #: connector declares in ``product_aliases``, and the answer has a
-    #: ``product_filter`` block: which name matched, or the products that
-    #: exist when nothing matched. Off: the same answer as before. Set via
-    #: ``CONNECTOR_LIST_PRODUCT_ALIASES``.
-    connector_list_product_aliases: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Call hints on each ``search_operations`` hit (#4331), behind a switch
     #: that is off by default. When on, each ranked hit also has
     #: ``required_params`` (the names in the top-level ``required`` list of
@@ -525,9 +517,6 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         secret_move_linux_target_card=parse_bool_env(
             os.environ.get("SECRET_MOVE_LINUX_TARGET_CARD"),
-        ),
-        connector_list_product_aliases=parse_bool_env(
-            os.environ.get("CONNECTOR_LIST_PRODUCT_ALIASES"),
         ),
         search_hit_call_hints=parse_bool_env(
             os.environ.get("SEARCH_HIT_CALL_HINTS"),

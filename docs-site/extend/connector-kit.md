@@ -212,8 +212,8 @@ operations you register, not `execute`.
   neither.
 - **Other product names.** When people know the product by other names,
   list them in `product_aliases`, for example `("vcenter", "vsphere")`.
-  With the switch `CONNECTOR_LIST_PRODUCT_ALIASES` on, a `product` filter
-  of `meho_connector_list` also finds your connector by these names.
+  A `product` filter of `meho_connector_list` also finds your connector by
+  these names.
 - **What a target needs.** A connector can declare four optional
   attributes: `default_port`, `target_fields` (the extra settings of a
   target), `credential_ways` (the ways to log in and the fields of the

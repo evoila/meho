@@ -7,9 +7,7 @@ A small model that looks for "the vCenter connector" filters the list by
 ``product="vcenter"``. MEHO's product name is ``vmware``, so the filter
 found nothing and the model gave up.
 
-The switch ``CONNECTOR_LIST_PRODUCT_ALIASES``
-(:attr:`~meho_backplane.settings.Settings.connector_list_product_aliases`,
-off by default) changes the filter:
+So the filter works like this:
 
 * Case is ignored.
 * A connector class may declare other names for its product
@@ -21,9 +19,6 @@ off by default) changes the filter:
   that exist (after the ``status`` filter) and a hint to ask again.
 * A list in the block that is too long for the answer is stored behind a
   handle, like a long ``connectors`` list (:func:`reduce_product_filter`).
-
-With the switch off, :func:`filter_by_product` is not called and the answer
-is the same as before.
 """
 
 from __future__ import annotations
@@ -37,12 +32,10 @@ import structlog
 from meho_backplane.connectors.registry import connectors_for_tenant
 from meho_backplane.operations.ingest import ConnectorListItem
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "LISTED_PRODUCTS_KEY",
     "PRODUCT_FILTER_KEY",
-    "connector_list_product_aliases",
     "filter_by_product",
     "keep_allowed_product_filter",
     "listed_products",
@@ -77,11 +70,6 @@ _NO_TARGET_FIT_HINT: Final[str] = (
     "Connectors this agent may use have this product, but none of them fits "
     "the target. Leave target out to list them."
 )
-
-
-def connector_list_product_aliases() -> bool:
-    """Return the state of the ``CONNECTOR_LIST_PRODUCT_ALIASES`` switch."""
-    return get_settings().connector_list_product_aliases
 
 
 def _declared_names(cls: type) -> tuple[str, ...]:

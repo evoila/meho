@@ -3,12 +3,12 @@
 
 """Help for a ``result_query`` filter that matched no row (#4174).
 
-Part of the small form of ``result_query`` (``RESULT_QUERY_SMALL_FORM``,
-off by default). A model often filters on a value that is not in the data:
-the wrong case (``poweredOff`` for ``POWERED_OFF``), a short name, or a
-guess. The answer is then an empty list, and the model cannot tell why.
+Part of the small form of the ``result_query`` MCP tool. A model often
+filters on a value that is not in the data: the wrong case (``poweredOff``
+for ``POWERED_OFF``), a short name, or a guess. The answer is then an empty
+list, and the model cannot tell why.
 
-With the switch on, a query whose filter matched no stored row also gets a
+A query of the MCP tool whose filter matched no stored row also gets a
 ``no_match`` block: a few of the values each filter field really has in the
 stored rows, so the model can fix the value and ask again. The values come
 from the same stored rows the caller can already read by paging, so the

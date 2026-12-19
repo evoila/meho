@@ -78,16 +78,12 @@ _REMOVED_FIELDS = (
     "fresh_sign_in_max_age_seconds",
     "approval_sign_in_level",
     "agent_grant_required",
+    "connector_list_product_aliases",
+    "result_query_small_form",
 )
 
-#: The upgrade row that names every removed variable.
-_ROW = (
-    Path(__file__).resolve().parents[3]
-    / "docs"
-    / "upgrade-rows"
-    / "v0.50.0"
-    / "removed-variables-start-warning.md"
-)
+#: The upgrade rows: together they name every removed variable.
+_ROWS = Path(__file__).resolve().parents[3] / "docs" / "upgrade-rows"
 
 
 @pytest.fixture(autouse=True)
@@ -424,6 +420,6 @@ def test_the_agent_grant_variable_gets_its_warning() -> None:
     assert [log["variable"] for log in logs] == ["AGENT_GRANT_REQUIRED"]
 
 
-def test_the_upgrade_row_names_every_variable_of_the_list() -> None:
-    row = _ROW.read_text(encoding="utf-8")
-    assert [name for name in REMOVED_VARIABLES if f"`{name}`" not in row] == []
+def test_the_upgrade_rows_name_every_variable_of_the_list() -> None:
+    rows = "\n".join(path.read_text(encoding="utf-8") for path in _ROWS.glob("v*/*.md"))
+    assert [name for name in REMOVED_VARIABLES if f"`{name}`" not in rows] == []

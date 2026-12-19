@@ -3,13 +3,12 @@
 
 """The rules that hide a secret-named ``key=value`` and a YAML value with spaces.
 
-* The text step (:func:`hide_secret_text`) reads ``key=value`` lines too
-  (meho-internal#3178).
+* The text step (:func:`hide_secret_text`) reads ``key=value`` lines too.
 * The ``api_key`` rule takes the rest of the line when its label is the key
-  of the line, so no word of a value with a space stays (meho-internal#3196).
-* The error path hides a secret-named ``key=value`` inside a sentence
-  (meho-internal#3188), and leaves web addresses, plain sentences and a name
-  with no value as they are.
+  of the line, so no word of a value with a space stays.
+* The error path hides a secret-named ``key=value`` inside a sentence,
+  and leaves web addresses, plain sentences and a name with no value as
+  they are.
 """
 
 from __future__ import annotations
@@ -51,7 +50,7 @@ def _answer(text: str) -> Any:
     return hide_secret_values("sample.file.read", redacted, raw=raw)["text"]
 
 
-# -- The text step reads key=value lines (meho-internal#3178) ---------------
+# -- The text step reads key=value lines -------------------------------------
 
 _LINES: Final = {
     "dbPassword=": (f"dbPassword={_SECRET}\nhost=db", f"dbPassword={_MARK}\nhost=db"),
@@ -133,7 +132,7 @@ def test_a_key_value_line_inside_a_json_string_is_hidden() -> None:
     assert "host = db" in json.loads(hide_secret_text(text))["file"]
 
 
-# -- A YAML value with spaces is hidden whole (meho-internal#3196) ----------
+# -- A YAML value with spaces is hidden whole --------------------------------
 
 _SPACED_FORMS: Final = {
     "yaml": f"db:\n  password: {_SPACED}\n",
@@ -200,7 +199,7 @@ def test_the_api_key_rule_takes_time_in_line_with_the_text() -> None:
     assert large_time < max(small_time, 0.001) * 40
 
 
-# -- A secret-named key=value inside an error sentence (meho-internal#3188) -
+# -- A secret-named key=value inside an error sentence -----------------------
 
 
 @pytest.mark.parametrize(
@@ -270,3 +269,135 @@ def test_a_value_in_escaped_quotes_keeps_the_json_text_whole_and_stable() -> Non
     assert _shown(once) == []
     assert json.loads(once) == {"log": f'export DB_PASSWORD="{_MARK}"\necho done'}
     assert redact_error_payload(once) == once
+
+
+# -- Quotes, glued words and long lines --------------------------------------
+
+
+def test_an_escaped_quote_does_not_end_a_quoted_value_of_the_api_key_rule() -> None:
+    text = f'password="{_FIRST}\\" {_SECRET}" user=bob'
+
+    assert redact(text, get_default_policy()).redacted == "[REDACTED:api_key] user=bob"
+    assert _shown(_answer(text)) == []
+
+
+def test_an_escaped_quote_inside_a_json_string_does_not_end_the_value() -> None:
+    # The raw text is dbPassword="first\"secret" run; the JSON string holds
+    # it with each quote and backslash escaped once more.
+    text = json.dumps({"log": f'dbPassword="{_FIRST}\\"{_SECRET}" run'})
+
+    once = hide_secret_key_values(text, in_sentences=True)
+
+    assert _shown(once) == []
+    assert json.loads(once) == {"log": f'dbPassword="{_MARK}" run'}
+    assert hide_secret_key_values(once, in_sentences=True) == once
+    assert _shown(_answer(text)) == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (f'dbPassword="{_FIRST}"{_SECRET} run', f"dbPassword={_MARK} run"),
+        (f"dbPassword={_FIRST}'{_SECOND}'{_SECRET};id", f"dbPassword={_MARK};id"),
+        (f"jwtSecret='{_FIRST}'\"{_SECRET}\" x", f"jwtSecret={_MARK} x"),
+    ],
+    ids=["quoted-then-plain", "plain-quoted-plain", "two-quoted-parts"],
+)
+def test_quoted_and_plain_parts_glued_together_are_one_value(text: str, expected: str) -> None:
+    assert hide_secret_text(text) == expected
+    assert hide_secret_key_values(f"error: {text}", in_sentences=True) == f"error: {expected}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'dbPassword="{_FIRST}\njwtSecret="{_SECRET}"\n',
+        f"dbPassword='{_FIRST}\njwtSecret='{_SECRET}'\n",
+        f'password: "{_FIRST}\njwtSecret: {_SECRET}\n',
+        f'password = "{_FIRST}\njwtSecret = {_SECRET}\n',
+    ],
+    ids=["env-double", "env-single", "yaml", "ini"],
+)
+def test_an_unclosed_quote_does_not_take_the_next_line_with_it(text: str) -> None:
+    assert _shown(hide_secret_text(text)) == []
+    assert _shown(_answer(text)) == []
+    assert "jwtSecret" in _answer(text)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [f'dbPassword="{_FIRST}\njwtSecret="{_SECRET}"', f"error: pin='{_FIRST}\njwtSecret={_SECRET}"],
+    ids=["line-start", "in-a-sentence"],
+)
+def test_an_unclosed_quote_in_an_error_does_not_take_the_next_line_with_it(text: str) -> None:
+    assert _shown(redact_error_payload(text)) == []
+
+
+def test_an_unclosed_quote_hides_its_line_and_not_the_next() -> None:
+    text = f'dbPassword="{_SECRET}\nhost=db\n'
+
+    assert hide_secret_text(text) == f"dbPassword={_MARK}\nhost=db\n"
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            f"could not apply: dbPassword = {_SECRET} host=db",
+            f"could not apply: dbPassword = {_MARK} host=db",
+        ),
+        (f"bad jwtSecret ={_SECRET}, retry", f"bad jwtSecret ={_MARK} retry"),
+        (f'bad encryptionKey = "{_SPACED}" in file', f"bad encryptionKey = {_MARK} in file"),
+    ],
+    ids=["spaces-around", "space-before", "quoted"],
+)
+def test_an_error_sentence_hides_a_pair_with_spaces_around_the_equals(
+    text: str, expected: str
+) -> None:
+    assert hide_secret_key_values(text, in_sentences=True) == expected
+    assert _shown(redact_error_payload({"extras": {"exception_message": text}})) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["the setting password= is missing", "set password == x", "a password = true here"],
+    ids=["space-after-only", "double-equals", "kept-word"],
+)
+def test_an_error_sentence_with_spaces_and_no_secret_value_stays(text: str) -> None:
+    assert hide_secret_key_values(text, in_sentences=True) == text
+
+
+@pytest.mark.parametrize(
+    "unit",
+    ['password: "abcdefgh12" ', 'token="abcdefgh12\\" x" ', "pwd: abcdefgh12 "],
+    ids=["quoted", "escaped-quote", "plain"],
+)
+def test_the_api_key_rule_reads_one_long_line_in_time(unit: str) -> None:
+    finder = get_pattern("api_key")
+    # The first label is not the key of the line, so each label is a match.
+    small, large = "log: " + unit * 1_600, "log: " + unit * 16_000
+
+    started = time.perf_counter()
+    small_count = len(secret_spans(finder, small))
+    small_time = time.perf_counter() - started
+    started = time.perf_counter()
+    large_count = len(secret_spans(finder, large))
+    large_time = time.perf_counter() - started
+
+    assert large_count == small_count * 10
+    # Ten times the line takes about ten times as long, far below a hundred.
+    assert large_time < max(small_time, 0.001) * 40
+
+
+def test_the_key_value_step_reads_one_long_line_in_time() -> None:
+    unit = f'dbPassword="{_FIRST}"x jwtSecret = y '
+    small, large = "e: " + unit * 1_600, "e: " + unit * 16_000
+
+    started = time.perf_counter()
+    hide_secret_key_values(small, in_sentences=True)
+    small_time = time.perf_counter() - started
+    started = time.perf_counter()
+    assert _shown(hide_secret_key_values(large, in_sentences=True)) == []
+    large_time = time.perf_counter() - started
+
+    assert large_time < max(small_time, 0.001) * 40

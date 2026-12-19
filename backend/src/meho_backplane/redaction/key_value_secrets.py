@@ -16,14 +16,18 @@ value-shape rules know only a short list of labels.
 * ``key=value`` with no space: the value is one word, as a shell reads it,
   so the command words after it stay readable (``PGPASSWORD=... pg_dump
   app``); a ``;``, ``|`` or ``&`` ends the word too. ``\\`` keeps the next
-  character, a space too, in the word. A quoted value runs to its closing
-  quote, also over line breaks. A value in escaped quotes (``\\"...\\"``,
-  a text inside a JSON string) runs to the closing escaped quote and stops
-  at the end of the JSON string or the line; the marker keeps the escaped
-  quotes around it. The text step of an answer reads only a key that is
-  the first word of its line, so ``?password=`` in a logged web address
-  stays as it is. The error path (``in_sentences=True``) reads the key
-  anywhere in the text, but not right after a letter, a digit or one of
+  character, a space too, in the word. Quoted and plain parts glued
+  together are one word (``"first"second``). A quoted value runs to its
+  closing quote or the end of the line; it never runs over a line break,
+  so an unclosed quote cannot take the key of the next line with it. A
+  value in escaped quotes (``\\"...\\"``, a text inside a JSON string)
+  reads each escape of the JSON string, runs to the closing escaped quote
+  and stops at the end of the JSON string or the line; the marker keeps
+  the escaped quotes around it. The text step of an answer reads only a
+  key that is the first word of its line, so ``?password=`` in a logged
+  web address stays as it is. The error path (``in_sentences=True``)
+  reads the key anywhere in the text, also with spaces around the ``=``
+  (``dbPassword = ...``), but not right after a letter, a digit or one of
   ``_ . ? & / -``: a query of a web address and a command-line option are
   left to their own rules.
 
@@ -64,20 +68,31 @@ _SPACED_LINE: Final[re.Pattern[str]] = re.compile(
     _LINE_START + _KEY + r"(?:[ \t]++=(?!=)[ \t]*+|=[ \t]++)(?P<value>[^\r\n]*)"
 )
 
-#: ``=`` and the one-word value after it. The value does not start with a
-#: space, ``=``, a shell separator or an escaped line break of a JSON text,
-#: and a plain word ends at a space, a quote, ``;``, ``|`` or ``&``.
+#: The one-word value after the ``=``. It does not start with a space,
+#: ``=``, a shell separator or an escaped line break of a JSON text. As a
+#: shell reads it, quoted and plain parts glued together are one word
+#: (``"first"second``); a plain part ends at a space, ``;``, ``|`` or
+#: ``&``, and a quoted part at its closing quote or the end of the line.
+#: A value in escaped quotes (a text inside a JSON string) reads each
+#: escape of the JSON string, so ``\\\"`` (an escaped quote of the value)
+#: does not end it. It ends at the closing escaped quote, the end of the
+#: JSON string or an escaped line break.
 _WORD_VALUE: Final[str] = (
-    r"=(?![=\s;,&|)]|\\[nrt])"
-    r"(?P<value>\\\"(?:(?!\\\")[^\r\n\"])*+(?:\\\")?"
+    r"(?![=\s;,&|)]|\\[nrt])"
+    r"(?P<value>\\\"(?:\\\\(?:\\[^\r\nnr]|[^\\\r\n\"])|\\[^\r\n\"nr]|[^\\\r\n\"])*+(?:\\\")?"
     r"|\\'(?:(?!\\')[^\r\n\"])*+(?:\\')?"
-    r"|\"(?:[^\"\\]|\\.)*+\"?"
-    r"|'[^']*+'?"
-    r"|(?:\\.|[^\s\"'\\;|&])++)"
+    r"|(?:\"(?:[^\"\\\r\n]|\\.)*+\"?"
+    r"|'[^'\r\n]*+'?"
+    r"|(?:\\.|[^\s\"'\\;|&])++)++)"
 )
 
-_WORD_LINE: Final[re.Pattern[str]] = re.compile(_LINE_START + _KEY + _WORD_VALUE)
-_WORD_ANYWHERE: Final[re.Pattern[str]] = re.compile(r"(?<![A-Za-z0-9_.?&/\-])" + _KEY + _WORD_VALUE)
+_WORD_LINE: Final[re.Pattern[str]] = re.compile(_LINE_START + _KEY + "=" + _WORD_VALUE)
+
+#: In a sentence, the ``=`` may have spaces around it (``dbPassword =
+#: value``), but not a space only after it (``password= is missing``).
+_WORD_ANYWHERE: Final[re.Pattern[str]] = re.compile(
+    r"(?<![A-Za-z0-9_.?&/\-])" + _KEY + r"(?:=|[ \t]++=[ \t]*+)" + _WORD_VALUE
+)
 
 
 def _is_secret_name(name: str) -> bool:

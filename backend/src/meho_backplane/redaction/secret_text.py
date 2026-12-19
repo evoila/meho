@@ -14,11 +14,7 @@ default view does not see it. This module hides it in the text.
 1. :func:`~meho_backplane.redaction.secret_fields.scrub_secret_fields_in_text`:
    quoted pairs, as in JSON (``"password": "..."``), Python text and escaped
    JSON inside a JSON string.
-2. :func:`~meho_backplane.redaction.key_value_secrets.hide_secret_key_values`:
-   a ``key=value`` or ``key = value`` line with a secret-named key (an
-   ``.env``, INI or properties file). A key later in a line (``?password=``
-   in a logged web address) is left to the value-shape rules.
-3. A YAML step: the text is read as YAML (JSON is YAML too) with the PyYAML
+2. A YAML step: the text is read as YAML (JSON is YAML too) with the PyYAML
    composer, which keeps the position of every value in the text. The value
    of each secret-named key is replaced in the text by the quoted marker, and
    so is the ``value`` of a name/value pair whose ``name`` is a secret name
@@ -38,10 +34,14 @@ default view does not see it. This module hides it in the text.
    read again. Text that is not YAML goes to the line step.
    A text deeper than the levels the pass reads, or too deep to parse, is
    hidden whole when it may hold a secret name.
-4. A line step (:func:`~meho_backplane.redaction.secret_markup.hide_secret_lines`):
+3. A line step (:func:`~meho_backplane.redaction.secret_markup.hide_secret_lines`):
    in a text that reads as YAML, a comment line such as
    ``# dbPassword: ...``; in a text that does not, every ``key: value``
    line.
+4. :func:`~meho_backplane.redaction.key_value_secrets.hide_secret_key_values`:
+   a ``key=value`` or ``key = value`` line with a secret-named key (an
+   ``.env``, INI or properties file). A key later in a line (``?password=``
+   in a logged web address) is left to the value-shape rules.
 5. An XML step (:func:`~meho_backplane.redaction.secret_markup.hide_secret_xml`):
    the text of a secret-named element, a secret-named attribute, and the
    ``value`` attribute of an element whose ``name`` or ``key`` is a secret
@@ -390,7 +390,7 @@ def _hide_yaml_body(text: str, depth: int) -> str:
 
 def _hide_text(text: str, depth: int) -> str:
     try:
-        hidden = _hide_yaml(hide_secret_key_values(scrub_secret_fields_in_text(text)), depth)
+        hidden = hide_secret_key_values(_hide_yaml(scrub_secret_fields_in_text(text), depth))
         if _MAY_HOLD_SECRET_NAME.search(hidden) or "&#" in hidden:
             return hide_secret_xml(hidden)
     except RecursionError:

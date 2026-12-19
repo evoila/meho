@@ -8,11 +8,11 @@ MCP door, the caller does not get the made-up secret and the audit row does
 not keep it:
 
 * a secret-named ``key=value`` / ``key = value`` line (``.env``, INI,
-  properties), meho-internal#3178;
+  properties);
 * a secret-named YAML field whose value has a space, also quoted: the whole
-  value is hidden, not only its first word, meho-internal#3196;
+  value is hidden, not only its first word;
 * a secret-named ``key=value`` in the middle of the sentence of an error,
-  in the error answer and in the audit row, meho-internal#3188.
+  in the error answer and in the audit row.
 
 Each call runs once for each of two tenants: each audit row belongs to the
 caller's tenant, and neither holds the secret.
@@ -76,6 +76,10 @@ _FORMS: Final[dict[str, str]] = {
     "quoted yaml with spaces": f'db:\n  password: "{_SPACED}"\n',
     "quoted env line with spaces": f'DB_PASSWORD="{_SPACED}"\n',
     "ini line with spaces": f"[db]\ndb_password = {_SPACED}\n",
+    "escaped quote in a quoted value": f'password="{_FIRST}\\" {_SECRET}"\n',
+    "quoted and plain parts glued": f'dbPassword="{_FIRST}"{_SECRET} run\n',
+    "unclosed quote before a key": f'dbPassword="{_FIRST}\njwtSecret="{_SECRET}"\n',
+    "unclosed yaml quote before a key": f'password: "{_FIRST}\njwtSecret: {_SECRET}\n',
 }
 
 #: The text of the made-up read, set by each test.
@@ -102,8 +106,12 @@ async def _list_files(operator: Operator, target: Any, params: dict[str, Any]) -
     return {"files": [{"path": "/etc/app/app.env", "text": _FILE_TEXT[0]}]}
 
 
+#: The error sentence of the failing operation; each test sets it.
+_ERROR_PAIR: list[str] = [""]
+
+
 async def _apply_file(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    raise RuntimeError(f"could not apply the file: dbPassword={_SECRET} host=db-1")
+    raise RuntimeError(f"could not apply the file: {_ERROR_PAIR[0]} host=db-1")
 
 
 def _embedding_service() -> AsyncMock:
@@ -265,10 +273,19 @@ async def test_a_text_with_no_secret_named_field_comes_back_as_it_is(
 
 
 @_DOORS
+@pytest.mark.parametrize(
+    ("pair", "shown"),
+    [
+        (f"dbPassword={_SECRET}", "dbPassword=[REDACTED:param_name]"),
+        (f"dbPassword = {_SECRET}", "dbPassword = [REDACTED:param_name]"),
+    ],
+    ids=["no-space", "spaces-around"],
+)
 @pytest.mark.usefixtures("ops")
 async def test_an_error_sentence_with_a_secret_named_pair_hides_only_the_value(
-    client: TestClient, door: Any
+    client: TestClient, door: Any, pair: str, shown: str
 ) -> None:
+    _ERROR_PAIR[0] = pair
     with capture_logs() as logs:
         answers = _call_for_each_tenant(client, door, _FAIL_OP)
 
@@ -276,6 +293,6 @@ async def test_an_error_sentence_with_a_secret_named_pair_hides_only_the_value(
         assert '"error"' in answer, answer
         assert _shown(answer) == [], answer
         # The rest of the sentence stays readable, and the key with it.
-        assert "could not apply the file: dbPassword=[REDACTED:param_name] host=db-1" in answer
+        assert f"could not apply the file: {shown} host=db-1" in answer
     assert _shown(json.dumps(logs, default=str)) == []
     await _assert_audit_rows_hold_no_secret(_FAIL_OP)

@@ -246,6 +246,12 @@ _LINE_KEY_START: Final = re.compile(
 #: A line break.
 _LINE_BREAK: Final = re.compile(r"[\r\n]")
 
+#: The rest of a quoted value up to its closing quote. ``\\`` keeps the
+#: next character, so an escaped quote (``\\"``) does not close it.
+_CLOSING_QUOTE: Final = {
+    quote: re.compile(r"(?:[^" + quote + r"\\]|\\.)*+" + quote) for quote in "'\""
+}
+
 
 class _LabelledSecret:
     """Rule ``api_key``: a secret-like label, ``=`` or ``:``, and its value.
@@ -257,7 +263,8 @@ class _LabelledSecret:
       the line is the value. So ``password: longishvalue123 4567 tail`` is
       hidden whole, not only up to its first space.
     * A value in quotes runs to its closing quote on the same line, or to
-      the end of the line when the quote is not closed.
+      the end of the line when the quote is not closed. An escaped quote
+      (``\\"``) does not close it.
 
     ``KEY=value`` with no space keeps the one-word value of a shell, so the
     command words after it stay readable (``PGPASSWORD=... pg_dump app``),
@@ -268,8 +275,13 @@ class _LabelledSecret:
         """Return the span of each labelled value, widened as the class says."""
         spans: list[tuple[int, int]] = []
         # The start of the line at *searched*; each part of the text is
-        # searched for a line break once.
+        # searched for a line break once. *stop* is the first line break
+        # after *searched*, and *checked* the line whose start was read:
+        # only the first label of a line can be its key, because a later
+        # label has the ``=`` or ``:`` of the first in front of it. So a
+        # line with many labels is read once, not once per label.
         line_start = searched = 0
+        stop = checked = -1
         for match in _API_KEY.finditer(text):
             start, end = match.span()
             if start < searched:
@@ -277,13 +289,18 @@ class _LabelledSecret:
             line_start = _line_start(text, line_start, searched, start)
             sep, quote = match["sep"], match["quote"]
             if sep is not None and (sep != "=" or quote):
-                line_end = _LINE_BREAK.search(text, end)
-                stop = line_end.start() if line_end else len(text)
-                if sep != "=" and _LINE_KEY_START.fullmatch(text, line_start, start):
+                if stop < end:
+                    line_end = _LINE_BREAK.search(text, end)
+                    stop = line_end.start() if line_end else len(text)
+                key_of_line = checked != line_start and bool(
+                    _LINE_KEY_START.fullmatch(text, line_start, start)
+                )
+                checked = line_start
+                if sep != "=" and key_of_line:
                     end = stop
                 elif quote:
-                    closing = text.find(quote, match.end("quote"), stop)
-                    end = max(end, closing + 1) if closing != -1 else stop
+                    closing = _CLOSING_QUOTE[quote].match(text, match.end("quote"), stop)
+                    end = max(end, closing.end()) if closing else stop
             spans.append((start, end))
             line_start, searched = _line_start(text, line_start, start, end), end
         return spans

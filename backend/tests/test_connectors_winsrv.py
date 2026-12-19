@@ -792,8 +792,19 @@ async def test_storage_read_unknown_category_says_unknown(category: Any) -> None
     assert "(PowerShell error category: unknown)" in str(err.value)
 
 
-@pytest.mark.parametrize("body", ['{"rows":[],"total":0}', "[]", '{"ok":"yes","rows":[]}'])
-async def test_storage_read_without_ok_true_fails_closed(body: str) -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"rows":[],"total":0}',
+        "[]",
+        '{"ok":"yes","rows":[]}',
+        '{"ok":true}',
+        '{"ok":true,"rows":"corrupt"}',
+        '{"ok":true,"rows":123}',
+        '{"ok":true,"rows":null}',
+    ],
+)
+async def test_storage_read_without_ok_true_or_valid_rows_fails_closed(body: str) -> None:
     connector = WinsrvConnector()
     with (
         patch.object(connector, "_run_command", _run(body)),
@@ -816,8 +827,53 @@ async def test_iscsi_list_service_not_running_gives_empty_list_and_note(
     assert result["service_state"] == shown
     assert "MSiSCSI" in result["note"] and "MEHO did not start it" in result["note"]
     script = _script_from_call(run_mock)
-    assert "Get-Service -Name MSiSCSI -ErrorAction SilentlyContinue" in script
+    assert "Get-Service -Name MSiSCSI" in script
+    assert "-ErrorAction SilentlyContinue" not in script
+    assert "ObjectNotFound" in script
     assert "Start-Service" not in script and "Set-Service" not in script
+
+
+async def test_iscsi_list_get_service_permission_denied_fails_closed() -> None:
+    connector = WinsrvConnector()
+    run_mock = _run(
+        json.dumps({"ok": False, "cmdlet": "Get-Service", "category": "PermissionDenied"})
+    )
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(WinsrvReadError) as err:
+        await winsrv_iscsi_list(connector, _TARGET, {})
+    assert err.value.cmdlet == "Get-Service"
+    assert err.value.category == "PermissionDenied"
+    assert "Get-Service failed on the host (PowerShell error category: PermissionDenied)." in str(
+        err.value
+    )
+
+
+async def test_iscsi_list_disallowed_error_cmdlet_falls_back_to_get_iscsi_target() -> None:
+    connector = WinsrvConnector()
+    run_mock = _run(json.dumps({"ok": False, "cmdlet": "Invoke-Secret", "category": "OpenError"}))
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(WinsrvReadError) as err:
+        await winsrv_iscsi_list(connector, _TARGET, {})
+    assert err.value.cmdlet == "Get-IscsiTarget"
+    assert "Invoke-Secret" not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"ok":true,"service_state":"Running"}',
+        '{"ok":true,"service_state":7}',
+        '{"ok":true,"service_state":null}',
+        '{"ok":true,"service_state":["Stopped"]}',
+        '{"ok":true}',
+        '{"ok":true,"rows":"corrupt"}',
+    ],
+)
+async def test_iscsi_list_malformed_service_state_or_rows_fails_closed(body: str) -> None:
+    connector = WinsrvConnector()
+    with (
+        patch.object(connector, "_run_command", _run(body)),
+        pytest.raises(WinsrvReadError, match="category: unknown"),
+    ):
+        await winsrv_iscsi_list(connector, _TARGET, {})
 
 
 async def test_iscsi_list_service_running_returns_rows_and_null_note() -> None:

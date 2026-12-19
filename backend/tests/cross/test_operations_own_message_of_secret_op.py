@@ -257,6 +257,8 @@ _MARKED_TYPES = {
     "UnsafePathSegmentError",
     # connector kit TLS check: fixed sentences; no host, CA pin or other target value.
     "InsecureTransportError",
+    # winsrv storage reads: fixed sentence naming cmdlet and error category; no host text.
+    "WinsrvReadError",
 }
 
 

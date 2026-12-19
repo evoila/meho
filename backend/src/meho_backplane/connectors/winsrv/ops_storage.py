@@ -141,19 +141,23 @@ _ERROR_CATEGORIES: frozenset[str] = frozenset(
     ]
 )
 
-#: The names of the ``ServiceControllerStatus`` list, plus ``missing``.
-_SERVICE_STATES: frozenset[str] = frozenset(
+#: Non-running ``ServiceControllerStatus`` names (plus ``missing``) for
+#: ``winsrv.storage.iscsi.list``. ``Running`` is excluded because a running
+#: service must return ``rows`` from ``Get-IscsiTarget``, never an empty list.
+_NON_RUNNING_SERVICE_STATES: frozenset[str] = frozenset(
     [
         "Stopped",
         "StartPending",
         "StopPending",
-        "Running",
         "ContinuePending",
         "PausePending",
         "Paused",
         "missing",
     ]
 )
+
+#: Allowed cmdlet names in a ``winsrv.storage.iscsi.list`` failure payload.
+_ISCSI_ERROR_CMDLETS: frozenset[str] = frozenset({"Get-Service", "Get-IscsiTarget"})
 
 _ISCSI_SERVICE_NOTE: str = (
     "The Microsoft iSCSI Initiator service (MSiSCSI) is not running on this "
@@ -196,7 +200,10 @@ def _rows_or_raise(payload: Any, cmdlet: str) -> dict[str, Any]:
     if not isinstance(payload, dict) or payload.get("ok") is not True:
         category = payload.get("category") if isinstance(payload, dict) else None
         raise WinsrvReadError(cmdlet, category)
-    rows = normalise_json_rows(payload.get("rows"))
+    raw_rows = payload.get("rows")
+    if not isinstance(raw_rows, (list, dict)):
+        raise WinsrvReadError(cmdlet, None)
+    rows = normalise_json_rows(raw_rows)
     return {"rows": rows, "total": len(rows)}
 
 
@@ -244,21 +251,44 @@ async def winsrv_iscsi_list(
     """Handler for ``winsrv.storage.iscsi.list`` — ``Get-IscsiTarget`` (list-shaped).
 
     Reads the ``MSiSCSI`` service first. When it is missing or not running the
-    answer is an empty list with ``service_state`` and a note.
+    answer is an empty list with ``service_state`` and a note. Any SCM or
+    permission error from ``Get-Service`` fails closed with
+    :class:`WinsrvReadError`.
     """
     del params
     script = (
         "$ErrorActionPreference = 'Stop'; "
-        "$svc = Get-Service -Name MSiSCSI -ErrorAction SilentlyContinue; "
-        "$state = if ($svc) { $svc.Status.ToString() } else { 'missing' }; "
+        "$state = $null; "
+        "try { "
+        "$svc = Get-Service -Name MSiSCSI; "
+        "$state = if ($svc) { $svc.Status.ToString() } else { 'missing' } "
+        "} catch { "
+        "$cat = $_.CategoryInfo.Category.ToString(); "
+        "if ($cat -eq 'ObjectNotFound') { $state = 'missing' } else { "
+        "ConvertTo-Json -Compress -InputObject @{ ok = $false; cmdlet = 'Get-Service'; "
+        "category = $cat }; return "
+        "} "
+        "}; "
         "if ($state -ne 'Running') { "
         "ConvertTo-Json -Compress -InputObject @{ ok = $true; service_state = $state } "
         "} else { " + _read_script("Get-IscsiTarget", _ISCSI_SELECT) + " }"
     )
     payload = await pwsh_run(connector, target, script, operator=operator)
-    if isinstance(payload, dict) and payload.get("ok") is True and "service_state" in payload:
+    if not isinstance(payload, dict):
+        raise WinsrvReadError("Get-IscsiTarget", None)
+    if payload.get("ok") is not True:
+        raw_cmdlet = payload.get("cmdlet")
+        cmdlet = (
+            raw_cmdlet
+            if isinstance(raw_cmdlet, str) and raw_cmdlet in _ISCSI_ERROR_CMDLETS
+            else "Get-IscsiTarget"
+        )
+        raise WinsrvReadError(cmdlet, payload.get("category"))
+    if "service_state" in payload:
         state = payload["service_state"]
-        shown = state if isinstance(state, str) and state in _SERVICE_STATES else "unknown"
+        if not isinstance(state, str) or state == "Running":
+            raise WinsrvReadError("Get-IscsiTarget", None)
+        shown = state if state in _NON_RUNNING_SERVICE_STATES else "unknown"
         return {"rows": [], "total": 0, "service_state": shown, "note": _ISCSI_SERVICE_NOTE}
     envelope = _rows_or_raise(payload, "Get-IscsiTarget")
     return {**envelope, "service_state": "Running", "note": None}

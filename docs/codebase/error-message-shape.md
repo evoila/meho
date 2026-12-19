@@ -575,10 +575,15 @@ was followed from the mark `meho_first_request_url` in
 error text. `proxmox.about` gives the same host-only text in
 `extras.exception_message`, after the name of the error type, when its
 ticket login, its `GET /version` or its `GET /nodes` follows a redirect.
+The `reason` of a failed probe of a profiled connector, Harbor, Hetzner
+Robot and Google Cloud uses the same texts, after the name of the error
+type (`error_text` in `connectors/_shared/log_host.py`). Any other error
+keeps its text there.
 Tests: `tests/test_connectors_http_redirect_status_text.py`,
 `tests/test_connectors_http_redirect_304_and_reason_phrase.py`,
 `tests/test_connectors_proxmox_redirect_answer.py`
-(`test_about_after_a_followed_redirect_names_only_the_host`).
+(`test_about_after_a_followed_redirect_names_only_the_host`),
+`tests/test_probe_reason_host_only.py`.
 
 **A change that ends on a redirect, with the switch
 `REDIRECT_ON_CHANGE_RESULT` on.** The answer says what the HTTP code means

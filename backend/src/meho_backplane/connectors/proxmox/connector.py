@@ -58,10 +58,7 @@ from meho_backplane.connectors._shared.cache_key import (
 )
 from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
-from meho_backplane.connectors._shared.log_host import (
-    followed_redirect_status_text,
-    redirect_status_text,
-)
+from meho_backplane.connectors._shared.log_host import error_text
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -129,11 +126,6 @@ def _is_acceptable_auth_model(value: Any) -> bool:
     if value is AuthModel.SHARED_SERVICE_ACCOUNT:
         return True
     return bool(value == AuthModel.SHARED_SERVICE_ACCOUNT.value)
-
-
-def _error_text(exc: BaseException) -> str:
-    """Return the text of *exc*; an answer after a redirect names host names only."""
-    return redirect_status_text(exc) or followed_redirect_status_text(exc) or str(exc)
 
 
 #: The errors of the identity read that mean "not reachable".
@@ -455,7 +447,7 @@ class ProxmoxConnector(HttpConnector):
         except _IDENTITY_ERRORS as exc:
             # The operation's error keeps its own text (host names only after a
             # redirect); the stored probe result holds only the class and reason.
-            raise httpx.HTTPError(f"{type(exc).__name__}: {_error_text(exc)}") from None
+            raise httpx.HTTPError(f"{type(exc).__name__}: {error_text(exc)}") from None
         return {
             "vendor": fp.vendor,
             "product": fp.product,

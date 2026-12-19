@@ -233,3 +233,53 @@ def test_redirect_without_a_next_request_shows_only_the_host_name() -> None:
     assert isinstance(outcome, dict)
     assert outcome["headers"]["location"] == "appliance.test.invalid"
     _assert_absent(values, {"answer": json.dumps(outcome)})
+
+
+@pytest.mark.asyncio
+async def test_link_header_shows_only_the_host_name_and_the_rel_of_each_address(
+    meho_logs: MehoLogs,
+) -> None:
+    first, first_values = _address("appliance.test.invalid:8443")
+    second, second_values = _address("other.test.invalid")
+    anchor, anchor_values = _address("third.test.invalid")
+    link = f'<{first}>; rel="next", <{second}>; rel="last"; anchor="{anchor}"'
+
+    result, places = await _probe(meho_logs, "200 OK", {"Link": link})
+
+    assert result["headers"]["link"] == (
+        '<appliance.test.invalid>; rel="next", <other.test.invalid>; rel="last"'
+    )
+    _assert_absent([*first_values, *second_values, *anchor_values], places)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("5; url={address}", "5; url=appliance.test.invalid"),
+        ("0;URL='{address}'", "0; url=appliance.test.invalid"),
+        ("3", "3"),
+        ("soon {address}", UNPARSEABLE_ADDRESS),
+    ],
+)
+async def test_refresh_header_shows_its_delay_and_only_the_host_name(
+    meho_logs: MehoLogs, template: str, expected: str
+) -> None:
+    address, values = _address("appliance.test.invalid")
+
+    result, places = await _probe(
+        meho_logs, "200 OK", {"Refresh": template.format(address=address)}
+    )
+
+    assert result["headers"]["refresh"] == expected
+    _assert_absent(values, places)
+
+
+@pytest.mark.asyncio
+async def test_link_header_with_no_address_shows_one_fixed_mark(meho_logs: MehoLogs) -> None:
+    words = _made_up()
+
+    result, places = await _probe(meho_logs, "200 OK", {"Link": words})
+
+    assert result["headers"]["link"] == UNPARSEABLE_ADDRESS
+    _assert_absent([words], places)

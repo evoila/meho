@@ -56,6 +56,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import re
 import socket
 import ssl
 import time
@@ -217,8 +218,8 @@ _NET_HTTP_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "response was received. The body is never included. When "
                 "host_header is set these reflect the vhost-routed virtual "
                 "host (the origin the Host: header selected), not a default "
-                "vhost. The location and content-location values hold only "
-                "the host name of their address."
+                "vhost. The location, content-location, link and refresh "
+                "values hold only the host name of their addresses."
             ),
         },
         "redirect_chain": {
@@ -462,21 +463,62 @@ def _address_host(value: str, base: httpx.URL) -> str:
     return host_for_log(url)
 
 
+#: One ``<address>; params`` entry of a ``Link`` header, and its ``rel`` value.
+_LINK_ENTRY = re.compile(r"<([^>]*)>([^<]*)")
+_LINK_REL = re.compile(r'rel\s*=\s*"?([A-Za-z0-9.\- ]+)"?', re.IGNORECASE)
+
+#: A ``Refresh`` header: the delay, then an optional ``url=<address>``.
+_REFRESH = re.compile(r"\s*(\d+(?:\.\d*)?)\s*(?:[;,]\s*(?:url\s*=\s*)?(.*))?", re.I | re.S)
+
+
+def _link_hosts(value: str, base: httpx.URL) -> str:
+    """Return each address of a ``Link`` header as its host name, with its ``rel``.
+
+    Every other parameter of an entry is left out: it can hold an address too.
+    """
+    entries = []
+    for match in _LINK_ENTRY.finditer(value):
+        entry = f"<{_address_host(match.group(1), base)}>"
+        rel = _LINK_REL.search(match.group(2))
+        if rel is not None:
+            entry += f'; rel="{rel.group(1).strip()}"'
+        entries.append(entry)
+    return ", ".join(entries) if entries else UNPARSEABLE_ADDRESS
+
+
+def _refresh_host(value: str, base: httpx.URL) -> str:
+    """Return the delay of a ``Refresh`` header and only the host name of its address."""
+    match = _REFRESH.fullmatch(value)
+    if match is None:
+        return UNPARSEABLE_ADDRESS
+    delay, address = match.group(1), (match.group(2) or "").strip().strip("'\"")
+    if not address:
+        return delay
+    return f"{delay}; url={_address_host(address, base)}"
+
+
+def _header_value(name: str, value: str, base: httpx.URL) -> str:
+    """Return *value*; an address in it shows only its host name."""
+    if name in _ADDRESS_HEADERS:
+        return _address_host(value, base)
+    if name == "link":
+        return _link_hosts(value, base)
+    if name == "refresh":
+        return _refresh_host(value, base)
+    return value
+
+
 def _headers_dict(response: httpx.Response) -> dict[str, str]:
     """Flatten the response headers to a lowercased name→value dict.
 
     ``httpx.Headers`` lowercases names already; multi-valued headers are
     comma-joined by :meth:`httpx.Headers.items` semantics. No body, no
     cookies-as-secrets concern beyond what the origin already sent in the
-    clear on a HEAD/GET. The ``location`` and ``content-location`` values
-    hold only the host name of their address.
+    clear on a HEAD/GET. The ``location``, ``content-location``, ``link``
+    and ``refresh`` values hold only the host name of their addresses.
     """
     return {
-        name.lower(): (
-            _address_host(value, response.request.url)
-            if name.lower() in _ADDRESS_HEADERS
-            else value
-        )
+        name.lower(): _header_value(name.lower(), value, response.request.url)
         for name, value in response.headers.items()
     }
 

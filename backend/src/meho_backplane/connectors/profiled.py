@@ -107,6 +107,7 @@ import structlog
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import credential_cache_key
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.log_host import error_text
 from meho_backplane.connectors._shared.login_mark import login_request
 from meho_backplane.connectors._shared.profile_auth import (
     SESSION_SCHEME_SPECS,
@@ -761,7 +762,7 @@ class ProfiledRestConnector(HttpConnector):
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
             return ProbeResult(
                 ok=False,
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=f"{type(exc).__name__}: {error_text(exc)}",
                 probed_at=probed_at,
             )
         actual = payload.get(spec.ok_field)

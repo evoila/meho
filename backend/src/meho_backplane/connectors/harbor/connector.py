@@ -73,6 +73,7 @@ from meho_backplane.connectors._shared.cache_key import (
 )
 from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.log_host import error_text
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
@@ -457,7 +458,7 @@ class HarborConnector(HttpConnector):
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
             return ProbeResult(
                 ok=False,
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=f"{type(exc).__name__}: {error_text(exc)}",
                 probed_at=probed_at,
             )
         overall = payload.get("status", "unknown")

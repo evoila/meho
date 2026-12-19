@@ -168,6 +168,17 @@ def test_gsm_project_alone_sets_project_and_allowed_list() -> None:
     assert data["GSM_PARAM_ALLOWED_PROJECTS"] == "proj-a"
 
 
+def test_migration_job_copy_has_the_same_gsm_values() -> None:
+    """The migration Job reads <release>-config; it must match the pod's settings."""
+    args = (*_WITH_ISSUER, *_GSM)
+    result = _helm(*args, "--show-only", "templates/migrate-configmap.yaml")
+    assert result.returncode == 0, result.stderr
+    job_data = yaml.safe_load(result.stdout)["data"]
+    pod_data = _config(*args)
+    for key in ("GSM_PROJECT", "GSM_PARAM_ALLOWED_PROJECTS"):
+        assert job_data[key] == pod_data[key] == "proj-a"
+
+
 def test_config_gsm_project_wins_and_is_the_allowed_default() -> None:
     """An old install with a different `config.gsmProject` keeps reading it."""
     data = _config(*_WITH_ISSUER, *_GSM, "--set", "config.gsmProject=proj-b")

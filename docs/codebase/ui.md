@@ -1044,9 +1044,14 @@ the `Meho-Tenant` header of every htmx request and as the hidden
 `fetch` sends the header too). `CSRFMiddleware` compares it with the
 session's tenant, for read and write methods. A request can carry the
 marker in more than one place (the header, the form field, the
-`meho_tenant` query parameter, a field more than once); every one must
-name the session's tenant. A form-urlencoded write body is read for the
-field also when the token comes in the header. A mismatch gives `409`
+`meho_tenant` query parameter, a header, field or parameter more than
+once); every one must name the session's tenant. A blank field or
+parameter names no tenant and counts as a mismatch; a blank header is
+no marker. A form-urlencoded write body is read for the field also when
+the token comes in the header; a byte that is not UTF-8 hides no field.
+A form body over 4 MiB is not read: it gets `403` with the rejection
+reason `form_too_large` (the largest console form, the runbook editor,
+stays below it). A mismatch gives `409`
 with `{"detail": "The tenant changed. Reload the page."}` and the header
 `x-meho-tenant-changed`; nothing runs, and the script shows a reload
 banner. A request without the marker passes, except a plain form: a
@@ -1054,15 +1059,16 @@ POST form whose token is in the form body, with no `Meho-Tenant` header,
 must carry the `meho_tenant` field or the `meho_tenant` query parameter,
 or it gets the same `409`. The switch route is not checked. The log line
 `ui_page_tenant_changed` names the console area (the first part of the
-path under `/ui/`, for example `approvals`, or `other`), never the path:
-a path can hold an id.
+path under `/ui/` when it is one of the console's own, for example
+`approvals`, else `other`), never the path: a path can hold an id.
 
 **Where a write comes from.** For POST, PUT, PATCH and DELETE under
 `/ui/`, `CSRFMiddleware` also checks the browser's own origin headers,
-before the token. `Sec-Fetch-Site` of `cross-site` or `same-site` gives
-`403 csrf_token_invalid`; `same-origin` and `none` pass. Without
-`Sec-Fetch-Site`, or with an empty or unknown value, an `Origin` header
-that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
+before the token, every copy of a repeated header. A `Sec-Fetch-Site` of
+`cross-site` or `same-site` gives `403 csrf_token_invalid`; when every
+`Sec-Fetch-Site` is `same-origin` or `none`, the request passes this
+check. Without `Sec-Fetch-Site`, or with an empty or unknown value, an
+`Origin` header that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
 set, MEHO's own origin has the scheme, host and port of `BACKPLANE_URL`
 (a port that is not written is the default port of the scheme). With it
 empty, the `Origin` must name the host and port of the request's `Host`

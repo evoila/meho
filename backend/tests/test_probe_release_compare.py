@@ -862,6 +862,10 @@ def _let_out(product: str, case: str) -> dict[str, Any]:
 #: The cases where the release answered "reachable" to an answer that is not
 #: the product's own, and this tree fails closed. The reason for each case:
 _FAILS_CLOSED_SINCE_RELEASE: dict[str, str] = {
+    "gh/no-address": (
+        "the stand-in answers 200 with an empty JSON object, which has no GitHub "
+        "installations list; the release counted it as 0 installations"
+    ),
     "prometheus/no-address": (
         "the stand-in answers 200 with an empty body, which is not a Prometheus "
         "success envelope; the release counted it as a working Prometheus"

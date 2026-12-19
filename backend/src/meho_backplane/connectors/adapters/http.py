@@ -29,8 +29,10 @@ tenant's request to the other tenant's host and leak credentials across
 the tenant boundary (evoila/meho#1682). A target keeps one client in use:
 when a change of the target gives it a new pool key (below), the client
 built under the old key is set aside and never handed out again. It closes
-once it has been set aside for ``_SET_ASIDE_CLOSE_S`` and has no request in
-flight, so a call that still holds it is never cut off.
+once it has been set aside for ``_SET_ASIDE_CLOSE_S``, no call holds it
+(``_request_json`` and ``_post_json`` hold it from the fetch to the end of
+the answer, login headers included), and it has no request in flight, so a
+call that still uses it is never cut off.
 
 **Cert-bundle / TLS-trust support:** httpx honours ``SSL_CERT_FILE``
 natively. The per-target TLS trust has three states, in precedence order:
@@ -1362,6 +1364,9 @@ class HttpConnector(Connector):
         # set aside. None is handed out again; :meth:`_http_client` closes
         # each one when it may (see :func:`_may_close_set_aside`).
         self._set_aside: list[tuple[httpx.AsyncClient, float]] = []
+        # Per client: the number of calls that hold it now
+        # (:meth:`_lease_http_client`). A held client is never closed.
+        self._in_use: dict[httpx.AsyncClient, int] = {}
         self._lock = asyncio.Lock()
 
     def extra_cache_dimensions(self, target: Target) -> tuple[object, ...]:
@@ -1456,9 +1461,22 @@ class HttpConnector(Connector):
             await assert_public_destination_async(str(target.host), self._dial_port(target))
         except TargetDestinationBlockedError as exc:
             raise SsrfBlockedError(str(exc), refusal=exc) from exc
-        cache_key = self._client_cache_key(target)
+        # Close the set-aside clients that may close first, then pick the
+        # client. From the pick to the return there is no wait, so a call
+        # that holds the client (:meth:`_lease_http_client`) holds it
+        # before any other call can close it.
         async with self._lock:
             now = time.monotonic()
+            closing = [
+                old
+                for old, since in self._set_aside
+                if not self._in_use.get(old) and _may_close_set_aside(old, since, now)
+            ]
+            self._set_aside = [entry for entry in self._set_aside if entry[0] not in closing]
+        for old in closing:
+            await _close_quietly(old)
+        cache_key = self._client_cache_key(target)
+        async with self._lock:
             client = self._clients.get(cache_key)
             if client is None:
                 # Built before anything leaves the pool: a build that fails
@@ -1467,15 +1485,29 @@ class HttpConnector(Connector):
                 # A new key for a known target means its TLS trust or URL
                 # changed. The client built under the old values is set
                 # aside, not closed: a call may still be using it.
+                now = time.monotonic()
                 for key in [k for k in self._clients if k[:2] == cache_key[:2] and k != cache_key]:
                     self._set_aside.append((self._clients.pop(key), now))
-            closing = [
-                old for old, since in self._set_aside if _may_close_set_aside(old, since, now)
-            ]
-            self._set_aside = [entry for entry in self._set_aside if entry[0] not in closing]
-        for old in closing:
-            await _close_quietly(old)
         return client
+
+    @contextlib.asynccontextmanager
+    async def _lease_http_client(self, target: Target) -> AsyncIterator[httpx.AsyncClient]:
+        """Hold the pooled client of *target* for one call.
+
+        While held, the client is not closed, also when it was set aside
+        for longer than ``_SET_ASIDE_CLOSE_S`` (a slow login, for example).
+        It goes through :meth:`_http_client`, so a subclass override (the
+        Harbor cookie reset) still runs. Such an override must not wait
+        after the base method returns: the hold starts right after it.
+        """
+        client = await self._http_client(target)
+        self._in_use[client] = self._in_use.get(client, 0) + 1
+        try:
+            yield client
+        finally:
+            self._in_use[client] -= 1
+            if not self._in_use[client]:
+                del self._in_use[client]
 
     def _build_http_client(self, target: Target) -> httpx.AsyncClient:
         """Construct a new pinned-transport client for *target* (no SSRF pre-check).
@@ -1756,47 +1788,47 @@ class HttpConnector(Connector):
                 f"_request_json only accepts idempotent methods "
                 f"{sorted(_IDEMPOTENT_METHODS)}; got {method!r}"
             )
-        client = await self._http_client(target)
-        headers = request_headers(await self.auth_headers(target, operator), extra_headers)
-        # Flight-recorder vendor-call span (#3214). ``span_start`` is a single
-        # contextvar read that returns ``None`` when capture is off, so an
-        # un-recorded dispatch pays nothing; ``record_vendor_call`` is
-        # best-effort (F7) and redacts headers/bodies at capture (#3213). The
-        # span is recorded before ``raise_for_status`` so a vendor 4xx/5xx is
-        # captured too. A transport fault (timeout, refused connection) has no
-        # response, so it records an error span and re-raises (#3408). Each
-        # retry attempt is its own vendor call and gets its own span.
-        with flight_recorder_capture.request_body_values(json, path):
-            _fr_start = flight_recorder_capture.span_start()
-            trace_hops = _operation_request.set(True)
-            try:
-                resp = await _read_capped_json_response(
-                    client,
-                    method,
-                    path,
-                    params=params,
-                    json=json,
-                    headers=headers,
-                    extensions=self._request_extensions(target),
+        async with self._lease_http_client(target) as client:
+            headers = request_headers(await self.auth_headers(target, operator), extra_headers)
+            # Flight-recorder vendor-call span (#3214). ``span_start`` is a single
+            # contextvar read that returns ``None`` when capture is off, so an
+            # un-recorded dispatch pays nothing; ``record_vendor_call`` is
+            # best-effort (F7) and redacts headers/bodies at capture (#3213). The
+            # span is recorded before ``raise_for_status`` so a vendor 4xx/5xx is
+            # captured too. A transport fault (timeout, refused connection) has no
+            # response, so it records an error span and re-raises (#3408). Each
+            # retry attempt is its own vendor call and gets its own span.
+            with flight_recorder_capture.request_body_values(json, path):
+                _fr_start = flight_recorder_capture.span_start()
+                trace_hops = _operation_request.set(True)
+                try:
+                    resp = await _read_capped_json_response(
+                        client,
+                        method,
+                        path,
+                        params=params,
+                        json=json,
+                        headers=headers,
+                        extensions=self._request_extensions(target),
+                    )
+                except httpx.TransportError as exc:
+                    flight_recorder_capture.record_vendor_call_error(
+                        _fr_start, method=_failed_method(exc, method), exc=exc
+                    )
+                    raise
+                finally:
+                    _operation_request.reset(trace_hops)
+                # After a followed redirect the last request can have another method
+                # (an OPTIONS answered with a 303 is followed by a GET).
+                flight_recorder_capture.record_vendor_call(
+                    _fr_start,
+                    method=resp.request.method,
+                    request_headers=headers,
+                    response=resp,
+                    request_body=json if resp.request.method == method else None,
+                    request_content_type="application/json" if json is not None else None,
+                    response_body=self._trace_response_body(_fr_start, resp),
                 )
-            except httpx.TransportError as exc:
-                flight_recorder_capture.record_vendor_call_error(
-                    _fr_start, method=_failed_method(exc, method), exc=exc
-                )
-                raise
-            finally:
-                _operation_request.reset(trace_hops)
-            # After a followed redirect the last request can have another method
-            # (an OPTIONS answered with a 303 is followed by a GET).
-            flight_recorder_capture.record_vendor_call(
-                _fr_start,
-                method=resp.request.method,
-                request_headers=headers,
-                response=resp,
-                request_body=json if resp.request.method == method else None,
-                request_content_type="application/json" if json is not None else None,
-                response_body=self._trace_response_body(_fr_start, resp),
-            )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
 
@@ -1879,43 +1911,45 @@ class HttpConnector(Connector):
             )
         if json is not None and data is not None:
             raise ValueError("_post_json accepts json= or data=, not both")
-        client = await self._http_client(target)
-        headers = request_headers(await self.auth_headers(target, operator), extra_headers)
-        # Flight-recorder vendor-call span (#3214) -- see ``_request_json``.
-        # The request body is whichever of ``json`` / ``data`` was sent, with
-        # its matching content-type; a hard-excluded (login / token / DELETE)
-        # op has its body dropped by the redaction engine's family rules.
-        with flight_recorder_capture.request_body_values(json if json is not None else data, path):
-            _fr_start = flight_recorder_capture.span_start()
-            trace_hops = _operation_request.set(True)
-            try:
-                resp = await _read_capped_json_response(
-                    client,
-                    verb,
-                    path,
-                    params=params,
-                    json=json,
-                    data=data,
-                    headers=headers,
-                    extensions=self._request_extensions(target),
-                    timeout=timeout,
+        async with self._lease_http_client(target) as client:
+            headers = request_headers(await self.auth_headers(target, operator), extra_headers)
+            # Flight-recorder vendor-call span (#3214) -- see ``_request_json``.
+            # The request body is whichever of ``json`` / ``data`` was sent, with
+            # its matching content-type; a hard-excluded (login / token / DELETE)
+            # op has its body dropped by the redaction engine's family rules.
+            with flight_recorder_capture.request_body_values(
+                json if json is not None else data, path
+            ):
+                _fr_start = flight_recorder_capture.span_start()
+                trace_hops = _operation_request.set(True)
+                try:
+                    resp = await _read_capped_json_response(
+                        client,
+                        verb,
+                        path,
+                        params=params,
+                        json=json,
+                        data=data,
+                        headers=headers,
+                        extensions=self._request_extensions(target),
+                        timeout=timeout,
+                    )
+                except httpx.TransportError as exc:
+                    flight_recorder_capture.record_vendor_call_error(
+                        _fr_start, method=_failed_method(exc, verb), exc=exc
+                    )
+                    raise
+                finally:
+                    _operation_request.reset(trace_hops)
+                flight_recorder_capture.record_vendor_call(
+                    _fr_start,
+                    method=resp.request.method,
+                    request_headers=headers,
+                    response=resp,
+                    request_body=json if json is not None else data,
+                    request_content_type=_post_body_content_type(json, data),
+                    response_body=self._trace_response_body(_fr_start, resp),
                 )
-            except httpx.TransportError as exc:
-                flight_recorder_capture.record_vendor_call_error(
-                    _fr_start, method=_failed_method(exc, verb), exc=exc
-                )
-                raise
-            finally:
-                _operation_request.reset(trace_hops)
-            flight_recorder_capture.record_vendor_call(
-                _fr_start,
-                method=resp.request.method,
-                request_headers=headers,
-                response=resp,
-                request_body=json if json is not None else data,
-                request_content_type=_post_body_content_type(json, data),
-                response_body=self._trace_response_body(_fr_start, resp),
-            )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
 

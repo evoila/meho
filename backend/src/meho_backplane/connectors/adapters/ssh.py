@@ -589,6 +589,11 @@ class SshConnector(Connector):
         # Connections that left the pool while a command held them. Each
         # closes when its last command ends.
         self._close_when_free: set[asyncssh.SSHClientConnection] = set()
+        # Connections taken out of the pool to be closed whose close has not
+        # finished. Each is added under ``_pool_lock`` and leaves once its
+        # own close ends (:meth:`_close_taken`), so a sweep that is stopped
+        # part way leaves the rest here for :meth:`aclose`.
+        self._closing: set[asyncssh.SSHClientConnection] = set()
         # Per-target drop counter (#3879), keyed on ``target_cache_key`` so
         # one drop covers every caller's login to the target.
         # ``invalidate_credentials`` raises it; ``_connect`` reads it on
@@ -700,10 +705,11 @@ class SshConnector(Connector):
         # caller left idle.
         async with self._pool_lock:
             idle = self._pop_idle_entries(time.monotonic())
+            self._closing.update(idle)
             t_lock = self._connect_locks.setdefault(cache_key, asyncio.Lock())
             self._lock_users[cache_key] = self._lock_users.get(cache_key, 0) + 1
         try:
-            await _close_all(idle)
+            await self._close_taken(idle)
             async with t_lock:
                 return await self._connect_locked(target, operator, cache_key, generation)
         finally:
@@ -735,8 +741,8 @@ class SshConnector(Connector):
             async with self._pool_lock:
                 popped = self._connections.pop(cache_key, None)
                 self._read_as.pop(cache_key, None)
-            if popped is not None:
-                await _close_all([popped[0]])
+                taken = self._take_to_close([popped] if popped is not None else [])
+            await self._close_taken(taken)
 
         if self._values_are_old(cache_key, generation):
             # The target changed while this call waited for the lock, or
@@ -834,7 +840,8 @@ class SshConnector(Connector):
                     self._connections[key] = (conn, now)
                 if conn in self._close_when_free:
                     self._close_when_free.discard(conn)
-                    await _close_all([conn])
+                    self._closing.add(conn)
+                    await self._close_taken([conn])
 
     def _values_are_old(self, cache_key: PoolKey, generation: int) -> bool:
         """Say whether the target values a call was given are out of date.
@@ -864,9 +871,41 @@ class SshConnector(Connector):
             dropped = [self._connections.pop(key) for key in older]
             for key in older:
                 self._read_as.pop(key, None)
-        held = {conn for conn, _ in dropped if self._in_use.get(conn)}
-        self._close_when_free |= held
-        await _close_all(conn for conn, _ in dropped if conn not in held)
+            taken = self._take_to_close(dropped)
+        await self._close_taken(taken)
+
+    def _take_to_close(
+        self, dropped: Iterable[tuple[asyncssh.SSHClientConnection, float]]
+    ) -> list[asyncssh.SSHClientConnection]:
+        """Sort pool entries that left the pool into close now and close later.
+
+        Call with ``_pool_lock`` held. A connection a command holds goes to
+        ``_close_when_free`` and closes when its last command ends. The
+        others go to ``_closing`` and are returned for
+        :meth:`_close_taken`.
+        """
+        taken: list[asyncssh.SSHClientConnection] = []
+        for conn, _ in dropped:
+            if self._in_use.get(conn):
+                self._close_when_free.add(conn)
+            else:
+                taken.append(conn)
+        self._closing.update(taken)
+        return taken
+
+    async def _close_taken(self, conns: Iterable[asyncssh.SSHClientConnection]) -> None:
+        """Close *conns*, each already in ``_closing``, one after the other.
+
+        Each connection leaves ``_closing`` once its own close ends. When
+        the task is stopped part way, the connection being closed has had
+        ``close()`` already, and the ones not reached stay in ``_closing``,
+        so :meth:`aclose` still closes them.
+        """
+        for conn in conns:
+            try:
+                await _close_all([conn])
+            finally:
+                self._closing.discard(conn)
 
     def _reuse(
         self,
@@ -970,8 +1009,9 @@ class SshConnector(Connector):
         The pool holds one connection per caller, so a target may have
         several. All of them were opened with the old host and secret, and
         all are dropped, so the next command of each caller opens a new one
-        with the current values. Called after a failed login and after a
-        target change. A login that is still running is not waited for: the
+        with the current values. A connection a command holds is not cut
+        off: it closes when that command ends. Called after a failed login
+        and after a target change. A login that is still running is not waited for: the
         drop counter tells :meth:`_connect` to discard its result instead.
         """
         target_key = target_cache_key(target)
@@ -984,16 +1024,19 @@ class SshConnector(Connector):
             for key in [key for key in self._read_as if key[:2] == target_key]:
                 del self._read_as[key]
             self._pool_generations[target_key] = self._pool_generations.get(target_key, 0) + 1
-        await _close_all(conn for conn, _ in dropped)
+            taken = self._take_to_close(dropped)
+        await self._close_taken(taken)
 
     async def aclose(self) -> None:
         """Close all pooled connections. Called by lifespan or cleanup."""
         async with self._pool_lock:
             to_close = [conn for conn, _ in self._connections.values()]
             to_close += self._close_when_free
+            to_close += self._closing
             self._connections.clear()
             self._read_as.clear()
             self._close_when_free.clear()
+            self._closing.clear()
             self._pool_generations.clear()
             self._newest_change.clear()
         await _close_all(to_close)

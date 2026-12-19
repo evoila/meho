@@ -52,6 +52,11 @@ EXEMPT: Final[dict[tuple[str, str], str]] = {
         "commands that hold that connection now. The connection itself sits "
         "in the pool under a tenant-scoped key."
     ),
+    ("adapters/http.py", "HttpConnector._in_use"): (
+        "Keyed on one HTTP client, not on a target: it counts the calls that "
+        "hold that client now. The client itself sits in the pool under a "
+        "tenant-scoped key."
+    ),
     ("pfsense/redaction.py", "_Scan.open_names"): "Made for one scan of one text.",
     ("hetzner_robot/_topology.py", "_Snapshot.nodes"): "Made for one topology read.",
     ("hetzner_robot/_topology.py", "_Snapshot.edges"): "Made for one topology read.",

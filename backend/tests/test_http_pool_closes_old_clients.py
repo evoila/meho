@@ -6,8 +6,9 @@
 A change of a target's TLS trust or URL gives it a new pool key. Before,
 the client built under the old key stayed open for the life of the
 process. Now it is set aside and closes once it has been set aside for
-``_SET_ASIDE_CLOSE_S`` and has no request in flight. A call that still
-holds the old client is never cut off.
+``_SET_ASIDE_CLOSE_S``, no call holds it and it has no request in flight.
+A call that still holds the old client, also one still reading its login
+headers, is never cut off.
 
 The clock of the adapter is replaced, so no test waits. The test with a
 request in flight sends a real request to a local server that holds the
@@ -267,3 +268,139 @@ async def test_aclose_closes_pooled_and_set_aside_clients_past_a_failed_close(
     assert pooled.is_closed
     assert conn._clients == {}
     assert conn._set_aside == []
+
+
+class _SlowLogin(_Connector):
+    """``auth_headers`` waits until the test lets the login end, or fails."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.login_started = asyncio.Event()
+        self.login_done = asyncio.Event()
+        self.login_error: Exception | None = None
+
+    async def auth_headers(self, target: Any, operator: Operator) -> dict[str, str]:
+        self.login_started.set()
+        await self.login_done.wait()
+        if self.login_error is not None:
+            raise self.login_error
+        return {}
+
+
+@pytest.fixture
+async def json_answer() -> AsyncIterator[str]:
+    """A local server that answers every request with a small JSON body."""
+
+    async def handle(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        head = await reader.readuntil(b"\r\n\r\n")
+        for line in head.split(b"\r\n"):
+            if line.lower().startswith(b"content-length:"):
+                await reader.readexactly(int(line.split(b":")[1]))
+        body = b'{"ok": true}'
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+            b"Content-Length: %d\r\n\r\n%s" % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(handle, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    try:
+        yield f"http://127.0.0.1:{port}"
+    finally:
+        server.close()
+        await server.wait_closed()
+
+
+def _real_client(url: str) -> httpx.AsyncClient:
+    return httpx.AsyncClient(base_url=url, transport=httpx.AsyncHTTPTransport())
+
+
+def _operator() -> Operator:
+    return types.SimpleNamespace(sub="alice", tenant_id=_TENANT_A)  # type: ignore[return-value]
+
+
+async def _call(conn: HttpConnector, how: str) -> dict[str, Any]:
+    operator = _operator()
+    if how == "get":
+        return await conn._get_json(_target(verify_tls=True), "/x", operator=operator)
+    return await conn._post_json(_target(verify_tls=True), "/x", operator=operator, json={})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("how", ["get", "post"])
+async def test_set_aside_client_stays_open_while_a_call_waits_for_its_login(
+    clock: _Clock, json_answer: str, how: str
+) -> None:
+    """A login slower than the set-aside time does not get its client closed.
+
+    Before, the old client had no request in flight while the call read its
+    login headers, so it closed, and the send then failed with "the client
+    has been closed".
+    """
+    conn = _SlowLogin()
+    old = _real_client(json_answer)
+    conn._build_http_client = lambda _target: old  # type: ignore[method-assign]
+    call = asyncio.create_task(_call(conn, how))
+    await conn.login_started.wait()
+    del conn._build_http_client
+
+    await conn._http_client(_target(verify_tls=False))
+    clock.now += _LATER
+    await conn._http_client(_target(verify_tls=False))
+    assert not old.is_closed
+    assert conn._in_use == {old: 1}
+
+    conn.login_done.set()
+    assert await call == {"ok": True}
+    assert conn._in_use == {}
+
+    await conn._http_client(_target(verify_tls=False))
+    assert old.is_closed
+    assert conn._set_aside == []
+    await conn.aclose()
+
+
+@pytest.mark.asyncio
+async def test_failed_login_lets_go_of_the_client(clock: _Clock, json_answer: str) -> None:
+    conn = _SlowLogin()
+    old = _real_client(json_answer)
+    conn._build_http_client = lambda _target: old  # type: ignore[method-assign]
+    conn.login_error = ValueError("login refused")
+    conn.login_done.set()
+
+    with pytest.raises(ValueError, match="login refused"):
+        await _call(conn, "post")
+    del conn._build_http_client
+
+    assert conn._in_use == {}
+    await conn._http_client(_target(verify_tls=False))
+    clock.now += _LATER
+    await conn._http_client(_target(verify_tls=False))
+    assert old.is_closed
+    await conn.aclose()
+
+
+@pytest.mark.asyncio
+async def test_held_client_in_one_tenant_does_not_keep_another_tenants_client_open(
+    clock: _Clock, json_answer: str
+) -> None:
+    conn = _SlowLogin()
+    held = _real_client(json_answer)
+    conn._build_http_client = lambda _target: held  # type: ignore[method-assign]
+    call = asyncio.create_task(_call(conn, "get"))
+    await conn.login_started.wait()
+    del conn._build_http_client
+
+    # Same target id in tenant B; its old client is set aside and free.
+    other = await conn._http_client(_target(tenant_id=_TENANT_B))
+    await conn._http_client(_target(tenant_id=_TENANT_B, verify_tls=False))
+    clock.now += _LATER
+    await conn._http_client(_target(tenant_id=_TENANT_B, verify_tls=False))
+
+    assert other.is_closed
+    assert not held.is_closed
+    conn.login_done.set()
+    assert await call == {"ok": True}
+    await conn.aclose()

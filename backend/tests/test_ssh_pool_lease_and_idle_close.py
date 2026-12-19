@@ -517,3 +517,105 @@ async def test_login_is_never_handed_out_closed_when_the_target_changes_during_i
     carol_login.hold.set()
     assert (await carol_call).exit_status == 0
     assert not carol_login.closed
+
+
+@pytest.mark.asyncio
+async def test_target_drop_keeps_a_held_connection_open_until_its_command_ends(
+    harness: _Harness,
+) -> None:
+    """A drop closes an idle login at once and a held one when its command ends.
+
+    Before, the drop closed every connection of the target at once and cut
+    off a command that was still running.
+    """
+    conn = LinuxSshConnector()
+    await _run(conn, _Target(), _person("alice"))
+    await _run(conn, _Target(), _person("bob"))
+    # Same target id and caller name, other tenant: not dropped.
+    await _run(conn, _Target(tenant_id=_TENANT_B), _person("alice", _TENANT_B))
+    held_login, idle_login, tenant_b_login = harness.logins
+    held_login.hold = asyncio.Event()
+    command = asyncio.create_task(_run(conn, _Target(), _person("alice")))
+    await _started(command, held_login, 2)
+
+    await conn.invalidate_credentials(_Target())  # type: ignore[arg-type]
+
+    assert idle_login.closed
+    assert not held_login.closed
+    assert conn._close_when_free == {held_login}
+    assert [key[0] for key in conn._connections] == [str(_TENANT_B)]
+    assert not tenant_b_login.closed
+
+    held_login.hold.set()
+    assert (await command).exit_status == 0
+    assert held_login.closed
+    assert conn._close_when_free == set()
+    assert conn._closing == set()
+    assert conn._in_use == {}
+
+
+async def _closing_first(login: _Login) -> None:
+    """Wait until closing *login* has started; it then waits for ``close_wait``."""
+    for _ in range(1000):
+        if login.closed:
+            return
+        await asyncio.sleep(0.001)
+    raise AssertionError("closing did not start")
+
+
+@pytest.mark.asyncio
+async def test_stopped_idle_sweep_leaves_the_rest_for_aclose(harness: _Harness) -> None:
+    """A login stopped while its sweep closes the first idle login leaks none of the others."""
+    conn = LinuxSshConnector()
+    for sub in ("alice", "bob", "carol"):
+        await _run(conn, _Target(), _person(sub))
+    first, second, third = harness.logins
+    first.close_wait = asyncio.Event()
+
+    harness.now += _LATER
+    sweep = asyncio.create_task(
+        _run(conn, _Target(tenant_id=_TENANT_B), _person("dave", _TENANT_B))
+    )
+    await _closing_first(first)
+    sweep.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await sweep
+
+    assert conn._connections == {}
+    assert not second.closed and not third.closed
+    assert conn._closing == {second, third}
+
+    await conn.aclose()
+
+    assert second.closed and third.closed
+    assert conn._closing == set()
+
+
+@pytest.mark.asyncio
+async def test_stopped_target_drop_leaves_the_rest_for_aclose(harness: _Harness) -> None:
+    conn = LinuxSshConnector()
+    for sub in ("alice", "bob", "carol"):
+        await _run(conn, _Target(), _person(sub))
+    first, second, third = harness.logins
+    first.close_wait = asyncio.Event()
+
+    drop = asyncio.create_task(conn.invalidate_credentials(_Target()))  # type: ignore[arg-type]
+    await _closing_first(first)
+    drop.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await drop
+
+    assert conn._closing == {second, third}
+    await conn.aclose()
+    assert all(login.closed for login in harness.logins)
+    assert conn._closing == set()
+
+
+@pytest.mark.asyncio
+async def test_finished_sweep_leaves_nothing_to_close(harness: _Harness) -> None:
+    conn = LinuxSshConnector()
+    await _run(conn, _Target(), _person("alice"))
+    harness.now += _LATER
+    await _run(conn, _Target(), _person("bob"))
+    assert harness.logins[0].closed
+    assert conn._closing == set()

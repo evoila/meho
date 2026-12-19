@@ -5493,6 +5493,11 @@ Rows of the next release are in this table at once.</p>
 <td>The MEHO pod now reads its settings from the new ConfigMap <code>&lt;release&gt;-settings</code>, a normal object of the Helm release. So <code>helm upgrade --no-hooks</code> now changes the settings too, and <code>helm uninstall</code> deletes it. <code>&lt;release&gt;-config</code> stays as a Helm hook with the same data, for the migration Job.</td>
 <td>None. If your own scripts read or change <code>&lt;release&gt;-config</code> to change the settings of the running pod, change <code>&lt;release&gt;-settings</code> instead.</td>
 </tr>
+<tr>
+<td><strong>v0.51.2</strong></td>
+<td>An imported operation that an older release stored without the catalog's safety rules for its version label no longer runs. A call or preview of a row under a label that belongs to none of the product's catalog versions (for example <code>0.2.0</code> when the catalog has <code>0.1.0</code>) is refused with <code>unknown_version_label</code>. A row stored before v0.50.2 under a label more exact than its catalog version (for example <code>9.0.2</code> for <code>9.0</code>) is refused with <code>rules_not_applied</code>, and so is a row whose stored catalog version is not the one the catalog now gives its label. Nothing is sent and no approval request is made; the rows stay stored.</td>
+<td>For <code>rules_not_applied</code>, import the same API file again under the same label. For <code>unknown_version_label</code>, import the API file under a label that starts with one of the catalog versions the refusal names, switch on its operations, and remove the old import when you no longer need it.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

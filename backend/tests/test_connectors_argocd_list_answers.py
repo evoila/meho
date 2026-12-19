@@ -72,6 +72,12 @@ _ERROR_BODY: dict[str, Any] = {"error": _SECRET, "code": 7, "message": _SECRET}
 #: made-up secret where it can, so the tests also check it stays out of view.
 _BROKEN_FOR_ALL: list[Any] = [
     _ERROR_BODY,
+    {**_ERROR_BODY, "items": []},
+    {"code": 5, "items": None},
+    {"error": "", "items": []},
+    {"message": _SECRET},
+    {"status": "Failure", "reason": _SECRET},
+    {"version": "1.0"},
     {"items": _SECRET},
     {"items": {"name": _SECRET}},
     {"items": [_SECRET]},
@@ -126,9 +132,10 @@ def test_checked_diff_keeps_a_real_diff_answer(payload: dict[str, Any]) -> None:
     assert checked_diff(payload, "argocd.app.diff") is payload
 
 
-@pytest.mark.parametrize("payload", [*_BROKEN_FOR_ALL, {"code": 5}, {"error": "", "items": []}])
+@pytest.mark.parametrize("payload", [*_BROKEN_FOR_ALL, {"code": 5}])
 def test_checked_diff_refuses_a_broken_answer(payload: Any) -> None:
-    """An error field, or items that are not objects, raises with a fixed text."""
+    """An error field, a non-empty object without items, or items that are
+    not objects, raises with a fixed text."""
     with pytest.raises(ArgoCdAnswerError) as caught:
         checked_diff(payload, "argocd.app.diff")
     assert _SECRET not in str(caught.value)
@@ -228,6 +235,9 @@ async def _call(op_id: str, params: dict[str, Any], *, tenant_id: UUID, host: st
 #: A few typical broken answers per op; the checks above cover every shape.
 _DISPATCH_BROKEN: dict[str, Any] = {
     "error-body": _ERROR_BODY,
+    "error-body-with-items": {**_ERROR_BODY, "items": []},
+    "proxy-message": {"message": _SECRET},
+    "proxy-status": {"status": "Failure", "reason": _SECRET},
     "items-text": {"items": _SECRET},
     "item-not-object": {"items": [{"metadata": {"name": "ok"}}, _SECRET]},
     "bare-list": [{"metadata": {"name": _SECRET}}],

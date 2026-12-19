@@ -49,9 +49,15 @@ def checked_list(payload: Any, op_id: str) -> dict[str, Any]:
 
     The answer must be a JSON object that holds ``items``, and ``items``
     must be ``null`` or a list of objects. ``{}`` (an empty body) fails: a
-    real list answer always holds ``items``.
+    real list answer always holds ``items``. A body with a gRPC-gateway error
+    field (``error`` or ``code``) fails too, even when it holds ``items``.
     """
-    if not isinstance(payload, dict) or "items" not in payload or not _items_ok(payload["items"]):
+    if (
+        not isinstance(payload, dict)
+        or "items" not in payload
+        or not _items_ok(payload["items"])
+        or any(key in payload for key in _ERROR_KEYS)
+    ):
         raise ArgoCdAnswerError(
             f"{op_id}: argocd answered with a body that is not a list "
             '(a JSON object with "items": null or a list of objects); the answer is not used'
@@ -62,12 +68,15 @@ def checked_list(payload: Any, op_id: str) -> dict[str, Any]:
 def checked_diff(payload: Any, op_id: str) -> dict[str, Any]:
     """Return *payload* when it is a managed-resources answer, else raise.
 
-    ``{}`` is a real answer (nothing managed). ``items``, when present, must
-    be ``null`` or a list of objects. A body with a gRPC-gateway error field
-    (``error`` or ``code``) is refused.
+    ``{}`` is a real answer (nothing managed). Any other answer must hold
+    ``items``, and ``items`` must be ``null`` or a list of objects: the
+    message has no other field, so ``{"message": ...}`` from a sign-in proxy
+    is refused. A body with a gRPC-gateway error field (``error`` or
+    ``code``) is refused too.
     """
     if (
         not isinstance(payload, dict)
+        or (payload and "items" not in payload)
         or any(key in payload for key in _ERROR_KEYS)
         or not _items_ok(payload.get("items"))
     ):

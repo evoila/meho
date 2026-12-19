@@ -196,11 +196,15 @@ as repeated query pairs (the gRPC-gateway repeated-field shape).
   object that holds `items`, with `items` set to `null` or a list of objects.
   Argo CD always sends `items` on a list (the Go type has no `omitempty`), and
   `null` means none. `{}`, an empty body, and a gRPC-gateway error body
-  (`{"error", "code", "message"}`) passed with a 200 status all fail.
-- `app.diff` needs a JSON object with no `error` or `code` field, and items
-  that are objects. `{}` is a real answer here: the managed-resources message
-  leaves out `items` when nothing is managed. The shared reader turns an empty
-  body into `{}` too, so an empty body reads as "nothing managed".
+  (`{"error", "code", "message"}`) passed with a 200 status all fail, also
+  when the error body holds `items`.
+- `app.diff` needs `{}` or a JSON object that holds `items`, with `items` set
+  to `null` or a list of objects, and no `error` or `code` field. `{}` is a
+  real answer here: the managed-resources message leaves out `items` when
+  nothing is managed. Any other object without `items`, such as
+  `{"message": "login required"}` from a sign-in proxy, fails. The shared
+  reader turns an empty body into `{}` too, so an empty body reads as
+  "nothing managed".
 
 The error text is fixed: the op id and the expected shape. It never holds the
 answer body.

@@ -49,9 +49,12 @@ from meho_backplane.db.models import ApprovalRequest, TenantPolicy
 from meho_backplane.operations import dispatch
 from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
+    ResumeRequester,
+    _with_caller_kind,
     approve_request,
     resume_dispatch_after_approval,
 )
+from meho_backplane.operations.approval_rerun import rerun_failed_request
 from meho_backplane.operations.composite import DispatchChild, run_governed_subop
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.document import document_of, parse_policy_file
@@ -69,7 +72,7 @@ _CONNECTOR = h.CONNECTOR_ID
 _AGENT = "agent:two-rules-helper"
 _PERSON = "person-two-rules-4"
 _APPROVER = "admin-two-rules-7"
-_OTHER_TENANT = UUID("00000000-0000-0000-0000-00000000b128")
+_OTHER_TENANT = UUID("00000000-0000-0000-0000-00000000a002")
 _STARTER_KEY = "starter_caller_kind"
 
 #: The facts of a ``caution`` change that declares all nine, so the agent rules count.
@@ -99,6 +102,8 @@ _TOKENS_RUN = (
 
 #: Every step and direct call that ran, in order.
 ran: list[str] = []
+#: Holds ``True`` while the multi-step operation fails before its first step.
+down: list[bool] = []
 
 
 async def two_steps(
@@ -106,6 +111,8 @@ async def two_steps(
 ) -> Any:
     """Each op id of ``params["steps"]`` through the step gate, as a ``caution`` step."""
     del dispatch_child
+    if down:
+        raise ConnectionRefusedError("the made-up product is down")
     for op_id in params["steps"]:
 
         async def _send(op_id: str = op_id) -> dict[str, Any]:
@@ -136,8 +143,10 @@ async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def _state(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     ran.clear()
+    down.clear()
     yield from c.reset(monkeypatch)
     ran.clear()
+    down.clear()
 
 
 @pytest.fixture
@@ -265,6 +274,24 @@ async def test_a_step_not_on_the_card_waits_after_the_approval_of_a_token_starte
     assert own.proposed_effect[_STARTER_KEY] == "personal_agent"
 
 
+async def test_a_step_not_on_the_card_waits_in_the_rerun_of_a_token_started_run(
+    ops: None,
+) -> None:
+    await _store_policy(_AGENTS_RUN)
+    starter = _person(web=False)
+    request_id = await _waiting_run(starter)
+    down.append(True)
+    failed = await _approve_and_go_on(request_id)
+    down.clear()
+    assert failed.status == "error", failed
+    assert ran == []
+
+    outcome = await rerun_failed_request(operator=starter, request_id=request_id)
+
+    assert outcome.result.status == "awaiting_approval", outcome.result.error
+    assert ran == [_LISTED]
+
+
 async def test_a_hosted_run_a_person_started_in_the_console_runs_what_the_agent_may_run(
     ops: None,
 ) -> None:
@@ -326,6 +353,21 @@ async def test_a_request_with_no_readable_record_of_the_starter_asks_both_rules_
 
     assert result.status == "awaiting_approval", result.error
     assert ran == [_LISTED]
+
+
+@pytest.mark.parametrize("handed_in", ["person", "personal_agent", "service_agent"])
+async def test_a_card_handed_in_with_a_kind_of_session_keeps_only_meho_s_own(
+    handed_in: str,
+) -> None:
+    """A run that no person started stores no starter kind, whatever the card brought."""
+    card = {"caller_kind": handed_in, _STARTER_KEY: handed_in, "op_id": _LISTED}
+    agent = h.operator(sub=_AGENT, principal_kind=PrincipalKind.AGENT)
+
+    stored = _with_caller_kind(card, agent, None)
+    again = _with_caller_kind(card, _approver(), ResumeRequester(_PERSON, _AGENT, None))
+
+    assert stored == {"op_id": _LISTED, "caller_kind": "service_agent"}
+    assert again == {"op_id": _LISTED}
 
 
 async def test_a_person_of_another_tenant_finds_no_request_to_approve(ops: None) -> None:

@@ -381,7 +381,7 @@ def _rebuilt_asker(requester: _Requester) -> Operator | None:
         return None
     kind = requester.caller_kind
     if (
-        requester.act is not None
+        bool(requester.act)
         and rebuilt.principal_kind is PrincipalKind.USER
         and requester.starter_kind in ("person", "personal_agent")
     ):

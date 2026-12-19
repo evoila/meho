@@ -4617,6 +4617,9 @@ def _with_caller_kind(
     person's own kind of session (the web console or a token) is kept apart
     under :data:`STARTER_KIND_KEY`, so that run is judged by both rules again.
     """
+    # Only MEHO's own record counts: a card handed in keeps neither key.
+    own_keys = (CALLER_KIND_KEY, STARTER_KIND_KEY)
+    proposed_effect = {k: v for k, v in proposed_effect.items() if k not in own_keys}
     if not caller_record_on():
         return proposed_effect
     if requester is not None:

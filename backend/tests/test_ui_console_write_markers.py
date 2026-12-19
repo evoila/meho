@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""A console write checks every tenant marker, the known browser origin headers, and logs no path."""
+"""A console write checks every tenant marker and the browser origin, and logs no path."""
 
 from __future__ import annotations
 

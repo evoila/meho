@@ -33,7 +33,7 @@ the engine then redacts the full match span (group 0). Patterns capture
 the *value* shape, not the surrounding context, except for
 ``authorization_header`` where the redacted span is the whole
 ``Authorization: ...`` line because the header name itself is the
-operator-facing signal. Five named patterns, ``bind_key_secret``,
+operator-facing signal. Six named patterns, ``api_key``, ``bind_key_secret``,
 ``url_secret``, ``pem_private_key``, ``pem_private_key_tail`` and
 ``command_line_secret``, are not a regex: each is a :class:`SecretFinder`.
 ``bind_key_secret`` (see :mod:`.bind_secret`)
@@ -222,7 +222,7 @@ _API_KEY = re.compile(
     r"|client[_-]?secret"
     r"|token"
     r")"
-    r"\s*[=:]\s*['\"]?"
+    r"(?P<sep>\s*[=:]\s*)(?P<quote>['\"]?)"
     + _NOT_A_PLACEHOLDER
     + _NOT_A_MASK
     + _VALUE_CHARS
@@ -233,6 +233,68 @@ _API_KEY = re.compile(
     + _LINE_LABEL_SECRET,
     re.IGNORECASE,
 )
+
+#: The text in front of a label that is the key of its line: an indent,
+#: a list dash, comment marks, ``export``, an opening quote and the first
+#: words of a longer key (``DB_`` of ``DB_PASSWORD``).
+_LINE_KEY_START: Final = re.compile(
+    r"[ \t]*+(?:-[ \t]++)?(?:[#;][ \t]*+)*+(?:export[ \t]++)?['\"]?"
+    r"(?:[A-Za-z0-9_][A-Za-z0-9_.\-]*+)?",
+    re.IGNORECASE,
+)
+
+#: A line break.
+_LINE_BREAK: Final = re.compile(r"[\r\n]")
+
+
+class _LabelledSecret:
+    """Rule ``api_key``: a secret-like label, ``=`` or ``:``, and its value.
+
+    The value ends at white space or a quote, with two wider cases:
+
+    * When the label is the key of its line and a ``:`` or a space stands
+      between it and the value (a YAML field, an INI setting), the rest of
+      the line is the value. So ``password: longishvalue123 4567 tail`` is
+      hidden whole, not only up to its first space.
+    * A value in quotes runs to its closing quote on the same line, or to
+      the end of the line when the quote is not closed.
+
+    ``KEY=value`` with no space keeps the one-word value of a shell, so the
+    command words after it stay readable (``PGPASSWORD=... pg_dump app``),
+    and so does the label later in a sentence.
+    """
+
+    def secret_spans(self, text: str) -> list[tuple[int, int]]:
+        """Return the span of each labelled value, widened as the class says."""
+        spans: list[tuple[int, int]] = []
+        # The start of the line at *searched*; each part of the text is
+        # searched for a line break once.
+        line_start = searched = 0
+        for match in _API_KEY.finditer(text):
+            start, end = match.span()
+            if start < searched:
+                continue
+            line_start = _line_start(text, line_start, searched, start)
+            sep, quote = match["sep"], match["quote"]
+            if sep is not None and (sep != "=" or quote):
+                line_end = _LINE_BREAK.search(text, end)
+                stop = line_end.start() if line_end else len(text)
+                if sep != "=" and _LINE_KEY_START.fullmatch(text, line_start, start):
+                    end = stop
+                elif quote:
+                    closing = text.find(quote, match.end("quote"), stop)
+                    end = max(end, closing + 1) if closing != -1 else stop
+            spans.append((start, end))
+            line_start, searched = _line_start(text, line_start, start, end), end
+        return spans
+
+
+def _line_start(text: str, line_start: int, start: int, end: int) -> int:
+    """The start of the line at *end*, when *line_start* is the one at *start*."""
+    return max(line_start, text.rfind("\n", start, end) + 1, text.rfind("\r", start, end) + 1)
+
+
+_LABELLED_SECRET = _LabelledSecret()
 
 # Vendor access tokens with a clear prefix. The prefix says what the text
 # is, so the token is hidden alone and inside a sentence, with no label in
@@ -501,7 +563,7 @@ NAMED_PATTERNS: Final[dict[str, re.Pattern[str] | SecretFinder]] = {
     "authorization_header": _AUTHORIZATION_HEADER,
     "bearer_token": _BEARER_TOKEN,
     "jwt": _JWT,
-    "api_key": _API_KEY,
+    "api_key": _LABELLED_SECRET,
     "vendor_token": _VENDOR_TOKEN,
     "command_line_secret": COMMAND_SECRET,
     "kubeconfig": _KUBECONFIG,
@@ -542,7 +604,9 @@ def get_pattern(name: str) -> re.Pattern[str] | SecretFinder:
 def secret_spans(pattern: re.Pattern[str] | SecretFinder, text: str) -> list[tuple[int, int]]:
     """Return the spans *pattern* finds in *text*, left to right, never overlapping.
 
-    A regex reports its whole matches. A :class:`SecretFinder`
+    A regex reports its whole matches. ``api_key`` reports its whole
+    matches too, each to the end of its line when the label is the key of
+    the line. A :class:`SecretFinder`
     (``bind_key_secret``, ``url_secret``, ``pem_private_key``,
     ``pem_private_key_tail``, ``command_line_secret``) reports only the
     secret part, so the text around it stays readable.

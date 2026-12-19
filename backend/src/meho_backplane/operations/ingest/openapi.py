@@ -412,10 +412,10 @@ _MAX_SPEC_JSON_DEPTH = 128
 #: the input (an optional last lone backslash included), so every ``"`` starts
 #: a match and the scan stays linear: an open string never makes the regex
 #: start over at each later quote.
-_JSON_STRING_RE = re.compile(rb'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?\Z)', re.DOTALL)
-#: Every byte but ``[]{}``: deleted so only the brackets are left to count.
-_NOT_JSON_BRACKET = bytes(b for b in range(256) if b not in b"[]{}")
-_JSON_BRACKET_STEP = {ord("["): 1, ord("{"): 1, ord("]"): -1, ord("}"): -1}
+_JSON_STRING_RE = re.compile(r'"[^"\\]*+(?:\\.[^"\\]*+)*+(?:"|\\?\Z)', re.DOTALL)
+#: Every run of characters but ``[]{}``: removed so only the brackets are left to count.
+_NOT_JSON_BRACKET_RE = re.compile(r"[^\[\]{}]++")
+_JSON_BRACKET_STEP = {"[": 1, "{": 1, "]": -1, "}": -1}
 
 #: Cap on the expanded node count of a YAML spec, per byte of input. YAML
 #: anchors and aliases let a small file stand for a document with many
@@ -1193,12 +1193,20 @@ def _decode_spec(content: bytes) -> dict[str, Any]:
         json.JSONDecodeError: Malformed JSON.
     """
     fmt = detect_spec_format(content)
-    if fmt == "json" and _json_nested_too_deep(content):
-        raise InvalidSpecError(
-            f"OpenAPI document is nested too deep to read (over {_MAX_SPEC_JSON_DEPTH} levels)"
-        )
     try:
-        parsed: Any = json.loads(content) if fmt == "json" else _load_yaml_spec(content)
+        if fmt == "json":
+            # Decode the way ``json.loads`` decodes bytes (UTF-8, -16 or -32,
+            # with or without a BOM), so the depth check reads the same text
+            # the parser reads: a raw byte scan miscounts quotes in UTF-16/32.
+            text = content.decode(json.detect_encoding(content), "surrogatepass")
+            if _json_nested_too_deep(text):
+                raise InvalidSpecError(
+                    "OpenAPI document is nested too deep to read "
+                    f"(over {_MAX_SPEC_JSON_DEPTH} levels)"
+                )
+            parsed: Any = json.loads(text)
+        else:
+            parsed = _load_yaml_spec(content)
     except RecursionError as exc:
         raise InvalidSpecError("OpenAPI document is nested too deep to read") from exc
     except (json.JSONDecodeError, InvalidSpecError):
@@ -1212,13 +1220,13 @@ def _decode_spec(content: bytes) -> dict[str, Any]:
     return parsed
 
 
-def _json_nested_too_deep(content: bytes) -> bool:
-    """Return whether JSON *content* nests deeper than :data:`_MAX_SPEC_JSON_DEPTH`.
+def _json_nested_too_deep(text: str) -> bool:
+    """Return whether JSON *text* nests deeper than :data:`_MAX_SPEC_JSON_DEPTH`.
 
     Brackets inside strings do not count. Runs before ``json.loads`` so
     the parser never goes deep enough to run out of stack.
     """
-    brackets = _JSON_STRING_RE.sub(b"", content).translate(None, _NOT_JSON_BRACKET)
+    brackets = _NOT_JSON_BRACKET_RE.sub("", _JSON_STRING_RE.sub("", text))
     steps = map(_JSON_BRACKET_STEP.__getitem__, brackets)
     return any(depth > _MAX_SPEC_JSON_DEPTH for depth in accumulate(steps))
 

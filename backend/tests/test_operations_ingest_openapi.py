@@ -2758,11 +2758,42 @@ def test_json_string_left_open_is_one_match_to_the_end(tail: bytes) -> None:
     seconds, a 20 MiB spec would take hours.
     """
     content = b'{"' + b'\\"' * 50_000 + tail
-    match = _JSON_STRING_RE.search(content)
+    match = _JSON_STRING_RE.search(content.decode())
     assert match is not None
     assert match.span() == (1, len(content))
     with pytest.raises(json.JSONDecodeError):
         _decode_spec(content)
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-32-le"])
+def test_json_spec_too_deep_in_utf16_or_utf32_is_refused(
+    encoding: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """UTF-16 and UTF-32 specs without a BOM (read as JSON) get the same depth check.
+
+    U+2200 is the bytes ``00 22`` in UTF-16-LE: a byte scan takes the
+    ``22`` for a quote, thinks the brackets after it sit in a string, and
+    lets the spec through to ``json.loads``.
+    """
+    monkeypatch.setattr(json, "loads", _json_loads_must_not_run)
+    deep = "[" * (_MAX_SPEC_JSON_DEPTH + 1) + "]" * (_MAX_SPEC_JSON_DEPTH + 1)
+    text = '{"openapi": "3.0.3", "x": "\u2200", "y": ' + deep + "}"
+    with pytest.raises(InvalidSpecError, match="nested too deep"):
+        _decode_spec(text.encode(encoding))
+
+
+@pytest.mark.parametrize("encoding", ["utf-16-le", "utf-32-le"])
+def test_shallow_json_spec_in_utf16_or_utf32_is_read(encoding: str) -> None:
+    """A normal spec in UTF-16 or UTF-32 still reads, escaped quotes and all."""
+    value = 'say "[[[" \u2200'
+    spec = _decode_spec(json.dumps({"openapi": "3.0.3", "x": value}).encode(encoding))
+    assert spec["x"] == value
+
+
+def test_json_spec_that_is_not_valid_utf8_is_refused_as_invalid() -> None:
+    """Bytes that do not decode are refused as an invalid spec, not a crash."""
+    with pytest.raises(InvalidSpecError, match="cannot be read"):
+        _decode_spec(b'{"openapi": "\xff"}')
 
 
 def test_json_spec_with_more_closing_brackets_keeps_the_decode_error() -> None:

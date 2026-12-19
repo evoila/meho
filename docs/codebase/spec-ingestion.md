@@ -3939,7 +3939,10 @@ activity:
 
    A JSON spec nested more than 128 levels deep (`_MAX_SPEC_JSON_DEPTH`)
    is refused as "nested too deep" before `json.loads` runs
-   (`_json_nested_too_deep`). Brackets inside strings do not count. On
+   (`_json_nested_too_deep`). Brackets inside strings do not count. The
+   check reads the text `json.loads` reads: the bytes are decoded first
+   (UTF-8, UTF-16 or UTF-32), so a UTF-16 byte that looks like a quote
+   cannot hide brackets. On
    Python 3.14 the JSON parser stops deep nesting only when the real
    call stack runs out, so without the cap the same file was refused on
    one machine and read on another. Real specs nest about 20 levels deep.

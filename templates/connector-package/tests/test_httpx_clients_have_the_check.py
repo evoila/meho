@@ -354,6 +354,20 @@ def _on_event_hooks(node: ast.AST) -> bool:
     return False
 
 
+def _leaves(target: ast.AST) -> list[ast.AST]:
+    """Each name a target writes, through ``a, b = ...``, ``[a, b] = ...`` and ``*a``."""
+    if isinstance(target, ast.Tuple | ast.List):
+        return [leaf for element in target.elts for leaf in _leaves(element)]
+    if isinstance(target, ast.Starred):
+        return _leaves(target.value)
+    return [target]
+
+
+def _writes_event_hooks(targets: list[ast.AST]) -> bool:
+    """True when one of *targets*, or a part of one, is ``x.event_hooks``."""
+    return any(_on_event_hooks(leaf) for target in targets for leaf in _leaves(target))
+
+
 def _names_the_check(value: ast.AST, package: _Package, module: str) -> bool:
     """True when *value* is a list or tuple literal that holds ``kit.check_before_send``."""
     return isinstance(value, ast.List | ast.Tuple) and any(
@@ -368,6 +382,8 @@ def _keeps_the_check(value: ast.AST, package: _Package, module: str) -> bool:
         if len(keys) != len(value.keys):
             return False
         pairs = [(_fixed_text(key), item) for key, item in zip(keys, value.values, strict=True)]
+        if any(name is None for name, _ in pairs):
+            return False
     elif (
         isinstance(value, ast.Call)
         and isinstance(value.func, ast.Name)
@@ -388,18 +404,21 @@ def _hook_writes(tree: ast.Module, package: _Package, module: str) -> set[int]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
             targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            whole = [t for t in targets if isinstance(t, ast.Attribute) and _on_event_hooks(t)]
+            whole = [t for t in targets if isinstance(t, ast.Attribute) and t.attr == "event_hooks"]
             kept = whole == targets and _keeps_the_check(node.value, package, module)
-            if not kept and any(_on_event_hooks(target) for target in targets):
+            if not kept and _writes_event_hooks(targets):
                 lines.add(node.lineno)
         elif isinstance(node, ast.AugAssign | ast.For | ast.AsyncFor):
-            if _on_event_hooks(node.target):
+            if _writes_event_hooks([node.target]):
                 lines.add(node.lineno)
+        elif isinstance(node, ast.comprehension):
+            if _writes_event_hooks([node.target]):
+                lines.add(node.target.lineno)
         elif isinstance(node, ast.Delete):
-            if any(_on_event_hooks(target) for target in node.targets):
+            if _writes_event_hooks(node.targets):
                 lines.add(node.lineno)
         elif isinstance(node, ast.withitem):
-            if node.optional_vars is not None and _on_event_hooks(node.optional_vars):
+            if node.optional_vars is not None and _writes_event_hooks([node.optional_vars]):
                 lines.add(node.optional_vars.lineno)
         elif (
             isinstance(node, ast.Call)
@@ -826,6 +845,21 @@ def test_a_write_to_event_hooks_is_found() -> None:
         "remove from a list": 'c.event_hooks["request"].remove(kit.check_before_send)\n',
         "on a longer name": 'self.client.event_hooks = {"response": [log]}\n',
         "for loop": "for c.event_hooks in options: ...\n",
+        "key from a name": 'c.event_hooks = {"request": [kit.check_before_send], k: []}\n',
+        "key worked out": 'c.event_hooks = {"request": [kit.check_before_send], "re" + s: []}\n',
+        "unpacking": "a, c.event_hooks = 1, {}\n",
+        "unpacking a list": "[a, c.event_hooks] = 1, {}\n",
+        "starred": "a, *c.event_hooks = 1, {}\n",
+        "nested unpacking": "a, (b, c.event_hooks) = 1, (2, {})\n",
+        "kept dict in unpacking": 'c.event_hooks, a = {"request": [kit.check_before_send]}, 1\n',
+        "annotated item": 'c.event_hooks["request"]: list = []\n',
+        "del in a tuple": "del (a, c.event_hooks)\n",
+        "for unpacking": "for a, c.event_hooks in options: ...\n",
+        "with unpacking": "with ctx() as (a, c.event_hooks): ...\n",
+        "list comprehension": "[None for c.event_hooks in [{}]]\n",
+        "set comprehension": "{a for a, c.event_hooks in options}\n",
+        "generator": "any(1 for c.event_hooks in options)\n",
+        "sub-attribute": 'c.event_hooks.x = {"request": [kit.check_before_send]}\n',
     }
     for case, line in cases.items():
         source = _IMPORTS + line

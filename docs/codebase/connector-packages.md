@@ -924,6 +924,13 @@ adapter), and the name the certificate must match (`tls_server_name`, else
 the host). `HttpConnector` does not call it yet: it still honours
 `verify_tls=false` and `extras.scheme=http` for the targets that use them.
 
+From kit 1.20 the kit has `follow_no_redirect` (`connectors/adapters/http.py`).
+A request sent inside it on the client of `HttpConnector` follows no
+redirect: MEHO sends exactly one request and gives back the 3xx answer
+without its body. A per-call `follow_redirects=False` on that client runs
+the same block; a per-call `True` stays ignored. A read that uses a query to
+keep secret fields out of the answer must use it.
+
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,
 `trace_response_body`, `_get_json`, `_post_json`), `PreviewContext`

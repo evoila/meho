@@ -121,7 +121,6 @@ async def run_remote_bash_with_sudo(
             "sudo_password must be a single line: newline / carriage-return / NUL "
             "characters would smuggle additional bash commands onto stdin"
         )
-    conn = await connector._connect(target, operator)
     script_bytes = script.encode("utf-8")
     cmd = build_sudo_bash_remote_cmd(len(script_bytes))
     # Script bytes first, password last, EOF immediately after (the #697
@@ -129,10 +128,13 @@ async def run_remote_bash_with_sudo(
     # via unbuffered read(2), so sudo's buffered stdin sees only the
     # password line and cannot prefetch-and-swallow script bytes.
     stdin_payload = f"{script}{sudo_password}\n"
-    result = await asyncio.wait_for(
-        run_capped(conn, cmd, target_name=getattr(target, "name", "?"), stdin=stdin_payload),
-        timeout=timeout,
-    )
+    # The lease keeps the connection open for a long command (an upgrade, a
+    # snapshot): another login does not close it as idle.
+    async with connector._lease_connection(target, operator) as conn:
+        result = await asyncio.wait_for(
+            run_capped(conn, cmd, target_name=getattr(target, "name", "?"), stdin=stdin_payload),
+            timeout=timeout,
+        )
     # Logging discipline: only lengths + exit code. Neither the script nor
     # the password (nor any token the script rotates) is bound into the event.
     _log.info(

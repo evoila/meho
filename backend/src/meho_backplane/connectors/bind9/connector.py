@@ -425,7 +425,6 @@ class Bind9Connector(SshConnector):
                 "sudo_password must be a single line: newline / carriage-return / NUL "
                 "characters would smuggle additional bash commands onto stdin"
             )
-        conn = await self._connect(target, operator)
         # New wire shape (#697 fix): script bytes first, password
         # last, EOF immediately after. ``head -c <N>`` on the remote
         # reads exactly the script's byte count via unbuffered
@@ -435,10 +434,15 @@ class Bind9Connector(SshConnector):
         script_bytes = script.encode("utf-8")
         cmd = _build_sudo_bash_remote_cmd(len(script_bytes))
         stdin_payload = f"{script}{sudo_password}\n"
-        result = await asyncio.wait_for(
-            run_capped(conn, cmd, target_name=getattr(target, "name", "?"), stdin=stdin_payload),
-            timeout=timeout,
-        )
+        # The lease keeps the connection open for a long command (an upgrade, a
+        # snapshot): another login does not close it as idle.
+        async with self._lease_connection(target, operator) as conn:
+            result = await asyncio.wait_for(
+                run_capped(
+                    conn, cmd, target_name=getattr(target, "name", "?"), stdin=stdin_payload
+                ),
+                timeout=timeout,
+            )
         # Structured-logging discipline: cmd_len records the rendered
         # remote command's length (which varies only by the digit
         # count of len(script_bytes) — a coarser size signal than

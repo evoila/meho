@@ -26,7 +26,11 @@ alone would collide two same-named targets in different tenants — target
 names are unique only per ``(tenant_id, name)`` — and since each pooled
 client is host-bound via ``base_url``, the collision would route one
 tenant's request to the other tenant's host and leak credentials across
-the tenant boundary (evoila/meho#1682).
+the tenant boundary (evoila/meho#1682). A target keeps one client in use:
+when a change of the target gives it a new pool key (below), the client
+built under the old key is set aside and never handed out again. It closes
+once it has been set aside for ``_SET_ASIDE_CLOSE_S`` and has no request in
+flight, so a call that still holds it is never cut off.
 
 **Cert-bundle / TLS-trust support:** httpx honours ``SSL_CERT_FILE``
 natively. The per-target TLS trust has three states, in precedence order:
@@ -93,6 +97,7 @@ import functools
 import hashlib
 import os
 import ssl
+import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from typing import Any, ClassVar, cast
 
@@ -194,6 +199,11 @@ class ResponseTooLargeError(Exception):
 type Target = Any
 
 _IDEMPOTENT_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
+
+# How long a client set aside after a target change stays open at least.
+# A call that fetched the client just before the change may still be
+# reading its login headers before it sends.
+_SET_ASIDE_CLOSE_S = 300.0
 
 
 def _build_insecure_ssl_context() -> ssl.SSLContext:
@@ -1270,6 +1280,32 @@ def _as_login(method: Callable[..., Awaitable[dict[str, str]]]) -> Any:
     return auth_headers
 
 
+def _has_request_in_flight(client: httpx.AsyncClient) -> bool:
+    """Say whether *client* may have a request that is not finished.
+
+    The connection pool of the client's transport lists each request from
+    its send until its answer is closed. A client whose transport has no
+    such pool (a test double, for example) counts as busy, so it is never
+    closed under a caller.
+    """
+    pool = getattr(getattr(client, "_transport", None), "_pool", None)
+    requests = getattr(pool, "_requests", None)
+    return not isinstance(requests, list) or bool(requests)
+
+
+def _may_close_set_aside(client: httpx.AsyncClient, since: float, now: float) -> bool:
+    """Say whether a client set aside at *since* may close at *now*."""
+    return now - since >= _SET_ASIDE_CLOSE_S and not _has_request_in_flight(client)
+
+
+async def _close_quietly(client: httpx.AsyncClient) -> None:
+    """Close *client*; a failed close is logged, so the next client still closes."""
+    try:
+        await client.aclose()
+    except Exception as exc:
+        logger.warning("http_client_close_failed", error=type(exc).__name__)
+
+
 class HttpConnector(Connector):
     """Abstract HTTP-API connector with retry/timeout/cert-bundle support.
 
@@ -1322,6 +1358,10 @@ class HttpConnector(Connector):
         # port, evoila/meho#2873) from being served the stale client built
         # under the old material.
         self._clients: dict[tuple[str, ...], httpx.AsyncClient] = {}
+        # Clients set aside after a target change, with the time they were
+        # set aside. None is handed out again; :meth:`_http_client` closes
+        # each one when it may (see :func:`_may_close_set_aside`).
+        self._set_aside: list[tuple[httpx.AsyncClient, float]] = []
         self._lock = asyncio.Lock()
 
     def extra_cache_dimensions(self, target: Target) -> tuple[object, ...]:
@@ -1418,9 +1458,24 @@ class HttpConnector(Connector):
             raise SsrfBlockedError(str(exc), refusal=exc) from exc
         cache_key = self._client_cache_key(target)
         async with self._lock:
-            if cache_key not in self._clients:
-                self._clients[cache_key] = self._build_http_client(target)
-            return self._clients[cache_key]
+            now = time.monotonic()
+            client = self._clients.get(cache_key)
+            if client is None:
+                # Built before anything leaves the pool: a build that fails
+                # (a bad CA pin, for example) changes nothing.
+                client = self._clients[cache_key] = self._build_http_client(target)
+                # A new key for a known target means its TLS trust or URL
+                # changed. The client built under the old values is set
+                # aside, not closed: a call may still be using it.
+                for key in [k for k in self._clients if k[:2] == cache_key[:2] and k != cache_key]:
+                    self._set_aside.append((self._clients.pop(key), now))
+            closing = [
+                old for old, since in self._set_aside if _may_close_set_aside(old, since, now)
+            ]
+            self._set_aside = [entry for entry in self._set_aside if entry[0] not in closing]
+        for old in closing:
+            await _close_quietly(old)
+        return client
 
     def _build_http_client(self, target: Target) -> httpx.AsyncClient:
         """Construct a new pinned-transport client for *target* (no SSRF pre-check).
@@ -1922,8 +1977,10 @@ class HttpConnector(Connector):
         return resp
 
     async def aclose(self) -> None:
-        """Close all pooled clients. Called by lifespan or per-target cleanup."""
+        """Close all pooled and set-aside clients. Called by lifespan or per-target cleanup."""
         async with self._lock:
-            for client in self._clients.values():
-                await client.aclose()
+            clients = [*self._clients.values(), *(old for old, _ in self._set_aside)]
             self._clients.clear()
+            self._set_aside.clear()
+            for client in clients:
+                await _close_quietly(client)

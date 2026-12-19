@@ -111,7 +111,8 @@ async def test_parts_that_do_not_fit_are_named_with_the_read_that_returns_them()
     assert reduced["parts_not_inline"] == ["inputs"]
     assert '"path": "/<name>"' in reduced["parts_note"]
     assert reduced["assumptions"] == payload["assumptions"]
-    assert reduced["parts_note"] in handle.fetch_more.drill_in.rationale
+    # The note stays in the summary; the answer-ready line does not repeat it.
+    assert reduced["parts_note"] not in handle.fetch_more.drill_in.rationale
     assert await _path_read(store, handle.handle_id, "/inputs") == payload["inputs"]
 
 
@@ -154,7 +155,8 @@ async def test_parts_too_large_for_the_store_keep_the_rows_and_say_they_cannot_b
     assert handle.fetch_more.drill_in.available is True
     assert "omissions" in reduced["parts_not_inline"]
     assert "cannot be read" in reduced["parts_note"]
-    assert reduced["parts_note"] in handle.fetch_more.drill_in.rationale
+    # The note stays in the summary; the answer-ready line does not repeat it.
+    assert reduced["parts_note"] not in handle.fetch_more.drill_in.rationale
     window = await store.fetch_window(
         tenant_id=_TENANT, operator_sub=_SUB, handle_id=handle.handle_id, offset=0, limit=100
     )
@@ -261,7 +263,8 @@ async def test_a_moved_out_value_still_leaves_the_parts_named_when_they_do_not_f
     assert "report" not in reduced
     assert reduced["omitted_scalar_count"] == 1
     assert reduced["parts_not_inline"] == ["inputs"]
-    assert reduced["parts_note"] in handle.fetch_more.drill_in.rationale
+    # The note stays in the summary; the answer-ready line does not repeat it.
+    assert reduced["parts_note"] not in handle.fetch_more.drill_in.rationale
     assert await _path_read(store, handle.handle_id, "/report") == payload["report"]
     assert await _path_read(store, handle.handle_id, "/inputs") == payload["inputs"]
 
@@ -331,7 +334,8 @@ async def test_a_digest_list_moves_out_and_is_named_when_it_fills_the_summary() 
     assert "omitted_scalar_count" not in reduced
     assert reduced["milestones"] == payload["milestones"]
     assert reduced["parts_not_inline"] == ["failed"]
-    assert reduced["parts_note"] in handle.fetch_more.drill_in.rationale
+    # The note stays in the summary; the answer-ready line does not repeat it.
+    assert reduced["parts_note"] not in handle.fetch_more.drill_in.rationale
     assert await _path_read(store, handle.handle_id, "/failed") == [rows[59]]
     assert await _path_read(store, handle.handle_id, "/milestones") == payload["milestones"]
 

@@ -4,8 +4,7 @@
 """Answer-ready reduced replies: a short table, value counts and one read-more line.
 
 The JSONFlux reducer stores a large list and returns a summary plus a
-handle. With the ``JSONFLUX_ANSWER_READY`` setting on (it is off by
-default), the summary also gets:
+handle. The summary also gets (not for a credential-class op):
 
 * ``items`` -- every row, cut to 1 to 3 short columns, when that table fits
   in about 3 KB (:data:`ITEMS_BYTE_BUDGET`);

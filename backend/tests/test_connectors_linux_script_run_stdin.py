@@ -10,7 +10,8 @@ value) goes to the host on stdin, with and without sudo. These tests pin:
   also not as base64;
 * with sudo, the remote command holds no value either;
 * the script still sees each value: the wrapper runs under a local
-  ``bash -s`` and the script prints the values it got.
+  ``bash -s`` and the script prints the values it got (a ``secret_env``
+  value comes back hidden).
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from meho_backplane.connectors.linux import LinuxSshConnector
-from meho_backplane.connectors.linux.ops_write import linux_script_run
+from meho_backplane.connectors.linux.ops_write import SECRET_ENV_HIDDEN, linux_script_run
 from meho_backplane.settings import get_settings
 
 # Synthetic values. Shaped to stay clear of the suite's secret-pattern list.
@@ -177,4 +178,6 @@ async def test_the_script_still_sees_every_value() -> None:
     )
 
     assert result["exit_code"] == 0, sent.get("stderr")
-    assert result["stdout"] == [f"{_ENV_VALUE}|{_SECRET_ENV_VALUE}|{_ARG_VALUE}"]
+    # The script printed the secret_env value byte for byte, so the answer
+    # holds its replacement in that place.
+    assert result["stdout"] == [f"{_ENV_VALUE}|{SECRET_ENV_HIDDEN}|{_ARG_VALUE}"]

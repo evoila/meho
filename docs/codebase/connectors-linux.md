@@ -913,10 +913,14 @@ name, the whole value is hidden, also when it holds the marker text. A
 value that goes on over more lines is hidden whole, and its other lines are
 left out: the lines indented more than the name's line (a YAML block
 `password: |`, a value on the next line, a nested map), YAML list items at
-the same indent under an empty value (`password:` then `- x`), the lines up
+the same indent under an empty value (`password:` then `- x`; a value that
+is only a `# comment` counts as empty), the lines up
 to a closing quote or triple quote (`"""`, `'''`) when the value opens one
 (to the end of the body when none closes it), and the lines after a line
-that ends with `\`. A
+that ends with `\`. The same pass hides the value of a secret-named pair
+inside braces, which does not start a line: a JSON number
+(`{"password": 123456}`) or a YAML flow map (`db: {password: x, port: 1}`).
+A value in brackets there is hidden whole, also over more lines. A
 body that is not valid UTF-8 shows `content_unavailable`. `content` is person-only (`register_person_only_preview_keys`): the
 agent's own `preview_operation` answer and every read of the stored request
 by an agent or a token keep the size, page count and hash, not the text.

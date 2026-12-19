@@ -646,6 +646,8 @@ def test_a_secret_config_value_is_hidden_whatever_else_the_line_holds(line: str)
         f'password = """never closed\n{_FAKE_VALUE}\n',
         f"password:\n- {_FAKE_VALUE}\n-\n  second\nport: 5432\n",
         f"server:\n  password:\n  - {_FAKE_VALUE}\n  port: 5432\n",
+        f"passwords: # note\n- {_FAKE_VALUE}\nport: 5432\n",
+        f"password: # note\n  {_FAKE_VALUE}\nport: 5432\n",
     ],
     ids=[
         "yaml-block",
@@ -663,6 +665,8 @@ def test_a_secret_config_value_is_hidden_whatever_else_the_line_holds(line: str)
         "triple-quote-never-closed",
         "yaml-list-at-same-indent",
         "yaml-nested-list-at-same-indent",
+        "yaml-list-after-a-comment",
+        "yaml-block-after-a-comment",
     ],
 )
 def test_a_secret_config_value_over_more_lines_is_hidden_whole(body: str) -> None:
@@ -671,6 +675,81 @@ def test_a_secret_config_value_over_more_lines_is_hidden_whole(body: str) -> Non
     assert fields["content_values_hidden"] is True
     assert "content_sha256" not in fields
     assert ("port" in fields["content"]) is ("port" in body)
+
+
+_FAKE_NUMBER = "48151623"
+
+
+@pytest.mark.parametrize(
+    ("body", "shown"),
+    [
+        (f'{{"password": {_FAKE_NUMBER}}}', '{"password": ***REDACTED***}'),
+        (
+            f'{{"a": 1, "password": -{_FAKE_NUMBER}.5e3, "port": 1}}',
+            '{"a": 1, "password": ***REDACTED***, "port": 1}',
+        ),
+        (f'[{{"token":{_FAKE_NUMBER} }}]', '[{"token":***REDACTED*** }]'),
+        (
+            f"db: {{password: {_FAKE_VALUE}, port: 1}}",
+            "db: {password: ***REDACTED***, port: 1}",
+        ),
+        (
+            f"db: {{password: 'it''s {_FAKE_VALUE}', port: 1}}",
+            "db: {password: '***REDACTED***', port: 1}",
+        ),
+        (
+            f'{{"password": ["]", {{"a": "{_FAKE_VALUE}"}}], "port": 1}}',
+            '{"password": ***REDACTED***, "port": 1}',
+        ),
+        (
+            f'{{"password": [\n  "{_FAKE_VALUE}"\n], "port": 1}}',
+            '{"password": ***REDACTED***, "port": 1}',
+        ),
+        (f'{{"password": "a\\" {_FAKE_VALUE}"}}', '{"password": "***REDACTED***"}'),
+        (f'{{"password": "never closed {_FAKE_VALUE}', '{"password": "***REDACTED***"'),
+    ],
+    ids=[
+        "json-number",
+        "json-number-between-others",
+        "json-number-in-a-list",
+        "yaml-flow-plain",
+        "yaml-flow-single-quoted",
+        "json-list-with-bracket-in-a-string",
+        "json-list-over-more-lines",
+        "json-escaped-quote",
+        "quote-never-closed",
+    ],
+)
+def test_a_secret_value_inside_braces_is_hidden(body: str, shown: str) -> None:
+    assert _hide_config_values(body) == shown
+    fields = content_preview_fields(body)
+    assert _FAKE_VALUE not in repr(fields)
+    assert _FAKE_NUMBER not in repr(fields)
+    assert fields["content_values_hidden"] is True
+    assert "content_sha256" not in fields
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"password": "", "port": 1}',
+        '{"password": "***REDACTED***"}',
+        '{"password": }',
+        '{"port": 5432, "user": "admin"}',
+        "a, b: c",
+    ],
+    ids=["empty", "marker", "no-value", "no-secret-name", "plain-text"],
+)
+def test_a_pair_inside_braces_without_a_secret_value_is_kept(body: str) -> None:
+    assert _hide_config_values(body) == body
+
+
+def test_many_pairs_inside_braces_are_checked_within_the_time_bound() -> None:
+    body = "{" + "password: x, " * (1 << 15) + "{ " * (1 << 16) + '"' * (1 << 16)
+    started = time.perf_counter()
+    shown = _hide_config_values(body)
+    assert time.perf_counter() - started < wallclock_limit(1.0)
+    assert "x," not in shown
 
 
 def test_lines_after_a_multi_line_secret_value_are_kept() -> None:

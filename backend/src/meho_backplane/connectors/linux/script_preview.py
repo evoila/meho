@@ -140,6 +140,15 @@ _ESCAPED_QUOTE: Final[dict[str, re.Pattern[str]]] = {
 #: (``password = """``).
 _TRIPLE_QUOTES: Final[tuple[str, ...]] = ('"""', "'''")
 
+#: A ``name: value`` pair inside a JSON object or a YAML flow map: after
+#: ``{`` or ``,``, the name quoted or not. The value starts at the match end.
+_FLOW_PAIR: Final[re.Pattern[str]] = re.compile(
+    r"[{,][ \t]*(?P<quote>[\"']?)(?P<name>[A-Za-z_][A-Za-z0-9_.-]*)(?P=quote)[ \t]*:[ \t]*"
+)
+
+#: The closing bracket for each opening bracket.
+_CLOSING: Final[dict[str, str]] = {"{": "}", "[": "]"}
+
 
 def script_sha256(script: str) -> str:
     """The SHA-256 hex digest of *script* in UTF-8."""
@@ -247,12 +256,108 @@ def _hide_config_values(text: str) -> str:
             shown.append(line)
             continue
         value = match["value"] or ""
-        end = _value_end(lines, index, match["indent"], value, list_item=match["dash"] is not None)
+        # A value that is only a comment (``password: # note``) is empty: the
+        # value is on the next lines.
+        extent = "" if value.startswith("#") else value
+        end = _value_end(lines, index, match["indent"], extent, list_item=match["dash"] is not None)
         if value or end > index:
             line = f"{match['head']}{HIDDEN}{line[match.end() :]}"
         shown.append(line)
         index = end
-    return "\n".join(shown)
+    return _hide_flow_values("\n".join(shown))
+
+
+def _quoted_end(text: str, start: int) -> int:
+    """The index after the string that opens at *start*, or the end of *text*.
+
+    ``\\"`` does not close a ``"`` string, and ``''`` does not close a ``'``
+    string (YAML).
+    """
+    quote = text[start]
+    index = start + 1
+    while index < len(text):
+        char = text[index]
+        if quote == '"' and char == "\\":
+            index += 2
+            continue
+        if char == quote:
+            if quote == "'" and text[index + 1 : index + 2] == "'":
+                index += 2
+                continue
+            return index + 1
+        index += 1
+    return len(text)
+
+
+def _bracketed_end(text: str, start: int) -> int:
+    """The index after the ``{...}`` or ``[...]`` that opens at *start*, or the end of *text*.
+
+    Brackets inside a quoted string do not count. The value may go on over
+    more lines.
+    """
+    closers: list[str] = []
+    index = start
+    while index < len(text):
+        char = text[index]
+        if char in "\"'":
+            index = _quoted_end(text, index)
+            continue
+        if char in _CLOSING:
+            closers.append(_CLOSING[char])
+        elif closers and char == closers[-1]:
+            closers.pop()
+            if not closers:
+                return index + 1
+        index += 1
+    return len(text)
+
+
+def _flow_value_end(text: str, start: int) -> int:
+    """The index after the plain value that starts at *start*.
+
+    The value runs up to ``,``, ``}``, ``]`` or the line end, without the
+    spaces before it.
+    """
+    end = start
+    while end < len(text) and text[end] not in ",}]\r\n":
+        end += 1
+    while end > start and text[end - 1] in " \t":
+        end -= 1
+    return end
+
+
+def _hide_flow_values(text: str) -> str:
+    """*text* with the value of each secret-named pair in a JSON object or a YAML flow map hidden.
+
+    These pairs do not start a line, so :func:`_hide_config_values` reads
+    only the name before them: ``{"password": 123456}``,
+    ``db: {password: x, port: 1}``. A quoted value keeps its quotes around
+    the marker. A value in brackets is hidden whole, also over more lines.
+    An empty value and a value that is already the marker stay.
+    """
+    parts: list[str] = []
+    cursor = 0
+    for match in _FLOW_PAIR.finditer(text):
+        start = match.end()
+        if match.start() < cursor or not is_secret_shaped_name(match["name"]):
+            continue
+        first = text[start : start + 1]
+        if first and first in "\"'":
+            end = _quoted_end(text, start)
+            marker = f"{first}{HIDDEN}{first}"
+        elif first and first in _CLOSING:
+            end = _bracketed_end(text, start)
+            marker = HIDDEN
+        else:
+            end = _flow_value_end(text, start)
+            marker = HIDDEN
+        if end == start or text[start:end] in (HIDDEN, marker, first * 2):
+            continue
+        parts.append(text[cursor:start])
+        parts.append(marker)
+        cursor = end
+    parts.append(text[cursor:])
+    return "".join(parts)
 
 
 def has_secret_shape(text: str) -> bool:

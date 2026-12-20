@@ -91,8 +91,9 @@ from meho_backplane.operations._validate import params_hash_matches
 from meho_backplane.operations.approval_card_inputs import stored_preview_differs
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_queue import (
+    LEGACY_FINAL_PRE_RUN_REFUSAL_CODES,
     REFUSED_BEFORE_RUN_KEY,
-    RESUME_PARAMS_UNAVAILABLE_CODE,
+    RERUNNABLE_PRE_RUN_CODES,
     ApprovalError,
     ApprovalNotFoundError,
     ApprovalResultState,
@@ -338,9 +339,10 @@ def _refused_before_run(request: ApprovalRequest) -> bool:
     extras = stored.get("extras")
     if not isinstance(extras, dict):
         return False
-    if extras.get("error_code") == RESUME_PARAMS_UNAVAILABLE_CODE:
+    code = extras.get("error_code")
+    if code in RERUNNABLE_PRE_RUN_CODES:
         return False
-    return extras.get(REFUSED_BEFORE_RUN_KEY) is True
+    return extras.get(REFUSED_BEFORE_RUN_KEY) is True or code in LEGACY_FINAL_PRE_RUN_REFUSAL_CODES
 
 
 def _not_failed_state(request: ApprovalRequest) -> str | None:
@@ -577,8 +579,9 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
                 ApprovalRequest.resume_result.is_not(None),
                 func.coalesce(result_status, "") != "ok",
                 func.coalesce(execution_outcome, "") != UNCERTAIN_OUTCOME,
-                # The refusal of a blocked asker is final.
+                # The refusal of a blocked asker or any legacy final pre-run refusal is final.
                 func.coalesce(error_code, "") != BLOCKED_ERROR_CODE,
+                func.coalesce(error_code, "").notin_(LEGACY_FINAL_PRE_RUN_REFUSAL_CODES),
                 # Any refusal recorded before the run started is final.
                 func.coalesce(refused_before_run, False).is_(False),
             )

@@ -4153,8 +4153,29 @@ async def _refuse_resume(
 #: Extras flag set on a stored refusal recorded before an approved run started.
 REFUSED_BEFORE_RUN_KEY: Final[str] = "refused_before_run"
 
-#: Error code of the one pre-run refusal that stays re-runnable once params are supplied.
+#: Error code of the params-unavailable refusal that stays re-runnable once params are supplied.
 RESUME_PARAMS_UNAVAILABLE_CODE: Final[str] = "approval_resume_params_unavailable"
+
+#: Pre-run refusal error codes that stay re-runnable once inputs or dependencies recover.
+RERUNNABLE_PRE_RUN_CODES: Final[frozenset[str]] = frozenset(
+    {
+        RESUME_PARAMS_UNAVAILABLE_CODE,
+        "principal_block_check_unavailable",
+    }
+)
+
+#: Final pre-run refusal error codes from rows persisted before REFUSED_BEFORE_RUN_KEY existed.
+LEGACY_FINAL_PRE_RUN_REFUSAL_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "release_changed_while_waiting",
+        "target_changed_since_approval",
+        "target_gone_since_approval",
+        "target_not_recorded",
+        "preview_changed_since_approval",
+        "object_changed_since_approval",
+        "principal_blocked",
+    }
+)
 
 
 async def _record_refusal(
@@ -4167,7 +4188,7 @@ async def _record_refusal(
 ) -> OperationResult:
     """The steps of :func:`_refuse_resume` after its claim: input deleted, audit row, result."""
     error_code = str((refusal.extras or {}).get("error_code"))
-    if error_code != RESUME_PARAMS_UNAVAILABLE_CODE:
+    if error_code not in RERUNNABLE_PRE_RUN_CODES:
         refusal = refusal.model_copy(
             update={"extras": {**(refusal.extras or {}), REFUSED_BEFORE_RUN_KEY: True}}
         )

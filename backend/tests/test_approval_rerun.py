@@ -1396,3 +1396,99 @@ async def test_preview_and_object_change_refusals_never_rerun_after_restored(
     assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
     assert "refused before the run" in response.json()["detail"]
     assert fake_dispatch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_early_block_check_unavailable_stays_rerunnable_after_recovery(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A transient block-list read failure during early resume stays re-runnable after recovery."""
+    from meho_backplane.operations import approval_queue as aq
+    from meho_backplane.operations._principal_block_gate import unavailable_refusal
+
+    ac, key = client
+    admin = _operator(sub=_OTHER_SUB).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "principal_kind": PrincipalKind.USER}
+    )
+
+    async with get_sessionmaker()() as s:
+        parked = await create_pending_request(
+            s,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=_PARAMS,
+            params_hash=compute_params_hash(_PARAMS),
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
+        )
+        await s.commit()
+        request_id = parked.id
+
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=admin, params=_PARAMS)
+        await s.commit()
+
+    broken = True
+
+    async def _flaky_refuse(op_id: str, *_args: Any, **_kwargs: Any) -> Any:
+        if broken:
+            return unavailable_refusal(op_id, earlier_sent=False)
+        return None
+
+    monkeypatch.setattr(aq, "refuse_if_principal_blocked", _flaky_refuse)
+
+    resumed = await resume_dispatch_after_approval(operator=admin, request=await _row(request_id))
+    assert (resumed.extras or {}).get("error_code") == "principal_block_check_unavailable"
+    assert (resumed.extras or {}).get("refused_before_run") is not True
+    assert fake_dispatch.calls == []
+
+    # Block list recovers; re-run succeeds.
+    broken = False
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key)
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["dispatch_status"] == "ok"
+    assert len(fake_dispatch.calls) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "legacy_code",
+    [
+        "target_changed_since_approval",
+        "preview_changed_since_approval",
+        "object_changed_since_approval",
+        "release_changed_while_waiting",
+    ],
+)
+async def test_legacy_unmarked_pre_run_refusal_is_blocked_from_rerun(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+    legacy_code: str,
+) -> None:
+    """Stored pre-run refusals from before refused_before_run existed stay non-rerunnable."""
+    from meho_backplane.operations.approval_rerun import _claim_rerun
+
+    ac, key = client
+    request_id = await _park_failed(
+        resume_result={
+            "status": "denied",
+            "op_id": _OP_ID,
+            "error": f"denied: {legacy_code}",
+            "extras": {"error_code": legacy_code},
+        }
+    )
+    row = await _row(request_id)
+    assert await _claim_rerun(_operator(), row) is None
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key)
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
+    assert "refused before the run" in response.json()["detail"]
+    assert fake_dispatch.calls == []

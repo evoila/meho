@@ -737,21 +737,30 @@
             source: mappedSrc,
             target: mappedTgt,
             liveCount: 0,
+            activeCount: 0,
+            supersededCount: 0,
             removedCount: 0,
             stitched: false,
             hasAdded: false,
           });
         }
         const agg = summaryEdges.get(pairKey);
-        if (el.data.drift === "removed") agg.removedCount += 1;
-        else agg.liveCount += 1;
+        if (el.data.drift === "removed") {
+          agg.removedCount += 1;
+        } else {
+          agg.liveCount += 1;
+          if (el.data.superseded) agg.supersededCount += 1;
+          else agg.activeCount += 1;
+        }
         if (el.data.stitched) agg.stitched = true;
         if (el.data.drift === "added") agg.hasAdded = true;
       });
 
       summaryEdges.forEach(function (agg, pairKey) {
         // Only mark a collapsed bundle as "removed" when zero live edges remain,
-        // so live impact traversal still follows active connections across targets.
+        // and mark it "superseded" when only superseded/removed edges remain,
+        // so live impact traversal follows active connections and skips dead bundles.
+        const bundleSuperseded = agg.activeCount === 0 && agg.supersededCount > 0;
         let effectiveDrift = "";
         if (agg.liveCount === 0 && agg.removedCount > 0) {
           effectiveDrift = "removed";
@@ -762,6 +771,7 @@
         }
         const classes = ["summary-edge"];
         if (agg.stitched) classes.push("stitched");
+        if (bundleSuperseded) classes.push("superseded");
         if (effectiveDrift) classes.push("drift-" + effectiveDrift);
         const labelParts = [];
         if (agg.liveCount > 0) {
@@ -781,6 +791,7 @@
             target: agg.target,
             kind: agg.stitched ? "stitched" : "links",
             stitched: agg.stitched,
+            superseded: bundleSuperseded,
             drift: effectiveDrift,
             live_count: agg.liveCount,
             summary_label: labelParts.join(" · "),

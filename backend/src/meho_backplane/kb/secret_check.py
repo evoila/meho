@@ -133,17 +133,17 @@ _INNER_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
 _STANDALONE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
     r"""(?<=[\s:"'`\[={,])(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,})(?=[\s"'`\,\]});.,!?]|$)"""
 )
-#: A JSON/YAML bracketed array containing only placeholders/empty/bool/null/empty containers.
+#: A JSON/YAML array of placeholders, redaction markers, or empty/bool/null values.
 _PLACEHOLDER_ARRAY_RE: Final[re.Pattern[str]] = re.compile(
-    r"""\[\s*(?:(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*"""
-    r"""(?:,\s*(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*)*)\]"""
+    r"""\[\s*(?:(?:["']?\[REDACTED(?::[^\]\s]+)?\]["']?|""|''|null|true|false|\{\}|\[\])\s*"""
+    r"""(?:,\s*(?:["']?\[REDACTED(?::[^\]\s]+)?\]["']?|""|''|null|true|false|\{\}|\[\])\s*)*)\]"""
 )
-#: A JSON/YAML flow mapping whose values are only placeholders/empty/bool/null/empty containers.
+#: A JSON/YAML mapping of placeholders, redaction markers, or empty/bool/null values.
 _PLACEHOLDER_OBJECT_RE: Final[re.Pattern[str]] = re.compile(
     r"""\{\s*(?:["']?[A-Za-z0-9_.-]{1,64}["']?\s*:\s*"""
-    r"""(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*"""
+    r"""(?:["']?\[REDACTED(?::[^\]\s]+)?\]["']?|""|''|null|true|false|\{\}|\[\])\s*"""
     r"""(?:,\s*["']?[A-Za-z0-9_.-]{1,64}["']?\s*:\s*"""
-    r"""(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*)*)\}"""
+    r"""(?:["']?\[REDACTED(?::[^\]\s]+)?\]["']?|""|''|null|true|false|\{\}|\[\])\s*)*)\}"""
 )
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
@@ -249,6 +249,9 @@ def _find_secret_in_text(text: str) -> str | None:
 _PLACEHOLDER_TOKEN: Final[str] = "[REDACTED:placeholder]"
 _YAML_KEPT_TAGS: Final[frozenset[str]] = frozenset(
     {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:null"}
+)
+_YAML_NUMERIC_TAGS: Final[frozenset[str]] = frozenset(
+    {"tag:yaml.org,2002:int", "tag:yaml.org,2002:float"}
 )
 _MAX_YAML_AST_DEPTH: Final[int] = 24
 _MAX_YAML_NODE_VISITS: Final[int] = 20_000
@@ -706,6 +709,7 @@ def _yaml_effective_mapping_items(
         entries: dict[str, Any] = {}
         effective_items: list[tuple[str | None, Any, int]] = []
         extra_nodes: list[Any] = []
+        extra_seen: set[int] = set()
         explicit_keys: set[str] = set()
         merge_pairs: list[tuple[Any, int]] = []
 
@@ -722,19 +726,29 @@ def _yaml_effective_mapping_items(
                     val_node.value if isinstance(val_node, yaml.ScalarNode) else val_node
                 )
 
-        earlier_merged_keys: set[str] = set()
         max_chain_depth = 0
         for val_node, merge_line in merge_pairs:
+            # Separate ``<<:`` keys in the same mapping follow PyYAML's later-key-wins
+            # rule, so earlier-map shadowing applies only within one ``<<: [*a, *b]`` list.
+            earlier_in_list: set[str] = set()
             merge_maps: list[Any] = []
             if isinstance(val_node, yaml.MappingNode):
                 merge_maps = [val_node]
             elif isinstance(val_node, yaml.SequenceNode):
                 for item in val_node.value:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        return {}, [], [], 0, merge_line
                     if isinstance(item, yaml.MappingNode):
                         merge_maps.append(item)
-                    else:
+                    elif id(item) not in extra_seen:
+                        extra_seen.add(id(item))
                         extra_nodes.append(item)
-            else:
+            elif id(val_node) not in extra_seen:
+                budget[0] -= 1
+                if budget[0] < 0:
+                    return {}, [], [], 0, merge_line
+                extra_seen.add(id(val_node))
                 extra_nodes.append(val_node)
             for merged_map in merge_maps:
                 _m_entries, m_items, m_extra, m_depth, fail_line = _yaml_effective_mapping_items(
@@ -750,7 +764,13 @@ def _yaml_effective_mapping_items(
                     max_chain_depth = m_depth + 1
                 if depth + max_chain_depth > _MAX_YAML_AST_DEPTH:
                     return {}, [], [], max_chain_depth, merge_line
-                extra_nodes.extend(m_extra)
+                for ex in m_extra:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        return {}, [], [], 0, merge_line
+                    if id(ex) not in extra_seen:
+                        extra_seen.add(id(ex))
+                        extra_nodes.append(ex)
                 this_map_keys: set[str] = set()
                 for mk, mv, _mline in m_items:
                     budget[0] -= 1
@@ -758,11 +778,11 @@ def _yaml_effective_mapping_items(
                         return {}, [], [], 0, merge_line
                     if mk is None:
                         effective_items.append((None, mv, merge_line))
-                    elif mk not in explicit_keys and mk not in earlier_merged_keys:
+                    elif mk not in explicit_keys and mk not in earlier_in_list:
                         this_map_keys.add(mk)
                         entries[mk] = mv.value if isinstance(mv, yaml.ScalarNode) else mv
                         effective_items.append((mk, mv, merge_line))
-                earlier_merged_keys.update(this_map_keys)
+                earlier_in_list.update(this_map_keys)
 
         merge_memo[node_id] = (entries, effective_items, extra_nodes, max_chain_depth)
         return entries, effective_items, extra_nodes, max_chain_depth, None
@@ -836,6 +856,16 @@ def _find_secret_in_yaml_node(
             if name is not None and (
                 is_secret_param_name(name) or is_community or (pair and name == "value")
             ):
+                # Allow ordinary numeric settings (e.g. ``password_max_age_days: 90``)
+                # matching ``number_name_is_secret`` used by metadata/JSON scanners.
+                if (
+                    isinstance(val_node, yaml.ScalarNode)
+                    and val_node.tag in _YAML_NUMERIC_TAGS
+                    and not is_community
+                    and not (pair and name == "value")
+                    and not number_name_is_secret(name)
+                ):
+                    continue
                 if not _yaml_node_is_exempt(val_node, memo=exempt_memo, budget=budget):
                     return key_line
             else:

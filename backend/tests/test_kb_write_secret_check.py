@@ -1619,6 +1619,25 @@ def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> N
         find_secret('defaults: &d {value: "<password>"}\nenv: {<<: *d, name: DB_PASSWORD}\n')
         is None
     )
+    # Repeated separate ``<<:`` merge keys evaluate all merged values (later wins in PyYAML).
+    assert (
+        find_secret(
+            'a: &a {value: "<password>"}\nb: &b {value: realpass99}\n'
+            "env: {<<: *a, <<: *b, name: DB_PASSWORD}\n"
+        )
+        is not None
+    )
+    # Malformed merge alias DAG (4^10 = 1M copies without dedup) stays O(V+E) and bounded.
+    bad_merge_lines = ["m0: &m0 {<<: [x]}"]
+    for lvl in range(1, 11):
+        prev = f"*m{lvl - 1}"
+        bad_merge_lines.append(f"m{lvl}: &m{lvl} {{<<: [{prev}, {prev}, {prev}, {prev}]}}")
+    bad_merge_lines.append("env: {<<: *m10, name: DB_PASSWORD}")
+    started = time.monotonic()
+    assert find_secret("\n".join(bad_merge_lines) + "\n") is None
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0, 500.0, "kb secret scan on malformed merge alias DAG"
+    )
     # Deeply nested merge chain fails closed cleanly instead of raising RecursionError.
     deep_merge_lines = ['m0: &m0 {value: "<password>"}']
     for lvl in range(1, 1_100):
@@ -1655,6 +1674,9 @@ def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> N
     assert find_secret('{"password": {"value": "<password>"}}\n') is None
     assert find_secret('{"password": {"nested": {"value": "<password>"}}}\n') is None
     assert find_secret('{"password": {"value": ""}}\n') is None
+    assert find_secret('{"password": {"value": "[REDACTED:param_name]"}}\n') is None
+    assert find_secret("password_max_age_days: 90\npassword_min_length: 12\n") is None
+    assert find_secret("password: 123456\n") is not None
     assert find_secret("password: {value: realpass99}\n") is not None
     assert find_secret("password: {mysecret}\n") is not None
     assert find_secret("password: {abc}\n") is not None

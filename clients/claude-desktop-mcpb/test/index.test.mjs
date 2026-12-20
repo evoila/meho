@@ -515,6 +515,9 @@ test("tool client: auth-config lookup failures stop the launcher instead of fall
     { STUB_AUTH_STATUS: "503", STUB_AUTH_CONFIG: TOOL_LIST },
     { STUB_AUTH_CONFIG: "not json" },
     { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: null, mcp_clients_status: "unknown" }) },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: null, mcp_clients_status: "ok" }) },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: ["meho-mcp-desktop"] }) },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: { "claude-desktop": 'bad" id' } }) },
   ]) {
     const res = runLauncher(["https://meho.internal.example/mcp"], extraEnv);
     assert.equal(res.status, 1, JSON.stringify(extraEnv));

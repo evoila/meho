@@ -228,12 +228,13 @@ login:
   Desktop from Claude Code.
 - The first use after the change asks for one browser login.
 
-If the client is missing in Keycloak, with an older MEHO, or when MEHO
-does not answer within 5 seconds, the extension keeps `meho-mcp` and
-sends no header, as before. A value in the **client id** field wins;
-then the extension does not ask MEHO and sends no header. The value
-`meho-mcp` counts as empty: older versions of the extension filled it in
-by default. The realm needs the `meho-mcp-desktop` client: see
+If the client is missing in Keycloak or with an older MEHO, the extension keeps
+`meho-mcp` and sends no header, as before. If MEHO cannot check Keycloak
+(`mcp_clients_status: "unknown"`) or does not return a valid `/api/v1/auth-config`
+answer within 15 seconds, the extension stops instead of falling back to `meho-mcp`.
+A value in the **client id** field wins; then the extension does not ask MEHO and
+sends no header. The value `meho-mcp` counts as empty: older versions of the extension
+filled it in by default. The realm needs the `meho-mcp-desktop` client: see
 [the MCP clients of the AI tools](../install/keycloak-realm.md#the-mcp-clients-of-the-ai-tools).
 
 ### When the login expires or is not finished

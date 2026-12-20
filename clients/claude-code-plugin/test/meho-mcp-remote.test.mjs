@@ -320,11 +320,8 @@ test("MEHO lists a client for Claude Code: the shim uses it and sends Meho-Tool"
 test("MEHO lists no client for Claude Code: meho-mcp and no Meho-Tool header", () => {
   for (const body of [
     { cli_client_id: "meho-cli" }, // an older MEHO
-    { mcp_clients: {} }, // the switch is off
-    { mcp_clients: { "claude-desktop": "meho-mcp-desktop" } },
-    { mcp_clients: { "claude-code": "" } },
-    { mcp_clients: { "claude-code": 'bad" name' } },
-    { mcp_clients: ["meho-mcp-code"] },
+    { mcp_clients: {}, mcp_clients_status: "ok" },
+    { mcp_clients: { "claude-desktop": "meho-mcp-desktop" }, mcp_clients_status: "ok" },
   ]) {
     const { res } = runWrapper({ extraEnv: { STUB_AUTH_CONFIG: JSON.stringify(body) } });
     assert.equal(res.status, 0, res.stderr);
@@ -339,6 +336,10 @@ test("MEHO auth-config lookup failures stop the shim instead of falling back to 
     { STUB_AUTH_STATUS: "503", STUB_AUTH_CONFIG: TOOL_LIST },
     { STUB_AUTH_CONFIG: "not json" },
     { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: null, mcp_clients_status: "unknown" }) },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: null, mcp_clients_status: "ok" }) },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: ["meho-mcp-code"] }) },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: { "claude-code": "" } }) },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: { "claude-code": 'bad" name' } }) },
   ]) {
     const { res } = runWrapper({ extraEnv });
     assert.equal(res.status, 1, JSON.stringify(extraEnv));

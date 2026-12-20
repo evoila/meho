@@ -199,11 +199,12 @@ login:
   Code from Claude Desktop.
 - The first session after the change asks for one browser login.
 
-If the client is missing in Keycloak, with an older MEHO, or when MEHO
-does not answer within 5 seconds, the plugin keeps `meho-mcp` and sends
-no header, as before. `MEHO_MCP_CLIENT_ID` always wins when you set it;
-then the plugin does not ask MEHO and sends no header. The realm needs
-the `meho-mcp-code` client: see
+If the client is missing in Keycloak or with an older MEHO, the plugin keeps
+`meho-mcp` and sends no header, as before. If MEHO cannot check Keycloak
+(`mcp_clients_status: "unknown"`) or does not return a valid `/api/v1/auth-config`
+answer within 15 seconds, the plugin stops instead of falling back to `meho-mcp`.
+`MEHO_MCP_CLIENT_ID` always wins when you set it; then the plugin does not ask MEHO
+and sends no header. The realm needs the `meho-mcp-code` client: see
 [the MCP clients of the AI tools](../install/keycloak-realm.md#the-mcp-clients-of-the-ai-tools).
 
 All sessions of one tool kind on one computer still share one saved

@@ -62,18 +62,12 @@ test("each tool kind gets its own listed client and the Meho-Tool header", async
   }
 });
 
-test("no usable entry for the kind keeps meho-mcp and sends no header", async () => {
+test("valid response with no entry for the kind keeps meho-mcp and sends no header", async () => {
   for (const body of [
     {},
     { mcp_clients: {} },
-    { mcp_clients: null },
-    { mcp_clients: ["meho-mcp-code"] },
-    { mcp_clients: "meho-mcp-code" },
-    { mcp_clients: { "claude-desktop": "meho-mcp-desktop" } },
-    { mcp_clients: { "claude-code": "" } },
-    { mcp_clients: { "claude-code": 42 } },
-    { mcp_clients: { "claude-code": 'a"b' } },
-    { mcp_clients: { "claude-code": "x".repeat(256) } },
+    { mcp_clients: {}, mcp_clients_status: "ok" },
+    { mcp_clients: { "claude-desktop": "meho-mcp-desktop" }, mcp_clients_status: "ok" },
   ]) {
     const { impl } = fakeFetch(body);
     const said = [];
@@ -85,6 +79,37 @@ test("no usable entry for the kind keeps meho-mcp and sends no header", async ()
     });
     assert.deepEqual(got, { clientId: DEFAULT_CLIENT_ID, header: null }, JSON.stringify(body));
     assert.deepEqual(said, [], JSON.stringify(body));
+  }
+});
+
+test("malformed discovery fields or unsupported status fail closed without falling back", async () => {
+  for (const body of [
+    { mcp_clients_status: "ok" },
+    { mcp_clients_status: "ok", mcp_clients: null },
+    { mcp_clients_status: "degraded", mcp_clients: LIST },
+    { mcp_clients: null },
+    { mcp_clients: ["meho-mcp-code"] },
+    { mcp_clients: "meho-mcp-code" },
+    { mcp_clients: { "claude-code": "" } },
+    { mcp_clients: { "claude-code": 42 } },
+    { mcp_clients: { "claude-code": 'a"b' } },
+    { mcp_clients: { "claude-code": "x".repeat(256) } },
+  ]) {
+    const { impl } = fakeFetch(body);
+    const said = [];
+    await assert.rejects(
+      () =>
+        resolveToolClient({
+          kind: "claude-code",
+          mcpUrl: MCP_URL,
+          fetchImpl: impl,
+          say: (t) => said.push(t),
+        }),
+      undefined,
+      JSON.stringify(body),
+    );
+    assert.equal(said.length, 1, JSON.stringify(body));
+    assert.match(said[0], /cannot pick a login client/, JSON.stringify(body));
   }
 });
 

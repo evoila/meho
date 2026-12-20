@@ -5250,7 +5250,7 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.50.0</strong></td>
-<td>Before a step of a multi-step operation runs after approval, MEHO checks its whole stored parent operation (operation id, params, saved state and saved steps) against a check value made when the step's request was stored (new column <code>approval_request.resume_parent_params_hash</code>, migration <code>0197</code>). A step request stored before this release has no such value: MEHO does not run it and answers with <code>approval_resume_params_unavailable</code>. A call refused because the encrypted one-time store has no valid key now writes a <code>denied</code> row in the audit log, also for a step.</td>
+<td>Before a step of a multi-step operation runs after approval, MEHO checks its whole stored parent operation (operation id, params, saved state and saved steps) against a check value made when the step's request was stored (new column <code>approval_request.resume_parent_params_hash</code>, migration <code>0197</code>). A step request stored before this release has no such value, and MEHO does not run it. Like every request made under an older release, a request that was still waiting ends at start-up, and an approved one answers with <code>release_changed_while_waiting</code> (that check comes first). A call refused because the encrypted one-time store has no valid key now writes a <code>denied</code> row in the audit log, also for a step.</td>
 <td>After the upgrade, ask again for each step of a multi-step operation that was waiting for approval or approved and not yet run.</td>
 </tr>
 <tr>

@@ -47,7 +47,10 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import resolve_audit_session_id
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
+from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
+from meho_backplane.redaction.secret_markup import hide_secret_xml
 from meho_backplane.redaction.secret_shapes import listed_patterns
+from meho_backplane.redaction.secret_text import _MAY_HOLD_SECRET_NAME, _hide_yaml_body
 
 __all__ = [
     "SECRET_PATTERNS",
@@ -102,6 +105,22 @@ _UNDERSCORE_TOKEN_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(
 _PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
     r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
 )
+#: Standalone placeholder token inside structured JSON/YAML/XML snippets.
+#: Replaced with ``[REDACTED:placeholder]`` before invoking :func:`hide_secret_text`
+#: so legitimate documentation examples like ``{"password": ["<password>"]}`` are
+#: exempt while mixed values like ``{"password": ["real:${TOKEN}"]}`` are refused.
+_STANDALONE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?<=[\s:"'`\[={,])(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,})(?=[\s"'`\,\]});.,!?]|$)"""
+)
+#: A JSON/YAML bracketed array containing only placeholder strings/values.
+_PLACEHOLDER_ARRAY_RE: Final[re.Pattern[str]] = re.compile(
+    r"""\[\s*(?:["']?\[REDACTED:placeholder\]["']?\s*(?:,\s*["']?\[REDACTED:placeholder\]["']?\s*)*)\]"""
+)
+#: Fenced markdown code blocks (scanned as structured YAML/JSON too).
+_FENCED_BLOCK_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?m)^[ \t]*```[^\n]*\n(.*?)\n[ \t]*```[ \t]*$",
+    re.DOTALL,
+)
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
 #: its match with exactly this, so only the label comes off, never a
@@ -153,6 +172,91 @@ def _find_secret_in_text(text: str) -> str | None:
             continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
+    return _find_secret_in_structured_text(text)
+
+
+def _mask_placeholders_for_structured_scan(text: str) -> str:
+    """Replace standalone placeholders with tokens that structured redactors leave untouched."""
+    masked = _STANDALONE_PLACEHOLDER_RE.sub("[REDACTED:placeholder]", text)
+    # Collapse placeholder-only arrays (e.g. ``["[REDACTED:placeholder]"]``) to ``null``
+    # because ``scrub_secret_fields_in_text`` redacts non-empty secret arrays as a whole.
+    masked = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
+    # Quote bare ``[REDACTED:placeholder]`` after ``:`` so YAML parses it as a scalar string
+    # rather than a 1-element flow sequence ``["REDACTED:placeholder"]``.
+    return re.sub(
+        r"(?<=[:=])(\s*)\[REDACTED:placeholder\](?=[ \t]*(?:$|[\r\n,}\]]))",
+        r'\1"[REDACTED:placeholder]"',
+        masked,
+    )
+
+
+def _first_diff_line(original: str, scrubbed: str) -> int:
+    diff_idx = next(
+        (i for i, (a, b) in enumerate(zip(original, scrubbed, strict=False)) if a != b),
+        min(len(original), len(scrubbed)),
+    )
+    return original.count("\n", 0, diff_idx) + 1
+
+
+def _scan_yaml_block(block: str) -> int | None:
+    """Return 1-based line of a structured YAML secret inside *block*, or ``None``.
+
+    Only runs when *block* parses as a YAML mapping or sequence (not plain prose,
+    which is already covered by ``_LABELLED_SECRET_RE``).
+    """
+    import yaml
+
+    if ":" not in block or not _MAY_HOLD_SECRET_NAME.search(block):
+        return None
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    try:
+        docs = list(yaml.compose_all(block, Loader=loader))
+    except (yaml.YAMLError, RecursionError, UnicodeError):
+        return None
+    if not any(isinstance(doc, (yaml.MappingNode, yaml.SequenceNode)) for doc in docs if doc):
+        return None
+    scrubbed = _hide_yaml_body(block, 0)
+    if scrubbed != block:
+        return _first_diff_line(block, scrubbed)
+    return None
+
+
+def _find_secret_in_structured_text(text: str) -> str | None:
+    """Detect structured JSON/YAML/XML secret fields via shared redaction helpers.
+
+    Catches shapes missed by simple flat-pair regexes, including name/value pair
+    objects (``{"name": "password", "value": "..."}``), secret-keyed arrays
+    (``{"password": ["..."]}``), nested YAML SNMP blocks
+    (``snmp:\\n  community: ...``), and XML secret elements/attributes, while
+    keeping standalone placeholders exempt.
+    """
+    if not (_MAY_HOLD_SECRET_NAME.search(text) or "&#" in text):
+        return None
+    placeholder_safe = _mask_placeholders_for_structured_scan(text)
+
+    # 1. Quoted JSON / Python pairs, name/value pairs, and secret-keyed arrays/objects.
+    json_scrubbed = scrub_secret_fields_in_text(placeholder_safe)
+    if json_scrubbed != placeholder_safe:
+        return f"secret_param_name on line {_first_diff_line(placeholder_safe, json_scrubbed)}"
+
+    # 2. Whole-text YAML document (e.g. raw YAML or JSON document).
+    yaml_line = _scan_yaml_block(placeholder_safe)
+    if yaml_line is not None:
+        return f"secret_param_name on line {yaml_line}"
+
+    # 3. Fenced code blocks inside markdown prose (e.g. ```yaml ... ```).
+    for match in _FENCED_BLOCK_RE.finditer(placeholder_safe):
+        block = match.group(1)
+        block_line = _scan_yaml_block(block)
+        if block_line is not None:
+            base_line = placeholder_safe.count("\n", 0, match.start(1))
+            return f"secret_param_name on line {base_line + block_line}"
+
+    # 4. XML secret elements / attributes.
+    xml_scrubbed = hide_secret_xml(placeholder_safe)
+    if xml_scrubbed != placeholder_safe:
+        return f"secret_param_name on line {_first_diff_line(placeholder_safe, xml_scrubbed)}"
+
     return None
 
 

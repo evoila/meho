@@ -1298,3 +1298,62 @@ async def test_directory_ingest_malformed_nested_header_secret_never_leaks(
         assert any(r.policy_rule == "secret_check:kb" for r in rows)
     for row in rows:
         assert canary not in str(row.payload)
+
+
+def test_structured_json_and_yaml_body_secrets_are_refused() -> None:
+    """Structured name/value pairs, secret arrays, and nested SNMP YAML are refused in body."""
+    canary = "testpw7"  # gitleaks:allow -- synthetic short secret
+    for bad_body in (
+        f'{{"name":"password","value":"{canary}"}}',
+        f'{{"password":["{canary}"]}}',
+        f"snmp:\n  community: {canary}\n",
+    ):
+        with pytest.raises(KbSecretDetectedError) as exc_info:
+            check_entry_for_secrets(slug="structured-body", body=bad_body)
+        assert canary not in str(exc_info.value)
+
+    for safe_body in (
+        '{"name":"password","value":"<password>"}',
+        '{"password":["${TOKEN}"]}',
+        "snmp:\n  community: <community>\n",
+    ):
+        check_entry_for_secrets(slug="structured-placeholder", body=safe_body)
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry_run", "real"])
+async def test_malformed_yaml_header_parse_error_never_echoes_source_secret(
+    kb_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    """Malformed YAML headers report parser error + line/col without raw PyYAML source snippets."""
+    from meho_backplane.kb.page_import import KbImportPage, KbImportRequest, import_pages
+
+    canary = "canval9"  # gitleaks:allow -- synthetic
+    # Unclosed flow mapping in front-matter causes PyYAML ParserError with source snippet.
+    bad_md = f"---\nlabel: {{note: {canary}\n---\n\nClean body.\n"
+
+    # 1. page_import path
+    imp = await import_pages(
+        KbImportRequest(
+            pages=[KbImportPage(path="products/demo/bad-yaml.md", content=bad_md)], dry_run=dry_run
+        ),
+        tenant_id=_TENANT_A,
+        actor_sub="import-admin",
+    )
+    assert imp.skipped_count == 1
+    assert canary not in imp.model_dump_json()
+
+    # 2. directory ingest / file_walker path
+    ingest_root = tmp_path / f"ingest-bad-yaml-{dry_run}"
+    tenant_dir = ingest_root / str(_TENANT_A)
+    tenant_dir.mkdir(parents=True)
+    monkeypatch.setenv("KB_INGEST_ROOT", str(ingest_root))
+    get_settings.cache_clear()
+    (tenant_dir / "bad-yaml.md").write_text(bad_md, encoding="utf-8")
+
+    svc = KbService()
+    report = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=dry_run, actor_sub="admin-1")
+    assert report.error_count == 1
+    assert canary not in report.model_dump_json()

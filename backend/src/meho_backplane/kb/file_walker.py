@@ -593,7 +593,12 @@ def parse_front_matter(raw: str, rel: str) -> tuple[dict[str, object], str]:
     try:
         header, body = frontmatter.parse(raw, handler=handler)
     except yaml.YAMLError as exc:
-        raise KbFileParseError(f"front-matter parse error in {rel}: {exc}") from exc
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            loc = f"{type(exc).__name__} at line {mark.line + 1}, column {mark.column + 1}"
+        else:
+            loc = type(exc).__name__
+        raise KbFileParseError(f"front-matter parse error in {rel}: {loc}") from exc
     except _HeaderTooDeepError as exc:
         raise KbFileParseError(f"front-matter parse error in {rel}: {exc}") from exc
     except ValueError as exc:

@@ -480,6 +480,8 @@ class FakeInstall:
         self.approvals_extra_items: list[Any] = []
         #: Optional next_cursor returned on /api/v1/audit/by-work-ref/.
         self.audit_next_cursor: str | None = None
+        #: Optional extra rows appended to /api/v1/audit/by-work-ref/.
+        self.audit_extra_rows: list[Any] = []
         #: Fields put over each answer: "preview", "call", "row" (audit) or "approval".
         self.override: dict[str, dict[str, Any]] = {}
         #: (code, body) of every reject; and a reject whose answer breaks off.
@@ -1194,9 +1196,10 @@ class FakeInstall:
             return (200, row) if row else (404, {})
         if path.startswith("/api/v1/audit/by-work-ref/"):
             wanted = unquote(path.removeprefix("/api/v1/audit/by-work-ref/"))
-            body_out: dict[str, Any] = {
-                "rows": [r for r in self.rows.values() if r["work_ref"] == wanted]
-            }
+            rows_out: list[Any] = [r for r in self.rows.values() if r["work_ref"] == wanted]
+            if self.audit_extra_rows:
+                rows_out = [*rows_out, *self.audit_extra_rows]
+            body_out: dict[str, Any] = {"rows": rows_out}
             if self.audit_next_cursor is not None:
                 body_out["next_cursor"] = self.audit_next_cursor
             return 200, body_out

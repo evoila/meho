@@ -1565,14 +1565,24 @@ class Runner:
         if not isinstance(rows, list):
             record.fail("audit", "console audit lookup returned no rows list")
             return record
-        matches = [
-            r
-            for r in rows
-            if isinstance(r, dict)
-            and r.get("work_ref") == entry.work_ref
-            and r.get("op_id") == op.op_id
-            and r.get("policy_decision")
-        ]
+        matches: list[dict[str, Any]] = []
+        for r in rows:
+            if not isinstance(r, dict):
+                record.fail("audit", "console audit lookup returned a malformed row")
+                return record
+            r_id = r.get("id")
+            r_ref = r.get("work_ref")
+            r_op = r.get("op_id")
+            if (
+                not isinstance(r_id, str)
+                or not _UUID.fullmatch(r_id)
+                or not isinstance(r_ref, str)
+                or not isinstance(r_op, str)
+            ):
+                record.fail("audit", "console audit lookup returned a malformed row")
+                return record
+            if r_ref == entry.work_ref and r_op == op.op_id and r.get("policy_decision"):
+                matches.append(r)
         if not matches:
             record.fail("audit", "no audit row found for the console call")
             return record

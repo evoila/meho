@@ -1062,6 +1062,9 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             ("top_level_password", {"name": "x", "password": secret_val}),
             ("nested_api_key", {"cfg": {"api_key": secret_val}}),
             ("name_value_pair", {"items": [{"name": "TOKEN", "value": secret_val}]}),
+            ("key_value_pair", {"items": [{"key": "password", "value": secret_val}]}),
+            ("url_password", {"endpoint": f"https://admin:{secret_val}@host.example.test/api"}),
+            ("bearer_in_note", {"metadata": {"note": f"Use Bearer {secret_val} here"}}),
         ]
         for label, bad_params in cases_params:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
@@ -1277,6 +1280,61 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             )
             self.assertEqual(caution_console["result"], "fail")
             self.assertIn("truncated", caution_console["note"])
+
+    def test_fail_closed_on_malformed_audit_row_alongside_valid_row(self) -> None:
+        for label, extra in (
+            ("error_dict", [{"error": "lookup failed"}]),
+            ("null_item", [None]),
+        ):
+            with self.subTest(label=label), FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                cases_path, _ = _make_cases_file(folder)
+                stand_in_path = _make_stand_in_file(folder, fake.url)
+                plan_path = folder / "plan.json"
+                done_path = folder / "done.json"
+                out_path = folder / "out.jsonl"
+
+                code, _, err = _run_cli(
+                    [
+                        "--cases",
+                        str(cases_path),
+                        "--stand-in",
+                        str(stand_in_path),
+                        "--console-plan",
+                        str(plan_path),
+                    ],
+                    stand_in_env(),
+                )
+                self.assertEqual(code, 0, err)
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                done = _execute_console_plan(fake, plan)
+                done_path.write_text(json.dumps(done), encoding="utf-8")
+
+                fake.audit_extra_rows = extra
+                code, out, err = _run_cli(
+                    [
+                        "--cases",
+                        str(cases_path),
+                        "--stand-in",
+                        str(stand_in_path),
+                        "--console-done",
+                        str(done_path),
+                        "--out",
+                        str(out_path),
+                    ],
+                    stand_in_env(),
+                )
+                self.assertEqual(code, 1, f"stdout:\n{out}\nstderr:\n{err}")
+                lines = [
+                    json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()
+                ]
+                caution_console = next(
+                    line
+                    for line in lines
+                    if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+                )
+                self.assertEqual(caution_console["result"], "fail")
+                self.assertIn("malformed row", caution_console["note"])
 
 
 if __name__ == "__main__":

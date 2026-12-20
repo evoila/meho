@@ -108,20 +108,49 @@ def _is_secret_param_key(name: str) -> bool:
     return flat.lower() in {a + b for a, b in _SECRET_KEY_PAIRS}
 
 
+_SECRET_VALUE_PATTERNS = (
+    # URL with embedded user:password@host credentials
+    re.compile(r"[a-zA-Z][a-zA-Z0-9+.-]*://[^/\s:@]+:[^/\s@]+@"),
+    # Authorization header or Bearer token
+    re.compile(r"\bAuthorization\s*:\s*[A-Za-z]+\s+\S+", re.IGNORECASE),
+    re.compile(r"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", re.IGNORECASE),
+    # PEM private key block
+    re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----"),
+    # Common vendor token prefixes and JWTs
+    re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{16,}\b"),
+    re.compile(r"\bglpat-[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"),
+    re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"),
+    re.compile(r"\bsk-(?:live|test|proj)?-?[A-Za-z0-9_-]{16,}\b"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+    # Inline labelled secrets (password=..., secret: ..., api_key=...)
+    re.compile(
+        r"\b(?:password|passwd|passphrase|secret|api[_-]?key|access[_-]?token|private[_-]?key|token)\s*[:=]\s*['\"]?[^\s'\"<>$,;]{4,}",
+        re.IGNORECASE,
+    ),
+)
+
+
+def _has_secret_string_value(text: str) -> bool:
+    """True when *text* matches a recognizable embedded secret shape."""
+    return any(pat.search(text) is not None for pat in _SECRET_VALUE_PATTERNS)
+
+
 def _has_secret_param(value: Any, *, _depth: int = 0) -> bool:
-    """True when *value* contains any secret-named parameter key or name/value pair."""
+    """True when *value* contains any secret-named key, key/name pair, or secret-shaped text."""
     if _depth > 16:
         # Fail closed on unusually deep parameter structures.
         return True
+    if isinstance(value, str):
+        return _has_secret_string_value(value)
     if isinstance(value, Mapping):
-        if (
-            "value" in value
-            and isinstance(value.get("name"), str)
-            and _is_secret_param_key(value["name"])
-        ):
-            return True
+        if "value" in value:
+            for pair_key in ("name", "key"):
+                pair_label = value.get(pair_key)
+                if isinstance(pair_label, str) and _is_secret_param_key(pair_label):
+                    return True
         for k, v in value.items():
-            if isinstance(k, str) and _is_secret_param_key(k):
+            if isinstance(k, str) and (_is_secret_param_key(k) or _has_secret_string_value(k)):
                 return True
             if _has_secret_param(v, _depth=_depth + 1):
                 return True

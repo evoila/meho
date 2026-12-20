@@ -649,7 +649,6 @@ def test_restage_hint_without_secret_ref_says_where_to_read_it() -> None:
 
 _CALLERS = [
     pytest.param(PrincipalKind.USER, id="person"),
-    pytest.param(PrincipalKind.AGENT, id="agent"),
 ]
 
 
@@ -1074,6 +1073,50 @@ async def test_dispatch_restage_hint_shows_an_unsafe_vault_path_on_its_own_line(
         assert "`meho vault kv put secret <path> --data @<file>`" in text
         assert f"kv put secret {path}" not in text
         assert "kv put secret tenants/" not in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("secret_ref", "default_store", "target_name"),
+    [
+        pytest.param("tenants/tid/vrli-lab", "vault", "vrli-lab", id="vault-ref"),
+        pytest.param("vault:tenants/tid/vrli-lab#password", "vault", "vrli-lab", id="vault-field"),
+        pytest.param("gsm:proj-x/vrli/versions/5", "vault", "vrli-lab", id="gsm-pinned"),
+        pytest.param("proj-x/vrli", "gsm", "vrli-lab", id="gsm-default"),
+        pytest.param(None, "vault", "vrli-lab", id="no-ref"),
+        pytest.param("tenants/tid/a;touch m1", "vault", "a;touch m1", id="unsafe-values"),
+    ],
+)
+async def test_dispatch_restage_hint_hides_secret_ref_and_commands_from_agents(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    secret_ref: str | None,
+    default_store: str,
+    target_name: str,
+) -> None:
+    """Agents get a short operator-escalation hint, never secret_ref or store paths."""
+    monkeypatch.setenv("CREDENTIAL_BACKEND", default_store)
+    get_settings.cache_clear()
+
+    error, remediation = await _restage_hint_via_dispatch(
+        session=session,
+        embedding=stub_embedding_service.encode_one.return_value,
+        caller=PrincipalKind.AGENT,
+        target_name=target_name,
+        secret_ref=secret_ref,
+    )
+
+    for text in (error, remediation):
+        assert "Ask an operator to check and restage the target's secret, then retry." in text
+        assert "meho vault kv put" not in text
+        assert "meho targets describe" not in text
+        assert "meho targets update" not in text
+        assert "secret_ref" not in text
+        assert "tenants/tid" not in text
+        assert "proj-x" not in text
+        if secret_ref:
+            assert secret_ref.strip() not in text
 
 
 def test_restage_hint_uses_the_default_store_when_settings_cannot_load(

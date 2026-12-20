@@ -378,3 +378,16 @@ def test_operation_result_audit_distinguishes_refusal_receipts_from_execution_re
         ) == (500, {"result_status": "error", "error_code": "handler_error"})
     finally:
         close_classified_record_scope(token)
+
+
+@pytest.mark.parametrize(
+    ("error_code", "status_code"),
+    [("path_not_allowed", 400), ("connector_error", 500), (None, 500)],
+)
+def test_error_after_run_row_has_400_only_for_a_refused_path(
+    error_code: str | None, status_code: int
+) -> None:
+    extras = {"error_code": error_code} if error_code else {}
+    result = {"status": "error", "audit_id": "row-1", "extras": extras}
+
+    assert _operation_result_audit("call_operation", result)[0] == status_code

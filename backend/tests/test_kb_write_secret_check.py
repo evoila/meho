@@ -1441,3 +1441,48 @@ async def test_metadata_key_with_underscore_prefixed_token_is_refused_without_ec
     for row in await _audit_rows():
         assert token not in repr(row.params_redacted)
         assert token not in repr(row.result_summary)
+
+
+@pytest.mark.parametrize(
+    ("fence_open", "fence_close"),
+    [
+        ("~~~yaml", "~~~"),
+        ("```yaml", ""),
+        ("~~~yaml", ""),
+    ],
+)
+async def test_tilde_and_unclosed_fenced_yaml_secrets_refused_before_embed_or_store(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    fence_open: str,
+    fence_close: str,
+) -> None:
+    """Tilde fences and unclosed fenced YAML blocks are scanned before embedding or storage."""
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import select
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import Document
+    from meho_backplane.kb.secret_check import KbSecretDetectedError
+    from meho_backplane.kb.service import KbService
+
+    secret_val = "testpw7"
+    body = f"Runbook note:\n\n{fence_open}\nenv:\n  - name: DB_PASSWORD\n    value: {secret_val}\n"
+    if fence_close:
+        body += f"{fence_close}\n"
+
+    embed_mock = AsyncMock()
+    monkeypatch.setattr(
+        "meho_backplane.retrieval.indexer.get_embedding_service", lambda: embed_mock
+    )
+    svc = KbService()
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        await svc.create_entry(_TENANT_A, "tilde-unclosed-secret", body)
+
+    assert secret_val not in str(exc_info.value)
+    assert embed_mock.embed.await_count == 0
+    assert embed_mock.embed_batch.await_count == 0
+    async with get_sessionmaker()() as db:
+        docs = (await db.execute(select(Document))).scalars().all()
+    assert docs == []

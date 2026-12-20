@@ -208,26 +208,43 @@ def _quote_bare_placeholders(text: str) -> str:
 
 
 def _iter_fenced_blocks(text: str) -> list[tuple[int, str]]:
-    """Return ``(1-based start line, block body)`` for Markdown fenced blocks in O(n) time."""
-    if "```" not in text:
+    """Return ``(1-based start line, block body)`` for Markdown fenced blocks in O(n) time.
+
+    Supports both backtick (```` ``` ````) and tilde (``~~~``) fences of length >= 3
+    and emits unclosed fences through EOF so trailing YAML/JSON blocks are still scanned.
+    """
+    if "```" not in text and "~~~" not in text:
         return []
     blocks: list[tuple[int, str]] = []
-    in_fence = False
+    fence_char: str | None = None
+    fence_len = 0
     start_line = 0
     buf: list[str] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
         stripped = line.lstrip(" \t")
-        if not in_fence:
-            if stripped.startswith("```"):
-                in_fence = True
+        if fence_char is None:
+            if stripped.startswith(("```", "~~~")):
+                ch = stripped[0]
+                run_len = len(stripped) - len(stripped.lstrip(ch))
+                rest = stripped[run_len:]
+                if ch == "`" and "`" in rest:
+                    continue
+                fence_char = ch
+                fence_len = run_len
                 start_line = lineno + 1
                 buf = []
-        elif stripped.startswith("```") and stripped[3:].strip(" \t") == "":
-            blocks.append((start_line, "\n".join(buf)))
-            in_fence = False
-            buf = []
         else:
+            if stripped.startswith(fence_char * fence_len):
+                run_len = len(stripped) - len(stripped.lstrip(fence_char))
+                if stripped[run_len:].strip(" \t") == "":
+                    blocks.append((start_line, "\n".join(buf)))
+                    fence_char = None
+                    fence_len = 0
+                    buf = []
+                    continue
             buf.append(line)
+    if fence_char is not None and buf:
+        blocks.append((start_line, "\n".join(buf)))
     return blocks
 
 

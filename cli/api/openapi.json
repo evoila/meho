@@ -48717,7 +48717,8 @@
           "secret_ref": {
             "type": "string",
             "nullable": true,
-            "title": "Secret Ref"
+            "title": "Secret Ref",
+            "description": "Credential store path for the target's secret. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
           },
           "secret_ref_derived": {
             "type": "boolean",
@@ -48824,7 +48825,6 @@
           "host",
           "port",
           "fqdn",
-          "secret_ref",
           "auth_model",
           "vpn_required",
           "extras",
@@ -49205,7 +49205,8 @@
           "secret_ref": {
             "type": "string",
             "nullable": true,
-            "title": "Secret Ref"
+            "title": "Secret Ref",
+            "description": "Credential store path for the target's secret. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
           },
           "secret_ref_derived": {
             "type": "boolean",
@@ -49301,7 +49302,6 @@
           "host",
           "port",
           "fqdn",
-          "secret_ref",
           "auth_model",
           "vpn_required",
           "fingerprint",
@@ -49475,7 +49475,8 @@
           "secret_ref": {
             "type": "string",
             "nullable": true,
-            "title": "Secret Ref"
+            "title": "Secret Ref",
+            "description": "Credential store path for the target's secret. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs)."
           },
           "secret_ref_derived": {
             "type": "boolean",
@@ -49591,7 +49592,6 @@
           "host",
           "port",
           "fqdn",
-          "secret_ref",
           "auth_model",
           "vpn_required",
           "extras",

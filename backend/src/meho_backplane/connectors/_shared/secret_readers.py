@@ -190,19 +190,33 @@ class SecretReaders:
         record_secret_read_as(login or KEPT_LOGIN_READER_UNKNOWN)
         return True
 
-    def record(self, target: TenantScopedTargetLike, operator: Operator) -> None:
+    def now(self) -> float:
+        """The time on this list's clock, to pass to :meth:`record` as ``read_at``."""
+        return self._clock()
+
+    def record(
+        self,
+        target: TenantScopedTargetLike,
+        operator: Operator,
+        *,
+        read_at: float | None = None,
+    ) -> None:
         """Remember that *operator*'s read of the secret of *target* passed.
 
         Call it right after the loader returned: it keeps the login id that
-        the store read noted in this call. The system operator is not
-        recorded. The reads of *target* that are too old are dropped here.
+        the store read noted in this call. A caller that does more work
+        between the read and this call (a vendor login) passes *read_at*,
+        taken from :meth:`now` when the read passed, so the time limit starts
+        at the read. The system operator is not recorded. The reads of
+        *target* that are too old are dropped here.
         """
         if is_system_operator(operator):
             return
         readers = self._callers.setdefault(target_cache_key(target), {})
         for key in [key for key, (_, read_at) in readers.items() if not self._is_fresh(read_at)]:
             del readers[key]
-        readers[_read_key(target, operator)] = (current_secret_read_as(), self._clock())
+        when = self._clock() if read_at is None else read_at
+        readers[_read_key(target, operator)] = (current_secret_read_as(), when)
 
     async def ensure_read(
         self,

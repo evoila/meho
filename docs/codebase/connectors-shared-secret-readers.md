@@ -63,8 +63,11 @@ caller and target instead (see `docs/architecture/connector-auth.md`).
     the target's present secret reference in the last `ttl_seconds`. An
     older read is dropped and counts as no read. Always `False` for the
     system operator.
-  - `record(target, operator)` — remember a passed read. Call it right
-    after the loader returned. The system operator is not recorded. It
+  - `record(target, operator, *, read_at=None)` — remember a passed read.
+    Call it right after the loader returned. A caller that does more work
+    after the read (a vendor login) passes `read_at`, taken from `now()`
+    when the read passed, so the time limit starts at the read. The
+    system operator is not recorded. It
     drops the reads of the target that are too old, so the list holds only
     the callers of the last `ttl_seconds`.
   - `ensure_read(target, operator, read)` — run `read` (the connector's
@@ -92,7 +95,9 @@ cache lock without a second lock.
     the last `reader_ttl_seconds`. With none kept, both run and the token
     is kept. An error of either raises, and nothing is kept for the caller.
     The caller counts as a reader only after `login` passed, so a failed
-    login leaves no read behind.
+    login leaves no read behind. The read's time limit starts when the
+    read passed, so a slow `login` does not stretch it. A read that ran
+    out during `login` is made again before the token is handed out.
   - A caller without a token of their own (empty `raw_jwt`) gets
     `OperatorTokenRequiredError` before the cache is looked at, also when
     a token is kept.

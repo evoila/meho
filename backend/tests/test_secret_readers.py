@@ -375,6 +375,20 @@ def test_a_read_counts_until_the_time_limit_and_not_after() -> None:
     assert readers.callers(target) == frozenset()
 
 
+def test_a_read_at_given_to_record_starts_the_time_limit() -> None:
+    clock = _Clock()
+    readers = SecretReaders(ttl_seconds=60, clock=clock)
+    target, alice = _Target(), _person("alice")
+    read_at = readers.now()
+    clock.now += 59
+
+    readers.record(target, alice, read_at=read_at)
+
+    assert readers.has_read(target, alice)
+    clock.now += 1
+    assert not readers.has_read(target, alice)
+
+
 def test_a_new_read_after_the_time_limit_counts_again() -> None:
     clock = _Clock()
     readers = SecretReaders(ttl_seconds=60, clock=clock)

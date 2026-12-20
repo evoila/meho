@@ -20,7 +20,10 @@ connector:
   cache is looked at, with
   :class:`~meho_backplane.connectors._shared.vault_creds.OperatorTokenRequiredError`.
 * A caller counts as a reader only after the login passed, so a failed
-  login leaves no read behind.
+  login leaves no read behind. The read's time limit starts when the read
+  passed, not when the login ended: a slow login does not stretch it. A
+  read that ran out during the login is made again before the token is
+  handed out.
 * A probe (the synthesised system operator, see
   :func:`~meho_backplane.connectors._shared.system_operator.is_system_operator`)
   reads the secret and logs in every time. Its token is never kept, and it
@@ -112,9 +115,11 @@ class BaseTokenCache[S, T]:
                 await self._readers.ensure_read(target, operator, read_secret)
                 return self._entries[key]
             secret = await read_secret()
+            read_at = self._readers.now()
             token = await login(secret)
             self._entries[key] = token
-            self._readers.record(target, operator)
+            self._readers.record(target, operator, read_at=read_at)
+            await self._readers.ensure_read(target, operator, read_secret)
             return token
 
     async def forget(self, target: TenantScopedTargetLike) -> None:

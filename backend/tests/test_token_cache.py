@@ -7,8 +7,9 @@
   token is never kept for a caller.
 * A second caller gets the kept token only after their own secret read;
   a refused read raises and gives nothing.
-* A read counts for ``reader_ttl_seconds``; after that the caller reads
-  again before the kept token is handed out.
+* A read counts for ``reader_ttl_seconds`` from when it passed, not from
+  when the login ended; after that the caller reads again before the kept
+  token is handed out.
 * One token per target and secret reference: a second tenant's target with
   the same id, or a new secret reference, logs in again.
 * A failed login keeps nothing, not even the caller's read.
@@ -194,6 +195,59 @@ async def test_a_right_taken_away_reaches_the_warm_cache_after_the_time_limit() 
 
     with pytest.raises(VaultRoleDeniedError):
         await _get(cache, vendor, target, alice)
+
+
+def _slow_login(vendor: _Vendor, clock: _Clock, seconds: float) -> Callable[[str], Awaitable[str]]:
+    async def _login(secret: str) -> str:
+        clock.now += seconds
+        return await vendor.login(secret)
+
+    return _login
+
+
+@pytest.mark.asyncio
+async def test_a_slow_login_does_not_stretch_the_reader_time_limit() -> None:
+    clock = _Clock()
+    cache: BaseTokenCache[str, str] = BaseTokenCache(reader_ttl_seconds=60, clock=clock)
+    vendor, target, alice = _Vendor(), _Target(), _person("alice")
+    await cache.get(
+        target, alice, read_secret=vendor.reader(alice), login=_slow_login(vendor, clock, 59)
+    )
+    vendor.refuse.add("alice")
+    clock.now += 2
+
+    with pytest.raises(VaultRoleDeniedError):
+        await _get(cache, vendor, target, alice)
+    assert vendor.reads == ["alice", "alice"]
+
+
+@pytest.mark.asyncio
+async def test_a_read_that_ran_out_during_the_login_is_made_again() -> None:
+    clock = _Clock()
+    cache: BaseTokenCache[str, str] = BaseTokenCache(reader_ttl_seconds=60, clock=clock)
+    vendor, target, alice = _Vendor(), _Target(), _person("alice")
+
+    token = await cache.get(
+        target, alice, read_secret=vendor.reader(alice), login=_slow_login(vendor, clock, 61)
+    )
+    assert token == "token-1"
+    assert vendor.reads == ["alice", "alice"]
+    assert vendor.logins == 1
+
+
+@pytest.mark.asyncio
+async def test_a_right_taken_away_during_a_slow_login_gives_no_token() -> None:
+    clock = _Clock()
+    cache: BaseTokenCache[str, str] = BaseTokenCache(reader_ttl_seconds=60, clock=clock)
+    vendor, target, alice = _Vendor(), _Target(), _person("alice")
+
+    async def _login(secret: str) -> str:
+        clock.now += 61
+        vendor.refuse.add("alice")
+        return await vendor.login(secret)
+
+    with pytest.raises(VaultRoleDeniedError):
+        await cache.get(target, alice, read_secret=vendor.reader(alice), login=_login)
 
 
 @pytest.mark.asyncio

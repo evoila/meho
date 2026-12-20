@@ -3374,8 +3374,10 @@ async def resume_dispatch_after_approval(
     the answer is :func:`result_waiting_for_requester`, and nothing is
     claimed. When the login that asked is blocked, by its id or its agent
     name, the approve is refused instead (:func:`refuse_resume_if_asker_blocked`):
-    the claim is taken, so the request never runs. Only the fetch of the
-    person who asked runs it
+    the claim is taken, so the request never runs. So it is when the login
+    that asked has no role now that may run the call
+    (:func:`~meho_backplane.operations.requester_role_now.refuse_resume_if_asker_role_dropped`).
+    Only the fetch of the person who asked runs it
     (*requester_fetch*,
     :func:`~meho_backplane.operations.approved_reveal.fetch_approved_reveal`).
     *on_claim* runs in the transaction of a won claim (:func:`claim_resume`),
@@ -3385,6 +3387,8 @@ async def resume_dispatch_after_approval(
     *console_value_page* goes to the dispatcher. Only the console's value
     page sets it (:mod:`~meho_backplane.operations.reveal_console_only`).
     """
+    from meho_backplane.operations.requester_role_now import refuse_resume_if_asker_role_dropped
+
     _require_operator_tenant(operator, request)
     # #5024: a stopping pod starts no new run. The claim stays free, so
     # nothing is used up and nothing was sent.
@@ -3417,6 +3421,12 @@ async def resume_dispatch_after_approval(
         blocked_refusal = await refuse_resume_if_asker_blocked(operator, request, fresh=True)
         if blocked_refusal is not None:
             return blocked_refusal
+
+        # The login that asked must still have a role that may run the call:
+        # read now from the sign-in realm, as in the agent's own wait.
+        role_refusal, _ = await refuse_resume_if_asker_role_dropped(operator, request)
+        if role_refusal is not None:
+            return role_refusal
 
         targets = await refuse_resume_if_target_changed(operator, request)
         if not isinstance(targets, RunTargets):

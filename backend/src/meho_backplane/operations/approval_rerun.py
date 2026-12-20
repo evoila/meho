@@ -119,6 +119,11 @@ from meho_backplane.operations.approved_run_rights import (
 from meho_backplane.operations.approved_step_check import approved_step_refusal
 from meho_backplane.operations.grant_approval import grant_changed_since_request
 from meho_backplane.operations.op_class_of import request_op_class
+from meho_backplane.operations.requester_role_now import (
+    ASKER_ROLE_KEY,
+    asker_role_now,
+    refused_for_asker_role,
+)
 from meho_backplane.operations.reveal_console_only import may_return_secret_values, reveal_refusal
 from meho_backplane.operations.role_floors import reader_change_refusal
 from meho_backplane.operations.secondary_target_policy import bind_approved_requester
@@ -178,6 +183,7 @@ class RerunRefusal(StrEnum):
     APPROVED_CALL_USED = "approved_call_used"
     REQUESTER_RECORD_MISSING = "requester_record_missing"
     ASKER_BLOCKED = "asker_blocked"
+    ASKER_ROLE_REFUSED = "asker_role_refused"
     OPERATION_NOT_FOUND = "operation_not_found"
     APPROVED_PREVIEW_USED = "approved_preview_used"
     TARGET_NOT_RECORDED = "target_not_recorded"
@@ -223,6 +229,10 @@ _REFUSAL_MESSAGES: Final[dict[RerunRefusal, str]] = {
     RerunRefusal.ASKER_BLOCKED: (
         "the run of this approval was refused because the login that asked was blocked, "
         "so the approval covers no later run"
+    ),
+    RerunRefusal.ASKER_ROLE_REFUSED: (
+        "the run of this approval was refused because the login that asked had no role that "
+        "may run it, so the approval covers no later run"
     ),
     RerunRefusal.OPERATION_NOT_FOUND: "MEHO does not find the operation of the request",
     RerunRefusal.APPROVED_PREVIEW_USED: (
@@ -550,6 +560,7 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
     result_status = ApprovalRequest.resume_result["status"].as_string()
     execution_outcome = ApprovalRequest.resume_result[("extras", "execution_outcome")].as_string()
     error_code = ApprovalRequest.resume_result[("extras", "error_code")].as_string()
+    asker_role_refused = ApprovalRequest.resume_result[("extras", ASKER_ROLE_KEY)].as_string()
     async with get_sessionmaker()() as session:
         claimed = await session.execute(
             update(ApprovalRequest)
@@ -562,6 +573,8 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
                 func.coalesce(execution_outcome, "") != UNCERTAIN_OUTCOME,
                 # The refusal of a blocked asker is final.
                 func.coalesce(error_code, "") != BLOCKED_ERROR_CODE,
+                # So is the refusal of an asker whose role did not let it run.
+                func.coalesce(asker_role_refused, "") == "",
             )
             .values(
                 resume_result=null(),
@@ -698,6 +711,14 @@ async def _check_rerun(
             code=RerunRefusal.ASKER_BLOCKED.value,
             status=_CONFLICT_STATUS_CODE,
         )
+    if refused_for_asker_role(request):
+        raise await _refuse(
+            operator,
+            request,
+            RerunNeedsNewApprovalError(request.id, RerunRefusal.ASKER_ROLE_REFUSED),
+            code=RerunRefusal.ASKER_ROLE_REFUSED.value,
+            status=_CONFLICT_STATUS_CODE,
+        )
     state = "secret_reveal" if waits_for_requester(request) else _not_failed_state(request)
     if state is not None:
         raise await _refuse(
@@ -790,6 +811,31 @@ async def _check_caller(
         )
 
 
+async def _check_role_now(operator: Operator, request: ApprovalRequest) -> None:
+    """Refuse the re-run when the caller's role, read now, may not run the call.
+
+    The caller is the login that asked. Its role is read from the sign-in
+    realm, not taken from its token
+    (:func:`~meho_backplane.operations.requester_role_now.asker_role_now`).
+    A refused re-run writes its ``approval.rerun`` row and leaves the request
+    as it is. A stored refusal of the approved run is checked later
+    (:func:`_check_rerun`).
+    """
+    if refused_for_asker_role(request):
+        return
+    now = await asker_role_now(operator, request)
+    if now.code is None or now.text is None:
+        return
+    raise await _refuse(
+        operator,
+        request,
+        RerunRightsRefusedError(request.id, f"{now.code}: {now.text}"),
+        code=now.code,
+        status=_FORBIDDEN_STATUS_CODE,
+        reason=now.text,
+    )
+
+
 async def rerun_failed_request(
     *,
     operator: Operator,
@@ -831,6 +877,7 @@ async def rerun_failed_request(
             raise RerunRoleTooLowError(request_id) from None
         raise
     await _check_caller(operator, request, role_too_low=role_too_low)
+    await _check_role_now(operator, request)
 
     try:
         effective_params, target, reveal_secret = await _check_rerun(operator, request, params)

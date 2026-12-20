@@ -573,7 +573,10 @@ async def _resume_approved_or_already_resumed(
         refuse_resume_if_target_changed,
     )
     from meho_backplane.operations.op_class_of import request_op_class
-    from meho_backplane.operations.requester_role_now import refuse_resume_if_asker_role_dropped
+    from meho_backplane.operations.requester_role_now import (
+        refuse_resume_if_asker_role_dropped,
+        with_role_now,
+    )
     from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 
     # #5024: a stopping pod starts no new run. Refuse before the claim and
@@ -639,7 +642,7 @@ async def _resume_approved_or_already_resumed(
 
     # The login that asked must still have a role that may ask for a change:
     # its role is read now from the sign-in realm, not taken from its token.
-    role_refusal = await refuse_resume_if_asker_role_dropped(operator, request)
+    role_refusal, role_now = await refuse_resume_if_asker_role_dropped(operator, request)
     if role_refusal is not None:
         if role_refusal.status == "already_resumed":
             return await _lost_claim_envelope(
@@ -761,9 +764,10 @@ async def _resume_approved_or_already_resumed(
         return preview_refusal.model_dump(mode="json")
 
     # The re-dispatch threads ``_approved=True``: the approval is not asked
-    # for again, and the agent's rights are checked again for the run.
+    # for again, and the agent's rights are checked again for the run, with
+    # no more than the role the login has now.
     envelope = await _redispatch_approved(
-        operator=operator,
+        operator=with_role_now(operator, role_now),
         request=request,
         call_arguments=call_arguments,
         resume_parent=resume_parent,

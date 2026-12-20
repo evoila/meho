@@ -7889,17 +7889,25 @@ What the agent waiter does:
   - A step's request (`composite_step`) with no recorded parent is not the
     agent's own call. The waiter refuses it with `not_the_approved_call`,
     and nothing runs.
-  - The agent's wait reads the role of the login that asked as it is now
-    (`operations/requester_role_now.py`), right after the block check. A
-    person (also the person of a hosted agent run) is read like the approver
-    of a run approval (`realm_role_of`). An agent, service or runner login
-    is read from its Keycloak client: a fixed `tenant_role` claim, else the
-    role of its service account user. A Reader, or a login with no role in
-    the tenant (gone, turned off, another tenant), is refused with the
-    Reader refusal (`insufficient_role`). A read that fails or takes longer
-    than 2.5 seconds is refused with `requester_role_not_read`. Both end the
-    request like the block check. With no Keycloak admin client set up, the
-    role of the token counts. Covered by
+  - Every run of an approved request reads the role of the login that
+    asked as it is now (`operations/requester_role_now.py`): the agent's
+    wait and the run after an approve in the console, the CLI or REST
+    (right after the block check), and a re-run. The asker comes from the
+    request, not from the login that runs it. A person (also the person of
+    a hosted agent run) is read like the approver of a run approval
+    (`realm_role_of`). An agent, service or runner login is read from its
+    Keycloak client: a fixed `tenant_role` claim, which counts only with a
+    fixed `tenant_id` claim of this tenant, else the role of its service
+    account user, never as a platform admin. A mapper kept out of the
+    access token does not count. A Reader, a login with no role in the
+    tenant (gone, turned off, another tenant), and a role below the
+    operation's lowest role are refused (`insufficient_role`). A read that
+    fails or takes longer than 2.5 seconds is refused with
+    `requester_role_not_read`. On a run, both end the request like the
+    block check, and a re-run of it is refused for good
+    (`asker_role_refused`). A refused re-run leaves the request as it is.
+    The agent's wait runs with no more than the role read now. With no
+    Keycloak admin client set up, the role of the token counts. Covered by
     `test_approved_run_requester_role_now.py`.
   - A stored check that runs on a remote runner gets the same host rule:
     a stored `fqdn` that is not a plain host name is not sent to the

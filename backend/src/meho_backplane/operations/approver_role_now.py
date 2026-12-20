@@ -156,19 +156,28 @@ def _all_name(values: frozenset[str], tenant_id: uuid.UUID) -> bool:
 
 
 async def realm_role_of(
-    kc: KeycloakAdminClient, settings: Settings, person: str, tenant_id: uuid.UUID
+    kc: KeycloakAdminClient,
+    settings: Settings,
+    person: str,
+    tenant_id: uuid.UUID,
+    *,
+    machine: bool = False,
+    log_event: str = _NOT_READ,
 ) -> _Answer:
     """The person's role in *tenant_id*, as sign-in gives it.
 
     Also read for the login that asked, when its approved call runs
-    (:mod:`meho_backplane.operations.requester_role_now`).
+    (:mod:`meho_backplane.operations.requester_role_now`). With *machine*
+    the user is the service account of a client: sign-in never makes a
+    machine login a platform admin, so only its role in the tenant counts.
+    A person that is not found is logged under *log_event*.
     """
     from meho_backplane.operations.approval_queue import approver_role_of
 
     try:
         values = await role_values(kc, person)
     except RealmUserNotFoundError:
-        _log.warning(_NOT_READ, reason="person_not_found")
+        _log.warning(log_event, reason="person_not_found")
         return _Answer()
     if values is None:
         return _Answer()
@@ -181,7 +190,7 @@ async def realm_role_of(
             values.tenant_entries, listed
         ):
             return _Answer()
-        if await _platform_admin(kc, settings, person, values):
+        if not machine and await _platform_admin(kc, settings, person, values):
             return _Answer(role=_PLATFORM_ADMIN)
         mine = [entry for entry in entries if entry.tenant_id == tenant_id]
         if not mine:
@@ -199,7 +208,7 @@ async def realm_role_of(
         or role is None
     ):
         return _Answer()
-    if await _platform_admin(kc, settings, person, values):
+    if not machine and await _platform_admin(kc, settings, person, values):
         return _Answer(role=_PLATFORM_ADMIN)
     return _Answer(role=approver_role_of(role, platform_admin=False))
 

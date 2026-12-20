@@ -1,12 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The agent's wait runs an approved call only when the asker's role allows it now.
+"""An approved call runs only when the asker's role allows it now.
 
 Four logins ask with the Operator role and wait: an agent login, a hosted
 agent run of a person, a person's token and a service login. A person
-approves. Then the wait runs (``resume_or_surface_awaiting_approval``), and
-MEHO reads the asker's role from a fake Keycloak (respx):
+approves. Then the call runs, in the agent's wait
+(``resume_or_surface_awaiting_approval``), from an approvals surface
+(``resume_dispatch_after_approval``) or as a re-run, and MEHO reads the
+asker's role from a fake Keycloak (respx):
 
 * the role dropped to Reader, or the asker has no role in the tenant (a
   person who is gone, a turned-off client, a role group or a fixed tenant
@@ -17,9 +19,13 @@ MEHO reads the asker's role from a fake Keycloak (respx):
 * Keycloak fails or is too slow: nothing runs (``requester_role_not_read``),
   and the answer and the log hold no secret;
 * no admin client set up: the role of the token counts, as before;
+* the role is below the lowest role the operation needs: nothing runs;
+* a refused request never runs again, also as a re-run, and a re-run
+  reads the role again;
 * the client read keeps to Keycloak's shapes: two fixed roles, a fixed role
-  next to another mapper of the claim, an unknown role, two clients with
-  one client id and a body that is not a list.
+  next to another mapper of the claim, an unknown role, a fixed role with
+  no fixed tenant, a mapper kept out of the access token, two clients with
+  one client id, a body that is not a list and ids that are no path segment.
 """
 
 from __future__ import annotations
@@ -44,10 +50,23 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.broadcast import reset_broadcast_client_for_testing
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, AuditLog
-from meho_backplane.operations.approval_queue import approve_request
+from meho_backplane.operations.approval_queue import (
+    approve_request,
+    resume_dispatch_after_approval,
+)
+from meho_backplane.operations.approval_rerun import (
+    RerunNeedsNewApprovalError,
+    RerunRefusal,
+    RerunRightsRefusedError,
+    _claim_rerun,
+    rerun_failed_request,
+)
 from meho_backplane.operations.requester_role_now import (
+    ASKER_ROLE_KEY,
+    AskerRoleNow,
     RequesterRoleNotReadError,
     requester_role_now,
+    with_role_now,
 )
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_agent_a_known_person, give_known_person
@@ -239,6 +258,39 @@ def _realm(
     )
 
 
+def _reviewer(asker: Operator) -> Operator:
+    """The person who approves, an Admin in the asker's tenant."""
+    return asker.model_copy(
+        update={
+            "sub": "reviewer-person",
+            "principal_kind": PrincipalKind.USER,
+            "tenant_role": TenantRole.TENANT_ADMIN,
+            "client_id": None,
+            "web_session": True,
+        }
+    )
+
+
+async def _request(awaiting: dict[str, Any]) -> ApprovalRequest:
+    async with get_sessionmaker()() as session:
+        row = await session.get(
+            ApprovalRequest, uuid.UUID(awaiting["extras"]["approval_request_id"])
+        )
+    assert row is not None
+    return row
+
+
+def _unsaved_request(asker: Operator) -> ApprovalRequest:
+    """A request of *asker* with no record of who asked, for the read alone."""
+    return ApprovalRequest(
+        tenant_id=asker.tenant_id,
+        principal_sub=asker.sub,
+        principal_kind=asker.principal_kind.value,
+        op_id=_OP,
+        proposed_effect={},
+    )
+
+
 async def _ask_and_approve(asker: Operator, kind: str) -> dict[str, Any]:
     """The asker's call waits; a person approves it. The waiting answer is given back."""
     from meho_backplane.operations import dispatch
@@ -251,20 +303,11 @@ async def _ask_and_approve(asker: Operator, kind: str) -> dict[str, Any]:
             operator=asker, connector_id=_CONNECTOR, op_id=_OP, target=None, params={"x": 1}
         )
     assert first.status == "awaiting_approval", first
-    reviewer = asker.model_copy(
-        update={
-            "sub": "reviewer-person",
-            "principal_kind": PrincipalKind.USER,
-            "tenant_role": TenantRole.TENANT_ADMIN,
-            "client_id": None,
-            "web_session": True,
-        }
-    )
     async with get_sessionmaker()() as session:
         await approve_request(
             session,
             uuid.UUID(first.extras["approval_request_id"]),
-            operator=reviewer,
+            operator=_reviewer(asker),
             params=None,
         )
         await session.commit()
@@ -436,7 +479,55 @@ async def test_with_no_admin_client_the_token_role_counts() -> None:
         pytest.param(
             [_fixed("tenant_role", "operator"), _fixed("tenant_id", "x")], None, id="bad-tenant"
         ),
-        pytest.param([_fixed("tenant_role", "tenant_admin")], "Admin", id="fixed-admin"),
+        pytest.param(
+            [_fixed("tenant_role", "tenant_admin"), _fixed("tenant_id", str(_TENANT_A))],
+            "Admin",
+            id="fixed-admin",
+        ),
+        pytest.param([_fixed("tenant_role", "operator")], None, id="fixed-role-and-no-tenant"),
+        pytest.param(
+            [
+                _fixed("tenant_role", "operator"),
+                _fixed("tenant_id", str(_TENANT_A)),
+                {
+                    "protocolMapper": "oidc-usermodel-attribute-mapper",
+                    "config": {"claim.name": "tenant_id"},
+                },
+            ],
+            None,
+            id="fixed-tenant-and-another-mapper",
+        ),
+        pytest.param(
+            [
+                _fixed("tenant_role", "tenant_admin"),
+                _fixed("tenant_id", str(_TENANT_A)),
+                {
+                    "protocolMapper": "oidc-hardcoded-claim-mapper",
+                    "config": {
+                        "claim.name": "tenant_role",
+                        "claim.value": "operator",
+                        "access.token.claim": "false",
+                    },
+                },
+            ],
+            "Admin",
+            id="mapper-out-of-the-access-token",
+        ),
+        pytest.param(
+            [
+                {
+                    **_fixed("tenant_role", "operator"),
+                    "config": {
+                        "claim.name": "tenant_role",
+                        "claim.value": "operator",
+                        "access.token.claim": "false",
+                    },
+                },
+                _fixed("tenant_id", str(_TENANT_A)),
+            ],
+            None,
+            id="only-role-mapper-out-of-the-access-token",
+        ),
         pytest.param([], None, id="no-mapper-and-no-service-account"),
     ],
 )
@@ -448,7 +539,8 @@ async def test_the_client_read_keeps_to_keycloaks_shapes(
     with respx.mock(assert_all_called=False) as router:
         router.post(_TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "t"}))
         router.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(200, json=[client]))
-        assert await requester_role_now(_login("agent")) == found
+        asker = _login("agent")
+        assert await requester_role_now(asker, _unsaved_request(asker)) == found
 
 
 async def test_two_clients_with_one_client_id_is_a_failed_read(
@@ -461,8 +553,9 @@ async def test_two_clients_with_one_client_id_is_a_failed_read(
         router.get(f"{_ADMIN_URL}/clients").mock(
             return_value=httpx.Response(200, json=[client, {**client, "id": "c-2"}])
         )
+        asker = _login("agent")
         with pytest.raises(RequesterRoleNotReadError):
-            await requester_role_now(_login("agent"))
+            await requester_role_now(asker, _unsaved_request(asker))
 
 
 async def test_a_machine_login_with_no_client_id_has_no_role(
@@ -473,5 +566,256 @@ async def test_a_machine_login_with_no_client_id_has_no_role(
         router.post(_TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "t"}))
         clients = router.get(f"{_ADMIN_URL}/clients")
         login = _login("service").model_copy(update={"client_id": None})
-        assert await requester_role_now(login) is None
+        assert await requester_role_now(login, _unsaved_request(login)) is None
     assert clients.call_count == 0
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_an_approve_in_the_console_reads_the_askers_role_too(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    """The run right after an approve (console, CLI, REST) refuses a Reader asker.
+
+    The login that runs is the person who approved; the asker comes from
+    the request.
+    """
+    asker = _login(kind)
+    awaiting = await _ask_and_approve(asker, kind)
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, kind, "Readers")
+        result = await resume_dispatch_after_approval(
+            operator=_reviewer(asker), request=await _request(awaiting)
+        )
+    assert result.status == "denied", result
+    assert result.extras["error_code"] == "insufficient_role"
+    await _assert_refused_and_ended(
+        result.model_dump(mode="json"), awaiting, asker, kind, "insufficient_role"
+    )
+
+
+async def test_an_approve_in_the_console_runs_when_the_role_did_not_drop(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asker = _login("agent")
+    awaiting = await _ask_and_approve(asker, "agent")
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "agent", "Operators")
+        result = await resume_dispatch_after_approval(
+            operator=_reviewer(asker), request=await _request(awaiting)
+        )
+    assert result.status == "ok", result
+    assert _RUNS == [{"x": 1}]
+
+
+async def test_a_role_below_the_operations_lowest_role_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An Admin who asked for an Admin-only operation and is an Operator now runs nothing."""
+    from meho_backplane.operations import role_floors
+
+    monkeypatch.setitem(role_floors._FLOORS, _OP, TenantRole.TENANT_ADMIN)
+    asker = _login("person").model_copy(update={"tenant_role": TenantRole.TENANT_ADMIN})
+    awaiting = await _ask_and_approve(asker, "person")
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "person", "Operators")
+        answer = await _wait(asker, "person", awaiting)
+    assert answer["status"] == "denied", answer
+    assert "needs the Admin role; your role is Operator" in answer["error"]
+    await _assert_refused_and_ended(answer, awaiting, asker, "person", "insufficient_role")
+
+
+def test_the_wait_runs_with_no_more_than_the_role_read_now() -> None:
+    admin = _login("person").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "platform_admin": True}
+    )
+    lowered = with_role_now(admin, AskerRoleNow(read=True, role="Operator"))
+    assert lowered.tenant_role is TenantRole.OPERATOR
+    assert lowered.platform_admin is False
+    kept = with_role_now(admin, AskerRoleNow(read=True, role="Platform Admin"))
+    assert kept.tenant_role is TenantRole.TENANT_ADMIN and kept.platform_admin is True
+    # The read never raises the role of the token.
+    operator = _login("person")
+    assert with_role_now(operator, AskerRoleNow(read=True, role="Admin")).tenant_role is (
+        TenantRole.OPERATOR
+    )
+    assert with_role_now(operator, AskerRoleNow(read=False)) is operator
+
+
+async def test_a_refused_request_is_never_run_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """After the refusal, a re-run by the asker is refused, also when the role is back."""
+    asker = _login("person")
+    awaiting = await _ask_and_approve(asker, "person")
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "person", "Readers")
+        answer = await _wait(asker, "person", awaiting)
+    assert answer["extras"][ASKER_ROLE_KEY] == "insufficient_role"
+    request_id = uuid.UUID(awaiting["extras"]["approval_request_id"])
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "person", "Operators")
+        with pytest.raises(RerunNeedsNewApprovalError) as refused:
+            await rerun_failed_request(operator=asker, request_id=request_id)
+    assert refused.value.reason is RerunRefusal.ASKER_ROLE_REFUSED
+    # The claim of a re-run is not taken either, whatever reads the row.
+    assert await _claim_rerun(asker, await _request(awaiting)) is None
+    assert _RUNS == []
+
+
+async def _failed_run(awaiting: dict[str, Any]) -> uuid.UUID:
+    """The approved request ran and failed before it sent anything."""
+    from datetime import UTC, datetime
+
+    request_id = uuid.UUID(awaiting["extras"]["approval_request_id"])
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+        assert row is not None
+        row.resumed_at = datetime.now(UTC)
+        row.resume_result = {
+            "status": "error",
+            "op_id": _OP,
+            "error": "boom",
+            "extras": {"execution_outcome": "not_started"},
+        }
+        await session.commit()
+    return request_id
+
+
+@pytest.mark.parametrize("kind", ["person", "agent"])
+async def test_a_rerun_reads_the_role_again(monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
+    asker = _login(kind)
+    request_id = await _failed_run(await _ask_and_approve(asker, kind))
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, kind, "Readers")
+        with pytest.raises(RerunRightsRefusedError) as refused:
+            await rerun_failed_request(operator=asker, request_id=request_id)
+    assert "insufficient_role" in refused.value.reason
+    assert _RUNS == []
+    async with get_sessionmaker()() as session:
+        row = await session.get(ApprovalRequest, request_id)
+    # The re-run is refused; the request stays failed and may run later.
+    assert row is not None and row.resume_result["error"] == "boom"
+
+
+async def test_a_rerun_whose_role_read_fails_runs_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asker = _login("agent")
+    request_id = await _failed_run(await _ask_and_approve(asker, "agent"))
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        router.post(_TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "t"}))
+        router.get(f"{_ADMIN_URL}/clients").mock(
+            return_value=httpx.Response(500, text=f"boom {_FAKE_SECRET}")
+        )
+        with pytest.raises(RerunRightsRefusedError) as refused:
+            await rerun_failed_request(operator=asker, request_id=request_id)
+    assert "requester_role_not_read" in refused.value.reason
+    assert _FAKE_SECRET not in str(refused.value)
+    assert _RUNS == []
+
+
+async def test_a_rerun_runs_when_the_role_did_not_drop(monkeypatch: pytest.MonkeyPatch) -> None:
+    asker = _login("person")
+    request_id = await _failed_run(await _ask_and_approve(asker, "person"))
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "person", "Operators")
+        outcome = await rerun_failed_request(operator=asker, request_id=request_id)
+    assert outcome.result.status == "ok", outcome
+    assert _RUNS == [{"x": 1}]
+
+
+def _service_client(mappers: list[dict[str, Any]], client_uuid: str = "c-svc") -> dict[str, Any]:
+    return {
+        "id": client_uuid,
+        "clientId": "svc-asker",
+        "enabled": True,
+        "serviceAccountsEnabled": True,
+        "protocolMappers": mappers,
+    }
+
+
+async def test_a_service_account_of_a_client_fixed_to_another_tenant_has_no_role(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _keycloak_on(monkeypatch)
+    asker = _login("service")
+    with respx.mock(assert_all_called=False) as router:
+        router.post(_TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "t"}))
+        router.get(f"{_ADMIN_URL}/clients").mock(
+            return_value=httpx.Response(
+                200, json=[_service_client([_fixed("tenant_id", str(_TENANT_B))])]
+            )
+        )
+        account = router.get(f"{_ADMIN_URL}/clients/c-svc/service-account-user")
+        assert await requester_role_now(asker, _unsaved_request(asker)) is None
+    assert account.call_count == 0
+
+
+async def test_a_service_account_is_never_a_platform_admin(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sign-in never makes a machine login a platform admin, so the read does not either."""
+    _keycloak_on(monkeypatch)
+
+    async def _always(*args: Any, **kwargs: Any) -> bool:
+        return True
+
+    monkeypatch.setattr("meho_backplane.operations.approver_role_now._platform_admin", _always)
+    service, person = _login("service"), _login("person")
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "service", "Operators")
+        assert await requester_role_now(service, _unsaved_request(service)) == "Operator"
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "person", "Operators")
+        assert await requester_role_now(person, _unsaved_request(person)) == "Platform Admin"
+
+
+@pytest.mark.parametrize("bad_id", ["", ".", "..", "a/b", "a%2Fb", "a\\b", "a\nb", 7])
+async def test_an_id_that_is_no_path_segment_is_a_failed_read(
+    monkeypatch: pytest.MonkeyPatch, bad_id: Any
+) -> None:
+    _keycloak_on(monkeypatch)
+    asker = _login("service")
+    with respx.mock(assert_all_called=False) as router:
+        router.post(_TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "t"}))
+        router.get(f"{_ADMIN_URL}/clients").mock(
+            return_value=httpx.Response(200, json=[_service_client([], client_uuid=bad_id)])
+        )
+        with pytest.raises(RequesterRoleNotReadError):
+            await requester_role_now(asker, _unsaved_request(asker))
+        # The service account user's id is checked the same way.
+        router.get(f"{_ADMIN_URL}/clients").mock(
+            return_value=httpx.Response(200, json=[_service_client([])])
+        )
+        router.get(f"{_ADMIN_URL}/clients/c-svc/service-account-user").mock(
+            return_value=httpx.Response(200, json={"id": bad_id})
+        )
+        with pytest.raises(RequesterRoleNotReadError):
+            await requester_role_now(asker, _unsaved_request(asker))
+    # A person's id is checked too.
+    person = _login("person").model_copy(update={"sub": "..", "client_id": None})
+    with pytest.raises(RequesterRoleNotReadError):
+        await requester_role_now(person, _unsaved_request(person))
+
+
+async def test_a_refusal_after_a_sent_step_says_the_outcome_is_uncertain(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    asker = _login("person")
+    awaiting = await _ask_and_approve(asker, "person")
+    monkeypatch.setattr(
+        "meho_backplane.operations.requester_role_now.earlier_step_sent", lambda request: True
+    )
+    _keycloak_on(monkeypatch)
+    with respx.mock(assert_all_called=False) as router:
+        _realm(router, "person", "Readers")
+        answer = await _wait(asker, "person", awaiting)
+    assert answer["extras"]["execution_outcome"] == "uncertain"
+    assert answer["extras"]["retry"] is False
+    assert "A part of the operation may have run." in answer["error"]
+    assert _RUNS == []

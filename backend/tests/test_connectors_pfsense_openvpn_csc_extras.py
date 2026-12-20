@@ -105,6 +105,23 @@ async def test_bad_input_is_refused_before_any_ssh_call(extra: dict[str, Any]) -
     assert fake.commands == []
 
 
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"custom_options": ['push "auth-token synthetic-demo-value-994"']},
+        {"dns_servers": ["synthetic-demo-value-994"]},
+        {"push_reset": "synthetic-demo-value-994"},
+    ],
+)
+async def test_rejected_input_errors_never_echo_caller_values(extra: dict[str, Any]) -> None:
+    """Validation errors must never copy rejected caller values (potential credentials)."""
+    fake = _Fake([_config(users=_users("guest-1"))])
+    with pytest.raises(ValueError) as exc_info:
+        await _sync(fake, [_entry(tunnel_address="198.51.100.9", **extra)])
+    assert "synthetic-demo-value-994" not in str(exc_info.value)
+    assert fake.commands == []
+
+
 def test_option_lines_are_written_in_their_plain_form() -> None:
     (row,) = _plan_for(
         _config(),

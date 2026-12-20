@@ -69,11 +69,11 @@ def validate_dns_servers(value: Any) -> list[str]:
     servers: list[str] = []
     for item in value:
         if not isinstance(item, str):
-            raise ValueError(f"dns_servers must be IPv4 addresses; got {item!r}")
+            raise ValueError("dns_servers entries must be IPv4 addresses")
         try:
             address = str(ipaddress.IPv4Address(item))
         except ValueError as exc:
-            raise ValueError(f"dns_servers must be IPv4 addresses; got {item!r}") from exc
+            raise ValueError("dns_servers entries must be IPv4 addresses") from exc
         if address in servers:
             raise ValueError(f"dns_servers holds {address} twice")
         servers.append(address)
@@ -84,7 +84,7 @@ def validate_push_reset(value: Any) -> bool:
     if value is None:
         return False
     if not isinstance(value, bool):
-        raise ValueError(f"push_reset must be true or false; got {value!r}")
+        raise ValueError("push_reset must be true or false")
     return value
 
 
@@ -114,7 +114,7 @@ def validate_custom_options(value: Any) -> list[str]:
         line = _canonical_option(item) if isinstance(item, str) else None
         if line is None:
             raise ValueError(
-                f'custom_options line {item!r} is not allowed. Allowed: push "flush-dns", '
+                'custom_options contains a line that is not allowed. Allowed: push "flush-dns", '
                 'push "register-dns", push "topology subnet", '
                 'push "route-gateway <IPv4>", push "dhcp-option DNS <IPv4>"'
             )

@@ -462,10 +462,11 @@ class Operator(BaseModel):
     #: The role the token gives in :attr:`token_tenant_id`. ``None`` when
     #: :attr:`token_tenant_id` is ``None``.
     token_tenant_role: TenantRole | None = None
-    #: A token that says ``tenant_admin`` while MEHO acts with the
-    #: ``operator`` role: an agent's own token
-    #: (:func:`~meho_backplane.auth.jwt._cap_agent_role`), or the token of an
-    #: Admin who started a hosted agent run
+    #: A token that gives Admin rights while MEHO acts with the
+    #: ``operator`` role: an agent's own token that says ``tenant_admin``
+    #: (:func:`~meho_backplane.auth.jwt._cap_agent_role`), or the token of a
+    #: person who started a hosted agent run and is Admin in some tenant or
+    #: a platform admin
     #: (:func:`~meho_backplane.auth.delegation.delegated_operator`). Vault
     #: reads the role from the token itself, so
     #: :func:`~meho_backplane.auth.vault.vault_client_for_operator` refuses a

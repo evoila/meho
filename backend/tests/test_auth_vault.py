@@ -44,7 +44,13 @@ import requests.exceptions
 
 from meho_backplane.auth import vault as vault_module
 from meho_backplane.auth.delegation import delegated_operator
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.operator import (
+    Operator,
+    PrincipalKind,
+    RoleGroup,
+    TenantMembership,
+    TenantRole,
+)
 from meho_backplane.auth.vault import (
     VaultClientError,
     VaultNotConfiguredError,
@@ -319,7 +325,7 @@ async def test_hosted_run_an_admin_starts_gets_no_vault_login(
     assert fake.auth.jwt.login_calls == []
     assert fake.auth.token.revoke_calls == 0
     # The refusal names what to do, and never holds the token.
-    assert "Operator role" in str(refused.value)
+    assert "no Admin rights in any tenant" in str(refused.value)
     assert _MADE_UP_TOKEN not in str(refused.value)
     assert _MADE_UP_TOKEN not in repr(refused.value)
     captured = capfd.readouterr()
@@ -369,22 +375,64 @@ async def test_admin_outside_a_hosted_run_still_logs_in(
     assert len(fake.auth.jwt.login_calls) == 1
 
 
-async def test_hosted_run_refusal_follows_the_role_in_each_tenant(
+async def test_hosted_run_in_a_lower_tenant_of_an_admin_is_refused(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Admin in one tenant, Operator in a second: only the Admin tenant's run is refused."""
+    """One login, Admin in tenant A and Operator in tenant B: the run in B is refused too.
+
+    Vault sees the whole token, not the tenant the run works in. A second
+    person who is only an Operator in tenant B still logs in.
+    """
     fake = _install_fake_client(monkeypatch)
-    in_admin_tenant = delegated_operator(_person(TenantRole.TENANT_ADMIN))
-    in_operator_tenant = delegated_operator(
-        _person(TenantRole.OPERATOR, tenant_id=_OTHER_TEST_TENANT)
+    memberships = (
+        TenantMembership(
+            tenant_id=UUID(_DEFAULT_TEST_TENANT), name="tenant-a", group=RoleGroup.ADMINS
+        ),
+        TenantMembership(
+            tenant_id=UUID(_OTHER_TEST_TENANT), name="tenant-b", group=RoleGroup.OPERATORS
+        ),
+    )
+    admin_in_a = _person(TenantRole.OPERATOR, tenant_id=_OTHER_TEST_TENANT).model_copy(
+        update={"tenants": memberships}
+    )
+    operator_only = _person(TenantRole.OPERATOR, tenant_id=_OTHER_TEST_TENANT).model_copy(
+        update={
+            "sub": "person-2",
+            "tenants": (
+                TenantMembership(
+                    tenant_id=UUID(_OTHER_TEST_TENANT), name="tenant-b", group=RoleGroup.OPERATORS
+                ),
+            ),
+        }
     )
 
-    with pytest.raises(VaultRoleDeniedError):
-        async with vault_client_for_operator(in_admin_tenant):
+    with pytest.raises(VaultRoleDeniedError, match="hosted agent run") as refused:
+        async with vault_client_for_operator(delegated_operator(admin_in_a)):
             pass  # pragma: no cover - the login is refused first
-    async with vault_client_for_operator(in_operator_tenant):
-        pass
+    assert fake.auth.jwt.login_calls == []
+    assert _MADE_UP_TOKEN not in str(refused.value)
 
+    async with vault_client_for_operator(delegated_operator(operator_only)):
+        pass
+    assert len(fake.auth.jwt.login_calls) == 1
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+async def test_hosted_run_of_a_platform_admin_with_a_lower_role_is_refused(
+    monkeypatch: pytest.MonkeyPatch, role: TenantRole
+) -> None:
+    """The token names the platform admin group, so Vault would give admin rights."""
+    fake = _install_fake_client(monkeypatch)
+    person = _person(role).model_copy(update={"platform_admin": True})
+
+    with pytest.raises(VaultRoleDeniedError, match="platform admin"):
+        async with vault_client_for_operator(delegated_operator(person)):
+            pass  # pragma: no cover - the login is refused first
+
+    assert fake.auth.jwt.login_calls == []
+    # The platform admin's own requests outside a run still log in.
+    async with vault_client_for_operator(person):
+        pass
     assert len(fake.auth.jwt.login_calls) == 1
 
 

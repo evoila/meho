@@ -121,7 +121,10 @@ from meho_backplane.operations._lookup import (
     parse_connector_id,
     visible_scope_clause,
 )
-from meho_backplane.operations._pre_policy_audit import audit_pre_policy_refusal
+from meho_backplane.operations._pre_policy_audit import (
+    audit_pre_policy_refusal,
+    is_db_safe_identifier,
+)
 from meho_backplane.operations._principal_block_gate import unavailable_refusal
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._search import hybrid_search, resolve_group_id
@@ -1874,6 +1877,8 @@ async def _resolve_target_or_error(
         return None, result_target_host_invalid(op_id).model_dump(mode="json")
 
     name = target_arg["name"]
+    if not is_db_safe_identifier(name):
+        return None, result_no_target(op_id, "", [], 0.0).model_dump(mode="json")
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         try:

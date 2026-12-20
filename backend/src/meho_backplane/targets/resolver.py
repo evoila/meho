@@ -61,7 +61,8 @@ and render human-readable output.
 
 from __future__ import annotations
 
-from typing import Any
+import re
+from typing import Any, Final
 from uuid import UUID
 
 import structlog
@@ -150,6 +151,21 @@ class AmbiguousTargetError(HTTPException):
         )
 
 
+_UNSAFE_LOG_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+_WS_LOG_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\t\n\r]")
+
+
+def _safe_log_query(query: str) -> str:
+    """Redact secrets and omit queries containing unsafe control characters before logging."""
+    if _UNSAFE_LOG_CONTROL_RE.search(query) is not None:
+        return "[omitted]"
+    policy = get_default_policy()
+    safe = query.encode("utf-8", errors="replace").decode("utf-8")
+    first = str(redact(safe, policy).redacted)
+    normalized = _WS_LOG_CONTROL_RE.sub(" ", first).strip()
+    return str(redact(normalized, policy).redacted)[:160]
+
+
 async def _not_found(session: AsyncSession, tenant_id: UUID, query: str) -> TargetNotFoundError:
     """The ``no_target`` error for *query*, with the near-misses inside the view."""
     near = await _near_misses(session, tenant_id, query)
@@ -157,7 +173,7 @@ async def _not_found(session: AsyncSession, tenant_id: UUID, query: str) -> Targ
     _log.info(
         "target_not_found",
         tenant_id=str(tenant_id),
-        query=str(redact(query, get_default_policy()).redacted),
+        query=_safe_log_query(query),
         near_misses=[s.name for s in summaries],
     )
     return TargetNotFoundError(query, summaries)
@@ -184,7 +200,7 @@ async def _pick_one(
     _log.warning(
         event,
         tenant_id=str(tenant_id),
-        query=query,
+        query=_safe_log_query(query),
         matches=[s.name for s in summaries],
     )
     raise AmbiguousTargetError(query, summaries)

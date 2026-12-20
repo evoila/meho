@@ -806,8 +806,9 @@ async def test_nul_identifiers_rejected_before_sql_lookup_and_audited(
 async def test_secret_in_identifier_fields_is_redacted_in_refusal_audit_row(
     seeded_target: Target,
     separator: str,
+    capfd: pytest.CaptureFixture[str],
 ) -> None:
-    """Bearer/token secrets (including tab/newline/NUL/ESC) in identifiers never leak."""
+    """Bearer/token secrets (including tab/newline/NUL/ESC) never leak in rows or logs."""
     op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
     secret_token = "tok_canary_" + "identifier_secret_88776655443322"  # gitleaks:allow -- synthetic
     bearer = f"Bearer{separator}{secret_token}"
@@ -840,6 +841,9 @@ async def test_secret_in_identifier_fields_is_redacted_in_refusal_audit_row(
     for row in rows:
         serialized = f"{row.path} {row.payload}"
         assert secret_token not in serialized
+    captured = capfd.readouterr()
+    assert secret_token not in captured.out
+    assert secret_token not in captured.err
 
 
 @pytest.mark.usefixtures("stub_ops")
@@ -971,6 +975,39 @@ async def test_unpaired_surrogate_identities_commit_refusal_rows_without_raising
     assert len(rows) == 3
     assert rows[0].operator_sub.startswith("invalid-id:sha256:")
     assert rows[2].actor_sub is not None and rows[2].actor_sub.startswith("invalid-id:sha256:")
+
+
+@pytest.mark.usefixtures("stub_ops")
+@pytest.mark.parametrize(
+    "bad_target", ["bad\x00target", "bad\ud800target"], ids=["nul", "surrogate"]
+)
+async def test_malformed_target_name_rejected_before_sql_lookup_and_audited(
+    bad_target: str,
+) -> None:
+    """Target names with NUL or unpaired surrogates never hit SQL and still commit a refusal row."""
+    from meho_backplane.operations.meta_tools import call_operation
+
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+    with patch(
+        "meho_backplane.operations.meta_tools.resolve_target",
+        new=AsyncMock(side_effect=AssertionError("SQL resolve_target must not run")),
+    ):
+        res = await call_operation(
+            op,
+            {
+                "connector_id": _CONNECTOR,
+                "op_id": _OP_WITH_PARAM,
+                "target": bad_target,
+                "params": {"count": 1},
+            },
+        )
+    assert res["status"] == "error"
+    assert res["extras"]["error_code"] == "no_target"
+    assert res.get("audit_id") is not None
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].policy_decision == "deny"
+    assert rows[0].policy_rule == "pre_policy:no_target"
 
 
 @pytest.mark.usefixtures("stub_ops")

@@ -1810,3 +1810,67 @@ async def test_session_resent_false_on_sync_stream_runtime_error(
     assert row.payload["session_relogin"] is True
     assert row.payload["session_resent"] is False
     assert row.payload["result_unknown"] is False
+
+
+class _HookHttpErrorRetryConnector(_RealHttpRetryConnector):
+    """Connector whose retry request hook raises httpx.ReadTimeout before transport."""
+
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+        from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient
+
+        async def _hook_refusal(request: httpx.Request) -> None:
+            if self.auth_calls >= 2:
+                raise httpx.ReadTimeout("request hook failed before transport", request=request)
+
+        return _SameOriginRedirectClient(
+            base_url="https://retry-test.invalid",
+            transport=self._transport(),
+            event_hooks={"request": [_hook_refusal]},
+        )
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+async def test_session_resent_false_when_request_hook_raises_http_error(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+) -> None:
+    """An httpx.ReadTimeout raised by a pre-send request hook keeps session_resent False."""
+
+    class _CaseConnector(_HookHttpErrorRetryConnector):
+        impl_id = f"vcfops-hook-httperror-{hook_403}"
+
+    _CaseConnector.hook_403 = hook_403
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _HookHttpErrorRetryConnector)
+    assert result.status == "error"
+    assert connector.op_requests == 1
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is False
+    assert row.payload["result_unknown"] is False

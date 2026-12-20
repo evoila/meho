@@ -738,7 +738,7 @@ async def _stream_capped_json_response(
     except _PRE_SEND_TRANSPORT_ERRORS:
         raise
     except httpx.HTTPError:
-        if is_op_request:
+        if is_op_request and not isinstance(client, _TrackedHttpClient):
             mark_operation_sent()
         raise
 

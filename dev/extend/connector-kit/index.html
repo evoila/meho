@@ -3605,7 +3605,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.20</strong>.</p>
+<p>The kit version this page describes: <strong>1.21</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3799,6 +3799,11 @@ part that starts with an underscore is private by its name too.</p>
 <td>A cache key for one target that keeps tenants apart.</td>
 </tr>
 <tr>
+<td>Secrets</td>
+<td><code>BaseTokenCache</code></td>
+<td>Keep one login token per target. Each caller reads the secret as themselves before they get it, again after 15 minutes. A check that runs without a person always logs in on its own. Needs kit 1.21 or higher.</td>
+</tr>
+<tr>
 <td>Approvals</td>
 <td><code>PreviewContext</code></td>
 <td>What a preview gets: the target, the caller, the inputs and the connector.</td>
@@ -3988,8 +3993,10 @@ operations you register, not <code>execute</code>.</p>
   entries with
   <code>kit.TargetField</code>, <code>kit.CredentialWay</code> and <code>kit.CredentialField</code>
   (kit 1.6 or higher).</li>
-<li><strong>Caches.</strong> Key a cache you keep across calls, for example a login
-  token, with <code>kit.target_cache_key(target)</code>.</li>
+<li><strong>Caches.</strong> Keep a login token in a <code>kit.BaseTokenCache</code> (kit 1.21 or
+  higher): <code>await cache.get(target, operator, read_secret=..., login=...)</code>.
+  Key any other cache you keep across calls with
+  <code>kit.target_cache_key(target)</code>.</li>
 <li><strong>Clients your package builds.</strong> Every client your package builds itself
   checks the caller's block before each request. See
   <a href="#a-client-your-package-builds">A client your package builds</a>.</li>

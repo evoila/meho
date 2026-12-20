@@ -35,14 +35,20 @@ approval, so the park-time preview shows it. The fields are:
   and ``"matches"`` or ``"does not match"`` when the caller sent the expected
   SHA-256 of the script (``expected_sha256``).
 
-The arguments and the ``env`` values are not part of this module: the preview
-builder in :mod:`~meho_backplane.connectors.linux.ops_write` shows the size of
-the arguments and each ``env`` name with its value.
+The same pass shows the ``arguments`` to the approver
+(:func:`argument_preview_fields`): the words the interpreter gets, each word
+quoted for the shell.
+
+The ``env`` values are not part of this module: the preview builder in
+:mod:`~meho_backplane.connectors.linux.ops_write` shows each ``env`` name with
+its value.
 """
 
 from __future__ import annotations
 
 import hashlib
+import re
+import shlex
 from dataclasses import dataclass
 from typing import Any, Final
 
@@ -52,13 +58,19 @@ from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
 
 __all__ = [
+    "ARGUMENTS_GLOB_NOTE",
+    "ARGUMENTS_MAX_BYTES",
     "SCRIPT_CHECK_MATCHES",
     "SCRIPT_CHECK_MISMATCH",
     "SCRIPT_MAX_BYTES",
     "SCRIPT_SHOWN_MAX_BYTES",
     "ScriptPageOutOfRangeError",
     "ShownScript",
+    "argument_preview_fields",
+    "argument_words",
+    "arguments_have_secret_shape",
     "has_secret_shape",
+    "quote_word",
     "script_matches_expected",
     "script_page_fields",
     "script_preview_fields",
@@ -74,12 +86,27 @@ SCRIPT_SHOWN_MAX_BYTES: Final[int] = 65_536
 #: The longest script, in UTF-8 bytes, that ``linux.script.run`` accepts: 16 pages.
 SCRIPT_MAX_BYTES: Final[int] = 1_048_576
 
+#: The longest ``arguments`` of ``linux.script.run``, in UTF-8 bytes. The card
+#: shows every word, so the arguments fit on one page.
+ARGUMENTS_MAX_BYTES: Final[int] = SCRIPT_SHOWN_MAX_BYTES
+
 SCRIPT_CHECK_MATCHES: Final[str] = "matches"
 SCRIPT_CHECK_MISMATCH: Final[str] = "does not match"
 
 _UNAVAILABLE_REASON: Final[str] = (
     "MEHO could not check the script for values that look like secrets, so it is not shown"
 )
+
+#: The line the approval card shows when an argument word holds ``*``, ``?``
+#: or ``[``.
+ARGUMENTS_GLOB_NOTE: Final[str] = (
+    "An argument holds * ? or [. The host may replace that word with the names "
+    "of matching files before the script gets it."
+)
+
+#: The characters bash splits the ``arguments`` at (the default ``IFS``; the
+#: wrapper refuses ``IFS`` as an ``env`` name).
+_IFS: Final[re.Pattern[str]] = re.compile(r"[ \t\n]+")
 
 
 def script_sha256(script: str) -> str:
@@ -118,6 +145,27 @@ def has_secret_shape(text: str) -> bool:
     with a known vendor prefix.
     """
     return _hide_secret_values(text)[1]
+
+
+def _hide_argument_values(words: list[str]) -> tuple[str, bool]:
+    """The argument *words* quoted for the shell, with the values that look like secrets hidden.
+
+    Also whether any value was hidden. The script pass reads the quoted
+    words, so it reads the words the interpreter gets: a line break between
+    ``--password`` and its value does not end a command, and ``;`` or ``|``
+    inside a word is plain text.
+    """
+    return _hide_secret_values(" ".join(shlex.quote(word) for word in words))
+
+
+def arguments_have_secret_shape(arguments: str) -> bool:
+    """Whether the ``arguments`` of ``linux.script.run`` hold a value the preview would hide.
+
+    The rules of :func:`has_secret_shape`, read over the words the interpreter
+    gets (:func:`argument_words`), so ``--password``, a line break and a value
+    count as the flag and its value.
+    """
+    return _hide_argument_values(argument_words(arguments))[1]
 
 
 def script_too_large_message(size: int) -> str:
@@ -244,4 +292,77 @@ def script_preview_fields(params: dict[str, Any]) -> dict[str, Any]:
     matches = script_matches_expected(script, params.get("expected_sha256"))
     if matches is not None:
         fields["script_check"] = SCRIPT_CHECK_MATCHES if matches else SCRIPT_CHECK_MISMATCH
+    return fields
+
+
+def argument_words(arguments: str) -> list[str]:
+    """The words bash makes of *arguments*: split at spaces, tabs and line breaks."""
+    return [word for word in _IFS.split(arguments) if word]
+
+
+def quote_word(word: str) -> str:
+    """*word* quoted so a shell reads it back as the same word, and a person sees every character.
+
+    A word of printable characters gets :func:`shlex.quote`. A word with a
+    control character, a line break or an invisible format character (such
+    as a right-to-left mark) gets bash ``$'...'`` quoting, with each such
+    character written as an escape (``\\x1b``, ``\\u202e``), so it cannot
+    change how the rest of the card looks. ``\\xNN`` is one byte in bash, so
+    it is used only below 0x80; any other character is a ``\\u`` escape.
+    """
+    if word.isprintable():
+        return shlex.quote(word)
+    out: list[str] = []
+    for ch in word:
+        if ch in "\\'":
+            out.append("\\" + ch)
+        elif ch.isprintable():
+            out.append(ch)
+        elif ord(ch) < 0x80:
+            out.append(f"\\x{ord(ch):02x}")
+        elif ord(ch) < 0x10000:
+            out.append(f"\\u{ord(ch):04x}")
+        else:
+            out.append(f"\\U{ord(ch):08x}")
+    return "$'" + "".join(out) + "'"
+
+
+def argument_preview_fields(arguments: str) -> dict[str, Any]:
+    """The argument fields of the ``linux.script.run`` approval preview.
+
+    * ``arguments`` -- the words the interpreter gets after the script path,
+      each one quoted by :func:`quote_word`, joined by one space. Values that
+      look like secrets are replaced by a marker (the script pass).
+    * ``argument_bytes`` / ``argument_count`` -- the size in UTF-8 bytes and
+      the number of words.
+    * ``arguments_values_hidden`` -- ``True`` when a value was replaced.
+    * ``arguments_note`` -- :data:`ARGUMENTS_GLOB_NOTE`, when a word holds
+      ``*``, ``?`` or ``[``.
+    * ``arguments_unavailable`` -- set, and no words shown, when the
+      redaction pass fails or the text is not valid UTF-8.
+
+    The params check of ``linux.script.run`` refuses arguments over
+    :data:`ARGUMENTS_MAX_BYTES` or with a lone surrogate before this runs.
+    """
+    words = argument_words(arguments)
+    fields: dict[str, Any] = {
+        "argument_bytes": len(arguments.encode("utf-8", "surrogatepass")),
+        "argument_count": len(words),
+    }
+    try:
+        arguments.encode("utf-8")
+        text, hidden = _hide_argument_values(words)
+        shown = shlex.split(text)
+    except Exception:
+        # Fail closed: without the redaction pass, show no words.
+        fields["arguments_unavailable"] = (
+            "MEHO could not check the arguments for values that look like secrets, "
+            "so they are not shown"
+        )
+        return fields
+    fields["arguments"] = " ".join(quote_word(word) for word in shown)
+    if hidden:
+        fields["arguments_values_hidden"] = True
+    if any(ch in word for word in words for ch in "*?["):
+        fields["arguments_note"] = ARGUMENTS_GLOB_NOTE
     return fields

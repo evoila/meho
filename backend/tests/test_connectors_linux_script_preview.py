@@ -15,14 +15,21 @@
 * A long script is cut and marked; the SHA-256 is of the full script.
 * The optional ``script_ref`` and ``expected_sha256`` give "matches" or
   "does not match"; the handler refuses a script that does not match.
-* The argument values stay out of the preview; each env value is in it.
+* The argument words and each env value are in the preview.
 * A failed redaction pass shows no text and no hash.
 * The parked approval row carries the script in its preview.
+* The argument words are shown as bash splits them, each one quoted so the
+  shell reads it back the same and a control character shows as an escape.
+  A secret in the arguments is hidden in the preview and refused before the
+  call waits. A reader in another tenant never gets the words.
 """
 
 from __future__ import annotations
 
 import hashlib
+import os
+import shutil
+import subprocess
 import types
 import uuid
 from typing import Any
@@ -33,13 +40,20 @@ import pytest
 import meho_backplane.connectors.linux  # noqa: F401 -- import for registry side-effects
 from meho_backplane.connectors.linux.ops_write import (
     LinuxWriteSafetyError,
+    _check_script_size,
     _linux_script_run_preview,
+    _refuse_before_wait,
     linux_script_run,
 )
 from meho_backplane.connectors.linux.script_preview import (
+    ARGUMENTS_GLOB_NOTE,
+    ARGUMENTS_MAX_BYTES,
     SCRIPT_CHECK_MATCHES,
     SCRIPT_CHECK_MISMATCH,
     SCRIPT_SHOWN_MAX_BYTES,
+    argument_preview_fields,
+    argument_words,
+    quote_word,
     script_matches_expected,
     script_preview_fields,
 )
@@ -85,7 +99,7 @@ async def test_preview_shows_script_size_and_sha256() -> None:
 
 
 @pytest.mark.asyncio
-async def test_preview_shows_env_values_and_keeps_argument_values_out() -> None:
+async def test_preview_shows_env_values_and_argument_words() -> None:
     preview = await _linux_script_run_preview(
         _ctx({"script": _SCRIPT, "arguments": _ARG_CANARY, "env": {"APP_MODE": _ENV_VALUE_CANARY}})
     )
@@ -93,7 +107,7 @@ async def test_preview_shows_env_values_and_keeps_argument_values_out() -> None:
     assert preview["script"] == _SCRIPT
     assert preview["env_var_names"] == ["APP_MODE"]
     assert preview["env"] == {"APP_MODE": _ENV_VALUE_CANARY}
-    assert _ARG_CANARY not in repr(preview)
+    assert preview["arguments"] == _ARG_CANARY
 
 
 @pytest.mark.parametrize(
@@ -320,3 +334,273 @@ async def test_parked_row_preview_carries_the_script(
     assert preview["script_ref"] == "app-repo@abc123:check.sh"
     assert preview["script_check"] == SCRIPT_CHECK_MATCHES
     assert preview["env"] == {"APP_MODE": _ENV_VALUE_CANARY}
+
+
+# ---------------------------------------------------------------------------
+# linux.script.run: the argument words
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "arguments,words",
+    [
+        ("--mode fast", ["--mode", "fast"]),
+        ("  a\tb\n\nc  ", ["a", "b", "c"]),
+        ("   ", []),
+        ("", []),
+        # Quotes are plain text to the unquoted ``$args`` expansion.
+        ("'a b'", ["'a", "b'"]),
+    ],
+)
+def test_argument_words_split_like_bash(arguments: str, words: list[str]) -> None:
+    assert argument_words(arguments) == words
+
+
+@pytest.mark.parametrize(
+    "word,quoted",
+    [
+        ("--mode", "--mode"),
+        ("$(id)", "'$(id)'"),
+        ("a;b", "'a;b'"),
+        ("it's", "'it'\"'\"'s'"),
+        ("\x1b[31mred", "$'\\x1b[31mred'"),
+        ("ok\rFAKE", "$'ok\\x0dFAKE'"),
+        ("a\u202eb", "$'a\\u202eb'"),
+        ("a\xa0b", "$'a\\u00a0b'"),
+        ("a\x85b", "$'a\\u0085b'"),
+        ("back\\slash\x07", "$'back\\\\slash\\x07'"),
+        ("q'\x00", "$'q\\'\\x00'"),
+    ],
+)
+def test_quote_word_shows_every_character(word: str, quoted: str) -> None:
+    assert quote_word(word) == quoted
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize(
+    "word",
+    [
+        "--mode",
+        "$(id)",
+        "it's",
+        "\x1b[31mred",
+        "ok\rFAKE",
+        "a\u202eb",
+        "back\\slash\x07",
+        "a\xa0b",
+        "a\x85b",
+    ],
+)
+def test_bash_reads_the_quoted_word_back_as_the_same_word(word: str) -> None:
+    out = subprocess.run(
+        ["bash", "-c", f"printf %s {quote_word(word)}"],
+        capture_output=True,
+        check=True,
+        # bash writes a ``\u`` escape in the locale's encoding.
+        env={"LC_ALL": "C.UTF-8", "PATH": os.environ.get("PATH", "")},
+    ).stdout
+    assert out == word.encode("utf-8")
+
+
+def test_argument_fields_show_each_word_quoted() -> None:
+    fields = argument_preview_fields("--name $(reboot) \x1b[2J *.log")
+    assert fields == {
+        "argument_bytes": len(b"--name $(reboot) \x1b[2J *.log"),
+        "argument_count": 4,
+        "arguments": "--name '$(reboot)' $'\\x1b[2J' '*.log'",
+        "arguments_note": ARGUMENTS_GLOB_NOTE,
+    }
+
+
+def test_a_secret_in_the_arguments_is_hidden_in_the_preview() -> None:
+    fields = argument_preview_fields(f"--user {_USER} --password {_FAKE_VALUE}")
+    assert fields["arguments_values_hidden"] is True
+    assert fields["argument_count"] == 4
+    assert _FAKE_VALUE not in repr(fields)
+    assert "--password" in fields["arguments"]
+
+
+@pytest.mark.parametrize("arguments", [f"--password\n{_FAKE_VALUE}", f"--password ;{_FAKE_VALUE}"])
+def test_a_secret_after_a_line_break_or_an_operator_is_hidden_in_the_preview(
+    arguments: str,
+) -> None:
+    fields = argument_preview_fields(arguments)
+    assert fields["arguments_values_hidden"] is True
+    assert fields["argument_count"] == 2
+    assert fields["arguments"] == "--password '***REDACTED***'"
+    assert _FAKE_VALUE not in repr(fields)
+
+
+@pytest.mark.parametrize("arguments", ["--mode fast", "a;b 'c' \"d\" x&&y", "--flag\n--other"])
+def test_plain_argument_words_are_shown_as_they_are(arguments: str) -> None:
+    fields = argument_preview_fields(arguments)
+    assert "arguments_values_hidden" not in fields
+    assert fields["arguments"] == " ".join(quote_word(word) for word in argument_words(arguments))
+
+
+def test_a_failed_redaction_pass_shows_no_argument_words() -> None:
+    with patch(
+        "meho_backplane.connectors.linux.script_preview.redact",
+        side_effect=RuntimeError("boom"),
+    ):
+        fields = argument_preview_fields(f"--password {_FAKE_VALUE}")
+    assert "arguments" not in fields
+    assert fields["arguments_unavailable"]
+    assert _FAKE_VALUE not in repr(fields)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments",
+    [
+        f"--password {_FAKE_VALUE}",
+        f"https://{_USER}:{_FAKE_VALUE}@example.invalid/x",
+        # bash splits the arguments at a line break or a tab too, so the
+        # value is still the word after the flag.
+        f"--password\n{_FAKE_VALUE}",
+        f"--password\t\n {_FAKE_VALUE}",
+        # The words reach the script as they are: ``;``, ``|`` and ``&&`` are
+        # plain text, not a new command.
+        f"--password ;{_FAKE_VALUE}",
+        f"--password |{_FAKE_VALUE}",
+        f"--mode fast && --password {_FAKE_VALUE}",
+    ],
+    ids=["flag", "url", "line-break", "tab-and-line-break", "semicolon", "pipe", "and-and"],
+)
+async def test_a_secret_in_the_arguments_is_refused_before_the_call_waits(arguments: str) -> None:
+    refused = await _refuse_before_wait(_ctx({"script": _SCRIPT, "arguments": arguments}))
+    assert refused is not None
+    assert "secret_env" in refused
+    assert _FAKE_VALUE not in refused
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "arguments", [f"--pass\x00word {_FAKE_VALUE}", "\x00", f"--mode fast\x00{_FAKE_VALUE}"]
+)
+async def test_a_nul_byte_in_the_arguments_is_refused_before_the_call_waits(
+    arguments: str,
+) -> None:
+    # bash drops a NUL byte, so ``--pass\x00word`` would run as ``--password``
+    # after it passed the secret check.
+    refused = await _refuse_before_wait(_ctx({"script": _SCRIPT, "arguments": arguments}))
+    assert refused is not None
+    assert "NUL byte" in refused
+    assert _FAKE_VALUE not in refused
+
+
+@pytest.mark.asyncio
+async def test_handler_refuses_a_nul_byte_in_the_arguments() -> None:
+    connector = _connector_with_secret()
+    sudo = AsyncMock(return_value=_proc(stdout="ok\n"))
+    with (
+        patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo),
+        pytest.raises(LinuxWriteSafetyError, match="NUL byte") as refused,
+    ):
+        await linux_script_run(
+            connector,
+            _TARGET,
+            {"script": _SCRIPT, "use_sudo": True, "arguments": f"--pass\x00word {_FAKE_VALUE}"},
+        )
+    assert _FAKE_VALUE not in str(refused.value)
+    sudo.assert_not_awaited()
+
+
+def test_arguments_up_to_the_limit_pass_the_params_check() -> None:
+    arguments = "a " * (ARGUMENTS_MAX_BYTES // 2)
+    assert _check_script_size({"script": _SCRIPT, "arguments": arguments}) is None
+    fields = argument_preview_fields(arguments)
+    assert fields["argument_count"] == ARGUMENTS_MAX_BYTES // 2
+
+
+@pytest.mark.parametrize(
+    "arguments,expected",
+    [
+        ("a" * (ARGUMENTS_MAX_BYTES + 1), "at most"),
+        ("\u00e9" * (ARGUMENTS_MAX_BYTES // 2 + 1), "at most"),
+        (f"--mode \ud800 {_FAKE_VALUE}", "UTF-8"),
+    ],
+    ids=["one-byte-over", "two-byte-chars-over", "lone-surrogate"],
+)
+def test_too_long_or_not_utf8_arguments_are_refused_by_the_params_check(
+    arguments: str, expected: str
+) -> None:
+    problem = _check_script_size({"script": _SCRIPT, "arguments": arguments})
+    assert problem is not None
+    assert problem["path"] == "arguments"
+    assert expected in problem["remediation"]
+    assert _FAKE_VALUE not in repr(problem)
+
+
+@pytest.mark.parametrize("arguments", [None, 5, ""])
+def test_the_params_check_ignores_absent_or_wrong_type_arguments(arguments: Any) -> None:
+    assert _check_script_size({"script": _SCRIPT, "arguments": arguments}) is None
+
+
+def test_arguments_that_are_not_utf8_show_no_words() -> None:
+    fields = argument_preview_fields(f"--mode \ud800 {_FAKE_VALUE}")
+    assert "arguments" not in fields
+    assert fields["arguments_unavailable"]
+    assert _FAKE_VALUE not in repr(fields)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", [None, "", "--mode fast", 5])
+async def test_plain_arguments_are_not_refused(arguments: Any) -> None:
+    assert await _refuse_before_wait(_ctx({"script": _SCRIPT, "arguments": arguments})) is None
+
+
+@pytest.mark.asyncio
+async def test_parked_row_shows_the_argument_words_and_not_to_another_tenant(
+    linux_write_registered: None,  # noqa: F811 -- fixture
+) -> None:
+    from sqlalchemy import select
+
+    from meho_backplane.auth.operator import Operator, TenantRole
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import ApprovalRequest
+    from meho_backplane.mcp.tools.approvals import _get_handler
+    from meho_backplane.operations import dispatch
+    from meho_backplane.targets.resolver import resolve_target
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+    result = await dispatch(
+        operator=_OPERATOR,
+        connector_id=_CONNECTOR_ID,
+        op_id="linux.script.run",
+        target=target,
+        params={"script": _SCRIPT, "arguments": f"{_ARG_CANARY} $(reboot)"},
+        _approved=False,
+    )
+    dumped = result.model_dump(mode="json")
+    assert dumped["status"] == "awaiting_approval", dumped
+    request_id = dumped["extras"]["approval_request_id"]
+    async with sessionmaker() as session:
+        row = (
+            await session.execute(
+                select(ApprovalRequest).where(ApprovalRequest.id == uuid.UUID(request_id))
+            )
+        ).scalar_one()
+    assert row.params is None
+    preview = row.proposed_effect["preview"]
+    assert preview["arguments"] == f"{_ARG_CANARY} '$(reboot)'"
+    assert preview["argument_count"] == 3
+
+    # A reader in a second tenant gets nothing of the request.
+    other = Operator(
+        sub="linux-script-run-other-tenant",
+        name=None,
+        email=None,
+        raw_jwt="<linux-script-run-other-tenant-raw-jwt>",
+        tenant_id=uuid.UUID("00000000-0000-0000-0000-000000009089"),
+        tenant_role=TenantRole.TENANT_ADMIN,
+    )
+    try:
+        got: Any = await _get_handler(other, {"approval_request_id": request_id})
+    except Exception as exc:
+        got = exc
+    assert _ARG_CANARY not in repr(got)
+    assert "reboot" not in repr(got)

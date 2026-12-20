@@ -1411,3 +1411,33 @@ async def test_reembed_kb_entry_skips_secret_check_for_existing_stored_doc(
 
     outcome = await _reembed_kb_entry(_TENANT_A, "legacy-reembed-entry")
     assert outcome == "done"
+
+
+@pytest.mark.parametrize("nested_secret", [False, True])
+async def test_metadata_key_with_underscore_prefixed_token_is_refused_without_echo(
+    kb_db: Path,
+    nested_secret: bool,
+) -> None:
+    """Underscore-prefixed token in a metadata key is caught before safe_key can echo it."""
+    from meho_backplane.kb.revisions import write_entry
+    from meho_backplane.kb.secret_check import KbSecretDetectedError
+
+    token = "ghp_" + "A" * 36
+    bad_key = f"backup_{token}"
+    nested_val: Any = {"password": "SuperSecretValue1234!"} if nested_secret else "ok"
+
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        await write_entry(
+            tenant_id=_TENANT_A,
+            slug="clean-slug",
+            body="Clean body.",
+            metadata_for=lambda _cur: {bad_key: nested_val},
+        )
+
+    assert token not in exc_info.value.field
+    assert token not in str(exc_info.value)
+    assert exc_info.value.field == "metadata.<key 0>"
+
+    for row in await _audit_rows():
+        assert token not in repr(row.params_redacted)
+        assert token not in repr(row.result_summary)

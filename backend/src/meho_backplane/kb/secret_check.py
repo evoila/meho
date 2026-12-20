@@ -482,7 +482,7 @@ def _scan_metadata_value(
                 )
         for idx, (k, v) in enumerate(value.items()):
             if isinstance(k, str):
-                key_hit = find_secret(k)
+                key_hit = find_secret_in_identifier(k)
                 if key_hit is not None:
                     raise KbSecretDetectedError(
                         field=f"{field_path}.<key {idx}>",

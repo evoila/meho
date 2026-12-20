@@ -48,6 +48,10 @@ from meho_backplane.memory import (
     MemoryService,
     PermissionDeniedError,
 )
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import (
     CSRF_COOKIE_NAME,
@@ -575,6 +579,18 @@ async def patch_entry(
         )
     except PermissionDeniedError as exc:
         raise HTTPException(status_code=403, detail=f"permission_denied: {exc.reason}") from exc
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="memory.remember",
+            policy_rule="secret_check:memory",
+            surface="console_edit",
+            error=exc,
+            identifier=slug,
+            method="POST",
+        )
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 

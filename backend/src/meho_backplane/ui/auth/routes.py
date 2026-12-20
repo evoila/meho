@@ -21,8 +21,9 @@ auth surfaces:
   JWT chain (so the BFF inherits the same issuer / audience /
   ``tenant_id`` / ``tenant_role`` defences as ``/api/*``), creates a
   server-side session row, sets the ``__Host-meho_session`` cookie
-  (``HttpOnly; Secure; SameSite=Strict; Path=/``), and 302s to the
-  originally-requested page.
+  (``HttpOnly; Secure; SameSite=Strict; Path=/``), and returns a
+  ``200 OK`` meta-refresh page that opens the originally-requested
+  page from MEHO's origin.
 
 * ``GET /ui/auth/logout`` -- changes nothing. It shows a small
   "Sign out" page whose button sends the ``POST`` below with the CSRF
@@ -153,6 +154,7 @@ __all__ = [
     "page_from_htmx_current_url",
     "set_login_binding_cookie",
     "set_session_cookie",
+    "sign_in_return_response",
 ]
 
 
@@ -421,7 +423,7 @@ def page_from_htmx_current_url(current_url: str | None) -> str | None:
     return f"{path}?{parts.query}" if parts.query else path
 
 
-def set_session_cookie(response: RedirectResponse, session_id: uuid.UUID) -> None:
+def set_session_cookie(response: Response, session_id: uuid.UUID) -> None:
     """Attach the ``__Host-meho_session`` cookie to *response* with the BFF flags.
 
     Centralised so every place the BFF sets the cookie (currently the
@@ -442,6 +444,34 @@ def set_session_cookie(response: RedirectResponse, session_id: uuid.UUID) -> Non
         # finds the session unloadable on next request and gets
         # bounced to login.
     )
+
+
+def sign_in_return_response(request: Request, *, next_url: str) -> Response:
+    """Return a ``200 OK`` HTML page that opens *next_url* from MEHO's origin.
+
+    Because ``__Host-meho_session`` is ``SameSite=Strict``, a ``302``
+    redirect from ``/ui/auth/callback`` or ``/ui/auth/approval-callback``
+    leaves the browser's redirect chain marked cross-site whenever sign-in
+    started from another site (external link, separately hosted Keycloak,
+    or upstream social IdP), causing the browser to withhold the session
+    cookie on *next_url* and loop back to login. Rendering a standalone
+    meta-refresh page (same pattern as ``approvals/touch_return.html``)
+    starts a fresh same-site navigation with no inline script.
+    """
+    # Sanitize defensively so direct callers cannot emit non-/ui/ targets,
+    # then percent-encode identically to Starlette's RedirectResponse
+    # (RFC 3986 safe set) so spaces, quotes, angle brackets, control chars,
+    # and non-ASCII marks are safely encoded before rendering into the
+    # meta-refresh and link href.
+    safe_url = _safe_return_to(next_url)
+    encoded_url = quote(safe_url, safe=":/%#?=@[]!$&'()*+,;")
+    response = get_templates().TemplateResponse(
+        request,
+        "auth/sign_in_return.html",
+        {"next_url": encoded_url},
+    )
+    response.headers["cache-control"] = "no-store"
+    return response
 
 
 def clear_session_cookie(response: Response) -> None:
@@ -759,7 +789,7 @@ async def _handle_callback(
     )
     # A person with several tenants picks one first (#5240).
     location = (tokens.return_to or _DEFAULT_RETURN_TO) if tenant_chosen else TENANT_PICKER_PATH
-    response = RedirectResponse(url=location, status_code=status.HTTP_302_FOUND)
+    response = sign_in_return_response(request, next_url=location)
     set_session_cookie(response, session_id)
     # Single-use: the binding is consumed, so clear its cookie now that
     # the flow has completed (F10, #272). ``state`` is non-None on any
@@ -900,8 +930,7 @@ def build_router() -> APIRouter:
         _handle_callback,
         methods=["GET"],
         name="ui_auth_callback",
-        response_class=RedirectResponse,
-        status_code=status.HTTP_302_FOUND,
+        response_class=HTMLResponse,
     )
     router.add_api_route(
         "/logout",

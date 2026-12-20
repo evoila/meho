@@ -20,7 +20,9 @@ The steps of :func:`upload_session`:
    storage (under ``quarantine/`` when the check was not sure), then
    commit the index row, the upload row and the audit row in one
    transaction. When the commit fails, the archive is deleted again, so a
-   session is stored complete or not at all. With the switch
+   session is stored complete or not at all. When a private key of the new
+   part can start in an earlier upload of the same file, that upload moves
+   to ``quarantine/`` in the same transaction. With the switch
    ``AUDIT_SESSION_LINKS`` on, the same transaction stores the links of
    the new MCP tool calls and ``meho`` commands (:mod:`.audit_links`).
 
@@ -131,6 +133,56 @@ async def _store_archive(
         archive.redactions,
         archive.files,
     )
+
+
+def _reaches_key(upload: AgentSessionUpload, key_starts: dict[str, int]) -> bool:
+    """Whether *upload* stored bytes of a file at or after the start of its key."""
+    for path, start in key_starts.items():
+        part = upload.files.get(path)
+        if isinstance(part, dict) and part.get("offset", 0) + part.get("added", 0) > start:
+            return True
+    return False
+
+
+async def _quarantine_earlier(
+    call: _Call,
+    record_id: uuid.UUID,
+    uploads: list[AgentSessionUpload],
+    key_starts: dict[str, int],
+    copies: list[str],
+) -> list[tuple[int, str]]:
+    """Move each earlier upload that can hold a part of a key to quarantine.
+
+    A key of the new part can start in an earlier upload (``key_starts``,
+    from :func:`.prepare.prepare_upload`). Each such upload gets a new key
+    under ``quarantine/`` and its row is marked. The new keys are added to
+    *copies* before each write, so a failed copy or commit deletes them in
+    one batch. Returns the seq and the old key of each moved upload; the
+    old keys are deleted in one batch after the commit.
+    """
+    targets: list[tuple[AgentSessionUpload, str]] = []
+    for upload in sorted(uploads, key=lambda u: u.seq):
+        if upload.quarantined or not _reaches_key(upload, key_starts):
+            continue
+        key = object_key(call.operator.tenant_id, record_id, upload.seq, quarantined=True)
+        targets.append((upload, key))
+    if not targets:
+        return []
+    copy_many = getattr(call.store, "copy_many", None)
+    if callable(copy_many):
+        pairs = [(upload.object_key, key) for upload, key in targets]
+        await copy_many(pairs, copied=copies)
+    else:
+        for upload, key in targets:
+            data = await call.store.get(upload.object_key)
+            copies.append(key)
+            await call.store.put(key, data)
+    moved: list[tuple[int, str]] = []
+    for upload, key in targets:
+        moved.append((upload.seq, upload.object_key))
+        upload.object_key = key
+        upload.quarantined = True
+    return moved
 
 
 def _apply_meta(record: AgentSessionRecord, meta: UploadMeta) -> None:
@@ -276,11 +328,17 @@ def _result(
 
 
 async def _commit(
-    session: AsyncSession, call: _Call, stored: _Stored | None, *, flush_only: bool = False
+    session: AsyncSession,
+    call: _Call,
+    stored: _Stored | None,
+    *,
+    flush_only: bool = False,
+    copies: list[str] | None = None,
 ) -> None:
-    """Commit (or only flush); on failure delete the new archive, so nothing half-stored stays.
+    """Commit (or only flush); on failure delete the new archives, so nothing half-stored stays.
 
-    A unique key conflict (a lost race for the first upload) becomes a 409.
+    *copies* are the new keys of earlier uploads moved to quarantine. A
+    unique key conflict (a lost race for the first upload) becomes a 409.
     """
     try:
         if flush_only:
@@ -288,8 +346,9 @@ async def _commit(
         else:
             await session.commit()
     except Exception as exc:
-        if stored is not None:
-            await _forget_archive(call.store, stored.key)
+        orphan_keys = ([stored.key] if stored is not None else []) + list(copies or ())
+        if orphan_keys:
+            await _forget_archives(call.store, orphan_keys)
         if isinstance(exc, IntegrityError):
             conflict = SessionConflictError("session_upload_in_progress")
             await call.audit_refusal(conflict)
@@ -327,39 +386,60 @@ async def upload_session(
             return _result(meta, record.state, "unchanged", prepared, None)
 
         stored: _Stored | None = None
-        if archive is not None:
-            stored = await _store_archive(call, record.id, record.upload_count + 1, archive)
-            _add_upload_row(session, record, stored, now)
-            record.files = {p: state.as_json() for p, state in prepared.states.items()}
-            record.upload_count = stored.seq
-        _apply_meta(record, meta)
-        record.state = new_state
-        record.last_seen_at = now
-        outcome = "created" if created else ("appended" if stored else "state_changed")
-        payload: dict[str, Any] = {
-            "result": outcome,
-            "state": new_state,
-            "seq": stored.seq if stored else None,
-            "new_bytes": prepared.new_bytes,
-            "archive_sha256": stored.sha256 if stored else None,
-            "quarantined": stored.quarantined if stored else False,
-            "redactions": stored.redactions if stored else 0,
-        }
-        if session_links_on():
-            payload["linked_mcp_sessions"] = await link_mcp_sessions(
-                session, record, prepared.tool_calls, now=now
-            )
-            payload["linked_cli_rows"] = await link_cli_calls(
-                session, record, prepared.cli_calls, now=now
-            )
-        call.audit(session, payload)
-        await _commit(session, call, stored)
+        copies: list[str] = []
+        moved: list[tuple[int, str]] = []
+        committed = False
+        try:
+            if archive is not None:
+                stored = await _store_archive(call, record.id, record.upload_count + 1, archive)
+                moved = await _quarantine_earlier(
+                    call, record.id, uploads, archive.key_starts, copies
+                )
+                _add_upload_row(session, record, stored, now)
+                record.files = {p: state.as_json() for p, state in prepared.states.items()}
+                record.upload_count = stored.seq
+            _apply_meta(record, meta)
+            record.state = new_state
+            record.last_seen_at = now
+            outcome = "created" if created else ("appended" if stored else "state_changed")
+            payload: dict[str, Any] = {
+                "result": outcome,
+                "state": new_state,
+                "seq": stored.seq if stored else None,
+                "new_bytes": prepared.new_bytes,
+                "archive_sha256": stored.sha256 if stored else None,
+                "quarantined": stored.quarantined if stored else False,
+                "redactions": stored.redactions if stored else 0,
+            }
+            if moved:
+                payload["quarantined_earlier"] = [seq for seq, _ in moved]
+            if session_links_on():
+                payload["linked_mcp_sessions"] = await link_mcp_sessions(
+                    session, record, prepared.tool_calls, now=now
+                )
+                payload["linked_cli_rows"] = await link_cli_calls(
+                    session, record, prepared.cli_calls, now=now
+                )
+            call.audit(session, payload)
+            await _commit(session, call, stored, copies=copies)
+            committed = True
+        except Exception:
+            if not committed:
+                orphan_keys = ([stored.key] if stored is not None else []) + copies
+                if orphan_keys:
+                    await _forget_archives(call.store, orphan_keys)
+            raise
+    if moved:
+        await _forget_archives(call.store, [key for _, key in moved])
     return _result(meta, new_state, outcome, prepared, stored)
 
 
-async def _forget_archive(store: ObjectStore, key: str) -> None:
-    """Delete an archive whose index rows did not commit. Logs, never raises."""
+async def _forget_archives(store: ObjectStore, keys: list[str]) -> None:
+    """Delete archives that no committed row names in one batch. Logs, never raises."""
+    unique_keys = list(dict.fromkeys(keys))
+    if not unique_keys:
+        return
     try:
-        await store.delete([key])
+        await store.delete(unique_keys)
     except Exception:
-        _log.warning("session_store_orphan_archive_left", object_key=key, exc_info=True)
+        _log.warning("session_store_orphan_archive_left", object_keys=unique_keys, exc_info=True)

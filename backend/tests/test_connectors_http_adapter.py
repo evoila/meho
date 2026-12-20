@@ -1232,6 +1232,33 @@ async def test_capped_read_refuses_two_content_codings_before_reading() -> None:
 
 
 @pytest.mark.asyncio
+async def test_capped_read_does_not_repeat_the_vendor_coding_text() -> None:
+    """The refusal of stacked codings does not repeat the server's header text.
+
+    Callers log the message as it is, so a server could put any text in
+    MEHO's logs through its ``Content-Encoding`` header.
+    """
+    planted = "gzip, x-planted-Secret-7f3a FAKE-LOG-LINE"
+    stream = _CountingChunkStream([b"{}"])
+
+    async with respx.mock(base_url="https://vcenter.example.com") as mock:
+        mock.get("/api/items").respond(
+            200,
+            stream=stream,
+            headers={"content-type": "application/json", "content-encoding": planted},
+        )
+        async with httpx.AsyncClient(base_url="https://vcenter.example.com") as client:
+            with pytest.raises(ResponseTooLargeError) as exc_info:
+                await http_adapter._read_capped_json_response(client, "GET", "/api/items")
+
+    message = str(exc_info.value)
+    assert message == "vendor response names 2 content codings; MEHO accepts at most one"
+    assert "planted" not in message.lower()
+    assert "FAKE-LOG-LINE" not in message
+    assert stream.sent == 0
+
+
+@pytest.mark.asyncio
 async def test_capped_read_keeps_an_unknown_content_coding() -> None:
     """A coding that httpx does not know is not decoded, so its header stays."""
     body = b"\x00\x01opaque"
@@ -1656,9 +1683,12 @@ async def test_flipping_verify_tls_yields_distinct_client_not_served_stale() -> 
     # The insecure client really is insecure; the secure one really verifies.
     assert _client_ssl_context(client_insecure).verify_mode == ssl.CERT_NONE
     assert _client_ssl_context(client_secure).verify_mode == ssl.CERT_REQUIRED
-    # Re-fetching the secure target returns the original secure client,
-    # never the insecure one minted in between.
-    assert await conn._http_client(secure) is client_secure
+    # Re-fetching the secure target gets a new secure client, never the
+    # insecure one minted in between, nor the set-aside first one.
+    refetched = await conn._http_client(secure)
+    assert refetched is not client_insecure
+    assert refetched is not client_secure
+    assert _client_ssl_context(refetched).verify_mode == ssl.CERT_REQUIRED
     await conn.aclose()
 
 
@@ -1745,9 +1775,12 @@ async def test_scheme_change_yields_distinct_client_not_served_stale() -> None:
     assert key_https != key_http
     # The (tenant_id, id) tenant-isolation prefix is untouched by the append.
     assert key_https[:2] == key_http[:2] == ("same-tenant", "same-id")
-    # Re-fetching the https target returns the original https client, never
-    # the http one minted after the scheme PATCH.
-    assert await conn._http_client(https) is client_https
+    # Re-fetching the https target gets a new https client, never the http
+    # one minted after the scheme PATCH, nor the set-aside first one.
+    refetched = await conn._http_client(https)
+    assert refetched is not client_http
+    assert refetched is not client_https
+    assert str(refetched.base_url) == str(client_https.base_url)
     await conn.aclose()
 
 
@@ -2102,8 +2135,11 @@ async def test_changing_ca_pin_yields_distinct_client_not_served_stale() -> None
     key_b = conn._client_cache_key(pin_b)
     assert key_a != key_b
     assert key_a[:2] == key_b[:2] == ("ten", "id")
-    # Re-fetching the first pin returns the original client, not the second.
-    assert await conn._http_client(pin_a) is client_a
+    # Re-fetching the first pin gets a new client, not the second one,
+    # nor the set-aside first one.
+    refetched = await conn._http_client(pin_a)
+    assert refetched is not client_b
+    assert refetched is not client_a
     await conn.aclose()
 
 

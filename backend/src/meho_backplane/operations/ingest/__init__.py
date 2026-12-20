@@ -132,6 +132,10 @@ from meho_backplane.operations.ingest.llm_groups import (
     run_llm_grouping,
     strip_code_fences,
 )
+from meho_backplane.operations.ingest.openai_compat_client import (
+    OpenAICompatJsonLlmClient,
+    build_openai_compat_llm_client,
+)
 from meho_backplane.operations.ingest.openapi import (
     detect_spec_format,
     parse_openapi,
@@ -223,6 +227,7 @@ __all__ = [
     "LlmJsonResult",
     "LlmOutputInvalid",
     "OpIdCollision",
+    "OpenAICompatJsonLlmClient",
     "ProductImplIdMismatch",
     "ReviewService",
     "SafetyChange",
@@ -247,6 +252,7 @@ __all__ = [
     "build_invalid_spec_detail",
     "build_llm_output_invalid_detail",
     "build_op_id_collision_detail",
+    "build_openai_compat_llm_client",
     "build_product_impl_id_mismatch_detail",
     "build_uncovered_version_label_detail",
     "build_unsupported_spec_detail",

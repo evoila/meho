@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.19",
+  "kit_version": "1.20",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -340,6 +340,11 @@
       ],
       "kind": "function",
       "returns": "None"
+    },
+    "follow_no_redirect": {
+      "inputs": [],
+      "kind": "function",
+      "returns": "Iterator[None]"
     },
     "is_acceptable_auth_model": {
       "inputs": [

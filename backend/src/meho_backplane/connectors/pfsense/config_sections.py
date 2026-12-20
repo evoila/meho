@@ -14,7 +14,9 @@ answer as it is sent: once as text and once as structured content.
 * **The list of its parts**, when it does not fit and the caller named no
   ``section``. The answer holds no XML. ``sections`` maps the name of each
   top-level element to its length in characters, and ``note`` says to call
-  again with ``section``.
+  again with ``section``. When the whole list does not fit the limit either,
+  ``sections`` holds the first names that fit, and ``note`` says how many of
+  how many it lists.
 * **One part**, when the caller named a ``section``: the text of that
   top-level element only. When the name occurs more than once, the answer
   holds each of these elements, one after the other.
@@ -25,7 +27,7 @@ cleans it
 so a part hides exactly what the whole answer hides at that place.
 
 A part that does not fit the limit by itself is not returned either: the
-answer then holds no XML and a ``note`` with its size.
+answer then holds no XML and a ``note`` with its size and the bytes that fit.
 """
 
 from __future__ import annotations
@@ -94,6 +96,51 @@ def checked_section(value: Any) -> str | None:
     return value
 
 
+def _section_list(
+    lengths: dict[str, int], redacted_count: int, size: int, budget: int, max_bytes: int
+) -> dict[str, Any]:
+    """Return the answer that lists the top-level elements and holds no XML.
+
+    When the list of all names does not fit *max_bytes* either, the answer
+    lists the first names that fit, and its note says how many it lists.
+    """
+    head = (
+        "The configuration is too large for one answer "
+        f"({size} bytes as sent; {budget} bytes fit), so no XML is returned. "
+    )
+    tail = "Call again with section set to one of these names to read that part."
+    answer: dict[str, Any] = {
+        "config_xml": None,
+        "length": 0,
+        "redacted_count": redacted_count,
+        "sections": lengths,
+        "note": head
+        + "sections lists each top-level element with its length in characters. "
+        + tail,
+    }
+    if _fits(answer, max_bytes)[0]:
+        return answer
+    names = list(lengths)
+
+    def shortened(count: int) -> dict[str, Any]:
+        return {
+            **answer,
+            "sections": {name: lengths[name] for name in names[:count]},
+            "note": head + "The list of the top-level elements is too large too, so sections lists "
+            f"the first {count} of {len(names)} elements with their length in characters. " + tail,
+        }
+
+    # The most names that fit: the answer grows with each name.
+    low, high = 0, len(names) - 1
+    while low < high:
+        middle = (low + high + 1) // 2
+        if _fits(shortened(middle), max_bytes)[0]:
+            low = middle
+        else:
+            high = middle - 1
+    return shortened(low)
+
+
 def config_answer(
     cleaned: tuple[str, int, list[ConfigSection]], section: str | None, max_bytes: int
 ) -> dict[str, Any]:
@@ -114,18 +161,7 @@ def config_answer(
         fits, size, budget = _fits(whole, max_bytes)
         if fits:
             return whole
-        return {
-            "config_xml": None,
-            "length": 0,
-            "redacted_count": redacted_count,
-            "sections": lengths,
-            "note": (
-                "The configuration is too large for one answer "
-                f"({size} bytes as sent; {budget} bytes fit), so no XML is returned. "
-                "sections lists each top-level element with its length in characters. "
-                "Call again with section set to one of these names to read that part."
-            ),
-        }
+        return _section_list(lengths, redacted_count, size, budget, max_bytes)
     found = [part for part in sections if part.name == section]
     if not found:
         names = ", ".join(list(lengths)[:_MAX_NAMES_IN_ERROR]) or "none"

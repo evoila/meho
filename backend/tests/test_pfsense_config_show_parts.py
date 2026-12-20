@@ -392,8 +392,10 @@ def test_a_section_name_that_occurs_more_than_once_gives_each_of_these_elements(
     assert answer["redacted_count"] == 1
 
     # The list names the element once, with the length of all of them.
-    listed = config_answer(cleaned, None, 0)
-    assert listed["sections"] == {"cert": sum(len(p.xml) for p in cleaned[2]) - 9, "system": 9}
+    large = config.replace("</pfsense>", f"<filter>{'x' * 5000}</filter></pfsense>")
+    listed = config_answer(redact_config_sections(large), None, 8192)
+    cert = sum(len(p.xml) for p in cleaned[2]) - 9
+    assert listed["sections"] == {"cert": cert, "system": 9, "filter": 5017}
 
 
 def test_an_attribute_of_a_top_level_element_is_hidden_and_counted_in_its_part() -> None:
@@ -401,6 +403,32 @@ def test_an_attribute_of_a_top_level_element_is_hidden_and_counted_in_its_part()
     _cleaned, count, parts = redact_config_sections(config)
     assert parts[0].xml == f'<system note="{REDACTED}"><hostname>fw</hostname></system>'
     assert parts[0].redacted_count == count == 1
+
+
+def test_the_list_of_parts_at_a_small_limit_holds_the_first_names_that_fit() -> None:
+    """At 2,048 bytes the list of 60 element names does not fit whole."""
+    names = [f"package_settings_element_{index:02d}" for index in range(60)]
+    config = "<pfsense>" + "".join(f"<{name}>{'x' * 40}</{name}>" for name in names) + "</pfsense>"
+
+    answer = config_answer(redact_config_sections(config), None, 2048)
+
+    assert measure_delivered_wire_bytes(answer) <= answer_budget(2048)
+    assert answer["config_xml"] is None
+    listed = list(answer["sections"])
+    assert 0 < len(listed) < 60
+    assert listed == names[: len(listed)]
+    assert all(answer["sections"][name] == len(name) * 2 + 5 + 40 for name in listed)
+    assert f"the first {len(listed)} of 60 elements" in answer["note"]
+    assert "1024 bytes fit" in answer["note"]
+    schema = next(op.response_schema for op in PFSENSE_OPS if op.op_id == _OP)
+    Draft202012Validator(schema).validate(answer)
+
+
+def test_the_list_of_parts_names_every_element_when_it_fits() -> None:
+    answer = config_answer(redact_config_sections(_config(100)), None, 2048)
+    assert answer["sections"]["filter"] > 2048
+    assert list(answer["sections"]) == ["version", "system", "filter", "nat"]
+    assert "each top-level element" in answer["note"]
 
 
 def test_a_config_with_no_top_level_element_has_no_parts() -> None:

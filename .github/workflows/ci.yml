@@ -4932,6 +4932,15 @@ jobs:
           echo "C toolchain incomplete (cc=${have_cc} headers=${have_headers}); installing gcc + libc6-dev via apt..."
           scripts/ci/apt_install.sh gcc libc6-dev
 
+      - name: Install jq when it is missing
+        # A test of the pfsense CLI help runs its jq filter. The image of our
+        # own pools has no jq; the GitHub-hosted runner has it.
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          command -v jq >/dev/null 2>&1 || scripts/ci/apt_install.sh jq
+
       - name: Go test (race + coverage)
         # -race catches data races the CLI may hit when the
         # async-token-refresh code (internal/auth) is exercised from

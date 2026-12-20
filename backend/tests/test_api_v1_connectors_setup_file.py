@@ -1719,6 +1719,45 @@ async def test_colliding_folded_pair_keys_do_not_hide_a_secret_pair(
 
 
 @pytest.mark.asyncio
+async def test_colliding_folded_loc_and_snmp_keys_do_not_hide_credentials(
+    client: TestClient,
+) -> None:
+    """Colliding ``LOC``/``loc`` and ``SNMP``/``snmp`` sibling keys still stop the export."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    loc_val = "".join(["plain", "-", "word", "-", "68"])
+    await _set_description(
+        tenant,
+        "GET:/items",
+        llm_instructions={
+            "LOC": ["body", f"api_{_WIDE_K}ey"],
+            "loc": ["body", "safe"],
+            "input": loc_val,
+        },
+    )
+    resp_loc = _get(client, tenant_id=tenant, role="tenant_admin")
+    assert _refusal(resp_loc) == _said(
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
+    )
+    _holds_none(resp_loc, loc_val, "/items")
+
+    comm_val = "".join(["plain", "-", "word", "-", "69"])
+    await _set_description(
+        tenant,
+        "GET:/items",
+        llm_instructions={
+            "SNMP": {"community": comm_val},
+            "snmp": "",
+        },
+    )
+    resp_snmp = _get(client, tenant_id=tenant, role="tenant_admin")
+    assert _refusal(resp_snmp) == _said(
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
+    )
+    _holds_none(resp_snmp, comm_val, "/items")
+
+
+@pytest.mark.asyncio
 async def test_private_key_block_with_kelvin_sign_in_markers_stops_the_export(
     client: TestClient,
 ) -> None:
@@ -1750,6 +1789,8 @@ async def test_private_key_block_with_kelvin_sign_in_markers_stops_the_export(
     [
         ("nested dict", "[REDACTED:param_name]"),
         ("quoted text", "[REDACTED:param_name]"),
+        ("nested dict", "[REDACTED:cafe\u0301]"),
+        ("quoted text", "[REDACTED:cafe\u0301]"),
         ("nested dict", "[MEHO-REDACTED:trace]"),
         ("nested dict", "[MEHO-OMITTED:size]"),
         ("nested dict", "***REDACTED***"),
@@ -1757,6 +1798,8 @@ async def test_private_key_block_with_kelvin_sign_in_markers_stops_the_export(
     ids=[
         "dict-redacted-param",
         "text-redacted-param",
+        "dict-redacted-decomposed-accent",
+        "text-redacted-decomposed-accent",
         "dict-meho-redacted",
         "dict-meho-omitted",
         "dict-star-redacted",

@@ -702,45 +702,53 @@ def _holds(text: str, pattern: re.Pattern[str], joiners: frozenset[str] | None) 
     return False
 
 
-#: MEHO's own redaction placeholders whose uppercase letters must survive folding.
+#: MEHO's own redaction placeholders whose exact spelling must survive normalization/folding.
 _PRESERVED_MARKER: Final[re.Pattern[str]] = re.compile(
     r"\[(?:MEHO-)?(?:REDACTED|OMITTED):[^\[\]\s'\"]+\]|\*+REDACTED\*+"
 )
+#: Compatibility asterisks that NFKC maps to ``*``; kept as-is so they cannot spoof ``***``.
+_COMPAT_ASTERISK: Final[re.Pattern[str]] = re.compile(r"[\uff0a\ufe61]")
 
 
-def _is_recognized_placeholder(value: str) -> bool:
-    """True when *value* is already one of MEHO's recognized redaction markers."""
-    core = value.strip("*")
-    if core == "":
-        return len(value) >= 2
-    return value == "[redacted]" or _PRESERVED_MARKER.fullmatch(value) is not None
-
-
-def _nfkc_for_secret_fields(text: str) -> str:
-    """Normalize *text* with NFKC without conjuring a redaction marker out of non-ASCII."""
-    normalized = _nfkc(text)
-    if normalized == text:
-        return text
-    if not _is_recognized_placeholder(text) and _is_recognized_placeholder(normalized):
-        return text
-    return _PRESERVED_MARKER.sub(
-        lambda m: m.group(0) if m.group(0) in text else m.group(0).casefold(),
-        normalized,
-    )
-
-
-def _fold_keeping_placeholders(text: str) -> str:
-    """Fold *text* (:func:`_fold`) while keeping MEHO's own redaction markers intact."""
+def _transform_keeping_placeholders(text: str, transform: Callable[[str], str]) -> str:
+    """Apply *transform* outside MEHO's already-recognized redaction markers."""
     parts: list[str] = []
     cursor = 0
     for match in _PRESERVED_MARKER.finditer(text):
         if match.start() > cursor:
-            parts.append(_fold(text[cursor : match.start()]))
+            parts.append(transform(text[cursor : match.start()]))
         parts.append(match.group(0))
         cursor = match.end()
     if cursor < len(text):
-        parts.append(_fold(text[cursor:]))
+        parts.append(transform(text[cursor:]))
     return "".join(parts)
+
+
+def _nfkc_outside_markers(chunk: str) -> str:
+    """NFKC-normalize a marker-free chunk without conjuring a redaction placeholder."""
+    parts: list[str] = []
+    cursor = 0
+    for match in _COMPAT_ASTERISK.finditer(chunk):
+        if match.start() > cursor:
+            parts.append(_nfkc(chunk[cursor : match.start()]))
+        parts.append(match.group(0))
+        cursor = match.end()
+    if cursor < len(chunk):
+        parts.append(_nfkc(chunk[cursor:]))
+    normalized = "".join(parts)
+    # Any recognized marker present now was produced by NFKC from non-ASCII characters;
+    # case-fold it so it is never mistaken for an already-redacted MEHO placeholder.
+    return _PRESERVED_MARKER.sub(lambda m: m.group(0).casefold(), normalized)
+
+
+def _nfkc_for_secret_fields(text: str) -> str:
+    """Normalize *text* with NFKC while preserving existing markers and blocking spoofs."""
+    return _transform_keeping_placeholders(text, _nfkc_outside_markers)
+
+
+def _fold_keeping_placeholders(text: str) -> str:
+    """Fold *text* (:func:`_fold`) while keeping MEHO's own redaction markers intact."""
+    return _transform_keeping_placeholders(text, _fold)
 
 
 def _found_kind(text: str, patterns: _Patterns) -> str | None:

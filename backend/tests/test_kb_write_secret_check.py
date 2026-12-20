@@ -1676,7 +1676,15 @@ def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> N
     assert find_secret('{"password": {"value": ""}}\n') is None
     assert find_secret('{"password": {"value": "[REDACTED:param_name]"}}\n') is None
     assert find_secret("password_max_age_days: 90\npassword_min_length: 12\n") is None
+    assert find_secret("env: {name: password_max_age_days, value: 90}\n") is None
+    assert find_secret("env: {name: DB_PASSWORD, value: 123456}\n") is not None
     assert find_secret("password: 123456\n") is not None
+    assert find_secret("password: |2-\n  <password>\n") is None
+    assert find_secret("password: |-2\n  <password>\n") is None
+    assert find_secret("password: |2-\n  realpass99\n") is not None
+    assert find_secret("<config>\n  <password> realpass99 </password>\n</config>\n") is not None
+    assert find_secret("<config>\n  <password>${DB_PASSWORD}</password>\n</config>\n") is None
+    assert find_secret("<config>\n  <password>&lt;password&gt;</password>\n</config>\n") is None
     assert find_secret("password: {value: realpass99}\n") is not None
     assert find_secret("password: {mysecret}\n") is not None
     assert find_secret("password: {abc}\n") is not None

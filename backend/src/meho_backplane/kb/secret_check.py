@@ -160,8 +160,14 @@ _LABEL_PREFIX: Final[dict[str, re.Pattern[str]]] = {
 _NEVER_A_PLACEHOLDER: Final[frozenset[str]] = frozenset({"pem_private_key"})
 
 
-#: YAML block scalar indicator (``|``, ``>``, ``|-``, ``>-``, ``|+``, ``>+``, ``|2``).
-_YAML_BLOCK_SCALAR_INDICATOR_RE: Final[re.Pattern[str]] = re.compile(r"^[|>][+-]?[0-9]*$")
+#: Standalone placeholders for XML (never touches ``<tag>`` / ``</tag>`` markup).
+_XML_STANDALONE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?<=[\s>"'=])(?:\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,}|&lt;[^&<>\s]+&gt;)(?=[\s<"'.,;!?]|$)"""
+)
+#: YAML block scalar indicator (``|``, ``>``, ``|-``, ``|2-``, ``|-2``, ``>+2``, ``>2+``).
+_YAML_BLOCK_SCALAR_INDICATOR_RE: Final[re.Pattern[str]] = re.compile(
+    r"^[|>](?:[+-][0-9]*|[0-9]+[+-]?)?$"
+)
 
 
 def _is_placeholder_only_yaml_block(text: str, match_start: int, match_end: int) -> bool:
@@ -479,7 +485,7 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
 
 
 def _mask_placeholders_for_non_yaml_scan(text: str) -> str:
-    """Replace standalone placeholders for JSON/XML/line redactors (never fed to PyYAML)."""
+    """Replace standalone placeholders for JSON/line redactors (never fed to PyYAML or XML)."""
     masked = _STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
     masked = masked.replace(f"`{_PLACEHOLDER_TOKEN}`", f'"{_PLACEHOLDER_TOKEN}"')
     # Iteratively collapse nested placeholder-only arrays/objects (up to AST depth)
@@ -491,6 +497,11 @@ def _mask_placeholders_for_non_yaml_scan(text: str) -> str:
             break
         masked = collapsed
     return masked
+
+
+def _mask_placeholders_for_xml_scan(text: str) -> str:
+    """Replace non-tag placeholders for :func:`hide_secret_xml` without touching XML tags."""
+    return _XML_STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
 
 
 def _first_diff_line(original: str, scrubbed: str) -> int:
@@ -856,16 +867,28 @@ def _find_secret_in_yaml_node(
             if name is not None and (
                 is_secret_param_name(name) or is_community or (pair and name == "value")
             ):
-                # Allow ordinary numeric settings (e.g. ``password_max_age_days: 90``)
-                # matching ``number_name_is_secret`` used by metadata/JSON scanners.
+                # Allow ordinary numeric settings (e.g. ``password_max_age_days: 90`` or
+                # ``{name: password_max_age_days, value: 90}``) matching ``number_name_is_secret``.
                 if (
                     isinstance(val_node, yaml.ScalarNode)
                     and val_node.tag in _YAML_NUMERIC_TAGS
                     and not is_community
-                    and not (pair and name == "value")
-                    and not number_name_is_secret(name)
                 ):
-                    continue
+                    if pair and name == "value":
+                        pair_labels = [
+                            entries[k] for k in ("name", "key") if isinstance(entries.get(k), str)
+                        ]
+                        if pair_labels and all(
+                            not number_name_is_secret(lbl)
+                            and not (
+                                lbl.lower() == "community"
+                                and is_snmp_community_key(entries, lbl, in_snmp=in_snmp)
+                            )
+                            for lbl in pair_labels
+                        ):
+                            continue
+                    elif not number_name_is_secret(name):
+                        continue
                 if not _yaml_node_is_exempt(val_node, memo=exempt_memo, budget=budget):
                     return key_line
             else:
@@ -928,7 +951,8 @@ def _find_secret_in_yaml_node(
         inner_masked = _mask_placeholders_for_non_yaml_scan(node.value)
         if scrub_secret_fields_in_text(inner_masked) != inner_masked:
             return line
-        if hide_secret_xml(inner_masked) != inner_masked:
+        inner_xml = _mask_placeholders_for_xml_scan(node.value)
+        if hide_secret_xml(inner_xml) != inner_xml:
             return line
         if _scan_yaml_block(node.value, text_depth=text_depth + 1) is not None:
             return line
@@ -1055,10 +1079,11 @@ def _find_secret_in_structured_text(text: str) -> str | None:
         if block_line is not None:
             return f"secret_param_name on line {start_line + block_line - 1}"
 
-    # 4. XML secret elements / attributes.
-    xml_scrubbed = hide_secret_xml(placeholder_safe)
-    if xml_scrubbed != placeholder_safe:
-        return f"secret_param_name on line {_first_diff_line(placeholder_safe, xml_scrubbed)}"
+    # 4. XML secret elements / attributes (preserve ``<tag>`` markup; never mask angle tags).
+    xml_safe = _mask_placeholders_for_xml_scan(text)
+    xml_scrubbed = hide_secret_xml(xml_safe)
+    if xml_scrubbed != xml_safe:
+        return f"secret_param_name on line {_first_diff_line(xml_safe, xml_scrubbed)}"
 
     return None
 

@@ -138,7 +138,10 @@ async def test_every_command_setting_hides_secret_bearing_commands(setting_name:
     assert _SYNTHETIC_SECRET not in str(out)
 
 
-@pytest.mark.parametrize("setting_name", sorted(COMMAND_TEXT_SETTINGS))
+@pytest.mark.parametrize(
+    "setting_name",
+    sorted(COMMAND_TEXT_SETTINGS - {"ssl_passphrase_command"}),
+)
 async def test_command_settings_keep_clean_empty_or_plain_commands(setting_name: str) -> None:
     clean_cmd = "/usr/local/bin/archive-wal --sync"
     conn = _fake_conn(
@@ -156,6 +159,35 @@ async def test_command_settings_keep_clean_empty_or_plain_commands(setting_name:
     row = out["settings"][0]
     assert row["setting"] == clean_cmd
     assert row["reset_val"] == clean_cmd
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "echo audit-example-991",
+        "/usr/local/bin/print-passphrase",
+    ],
+)
+async def test_ssl_passphrase_command_always_hides_non_empty_values(value: str) -> None:
+    """ssl_passphrase_command prints the TLS key passphrase; hide every non-empty value."""
+    conn = _fake_conn(
+        [
+            _setting_row(
+                "ssl_passphrase_command",
+                value,
+                boot_val=value,
+                reset_val=value,
+            )
+        ]
+    )
+    out = await fetch_settings(conn, ["ssl_passphrase_command"])
+    assert out["complete"] is True
+    row = out["settings"][0]
+    mark = connection_text_mark("ssl_passphrase_command")
+    assert row["setting"] == mark
+    assert row["boot_val"] == mark
+    assert row["reset_val"] == mark
+    assert value not in str(out)
 
 
 async def test_odd_values_newlines_non_ascii_and_long_strings_stay_safe() -> None:

@@ -212,6 +212,9 @@ DENIED_RELATIONS: Final[Mapping[str, str]] = MappingProxyType(
             "exposes raw server config file settings; use postgres.settings instead"
         ),
         "current_setting": "exposes raw server settings; use postgres.settings instead",
+        "pg_db_role_setting": "exposes per-database and per-role settings that may hold secrets",
+        "pg_roles": "exposes per-role settings (rolconfig) that may hold secrets",
+        "pg_user": "exposes per-user settings (useconfig) that may hold secrets",
         # Sampled column values.
         "pg_statistic": "exposes sampled column values",
         "pg_stats": "exposes sampled column values",

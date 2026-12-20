@@ -178,14 +178,17 @@ adds three checks:
    (`pg_stat_activity`, `pg_stat_get_activity`, `pg_stat_get_backend_activity`,
    `pg_stat_statements`, `pg_stat_statements_info`), raw server setting catalogs
    and readers (`pg_settings`, `pg_file_settings`, `pg_show_all_settings`,
-   `pg_show_all_file_settings`, `current_setting`), and sampled column value
+   `pg_show_all_file_settings`, `current_setting`, `pg_db_role_setting`,
+   `pg_roles`, `pg_user`), and sampled column value
    catalogs (`pg_statistic`, `pg_stats`, `pg_stats_ext`, `pg_stats_ext_exprs`,
    `pg_statistic_ext_data`). It also refuses `SHOW ALL` and `SHOW <name>` for
    connection-text or command-text settings (`primary_conninfo`,
    `archive_command`, `restore_command`, `archive_cleanup_command`,
    `recovery_end_command`, `ssl_passphrase_command`). In the curated
-   `postgres.settings` op, `setting`, `boot_val`, and `reset_val` for those
-   connection-text and command-text settings are replaced with
+   `postgres.settings` op, `setting`, `boot_val`, and `reset_val` for
+   `ssl_passphrase_command` are always replaced with
+   `[REDACTED:postgres_setting:ssl_passphrase_command]` whenever non-empty; for
+   `primary_conninfo` and the other command-text settings they are replaced with
    `[REDACTED:postgres_setting:<name>]` whenever the value carries a secret
    keyword, URI with colon, shell token, detected secret shape, strict quoting/
    escape character (`@`, `%`, `\`, `'`, `"`), or non-string value; clean values

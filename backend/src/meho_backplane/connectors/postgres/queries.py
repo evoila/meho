@@ -49,6 +49,7 @@ __all__ = [
 ]
 
 _SETTING_VALUE_COLUMNS: tuple[str, ...] = ("setting", "boot_val", "reset_val")
+_ALWAYS_HIDE_SETTINGS: frozenset[str] = frozenset({"ssl_passphrase_command"})
 _PG_URI_PREFIXES: tuple[str, ...] = ("postgresql://", "postgres://")
 _STRICT_SETTING_CHARS: tuple[str, ...] = ("@", "%", "\\", "'", '"')
 
@@ -91,6 +92,7 @@ def _hide_secret_setting_row(row: dict[str, Any]) -> dict[str, Any]:
     name = raw_name.lower()
     if name not in SECRET_TEXT_SETTINGS:
         return row
+    always_hide = name in _ALWAYS_HIDE_SETTINGS
     checker = (
         _connection_text_needs_mark
         if name in CONNECTION_TEXT_SETTINGS
@@ -102,7 +104,7 @@ def _hide_secret_setting_row(row: dict[str, Any]) -> dict[str, Any]:
         val = updated.get(col)
         if val is None or val == "":
             continue
-        if not isinstance(val, str) or checker(val):
+        if always_hide or not isinstance(val, str) or checker(val):
             updated[col] = mark
     return updated
 

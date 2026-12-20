@@ -893,3 +893,30 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
         assert xml_ref not in xml_dump
         assert escaped not in xml_dump
         assert "the target's secret" in (xml_res.extras.get("upstream_message") or "")
+
+    # Lowercase, partially encoded, and double URL-encoded paths must not leak
+    url_ref = "tenants/t1/canary-99"
+    for encoded in (
+        "tenants%2ft1%2fcanary-99",
+        "tenants%2Ft1/canary-99",
+        "tenants%252Ft1%252Fcanary-99",
+    ):
+        url_resp = httpx.Response(401, request=req, text=f"unauthorized path {encoded}")
+        url_http_err = httpx.HTTPStatusError("401 Unauthorized", request=req, response=url_resp)
+        exc_url = ConnectorAuthError(
+            f"auth failed at {encoded}",
+            status_code=401,
+            cause="session_establish_401",
+            target_name="vc-prod",
+            host="vc.example.test",
+            secret_ref=url_ref,
+        )
+        exc_url.__cause__ = url_http_err
+        url_res = result_connector_auth_failed(
+            "vmware.vm.list", exc_url, None, 5.0, hide_secret_ref=True
+        )
+        url_dump = json.dumps(url_res.model_dump(mode="json"))
+        assert "canary-99" not in url_dump
+        assert url_ref not in url_dump
+        assert encoded not in url_dump
+        assert "the target's secret" in (url_res.extras.get("upstream_message") or "")

@@ -43,6 +43,7 @@ def _replace_literal(text: str, literal: str | None) -> str:
     import html
     import json
     from urllib.parse import quote as url_quote
+    from urllib.parse import unquote as url_unquote
 
     json_inner = json.dumps(literal)[1:-1]
     repr_full = repr(literal)
@@ -78,6 +79,21 @@ def _replace_literal(text: str, literal: str | None) -> str:
         for variant in variants:
             if variant:
                 out = out.replace(variant, "the target's secret")
+    # Defence in depth for lowercase, partial, or double URL-encoded paths
+    # (e.g. tenants%2ft1%2fcanary or tenants%2Ft1/canary).
+    if "%" in out:
+        decoded = out
+        for _ in range(3):
+            step = url_unquote(decoded)
+            if step == decoded:
+                break
+            decoded = step
+            if literal in decoded:
+                out = decoded
+                for variant in variants:
+                    if variant:
+                        out = out.replace(variant, "the target's secret")
+                break
     return out
 
 

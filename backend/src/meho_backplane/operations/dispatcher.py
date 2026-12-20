@@ -306,6 +306,7 @@ from typing import Any, Final, Literal, NamedTuple
 import httpx
 import hvac.exceptions
 import structlog
+from kubernetes_asyncio.client.exceptions import ApiException
 from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.auth.agent_admission import is_agent_caller
@@ -399,6 +400,7 @@ from meho_backplane.operations._dispatch.terminal_error import (
     _terminal_error_inline_fields,
 )
 from meho_backplane.operations._errors import (
+    K8S_CLASSIFIED_HTTP_STATUSES,
     MESSAGE_SOURCE_KEY,
     is_auth_failed_status,
     is_probe_pool_busy,
@@ -418,6 +420,7 @@ from meho_backplane.operations._errors import (
     result_connector_http_403,
     result_connector_http_410,
     result_connector_http_422,
+    result_connector_k8s_http_error,
     result_connector_not_found,
     result_connector_path_not_allowed,
     result_connector_probe_refused,
@@ -1982,6 +1985,25 @@ async def _run_branch_with_error_handling(
             params_hash=params_hash,
             audit_id=audit_id,
             started=started,
+        )
+    except ApiException as k8s_exc:
+        duration_ms = _elapsed_ms(started)
+        note_failed_call(k8s_exc)
+        k8s_status = k8s_exc.status if isinstance(k8s_exc.status, int) else 0
+        k8s_result = (
+            result_connector_k8s_http_error(op_id, k8s_exc, duration_ms)
+            if k8s_status in K8S_CLASSIFIED_HTTP_STATUSES
+            else result_connector_error(op_id, k8s_exc, duration_ms)
+        )
+        return await _audit_error_and_return(
+            k8s_result,
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
         )
     except httpx.ConnectError as conn_exc:
         # #1782: a TLS-verify failure gets ``connector_tls_verify_failed``

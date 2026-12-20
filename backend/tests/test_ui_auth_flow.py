@@ -33,6 +33,8 @@ pattern).
 from __future__ import annotations
 
 import asyncio
+import html
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import timedelta
@@ -107,6 +109,31 @@ _REDIRECT_URI = f"{_BACKPLANE_URL}/ui/auth/callback"
 _AUTHORIZATION_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/auth"
 _TOKEN_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/token"
 _END_SESSION_ENDPOINT = f"{DEFAULT_ISSUER}/protocol/openid-connect/logout"
+
+_META_REFRESH_RE = re.compile(
+    r'<meta\s+http-equiv="refresh"\s+content="0;url=([^"]*)"\s*/?>',
+    re.IGNORECASE,
+)
+_CONTINUE_LINK_RE = re.compile(
+    r'<a\b[^>]*\bhref="([^"]*)"[^>]*\bdata-testid="auth-sign-in-continue"',
+    re.IGNORECASE,
+)
+
+
+def sign_in_return_url(response: httpx.Response) -> str:
+    """Assert *response* is the 200 HTML sign-in return page and return its next URL."""
+    assert response.status_code == 200, response.text
+    assert "location" not in response.headers
+    assert response.headers.get("cache-control") == "no-store"
+    assert "text/html" in response.headers.get("content-type", "")
+    refresh_match = _META_REFRESH_RE.search(response.text)
+    link_match = _CONTINUE_LINK_RE.search(response.text)
+    assert refresh_match is not None, response.text
+    assert link_match is not None, response.text
+    refresh_url = html.unescape(refresh_match.group(1))
+    link_url = html.unescape(link_match.group(1))
+    assert refresh_url == link_url
+    return refresh_url
 
 
 def _patch_oauth_token_transport(
@@ -508,9 +535,10 @@ def test_callback_creates_session_and_sets_cookie(monkeypatch: pytest.MonkeyPatc
     assert auth_header.startswith("Basic ")
     assert len(auth_header) > len("Basic ")
 
-    # Step 3: callback redirects to the originally-requested return_to.
-    assert callback_response.status_code == 302
-    assert callback_response.headers["location"] == "/ui/dashboard"
+    # Step 3: callback returns a 200 HTML bounce page to the originally-requested
+    # return_to (breaking any cross-site redirect chain so the browser sends the
+    # SameSite=Strict session cookie on the target page).
+    assert sign_in_return_url(callback_response) == "/ui/dashboard"
 
     # Cookie attributes -- HttpOnly + Secure + SameSite=Strict + Path=/.
     # Starlette emits the directives capitalised as shown but lowercases
@@ -605,7 +633,7 @@ def test_first_console_login_creates_the_tenant_row(monkeypatch: pytest.MonkeyPa
     assert asyncio.run(_tenant_rows()) == []
     client = _https_client()
     callback = _console_login(client, monkeypatch)
-    assert callback.status_code == 302
+    assert sign_in_return_url(callback) == "/ui/sentinel"
     assert SESSION_COOKIE_NAME in callback.cookies
 
     assert asyncio.run(_tenant_rows()) == [
@@ -623,7 +651,7 @@ def test_console_login_twice_keeps_one_tenant_row_and_its_name(
     """A second login leaves exactly one row and does not rename it."""
     key = make_rsa_keypair("test-kid")
     first = _console_login(_https_client(), monkeypatch, key)
-    assert first.status_code == 302
+    assert sign_in_return_url(first) == "/ui/sentinel"
     assert SESSION_COOKIE_NAME in first.cookies
 
     async def _rename() -> None:
@@ -635,7 +663,7 @@ def test_console_login_twice_keeps_one_tenant_row_and_its_name(
 
     asyncio.run(_rename())
     second = _console_login(_https_client(), monkeypatch, key)
-    assert second.status_code == 302
+    assert sign_in_return_url(second) == "/ui/sentinel"
     assert SESSION_COOKIE_NAME in second.cookies
 
     assert asyncio.run(_tenant_rows()) == [(f"tenant-{DEFAULT_TENANT_ID}", "Chosen Name")]
@@ -658,7 +686,7 @@ async def _stored_display_name(cookie_value: str) -> tuple[bytes | None, str | N
 def test_callback_stores_the_name_claim_encrypted(monkeypatch: pytest.MonkeyPatch) -> None:
     """The login keeps the token's ``name`` for the user menu, encrypted."""
     callback = _console_login(_https_client(), monkeypatch, name="Alice Example")
-    assert callback.status_code == 302
+    assert sign_in_return_url(callback) == "/ui/sentinel"
     raw, loaded = asyncio.run(_stored_display_name(callback.cookies[SESSION_COOKIE_NAME]))
     assert raw is not None
     assert b"Alice" not in raw
@@ -668,7 +696,7 @@ def test_callback_stores_the_name_claim_encrypted(monkeypatch: pytest.MonkeyPatc
 def test_callback_without_a_name_claim_stores_no_name(monkeypatch: pytest.MonkeyPatch) -> None:
     """No ``name`` claim, no name -- never the ``sub`` in its place."""
     callback = _console_login(_https_client(), monkeypatch, name=None)
-    assert callback.status_code == 302
+    assert sign_in_return_url(callback) == "/ui/sentinel"
     assert asyncio.run(_stored_display_name(callback.cookies[SESSION_COOKIE_NAME])) == (None, None)
 
 
@@ -889,7 +917,7 @@ def test_callback_rejects_replayed_state_after_first_consumption(
         state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
         first = client.get(f"/ui/auth/callback?code=code-1&state={state}")
         second = client.get(f"/ui/auth/callback?code=code-2&state={state}")
-    assert first.status_code == 302
+    assert sign_in_return_url(first) == "/ui/"
     assert second.status_code == 400
 
 
@@ -989,8 +1017,7 @@ def test_callback_same_browser_succeeds_and_clears_binding_cookie(
         login = client.get("/ui/auth/login?return_to=/ui/dashboard")
         state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
         callback = client.get(f"/ui/auth/callback?code=test-code&state={state}")
-    assert callback.status_code == 302
-    assert callback.headers["location"] == "/ui/dashboard"
+    assert sign_in_return_url(callback) == "/ui/dashboard"
     assert SESSION_COOKIE_NAME in callback.cookies
     # The binding cookie is expired (Max-Age=0) on the success response.
     name = login_binding_cookie_name(state)
@@ -1025,10 +1052,8 @@ def test_concurrent_logins_bind_independently_and_both_complete(
         assert login_binding_cookie_name(state1) != login_binding_cookie_name(state2)
         cb1 = client.get(f"/ui/auth/callback?code=c1&state={state1}")
         cb2 = client.get(f"/ui/auth/callback?code=c2&state={state2}")
-    assert cb1.status_code == 302
-    assert cb1.headers["location"] == "/ui/one"
-    assert cb2.status_code == 302
-    assert cb2.headers["location"] == "/ui/two"
+    assert sign_in_return_url(cb1) == "/ui/one"
+    assert sign_in_return_url(cb2) == "/ui/two"
 
 
 def test_exchange_code_rejects_missing_browser_binding() -> None:
@@ -1762,13 +1787,12 @@ def test_full_login_round_trip_lets_authenticated_page_through(
             deep_link.headers["location"].replace("https://testserver", ""),
         )
         state = parse_qs(urlparse(login_response.headers["location"]).query)["state"][0]
-        # 3. Callback creates the session + sets the cookie.
+        # 3. Callback creates the session + sets the cookie + returns 200 bounce page.
         callback_response = client.get(
             f"/ui/auth/callback?code=test-code&state={state}",
         )
-        assert callback_response.status_code == 302
         # Final return_to is /ui/sentinel via the original deep link.
-        assert callback_response.headers["location"] == "/ui/sentinel"
+        assert sign_in_return_url(callback_response) == "/ui/sentinel"
         # 4. Now the sentinel is reachable. The HTTPS client keeps the
         # session cookie from the callback and sends it once.
         cookie_value = callback_response.cookies[SESSION_COOKIE_NAME]

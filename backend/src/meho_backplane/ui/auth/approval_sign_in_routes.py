@@ -40,8 +40,8 @@ import httpx
 import httpx2
 import structlog
 from authlib.integrations.base_client.errors import MismatchingStateError, OAuthError
-from fastapi import APIRouter, HTTPException, Query, Request, status
-from fastapi.responses import RedirectResponse
+from fastapi import APIRouter, HTTPException, Query, Request, Response, status
+from fastapi.responses import HTMLResponse, RedirectResponse
 
 from meho_backplane.auth.approval_sign_in import APPROVAL_LEVEL_ACR
 from meho_backplane.auth.jwt import verify_jwt_for_audience
@@ -68,6 +68,7 @@ from meho_backplane.ui.auth.routes import (
     login_binding_cookie_name,
     login_location,
     set_login_binding_cookie,
+    sign_in_return_response,
 )
 from meho_backplane.ui.auth.session_cookie import read_session_cookie
 from meho_backplane.ui.auth.session_ref import session_ref
@@ -223,7 +224,7 @@ async def _handle_approval_callback(
     state: Annotated[str | None, Query()] = None,
     error: Annotated[str | None, Query()] = None,
     error_description: Annotated[str | None, Query()] = None,
-) -> RedirectResponse:
+) -> Response:
     """Keep the approval sign-in on the session and send the person back."""
     del code  # authlib reads it from the full callback URL.
     if error:
@@ -250,7 +251,7 @@ async def _handle_approval_callback(
         acr=operator.acr,
         session_ref=session_ref(session_id),
     )
-    response = RedirectResponse(url=return_to, status_code=status.HTTP_302_FOUND)
+    response = sign_in_return_response(request, next_url=return_to)
     if state:
         clear_login_binding_cookie(response, state)
     return response
@@ -258,15 +259,18 @@ async def _handle_approval_callback(
 
 def add_approval_sign_in_routes(router: APIRouter) -> None:
     """Add the two approval sign-in routes to the ``/ui/auth`` router."""
-    for path, handler, name in (
-        ("/approval-sign-in", _handle_approval_sign_in, "ui_auth_approval_sign_in"),
-        ("/approval-callback", _handle_approval_callback, "ui_auth_approval_callback"),
-    ):
-        router.add_api_route(
-            path,
-            handler,
-            methods=["GET"],
-            name=name,
-            response_class=RedirectResponse,
-            status_code=status.HTTP_302_FOUND,
-        )
+    router.add_api_route(
+        "/approval-sign-in",
+        _handle_approval_sign_in,
+        methods=["GET"],
+        name="ui_auth_approval_sign_in",
+        response_class=RedirectResponse,
+        status_code=status.HTTP_302_FOUND,
+    )
+    router.add_api_route(
+        "/approval-callback",
+        _handle_approval_callback,
+        methods=["GET"],
+        name="ui_auth_approval_callback",
+        response_class=HTMLResponse,
+    )

@@ -159,6 +159,26 @@ class S3ObjectStore:
         result: bytes = await self._call("get", read)
         return result
 
+    async def copy_many(
+        self, pairs: Sequence[tuple[str, str]], *, copied: list[str] | None = None
+    ) -> None:
+        """Server-side copy each ``(src, dst)`` pair with a single S3 client and Vault read."""
+        if not pairs:
+            return
+        client = await self._client()
+        for src, dst in pairs:
+            if copied is not None:
+                copied.append(dst)
+
+            def copy_one(source: str = src, dest: str = dst) -> Any:
+                return client.copy_object(
+                    Bucket=self._config.bucket,
+                    CopySource={"Bucket": self._config.bucket, "Key": source},
+                    Key=dest,
+                )
+
+            await self._call("copy", copy_one)
+
     async def delete(self, keys: Sequence[str]) -> None:
         """Delete *keys*. A key that is already gone is not an error."""
         if not keys:

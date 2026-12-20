@@ -28,6 +28,7 @@ from meho_backplane.own_message import ConnectorOwnMessage
 
 __all__ = [
     "Connector",
+    "ConnectorInvalidParamsError",
     "ConnectorOwnMessage",
     "ConnectorResourceNotFoundError",
     "ConnectorUpstreamError",
@@ -38,6 +39,24 @@ __all__ = [
 # Forward declaration — replaced with `from meho_backplane.targets import Target`
 # in G0.2-T5 once G0.3 lands the Target model.
 type Target = Any
+
+
+class ConnectorInvalidParamsError(ValueError, ConnectorOwnMessage):
+    """A connector handler refused a call because its input does not fit; nothing was done.
+
+    Handlers raise this (or a subclass) only before changing anything on the
+    target. The dispatcher and :func:`run_without_dispatcher` turn it into a
+    structured ``invalid_params`` :class:`OperationResult` carrying the
+    handler's sentence, with the usual error audit row in the dispatcher.
+    """
+
+    message_in_summary = True
+
+    def __init__(self, message: str, *, path: str = "$") -> None:
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("ConnectorInvalidParamsError requires a non-empty message")
+        super().__init__(message.strip())
+        self.path: str = path.strip() if isinstance(path, str) and path.strip() else "$"
 
 
 class ConnectorResourceNotFoundError(Exception):

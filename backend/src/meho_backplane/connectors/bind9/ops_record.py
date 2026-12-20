@@ -96,7 +96,7 @@ import dns.zone
 import structlog.contextvars
 
 from meho_backplane.connectors._shared.vault_creds import strip_credential_value
-from meho_backplane.connectors.base import ConnectorOwnMessage
+from meho_backplane.connectors.base import ConnectorInvalidParamsError
 from meho_backplane.connectors.bind9._atomic import (
     AtomicApplyError,
     AtomicApplyResult,
@@ -429,7 +429,7 @@ BIND9_RECORD_GET_LLM_INSTRUCTIONS: dict[str, Any] = {
 # ---------------------------------------------------------------------------
 
 
-class ZoneResolutionError(ValueError):
+class ZoneResolutionError(ConnectorInvalidParamsError):
     """Owning zone could not be resolved for the requested FQDN.
 
     Four flavours:
@@ -451,18 +451,16 @@ class ZoneResolutionError(ValueError):
 
     The handler raises this **before** any staging, so the dispatcher's
     ``invalid_params`` envelope reports the rejection with zero side
-    effects on the remote tree. The :class:`ValueError` base lets the
-    dispatcher's ``connector_error`` branch use its standard exception-
-    class extras path without a custom shim. ``str(exc)`` is a
-    human-actionable sentence (not the bare reason code) so the
-    surfaced ``exception_message`` tells the operator what to do next.
+    effects on the remote tree (#7722). ``str(exc)`` is a human-actionable
+    sentence (not the bare reason code) so the caller sees what to fix.
     """
 
     def __init__(self, reason: str, fqdn: str, candidates: list[str] | None = None) -> None:
         self.reason: str = reason
         self.fqdn: str = fqdn
         self.candidates: list[str] = candidates or []
-        super().__init__(self._describe())
+        path = "$.view" if reason in ("ambiguous_view", "view_not_found") else "$.fqdn"
+        super().__init__(self._describe(), path=path)
 
     def _describe(self) -> str:
         joined = ", ".join(self.candidates)
@@ -686,10 +684,8 @@ def _is_ttl_or_class(value: str) -> bool:
     return True
 
 
-class ZoneEditRefusedError(ValueError, ConnectorOwnMessage):
+class ZoneEditRefusedError(ConnectorInvalidParamsError):
     """``bind9.record.add`` refuses the zone file before anything is staged."""
-
-    message_in_summary = True
 
 
 #: The refusal when the zone file has no SOA record in the usual form.
@@ -772,7 +768,8 @@ def _add_record_to_zonefile(
     if not name.is_subdomain(zone_origin):
         raise ZoneEditRefusedError(
             "The name is not inside the zone. Give a name that ends with the zone "
-            "name. Nothing was changed."
+            "name. Nothing was changed.",
+            path="$.fqdn",
         )
     rdtype = dns.rdatatype.from_text(record_type)
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)
@@ -1024,11 +1021,15 @@ def _validate_ip_for_type(ip: str, record_type: str) -> None:
     try:
         addr = ipaddress.ip_address(ip)
     except ValueError as exc:
-        raise ValueError(f"invalid IP address {ip!r}: {exc}") from exc
+        raise ConnectorInvalidParamsError(f"invalid IP address {ip!r}: {exc}", path="$.ip") from exc
     if record_type == "A" and not isinstance(addr, ipaddress.IPv4Address):
-        raise ValueError(f"record type A expects an IPv4 address; got {ip!r}")
+        raise ConnectorInvalidParamsError(
+            f"record type A expects an IPv4 address; got {ip!r}", path="$.ip"
+        )
     if record_type == "AAAA" and not isinstance(addr, ipaddress.IPv6Address):
-        raise ValueError(f"record type AAAA expects an IPv6 address; got {ip!r}")
+        raise ConnectorInvalidParamsError(
+            f"record type AAAA expects an IPv6 address; got {ip!r}", path="$.ip"
+        )
 
 
 # bind9 master zonefiles the write ops edit are Internet (IN) class.
@@ -1401,9 +1402,10 @@ async def bind9_record_add(
     explicit_view: str | None = params.get("view")
 
     if record_type not in _WRITE_SUPPORTED_TYPES:
-        raise ValueError(
+        raise ConnectorInvalidParamsError(
             f"record.add only supports A / AAAA; got type={record_type!r}. "
-            f"CNAME / MX / TXT writes are out of scope for v0.2."
+            f"CNAME / MX / TXT writes are out of scope for v0.2.",
+            path="$.type",
         )
     _validate_ip_for_type(ip, record_type)
 

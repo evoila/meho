@@ -106,10 +106,12 @@ async def run_without_dispatcher(
     # which imports every connector module at start.
     from sqlalchemy import select
 
+    from meho_backplane.connectors.base import ConnectorInvalidParamsError
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.db.models import EndpointDescriptor
     from meho_backplane.operations._errors import (
         result_connector_error,
+        result_handler_invalid_params,
         result_if_left_out,
         result_invalid_params,
         result_unknown_op,
@@ -176,6 +178,8 @@ async def run_without_dispatcher(
             raw = await handler(operator=operator, target=target, params=params)
         else:
             raw = await handler(target=target, params=params)
+    except ConnectorInvalidParamsError as exc:
+        return result_handler_invalid_params(op_id, exc, _elapsed())
     except Exception as exc:
         return result_connector_error(op_id, exc, _elapsed())
 

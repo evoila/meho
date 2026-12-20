@@ -12,7 +12,12 @@ from __future__ import annotations
 from typing import Any
 
 from meho_backplane.connectors import OperationResult
-from meho_backplane.operations._errors.common import _sanitize_free_text
+from meho_backplane.connectors.base import ConnectorInvalidParamsError
+from meho_backplane.operations._errors.common import (
+    MESSAGE_SOURCE_KEY,
+    MESSAGE_SOURCE_MEHO,
+    _sanitize_free_text,
+)
 from meho_backplane.operations._left_out import left_out_op
 
 
@@ -216,6 +221,54 @@ def result_invalid_params(
             "error_code": "invalid_params",
             "validation_errors": validation_errors[:_MAX_VALIDATION_ERRORS],
             "validation_errors_suppressed": suppressed,
+        },
+    )
+
+
+#: Cap on a handler's ``invalid_params`` sentence (#7722). Redaction runs
+#: before the cap so a secret cannot be split across the cut boundary.
+_HANDLER_INVALID_PARAMS_CAP: int = 512
+
+
+def result_handler_invalid_params(
+    op_id: str,
+    exc: ConnectorInvalidParamsError,
+    duration_ms: float,
+) -> OperationResult:
+    """A connector handler refused a call for wrong input before doing anything (#7722).
+
+    Redacts and caps the handler's sentence, collapses line breaks so the
+    summary stays one line, and returns the ``invalid_params`` envelope with
+    the handler's sentence in ``error`` and in ``extras["validation_errors"]``.
+    """
+    raw_message = str(exc)
+    clean = " ".join(_sanitize_free_text(raw_message, cap=_HANDLER_INVALID_PARAMS_CAP).split())
+    if not clean:
+        clean = "input refused by handler"
+    raw_path = getattr(exc, "path", "$")
+    clean_path = (
+        " ".join(_sanitize_free_text(raw_path, cap=128).split())
+        if isinstance(raw_path, str) and raw_path.strip()
+        else "$"
+    )
+    if not clean_path:
+        clean_path = "$"
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"invalid_params: {clean}",
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "invalid_params",
+            "validation_errors": [
+                {
+                    "path": clean_path,
+                    "message": clean,
+                    "validator": "handler",
+                }
+            ],
+            "validation_errors_suppressed": 0,
+            MESSAGE_SOURCE_KEY: MESSAGE_SOURCE_MEHO,
         },
     )
 

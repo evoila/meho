@@ -511,6 +511,24 @@ operation's error envelope. If the cleaning fails, the result keeps only
 `docs/codebase/redaction.md` ("Errors, diagnostics and saved test
 captures").
 
+**Handler wrong-input refusal: `ConnectorInvalidParamsError` (#7722).** A
+connector handler that refuses a call because its input does not fit — before
+changing anything on the target — raises
+`connectors/base.py::ConnectorInvalidParamsError` (or a subclass, such as
+`ZoneEditRefusedError` or `ZoneResolutionError` in `bind9.record.add`). Both
+the dispatcher (`operations/dispatcher.py`) and the legacy shim
+(`connectors/_shared/execute_shim.py::run_without_dispatcher`) catch it and
+return the structured `invalid_params` envelope via
+`result_handler_invalid_params`: `error` is `invalid_params: <sentence>`,
+`extras.error_code` is `'invalid_params'`, `extras.validation_errors` holds
+`[{"path": <path>, "message": <sentence>, "validator": "handler"}]`, and
+`extras.message_source` is `'meho'`. The sentence and path pass through
+`_sanitize_free_text` (Tier-1 redaction before capping) and line breaks are
+collapsed to single spaces. In the dispatcher the error audit row commits
+synchronously via `_audit_error_and_return`. Plain `ValueError` subclasses
+that do not inherit `ConnectorInvalidParamsError` keep their existing
+`connector_error` shape.
+
 **Non-httpx upstream status: `ConnectorUpstreamError` (#3876).** A
 connector whose client library does not raise `httpx.HTTPStatusError`
 reads the HTTP status and the upstream's message at its own boundary and

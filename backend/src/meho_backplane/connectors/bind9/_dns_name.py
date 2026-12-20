@@ -20,6 +20,8 @@ from __future__ import annotations
 import re
 from typing import Any
 
+from meho_backplane.connectors.base import ConnectorInvalidParamsError
+
 __all__ = ["DNS_NAME_PATTERN", "dns_name_property", "ensure_dns_name"]
 
 _DNS_NAME_BODY: str = r"[A-Za-z0-9_.*][A-Za-z0-9_.*-]*"
@@ -46,10 +48,11 @@ def dns_name_property(description: str) -> dict[str, Any]:
 
 
 def ensure_dns_name(value: str, *, field: str) -> str:
-    """Return *value* when it is a DNS name by the rule, else raise ``ValueError``."""
+    """Return *value* when it is a DNS name by the rule, else refuse the input."""
     if not isinstance(value, str) or _DNS_NAME_RE.fullmatch(value) is None:
-        raise ValueError(
+        raise ConnectorInvalidParamsError(
             f"{field} must be a DNS name: letters, digits, '-', '_', '.' and '*' only, "
-            "and it must not start with '-'"
+            "and it must not start with '-'",
+            path=f"$.{field}",
         )
     return value

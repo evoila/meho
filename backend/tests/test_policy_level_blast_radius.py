@@ -205,7 +205,6 @@ _FACT_COLUMNS: tuple[str, ...] = tuple(_FACTS)
 #: inside MEHO (``inside_meho``: a change of rights, or a credential write)
 #: reach it.
 _RAISED_INSIDE_MEHO: dict[tuple[str, str], tuple[str, ...]] = {
-    ("policy-registry-1.x", "policy.apply"): ("changes_rights",),
     ("policy-registry-1.x", "policy.classify"): ("changes_rights",),
     ("secret-broker-1.x", "secret.handoff.import"): ("credential_write",),
     ("secret-broker-1.x", "secret.move"): ("changes_rights", "credential_write"),
@@ -247,7 +246,7 @@ def _no_block_yet_rows() -> list[dict[str, Any]]:
 def test_every_member_of_the_no_block_yet_list_is_dangerous_and_waits_by_the_new_rule() -> None:
     """Each of the members gets ``dangerous`` with every call waiting from the no-block rule."""
     rows = _no_block_yet_rows()
-    assert len(rows) == 109
+    assert len(rows) == 108
     for table_row in rows:
         answer = level_in_force(_row_of(table_row), high_risk=False, has_preview=False)
         assert answer.reasons[:2] == ("cannot_be_undone", "no_blast_radius_preview"), (

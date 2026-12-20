@@ -1320,6 +1320,19 @@ def test_structured_json_and_yaml_body_secrets_are_refused() -> None:
         check_entry_for_secrets(slug="structured-placeholder", body=safe_body)
 
 
+def test_prose_yaml_fallback_and_recursion_error_fail_closed() -> None:
+    """Prose with DB_PASSWORD: <secret> (invalid YAML) and deep YAML nesting fail closed."""
+    canary = "testpw7"  # gitleaks:allow -- synthetic short secret
+    prose_body = f"Use this config.\n\nDB_PASSWORD: {canary}\n\nRestart the service."
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(slug="prose-db-pw", body=prose_body)
+    assert canary not in str(exc_info.value)
+
+    deep_yaml = "password: " + "[" * 5000 + "]" * 5000
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(slug="deep-yaml", body=deep_yaml)
+
+
 @pytest.mark.parametrize("dry_run", [True, False], ids=["dry_run", "real"])
 async def test_malformed_yaml_header_parse_error_never_echoes_source_secret(
     kb_db: Path,

@@ -48,7 +48,7 @@ from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import resolve_audit_session_id
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
-from meho_backplane.redaction.secret_markup import hide_secret_xml
+from meho_backplane.redaction.secret_markup import hide_secret_lines, hide_secret_xml
 from meho_backplane.redaction.secret_shapes import listed_patterns
 from meho_backplane.redaction.secret_text import _MAY_HOLD_SECRET_NAME, _hide_yaml_body
 
@@ -178,6 +178,7 @@ def _find_secret_in_text(text: str) -> str | None:
 def _mask_placeholders_for_structured_scan(text: str) -> str:
     """Replace standalone placeholders with tokens that structured redactors leave untouched."""
     masked = _STANDALONE_PLACEHOLDER_RE.sub("[REDACTED:placeholder]", text)
+    masked = masked.replace("`[REDACTED:placeholder]`", '"[REDACTED:placeholder]"')
     # Collapse placeholder-only arrays (e.g. ``["[REDACTED:placeholder]"]``) to ``null``
     # because ``scrub_secret_fields_in_text`` redacts non-empty secret arrays as a whole.
     masked = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
@@ -198,11 +199,19 @@ def _first_diff_line(original: str, scrubbed: str) -> int:
     return original.count("\n", 0, diff_idx) + 1
 
 
-def _scan_yaml_block(block: str) -> int | None:
-    """Return 1-based line of a structured YAML secret inside *block*, or ``None``.
+#: Inline backtick span holding only a placeholder (e.g. `` `password: <password>` ``).
+_BACKTICK_PLACEHOLDER_SPAN_RE: Final[re.Pattern[str]] = re.compile(
+    r"""`[A-Za-z0-9_.-]{1,64}[ \t]*[:=][ \t]*\[REDACTED:placeholder\]`"""
+)
 
-    Only runs when *block* parses as a YAML mapping or sequence (not plain prose,
-    which is already covered by ``_LABELLED_SECRET_RE``).
+
+def _scan_yaml_block(block: str) -> int | None:
+    """Return 1-based line of a structured YAML or line-level secret inside *block*, or ``None``.
+
+    Fails closed on ``RecursionError`` / ``UnicodeError`` and falls back to
+    :func:`hide_secret_lines` on ``yaml.YAMLError`` (mirroring ``hide_secret_text``)
+    so secret-named keys like ``DB_PASSWORD: ...`` inside Markdown prose are never
+    missed.
     """
     import yaml
 
@@ -211,9 +220,19 @@ def _scan_yaml_block(block: str) -> int | None:
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
         docs = list(yaml.compose_all(block, Loader=loader))
-    except (yaml.YAMLError, RecursionError, UnicodeError):
+    except (RecursionError, UnicodeError):
+        return 1
+    except yaml.YAMLError:
+        cleaned = _BACKTICK_PLACEHOLDER_SPAN_RE.sub("", block)
+        line_scrubbed = hide_secret_lines(cleaned, comments_only=False)
+        if line_scrubbed != cleaned:
+            return _first_diff_line(cleaned, line_scrubbed)
         return None
     if not any(isinstance(doc, (yaml.MappingNode, yaml.SequenceNode)) for doc in docs if doc):
+        cleaned = _BACKTICK_PLACEHOLDER_SPAN_RE.sub("", block)
+        line_scrubbed = hide_secret_lines(cleaned, comments_only=False)
+        if line_scrubbed != cleaned:
+            return _first_diff_line(cleaned, line_scrubbed)
         return None
     scrubbed = _hide_yaml_body(block, 0)
     if scrubbed != block:

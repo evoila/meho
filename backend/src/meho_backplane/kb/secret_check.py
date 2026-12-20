@@ -168,6 +168,15 @@ _XML_STANDALONE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
 _YAML_BLOCK_SCALAR_INDICATOR_RE: Final[re.Pattern[str]] = re.compile(
     r"^[|>](?:[+-][0-9]*|[0-9]+[+-]?)?$"
 )
+#: Escaped Unicode/hex byte sequences in JSON/YAML strings that can hide keywords or tokens.
+_HAS_TEXT_ESCAPE_RE: Final[re.Pattern[str]] = re.compile(
+    r"\\(?:[uU][0-9a-fA-F]{4}|x[0-9a-fA-F]{2})"
+)
+#: Plain unquoted YAML numeric scalar (int/float/hex/oct/bin).
+_YAML_NUMERIC_SCALAR_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:[+-]?(?:[0-9][0-9_]*(?:\.[0-9_]*)?|\.[0-9][0-9_]*)(?:[eE][+-]?[0-9][0-9_]*)?"
+    r"|0[xXoObB][0-9a-fA-F_]+)$"
+)
 
 
 def _is_placeholder_only_yaml_block(text: str, match_start: int, match_end: int) -> bool:
@@ -201,8 +210,8 @@ def _is_placeholder_only_yaml_block(text: str, match_start: int, match_end: int)
     return found_content
 
 
-def _find_secret_in_text(text: str) -> str | None:
-    """Scan a single text representation for secret shapes and labelled secrets."""
+def _find_secret_patterns_in_text(text: str) -> str | None:
+    """Scan a text representation for regex/pattern secret shapes and labelled secrets."""
     for name in SECRET_PATTERNS:
         pattern = get_pattern(name)
         for start, end in secret_spans(pattern, text):
@@ -249,6 +258,14 @@ def _find_secret_in_text(text: str) -> str | None:
             continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
+    return None
+
+
+def _find_secret_in_text(text: str) -> str | None:
+    """Scan a single text representation for secret shapes and labelled secrets."""
+    hit = _find_secret_patterns_in_text(text)
+    if hit is not None:
+        return hit
     return _find_secret_in_structured_text(text)
 
 
@@ -414,13 +431,21 @@ def _iter_paragraph_blocks(text: str) -> list[tuple[int, str]]:
 
 
 def _find_yaml_name_value_pair_line(block: str) -> int | None:
-    """Linear fallback for YAML ``name``/``value`` secret pairs in any order or with comments."""
+    """Linear fallback for YAML ``name``/``key`` + ``value`` secret pairs in any order."""
     lines = block.splitlines()
     # Group lines into YAML-like mapping items; blank lines are allowed inside a YAML mapping.
-    has_secret_name = False
-    secret_val_line: int | None = None
+    secret_names: list[str] = []
+    val_candidates: list[tuple[int, bool]] = []
     mapping_indent: int | None = None
     pending_value_indent: int | None = None
+
+    def _matches_secret(names: list[str], *, is_numeric: bool) -> bool:
+        if not names:
+            return False
+        if not is_numeric:
+            return True
+        return any(number_name_is_secret(n) for n in names)
+
     for lineno, raw in enumerate(lines, start=1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
@@ -434,20 +459,20 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
                     and unquoted.lower() not in {"null", "~", "none", "true", "false"}
                     and not _is_placeholder_value(unquoted)
                 ):
-                    secret_val_line = lineno
-                    if has_secret_name:
+                    val_candidates.append((lineno, False))
+                    if _matches_secret(secret_names, is_numeric=False):
                         return lineno
                 continue
             pending_value_indent = None
         if stripped.startswith("- "):
-            has_secret_name = False
-            secret_val_line = None
+            secret_names = []
+            val_candidates = []
             # For "- name: ...", the mapping keys align after "- ".
             after_dash = raw.lstrip(" \t")[2:]
             mapping_indent = indent + 2 + (len(after_dash) - len(after_dash.lstrip(" \t")))
         elif ":" not in stripped or (mapping_indent is not None and indent < mapping_indent):
-            has_secret_name = False
-            secret_val_line = None
+            secret_names = []
+            val_candidates = []
             mapping_indent = None
             if ":" not in stripped:
                 continue
@@ -455,10 +480,12 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
         if name_m is not None:
             if mapping_indent is None:
                 mapping_indent = indent
-            if is_secret_param_name(name_m.group(1)):
-                has_secret_name = True
-                if secret_val_line is not None:
-                    return secret_val_line
+            candidate_name = name_m.group(1)
+            if is_secret_param_name(candidate_name):
+                secret_names.append(candidate_name)
+                for v_line, v_is_num in val_candidates:
+                    if _matches_secret(secret_names, is_numeric=v_is_num):
+                        return v_line
             continue
         val_m = _YAML_VALUE_LINE_RE.match(raw)
         if val_m is not None:
@@ -478,9 +505,15 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
                 pending_value_indent = indent
                 continue
             if unquoted and unquoted.lower() not in {"null", "~", "none", "true", "false"}:
-                secret_val_line = lineno
-                if has_secret_name:
+                is_numeric = val[0] not in "\"'`" and (
+                    _YAML_NUMERIC_SCALAR_RE.fullmatch(val) is not None
+                )
+                val_candidates.append((lineno, is_numeric))
+                if _matches_secret(secret_names, is_numeric=is_numeric):
                     return lineno
+                if is_numeric:
+                    # Watch for plain-scalar continuation lines that turn a number into text.
+                    pending_value_indent = indent
     return None
 
 
@@ -944,18 +977,27 @@ def _find_secret_in_yaml_node(
         and node.tag == "tag:yaml.org,2002:str"
         and isinstance(node.value, str)
         and node.value.strip() != source_block.strip()
-        and (_MAY_HOLD_SECRET_NAME.search(node.value) or "&#" in node.value)
     ):
-        if text_depth >= _MAX_EMBEDDED_TEXT_DEPTH:
+        decoded_differs = node.value not in source_block
+        if decoded_differs and _find_secret_patterns_in_text(node.value) is not None:
             return line
-        inner_masked = _mask_placeholders_for_non_yaml_scan(node.value)
-        if scrub_secret_fields_in_text(inner_masked) != inner_masked:
-            return line
-        inner_xml = _mask_placeholders_for_xml_scan(node.value)
-        if hide_secret_xml(inner_xml) != inner_xml:
-            return line
-        if _scan_yaml_block(node.value, text_depth=text_depth + 1) is not None:
-            return line
+        if (
+            _MAY_HOLD_SECRET_NAME.search(node.value)
+            or "&#" in node.value
+            or _HAS_TEXT_ESCAPE_RE.search(node.value)
+        ):
+            if text_depth >= _MAX_EMBEDDED_TEXT_DEPTH:
+                return line
+            if not decoded_differs and _find_secret_patterns_in_text(node.value) is not None:
+                return line
+            inner_masked = _mask_placeholders_for_non_yaml_scan(node.value)
+            if scrub_secret_fields_in_text(inner_masked) != inner_masked:
+                return line
+            inner_xml = _mask_placeholders_for_xml_scan(node.value)
+            if hide_secret_xml(inner_xml) != inner_xml:
+                return line
+            if _scan_yaml_block(node.value, text_depth=text_depth + 1) is not None:
+                return line
     return None
 
 
@@ -996,7 +1038,9 @@ def _scan_yaml_block(block: str, *, text_depth: int = 0) -> int | None:
     """
     import yaml
 
-    if ":" not in block or not _MAY_HOLD_SECRET_NAME.search(block):
+    if ":" not in block or not (
+        _MAY_HOLD_SECRET_NAME.search(block) or _HAS_TEXT_ESCAPE_RE.search(block)
+    ):
         return None
     loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
     try:
@@ -1054,7 +1098,7 @@ def _find_secret_in_structured_text(text: str) -> str | None:
     (``snmp:\\n  community: ...``), and XML secret elements/attributes, while
     keeping standalone placeholders exempt.
     """
-    if not (_MAY_HOLD_SECRET_NAME.search(text) or "&#" in text):
+    if not (_MAY_HOLD_SECRET_NAME.search(text) or "&#" in text or _HAS_TEXT_ESCAPE_RE.search(text)):
         return None
     placeholder_safe = _mask_placeholders_for_non_yaml_scan(text)
 
@@ -1228,19 +1272,37 @@ def _scan_metadata_value(
             raise KbSecretDetectedError(field=field_path, location=hit)
         return
     if isinstance(value, Mapping):
-        if is_secret_name_value_pair(value):
-            pair_name = str(value.get("name", ""))
+        if _mapping_is_secret_pair(value, in_snmp=in_snmp):
             pair_val = value.get("value")
-            if not _is_allowed_secret_field_value(
-                pair_val,
-                key_name=pair_name,
-                field_path=f"{field_path}.value",
-                depth=depth + 1,
-            ):
-                raise KbSecretDetectedError(
-                    field=f"{field_path}.value",
-                    location="secret_param_name",
+            pair_labels: list[tuple[str, bool]] = []
+            for label_key in ("name", "key"):
+                raw_label = value.get(label_key)
+                if not isinstance(raw_label, str):
+                    continue
+                is_comm = raw_label.lower() == "community" and is_snmp_community_key(
+                    value, raw_label, in_snmp=in_snmp
                 )
+                if is_secret_param_name(raw_label) or is_comm:
+                    pair_labels.append((raw_label, is_comm))
+            if not pair_labels:
+                pair_labels = [(str(value.get("name", "")), False)]
+            for pair_name, is_comm in pair_labels:
+                if (
+                    is_comm
+                    and isinstance(pair_val, (int, float))
+                    and not isinstance(pair_val, bool)
+                ) or (
+                    not _is_allowed_secret_field_value(
+                        pair_val,
+                        key_name=pair_name,
+                        field_path=f"{field_path}.value",
+                        depth=depth + 1,
+                    )
+                ):
+                    raise KbSecretDetectedError(
+                        field=f"{field_path}.value",
+                        location="secret_param_name",
+                    )
         for idx, (k, v) in enumerate(value.items()):
             if isinstance(k, str):
                 key_hit = find_secret_in_identifier(k)

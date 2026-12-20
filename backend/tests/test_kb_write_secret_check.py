@@ -1696,6 +1696,65 @@ def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> N
     assert find_secret('{"password": {"nested": {"value": "realpass99"}}}\n') is not None
 
 
+def test_r29_escaped_scalars_metadata_key_pairs_and_markdown_numeric_settings() -> None:
+    """R29: escaped JSON/YAML scalars, metadata key/value pairs, and Markdown numeric pairs."""
+    from meho_backplane.kb.secret_check import (
+        KbSecretDetectedError,
+        check_entry_for_secrets,
+        find_secret,
+    )
+
+    # 1. Escaped scalars in JSON/YAML are decoded and scanned by general secret patterns.
+    assert find_secret(r'{"note":"password\u003drealpass99"}') is not None
+    assert find_secret(r'{"pass\u0077ord":"realpass99"}') is not None
+    assert find_secret(r'{"note":"ghp\u005f' + "A" * 36 + '"}') is not None
+    assert find_secret(r'{"note":"password\u003d<password>"}') is None
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(slug="clean", body=r'{"note":"password\u003drealpass99"}')
+    assert "realpass99" not in str(exc_info.value)
+
+    # 2. Metadata key/value pairs enforce the same secret + numeric/placeholder rules as name/value.
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(
+            slug="clean",
+            body="Clean body.",
+            metadata={"key": "password", "value": "realpass99"},
+        )
+    assert "realpass99" not in str(exc_info.value)
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(
+            slug="clean",
+            body="Clean body.",
+            metadata={"key": "password", "value": 123456},
+        )
+    check_entry_for_secrets(
+        slug="clean",
+        body="Clean body.",
+        metadata={"key": "password_max_age_days", "value": 90},
+    )
+    check_entry_for_secrets(
+        slug="clean",
+        body="Clean body.",
+        metadata={"key": "password", "value": "<password>"},
+    )
+
+    # 3. Markdown fallback honors number_name_is_secret for numeric settings and refuses secrets.
+    clean_md = "Notes\n\n- name: password_max_age_days\n  value: 90\n"
+    check_entry_for_secrets(slug="clean", body=clean_md)
+    clean_md_rev = "Notes\n\n- value: 90\n  key: password_max_age_days\n"
+    check_entry_for_secrets(slug="clean", body=clean_md_rev)
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(
+            slug="clean",
+            body="Notes\n\n- name: password\n  value: 123456\n",
+        )
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(
+            slug="clean",
+            body="Notes\n\n- name: password_max_age_days\n  value: 90\n    realpass99\n",
+        )
+
+
 @pytest.mark.slow_runner_tolerant
 def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:
     """Long underscore runs scan in linear time; wrapped/prefixed tokens are refused safely."""

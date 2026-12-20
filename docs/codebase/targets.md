@@ -484,11 +484,16 @@ its `meho` mark when its address changes.
   A fail-closed answer does not count here.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
-- At start-up MEHO runs this rule again for every live target that is
-  not high risk and whose `high_risk_source` is empty
-  (`targets/high_risk_catch_up.py`), until a round marks nothing. So a
-  target saved while MEHO could not read its settings gets its mark with
-  no new save. While the settings cannot be read the step stores nothing
+- At start-up MEHO stores the marks that come from its settings, for
+  every live target that is not high risk and whose `high_risk_source` is
+  empty (`targets/high_risk_catch_up.py`): the `meho` mark of its own
+  components, and the `admin` mark of a target at the same `host` or
+  `fqdn` as one of them, also through a target marked in the same run.
+  So a target saved while MEHO could not read its settings gets its mark
+  with no new save. A target next to a target that had a stored mark
+  before the run is left as it is: a Platform Admin may have taken its
+  mark off, and a take-off stores no sign of that on a target that is
+  not Keycloak. While the settings cannot be read the step stores nothing
   and fails. It never takes a mark off, leaves a lowered target as it is,
   and is safe to run twice. One `config_change` audit row per tenant (path
   `targets.high_risk.catch_up`) names the targets that got a mark; the

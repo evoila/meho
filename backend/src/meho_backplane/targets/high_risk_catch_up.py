@@ -9,12 +9,17 @@ cannot read its own settings at that moment, it does not store a mark that
 comes only from the strict answer for unreadable settings. A target that
 nobody saves again would then stay without its mark.
 
-:func:`catch_up_high_risk_marks` runs the same rule again, at start-up, for
-every live target that has never had a mark set (``high_risk_source`` is
-empty). While the settings cannot be read it stores nothing and raises.
-It never takes a mark away, never touches a target a Platform Admin
-lowered, and is safe to run twice. One audit row per tenant names the
-targets that got a mark; it commits with the marks.
+:func:`catch_up_high_risk_marks` stores, at start-up, the marks that come
+from MEHO's settings and that a target with no mark set
+(``high_risk_source`` is empty) does not have: the ``meho`` mark of MEHO's
+own component, and the ``admin`` mark of a target at the same ``host`` or
+``fqdn`` as one of those components, also through a target that gets its
+mark in the same run. A target next to a target that already had a stored
+mark is left as it is: a save gives it that mark, and a Platform Admin may
+have taken it off. While the settings cannot be read it stores nothing and
+raises. It never takes a mark away, never touches a target a Platform
+Admin lowered, and is safe to run twice. One audit row per tenant names
+the targets that got a mark; it commits with the marks.
 """
 
 from __future__ import annotations
@@ -57,40 +62,52 @@ class SettingsUnreadableError(RuntimeError):
     """MEHO could not read its settings, so the step stored no mark."""
 
 
-async def mark_unmarked(session: AsyncSession) -> list[TargetORM]:
-    """Run :func:`mark_after_write` for each live target with no mark set; return the marked ones.
+def _copy_addresses(row: TargetORM) -> set[tuple[uuid.UUID, str]]:
+    """The tenant and each address of *row* that passes a mark on: ``host`` and ``fqdn``."""
+    found = {high_risk.normalise_address(row.host), high_risk.normalise_address(row.fqdn)}
+    return {(row.tenant_id, address) for address in found if address is not None}
 
-    A target that gets a mark can be the marked peer of another target, so
-    the rule runs again until a round marks nothing. Each round reads only
-    the targets that are still not high risk and have no source, and a
-    target counts only when its mark changed, so the rounds always end.
+
+async def mark_unmarked(session: AsyncSession) -> list[TargetORM]:
+    """Store the marks the settings give to live targets with no mark; return the marked ones.
+
+    First each such target that is MEHO's own component gets the ``meho``
+    mark (:func:`~meho_backplane.targets.high_risk.mark_meho_own`). Then a
+    target at the same ``host`` or ``fqdn`` as a target marked in this run,
+    in the same tenant, gets the ``admin`` mark, until a round marks
+    nothing. A mark of a target that had it before the run is not passed
+    on. Each target is marked once at most, so the rounds always end.
 
     Raises :class:`SettingsUnreadableError` while the settings cannot be read.
     """
     if high_risk.read_settings() is None:
         raise SettingsUnreadableError("MEHO could not read its settings")
-    marked: list[TargetORM] = []
-    while True:
-        rows = (
-            await session.scalars(
-                select(TargetORM)
-                .where(
-                    TargetORM.deleted_at.is_(None),
-                    TargetORM.high_risk.is_(False),
-                    TargetORM.high_risk_source.is_(None),
-                )
-                .order_by(TargetORM.created_at, TargetORM.id)
+    unmarked = (
+        await session.scalars(
+            select(TargetORM)
+            .where(
+                TargetORM.deleted_at.is_(None),
+                TargetORM.high_risk.is_(False),
+                TargetORM.high_risk_source.is_(None),
             )
-        ).all()
-        found = []
-        for row in rows:
-            await high_risk.mark_after_write(session, row)
-            if row.high_risk:
-                found.append(row)
-        if not found:
-            return marked
+            .order_by(TargetORM.created_at, TargetORM.id)
+        )
+    ).all()
+    found = []
+    for row in unmarked:
+        high_risk.mark_meho_own(row)
+        if row.high_risk:
+            found.append(row)
+    marked: list[TargetORM] = []
+    while found:
         marked.extend(found)
-        await session.flush()
+        reach = set().union(*(_copy_addresses(row) for row in found))
+        found = [row for row in unmarked if not row.high_risk and _copy_addresses(row) & reach]
+        for row in found:
+            row.high_risk = True
+            row.high_risk_source = high_risk.SOURCE_ADMIN
+    await session.flush()
+    return marked
 
 
 def _audit_row(tenant_id: uuid.UUID, rows: list[dict[str, str]], duration_ms: float) -> AuditLog:

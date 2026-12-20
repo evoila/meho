@@ -3,8 +3,8 @@
 
 """The start-up step that stores a high-risk mark a target did not get when saved.
 
-``targets.high_risk_catch_up`` runs the rule of ``mark_after_write`` again
-for every live target with no mark set. The test login address is
+``targets.high_risk_catch_up`` stores the marks MEHO's settings give to
+live targets with no mark set. The test login address is
 ``https://keycloak.test/realms/meho``. Fixture values are made up.
 """
 
@@ -19,10 +19,13 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors.targets.high_risk_ops import targets_unmark_high_risk
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.targets import high_risk, high_risk_catch_up
+from meho_backplane.targets.caller_view import bound_target_view, caller_view_of
 from meho_backplane.targets.high_risk_catch_up import (
     CATCH_UP_PATH,
     SettingsUnreadableError,
@@ -188,15 +191,52 @@ async def test_the_step_never_takes_a_mark_off() -> None:
     assert (await _marks())["marked"] == (True, "admin")
 
 
-async def test_a_high_risk_target_with_no_source_ends_the_step_and_is_not_counted() -> None:
+async def test_a_target_next_to_a_target_with_a_stored_mark_is_left_as_it_is() -> None:
     await _insert_target(name="no-source", product="linux", host=_LOGIN_HOST, high_risk=True)
     await _insert_target(name="next-to-it", product="linux", host=_LOGIN_HOST)
 
-    assert await _run_step() == ["next-to-it"]
+    assert await _run_step() == []
     marks = await _marks()
     assert marks["no-source"] == (True, None)
-    assert marks["next-to-it"] == (True, "admin")
+    assert marks["next-to-it"] == (False, None)
     assert await catch_up_high_risk_marks() == 0
+
+
+async def test_a_mark_a_platform_admin_took_off_stays_off_after_the_step() -> None:
+    await _insert_target(
+        name="marked-peer",
+        product="linux",
+        host="shared.test",
+        high_risk=True,
+        high_risk_source="admin",
+    )
+    taken_off = await _insert_target(
+        name="taken-off",
+        product="linux",
+        host="shared.test",
+        high_risk=True,
+        high_risk_source="admin",
+    )
+    platform_admin = Operator(
+        sub="p-platform",
+        name=None,
+        email=None,
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=uuid.UUID(DEFAULT_TENANT_ID),
+        tenant_role=TenantRole.TENANT_ADMIN,
+        principal_kind=PrincipalKind.USER,
+        platform_admin=True,
+        web_session=True,
+    )
+    with bound_target_view(caller_view_of(platform_admin)):
+        answer = await targets_unmark_high_risk(
+            platform_admin, None, {"target_id": str(taken_off.id), "reason": "made-up test reason"}
+        )
+    assert answer["changed"] is True
+    assert (await _marks())["taken-off"] == (False, None)
+
+    assert await catch_up_high_risk_marks() == 0
+    assert (await _marks())["taken-off"] == (False, None)
 
 
 async def test_no_mark_is_stored_when_its_audit_row_cannot_be_written(

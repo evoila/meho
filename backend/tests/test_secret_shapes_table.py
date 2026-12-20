@@ -645,6 +645,9 @@ _BIND_COMMENT_FORMS = {
     "secret, line comment": 'secret // old {old}\n "{new}";',
     "cookie-secret, block comment": 'cookie-secret /* {old} */ "{new}";',
     "cookie-secret, line comment": 'cookie-secret // was {old}\n"{new}";',
+    "secret, line comment with no space": 'secret //{old}\n "{new}";',
+    "secret, hash comment with no space": 'secret #{old}\n"{new}";',
+    "secret, block comment with no space": 'secret /*{old}*/ "{new}";',
     "secret in a key block, block comment": (
         'key "k" {{ algorithm hmac-sha256; secret /* old {old} */ {new}; }};'
     ),
@@ -1058,6 +1061,29 @@ COMMAND_ROWS = (
         "after && in the ssh string",
         "ssh poller.example.test 'id && snmpbulkwalk -c {v} agent.example.test'",
         hidden=True,
+    ),
+    CommandRow(
+        "a second line in the ssh string",
+        "ssh poller.example.test 'cd /tmp\nsnmpwalk -c {v} agent.example.test'",
+        hidden=True,
+    ),
+    *(
+        CommandRow(
+            f"after {operator} with no space in the ssh string",
+            f"ssh poller.example.test 'id{operator}snmpwalk -c {{v}} agent.example.test'",
+            hidden=True,
+        )
+        for operator in (";", "&&", "||", "|", "&")
+    ),
+    CommandRow(
+        "a redirect to the error stream in the ssh string",
+        "ssh poller.example.test 'snmpwalk 2>&1 -c {v} agent.example.test'",
+        hidden=True,
+    ),
+    CommandRow(
+        "a line continuation in the ssh string",
+        "ssh poller.example.test 'grep \\\nsnmpwalk -c /var/log/messages'",
+        hidden=False,
     ),
     CommandRow(
         "a community that starts with a dash",

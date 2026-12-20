@@ -373,8 +373,9 @@ def _hide_pairs_named_in_raw(shown: Any, raw: Any, plain_names: frozenset[str]) 
     """*shown* with the ``value`` of each pair whose name in *raw* is a secret name hidden.
 
     *shown* and *raw* have one shape: the redaction keeps every key and the
-    length of every list. A value that is ``None`` or a boolean stays, as
-    under a secret-named key.
+    length of every list (a tuple in *raw* is a list in *shown*). A text, a
+    number, a list or an object under ``value`` is hidden whole. A value
+    that is ``None`` or a boolean stays, as under a secret-named key.
     """
     if isinstance(shown, Mapping) and isinstance(raw, Mapping):
         out = {
@@ -383,18 +384,25 @@ def _hide_pairs_named_in_raw(shown: Any, raw: Any, plain_names: frozenset[str]) 
         }
         value = out.get("value")
         if (
-            isinstance(value, (str, int, float))
+            "value" in out
+            and "value" not in plain_names
+            and isinstance(value, (str, int, float, Mapping, Sequence))
             and not isinstance(value, bool)
             and is_secret_name_value_pair(raw, plain_names=plain_names)
         ):
             out["value"] = SECRET_FIELD_MARKER
         return out
-    if isinstance(shown, list) and isinstance(raw, list) and len(shown) == len(raw):
+    if _is_list(shown) and _is_list(raw) and len(shown) == len(raw):
         return [
             _hide_pairs_named_in_raw(item, raw_item, plain_names)
             for item, raw_item in zip(shown, raw, strict=True)
         ]
     return shown
+
+
+def _is_list(value: Any) -> bool:
+    """True when *value* is a list or a tuple, not a text."""
+    return isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray))
 
 
 def reveal_hidden_values(raw: Any, redacted: Any, shown: Any) -> Any:

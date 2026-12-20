@@ -246,6 +246,9 @@ _LINE_FORMS: dict[str, str] = {
     "netrc over lines": (
         f"machine repo.test.invalid\n  login reader\n  password {_BIND_VALUE}\nolcSuffix: dc=x\n"
     ),
+    "netrc default with one space": f"default password {_BIND_VALUE}\nolcSuffix: dc=x\n",
+    "netrc default with a tab": f"default\tpassword {_BIND_VALUE}\nolcSuffix: dc=x\n",
+    "netrc account": f"account ops password {_BIND_VALUE}\nolcSuffix: dc=x\n",
 }
 
 

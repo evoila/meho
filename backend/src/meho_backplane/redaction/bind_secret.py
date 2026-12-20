@@ -239,11 +239,7 @@ def _values_in_code(
                 span = _bare_value(text, scopes, index, pos)
                 return found if span is None else [*found, span]
         else:
-            found.extend(
-                word.span()
-                for word in _KEY_WORD.finditer(text, pos, end)
-                if is_bind_key_value(word.group())
-            )
+            found.extend(_keys_in_comment(text, pos, end))
         index += 1
         if index == len(scopes):
             return found
@@ -251,6 +247,23 @@ def _values_in_code(
     if _QUOTED_VALUE.fullmatch(text, pos, end) is None:
         return found
     return [*found, (pos, end)]
+
+
+def _keys_in_comment(text: str, start: int, end: int) -> list[tuple[int, int]]:
+    """The words that are BIND keys in the comment ``text[start:end]``.
+
+    Only the text between the comment marks is read, so a key right after
+    ``//``, ``#`` or ``/*`` (no space) is found: its first character does
+    not touch the ``/`` of the mark.
+    """
+    body_start = start + (1 if text[start] == "#" else 2)
+    body_end = end - 2 if text.startswith("/*", start) else end
+    body = text[body_start:body_end]
+    return [
+        (word.start() + body_start, word.end() + body_start)
+        for word in _KEY_WORD.finditer(body)
+        if is_bind_key_value(word.group())
+    ]
 
 
 def _bare_value(

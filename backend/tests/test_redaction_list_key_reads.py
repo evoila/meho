@@ -141,6 +141,41 @@ def test_a_null_value_under_a_secret_name_stays_null() -> None:
     assert hide_secret_values("made-up.op", raw, raw=[dict(item) for item in raw]) == raw
 
 
+@pytest.mark.parametrize(
+    "value",
+    [[_VALUE], {"inner": _VALUE}, (_VALUE,), 17],
+    ids=["list", "object", "tuple", "number"],
+)
+def test_a_list_object_or_number_value_under_a_written_over_name_is_hidden(value: Any) -> None:
+    raw: list[dict[str, Any]] = [dict(pair) for pair in _pairs_with_key_names()]
+    raw[1]["value"] = value
+    redacted = _redacted(raw)
+    assert redacted[1]["name"] != "DB_PASSWORD"
+    shown = hide_secret_values("made-up.op", redacted, raw=raw)
+    assert shown[1]["value"] == "[REDACTED:param_name]"
+    assert [pair["value"] for pair in shown][::2] == ["a", "b"]
+
+
+def test_pairs_in_a_tuple_are_read_by_their_raw_name() -> None:
+    raw = {"env": tuple(_pairs_with_key_names())}
+    redacted = _redacted({"env": list(raw["env"])})
+    shown = hide_secret_values("made-up.op", redacted, raw=raw)
+    assert _VALUE not in json.dumps(shown)
+    assert [pair["value"] for pair in shown["env"]][::2] == ["a", "b"]
+
+
+def test_a_value_field_declared_plain_keeps_its_value() -> None:
+    from meho_backplane.operations import register_plain_fields
+
+    raw = [{"name": "DB_PASSWORD", "value": "a-plain-value"}]
+    register_plain_fields("made-up.plain-value-op", ["value"])
+    try:
+        shown = hide_secret_values("made-up.plain-value-op", raw, raw=[dict(raw[0])])
+    finally:
+        register_plain_fields("made-up.plain-value-op", [])
+    assert shown == raw
+
+
 # -- Loki pairs: a second key after a whole key in one line -------------------
 
 

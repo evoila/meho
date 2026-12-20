@@ -37,7 +37,10 @@ A new command starts:
   (``ssh host 'snmpwalk -c VALUE h'``).
 * inside such a script read as one argument (*operators* of
   :func:`read_programs`), after a word of shell operators (``;``, ``&&``,
-  ``|``) or a word that ends with one (``/tmp;``).
+  ``|``) or a word that ends with one (``/tmp;``), after a new line
+  that does not follow a ``\\``, and in the middle of a word after its
+  last shell operator (``id;snmpwalk``, ``id&&snmpwalk``). The ``&`` of a
+  redirect (``2>&1``, ``&>``) and the ``|`` of ``>|`` are no operators.
 
 This module imports nothing of the redaction package except the shell
 word reader, so any rule can use it.
@@ -140,6 +143,10 @@ _DOCKER_EXEC_OPTIONS: Final[_Options] = _Options(
 #: The shell operators that end a command (redirects do not).
 _COMMAND_END = re.compile(r"(?:;|&&?|\|\|?)$")
 
+#: A shell operator inside a word of a script read as one argument. The
+#: ``&`` of ``2>&1`` and ``&>`` and the ``|`` of ``>|`` belong to a redirect.
+_OPERATOR_IN_WORD = re.compile(r";|&&|(?<!>)\|\|?|(?<![<>])&(?![<>])")
+
 #: The shells whose ``-c`` takes a shell string.
 _SHELLS: Final[frozenset[str]] = frozenset({"sh", "bash"})
 
@@ -234,6 +241,20 @@ def _is_option(word: str) -> bool:
     return word.startswith("-") and len(word) > 1 and word != "--"
 
 
+def _after_last_operator(word: str) -> str | None:
+    """The part of *word* after its last shell operator; ``None`` without one."""
+    end = None
+    for found in _OPERATOR_IN_WORD.finditer(word):
+        end = found.end()
+    return None if end is None else word[end:]
+
+
+def _program_word(word: str, operators: bool) -> str:
+    """The word that names a program: with *operators*, the part after the last operator."""
+    tail = _after_last_operator(word) if operators else None
+    return word if tail is None else tail
+
+
 class _Reader:
     """Reads the words one by one and marks the program of each command."""
 
@@ -271,6 +292,13 @@ class _Reader:
         if self.operators and not self.shell and _COMMAND_END.search(word):
             self.program_of.append(self.command.program)
             self.command = _Command()
+            return
+        tail = _after_last_operator(word) if self.operators and not self.shell else None
+        if tail is not None:
+            # The word ends the command before it and starts the next one.
+            self.program_of.append(self.command.program)
+            self.command = _Command()
+            self._before_program(index, tail)
             return
         if self.command.program is None and not self.command.no_program:
             self._before_program(index, word)
@@ -397,6 +425,8 @@ def read_programs(
     )
     for index, word in enumerate(words):
         if not word or (not shell and word.isspace()):
+            if operators and "\n" in word and not (index and words[index - 1].endswith("\\")):
+                reader.command = _Command()
             reader.program_of.append(reader.command.program)
             continue
         if shell and word[0] not in OPERATOR_CHARS and not _SPACE.fullmatch(word):
@@ -420,7 +450,14 @@ def read_snmp_words(
         found = read_programs(
             words, shell=shell, at_start=at_start, sure_only=sure_only, operators=operators
         )
-        programs = {i for i in found.programs if takes_community_after_c(words[i])}
+        # A word that ends one command and starts the next (``id;snmpwalk``)
+        # belongs to the command before it, so a program is read from every
+        # word that a later word points to.
+        programs = {
+            i
+            for i in set(found.program_of)
+            if i is not None and takes_community_after_c(_program_word(words[i], operators))
+        }
         snmp.update(i for i, program in enumerate(found.program_of) if program in programs)
         scripts.update(found.scripts)
     return frozenset(snmp), frozenset(scripts)

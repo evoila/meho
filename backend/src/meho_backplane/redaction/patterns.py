@@ -212,9 +212,10 @@ _NOT_A_MASK: Final[str] = r"(?![" + MASK_CHARS + "]+(?!" + _VALUE_CHARS + "))"
 #
 # A netrc file (``machine <host> login <user> password <value>``, also
 # over more lines) writes the label ``password``, a space and the value.
-# A line that starts with ``machine``, ``default``, ``login`` or
-# ``password`` and holds the word ``password`` hides the word after it,
-# or the quoted text after it. These netrc words are lower case.
+# A line that starts with ``machine``, ``default``, ``login``, ``account``
+# or ``password`` and holds the word ``password`` hides the word after it,
+# or the quoted text after it, also right after the first word
+# (``default password ...``). These netrc words are lower case.
 _LINE_START: Final[str] = r"(?<![^\n\r\ufeff])[ \t]*"
 _LINE_END: Final[str] = r"[ \t]*(?=[\r\n]|\Z)"
 _NOT_HIDDEN_YET: Final[str] = (
@@ -229,7 +230,7 @@ _LINE_LABEL_SECRET: Final[str] = (
     + r"|olcRootPW::?[ \t]*"
     + _NOT_HIDDEN_YET
     + r"\S[^\r\n]*(?:\r?\n [^\r\n]*)*"
-    + r"|(?-i:(?:(?:machine|default|login)[ \t][^\r\n]*?[ \t])?password)[ \t]+"
+    + r"|(?-i:(?:(?:machine|default|login|account)[ \t](?:[^\r\n]*?[ \t])?)?password)[ \t]+"
     + _NOT_HIDDEN_YET
     + r"""(?:"[^"\r\n]*"?|[^\s"]\S*))"""
 )

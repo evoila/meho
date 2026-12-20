@@ -47,8 +47,6 @@ _CAN_BE_UNDONE: dict[str, str] = {
     "policy.apply": "dangerous",
     "targets.update": "dangerous",
     "vault.auth.approle.write": "dangerous",
-    "vault.token.role.write": "dangerous",
-    "vault.identity.entity_alias.write": "dangerous",
     "bind9.record.remove": "dangerous",
     "azure.tag.update": "dangerous",
     "keycloak.user.update": "dangerous",
@@ -89,10 +87,12 @@ _CANNOT_BE_UNDONE = (
     "phpipam.address.release",
     "linux.sysctl.write",
     # A change MEHO cannot fully take back: a new owner of a connection, a
-    # new config key, or a new classification entry that the same operation
-    # cannot take off.
+    # new alias or role with no delete, a new config key, or a new
+    # classification entry that the same operation cannot take off.
     "topology.annotate",
     "topology.bulk_import",
+    "vault.token.role.write",
+    "vault.identity.entity_alias.write",
     "keycloak.client_scope.protocol_mapper.update",
     "policy.classify",
 )

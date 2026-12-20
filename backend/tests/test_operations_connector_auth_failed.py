@@ -1361,6 +1361,26 @@ def test_result_connector_auth_failed_call_stage_uses_connector_remediation() ->
     assert out.extras["remediation"] == "Grant the missing privilege, then retry."
 
 
+@pytest.mark.parametrize("secret_ref", [None, "", "vault:secret/x/vc-a"])
+def test_result_connector_auth_failed_call_stage_without_advice_points_at_the_right(
+    secret_ref: str | None,
+) -> None:
+    """A ``call``-stage error with no advice of its own does not blame the credential."""
+    err = ConnectorAuthError(
+        "the call was refused", status_code=403, cause="call_403", stage="call"
+    )
+    target = _FakeTarget(name="vc-a")
+    target.secret_ref = secret_ref
+    out = result_connector_auth_failed("vmware.x", err, target, 1.0)
+    assert out.error is not None
+    for text in (out.error, out.extras["remediation"]):
+        assert "password" not in text.lower()
+        assert "stale or wrong" not in text
+        assert "vault kv put" not in text
+    assert "refused this operation, not the sign-in" in out.extras["remediation"]
+    assert "'vc-a'" in out.extras["remediation"]
+
+
 def test_result_connector_auth_failed_after_relogin_stage_prefers_connector_remediation() -> None:
     """#3566: a connector ``after_relogin`` error keeps the re-login story + its own fix."""
     err = ConnectorAuthError(

@@ -507,7 +507,9 @@ async def test_operation_refused_after_a_sign_in_that_worked_gets_no_password_ad
     assert result.extras["error_code"] == "connector_auth_failed"
     assert result.error is not None
     for text in (result.error, result.extras["remediation"]):
-        assert "password is wrong" not in text
+        assert "password" not in text.lower()
+        assert "stale or wrong" not in text
+        assert "restage it" not in text.lower()
         assert "refused the sign-in" not in text
 
 

@@ -359,6 +359,21 @@ def _auth_missing_right_remediation(target_name: str | None) -> str:
     )
 
 
+def _auth_call_refused_remediation(target_name: str | None) -> str:
+    """The check-the-right remediation clause for a refused call.
+
+    For stage ``call`` when the connector gave no advice of its own: the
+    product refused the operation, not the sign-in, so advice to restage the
+    credential would send the reader after the wrong cause.
+    """
+    who = f"target {target_name!r}" if target_name else "this target"
+    return (
+        f"The product refused this operation, not the sign-in. In the product's "
+        f"own user and role settings, check that the account of {who} has the "
+        f"right this operation needs, and check the target's auth_model."
+    )
+
+
 #: A clause that tells the reader to try the call again ("..., then retry.").
 _RETRY_CLAUSE_RE: Final = re.compile(
     r",?\s+(?:and\s+)?then\s+(?:retry|try again|call again)\b[^.]*", re.IGNORECASE
@@ -640,6 +655,8 @@ def result_connector_auth_failed(
         remediation = exc.remediation
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
+    elif stage == "call":
+        remediation = _auth_call_refused_remediation(target_name)
     elif missing_right:
         remediation = _auth_missing_right_remediation(target_name)
     else:

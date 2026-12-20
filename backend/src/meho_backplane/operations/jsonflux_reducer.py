@@ -146,8 +146,8 @@ _DRILL_IN_WORKAROUND = (
 #: so the prose never calls the handle complete (#3676).
 _SOURCE_COVERAGE_NOTE = " The vendor may hold more rows (see ``native_pagination``)."
 
-#: The same point in plain words for the short answer-ready line
-#: (``JSONFLUX_ANSWER_READY`` on). That line may come without a
+#: The same point in plain words for the short answer-ready line. That line
+#: may come without a
 #: ``native_pagination`` text, so it does not point there.
 _SOURCE_COVERAGE_NOTE_SHORT = " The vendor may hold more rows than this call returned."
 
@@ -468,8 +468,8 @@ class _InlinePlan:
     sample_rows: list[dict[str, Any]]
     displaced: dict[str, Any]
     parts_not_inline: list[str]
-    #: Set by :meth:`JsonFluxReducer._answer_ready_plan` (``JSONFLUX_ANSWER_READY``
-    #: on): the handle gets one read-more line instead of the two long texts.
+    #: Set by :func:`_answer_ready_plan` (every op but a credential-class
+    #: one): the handle gets one read-more line instead of the two long texts.
     answer_ready: bool = False
     #: The columns of the ``items`` table, empty when the summary has none.
     items_columns: tuple[str, ...] = ()
@@ -503,7 +503,6 @@ class JsonFluxReducer:
         max_spill_rows: int | None = None,
         sample_byte_budget: int | None = None,
         admission_guard: AdmissionGuard | None = None,
-        answer_ready: bool | None = None,
     ) -> None:
         self._row_threshold = row_threshold
         self._byte_threshold = byte_threshold
@@ -520,8 +519,6 @@ class JsonFluxReducer:
         self._max_spill_rows = max_spill_rows
         self._sample_byte_budget = sample_byte_budget
         self._admission_guard = admission_guard
-        # ``None`` reads the ``jsonflux_answer_ready`` setting at reduce time.
-        self._answer_ready = answer_ready
 
     async def reduce(
         self,
@@ -622,7 +619,7 @@ class JsonFluxReducer:
         plan = self._plan_inline(
             materialized, envelope_key, context, preserved_scalars, hinted_objects, digest, parts
         )
-        if self._resolve_answer_ready() and not _is_credential_class(context):
+        if not _is_credential_class(context):
             preferred = (
                 (digest_spec.name_field, digest_spec.status_field)
                 if digest_spec is not None and digest_spec.collection == envelope_key
@@ -1222,17 +1219,6 @@ class JsonFluxReducer:
             return self._sample_byte_budget
         return get_settings().jsonflux_sample_byte_budget
 
-    def _resolve_answer_ready(self) -> bool:
-        """Whether reduced replies get ``items``, ``counts`` and the read-more line.
-
-        An explicit constructor value (tests) wins; otherwise the
-        ``jsonflux_answer_ready`` setting (``JSONFLUX_ANSWER_READY``, off by
-        default).
-        """
-        if self._answer_ready is not None:
-            return self._answer_ready
-        return get_settings().jsonflux_answer_ready
-
     def _resolve_admission_guard(self) -> AdmissionGuard:
         """Read the catalog work limits lazily with the other reducer knobs."""
         if self._admission_guard is not None:
@@ -1712,7 +1698,7 @@ def _answer_ready_plan(
 ) -> _InlinePlan:
     """Add ``counts`` and ``items`` to a fitted plan, in the room it has left.
 
-    Runs only with ``JSONFLUX_ANSWER_READY`` on. The room is what
+    Runs for every op but a credential-class one. The room is what
     :func:`_fit_inline` left under :data:`_INLINE_SUMMARY_BYTE_LIMIT` after
     the notes :meth:`JsonFluxReducer._assemble` still writes, so the limit
     holds. ``counts`` comes first (it is small and answers "how many"); the
@@ -2323,7 +2309,7 @@ def _build_fetch_more(
     hint as a :class:`PaginationHint` literal there, not as a free
     dict).
 
-    *read_more* (``JSONFLUX_ANSWER_READY`` on) replaces both long texts: it
+    *read_more* (every op but a credential-class one) replaces both long texts: it
     becomes the drill-in rationale, and a missing pagination hint gets no
     rationale at all.
     """
@@ -2361,7 +2347,7 @@ def _build_drill_in(
     ``result_query`` tool, a first-page ``example_call``, and the
     handle's ``expires_at`` (now + the spill TTL).
 
-    *read_more* (``JSONFLUX_ANSWER_READY`` on) is the rationale in place of
+    *read_more* (every op but a credential-class one) is the rationale in place of
     the long prose; on the stored branch the note on fields left out of the
     summary still follows it, so their ``path`` read stays named, and the
     line ends by saying the vendor may hold more rows (#3676): the handle

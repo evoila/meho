@@ -790,6 +790,11 @@ records who called.
 - **A waiting request** stores the requester's kind in
   `proposed_effect["caller_kind"]` (`_with_caller_kind`). A re-park for an
   earlier requester keeps that requester's kind (`ResumeRequester.caller_kind`).
+  A hosted agent run that a person started is a `service_agent`; the
+  request also keeps the person's own kind of session (`person` or
+  `personal_agent`) in `proposed_effect["starter_caller_kind"]`
+  (`ResumeRequester.starter_kind`), so the run after the approval asks the
+  person's rule and the agent's rule again.
   The approval card shows it (`ui/routes/approvals/render.py::caller_line`):
   "Your personal agent asked." only for the person behind it, "The
   personal agent of <person> asked." for another approver, and "The

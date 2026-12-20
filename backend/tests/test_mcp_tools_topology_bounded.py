@@ -410,9 +410,9 @@ def test_delivery_cap_drops_the_table_before_the_handle(
     store: MemoryResultStore,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """With the answer-ready switch on, the table goes first and the rows stay readable."""
+    """The answer-ready table goes first and the rows stay readable."""
     client, _op = client_with_operator
-    monkeypatch.setattr(answer_module, "_REDUCER", JsonFluxReducer(store=store, answer_ready=True))
+    monkeypatch.setattr(answer_module, "_REDUCER", JsonFluxReducer(store=store))
     _ceiling(monkeypatch, 1 << 20)
     whole = _dependents(client, _closure(60))
     assert "items" in whole and "counts" in whole

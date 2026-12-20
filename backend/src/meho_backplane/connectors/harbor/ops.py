@@ -837,6 +837,10 @@ _HARBOR_QUOTA_LIST_RESPONSE_SCHEMA: dict[str, Any] = {
                 },
             },
         },
+        "complete": {
+            "type": "boolean",
+            "description": "False when the page is full: more quotas may be on the next page.",
+        },
     },
     "additionalProperties": False,
 }
@@ -859,8 +863,9 @@ _HARBOR_QUOTA_LIST_LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": (
         "{quotas: [{id, ref: {id, name, owner_name}, hard: {storage: <bytes>}, "
-        "used: {storage: <bytes>}}, ...]} ordered per sort. Storage is bytes; a "
-        "hard storage of -1 means unlimited; ref.name is the project. The "
+        "used: {storage: <bytes>}}, ...], complete} ordered per sort. complete "
+        "is false when the page is full: more quotas may be on the next page. "
+        "Storage is bytes; a hard storage of -1 means unlimited; ref.name is the project. The "
         "quotas list is reduced to a JSONFlux handle with a bounded inline "
         "sample plus a fetch_more envelope for a large fleet."
     ),

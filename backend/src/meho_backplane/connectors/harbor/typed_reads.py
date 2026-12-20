@@ -63,7 +63,7 @@ templates live in :mod:`~meho_backplane.connectors.harbor._paths`):
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.harbor._paths import (
@@ -79,6 +79,7 @@ from meho_backplane.connectors.harbor._paths import (
     encode_segment,
     fill_path,
 )
+from meho_backplane.connectors.harbor.answer import read_all_pages
 from meho_backplane.connectors.harbor.session import HarborTargetLike
 
 if TYPE_CHECKING:
@@ -162,8 +163,9 @@ async def harbor_project_list_impl(
     array in a handle.
     """
     query = _query(params, ("public", "q", "sort", "page", "page_size"))
-    raw = await connector._get_json(target, _PROJECTS_PATH, operator=operator, params=query)
-    return cast("list[dict[str, Any]]", raw)
+    return await read_all_pages(
+        connector, target, _PROJECTS_PATH, operator=operator, query=query, read="project.list"
+    )
 
 
 async def harbor_project_info_impl(
@@ -201,8 +203,9 @@ async def harbor_repository_list_impl(
         {"project_name": encode_segment(params["project_name"])},
     )
     query = _query(params, ("q", "sort", "page", "page_size"))
-    raw = await connector._get_json(target, path, operator=operator, params=query)
-    return cast("list[dict[str, Any]]", raw)
+    return await read_all_pages(
+        connector, target, path, operator=operator, query=query, read="repository.list"
+    )
 
 
 async def harbor_repository_info_impl(
@@ -265,8 +268,9 @@ async def harbor_artifact_list_impl(
             "with_accessory",
         ),
     )
-    raw = await connector._get_json(target, path, operator=operator, params=query)
-    return cast("list[dict[str, Any]]", raw)
+    return await read_all_pages(
+        connector, target, path, operator=operator, query=query, read="artifact.list"
+    )
 
 
 async def harbor_artifact_info_impl(
@@ -321,8 +325,9 @@ async def harbor_robot_list_impl(
     JSON array.
     """
     query = _query(params, ("q", "sort", "page", "page_size"))
-    raw = await connector._get_json(target, _ROBOTS_PATH, operator=operator, params=query)
-    return cast("list[dict[str, Any]]", raw)
+    return await read_all_pages(
+        connector, target, _ROBOTS_PATH, operator=operator, query=query, read="robot.list"
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -382,8 +387,8 @@ _PROJECT_LIST_INSTRUCTIONS: dict[str, object] = {
         "'public=true' query parameter to filter to public projects "
         "only. The primary inventory entry point for any registry "
         "workflow — all repositories and artifacts are scoped under "
-        "a project. Supports pagination via 'page' and 'page_size' "
-        "query parameters; large registries may return many projects."
+        "a project. With no 'page' it reads every page; with 'page' "
+        "it reads only that page."
     ),
     "output_shape": (
         "Array of Project objects; each carries id, name, owner_name, "
@@ -425,12 +430,10 @@ _PROJECT_INFO_INSTRUCTIONS: dict[str, object] = {
 _REPOSITORY_LIST_INSTRUCTIONS: dict[str, object] = {
     "when_to_call": (
         "Call to list repositories (image names) within a Harbor project. "
-        "Requires project_name from harbor.project.list. Supports "
-        "pagination via 'page' and 'page_size'; large projects may "
-        "return many repositories. A large list is reduced to a "
-        "JSONFlux handle with a bounded inline sample plus a "
-        "``fetch_more`` envelope; page through with 'page' / "
-        "'page_size' to read beyond the sample."
+        "Requires project_name from harbor.project.list. With no "
+        "'page' it reads every page; with 'page' it reads only that "
+        "page. A large list is reduced to a JSONFlux handle with a "
+        "bounded inline sample plus a ``fetch_more`` envelope."
     ),
     "output_shape": (
         "Array of Repository objects; each carries id, name "
@@ -470,8 +473,8 @@ _ARTIFACT_LIST_INSTRUCTIONS: dict[str, object] = {
         "time, SBOM accessor presence, and signature status. Requires "
         "project_name and repository_name from prior list calls. "
         "A large repository is reduced to a JSONFlux handle with a "
-        "bounded inline sample plus a ``fetch_more`` envelope; page "
-        "through with 'page' / 'page_size' to read beyond the sample."
+        "bounded inline sample plus a ``fetch_more`` envelope. With no "
+        "'page' it reads every page; with 'page' it reads only that page."
     ),
     "output_shape": (
         "Array of Artifact objects; each carries digest (sha256:…), "

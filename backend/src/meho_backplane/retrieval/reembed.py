@@ -251,6 +251,7 @@ async def _reembed_kb_entry(tenant_id: uuid.UUID, slug: str) -> str:
                 metadata_for=_current_metadata,
                 expected=ExpectedRevision(row.revision_id),
                 keep_timestamps=True,
+                skip_secret_check=True,
             )
         except _EntryGoneError:
             return "deleted"

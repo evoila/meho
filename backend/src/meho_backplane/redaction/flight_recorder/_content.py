@@ -167,13 +167,14 @@ def scrub_content(payload: Any, *, op: str | None = None) -> tuple[Any, bool]:
     #5031): a ``{"password": "..."}`` entry, or the same pair as JSON text in
     a string, has no label the patterns could find. A number under a secret
     name is replaced too, as in the normal answer. Then each string is read
-    as a YAML or XML text
-    (:func:`~meho_backplane.redaction.secret_text.hide_secret_text_leaves`),
-    as the normal answer does: a ``password: ...`` line in a config file sent
-    as one string has no JSON quotes the step before could find. Then each
-    string is read for ``key = value`` lines
+    for ``key = value`` lines
     (:func:`~meho_backplane.redaction.secret_assignments.hide_secret_assignments`):
-    a ``password = ...`` line of an INI file is none of those forms.
+    running that step before :func:`~meho_backplane.redaction.secret_text.hide_secret_text_leaves`
+    keeps multi-line quoted ``.env`` / INI values intact instead of clipping
+    the opening quote at the first line break. Then each string is read as a
+    YAML, XML, or single-line ``key=value`` text
+    (:func:`~meho_backplane.redaction.secret_text.hide_secret_text_leaves`),
+    as the normal answer does.
     *fired* is ``True`` for these steps too.
 
     *op* is the op id of the call, when known: an operation that says
@@ -184,8 +185,8 @@ def scrub_content(payload: Any, *, op: str | None = None) -> tuple[Any, bool]:
     Never raises for input shape: non-str / non-container leaves pass
     through untouched (the engine's documented contract).
     """
-    fields_scrubbed = hide_secret_assignment_leaves(
-        hide_secret_text_leaves(scrub_secret_fields(payload, hide_numbers=True))
+    fields_scrubbed = hide_secret_text_leaves(
+        hide_secret_assignment_leaves(scrub_secret_fields(payload, hide_numbers=True))
     )
     result = redact(fields_scrubbed, _CONTENT_POLICY, op=op)
     return result.redacted, bool(result.manifest) or fields_scrubbed != payload

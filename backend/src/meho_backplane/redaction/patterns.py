@@ -262,12 +262,13 @@ _GLUED_QUOTE: Final[str] = r"""(?:"(?![\s,:}\]]|$)(?:[^"\\]|\\.)*+"|'(?![\s,:}\]
 
 #: The value as one shell word: plain, escaped and quoted parts glued
 #: together (``"first"second``, ``first\\ second``, ``first'second'``). A
-#: space, ``;``, ``|`` or ``&`` ends it.
+#: space, ``;``, ``|`` or ``&`` ends it, and so does an escaped line break
+#: (``\\n``, ``\\r``) of a JSON text after the first part.
 _SHELL_WORD: Final = re.compile(
     r"""(?:"(?:[^"\\]|\\.)*+"|'[^']*+'|\\.|[^\s"'\\;|&])"""
     + r"""(?:"""
     + _GLUED_QUOTE
-    + r"""|\\.|[^\s"'\\;|&])*+"""
+    + r"""|\\[^nr]|[^\s"'\\;|&])*+"""
 )
 
 

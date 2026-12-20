@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import json
 import time
+from collections.abc import Callable
 from typing import Any, Final
 
 import pytest
@@ -377,30 +378,33 @@ def test_the_api_key_rule_reads_one_long_line_in_time(unit: str) -> None:
     # The first label is not the key of the line, so each label is a match.
     small, large = "log: " + unit * 1_600, "log: " + unit * 16_000
 
-    started = time.perf_counter()
-    small_count = len(secret_spans(finder, small))
-    small_time = time.perf_counter() - started
-    started = time.perf_counter()
-    large_count = len(secret_spans(finder, large))
-    large_time = time.perf_counter() - started
-
-    assert large_count == small_count * 10
-    # Ten times the line takes about ten times as long, far below a hundred.
-    assert large_time < max(small_time, 0.001) * 40
+    assert len(secret_spans(finder, large)) == len(secret_spans(finder, small)) * 10
+    assert _grows_in_line(lambda text: secret_spans(finder, text), small, large)
 
 
 def test_the_key_value_step_reads_one_long_line_in_time() -> None:
     unit = f'dbPassword="{_FIRST}"x jwtSecret = y '
     small, large = "e: " + unit * 1_600, "e: " + unit * 16_000
 
-    started = time.perf_counter()
-    hide_secret_key_values(small, in_sentences=True)
-    small_time = time.perf_counter() - started
-    started = time.perf_counter()
     assert _shown(hide_secret_key_values(large, in_sentences=True)) == []
-    large_time = time.perf_counter() - started
+    assert _grows_in_line(
+        lambda text: hide_secret_key_values(text, in_sentences=True), small, large
+    )
 
-    assert large_time < max(small_time, 0.001) * 40
+
+def _best_time(run: Callable[[str], object], text: str) -> float:
+    """The shortest of three runs of *run* over *text*, so a busy machine does not count."""
+    times = []
+    for _ in range(3):
+        started = time.perf_counter()
+        run(text)
+        times.append(time.perf_counter() - started)
+    return min(times)
+
+
+def _grows_in_line(run: Callable[[str], object], small: str, large: str) -> bool:
+    """Ten times the text takes about ten times as long, far below a hundred."""
+    return _best_time(run, large) < max(_best_time(run, small), 0.001) * 40
 
 
 # -- Round 3: glued parts after a value-shape label, quotes and escapes -------
@@ -481,8 +485,8 @@ def test_an_escape_before_a_bare_carriage_return_does_not_take_the_next_line() -
 
 @pytest.mark.parametrize(
     "text",
-    [f"dbPassword=,{_SECRET}", f"dbPassword=\\t{_SECRET}", f"dbPassword=\\n{_SECRET}"],
-    ids=["leading-comma", "literal-tab-escape", "literal-line-break-escape"],
+    [f"dbPassword=,{_SECRET}", f"dbPassword=\\t{_SECRET}"],
+    ids=["leading-comma", "literal-tab-escape"],
 )
 def test_a_value_that_starts_with_a_comma_or_an_escape_is_hidden(text: str) -> None:
     assert hide_secret_text(text) == f"dbPassword={_MARK}"
@@ -512,3 +516,29 @@ def test_the_answer_does_not_read_a_key_after_a_command_word() -> None:
     text = "curl https://db.example/?password=abc run password=xyz"
 
     assert hide_secret_key_values(text) == text
+
+
+@pytest.mark.parametrize(
+    ("log", "rest"),
+    [
+        (f"export PASSWORD='{_FIRST}'\necho done\n", "\necho done\n"),
+        (f"name: app\nclient_secret: '{_FIRST}'\nport: 443\n", "\nport: 443\n"),
+        ("export PASSWORD=\necho done\n", "\necho done\n"),
+    ],
+    ids=["quoted-env-value", "quoted-yaml-value", "empty-value"],
+)
+def test_an_escaped_line_break_of_a_json_text_ends_the_value(log: str, rest: str) -> None:
+    # In the JSON text the line break is ``\n``: the next line stays, line break too.
+    blob = json.dumps({"log": log})
+
+    for shown in (_answer(blob), redact_error_payload({"m": blob})["m"]):
+        assert _FIRST not in shown
+        assert json.loads(shown)["log"].endswith(rest)
+
+
+def test_the_words_of_one_long_line_are_read_in_time() -> None:
+    unit = f"A=1 dbPassword='{_FIRST}'x "
+    small, large = unit * 1_600, unit * 16_000
+
+    assert _shown(hide_secret_key_values(large)) == []
+    assert _grows_in_line(hide_secret_key_values, small, large)

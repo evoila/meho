@@ -85,13 +85,15 @@ _ESCAPED_QUOTED: Final[str] = (
 _PLAIN: Final[str] = r"\\[^\r\n]|[^\s\"'\\;|&]"
 
 #: The one-word value after the ``=``. It does not start with a space,
-#: ``=`` or a shell separator. As a shell reads it, quoted and plain parts
-#: glued together are one word (``"first"second``). After the first part,
-#: a quote followed by a space, ``,``, ``:``, ``}``, ``]`` or the end of the
-#: line ends a JSON or Python string around the value, and an escaped line
-#: break (``\\n``, ``\\r``) ends a line of a JSON text, so they stay.
+#: ``=``, a shell separator or an escaped line break of a JSON text (an
+#: empty value); a ``,`` or an escaped tab may start it. As a shell reads
+#: it, quoted and plain parts glued together are one word
+#: (``"first"second``). After the first part, a quote followed by a space,
+#: ``,``, ``:``, ``}``, ``]`` or the end of the line ends a JSON or Python
+#: string around the value, and an escaped line break (``\\n``, ``\\r``)
+#: ends a line of a JSON text, so they stay.
 _WORD_VALUE: Final[str] = (
-    r"(?![=\s;&|)])"
+    r"(?![=\s;&|)]|\\[nr])"
     r"(?P<value>(?:" + _ESCAPED_QUOTED + r"|\"(?:[^\"\\\r\n]|\\[^\r\n])*+\"?"
     r"|'[^'\r\n]*+'?|" + _PLAIN + r")"
     r"(?:" + _ESCAPED_QUOTED + r"|\"(?![\s,:}\]]|$)(?:[^\"\\\r\n]|\\[^\r\n])*+\"?"

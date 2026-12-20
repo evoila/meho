@@ -37,7 +37,11 @@ from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
 from meho_backplane.ui.routes.policy import POLICY_NEEDS_ADMIN, build_policy_router
 from tests._oidc_jwt_helpers import make_rsa_keypair, mint_token, public_jwks
-from tests.test_ui_auth_flow import _mock_oidc_metadata, _patch_oauth_token_transport
+from tests.test_ui_auth_flow import (
+    _mock_oidc_metadata,
+    _patch_oauth_token_transport,
+    sign_in_return_url,
+)
 from tests.test_ui_connectors_registry_review import (  # noqa: F401 -- the autouse fixture applies by import
     _CONNECTOR_ID,
     _OP_ADMIN,
@@ -100,7 +104,7 @@ def _signed_in(
         assert login.status_code in (302, 303, 307), login.text
         state = parse_qs(urlparse(login.headers["location"]).query)["state"][0]
         callback = client.get(f"/ui/auth/callback?code=made-up-code&state={state}")
-        assert callback.status_code == 302, callback.text
+        assert sign_in_return_url(callback) == "/ui/"
         assert SESSION_COOKIE_NAME in callback.cookies
         # A console page sets the CSRF cookie on its answer. On an install
         # with no target, an admin's `/ui/` goes on to the settings page.

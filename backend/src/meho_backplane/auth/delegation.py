@@ -140,9 +140,9 @@ def delegated_operator(operator: Operator) -> Operator:
     the caller and the agent may do.
     """
     role = operator.tenant_role
+    capped = operator.agent_role_capped or _token_gives_admin(operator, role)
     if role is TenantRole.TENANT_ADMIN:
         role = TenantRole.OPERATOR
-    capped = operator.agent_role_capped or _token_gives_admin(operator)
     return operator.model_copy(
         update={
             "tenant_role": role,
@@ -158,8 +158,10 @@ def delegated_operator(operator: Operator) -> Operator:
     )
 
 
-def _token_gives_admin(operator: Operator) -> bool:
+def _token_gives_admin(operator: Operator, role: TenantRole) -> bool:
     """Whether the token of *operator* gives Admin rights in any tenant.
+
+    *role* is the caller's role in the current tenant.
 
     The role in the current tenant is not enough: a person who is Admin in
     one tenant and Operator in another has one token for both, and a
@@ -169,7 +171,7 @@ def _token_gives_admin(operator: Operator) -> bool:
     ``meho_tenants`` list, and the flat ``tenant_role`` claim of the token.
     The token was checked before, so its claims are only read here.
     """
-    if operator.tenant_role is TenantRole.TENANT_ADMIN or operator.platform_admin:
+    if role is TenantRole.TENANT_ADMIN or operator.platform_admin:
         return True
     if operator.token_tenant_role is TenantRole.TENANT_ADMIN:
         return True

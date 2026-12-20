@@ -2060,3 +2060,76 @@ async def test_trace_callback_failure_respects_wire_send_state(
             with pytest.raises(RuntimeError, match=fail_event):
                 await client.get("/api/op", extensions={"trace": _user_trace})
     assert sent[0] is expect_sent
+
+
+class _ProxyConnectTimeoutRetryConnector(_RealHttpRetryConnector):
+    """Connector whose retry hits ReadTimeout during HTTPS proxy CONNECT before op send."""
+
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+        from types import SimpleNamespace
+
+        from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient
+
+        async def _async_handler(request: httpx.Request) -> httpx.Response:
+            self.op_requests += 1
+            if self.op_requests == 1:
+                if self.hook_403:
+                    return httpx.Response(403, json=_EXPIRED_BODY, request=request)
+                return httpx.Response(401, json={"error": "expired"}, request=request)
+            trace = request.extensions.get("trace")
+            if trace is not None:
+                connect_req = SimpleNamespace(method=b"CONNECT")
+                await trace("http11.send_request_headers.started", {"request": connect_req})
+                await trace("http11.send_request_headers.complete", {"return_value": None})
+                await trace("http11.receive_response_headers.started", {"request": connect_req})
+                await trace("http11.response_closed.complete", {"return_value": None})
+            raise httpx.ReadTimeout("timed out waiting for proxy CONNECT response", request=request)
+
+        return _SameOriginRedirectClient(
+            base_url="https://retry-test.invalid",
+            transport=httpx.MockTransport(_async_handler),
+        )
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+async def test_session_resent_false_on_proxy_connect_read_timeout(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+) -> None:
+    """ReadTimeout during HTTPS proxy CONNECT keeps session_resent False."""
+
+    class _CaseConnector(_ProxyConnectTimeoutRetryConnector):
+        impl_id = f"vcfops-proxy-connect-timeout-{hook_403}"
+
+    _CaseConnector.hook_403 = hook_403
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    assert result.status == "error"
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is False
+    assert row.payload["result_unknown"] is False

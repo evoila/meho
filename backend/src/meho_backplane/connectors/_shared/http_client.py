@@ -94,13 +94,16 @@ class _TrackedHttpClient(httpx.AsyncClient):
         extensions = request.extensions
         had_trace = "trace" in extensions
         orig_trace = extensions.get("trace")
+        saw_any_trace = False
+        op_send_started = False
         wire_sent = False
         in_proxy_connect = False
         orig_trace_failed = False
         op_method_is_connect = request.method.upper() == "CONNECT"
 
         async def _send_trace(event_name: str, info: dict[str, Any]) -> None:
-            nonlocal wire_sent, in_proxy_connect, orig_trace_failed
+            nonlocal saw_any_trace, op_send_started, wire_sent, in_proxy_connect, orig_trace_failed
+            saw_any_trace = True
             if event_name in _SEND_START_TRACE_EVENTS:
                 traced_req = info.get("request")
                 traced_method = getattr(traced_req, "method", None)
@@ -108,6 +111,8 @@ class _TrackedHttpClient(httpx.AsyncClient):
                     b"CONNECT",
                     "CONNECT",
                 )
+                if not in_proxy_connect:
+                    op_send_started = True
             elif event_name in _POST_SEND_TRACE_EVENTS and not in_proxy_connect:
                 wire_sent = True
             elif event_name in (
@@ -131,7 +136,10 @@ class _TrackedHttpClient(httpx.AsyncClient):
                 mark_operation_sent()
             raise
         except Exception:
-            if wire_sent or not orig_trace_failed:
+            if saw_any_trace:
+                if wire_sent or (op_send_started and not orig_trace_failed):
+                    mark_operation_sent()
+            elif not orig_trace_failed:
                 mark_operation_sent()
             raise
         finally:

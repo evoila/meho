@@ -489,3 +489,58 @@ def test_space_padded_zero_or_space_push_reset_counts_as_on_matching_php(raw_res
     (row,) = _plan_for(_config(csc=csc), [_entry("old", push_reset=True)])
     assert row["action"] == "unchanged"
     assert row["push_reset"] is True
+
+
+def test_conflict_and_preview_hide_raw_firewall_options_and_unchecked_dns() -> None:
+    secret_opt = "CANARY_OPT_SECRET_991"
+    secret_dns = "CANARY_DNS_SECRET_882"
+    csc_opt = _csc_x(
+        "guest-1",
+        "198.51.100.5/24",
+        custom=f'push "topology https://user:{secret_opt}@host.invalid"',
+    )
+    (opt_row,) = _plan_for(
+        _config(csc=csc_opt), [_entry(custom_options=['push "topology subnet"'])]
+    )
+    assert opt_row["action"] == "refused"
+    assert opt_row["reason"] == "option_conflict"
+    assert secret_opt not in str(opt_row)
+
+    csc_dns = _csc_x(
+        "guest-1",
+        "198.51.100.5/24",
+        dns=[f"https://user:{secret_dns}@host.invalid", "10.10.0.53"],
+    )
+    (dns_conflict_row,) = _plan_for(_config(csc=csc_dns), [_entry(dns_servers=_DNS)])
+    assert dns_conflict_row["action"] == "refused"
+    assert dns_conflict_row["reason"] == "dns_conflict"
+    assert secret_dns not in str(dns_conflict_row)
+
+    (dns_keep_row,) = _plan_for(_config(csc=csc_dns), [_entry(push_reset=True)])
+    assert dns_keep_row["action"] == "update"
+    assert dns_keep_row["dns_servers"] == ["<redacted>", "10.10.0.53"]
+    assert secret_dns not in str(dns_keep_row)
+
+
+async def test_sync_fails_when_read_back_has_unexpected_conflicting_option() -> None:
+    users = _users("guest-1")
+    before = _config(users=users)
+    after = _after_config(
+        _csc_x(
+            "guest-1",
+            "198.51.100.9/24",
+            custom='push "route-gateway 198.51.100.1";push "route-gateway 198.51.100.254"',
+        ),
+        users=users,
+    )
+    fake = _Fake([before, after])
+    with pytest.raises(RuntimeError, match="verification failed"):
+        await _sync(
+            fake,
+            [
+                _entry(
+                    tunnel_address="198.51.100.9",
+                    custom_options=['push "route-gateway 198.51.100.1"'],
+                )
+            ],
+        )

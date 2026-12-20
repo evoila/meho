@@ -1318,7 +1318,7 @@ let a user's tunnel address in). Checked against the pfSense 2.7.2 sources
 - **Name servers, push reset, extra options** (`openvpn_csc_extras.py`).
   An entry can also carry `dns_servers` (up to 4 IPv4 addresses, stored as
   `dns_server1`..`dns_server4`), `push_reset` (stored as `<push_reset>yes`;
-  pfSense only checks that the element is there) and `custom_options`
+  pfSense checks PHP truthiness: non-empty text other than `'0'`) and `custom_options`
   (lines from an allowlist only: `push "flush-dns"`, `push "register-dns"`,
   `push "topology subnet"`, `push "route-gateway <IPv4>"`,
   `push "dhcp-option DNS <IPv4>"`; anything else is refused before any SSH
@@ -1332,7 +1332,7 @@ let a user's tunnel address in). Checked against the pfSense 2.7.2 sources
   never turned off. The override's current option text and name servers
   never go into the fragment: it appends to the text on the firewall, and
   its stale check compares a SHA-256 of both (after PHP `trim()`) and
-  whether `push_reset` is there. The plan, the approval card and the result
+  whether `push_reset` is on (PHP truthiness). The plan, the approval card and the result
   show `dns_servers`, `push_reset` and `custom_options_added` per entry, and
   the read-back checks all three.
 - **User names.** Every pfSense user operation uses one name rule

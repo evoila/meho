@@ -731,13 +731,18 @@ def _verify_sync(before: str, after: str, plan: list[dict[str, Any]]) -> None:
         wanted_options = (option_lines(prev.custom_options) if prev is not None else set()) | set(
             row["custom_options_added"]
         )
+        wanted_dns = (
+            row["_set"]["dns"].split(",")
+            if row["_set"]["dns"]
+            else (list(prev.dns_servers) if prev is not None else [])
+        )
         if (
             len(hits) != 1
             or (row["tunnel_network"] and hits[0].tunnel_raw != row["tunnel_network"])
             or not wanted_routes <= {_canonical_route(r) for r in hits[0].routes}
-            or hits[0].dns_servers != row["dns_servers"]
+            or hits[0].dns_servers != wanted_dns
             or hits[0].push_reset != row["push_reset"]
-            or not wanted_options <= option_lines(hits[0].custom_options)
+            or option_lines(hits[0].custom_options) != wanted_options
         ):
             raise RuntimeError(
                 f"openvpn.csc.sync verification failed for {row['name']!r} on server "

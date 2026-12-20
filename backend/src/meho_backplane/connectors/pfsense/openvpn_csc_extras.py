@@ -9,7 +9,8 @@ override, with the names the pfSense web page stores in ``config.xml``:
 * ``dns_server1`` .. ``dns_server4`` -- the name servers pushed to the client
   (``push "dhcp-option DNS <address>"`` in the client's file).
 * ``push_reset`` -- the client gets only what the override gives, not the
-  server's options. pfSense checks only that the element is there.
+  server's options. pfSense checks PHP truthiness (non-empty text other than
+  ``"0"``).
 * ``custom_options`` -- extra lines of the client's file. pfSense splits the
   text at ``;``. The sync writes only lines from a short allowlist.
 
@@ -149,6 +150,17 @@ def php_trim_sha256(raw: str) -> str:
     return hashlib.sha256(raw.strip(_PHP_TRIM).encode("utf-8")).hexdigest()
 
 
+def _safe_dns_display(values: list[str]) -> list[str]:
+    """Return *values* with any non-IPv4 firewall string replaced by ``"<redacted>"``."""
+    out: list[str] = []
+    for raw in values:
+        try:
+            out.append(str(ipaddress.IPv4Address(raw)))
+        except ValueError:
+            out.append("<redacted>")
+    return out
+
+
 def plan_extras(
     entry: dict[str, Any], current: CscEntry | None
 ) -> tuple[dict[str, Any], tuple[str, str] | None]:
@@ -172,8 +184,7 @@ def plan_extras(
         if have_dns:
             return {}, (
                 "dns_conflict",
-                f"the override already pushes the name servers {', '.join(have_dns)}; "
-                "the sync does not change them",
+                "the override already pushes different name servers; the sync does not change them",
             )
         set_dns = want_dns
     have_plain = option_lines(current.custom_options) if current is not None else set()
@@ -190,14 +201,15 @@ def plan_extras(
         if clash:
             return {}, (
                 "option_conflict",
-                f"the override already has {clash[0]!r}; the sync does not change it",
+                f"the override already sets a different {key!r} option; "
+                "the sync does not change it",
             )
         if line in have_plain:
             continue
         added.append(line)
     set_reset = want_reset and not have_reset
     fields = {
-        "dns_servers": set_dns or have_dns,
+        "dns_servers": set_dns or _safe_dns_display(have_dns),
         "push_reset": have_reset or want_reset,
         "custom_options_added": added,
         "changed": bool(set_dns or set_reset or added),

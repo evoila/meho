@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.20",
+  "kit_version": "1.21",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -285,6 +285,12 @@
     "VaultCredentialsReadError": {
       "kind": "class"
     },
+    "YamlTextError": {
+      "kind": "class"
+    },
+    "ZipReadError": {
+      "kind": "class"
+    },
     "build_http_client": {
       "inputs": [
         "*",
@@ -386,6 +392,14 @@
       "kind": "function",
       "returns": "Iterator[None]"
     },
+    "read_zip_member_bounded": {
+      "inputs": [
+        "archive: bytes",
+        "member: str"
+      ],
+      "kind": "function",
+      "returns": "bytes"
+    },
     "register_connector_catalog": {
       "inputs": [
         "package: str",
@@ -480,6 +494,15 @@
       ],
       "kind": "function",
       "returns": "AuthenticatedTls"
+    },
+    "safe_yaml_load": {
+      "inputs": [
+        "text: str | bytes",
+        "*",
+        "default: Any = None"
+      ],
+      "kind": "function",
+      "returns": "Any"
     },
     "send_login_request": {
       "inputs": [

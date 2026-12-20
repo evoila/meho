@@ -55,6 +55,8 @@ from meho_backplane.connectors._shared.vcf_auth import (
     ConnectorAuthError,
     is_acceptable_auth_model,
 )
+from meho_backplane.connectors._shared.yaml_text import YamlTextError, safe_yaml_load
+from meho_backplane.connectors._shared.zip_member import ZipReadError, read_zip_member_bounded
 from meho_backplane.connectors.adapters.http import HttpConnector, follow_no_redirect
 from meho_backplane.connectors.base import Connector, ConnectorOwnMessage, ConnectorUpstreamError
 from meho_backplane.connectors.registry import register_connector_v2
@@ -299,6 +301,8 @@ __all__ = [
     "TargetField",
     "VaultClientError",
     "VaultCredentialsReadError",
+    "YamlTextError",
+    "ZipReadError",
     "build_http_client",
     "check_before_send",
     "compute_audit_digest_hash",
@@ -311,6 +315,7 @@ __all__ = [
     "load_param_secret_data",
     "load_vault_secret_data",
     "login_request",
+    "read_zip_member_bounded",
     "register_connector_catalog",
     "register_connector_v2",
     "register_permission_preflight",
@@ -319,6 +324,7 @@ __all__ = [
     "register_typed_op_registrar",
     "register_typed_operation",
     "require_authenticated_tls",
+    "safe_yaml_load",
     "send_login_request",
     "strip_credential_value",
     "synthesise_system_operator",

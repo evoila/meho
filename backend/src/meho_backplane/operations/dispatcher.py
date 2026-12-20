@@ -478,6 +478,7 @@ from meho_backplane.operations._preview import (
     build_proposed_effect,
     describe_preview_provenance,
     has_blast_radius_preview,
+    preview_failure_reason,
 )
 from meho_backplane.operations._preview_steps import agent_acts as _agent_acts
 from meho_backplane.operations._preview_steps import agent_step_refusal
@@ -3584,12 +3585,14 @@ async def _build_proposed_effect(
     is unchanged; the identity fields and ``safety_level`` are layered on
     here (``setdefault``, so a value the hook already supplied always wins).
 
-    Returns ``None`` only when connector resolution / hook execution
-    raises: those faults degrade to "no preview" (the caller stores its
-    own identifier-only default) so the park always proceeds.
+    When connector resolution fails for a blast-radius op, or when hook
+    execution raises an unexpected error, returns a fail-soft envelope with
+    ``preview_unavailable=True`` and a sanitized ``preview_error`` reason so
+    non-destructive parks still proceed while blast-radius refusals surface
+    the real cause instead of a generic missing-block message.
     """
     try:
-        connector_instance, resolution_error, _ = await _resolve_connector_instance(
+        connector_instance, resolution_error, resolution_msg = await _resolve_connector_instance(
             descriptor, target
         )
         if resolution_error is not None:
@@ -3611,6 +3614,18 @@ async def _build_proposed_effect(
         # declined / is a suppressed credential-class write. The uniform
         # op-identity + metadata fields are stamped on below.
         base = dict(preview) if preview is not None else {}
+        if (
+            resolution_error is not None
+            and has_blast_radius_preview(op_id)
+            and not base.get("preview_error")
+            and BLAST_RADIUS_KEY not in base
+            and not (isinstance(base.get("preview"), dict) and BLAST_RADIUS_KEY in base["preview"])
+        ):
+            detail = f"connector resolution failed ({resolution_error})"
+            if resolution_msg:
+                detail = f"{detail}: {resolution_msg}"
+            base["preview_unavailable"] = True
+            base["preview_error"] = detail
         if preflight is not None:
             base["permission_preflight"] = preflight
             # #2331: promote a will-be-denied preflight to a named,
@@ -3702,16 +3717,26 @@ async def _build_proposed_effect(
         if isinstance(preview_body, dict) and preview_body.get(BLAST_RADIUS_KEY) is not None:
             base.setdefault(BLAST_RADIUS_KEY, preview_body[BLAST_RADIUS_KEY])
         return base
-    except Exception:
+    except Exception as exc:
         import structlog as _structlog
 
+        reason = preview_failure_reason(exc)
         _structlog.get_logger(__name__).warning(
             "proposed_effect_resolution_failed",
             op_id=op_id,
             operator_sub=operator.sub,
+            preview_error=reason,
             exc_info=True,
         )
-        return None
+        failed = _preview_failed_effect(
+            op_id=op_id,
+            connector_id=connector_id,
+            descriptor=descriptor,
+            target=target,
+        )
+        failed["preview_unavailable"] = True
+        failed["preview_error"] = reason
+        return failed
 
 
 def _preview_failed_effect(

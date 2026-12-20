@@ -269,7 +269,13 @@ def with_refused_signin_remediation(error: ConnectorAuthError) -> ConnectorAuthE
 
     A sign-in that failed for a missing right keeps its own advice: the
     product took the credential, so "the password is wrong" would be false.
+    So does an error after a sign-in that worked (stage ``call`` or
+    ``after_relogin``): the operation failed there, not the sign-in.
     """
-    if not error.remediation and error.reason == "credential_refused":
+    if (
+        not error.remediation
+        and error.stage == "establish"
+        and error.reason == "credential_refused"
+    ):
         error.remediation = REFUSED_SIGNIN_REMEDIATION
     return error

@@ -670,7 +670,9 @@ below). The audit row's `raw_payload` keeps the answer for replay, with a
 keyed fingerprint in place of each hidden value. The row of a multi-step error
 envelope is stored the same way: the handler returned the envelope like a
 normal answer. A connector's own trace mask
-(`HttpConnector.trace_response_body`) still runs first.
+(`HttpConnector.trace_response_body`) still runs first. A hook that returns
+`capture.MehoOwnText` (only for its own fixed sentence, never vendor text)
+has it stored as a JSON string, whatever content type the vendor sent.
 
 **The shared test.** `backend/tests/test_redaction_planted_secrets.py`
 plants a token, a password field and an encrypted password field. For

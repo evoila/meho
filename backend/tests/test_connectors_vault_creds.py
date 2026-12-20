@@ -266,8 +266,9 @@ async def test_missing_field_raises_naming_target_and_field(
     msg = str(exc.value)
     assert "missing required field 'password'" in msg
     assert "vc-lab-01" in msg
-    # secret_ref is named so an operator can find the misconfigured path.
-    assert "targets/vc-lab-01" in msg
+    # Never expose the target's secret_ref in the exception text or server logs.
+    assert "targets/vc-lab-01" not in msg
+    assert "secret_ref" not in msg
 
 
 async def test_missing_field_is_not_a_bare_keyerror(

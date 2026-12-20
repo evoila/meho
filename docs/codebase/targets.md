@@ -484,6 +484,21 @@ its `meho` mark when its address changes.
   A fail-closed answer does not count here.
 - A fail-closed answer is not stored: a stored `meho` mark never goes
   away, and the reader gives the fail-closed answer by itself.
+- At start-up MEHO stores the marks that come from its settings, for
+  every live target that is not high risk and whose `high_risk_source` is
+  empty (`targets/high_risk_catch_up.py`): the `meho` mark of its own
+  components, and the `admin` mark of a target at the same `host` or
+  `fqdn` as one of them, also through a target marked in the same run.
+  So a target saved while MEHO could not read its settings gets its mark
+  with no new save. A target next to a target that had a stored mark
+  before the run is left as it is: a Platform Admin may have taken its
+  mark off, and a take-off stores no sign of that on a target that is
+  not Keycloak. While the settings cannot be read the step stores nothing
+  and fails. It never takes a mark off, leaves a lowered target as it is,
+  and is safe to run twice. One `config_change` audit row per tenant (path
+  `targets.high_risk.catch_up`) names the targets that got a mark; the
+  rows commit with the marks, so no mark is stored without its row. A
+  failure is logged and the start goes on.
 
 **A target change never sets or clears the mark by a sent value.** Only
 `targets.mark_high_risk` and `targets.unmark_high_risk` do. A target change
@@ -873,28 +888,37 @@ A target added without `secret_ref` gets the path
 `connectors/vault/tenant_paths.py`). MEHO reads the target's credential
 from Vault there.
 
-- **The answers show it.** `POST /api/v1/targets`, `GET
-  /api/v1/targets/{name}`, the REST list rows, `meho targets add` and
-  `meho_targets_register` return the stored `secret_ref` and
-  `secret_ref_derived`. `secret_ref_derived` is `true` when the ref is
-  the path MEHO builds from the target name (`is_derived_secret_ref`).
-  `meho targets add` then adds a note after the ref.
+- **The answers show it to people, and hide it from agents.** `POST
+  /api/v1/targets`, `GET /api/v1/targets/{name}`, `PATCH
+  /api/v1/targets/{name}`, the REST list rows, resolver near-miss/ambiguity
+  rows, `meho targets add` and `meho_targets_register` return the stored
+  `secret_ref` and `secret_ref_derived` to people. For agent callers (an
+  agent token or a hosted agent run, `is_agent_caller`), target list,
+  detail, update, and near-miss/ambiguity responses emit `secret_ref: null`
+  while keeping `secret_ref_derived`. `secret_ref_derived` is `true` when
+  the ref is the path MEHO builds from the target name
+  (`is_derived_secret_ref`). `meho targets add` then adds a note after the
+  ref.
 - **A missing secret has its own error.** When Vault has no secret at
-  the ref, a dispatch answers `target_secret_not_found`. The error
-  names the target and the ref, says whether MEHO built the ref from
-  the target name, and says how to fix it: store the credential at
-  that path, or run `meho targets update <name> --secret-ref <path>`.
-  It never shows the hvac text or the Vault URL. The builder is
+  the ref, a dispatch answers `target_secret_not_found`. For people, the
+  error names the target and the ref, says whether MEHO built the ref from
+  the target name, and says how to fix it: store the credential at that
+  path, or run `meho targets update <name> --secret-ref <path>`. For agent
+  callers, `extras` omits `secret_ref` (keeping `secret_ref_derived`) and
+  the error text refers to "the target's secret" instead of the path. It
+  never shows the hvac text or the Vault URL. The builder is
   `operations/_errors_target_secret.py`.
 - **A refused read names its cause.** When Vault refuses to read the
   target's own ref, the loader raises `TargetSecretForbiddenError` and a
   dispatch answers `connector_vault_forbidden` about that ref, with
-  `secret_ref_derived`. For a ref MEHO built, the error says "this is the
+  `secret_ref_derived`. For people, a ref MEHO built says "this is the
   default path MEHO builds from the target name" and advises a path MEHO
-  may read plus `meho targets update <name> --secret-ref <path>`. A
+  may read plus `meho targets update <name> --secret-ref <path>`, and a
   refused read of any other Vault path names that path
-  (`extras.refused_path`), not the target's ref. Neither shows the Vault
-  text or the Vault address.
+  (`extras.refused_path`). For agent callers, `extras` omits `secret_ref`,
+  `expected_secret_ref`, and `refused_path`, and the error text refers to
+  "the target's secret" instead of the path. Neither shows the Vault text
+  or the Vault address.
 - **A probe answers the same way.** `POST /api/v1/targets/{name}/probe`
   answers a missing secret with 422 `target_secret_not_found` and a
   refused read with 422 `connector_vault_forbidden`, with the fields and

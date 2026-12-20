@@ -62,7 +62,6 @@
   {"connector_id": "pfsense-ssh-2.7", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "pfsense.route.static.add"},
   {"connector_id": "pfsense-ssh-2.7", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "pfsense.user.disable"},
   {"connector_id": "phpipam-rest-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "phpipam.address.release"},
-  {"connector_id": "policy-registry-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "policy.apply"},
   {"connector_id": "policy-registry-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "policy.classify"},
   {"connector_id": "proxmox-api-8.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "proxmox.api.write"},
   {"connector_id": "rke2-ssh-1.x", "list": "NO_BLAST_RADIUS_PREVIEW_YET", "op_id": "rke2.node.config.update"},

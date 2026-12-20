@@ -929,7 +929,9 @@ async def write_audit_row(
         "agent_session_id": agent_session_id,
         "method": "DISPATCH",
         "path": descriptor.op_id,
-        "status_code": status_code_for_result(result_status),
+        "status_code": status_code_for_result(
+            result_status, (error_extras or {}).get("error_code")
+        ),
         # #3695: the request's correlation id. A standing-grant
         # auto-approval row written for this call carries the same
         # value, so the approval links forward to this row.

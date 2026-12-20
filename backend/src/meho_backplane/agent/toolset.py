@@ -76,11 +76,9 @@ can grow without a migration — the T2 design constraint):
   under a list inside the agent's own, and ``list_targets`` and the
   near-match targets of a ``no_target`` or ``ambiguous_target`` answer
   name only targets of connectors in the list. Memory, knowledge and the
-  broadcast stay shared: the list does not limit them. With the
-  ``agent_topology_off_with_connector_list`` setting on (off by default),
-  ``query_topology`` is not registered for an agent with a list
-  (``outside_connector_list``): the topology links objects of every
-  connector. A refusal names no
+  broadcast stay shared: the list does not limit them. ``query_topology``
+  is not registered for an agent with a list (``outside_connector_list``):
+  the topology links objects of every connector. A refusal names no
   connector outside the list.
 
 Unknown keys in the spec are ignored (forward-compat): a future spec field
@@ -113,8 +111,7 @@ author can tell them from the ``agent_toolset_resolved`` log line:
   ``meta_tools`` list leaves it out (``not_in_allow_list``), the run's role
   is below the tool's floor (``role_below_floor``), the tenant lacks the
   tool's capability (``capability_missing``), or the spec has a
-  ``connectors`` list, the tool cannot keep to it and the
-  ``agent_topology_off_with_connector_list`` setting is on
+  ``connectors`` list and the tool cannot keep to it
   (``outside_connector_list``).
 
 A disabled tool is still not registered, so the model never sees it.
@@ -240,19 +237,14 @@ _CONNECTOR_SCOPED_TOOLS: frozenset[str] = frozenset(
     {"call_operation", "preview_operation", "list_operation_groups", "search_operations"}
 )
 
-#: Meta-tools an agent with a ``connectors`` list does not get when the
-#: ``agent_topology_off_with_connector_list`` setting is on: their answers
+#: Meta-tools an agent with a ``connectors`` list does not get: their answers
 #: cannot be kept to the connectors of the list.
 _NOT_WITH_CONNECTOR_LIST: frozenset[str] = frozenset({"query_topology"})
 
 
 def _outside_connector_list(tool_name: str, allowed_connectors: frozenset[str] | None) -> bool:
     """Return whether a run with *allowed_connectors* does not get *tool_name*."""
-    return (
-        allowed_connectors is not None
-        and tool_name in _NOT_WITH_CONNECTOR_LIST
-        and get_settings().agent_topology_off_with_connector_list
-    )
+    return allowed_connectors is not None and tool_name in _NOT_WITH_CONNECTOR_LIST
 
 
 def _with_argument_check(*specs: MetaToolSpec) -> tuple[MetaToolSpec, ...]:

@@ -161,7 +161,18 @@ fresh target with no asserted version still resolves.
   an `application/json` body whose `error` is one of the six RFC 6749 §5.2
   codes — so an unrelated gateway/proxy JSON envelope (whose
   `error_description` is not schema-bound to be non-secret) never injects
-  noise or leaks a value. Any other body adds no detail.
+  noise or leaks a value. Any other body adds no detail. An
+  `error_description` that repeats the client secret or password the
+  request sent (as is, or JSON — any `\uXXXX` included — URL, form or HTML
+  encoded, also one encoding inside another) is left out whole, and so is
+  one over 4096 characters; the `error` code stays. The HTTP error is not
+  chained; `KeycloakAdminTokenError.status_code` keeps Keycloak's status,
+  and the probe reads a 401 or 403 there as `auth_failed`. A transport error
+  after the request was sent (for example `RemoteProtocolError`) is chained
+  only to a copy of the same type whose text is the type name, since its
+  text can quote server bytes in any encoding. An error before anything was
+  sent (a refused connection or address, a certificate MEHO does not trust,
+  a connect timeout) keeps its text and chain.
 - `KeycloakAmbiguousVaultPayloadError` — raised when the admin Vault
   secret carries neither credential shape.
 
@@ -273,7 +284,11 @@ See [connector-target-form.md](connector-target-form.md).
 - `_find_group(target, realm, name, parent_id, *, operator)` — resolves a
   group by `(parent, name)` to its brief representation (id + path), scoped
   to the level (top-level vs a parent's children); backs `group.create`'s
-  409 id-resolution and the group write ops' name resolution.
+  409 id-resolution and the group write ops' name resolution. It reads
+  every page of the level (`_paging.read_all_pages`, 100 rows a page, at
+  most 50 pages): a parent's children come 10 to a page by default. A
+  level too long to read to the end raises; `None` means the whole level
+  was read and no group has the name.
 - `_user_in_group(target, realm, user_id, group_id, *, operator)` — reads
   the user's group membership so the membership writes report an idempotent
   `unchanged` result without re-issuing the mutation.
@@ -286,15 +301,26 @@ with the user reads below, and the two lock reads in "Lock status reads".
 Four more reads are not in this table: `keycloak.identity_provider.list`
 (described with the approval sign-in flow) and three in "Login setup reads"
 below. All are tagged `read-only` and dispatch via the admin-auth path. The
-realm is the target's `managed_realm` (no per-op realm param):
+realm is the target's `managed_realm` (no per-op realm param). The `max` of
+`keycloak.client.list`, `keycloak.user.list`, `keycloak.group.list` and
+`keycloak.group.member.list` is a whole number from 1 to 1000; anything else
+(also `-1`, which Keycloak reads as "no limit") is refused before a request
+goes out. These four ops read page by page (`first`/`max`, 100 rows a page)
+up to `max`, or 1000 rows when `max` is not given, and return
+`{rows, total, complete}`. They ask for one row more than the limit, so
+`complete` is `false` only when more rows are left. A page that is not a JSON
+array, or that fails, fails the op; a list is never cut short without saying
+so. Every Keycloak answer the connector reads itself (list reads, the
+token request, the login check) goes through the shared response byte cap,
+like the answers of `_get_json`:
 
 | op_id | Admin REST API | returns |
 |---|---|---|
 | `keycloak.realm.get` | `GET /admin/realms/{realm}` | realm config |
-| `keycloak.client.list` | `GET .../clients` (`?clientId=`/`?max=`) | `{rows, total}` |
+| `keycloak.client.list` | `GET .../clients` (`?clientId=`/`?max=`) | `{rows, total, complete}` |
 | `keycloak.client.get` | `GET .../clients/{id}` | one client (flows, redirect URIs, mappers) |
 | `keycloak.client_scope.list` | `GET .../client-scopes` | `{rows, total}` |
-| `keycloak.user.list` | `GET .../users` (`?username=`/`?max=`) | `{rows, total}`, no credentials |
+| `keycloak.user.list` | `GET .../users` (`?username=`/`?max=`) | `{rows, total, complete}`, no credentials |
 | `keycloak.user.get` | `GET .../users/{user-id}` and `.../credentials` | one user's state, credential type and date only |
 | `keycloak.user.sessions` | `GET .../users/{user-id}/sessions` | `{count, sessions}`, no session id, no token |
 | `keycloak.user.lock_status` | `GET .../attack-detection/brute-force/users/{user-id}` | `{locked, numFailures, numTemporaryLockouts, lastFailure}`, no IP address |
@@ -302,8 +328,8 @@ realm is the target's `managed_realm` (no per-op realm param):
 | `keycloak.role_mapping.get` | `GET .../users/{id}/role-mappings` | realm + client role mappings |
 | `keycloak.role.list` | `GET .../roles` | `{rows, total}` — realm role catalogue |
 | `keycloak.role.users` | `GET .../roles/{role-name}/users` | `{rows, total}`, no credentials — role members |
-| `keycloak.group.list` | `GET .../groups` (or `.../groups/{group-id}/children`) | `{rows, total}` — `brief=false` includes attributes |
-| `keycloak.group.member.list` | `GET .../groups/{group-id}/members` | `{rows, total}`, no credentials — group members |
+| `keycloak.group.list` | `GET .../groups` (or `.../groups/{group-id}/children`) | `{rows, total, complete}` — `brief=false` includes attributes |
+| `keycloak.group.member.list` | `GET .../groups/{group-id}/members` | `{rows, total, complete}`, no credentials — group members |
 
 `keycloak.group.list` lists top-level groups, or a parent's children when
 `parent_id` is set. Keycloak's default group projection is **brief** and
@@ -351,7 +377,10 @@ for these fields. This covers every admin read
 that goes through the recorded `_get_admin_json` path: the curated read
 ops, and the client reads inside `keycloak.client.update`, the client
 delete lookup and the realm delete. An empty answer is recorded as it is; an
-answer that is not JSON is replaced by a fixed marker. A realm answer whose
+answer that is not JSON is replaced by a fixed marker. The marker is a
+`MehoOwnText` (`flight_recorder/capture.py`), so the trace stores it as a JSON
+string whatever content type Keycloak sent: an HTML error page from a proxy
+still counts as safely hidden, and the agent keeps its trace link. A realm answer whose
 name MEHO has not checked yet is replaced by the same marker: the realm name
 check (the read of the realm before the name is compared), and the three
 realm reads of `keycloak.authflow.ensure_passkey_code_skip`. A read is marked
@@ -1671,7 +1700,10 @@ password must be `accepted` and the old one `refused`.
   whose `error` is one of the six RFC 6749 §5.2 codes (the same gate as
   `KeycloakAdminTokenError`). Any other body gives `null` for both, so a
   proxy page that echoes the request never reaches the result or the
-  audit row. The description is cut short and the password masked.
+  audit row. The description is cut short. A description that repeats the
+  password, as is or encoded, is `null`. A transport error after the login
+  was sent keeps its type, but its text is only the type name; an error
+  before anything was sent is kept as it is.
 - The client must be public and allow direct access grants. `admin-cli` in
   `master` has them by default.
 - Risk level `dangerous`, approval required, group `user_login_check`. The op
@@ -2198,8 +2230,8 @@ use:
 | `keycloak.group.create` | `{resource, name, parent_id, realm, attribute_keys, attributes}` |
 | `keycloak.group.update_attributes` | `{resource, id, name, realm, replace, attribute_keys, attributes}` |
 | `keycloak.group.member.add` / `.member.remove` | `{resource, action, user_id, username, group_id, group_name, realm}` |
-| `keycloak.user.delete` | `{blast_radius}` — user name, enabled or not, groups |
-| `keycloak.group.delete` | `{blast_radius}` — name, path, member count (up to 1000), sub-group count; direct sub-groups as children |
+| `keycloak.user.delete` | `{blast_radius}` — user name, enabled or not, groups (every page read; `groups_complete` is false past 50 pages of 100) |
+| `keycloak.group.delete` | `{blast_radius}` — name, path, member count (up to 1000), sub-group count; direct sub-groups as children (up to 100; `subgroups_capped` is true when the group has more). A groups, members or sub-groups row that is not an object marks the card unavailable |
 | `keycloak.client.delete` | `{blast_radius}` — client id, enabled or not, public or confidential; its service-account user as a child; never the secret |
 | `keycloak.realm.delete` | `{blast_radius}` — realm, enabled or not, user / client / group counts; never the realm body |
 | `keycloak.user.required_actions.update` | `{resource, [username,] id, realm, add, remove, current_available, user_available[, user_note, current_required_actions, resulting_required_actions]}` (registered in `ops_user_required_actions.py`) |

@@ -31,7 +31,7 @@ Tier table:
   is pinned ``credential_write`` and previews only at park time via its
   bespoke builder: the approver reads the script body and its SHA-256
   (:mod:`~meho_backplane.connectors.linux.script_preview`) and each ``env``
-  name with its value, never the argument values. A credential
+  name with its value and the argument words. A credential
   the script needs is instead passed by reference via ``secret_env``
   (``ENV_NAME -> "<vault-path>#<field>"``), resolved from Vault server-side at
   execution time (the same ``_resolve_secret`` seam the sudo password uses) and
@@ -66,8 +66,9 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import re
 import shlex
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
@@ -93,7 +94,10 @@ from meho_backplane.connectors.linux.ops_host import (
     validate_unit_name,
 )
 from meho_backplane.connectors.linux.script_preview import (
+    ARGUMENTS_MAX_BYTES,
     SCRIPT_MAX_BYTES,
+    argument_preview_fields,
+    arguments_have_secret_shape,
     has_secret_shape,
     script_matches_expected,
     script_preview_fields,
@@ -223,6 +227,17 @@ _FILE_WRITE_LOCK_FILE: str = "/root/.meho-file-write.lock"
 #: Seconds ``linux.file.write`` waits for the lock of the host before it
 #: refuses the write.
 _FILE_WRITE_LOCK_WAIT_S: int = 5
+
+#: Seconds the ``validate_command`` of ``linux.file.write`` may run. Then the
+#: script stops it and puts the old content back. The write call has 60 seconds
+#: (:func:`run_remote_bash_with_sudo`): 5 for the lock, 40 for the check, 5 to
+#: stop the check and a few for the other steps, so the script prints its
+#: status line before MEHO stops waiting.
+_FILE_WRITE_CHECK_LIMIT_S: int = 40
+
+#: Seconds between the normal stop signal and the hard one, when the check of
+#: ``linux.file.write`` and the processes it started do not end in time.
+_FILE_WRITE_CHECK_STOP_WAIT_S: int = 5
 
 #: Suffix of the sibling backup ``linux.file.write`` writes before replacing an
 #: existing file, so the park-time preview can echo a deterministic path and
@@ -373,6 +388,8 @@ _FILE_WRITE_OUTSIDE_ROOTS = "===MEHO_WRITE_OUTSIDE_ROOTS==="
 _FILE_WRITE_IS_LOCK_FILE = "===MEHO_WRITE_IS_LOCK_FILE==="
 _FILE_WRITE_KEPT_GONE = "===MEHO_WRITE_KEPT_GONE==="
 _FILE_WRITE_CONTROL_SIGN = "===MEHO_WRITE_CONTROL_SIGN==="
+_FILE_WRITE_CHECK_TIMED_OUT = "===MEHO_WRITE_CHECK_TIMED_OUT==="
+_FILE_WRITE_ROOT_MISSING = "===MEHO_WRITE_ROOT_MISSING==="
 _SYSCTL_OK = "===MEHO_SYSCTL_OK==="
 _FW_OK = "===MEHO_FW_OK==="
 _FW_VALIDATE_FAILED = "===MEHO_FW_VALIDATE_FAILED==="
@@ -519,6 +536,11 @@ def _file_write_real_folder_lines(write_roots: tuple[str, ...]) -> list[str]:
             'real_of() { got="$(cd -P -- "$1" 2>/dev/null && env pwd -P 2>/dev/null && echo x)" '
             '|| return 1; got="${got%x}"; got="${got%$\'\\n\'}"; }'
         ),
+        # A path under a write root that is not there on the host: the exact name first.
+        f"for root in {q_roots}; do",
+        '  case "$path" in "${root%/}"/*) real_of "$root" ||'
+        f' {{ echo "{_FILE_WRITE_ROOT_MISSING}"; exit 4; }} ;; esac',
+        "done",
         'if ! cd -P -- "$(dirname -- "$path")" 2>/dev/null || ! real_of .; then',
         '  echo "===MEHO_WRITE_ERR:folder===" >&2; exit 4',
         "fi",
@@ -575,22 +597,47 @@ def _file_write_keep_lines(*, with_check: bool) -> list[str]:
     ]
 
 
-def _file_write_check_lines(validate_command: str) -> list[str]:
+def _file_write_check_lines(validate_command: str, check_limit_s: int) -> list[str]:
     """Script lines that run the check and act on its result.
 
     The check runs in the folder where the script started, with the real path
-    of the file as ``MEHO_FILE``. The rollback and the last step work in the
-    real folder. When one of them fails, ``say_kept`` says when the saved copy
-    is not there.
+    of the file as ``MEHO_FILE``, in a process group of its own (``set -m``).
+    When it has not ended after *check_limit_s* seconds, the script sends the
+    group a normal stop signal, and a hard one after
+    :data:`_FILE_WRITE_CHECK_STOP_WAIT_S` seconds, so the processes the check
+    started end too. An ended check counts as a failed check. Only bash
+    builtins and ``sleep`` do this, so no ``timeout`` tool is needed. The wait
+    is in steps of 0.2 seconds, or of 1 second where ``sleep`` takes only whole
+    seconds. The rollback and the last step work in the real folder. When one
+    of them fails, ``say_kept`` says when the saved copy is not there.
     """
     q_vb64 = shlex.quote(_b64(validate_command))
+    # Waits while $1 is true, for at most $2 tenths of a second.
+    nap = (
+        'wait_while() { n=0; while eval "$1" && [ "$n" -lt "$2" ]; do '
+        "if sleep 0.2 2>/dev/null; then n=$((n + 2)); else sleep 1; n=$((n + 10)); fi; done; }"
+    )
     return [
         'export MEHO_FILE="$real/$name"',
         f'vcmd="$(printf %s {q_vb64} | base64 -d)"',
         f'say_kept() {{ [ -e "$keep" ] || [ -L "$keep" ] || echo "{_FILE_WRITE_KEPT_GONE}"; }}',
+        nap,
         # The validator writes to stderr, so its output never looks like a status line.
         # It does not get the lock (9<&-): a process it leaves running never holds it.
-        'if ! (cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&-; then',
+        "set -m",
+        '(cd -- "$start" 2>/dev/null || cd /; exec bash -c "$vcmd") >&2 9<&- &',
+        "check=$!",
+        "set +m",
+        f"wait_while 'kill -0 $check 2>/dev/null' {check_limit_s * 10}",
+        "ended=0",
+        'if kill -0 "$check" 2>/dev/null; then',
+        "  ended=1",
+        '  kill -TERM -- "-$check" 2>/dev/null',
+        f"  wait_while 'kill -0 -- -$check 2>/dev/null' {_FILE_WRITE_CHECK_STOP_WAIT_S * 10}",
+        '  kill -KILL -- "-$check" 2>/dev/null',
+        "fi",
+        'wait "$check"; checked=$?',
+        'if [ "$ended" = 1 ] || [ "$checked" != 0 ]; then',
         '  if [ -n "$keep" ]; then',
         # -T: the old file goes back to its exact name, never into a folder with that name.
         '    if ! mv -fT "$keep" "$file"; then',
@@ -606,6 +653,7 @@ def _file_write_check_lines(validate_command: str) -> list[str]:
         f'    else echo "{_FILE_WRITE_REMOVE_FAILED}"; fi',
         "    exit 5",
         "  fi",
+        f'  if [ "$ended" = 1 ]; then echo "{_FILE_WRITE_CHECK_TIMED_OUT}"; fi',
         f'  echo "{_FILE_WRITE_VALIDATE_FAILED}"',
         "  exit 3",
         "fi",
@@ -629,6 +677,7 @@ def build_file_write_script(
     backup: bool,
     validate_command: str | None,
     write_roots: tuple[str, ...] | None = None,
+    check_limit_s: int = _FILE_WRITE_CHECK_LIMIT_S,
 ) -> str:
     """Render the root-owned atomic file-write bash script.
 
@@ -681,7 +730,9 @@ def build_file_write_script(
     the real path of the written file exported as ``MEHO_FILE`` so a validator
     can reference it.
     The validator's output goes to stderr: the status lines on stdout come only
-    from the script itself.
+    from the script itself. The check may run *check_limit_s* seconds
+    (:func:`_file_write_check_lines`); a path under a write root that is not
+    there on the host is refused before any step.
     """
     roots = LINUX_WRITE_ROOTS if write_roots is None else write_roots
     q_b64 = shlex.quote(_b64(content))
@@ -723,7 +774,7 @@ def build_file_write_script(
         'if ! mv -fT "$tmp" "$file"; then stop "===MEHO_WRITE_ERR:mv===" 2; fi',
     ]
     if validate_command is not None:
-        lines += _file_write_check_lines(validate_command)
+        lines += _file_write_check_lines(validate_command, check_limit_s)
     lines.append(f'echo "{_FILE_WRITE_OK}"')
     return "\n".join(lines) + "\n"
 
@@ -736,6 +787,10 @@ _FILE_WRITE_OWN_MESSAGES: tuple[tuple[str, str], ...] = (
     (
         _FILE_WRITE_OUTSIDE_ROOTS,
         "a link in the path leads to a folder outside the write roots, so nothing was changed",
+    ),
+    (
+        _FILE_WRITE_ROOT_MISSING,
+        "the write root of the path is not there on the host, so nothing was changed",
     ),
     (
         _FILE_WRITE_IS_LOCK_FILE,
@@ -837,6 +892,15 @@ def _file_write_sentence(template: str, lines: list[str]) -> str:
     return template.format(kept=kept)
 
 
+#: The error of a write whose check did not end in time. The write is undone
+#: first, then the call raises :class:`LinuxWriteOwnMessageError` so callers
+#: and the audit log record an error rather than a successful write.
+_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE: str = (
+    f"the check did not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds, so MEHO stopped it "
+    "and undid the write: the old content is back, or a new file is removed"
+)
+
+
 #: The next step for the caller, by status line. Each one is a fixed sentence
 #: of MEHO, like the messages above.
 _FILE_WRITE_REMEDIATIONS: dict[str, str] = {
@@ -884,6 +948,8 @@ def parse_file_write_output(
     made_backup = backup and _FILE_WRITE_BACKUP_MADE in status
     backup_path = confined_path + _BACKUP_SUFFIX if made_backup else None
     if _FILE_WRITE_VALIDATE_FAILED in status:
+        if _FILE_WRITE_CHECK_TIMED_OUT in status:
+            raise LinuxWriteOwnMessageError(_FILE_WRITE_CHECK_TIMED_OUT_SENTENCE)
         return {
             "written": False,
             "path": confined_path,
@@ -1268,6 +1334,52 @@ def build_script_run_wrapper(
     return "\n".join(lines) + "\n"
 
 
+#: What ``linux.script.run`` puts in its output in place of a ``secret_env``
+#: value that the script printed.
+SECRET_ENV_HIDDEN: Final[str] = "[REDACTED:secret_env]"
+
+
+def hide_secret_env_values(text: str, values: Iterable[str]) -> str:
+    """Return *text* with each of the ``secret_env`` *values* replaced.
+
+    A value with line breaks is hidden whole and line by line, so a key
+    printed one line at a time is hidden too. Longer values go first, so a
+    value that holds a shorter one is hidden whole. All values are replaced
+    in one pass, so a value that is part of the replacement text never
+    changes a replacement made before. An empty or blank value or line is
+    skipped. A value the script changed (for example, as base64) stays.
+    """
+    parts: set[str] = set()
+    for value in values:
+        parts.add(value)
+        parts.update(line.rstrip("\r") for line in value.splitlines())
+    ordered = sorted((p for p in parts if p.strip()), key=len, reverse=True)
+    if not ordered:
+        return text
+    pattern = re.compile("|".join(re.escape(p) for p in ordered))
+    return pattern.sub(lambda _match: SECRET_ENV_HIDDEN, text)
+
+
+def _script_run_output(proc: Any, secrets: Iterable[str]) -> tuple[list[str], str]:
+    """Return the stdout lines and the capped stderr of a run, secrets hidden.
+
+    A script can print a ``secret_env`` value. Each one is hidden here,
+    before the result goes to the caller and to the audit row. Stderr is cut
+    to its cap after this, so a value at the cap is never cut in two first.
+    Output that is not text is refused: an empty answer would look like a
+    clean run.
+    """
+    raw_stdout = getattr(proc, "stdout", None)
+    raw_stderr = getattr(proc, "stderr", None)
+    if not isinstance(raw_stdout, str) or not isinstance(raw_stderr, str):
+        raise LinuxWriteOwnMessageError(
+            "the host's answer to the script run is not text, so the result is unknown"
+        )
+    secrets = list(secrets)
+    stdout_lines = hide_secret_env_values(raw_stdout, secrets).splitlines()
+    return stdout_lines, hide_secret_env_values(raw_stderr, secrets)[:_STDERR_CAP]
+
+
 async def linux_script_run(
     connector: LinuxSshConnector,
     target: Target,
@@ -1289,7 +1401,9 @@ async def linux_script_run(
     -- under the dispatching operator, and injected as an env var alongside
     ``env``. Only the mapping (never a resolved value) is persisted on the
     approval row / audit params, so a script can receive a credential without a
-    bare secret ever landing on the durable park.
+    bare secret ever landing on the durable park. A resolved value the script
+    prints is hidden in ``stdout`` and ``stderr`` (:func:`hide_secret_env_values`),
+    so it reaches neither the caller nor the audit row.
     """
     script = params["script"]
     if not isinstance(script, str):
@@ -1302,6 +1416,8 @@ async def linux_script_run(
     arguments = params.get("arguments")
     if arguments is not None and not isinstance(arguments, str):
         raise LinuxWriteSafetyError("arguments, when set, must be a string")
+    if arguments is not None and "\x00" in arguments:
+        raise LinuxWriteSafetyError(_nul_byte_message("arguments"))
     working_directory = params.get("working_directory")
     if working_directory is not None:
         working_directory = _validate_abspath(working_directory, "working_directory")
@@ -1353,11 +1469,11 @@ async def linux_script_run(
             stdin=wrapper,
         )
 
-    stdout_lines = _stdout(proc).splitlines()
+    stdout_lines, stderr = _script_run_output(proc, resolved_secret_env.values())
     return {
         "stdout": stdout_lines,
         "total": len(stdout_lines),
-        "stderr": _stderr(proc),
+        "stderr": stderr,
         "exit_code": getattr(proc, "exit_status", None),
         "interpreter": interpreter,
         "used_sudo": use_sudo,
@@ -1577,14 +1693,16 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     The script body is the change the approver decides on, so the preview
     shows it with its SHA-256 and the optional check against a reviewed copy
     (:func:`~meho_backplane.connectors.linux.script_preview.script_preview_fields`).
-    Next to it: the target, the interpreter, the argument byte size, the
-    env-var names, each ``env`` name with its value (``env``, sorted by name,
+    Next to it: the target, the interpreter, the arguments as the words the
+    interpreter gets, each quoted for the shell
+    (:func:`~meho_backplane.connectors.linux.script_preview.argument_preview_fields`),
+    the env-var names, each ``env`` name with its value (``env``, sorted by name,
     each value as the handler exports it) and the line :data:`ENV_NOTE`, the
     ``secret_env`` reference mapping (non-secret ``ENV -> path#field`` Vault
-    pointers), the working directory, the sudo intent, and the timeout --
-    never the argument values. An ``env`` value can change which code the
-    script runs (``TAR_OPTIONS``, ``GIT_SSH_COMMAND``), so the approver reads
-    every one; the params hash binds them to the approved run.
+    pointers), the working directory, the sudo intent, and the timeout. An
+    ``env`` value can change which code the script runs (``TAR_OPTIONS``,
+    ``GIT_SSH_COMMAND``), so the approver reads every one; the params hash
+    binds them to the approved run.
     Declines (``None``) on malformed params.
     """
     script = ctx.params.get("script")
@@ -1599,7 +1717,7 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
     }
     arguments = ctx.params.get("arguments")
     if isinstance(arguments, str) and arguments:
-        preview["argument_bytes"] = len(arguments.encode("utf-8"))
+        preview.update(await asyncio.to_thread(argument_preview_fields, arguments))
     env = ctx.params.get("env")
     if isinstance(env, dict) and env:
         preview["env_var_names"] = sorted(str(name) for name in env)
@@ -1638,12 +1756,17 @@ _SEND_IN_SECRET_ENV: Final[str] = (
 
 
 def _refuse_nul_byte(params: dict[str, Any]) -> str | None:
-    """Refuse an ``env`` value or a ``secret_env`` reference with a NUL byte.
+    """Refuse ``arguments``, an ``env`` value or a ``secret_env`` reference with a NUL byte.
 
-    A value passed to a script cannot hold a NUL byte: bash would cut it.
-    A ``secret_env`` value is read from Vault only when the approved run
-    starts, so :func:`_resolve_secret_env` checks it then.
+    A value passed to a script cannot hold a NUL byte: bash would drop it,
+    so the script would get other words than the approver read
+    (``--pass\\x00word`` runs as ``--password``). A ``secret_env`` value is
+    read from Vault only when the approved run starts, so
+    :func:`_resolve_secret_env` checks it then.
     """
+    arguments = params.get("arguments")
+    if isinstance(arguments, str) and "\x00" in arguments:
+        return _nul_byte_message("arguments")
     for key in ("env", "secret_env"):
         mapping = params.get(key)
         if not isinstance(mapping, dict):
@@ -1656,7 +1779,31 @@ def _refuse_nul_byte(params: dict[str, Any]) -> str | None:
 
 async def _refuse_before_wait(ctx: PreviewContext) -> str | None:
     """The check of ``linux.script.run`` before the call waits for approval."""
-    return _refuse_nul_byte(ctx.params) or await _refuse_secret_in_env(ctx)
+    return (
+        _refuse_nul_byte(ctx.params)
+        or await _refuse_secret_in_env(ctx)
+        or await _refuse_secret_in_arguments(ctx)
+    )
+
+
+async def _refuse_secret_in_arguments(ctx: PreviewContext) -> str | None:
+    """Refuse a ``linux.script.run`` call with a secret in ``arguments``, before it waits.
+
+    The approval card shows every argument word, so a secret must not be
+    there. The rules are the ones of the script text (a secret flag value,
+    a password in a URL, a token with a known shape). The answer never
+    repeats the value.
+    """
+    arguments = ctx.params.get("arguments")
+    if isinstance(arguments, str) and await asyncio.to_thread(
+        arguments_have_secret_shape, arguments
+    ):
+        return (
+            "The arguments hold a value that looks like a secret. Send it in "
+            "secret_env, as a Vault path and field, and read it in the script: "
+            "the approver sees every argument."
+        )
+    return None
 
 
 async def _refuse_secret_in_env(ctx: PreviewContext) -> str | None:
@@ -1685,7 +1832,7 @@ def _person_only_keys_shown_to_agents() -> bool:
 
 
 def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
-    """Params check of ``linux.script.run``: refuse a script over the size limit.
+    """Params check of ``linux.script.run``: refuse a script or arguments over the size limit.
 
     A script that is not valid UTF-8 (it holds a lone surrogate) is refused
     too, with a plain sentence, since it has no size in bytes and cannot run.
@@ -1695,11 +1842,14 @@ def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
     When ``maxLength`` fails too, this plain sentence replaces its error
     (``params_errors``).
     """
+    from meho_backplane.operations._validate import params_problem
+
+    arguments_problem = _check_arguments_size(params.get("arguments"))
+    if arguments_problem is not None:
+        return arguments_problem
     script = params.get("script")
     if not isinstance(script, str):
         return None
-    from meho_backplane.operations._validate import params_problem
-
     try:
         size = len(script.encode("utf-8"))
     except UnicodeEncodeError:
@@ -1715,6 +1865,35 @@ def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
         "script",
         f"a script of at most {SCRIPT_MAX_BYTES:,} bytes",
         script_too_large_message(size),
+    )
+
+
+def _check_arguments_size(arguments: Any) -> dict[str, Any] | None:
+    """Refuse ``arguments`` that are not valid UTF-8 or over :data:`ARGUMENTS_MAX_BYTES`.
+
+    The approval card shows every argument word, so the arguments must fit
+    on one page and have a UTF-8 form.
+    """
+    if not isinstance(arguments, str):
+        return None
+    from meho_backplane.operations._validate import params_problem
+
+    try:
+        size = len(arguments.encode("utf-8"))
+    except UnicodeEncodeError:
+        return params_problem(
+            "arguments",
+            "arguments that are valid UTF-8 text",
+            "The arguments are not valid UTF-8 text. Send them as UTF-8 text.",
+        )
+    if size <= ARGUMENTS_MAX_BYTES:
+        return None
+    return params_problem(
+        "arguments",
+        f"arguments of at most {ARGUMENTS_MAX_BYTES:,} bytes",
+        f"The arguments are {size:,} bytes. MEHO accepts at most "
+        f"{ARGUMENTS_MAX_BYTES:,} bytes, so the approver can read every word. "
+        "Put long input in the script or in a file on the host.",
     )
 
 
@@ -1760,12 +1939,16 @@ _FILE_WRITE_OP = LinuxOp(
         "a path outside every root, or one using traversal, is rejected before "
         "any SSH command runs. A path that is a link, a folder or another thing "
         "that is not a regular file is refused, and nothing changes. One "
-        "linux.file.write runs per host at a time: a second one is refused while "
-        "one runs, and nothing changes. Flow: back up the existing file (unless "
+        "linux.file.write runs per host at a time: a second one waits up to 5 "
+        "seconds for the lock and is refused if the lock is still held then, and "
+        "nothing changes. Flow: back up the existing file (unless "
         "backup=false), write the new content atomically (umask 077, temp + "
         "rename) as root, then -- if validate_command is set -- run it and put "
         "the old content back when it fails, also with backup=false, so a bad "
         "config never stays live. "
+        f"A validate_command that does not end within {_FILE_WRITE_CHECK_LIMIT_S} seconds "
+        "is stopped with the processes it started, the write is undone, and the call "
+        "ends in an error. "
         "An existing file keeps its mode and owner (for example 0644 root:root "
         "stays 0644 root:root); a new file is created 0600, owned by root. "
         "Root runs need sudo_password (or password) in the target's Vault secret. "
@@ -1776,9 +1959,9 @@ _FILE_WRITE_OP = LinuxOp(
         "rollback. A backup that cannot be made before the write is an error "
         "and the file is not changed. When the saved copy cannot be put in its "
         "place after a passed check, the new content stays and the call is an "
-        "error that says where the old content is. "
-        "When validate fails and the old content cannot be put back, the call "
-        "is an error that says where the old content is. The content is never "
+        "error. When validate fails and the old content cannot be put back, the "
+        "call is an error. Such an error names the saved copy of the old content "
+        "if it is still there, and says so when it is gone. The content is never "
         "echoed."
     ),
     parameter_schema={

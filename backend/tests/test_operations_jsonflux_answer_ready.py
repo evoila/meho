@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Answer-ready reduced replies, behind the ``JSONFLUX_ANSWER_READY`` setting.
+"""Answer-ready reduced replies.
 
-With the setting on, a reduced reply also carries ``items`` (every row in 1
-to 3 short columns, when it fits) and ``counts`` (values per column with few
-values), and the handle carries one read-more line instead of two long
-texts. With the setting off (the default) nothing changes. These tests use
-the real result store over an in-memory Valkey double.
+A reduced reply also carries ``items`` (every row in 1 to 3 short columns,
+when it fits) and ``counts`` (values per column with few values), and the
+handle carries one read-more line instead of two long texts. A leftover
+``JSONFLUX_ANSWER_READY=false`` changes nothing. These tests use the real
+result store over an in-memory Valkey double.
 """
 
 from __future__ import annotations
@@ -82,11 +82,10 @@ def _vms(count: int) -> list[dict[str, Any]]:
     ]
 
 
-def _reducer(*, answer_ready: bool | None = True, max_spill_rows: int = 10_000) -> JsonFluxReducer:
+def _reducer(*, max_spill_rows: int = 10_000) -> JsonFluxReducer:
     return JsonFluxReducer(
         store=ResultHandleStore(_Valkey()),  # type: ignore[arg-type]
         max_spill_rows=max_spill_rows,
-        answer_ready=answer_ready,
     )
 
 
@@ -95,41 +94,19 @@ def _reducer(*, answer_ready: bool | None = True, max_spill_rows: int = 10_000) 
 # ---------------------------------------------------------------------------
 
 
-def test_setting_is_off_by_default() -> None:
-    assert get_settings().jsonflux_answer_ready is False
-
-
-def test_setting_reads_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JSONFLUX_ANSWER_READY", "true")
+async def test_the_old_switch_set_off_changes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("JSONFLUX_ANSWER_READY", "false")
     get_settings.cache_clear()
-    assert get_settings().jsonflux_answer_ready is True
-
-
-async def test_off_by_default_keeps_todays_reply() -> None:
-    summary, handle = await _reducer(answer_ready=None).reduce(
-        {"value": _vms(69)}, None, _context()
-    )
+    summary, handle = await _reducer().reduce({"value": _vms(20)}, None, _context())
     assert handle is not None
-    assert "items" not in summary
-    assert "counts" not in summary
-    assert summary["sample_rows_returned"] == 5
-    assert handle.sample_rows is not None and len(handle.sample_rows) == 5
-    assert handle.fetch_more is not None
-    assert "offset" in handle.fetch_more.drill_in.rationale
-    assert handle.fetch_more.native_pagination.rationale is not None
-
-
-async def test_setting_on_turns_it_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JSONFLUX_ANSWER_READY", "true")
-    get_settings.cache_clear()
-    summary, _handle = await _reducer(answer_ready=None).reduce(
-        {"value": _vms(20)}, None, _context()
-    )
     assert "items" in summary
+    assert "counts" in summary
+    assert handle.fetch_more is not None
+    assert "in items" in handle.fetch_more.drill_in.rationale
 
 
 # ---------------------------------------------------------------------------
-# The reply with the switch on
+# The reply
 # ---------------------------------------------------------------------------
 
 
@@ -291,7 +268,6 @@ async def test_admission_limited_rows_get_no_table() -> None:
 
     reducer = JsonFluxReducer(
         store=ResultHandleStore(_Valkey()),  # type: ignore[arg-type]
-        answer_ready=True,
         admission_guard=AdmissionGuard(max_decoded_bytes=10, max_depth=64, max_nodes=10),
     )
     summary, handle = await reducer.reduce({"value": _vms(20)}, None, _context())
@@ -454,16 +430,3 @@ async def test_call_operation_cut_for_size_does_not_mention_the_table() -> None:
     assert "counts cover" not in rationale
     assert f"handle_id={handle.handle_id}" in rationale
     assert rationale.endswith("The vendor may hold more rows than this call returned.")
-
-
-async def test_call_operation_cut_for_size_keeps_the_handle_text_with_the_switch_off() -> None:
-    summary, handle = await _reducer(answer_ready=False).reduce(
-        {"value": _vms(20)}, None, _context()
-    )
-    assert handle is not None
-    whole = _operation_result({**summary, "padding": "x" * 5000}, handle)
-
-    cut = bound_complete_response(whole, measure_call_operation_bytes(whole) - 1)
-
-    assert cut.delivery == "partial"
-    assert cut.handle == handle

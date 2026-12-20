@@ -739,6 +739,17 @@ dispatcher:
   While it runs: `status="pending"` or `"running"`, with
   `extras.started_at` and `duration_ms` counted from the start. When it is
   done: the stored `OperationResult` of the call, with `extras.run_id` added.
+  When the background call waited for approval (`status="awaiting_approval"`),
+  checking `run_id` reads the caller's own approval request on the same
+  ownership, tenant, profile, connector-list, `reveal_secret`, and audit-row
+  path as `approval_request_id` (#7673): while it still waits, `status` is
+  `awaiting_approval` and `extras.run_status` is `awaiting_approval` (never
+  `succeeded`); after a person approves and MEHO runs it, checking `run_id`
+  returns the approved run's redacted result or `result_query` handle with
+  `extras.result_state` and `extras.run_status` (`succeeded`, `failed`, or
+  `uncertain`); if the request was rejected, expired, or withdrawn, checking
+  `run_id` returns `status="denied"` with `extras.run_status="denied"` and
+  the plain-word reason.
   The answer is checked against the wire limit again after the run details
   are added, like a normal call: a result that no longer fits keeps
   `status="ok"` and its `audit_id` and gets `delivery="partial"` or
@@ -1528,6 +1539,13 @@ What such a profile does (`mcp/profiles.py`):
 - `list_targets` shows only the targets whose connector is in the
   profile, with and without a `connector_id` argument. Such a page can
   hold fewer targets than `limit` and still have a `next_cursor`.
+- `query_topology` refuses every `kind` with `reason:
+  topology_outside_connector_limit`
+  (`_refuse_when_connectors_are_limited` in `mcp/tools/topology.py`): the
+  graph links objects of every connector, and its nodes, names and edges
+  cannot be kept to the profile. A hosted agent run with a `connectors`
+  list gets the same refusal, and `preview_operation` leaves out its
+  topology note for both.
 - A request that waits for approval records the profile of the session
   that asked. The run after the approval looks at its target with that
   profile, whoever runs it. A target that is outside the profile by then

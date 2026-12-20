@@ -100,7 +100,6 @@ def _gcloud() -> tuple[Any, str, Any]:
 
 _CONNECTORS: dict[str, Callable[[], tuple[Any, str, Any]]] = {
     "profiled": _profiled,
-    "harbor": _harbor,
     "hetzner_robot": _hetzner_robot,
     "gcloud": _gcloud,
 }
@@ -146,6 +145,25 @@ async def test_probe_reason_of_another_error_keeps_its_text(kind: str) -> None:
 
     assert result.ok is False
     assert result.reason == "ConnectError: connection refused"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", sorted(_ERRORS))
+async def test_harbor_probe_reason_omits_error_text_and_urls(case: str) -> None:
+    error, values, _expected = _ERRORS[case]()
+    connector, read, target = _harbor()
+
+    async def _fail(*_args: Any, **_kwargs: Any) -> Any:
+        raise error
+
+    setattr(connector, read, _fail)
+    result = await connector.probe(target)
+
+    assert result.ok is False
+    reason = result.reason or ""
+    assert reason == f"HTTPStatusError: HTTP {error.response.status_code}"
+    for value in values:
+        assert value not in reason
 
 
 def test_error_text_of_an_error_with_no_answer_is_its_own_text() -> None:

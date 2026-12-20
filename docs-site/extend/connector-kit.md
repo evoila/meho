@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.19**.
+The kit version this page describes: **1.21**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -110,6 +110,7 @@ part that starts with an underscore is private by its name too.
 | Secrets | `strip_credential_value` | Clean a secret value, for example remove a new line at the end. |
 | Secrets | `is_acceptable_auth_model` | Check that the target uses the shared service account login. |
 | Secrets | `target_cache_key` | A cache key for one target that keeps tenants apart. |
+| Secrets | `BaseTokenCache` | Keep one login token per target. Each caller reads the secret as themselves before they get it, again after 15 minutes. A check that runs without a person always logs in on its own. Needs kit 1.21 or higher. |
 | Approvals | `PreviewContext` | What a preview gets: the target, the caller, the inputs and the connector. |
 | Approvals | `PreviewBuilder` | The type of a preview: it shows a person what a change will do, while the change waits for approval. |
 | Approvals | `register_preview_builder` | Register a preview for one operation. |
@@ -126,6 +127,7 @@ part that starts with an underscore is private by its name too.
 | Requests | `InsecureTransportError` | The refusal of `require_authenticated_tls`: the target would send its secret in plain text or without a certificate check. Let it pass. Needs kit 1.19 or higher. |
 | Requests | `login_request` | Name the requests sent inside it as a login, so they follow a redirect on the same address. See "Logins and redirects" below. Needs kit 1.13 or higher. |
 | Requests | `send_login_request` | Send one login request for a target through the client of `HttpConnector`, named as a login. See "Logins and redirects" below. Needs kit 1.13 or higher. |
+| Requests | `follow_no_redirect` | Give back a redirect answer to the requests sent inside, unfollowed. See "Logins and redirects" below. Needs kit 1.20 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
 Inside seven classes, the kit also promises some parts:
@@ -228,8 +230,10 @@ operations you register, not `execute`.
   entries with
   `kit.TargetField`, `kit.CredentialWay` and `kit.CredentialField`
   (kit 1.6 or higher).
-- **Caches.** Key a cache you keep across calls, for example a login
-  token, with `kit.target_cache_key(target)`.
+- **Caches.** Keep a login token in a `kit.BaseTokenCache` (kit 1.21 or
+  higher): `await cache.get(target, operator, read_secret=..., login=...)`.
+  Key any other cache you keep across calls with
+  `kit.target_cache_key(target)`.
 - **Clients your package builds.** Every client your package builds itself
   checks the caller's block before each request. See
   [A client your package builds](#a-client-your-package-builds).
@@ -285,6 +289,19 @@ of a read, so a login that is not named still follows a redirect on the
 same address. With it, such a login gets the change rule and can end on a
 redirect. A package that uses `kit.login_request` needs kit 1.13 or
 higher: `meho-connector-kit>=1.13,<2`.
+
+A read that sends a query to keep secret fields out of the answer (for
+example a field list) must not follow a redirect: a device that redirects
+to the same path without the query would then send those fields. Send such
+a read inside `with kit.follow_no_redirect():`, or pass
+`follow_redirects=False` on that call of the client of `HttpConnector`.
+Both run the same rule: MEHO sends exactly one request and gives back the
+redirect answer unfollowed, without its body. Check the answer before you
+read it. A login inside the block still follows a redirect on the same
+address. `follow_redirects=True` on a call changes nothing. Add a test that
+fails when such a read follows a redirect. A package that uses
+`kit.follow_no_redirect` needs kit 1.20 or higher:
+`meho-connector-kit>=1.20,<2`.
 
 The steps, with code, are in
 [connector-packages.md, "Writing the connector"](https://github.com/evoila/meho/blob/main/docs/codebase/connector-packages.md#writing-the-connector).

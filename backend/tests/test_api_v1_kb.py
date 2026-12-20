@@ -75,11 +75,12 @@ from meho_backplane.kb.schemas import (
     KbSharedNotAllowedError,
     KbSharedSlugError,
 )
-from meho_backplane.kb.service import KbIngestRootError
+from meho_backplane.kb.service import KbIngestRootError, KbService
 from meho_backplane.lesson_header import LessonHeaderError
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.settings import get_settings
 
+from ._kb_embedding_stub import fake_embedding_service
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
 from ._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
@@ -601,23 +602,38 @@ def test_show_unknown_slug_returns_404(client: TestClient) -> None:
     assert response.json()["detail"] == "slug_not_found"
 
 
-def test_show_cross_tenant_returns_404(client: TestClient) -> None:
-    """Cross-tenant probe behaves identically to unknown-slug (404 not 403)."""
+@pytest.mark.asyncio
+async def test_show_cross_tenant_returns_404(client: TestClient) -> None:
+    """Another tenant's real entry gives 404, the same answer as an unknown slug.
+
+    No ``get_entry`` stand-in: the entry is stored for tenant A, A reads
+    it back, and tenant B asks for the same slug through the real tenant
+    filter.
+    """
     tenant_a = uuid.uuid4()
-    key, token = _operator_token(tenant_id=tenant_a)
-    # The substrate returns None for cross-tenant probes since the WHERE
-    # filter pins tenant_id. Same shape as unknown slug.
-    fake_get = AsyncMock(return_value=None)
-    with (
-        respx.mock as mock_router,
-        patch("meho_backplane.api.v1.kb.KbService.get_entry", fake_get),
+    tenant_b = uuid.uuid4()
+    key = _make_rsa_keypair("kid-operator")
+    token_a = _mint_token(
+        key, sub="op-a", tenant_role=TenantRole.OPERATOR.value, tenant_id=str(tenant_a)
+    )
+    token_b = _mint_token(
+        key, sub="op-b", tenant_role=TenantRole.OPERATOR.value, tenant_id=str(tenant_b)
+    )
+    with patch(
+        "meho_backplane.retrieval.indexer.get_embedding_service",
+        return_value=fake_embedding_service(),
     ):
+        await KbService().create_entry(tenant_a, "tenant-a-only", "body of tenant A")
+
+    with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.get(
-            "/api/v1/kb/other-tenant-slug",
-            headers=_authed(token),
-        )
-    assert response.status_code == 404
+        own = client.get("/api/v1/kb/tenant-a-only", headers=_authed(token_a))
+        other = client.get("/api/v1/kb/tenant-a-only", headers=_authed(token_b))
+
+    assert own.status_code == 200
+    assert own.json()["body"] == "body of tenant A"
+    assert other.status_code == 404
+    assert other.json()["detail"] == "slug_not_found"
 
 
 # ---------------------------------------------------------------------------

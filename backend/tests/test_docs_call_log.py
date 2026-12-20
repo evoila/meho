@@ -72,8 +72,8 @@ from meho_backplane.settings import get_settings
 _CORPUS_SEAM = "meho_backplane.docs_search.backends.corpus_http.search_corpus"
 #: The corpus-http backend's answer transport seam (#3911).
 _ASK_SEAM = "meho_backplane.docs_search.backends.corpus_http.ask_corpus"
-_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_anthropic_ingest_llm_client"
-_BUILD_SYNTH_CLIENT = "meho_backplane.docs_search.synthesis.build_anthropic_ingest_llm_client"
+_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_docs_answer_llm_client"
+_BUILD_SYNTH_CLIENT = "meho_backplane.docs_search.synthesis.build_docs_answer_llm_client"
 #: A collection opted in to its backend's answer endpoint.
 _UPSTREAM_BACKEND: dict[str, Any] = {
     "type": "corpus-http",

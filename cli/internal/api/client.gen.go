@@ -12523,7 +12523,9 @@ type Target struct {
 	PreferredImplId *string               `json:"preferred_impl_id"`
 	Product         string                `json:"product"`
 	SecretFieldMap  *map[string]string    `json:"secret_field_map,omitempty"`
-	SecretRef       *string               `json:"secret_ref"`
+
+	// SecretRef Credential store path for the target's secret. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	SecretRef *string `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12708,7 +12710,9 @@ type TargetSummary struct {
 	PreferredImplId *string                      `json:"preferred_impl_id"`
 	Product         string                       `json:"product"`
 	SecretFieldMap  *map[string]string           `json:"secret_field_map,omitempty"`
-	SecretRef       *string                      `json:"secret_ref"`
+
+	// SecretRef Credential store path for the target's secret. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	SecretRef *string `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`
@@ -12821,7 +12825,9 @@ type TargetWriteResult struct {
 	PreferredImplId *string                          `json:"preferred_impl_id"`
 	Product         string                           `json:"product"`
 	SecretFieldMap  *map[string]string               `json:"secret_field_map,omitempty"`
-	SecretRef       *string                          `json:"secret_ref"`
+
+	// SecretRef Credential store path for the target's secret. Shown to people; omitted (null) for agent callers (agent tokens and hosted agent runs).
+	SecretRef *string `json:"secret_ref"`
 
 	// SecretRefDerived True when secret_ref is the path MEHO builds from the target name (tenants/<tenant_id>/<name>), as it does for a target added without a secret_ref.
 	SecretRefDerived *bool              `json:"secret_ref_derived,omitempty"`

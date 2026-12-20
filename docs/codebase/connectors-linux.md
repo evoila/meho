@@ -313,7 +313,9 @@ allow-list**: `LINUX_READ_ROOTS` plus `/srv`, `/mnt`, `/media`, `/data`,
 `LINUX_DIR_LIST_ROOTS` environment variable of the backplane (separated by
 `:`; `/` is refused and a wrong entry raises an error). The key and
 password deny list of `file.read` applies too. Overlap with the host
-readiness reads: `linux.fs.usage` is the one `df` read.
+readiness reads: `linux.fs.usage` is the one `df` read. A path outside the
+list is refused the same way as a `file.read` path outside its roots
+(`path_not_allowed`, see Path confinement).
 
 ### Password expiry of a local user (`linux.user.password_status`)
 
@@ -513,7 +515,12 @@ The check runs twice:
    (`LinuxFileReadError`, with the host's error line). `log.tail` gives
    no rows for a file that cannot be opened.
 
-Every refusal raises `PathConfinementError`. A root that is itself a
+Every refusal raises `PathConfinementError`. A path outside every root
+raises its subclass `PathOutsideFoldersError` before any command runs: the
+answer is `status: error` with `error_code: path_not_allowed`, a message
+that names the allowed folders, and the same folders in
+`extras.allowed_folders`. Its audit row records status 400, not 500, so it
+reads as a refusal of the call and not as a fault of MEHO. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
 too, because the real path is outside the list. `file.read` caps content
 itself (`head -c`, default 64 KiB, hard cap 1 MiB) with a `truncated`
@@ -596,7 +603,11 @@ A key that MEHO cannot read as a plain parameter name waits too.
 `declare_credential_check`). The key check that runs before any command
 (`validate_sysctl_key` in `connectors/linux/ops_host.py`) also refuses, with
 a message, a key that `sysctl` would not read as a parameter name, on both
-`sysctl.read` and `sysctl.write`. The published key schema of the two
+`sysctl.read` and `sysctl.write`: a key that starts with `-`, and a key with
+an empty part when split at `.` and `/` (a `..` step, a repeated separator,
+a separator at the start or end). `sysctl` turns the key into a path under
+`/proc/sys`, so `../../etc/shadow` would read or write a file outside it.
+The published key schema of the two
 operations stays the same. A plain tuning key with a number keeps the
 rules of the op: a standing grant still covers it. The approval card shows
 the key and the value (the generic params echo).
@@ -607,6 +618,10 @@ first-boot script can be re-run (or a multi-step fix applied) *through* the
 backplane rather than around it. It returns `stdout` as a list of lines so
 a large output spills to a `result_query` handle through the JSONFlux
 reducer rather than flooding agent context; `stderr` is capped inline.
+When an agent starts `linux.script.run` over MCP with `async: true` and a
+person approves it, polling `call_operation` again with the same `run_id`
+returns the approved run's redacted output or `result_query` handle without
+running the script a second time (see [mcp.md](mcp.md#long-calls-call_operation-async-mode-3695)).
 
 `script.run` sends a fixed command over SSH, and that command holds no
 value. Without sudo it is always `bash -s`; with sudo it is the fixed
@@ -615,6 +630,21 @@ with and without sudo: the script, every `env` and `secret_env` value, and
 the `arguments`. The interpreter gets the `arguments` as its own arguments.
 The host's process list shows `bash -s` for a call without sudo, and a
 script that reads stdin gets end-of-file.
+
+A script can print a `secret_env` value, on purpose or by mistake (`set -x`,
+a tool that prints its config). The handler hides each value it read from
+Vault in `stdout` and `stderr` before it returns
+(`hide_secret_env_values`, in `ops_write.py`): every exact copy becomes
+`[REDACTED:secret_env]`. A value with line breaks is hidden whole and line
+by line. All values are replaced in one pass, so a value that is part of
+`[REDACTED:secret_env]` never breaks a replacement made before it. Stderr is
+hidden first and cut to its cap after, so a value at the cap is never cut in
+two. If `stdout` or `stderr` is not text, the run ends in an error: an empty
+answer would look like a clean run. The dispatcher writes the audit row from this
+answer, so the caller, the audit row (`payload` and `raw_payload`) and the
+logs never get the value. Not hidden: an `env` value (the approver sees it),
+a value the script changed (for example, as base64), and what the script
+writes to a file on the host.
 
 ### Firewall changes with a timed way back
 
@@ -716,6 +746,11 @@ without a `validate_command`.
   and the file is not changed.
 - The `validate_command` does not get the lock. A process that it leaves
   running does not hold it.
+- The `validate_command` may run 40 seconds. Then the script stops it and
+  the processes it started (a normal stop signal, and a hard one 5 seconds
+  later), undoes the write, and the call ends in an error with a fixed
+  sentence (so callers and the audit log record an error). The script needs
+  no `timeout` tool for this.
 - MEHO keeps its own `linux.file.write` calls apart.
 
 **The real folder of the file.** Right after the script has the lock, it
@@ -736,6 +771,8 @@ changed or removed.
   refused with a fixed sentence, also when a link inside a write root points
   there. Nothing is changed. The check of the path text in MEHO, before any
   SSH command, stays as it is.
+- A path under a write root that is not there on the host is refused with
+  its own fixed sentence. Nothing is changed.
 - A path that leads to the lock file, or to a file in the folder of the lock
   file, is refused with a fixed sentence. Nothing is changed, and the lock
   file stays the same file.
@@ -867,12 +904,12 @@ differently, by design:
   reviewer preview is instead a **bespoke park-time `proposed_effect`**
   (`register_preview_builder`, fail-soft). For `file.write` it echoes only
   shape — path + content byte size + backup path + validate command, never
-  the `content`. For `script.run` it shows interpreter + argument byte size +
+  the `content`. For `script.run` it shows interpreter + the argument words +
   each `env` name **with its value** + the `secret_env` **reference mapping**
   (`ENV → <vault-path>#<field>`, the non-secret Vault pointers) + working
   directory + sudo intent + timeout, and **the script itself** (see "What the
-  approver of `script.run` reads" below) — never the argument values /
-  resolved `secret_env` values.
+  approver of `script.run` reads" below) — never the resolved `secret_env`
+  values.
 - `linux.sysctl.write` and `linux.firewall.load` carry no secret, so they
   register **no** bespoke builder and stay previewable via
   `preview_operation` on the generic params-echo default. For
@@ -886,7 +923,7 @@ the approver reads it. `linux/script_preview.py` builds these preview fields:
 
 | Field | What it holds |
 |---|---|
-| `script` | The script text. Values that look like secrets are replaced by a marker, in two passes. First the shell-aware command-line hider that the `k8s.job.create` preview uses (`redaction/command_line.py`, `hide_shell_script`): the value of a `NAME=VALUE` whose name holds a secret word (`PGPASSWORD=...`, `export AWS_SECRET_ACCESS_KEY=...`), the value after a secret flag (`--password x`), the password in `curl -u user:password` and in a URL, tokens with a known vendor prefix. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also with the value glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are. This list is narrower than the `k8s.job.create` rule, where `-p` is a secret flag after any program. A password glued to `-u` (`curl -uuser:password`) is hidden in a script too. A new line ends a command, but a line continuation (a `\` at the end of a line) does not: the value of a flag may be on the next line. Then the packaged default redaction policy (`docs/codebase/redaction.md`): a bearer token, a JWT, a private key block, a quoted `"password": "..."` pair. Any change counts as hidden. The hidden text is cut into pages of 64 KiB, so a secret that crosses a page border is still hidden; the preview holds page 1. |
+| `script` | The script text. Values that look like secrets are replaced by a marker, in two passes. First the shell-aware command-line hider that the `k8s.job.create` preview uses (`redaction/command_line.py`, `hide_shell_script`): the value of a `NAME=VALUE` whose name holds a secret word (`PGPASSWORD=...`, `export AWS_SECRET_ACCESS_KEY=...`), the value after a secret flag (`--password x`), the password in `curl -u user:password` and in a URL, tokens with a known vendor prefix. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also with the value glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are. This list is narrower than the `k8s.job.create` rule, where `-p` is a secret flag after any program. A password glued to `-u` (`curl -uuser:password`) is hidden in a script too. A glued flag in quotes counts the same (`mysql '-pVALUE'`, `curl '-uuser:pa'"'"'ss'`), because the shell passes the same word. A new line ends a command, but a line continuation (a `\` at the end of a line) does not: the value of a flag may be on the next line. Then the packaged default redaction policy (`docs/codebase/redaction.md`): a bearer token, a JWT, a private key block, a quoted `"password": "..."` pair. Any change counts as hidden. The hidden text is cut into pages of 64 KiB, so a secret that crosses a page border is still hidden; the preview holds page 1. |
 | `script_pages` | How many pages the shown text has. |
 | `script_bytes` | The size of the full script in UTF-8 bytes. |
 | `script_sha256` | The SHA-256 of the full script as it runs, to compare with a reviewed copy. Left out when values were hidden: with the rest of the text in view, the hash would let a reader test guesses of the hidden value. |
@@ -908,6 +945,27 @@ Next to the script fields, `ops_write.py` (`_linux_script_run_preview`) adds:
 | `env` | Each `env` name with its value, sorted by name, each value as the handler exports it. An `env` value can change which code the script runs (for example `TAR_OPTIONS` or `GIT_SSH_COMMAND`), so the approver reads every one. Person-only (see below). |
 | `env_note` | One line: the approver sees every env value; put secrets in `secret_env`, not in `env`. Person-only (see below). |
 | `secret_env` | The `ENV → <vault-path>#<field>` references, never a value. |
+| `arguments` | The words the interpreter gets after the script path: `arguments` split at spaces, tabs and line breaks (the wrapper expands `$args` unquoted, and refuses `IFS` as an `env` name), each word quoted for the shell and joined by one space. A word of printable characters gets `shlex.quote`; a word with a control character or an invisible format character (a right-to-left mark) gets bash `$'...'` quoting with that character as an escape (`\x1b`, `\u202e`), so it cannot change how the card looks. `\xNN` is one byte in bash, so a character from 0x80 up is always a `\u` escape. Values that look like secrets are replaced by a marker (the script pass). |
+| `argument_bytes`, `argument_count` | The size of `arguments` in UTF-8 bytes and the number of words. |
+| `arguments_values_hidden` | `true` when a value in the words was replaced. |
+| `arguments_note` | One line when a word holds `*`, `?` or `[`: the host may replace it with matching file names. |
+| `arguments_unavailable` | Set, with no words, when the redaction pass fails. |
+
+The params check (`_check_script_size`) refuses `arguments` over 64 KiB
+(`ARGUMENTS_MAX_BYTES`) or with a lone surrogate (no UTF-8 form), before
+the call can wait, so the card always holds every word. `arguments` with a
+NUL byte are refused before the wait (`_refuse_nul_byte`) and by the run:
+bash drops a NUL byte, so `--pass\x00word` would run as `--password` and
+pass the secret check.
+
+A call whose `arguments` hold a value that looks like a secret is refused
+before it waits for approval (`_refuse_secret_in_arguments`, the same rules
+as the script text), as is an `env` value with a secret shape: the approver
+reads every argument. The check and the card read the words the interpreter
+gets, each quoted for the shell (`arguments_have_secret_shape`): a line
+break between `--password` and its value is a space, and `;` or `|` in a
+word is plain text, not a new command. The agent sent the words, so the
+argument fields are not person-only.
 
 The params hash of the approval request covers `env`, so the approved run
 uses the `env` values on the card: an approval or a run with other values is

@@ -156,7 +156,9 @@ async def test_rest_approves_a_lower_level_as_today(
     ac, key = _client
     request_id = await _park(level)
 
-    response = await _approve(ac, route, request_id, _token(key, sid="s-touch"))
+    response = await _approve(
+        ac, route, request_id, _token(key, auth_time=int(time.time()), sid="s-touch")
+    )
 
     assert response.status_code == 200, response.text
     assert await _status(request_id) == _APPROVED
@@ -174,7 +176,9 @@ async def test_rest_rejects_a_destructive_request_without_a_touch(
     response = await ac.post(
         f"/api/v1/approvals/{request_id}/decide",
         json={"decision": "rejected", "reason": "not now"},
-        headers={"Authorization": f"Bearer {_token(key, sid='s-touch')}"},
+        headers={
+            "Authorization": f"Bearer {_token(key, auth_time=int(time.time()), sid='s-touch')}"
+        },
     )
 
     assert response.status_code == 200, response.text
@@ -195,7 +199,9 @@ async def test_off_and_observe_approve_over_rest_as_today(
     ac, key = _client
     request_id = await _park("destructive")
 
-    response = await _approve(ac, route, request_id, _token(key, sid="s-touch"))
+    response = await _approve(
+        ac, route, request_id, _token(key, auth_time=int(time.time()), sid="s-touch")
+    )
 
     assert response.status_code == 200, response.text
     assert _fake_resume == [request_id]
@@ -210,7 +216,12 @@ async def test_the_approval_sign_in_is_still_asked_first(
     ac, key = _client
     request_id = await _park("destructive")
 
-    response = await _approve(ac, "approve", request_id, _token(key, azp="meho-cli", sid="s-touch"))
+    response = await _approve(
+        ac,
+        "approve",
+        request_id,
+        _token(key, azp="meho-cli", auth_time=int(time.time()), sid="s-touch"),
+    )
 
     assert response.status_code == 401
     assert response.json()["detail"].startswith("approval_sign_in_required: ")

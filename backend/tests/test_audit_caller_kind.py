@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 import uuid
 from typing import Any
 
@@ -149,8 +150,10 @@ class _Tokens:
         if kind in ("agent", "service"):
             claims["client_id"] = client_id or sub
         elif kind is None:
-            # A person's token comes from an interactive sign-in.
+            # A person's token comes from an interactive sign-in: it has the
+            # sign-in time, which makes it a person's token.
             claims["sid"] = "made-up-sign-in-session"
+            claims["auth_time"] = int(time.time())
         return mint_token(
             self.key,
             sub=sub,

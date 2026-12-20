@@ -207,7 +207,11 @@ def _mcp_token(tokens: _Tokens, scopes: list[str] | None) -> str:
         tenant_role=TenantRole.OPERATOR.value,
         audience=f"{_backplane_url()}/mcp",
         scopes=scopes,
-        extra_claims={"azp": "meho-mcp-code", "sid": "made-up-sign-in-session"},
+        extra_claims={
+            "azp": "meho-mcp-code",
+            "sid": "made-up-sign-in-session",
+            "auth_time": int(time.time()),
+        },
     )
 
 
@@ -318,7 +322,11 @@ def test_a_second_tenant_follows_the_same_rule_in_its_own_tenant(
         sub=_PERSON,
         tenant_id=str(_TENANT_B),
         tenant_role=TenantRole.OPERATOR.value,
-        extra_claims={"azp": "meho-cli", "sid": "made-up-sign-in-session"},
+        extra_claims={
+            "azp": "meho-cli",
+            "sid": "made-up-sign-in-session",
+            "auth_time": int(time.time()),
+        },
     )
 
     assert tokens.send("GET", "/api/v1/targets", token_a).status_code == 200

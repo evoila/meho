@@ -44,7 +44,12 @@ def _built_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 #: op id -> level by the rule table.
 _CAN_BE_UNDONE: dict[str, str] = {
     "policy.op_edit": "dangerous",
+    "policy.apply": "dangerous",
+    "targets.update": "dangerous",
     "vault.auth.approle.write": "dangerous",
+    "vault.token.role.write": "dangerous",
+    "vault.identity.entity_alias.write": "dangerous",
+    "bind9.record.remove": "dangerous",
     "azure.tag.update": "dangerous",
     "keycloak.user.update": "dangerous",
     "keycloak.group.update_attributes": "dangerous",
@@ -83,18 +88,12 @@ _CANNOT_BE_UNDONE = (
     "pfsense.filter.rule.delete",
     "phpipam.address.release",
     "linux.sysctl.write",
-    # A change MEHO cannot fully take back: a mark no call takes off, a new
-    # owner of a connection, a deleted stored revision, a new config key, a
-    # new alias or role with no delete, a lost record lifetime, or a new
-    # classification entry that the same operation cannot take off.
-    "targets.update",
+    # A change MEHO cannot fully take back: a new owner of a connection, a
+    # new config key, or a new classification entry that the same operation
+    # cannot take off.
     "topology.annotate",
     "topology.bulk_import",
-    "policy.apply",
-    "vault.token.role.write",
-    "vault.identity.entity_alias.write",
     "keycloak.client_scope.protocol_mapper.update",
-    "bind9.record.remove",
     "policy.classify",
 )
 

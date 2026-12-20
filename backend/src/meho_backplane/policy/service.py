@@ -40,7 +40,7 @@ from importlib.resources import files
 from typing import Any, Final
 
 import yaml
-from sqlalchemy import delete, select
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import PolicyRevision, TenantPolicy
@@ -545,25 +545,6 @@ def _summary(diff: dict[str, Any]) -> dict[str, int]:
     }
 
 
-async def _keep_last_revisions(session: AsyncSession, scope_tenant: uuid.UUID | None) -> None:
-    column = PolicyRevision.tenant_id
-    where = column.is_(None) if scope_tenant is None else column == scope_tenant
-    old_ids = (
-        (
-            await session.execute(
-                select(PolicyRevision.id)
-                .where(where)
-                .order_by(PolicyRevision.ts.desc(), PolicyRevision.id.desc())
-                .offset(KEEP_REVISIONS)
-            )
-        )
-        .scalars()
-        .all()
-    )
-    if old_ids:
-        await session.execute(delete(PolicyRevision).where(PolicyRevision.id.in_(old_ids)))
-
-
 async def apply_policy(
     session: AsyncSession,
     *,
@@ -624,7 +605,6 @@ async def apply_policy(
     )
     session.add(revision)
     await session.flush()
-    await _keep_last_revisions(session, scope_tenant)
     return {
         "scope": scope,
         "applied": True,

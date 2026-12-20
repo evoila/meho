@@ -997,6 +997,7 @@ class Bind9Connector(SshConnector):
                 interrupts_service=op.interrupts_service,
                 credential=op.credential,
                 caller_address=op.caller_address,
+                level_reason=op.level_reason,
                 llm_instructions=op.llm_instructions,
             )
         _log.info(

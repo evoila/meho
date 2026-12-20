@@ -84,6 +84,7 @@ class Bind9Op:
     interrupts_service: bool | None = None
     credential: Credential | None = None
     caller_address: bool | None = None
+    level_reason: str | None = None
 
 
 #: The single T1 canary op. ``bind9.about`` is the operator-facing

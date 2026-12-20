@@ -178,7 +178,6 @@ _UNPINNED: list[ExceptionKey] = [
     ("pfsense-ssh-2.7", "pfsense.openvpn.user.delete"),
     ("pfsense-ssh-2.7", "pfsense.user.disable"),
     ("phpipam-rest-1.x", "phpipam.address.release"),
-    ("policy-registry-1.x", "policy.apply"),
     ("policy-registry-1.x", "policy.classify"),
     ("proxmox-api-8.x", "proxmox.api.write"),
     ("rke2-ssh-1.x", "rke2.node.config.update"),

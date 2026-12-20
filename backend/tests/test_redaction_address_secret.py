@@ -14,6 +14,8 @@ from typing import Any
 
 import pytest
 
+from meho_backplane import op_classes
+from meho_backplane.broadcast.events import HIDDEN_PARAM_MARKER
 from meho_backplane.operations._preview import without_internal_effect_keys
 from meho_backplane.operations.approval_card_inputs import (
     STORED_PREVIEW_DIFFERS,
@@ -400,6 +402,7 @@ def test_what_meho_itself_writes_on_the_card_keeps_its_value() -> None:
         "agent_requester_record": {"sub": looks_like_login},
         "client": {"client_id": looks_like_login},
         "caller_kind": looks_like_login,
+        "starter_caller_kind": looks_like_login,
         "call_facts": {"user_id": looks_like_login},
     }
     card = {
@@ -414,6 +417,21 @@ def test_what_meho_itself_writes_on_the_card_keeps_its_value() -> None:
         "grant": {"user_id": looks_like_login},
         "user": {"id": _M + "@" + a.HOST},
     }
+
+
+def test_the_card_for_the_store_keeps_the_kinds_of_session_of_a_hidden_param_request(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A hidden param whose value holds a kind of session leaves the two kinds as they are."""
+    monkeypatch.setitem(op_classes._HIDDEN_STORED_PARAMS, "example.hidden", ("note", bool, None))
+    params = {"note": "person"}
+    card = {"caller_kind": "service_agent", "starter_caller_kind": "person", "params_echo": params}
+
+    stored, _ = card_for_store(card, op_id="example.hidden", params=params, resume_parent=None)
+
+    assert stored["caller_kind"] == "service_agent"
+    assert stored["starter_caller_kind"] == "person"
+    assert stored["params_echo"] == {"note": HIDDEN_PARAM_MARKER}
 
 
 def test_two_card_keys_that_repeat_two_inputs_stay_two_entries() -> None:

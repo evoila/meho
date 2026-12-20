@@ -257,6 +257,9 @@ _MARKED_TYPES = {
     "UnsafePathSegmentError",
     # connector kit TLS check: fixed sentences; no host, CA pin or other target value.
     "InsecureTransportError",
+    # path allow-list check: fixed sentence naming allowed folders; no caller path value.
+    "ConnectorPathNotAllowedError",
+    "PathOutsideFoldersError",
 }
 
 

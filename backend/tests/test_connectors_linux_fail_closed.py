@@ -211,19 +211,41 @@ async def test_logs_read_pipeline_failure_raises_read_failed_without_partial_log
 
 
 @pytest.mark.parametrize("shell", ["bash", "sh"])
-def test_log_file_pipeline_propagates_upstream_stage_failure(shell: str) -> None:
-    """Upstream failure in tail | tail | awk must fail the compound reader (exit 21)."""
-    cmd = build_log_file_command("/var/log/app.log", 5)
+def test_log_file_pipeline_propagates_upstream_stage_failure(shell: str, tmp_path: Path) -> None:
+    """Every stage of the generated ``build_log_file_command`` pipeline fails closed (exit 21)."""
+    sample = tmp_path / "app.log"
+    sample.write_text("line1\nline2\nline3\n", encoding="utf-8")
+    cmd = build_log_file_command(str(sample), 2)
     assert "[ \"$s\" = '0:0:0:' ]" in cmd
-    # Exercise the exact pipeline status-check structure with a failing first stage.
-    probe = (
-        "{ exec 4>&1; s=$({ { printf 'partial\\n'; exit 1; printf '%s:' $? >&5; } "
-        "| { cat; printf '%s:' $? >&5; } "
-        "| { cat >&4; printf '%s:' $? >&5; }; } 5>&1); exec 4>&-; "
-        "[ \"$s\" = '0:0:0:' ]; } || exit 21"
+
+    # Extract the exact generated reader + exit-21 guard so the test executes
+    # production shell syntax across both Linux and non-/proc dev hosts.
+    reader_part = cmd.split("exit 20; fi; ", 1)[1].split(" } 3<", 1)[0]
+
+    happy = subprocess.run(
+        [shell, "-c", f"{{ {reader_part} }} 3<{sample}"],
+        capture_output=True,
+        text=True,
+        check=False,
     )
-    done = subprocess.run([shell, "-c", probe], capture_output=True, text=True, check=False)
-    assert done.returncode == 21
+    assert happy.returncode == 0
+    assert happy.stdout.splitlines() == ["MEHO_LOG_LINES 1 0", "line1", "line2", "line3"]
+
+    # Inject a failing command at each of the three generated stages in turn.
+    stage_faults = [
+        ("stage1-tail-n", reader_part.replace("tail -n ", "sh -c 'echo partial; exit 1' -- ", 1)),
+        ("stage2-tail-c", reader_part.replace("tail -c ", "sh -c 'echo partial; exit 1' -- ", 1)),
+        ("stage3-awk", reader_part.replace("LC_ALL=C awk ", "sh -c 'exit 1' -- ", 1)),
+    ]
+    for label, faulty in stage_faults:
+        assert faulty != reader_part, label
+        done = subprocess.run(
+            [shell, "-c", f"{{ {faulty} }} 3<{sample}"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        assert done.returncode == 21, (shell, label, done.returncode, done.stdout, done.stderr)
 
 
 def test_log_tail_and_logs_read_commands_open_before_checking_missing() -> None:

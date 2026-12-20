@@ -54,12 +54,18 @@ from meho_backplane.broadcast.events import (
 __all__ = [
     "MIN_SECRET_LENGTH",
     "CallSecrets",
+    "CallSecretsIncompleteError",
     "call_secrets_scope",
     "collect_param_secrets",
     "current_call_secrets",
     "forms_of",
     "note_store_secret_data",
 ]
+
+
+class CallSecretsIncompleteError(ValueError):
+    """Raised when call-secret collection could not complete and must fail closed."""
+
 
 #: Values shorter than 4 characters are never collected (known limit).
 MIN_SECRET_LENGTH: Final[int] = 4
@@ -115,14 +121,14 @@ def forms_of(value: str) -> tuple[str, ...]:
     candidates.extend((json_ascii, json_utf8))
 
     for encoded in (
-        urllib.parse.quote(value, safe=""),
-        urllib.parse.quote(value),
-        urllib.parse.quote_plus(value),
+        urllib.parse.quote(value, safe="", errors="surrogatepass"),
+        urllib.parse.quote(value, errors="surrogatepass"),
+        urllib.parse.quote_plus(value, errors="surrogatepass"),
     ):
         candidates.append(encoded)
         candidates.append(_lower_percent_hex(encoded))
 
-    raw_bytes = value.encode("utf-8")
+    raw_bytes = value.encode("utf-8", errors="surrogatepass")
     b64 = base64.b64encode(raw_bytes).decode("ascii")
     b64u = base64.urlsafe_b64encode(raw_bytes).decode("ascii")
     candidates.extend((b64, b64.rstrip("="), b64u, b64u.rstrip("=")))
@@ -136,15 +142,32 @@ def forms_of(value: str) -> tuple[str, ...]:
     return tuple(unique)
 
 
+def _number_to_secret_text(value: int | float) -> str | None:
+    """Convert a qualifying integer or finite float to text without float overflow."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        try:
+            text = str(value)
+        except ValueError as exc:
+            raise CallSecretsIncompleteError(
+                "integer secret exceeds string conversion limit"
+            ) from exc
+        return text if len(text) >= MIN_SECRET_LENGTH else None
+    if isinstance(value, float) and math.isfinite(value):
+        text = str(value)
+        return text if len(text) >= MIN_SECRET_LENGTH else None
+    return None
+
+
 def _scalar_secret(value: Any, *, allow_number: bool) -> str | None:
     """Extract a qualifying secret string from a scalar value, or ``None``."""
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, str):
         return value if len(value) >= MIN_SECRET_LENGTH else None
-    if allow_number and isinstance(value, (int, float)) and math.isfinite(value):
-        text = str(value)
-        return text if len(text) >= MIN_SECRET_LENGTH else None
+    if allow_number and isinstance(value, (int, float)):
+        return _number_to_secret_text(value)
     return None
 
 
@@ -158,7 +181,7 @@ def _collect_node(
     depth: int,
 ) -> None:
     if depth > _MAX_WALK_DEPTH:
-        return
+        raise CallSecretsIncompleteError("parameter nesting depth exceeded")
 
     def _record(candidate: str | None) -> None:
         if candidate is not None and candidate not in seen:
@@ -271,26 +294,37 @@ class CallSecrets:
     this instance only and are never placed in Python's global regex cache.
     """
 
-    __slots__ = ("_compiled", "_forms", "_seen", "_values")
+    __slots__ = ("_compiled", "_forms", "_incomplete", "_seen", "_values")
 
     def __init__(self, values: Sequence[str] = ()) -> None:
         self._values: list[str] = []
         self._seen: set[str] = set()
         self._forms: tuple[str, ...] | None = None
         self._compiled: re.Pattern[str] | None = None
+        self._incomplete: bool = False
         for value in values:
             self.add(value)
 
     def __repr__(self) -> str:
-        return f"<CallSecrets count={len(self._values)}>"
+        return f"<CallSecrets count={len(self._values)} complete={not self._incomplete}>"
 
     __str__ = __repr__
 
     def __bool__(self) -> bool:
-        return bool(self._values)
+        return bool(self._values) or self._incomplete
 
     def __len__(self) -> int:
         return len(self._values)
+
+    @property
+    def complete(self) -> bool:
+        """False when collection hit a safety bound and callers must fail closed."""
+        return not self._incomplete
+
+    @property
+    def incomplete(self) -> bool:
+        """True when collection hit a safety bound and callers must fail closed."""
+        return self._incomplete
 
     @property
     def has_values(self) -> bool:
@@ -319,10 +353,21 @@ class CallSecrets:
         *,
         plain_names: frozenset[str] = frozenset(),
     ) -> None:
-        """Collect qualifying secret values from call *params* into this scope."""
+        """Collect qualifying secret values from call *params* into this scope.
+
+        Marks this registry incomplete (failing closed on scan) if parameter
+        collection exceeds the nesting depth or integer conversion bound.
+        """
         if not params:
             return
-        for value in collect_param_secrets(params, plain_names=plain_names):
+        try:
+            collected = collect_param_secrets(params, plain_names=plain_names)
+        except CallSecretsIncompleteError:
+            self._incomplete = True
+            self._forms = None
+            self._compiled = None
+            return
+        for value in collected:
             self.add(value)
 
     def add_store_data(self, data: Mapping[str, object] | None) -> None:
@@ -343,12 +388,20 @@ class CallSecrets:
                 stripped = raw.strip()
                 if stripped != raw:
                     self.add(stripped)
-            elif (
-                isinstance(raw, (int, float)) and math.isfinite(raw) and number_name_is_secret(name)
-            ):
-                self.add(str(raw))
+            elif isinstance(raw, (int, float)) and number_name_is_secret(name):
+                try:
+                    text = _number_to_secret_text(raw)
+                except CallSecretsIncompleteError:
+                    self._incomplete = True
+                    self._forms = None
+                    self._compiled = None
+                    continue
+                if text is not None:
+                    self.add(text)
 
     def _ensure_compiled(self) -> re.Pattern[str] | None:
+        if self._incomplete:
+            raise CallSecretsIncompleteError("call secret registry is incomplete")
         if not self._values:
             return None
         if self._compiled is not None:
@@ -368,9 +421,13 @@ class CallSecrets:
     def find_spans(self, text: str) -> tuple[tuple[int, int], ...]:
         """Return sorted, merged ``(start, end)`` spans of any known secret form in *text*.
 
-        Returns an empty tuple with zero regex work when no secret values are
-        recorded or *text* is empty.
+        Raises :class:`CallSecretsIncompleteError` when collection hit a safety
+        bound so callers fail closed rather than trusting a partial list.
+        Returns an empty tuple with zero regex work when complete with no
+        recorded values or when *text* is empty.
         """
+        if self._incomplete:
+            raise CallSecretsIncompleteError("call secret registry is incomplete")
         if not self._values or not text:
             return ()
         compiled = self._ensure_compiled()

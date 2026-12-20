@@ -27,6 +27,7 @@ from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.redaction import call_secrets as cs_mod
 from meho_backplane.redaction.call_secrets import (
     CallSecrets,
+    CallSecretsIncompleteError,
     call_secrets_scope,
     collect_param_secrets,
     current_call_secrets,
@@ -404,3 +405,83 @@ async def test_dispatcher_opens_call_secrets_scope_and_joins_nested_steps() -> N
         assert current_call_secrets() is None
     finally:
         reset_dispatcher_caches()
+
+
+def test_depth_boundary_and_partial_collection_fail_closed() -> None:
+    """Depth 32 collects normally; depth 33 fails closed and prevents partial scans."""
+    val = _secret_value()
+
+    def _nest(depth: int, leaf: dict[str, Any]) -> dict[str, Any]:
+        node: dict[str, Any] = leaf
+        for _ in range(depth):
+            node = {"wrap": node}
+        return node
+
+    # Depth 32 (root=0 -> 31 wrappers -> leaf dict at 31 -> string at 32) succeeds.
+    at_limit = _nest(31, {"password": val})
+    assert collect_param_secrets(at_limit) == (val,)
+
+    # Depth 33 exceeds the bound: collect_param_secrets raises, never truncating silently.
+    over_limit = _nest(33, {"password": val})
+    with pytest.raises(CallSecretsIncompleteError):
+        collect_param_secrets(over_limit)
+
+    # Partial collection (shallow token + deep secret beyond limit) marks CallSecrets
+    # incomplete and refuses find_spans so callers cannot trust a partial registry.
+    mixed: dict[str, Any] = {"token": "shallow-token-value", "deep": over_limit}
+    with call_secrets_scope(mixed) as secrets:
+        assert not secrets.complete
+        assert secrets.incomplete
+        with pytest.raises(CallSecretsIncompleteError):
+            secrets.find_spans("shallow-token-value")
+
+
+def test_large_integers_do_not_overflow_in_params_or_store() -> None:
+    """Large integers such as 10**400 work in params and store without OverflowError."""
+    huge = 10**400
+    huge_str = str(huge)
+
+    collected = collect_param_secrets({"admin_password": huge, "password_max_age_days": huge})
+    assert collected == (huge_str,)
+
+    secrets = CallSecrets()
+    secrets.add_store_data({"password": huge, "username": huge})
+    assert secrets.complete
+    assert secrets.values == (huge_str,)
+    assert len(secrets.find_spans(f"leaked {huge_str} here")) == 1
+
+
+def test_unpaired_surrogate_secret_never_raises_or_leaks_in_exception() -> None:
+    """Unpaired surrogates are handled safely in forms_of and find_spans without raising."""
+    canary = "surr-canary-\ud800-tail"
+    forms = forms_of(canary)
+    assert canary in forms
+    s = CallSecrets([canary])
+    spans = s.find_spans(f"prefix {canary} suffix")
+    assert spans == ((7, 7 + len(canary)),)
+
+
+async def test_concurrent_two_tenant_scopes_stay_isolated() -> None:
+    """Concurrent async tasks for two tenants keep completely separate CallSecrets scopes."""
+    import asyncio
+
+    secret_a = "tenant-a-" + "alpha-canary-secret"
+    secret_b = "tenant-b-" + "beta-canary-secret"
+    both_entered = asyncio.Event()
+    entered = 0
+
+    async def _run_tenant(secret: str) -> tuple[str, ...]:
+        nonlocal entered
+        with call_secrets_scope({"password": secret}):
+            entered += 1
+            if entered == 2:
+                both_entered.set()
+            await both_entered.wait()
+            active = current_call_secrets()
+            assert active is not None
+            return active.values
+
+    res_a, res_b = await asyncio.gather(_run_tenant(secret_a), _run_tenant(secret_b))
+    assert res_a == (secret_a,)
+    assert res_b == (secret_b,)
+    assert current_call_secrets() is None

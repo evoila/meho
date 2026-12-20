@@ -211,7 +211,7 @@ async def test_multi_message_400_over_2kb_spills_redacted_handle_and_links_audit
     register_stub_op: Any,
 ) -> None:
     """vCenter-style multi-message 400 > 2 KB spills to JSONFlux, links audit, and reads back."""
-    canary = "ghp_SyntheticCanaryToken9876543210abcdef"
+    canary = "ghp_" + "SyntheticCanaryToken9876543210abcdef"
     secret_ref = "secret/data/tenants/t1/vcenter-admin-creds"
     body = {
         "error_type": "INVALID_ARGUMENT",

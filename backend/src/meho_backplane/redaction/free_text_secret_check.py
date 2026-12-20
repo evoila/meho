@@ -120,6 +120,9 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
     idx = 0
     length = len(text)
     scanned = 0
+    # Bound cumulative characters scanned across failed raw_decode attempts so
+    # pathological inputs like repeated '{"a":' stay O(n) instead of O(n^2).
+    failed_work_budget = max(length * 2, 16_384)
     while idx < length:
         next_obj = text.find("{", idx)
         next_arr = text.find("[", idx)
@@ -133,7 +136,11 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
             return f"json_scan_limit on line {line}"
         try:
             parsed, end = decoder.raw_decode(text, pos)
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as exc:
+            failed_work_budget -= max(exc.pos - pos, 1)
+            if failed_work_budget <= 0:
+                line = text.count("\n", 0, pos) + 1
+                return f"json_scan_limit on line {line}"
             idx = pos + 1
             continue
         except RecursionError:

@@ -68,17 +68,19 @@ async def write_entry(
     body: str,
     metadata: dict[str, Any],
     written_by_sub: str | None,
+    already_secret_checked: bool = False,
 ) -> Document:
     """Write the memory head and its revision in one transaction; return the head.
 
     A write that clashes with another write to the same entry runs again,
     up to :data:`_ATTEMPTS` times; then the last error propagates.
     """
-    check_free_text_fields(
-        surface_label="Memory entry",
-        fields={"body": body, "source_id": source_id},
-        metadata=metadata,
-    )
+    if not already_secret_checked:
+        check_free_text_fields(
+            surface_label="Memory entry",
+            fields={"body": body, "source_id": source_id},
+            metadata=metadata,
+        )
     sessionmaker = get_sessionmaker()
     for attempt in range(1, _ATTEMPTS + 1):
         try:

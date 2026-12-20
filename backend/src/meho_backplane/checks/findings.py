@@ -183,28 +183,30 @@ def _has_free_text_secret(text: str) -> bool:
     return False
 
 
-def _scrub_secret_lines(text: str) -> str:
-    """Replace any line matching the free-text secret check with a placeholder."""
-    if not _has_free_text_secret(text):
-        return text
-    cleaned_lines = [
-        "[REDACTED:secret_detected]" if _has_free_text_secret(line) else line
-        for line in text.splitlines()
-    ]
-    rejoined = "\n".join(cleaned_lines)
-    if _has_free_text_secret(rejoined):
+def _scrub_secret_field(text: str) -> str:
+    """Replace the entire field when it triggers the free-text secret check."""
+    if _has_free_text_secret(text):
         return "[REDACTED:secret_detected]"
-    return rejoined
+    return text
 
 
 def _scrub_finding_secrets(finding: ChecksFinding) -> ChecksFinding:
-    """Return a copy of *finding* with any secret-shaped text replaced by a placeholder."""
+    """Return a copy of *finding* with any secret-bearing field replaced whole."""
+    evidence = (
+        ["[REDACTED:secret_detected]"]
+        if finding.evidence
+        and (
+            _has_free_text_secret("\n".join(finding.evidence))
+            or any(_has_free_text_secret(item) for item in finding.evidence)
+        )
+        else list(finding.evidence)
+    )
     return finding.model_copy(
         update={
-            "summary": _scrub_secret_lines(finding.summary),
-            "evidence": [_scrub_secret_lines(line) for line in finding.evidence],
+            "summary": _scrub_secret_field(finding.summary),
+            "evidence": evidence,
             "recommended_action": (
-                _scrub_secret_lines(finding.recommended_action)
+                _scrub_secret_field(finding.recommended_action)
                 if finding.recommended_action is not None
                 else None
             ),
@@ -264,7 +266,13 @@ async def persist_finding(
             identifier=slug,
             method="INTERNAL",
         )
-        scrubbed_body = _scrub_secret_lines(render_finding_body(_scrub_finding_secrets(finding)))
+        scrubbed_body = render_finding_body(_scrub_finding_secrets(finding))
+        if _has_free_text_secret(scrubbed_body):
+            scrubbed_body = (
+                f"verdict: {finding.verdict}\n"
+                f"re_escalate: {str(finding.re_escalate).lower()}\n\n"
+                "## Summary\n\n[REDACTED:secret_detected]"
+            )
         await memory.remember(
             operator,
             MemoryScope.TENANT,

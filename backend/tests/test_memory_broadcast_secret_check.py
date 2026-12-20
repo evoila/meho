@@ -880,13 +880,97 @@ async def test_checks_persist_finding_audits_and_stores_scrubbed_evidence(
     assert stored is not None
     assert secret_tok not in stored.body
     assert "[REDACTED:secret_detected]" in stored.body
-    assert "host=vault-01.example.test" in stored.body
+    assert "host=vault-01.example.test" not in stored.body
+    assert "Verify with the on-call engineer." in stored.body
 
     rows = await _audit_rows()
     refusals = [r for r in rows if r.policy_rule == "secret_check:memory"]
     assert len(refusals) == 1
     assert refusals[0].payload.get("op_id") == "checks.persist_finding"
     assert secret_tok not in str(refusals[0].payload)
+
+
+async def test_checks_persist_finding_strips_multiline_pem_key_body_completely(
+    mem_bcast_db: None,
+) -> None:
+    """Multi-line PEM keys (single field or split across evidence) leave zero body lines."""
+    from meho_backplane.checks.findings import (
+        NOISE_SLUG_PREFIX,
+        ChecksFinding,
+        investigator_operator,
+        persist_finding,
+    )
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+
+    op = investigator_operator(_TENANT_A)
+    svc = MemoryService()
+    pem_begin = "-----BEGIN " + "PRIVATE KEY-----"
+    pem_end = "-----END " + "PRIVATE KEY-----"
+    pem_body_1 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestline1"
+    pem_body_2 = "MIIEvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQCtestline2"
+    full_pem = f"{pem_begin}\n{pem_body_1}\n{pem_body_2}\n{pem_end}"
+
+    finding_single = ChecksFinding(
+        verdict="actionable",
+        re_escalate=False,
+        summary=f"Leaked key:\n{full_pem}",
+        evidence=["clean-line"],
+        recommended_action="Rotate the key.",
+    )
+    await persist_finding(svc, op, "pem-single", finding_single, run_id=uuid.uuid4())
+    stored_single = await svc.recall(op, MemoryScope.TENANT, f"{NOISE_SLUG_PREFIX}pem-single")
+    assert stored_single is not None
+    assert pem_body_1 not in stored_single.body
+    assert pem_body_2 not in stored_single.body
+    assert "[REDACTED:secret_detected]" in stored_single.body
+
+    finding_split = ChecksFinding(
+        verdict="actionable",
+        re_escalate=False,
+        summary="Key split across evidence items.",
+        evidence=[pem_begin, pem_body_1, pem_body_2, pem_end],
+        recommended_action="Rotate the key.",
+    )
+    await persist_finding(svc, op, "pem-split", finding_split, run_id=uuid.uuid4())
+    stored_split = await svc.recall(op, MemoryScope.TENANT, f"{NOISE_SLUG_PREFIX}pem-split")
+    assert stored_split is not None
+    assert pem_body_1 not in stored_split.body
+    assert pem_body_2 not in stored_split.body
+    assert "[REDACTED:secret_detected]" in stored_split.body
+
+
+def test_repeated_unclosed_json_prefix_fails_closed_in_linear_time() -> None:
+    """Pathological repeated '{"a":' input fails closed quickly without quadratic stall."""
+    import time
+
+    from meho_backplane.redaction.free_text_secret_check import (
+        FreeTextSecretDetectedError,
+        check_free_text_fields,
+    )
+
+    payload = '{"a":' * 13_000  # 65,000 chars
+    start = time.monotonic()
+    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+        check_free_text_fields(surface_label="Memory entry", fields={"body": payload})
+    elapsed = time.monotonic() - start
+    assert exc_info.value.secret_kind == "json_scan_limit"
+    assert elapsed < 0.5, f"scan took {elapsed:.3f}s (expected < 0.5s)"
+
+
+async def test_rest_memory_rejects_body_above_64k_cap(mem_bcast_db: None) -> None:
+    """REST POST /api/v1/memory enforces the same 64 KiB body cap as MCP."""
+    import httpx
+
+    app = _build_api_app(_make_operator(tenant_id=_TENANT_A, sub="alice"))
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        resp = await client.post(
+            "/api/v1/memory",
+            json={"scope": "user", "body": "x" * 65_537, "slug": "too-large"},
+        )
+    assert resp.status_code == 422
 
 
 async def test_mcp_memory_promote_refuses_legacy_secret_and_commits_audit_row(

@@ -70,7 +70,7 @@ SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
 #: Quoted JSON-like credential pairs (e.g. ``{"password": "secret"}``) that the
 #: plain ``api_key`` label regex does not match because of the closing quote.
 _QUOTED_KEY_STR_RE: Final[re.Pattern[str]] = re.compile(
-    r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(["'])([^\r\n]{1,512}?)\3"""
+    r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(?:"([^"\r\n]+)"|'([^'\r\n]+)')"""
 )
 _QUOTED_KEY_NUM_RE: Final[re.Pattern[str]] = re.compile(
     r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(-?\d+(?:\.\d+)?)"""
@@ -111,7 +111,8 @@ def find_secret(text: str) -> str | None:
             line = text.count("\n", 0, start) + 1
             return f"{name} on line {line}"
     for match in _QUOTED_KEY_STR_RE.finditer(text):
-        key_name, raw_val = match.group(2), match.group(4)
+        key_name = match.group(2)
+        raw_val = match.group(3) if match.group(3) is not None else match.group(4)
         if not is_secret_param_name(key_name):
             continue
         if not raw_val.strip() or _is_placeholder_value(raw_val):

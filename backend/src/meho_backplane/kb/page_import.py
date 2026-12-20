@@ -227,7 +227,9 @@ async def import_pages(
                 )
             )
         except _PageSkippedError as exc:
-            results.append(_skipped(item.path, exc.slug, str(exc)))
+            safe_path = safe_kb_refusal_label(item.path)
+            safe_slug = safe_kb_refusal_label(exc.slug) if exc.slug is not None else None
+            results.append(_skipped(safe_path, safe_slug, str(exc)))
 
     conflicts = _find_conflicts(pages)
     paths_by_slug = {conflict.slug: conflict.relative_paths for conflict in conflicts}
@@ -265,6 +267,9 @@ async def import_pages(
 
 def _read_page(item: KbImportPage, tenant_id: uuid.UUID, include_candidates: bool) -> _Page:
     """Check one page and return it ready to write, or raise :class:`_PageSkippedError`."""
+    path_secret = find_secret(item.path)
+    if path_secret is not None:
+        raise KbSecretDetectedError(field="slug", location=path_secret)
     _check_path(item.path)
     secret = find_secret(item.content)
     if secret is not None:

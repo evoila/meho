@@ -218,7 +218,7 @@ async def ingest_directory(
             )
             errors.append(f"{record.relative_path}: {type(exc).__name__}: {exc}")
             continue
-        if not dry_run and action in ("inserted", "updated"):
+        if not dry_run:
             await audit_kb_write_execution(
                 tenant_id=tenant_id,
                 actor_sub=actor_sub,

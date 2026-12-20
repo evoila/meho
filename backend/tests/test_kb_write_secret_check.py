@@ -891,17 +891,15 @@ def test_snmp_metadata_and_json_or_command_body_secrets_are_refused() -> None:
         metadata={"snmp": {"community": "<community>"}},
     )
 
-    # Quoted JSON credential pair and command-line secret in body.
-    with pytest.raises(KbSecretDetectedError):
-        check_entry_for_secrets(
-            slug="json-body",
-            body=f'{{"password": "{canary}"}}',
-        )
-    with pytest.raises(KbSecretDetectedError):
-        check_entry_for_secrets(
-            slug="cmd-body",
-            body=f"sshpass -p {canary} ssh example.test",
-        )
+    # Quoted JSON credential pair (including >512-char values) and command-line secret in body.
+    long_secret = "L" * 1024
+    for bad_body in (
+        f'{{"password": "{canary}"}}',
+        f'{{"password": "{long_secret}"}}',
+        f"sshpass -p {canary} ssh example.test",
+    ):
+        with pytest.raises(KbSecretDetectedError):
+            check_entry_for_secrets(slug="json-or-cmd-body", body=bad_body)
     # Placeholder equivalents stay allowed.
     check_entry_for_secrets(
         slug="json-placeholder",
@@ -911,6 +909,66 @@ def test_snmp_metadata_and_json_or_command_body_secrets_are_refused() -> None:
         slug="cmd-placeholder",
         body="sshpass -p <password> ssh example.test",
     )
+
+
+async def test_page_import_early_path_and_header_errors_never_echo_secret_paths(
+    kb_db: Path,
+) -> None:
+    """Invalid-extension and missing-header page imports with secret paths refuse without echo."""
+    from meho_backplane.kb.page_import import KbImportPage, KbImportRequest, import_pages
+
+    bad_ext = KbImportPage(path=f"products/demo/bad-{_GITHUB_TOKEN}.txt", content="Clean text.")
+    no_header = KbImportPage(path=f"products/demo/nohdr-{_GITHUB_TOKEN}.md", content="No header.")
+    res = await import_pages(
+        KbImportRequest(pages=[bad_ext, no_header], dry_run=True),
+        tenant_id=_TENANT_A,
+        actor_sub="import-admin",
+    )
+    assert res.skipped_count == 2
+    assert _GITHUB_TOKEN not in res.model_dump_json()
+
+
+async def test_mixed_directory_ingest_audits_metadata_only_write_when_retired(
+    kb_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When wrapper rows are retired, a metadata-only ingest write still gets an execution audit."""
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
+    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    ingest_root = tmp_path / "ingest-meta-only"
+    tenant_dir = ingest_root / str(_TENANT_A)
+    tenant_dir.mkdir(parents=True)
+    monkeypatch.setenv("KB_INGEST_ROOT", str(ingest_root))
+    get_settings.cache_clear()
+
+    svc = KbService()
+    # First ingest creates the clean document.
+    (tenant_dir / "existing.md").write_text(
+        "---\ntitle: Old\n---\n\nSame body.\n", encoding="utf-8"
+    )
+    first = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=False, actor_sub="admin-1")
+    assert first.inserted_count == 1
+
+    # Second mixed ingest: unchanged body + new title ("skipped") alongside a secret file.
+    (tenant_dir / "existing.md").write_text(
+        "---\ntitle: New\n---\n\nSame body.\n", encoding="utf-8"
+    )
+    (tenant_dir / "bad.md").write_text(f"# Bad\n\n{_LABELLED_PASSWORD}\n", encoding="utf-8")
+    second = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=False, actor_sub="admin-1")
+    assert second.skipped_count == 1
+    assert second.error_count == 1
+
+    rows = await _audit_rows()
+    exec_rows = [
+        r
+        for r in rows
+        if r.event_class == AuditEventClass.OPERATION_EXECUTION
+        and r.payload.get("op_id") == "kb.ingest"
+        and r.payload.get("slug") == "existing"
+    ]
+    assert len(exec_rows) == 2
+    assert any(r.policy_rule == "secret_check:kb" for r in rows)
 
 
 async def test_upload_secret_filename_refused_before_similarity_and_sanitized_on_early_errors(

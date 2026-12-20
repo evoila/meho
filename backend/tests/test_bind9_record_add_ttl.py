@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -13,6 +14,7 @@ import dns.rdatatype
 import dns.zone
 import pytest
 
+from meho_backplane.connectors.bind9 import ops_record
 from meho_backplane.connectors.bind9.ops_record import (
     ZoneEditRefusedError,
     _add_record_to_zonefile,
@@ -105,13 +107,76 @@ def test_add_with_matching_explicit_ttl_on_existing_rrset_succeeds() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad_ttl", [0, -10, True, False, "300", 2147483648, 3.5])
+@pytest.mark.parametrize("bad_ttl", [-1, -10, True, False, "300", 2147483648, 3.5])
 async def test_bind9_record_add_refuses_invalid_ttl_before_ssh(bad_ttl: Any) -> None:
     connector = AsyncMock()
-    with pytest.raises(ValueError, match="ttl must be a whole number"):
+    with pytest.raises(ValueError, match="ttl must be a whole number from 0 to 2147483647"):
         await bind9_record_add(
             connector,
             target=object(),
             params={"fqdn": "app.example.test", "ip": "192.0.2.50", "ttl": bad_ttl},
         )
     connector.remote_bash.assert_not_called()
+
+
+def test_remove_then_add_with_zero_ttl_restores_rfc2181_zero_ttl() -> None:
+    zero_zone = _BASE_ZONEFILE.replace("app     300 IN A 192.0.2.50", "app     0 IN A 192.0.2.50")
+    before_ttl, before_ips = _rr_ttl(zero_zone, "app.example.test")
+    assert before_ttl == 0
+    assert before_ips == {"192.0.2.50"}
+
+    removed_text = _remove_record_from_zonefile(zero_zone, zone_name=_ZONE, fqdn="app.example.test")
+    assert "192.0.2.50" not in removed_text
+
+    restored_text = _add_record_to_zonefile(
+        removed_text,
+        zone_name=_ZONE,
+        fqdn="app.example.test",
+        ip="192.0.2.50",
+        record_type="A",
+        explicit_ttl=0,
+    )
+    after_ttl, after_ips = _rr_ttl(restored_text, "app.example.test")
+    assert after_ttl == 0
+    assert after_ips == {"192.0.2.50"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ttl", [0, 300])
+async def test_bind9_record_add_handler_forwards_explicit_ttl_into_zonefile(
+    monkeypatch: pytest.MonkeyPatch, ttl: int
+) -> None:
+    captured: dict[str, str] = {}
+
+    async def fake_sudo(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    async def fake_resolve(*_args: Any, **_kwargs: Any) -> tuple[str, str, None]:
+        return (_ZONE, "/etc/bind/db.example.test", None)
+
+    async def fake_apply(*_args: Any, plan: Any, **_kwargs: Any) -> tuple[Any, None]:
+        zone_plan = plan(_BASE_ZONEFILE)
+        captured["new_text"] = zone_plan.new_text
+        return (
+            SimpleNamespace(
+                state_before=_BASE_ZONEFILE,
+                state_after=zone_plan.new_text,
+                reload_cmd="rndc reload example.test",
+                verify_stdout="192.0.2.77",
+            ),
+            None,
+        )
+
+    monkeypatch.setattr(ops_record, "_sudo_password_from_target", fake_sudo)
+    monkeypatch.setattr(ops_record, "_resolve_zone_and_path", fake_resolve)
+    monkeypatch.setattr(ops_record, "_apply_zone_change", fake_apply)
+
+    res = await bind9_record_add(
+        AsyncMock(),
+        target=object(),
+        params={"fqdn": "zero-or-custom.example.test", "ip": "192.0.2.77", "ttl": ttl},
+    )
+    assert res["fqdn"] == "zero-or-custom.example.test"
+    written_ttl, written_ips = _rr_ttl(captured["new_text"], "zero-or-custom.example.test")
+    assert written_ttl == ttl
+    assert written_ips == {"192.0.2.77"}

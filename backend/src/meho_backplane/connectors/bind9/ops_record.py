@@ -1416,9 +1416,9 @@ async def bind9_record_add(
         if (
             isinstance(raw_ttl, bool)
             or not isinstance(raw_ttl, int)
-            or not (1 <= raw_ttl <= 2147483647)
+            or not (0 <= raw_ttl <= 2147483647)
         ):
-            raise ValueError("ttl must be a whole number from 1 to 2147483647")
+            raise ValueError("ttl must be a whole number from 0 to 2147483647")
         explicit_ttl = raw_ttl
 
     if record_type not in _WRITE_SUPPORTED_TYPES:
@@ -1877,10 +1877,10 @@ BIND9_RECORD_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
         },
         "ttl": {
             "type": "integer",
-            "minimum": 1,
+            "minimum": 0,
             "maximum": 2147483647,
             "description": (
-                "Optional. Record lifetime (TTL) in seconds (1 to 2147483647). "
+                "Optional. Record lifetime (TTL) in seconds (0 to 2147483647). "
                 "When omitted, uses the TTL of existing records of the same "
                 "name and type, or 3600 seconds."
             ),

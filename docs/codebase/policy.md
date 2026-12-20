@@ -1305,8 +1305,8 @@ Migration `0163`. One row per imported file: the tenant (`NULL` for the
 install), when, who imported it (`imported_by_sub`, the person who asked),
 who approved it (`approved_by_sub`), the file's SHA-256, the file as sent,
 the stored document after the import, and the diff. The service only adds
-rows; after each import it deletes the rows beyond the last 20 of that
-scope.
+rows; every revision of that scope is kept (the history view shows the last
+20 by default).
 
 ## A bad stored document
 

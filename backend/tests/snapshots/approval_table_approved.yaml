@@ -665,11 +665,3 @@ approved:
     connector_id: policy-registry-1.x
     change: lost_every_call_waits
     reason: policy.apply now retains all policy revisions so cannot_be_undone is false while keeping its governed approval rules
-  - op_id: targets.update
-    connector_id: targets-registry-1.x
-    change: lowered_level_by_table
-    reason: targets.update changes reversible target metadata fields and can be undone by calling targets.update again
-  - op_id: targets.update
-    connector_id: targets-registry-1.x
-    change: lost_every_call_waits
-    reason: targets.update changes reversible target metadata fields so cannot_be_undone is false while keeping its governed approval rules

@@ -650,6 +650,33 @@ async def test_meho_mark_stays_when_the_address_changes_later() -> None:
     assert await _mark_of(row.id) == (True, "meho")
 
 
+async def test_targets_update_to_vault_sets_permanent_meho_mark_that_revert_cannot_undo() -> None:
+    """Changing product to 'vault' sets a permanent meho mark that revert leaves intact."""
+    row = await _seed("ordinary-db", product="postgres", host="db.example.test", port=5432)
+    target_id = row.id
+
+    assert await _mark_of(target_id) == (False, None)
+
+    async with get_sessionmaker()() as session, session.begin():
+        stored = await session.get(TargetORM, target_id)
+        assert stored is not None
+        await apply_target_update(stored, TargetUpdate(product="vault"), _admin(), session)
+
+    assert await _mark_of(target_id) == (True, "meho")
+
+    # Reverting product back to 'postgres' leaves the meho high-risk mark in place.
+    async with get_sessionmaker()() as session, session.begin():
+        stored = await session.get(TargetORM, target_id)
+        assert stored is not None
+        await apply_target_update(stored, TargetUpdate(product="postgres"), _admin(), session)
+
+    assert await _mark_of(target_id) == (True, "meho")
+    # Even targets.unmark_high_risk refuses to clear it.
+    unmark = await _run_approved(_platform_admin(), _UNMARK, target_id, reason=_REASON)
+    assert unmark.status == "error", unmark
+    assert await _mark_of(target_id) == (True, "meho")
+
+
 async def test_a_platform_admin_lowers_a_target_with_other_keys_and_a_move_undoes_it() -> None:
     row = await _keycloak("kc-other")
     platform_admin = _platform_admin()

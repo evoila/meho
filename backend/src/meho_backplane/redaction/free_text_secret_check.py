@@ -37,8 +37,13 @@ _SAFE_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
 _SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
     {
         "kubeconfig": "documentation and notes show config shapes",
-        "command_line_secret": "notes show example commands",
     }
+)
+_QUOTED_KEY_STR_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(["'])([^\r\n]{1,512}?)\3"""
+)
+_QUOTED_KEY_NUM_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(-?\d+(?:\.\d+)?)"""
 )
 _PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
     r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
@@ -95,6 +100,22 @@ def _find_secret_in_text(text: str) -> str | None:
                 continue
             line = text.count("\n", 0, start) + 1
             return f"{name} on line {line}"
+    from meho_backplane.broadcast.events import is_secret_param_name, number_name_is_secret
+
+    for match in _QUOTED_KEY_STR_RE.finditer(text):
+        key_name, raw_val = match.group(2), match.group(4)
+        if not is_secret_param_name(key_name):
+            continue
+        if not raw_val.strip() or _is_placeholder_value(raw_val):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        return f"secret_param_name on line {line}"
+    for match in _QUOTED_KEY_NUM_RE.finditer(text):
+        key_name = match.group(2)
+        if not number_name_is_secret(key_name):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        return f"secret_param_name on line {line}"
     return None
 
 
@@ -152,6 +173,7 @@ def _scan_metadata(
     surface_label: str,
     field_path: str,
     depth: int = 0,
+    in_snmp: bool = False,
 ) -> None:
     if depth > 16:
         raise FreeTextSecretDetectedError(
@@ -170,8 +192,10 @@ def _scan_metadata(
         return
     if isinstance(value, Mapping):
         from meho_backplane.broadcast.events import (
+            has_snmp_word,
             is_secret_name_value_pair,
             is_secret_param_name,
+            is_snmp_community_key,
         )
 
         if is_secret_name_value_pair(value):
@@ -199,7 +223,10 @@ def _scan_metadata(
                         location=key_hit,
                     )
                 safe_key = k if _SAFE_KEY_RE.fullmatch(k) else f"<key {idx}>"
-                if is_secret_param_name(k) and not _is_allowed_secret_field_value(
+                is_secret_key = is_secret_param_name(k) or is_snmp_community_key(
+                    value, k, in_snmp=in_snmp
+                )
+                if is_secret_key and not _is_allowed_secret_field_value(
                     v,
                     key_name=k,
                     surface_label=surface_label,
@@ -211,13 +238,16 @@ def _scan_metadata(
                         field=f"{field_path}.{safe_key}",
                         location="secret_param_name",
                     )
+                child_in_snmp = in_snmp or has_snmp_word(k)
             else:
                 safe_key = f"<key {idx}>"
+                child_in_snmp = in_snmp
             _scan_metadata(
                 v,
                 surface_label=surface_label,
                 field_path=f"{field_path}.{safe_key}",
                 depth=depth + 1,
+                in_snmp=child_in_snmp,
             )
         return
     if isinstance(value, list | tuple):
@@ -227,6 +257,7 @@ def _scan_metadata(
                 surface_label=surface_label,
                 field_path=f"{field_path}[{idx}]",
                 depth=depth + 1,
+                in_snmp=in_snmp,
             )
 
 

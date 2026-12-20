@@ -440,6 +440,47 @@ def test_memory_metadata_rejects_numeric_and_container_secret_values() -> None:
     assert _GITHUB_TOKEN not in exc_info.value.field
 
 
+def test_free_text_refuses_snmp_metadata_json_credentials_and_command_line_secrets() -> None:
+    """SNMP community metadata, JSON quoted credentials, and sshpass flags are refused."""
+    canary = "CANARY_MEM_AUDIT_" + "123456"  # gitleaks:allow -- synthetic
+
+    for bad_meta in (
+        {"snmp": {"community": canary}},
+        {"snmp_version": "2c", "community": canary},
+    ):
+        with pytest.raises(FreeTextSecretDetectedError):
+            check_free_text_fields(
+                surface_label="Memory entry",
+                fields={"body": "Safe note."},
+                metadata=bad_meta,
+            )
+
+    check_free_text_fields(
+        surface_label="Memory entry",
+        fields={"body": "Safe note."},
+        metadata={"forum": {"community": "public-operators"}, "snmp": {"community": "<community>"}},
+    )
+
+    for bad_body in (
+        f'{{"password": "{canary}"}}',
+        f"sshpass -p {canary} ssh example.test",
+    ):
+        with pytest.raises(FreeTextSecretDetectedError):
+            check_free_text_fields(
+                surface_label="Memory entry",
+                fields={"body": bad_body},
+            )
+
+    for safe_body in (
+        '{"password": "<password>"}',
+        "sshpass -p <password> ssh example.test",
+    ):
+        check_free_text_fields(
+            surface_label="Memory entry",
+            fields={"body": safe_body},
+        )
+
+
 async def test_broadcast_publish_sink_enforces_secret_check_directly(mem_bcast_db: None) -> None:
     bad_event = AgentAnnouncementEvent(
         tenant_id=_TENANT_A,

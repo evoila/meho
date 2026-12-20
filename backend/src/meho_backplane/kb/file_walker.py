@@ -103,7 +103,6 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
-import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -515,13 +514,7 @@ def _build_record(path: Path, rel: str) -> KbFileRecord:
     and a non-empty string) wins over the filename stem. Either way
     the resulting value is validated against the slug regex.
     """
-    path_hit = find_secret(rel) or find_secret(
-        re.sub(
-            r"(?<=[A-Za-z0-9])_(?=(?:gh[pousr]_|glpat-|AKIA|ASIA|sk-|xox[baprs]-|hvs\.))",
-            " ",
-            rel,
-        )
-    )
+    path_hit = find_secret(rel)
     if path_hit is not None:
         raise KbSecretDetectedError(field="slug", location=path_hit)
     try:

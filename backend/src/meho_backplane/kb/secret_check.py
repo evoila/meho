@@ -75,12 +75,31 @@ _QUOTED_KEY_STR_RE: Final[re.Pattern[str]] = re.compile(
 _QUOTED_KEY_NUM_RE: Final[re.Pattern[str]] = re.compile(
     r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(-?\d+(?:\.\d+)?)"""
 )
+#: Unquoted labelled secrets (including short passwords like ``password: hunter2``
+#: or quoted values with spaces) that the 8-char ``api_key`` shape does not catch.
+_LABELLED_SECRET_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?<![A-Za-z0-9_.-])"""
+    r"""(password|passwd|passphrase|pwd|secret|api[_-]?key|access[_-]?key|"""
+    r"""client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|"""
+    r"""bearer[_-]?token|private[_-]?key|signing[_-]?key|master[_-]?key|"""
+    r"""session[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|vault[_-]?token)"""
+    r"""[ \t]*[:=][ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s,;[\]'"`#]+))""",
+    re.IGNORECASE,
+)
+_NON_SECRET_LITERAL_VALUES: Final[frozenset[str]] = frozenset(
+    {"null", "none", "true", "false", "nil", "empty", "unset", "n/a", "na"}
+)
+#: Underscore-joined token prefixes in filenames/slugs (e.g. ``backup_ghp_...``)
+#: where ``_`` is a word char that would otherwise defeat ``\b`` token boundaries.
+_UNDERSCORE_TOKEN_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?<=[A-Za-z0-9])_(?=(?:gh[pousr]_|glpat-|AKIA|ASIA|sk-|xox[baprs]-|hvs\.))"
+)
 
 #: A value that is one placeholder, with at most quotes around it and
 #: punctuation after it: ``<password>``, ``${TOKEN}``, ``********``, or
 #: ``[REDACTED:...]``.
 _PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
-    r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
+    r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
 )
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
@@ -97,12 +116,8 @@ _LABEL_PREFIX: Final[dict[str, re.Pattern[str]]] = {
 _NEVER_A_PLACEHOLDER: Final[frozenset[str]] = frozenset({"pem_private_key"})
 
 
-def find_secret(text: str) -> str | None:
-    """Return where *text* holds what looks like a secret, or ``None``.
-
-    The answer names the pattern and the line, for example
-    ``"api_key on line 12"``. It never holds the secret itself.
-    """
+def _find_secret_in_text(text: str) -> str | None:
+    """Scan a single text representation for secret shapes and labelled secrets."""
     for name in SECRET_PATTERNS:
         pattern = get_pattern(name)
         for start, end in secret_spans(pattern, text):
@@ -125,6 +140,31 @@ def find_secret(text: str) -> str | None:
             continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
+    for match in _LABELLED_SECRET_RE.finditer(text):
+        quoted_val = match.group(2) if match.group(2) is not None else match.group(3)
+        raw_val = quoted_val if quoted_val is not None else match.group(4)
+        stripped = raw_val.strip()
+        if not stripped or _is_placeholder_value(stripped):
+            continue
+        if quoted_val is None and stripped.casefold() in _NON_SECRET_LITERAL_VALUES:
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        return f"secret_param_name on line {line}"
+    return None
+
+
+def find_secret(text: str) -> str | None:
+    """Return where *text* holds what looks like a secret, or ``None``.
+
+    The answer names the pattern and the line, for example
+    ``"api_key on line 12"``. It never holds the secret itself.
+    """
+    hit = _find_secret_in_text(text)
+    if hit is not None:
+        return hit
+    normalized = _UNDERSCORE_TOKEN_BOUNDARY_RE.sub(" ", text)
+    if normalized != text:
+        return _find_secret_in_text(normalized)
     return None
 
 

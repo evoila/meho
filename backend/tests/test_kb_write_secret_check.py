@@ -1150,3 +1150,98 @@ async def test_upload_audit_failure_aborts_single_and_bulk_uploads(
     docs = await _kb_docs(_TENANT_A)
     slugs = {d.source_id for d in docs}
     assert "second-bulk" not in slugs
+
+
+@pytest.mark.parametrize("body", ["password: 123456", "password: hunter2", "password: 'a b c'"])
+def test_short_labelled_passwords_are_refused(body: str) -> None:
+    """Short passwords after explicit password labels are rejected by the shared scanner."""
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(slug="short-pw-guide", body=body)
+    assert "123456" not in str(exc_info.value)
+    assert "hunter2" not in str(exc_info.value)
+
+
+async def test_upload_refuses_underscore_joined_token_filename_even_with_clean_slug(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Uploading backup_<token>.md with a clean slug override refuses and scrubs the filename."""
+    allow_ui_operator_role(monkeypatch)
+    op = _make_operator(tenant_id=_TENANT_A, sub="upload-underscore-admin")
+    async with get_sessionmaker()() as db_sess:
+        session_obj = await create_session(
+            db_sess,
+            operator_sub=op.sub,
+            tenant_id=op.tenant_id,
+            access_token="access-token-plaintext",
+            refresh_token="refresh-token-plaintext",
+            lifetime=timedelta(hours=1),
+        )
+        await db_sess.commit()
+    session_id_str = str(session_obj.id)
+    csrf = mint_csrf_token(session_id_str)
+    app = _build_ui_app()
+
+    with (
+        patch(
+            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        patch(
+            "meho_backplane.ui.auth.refresh.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        TestClient(app) as client,
+    ):
+        resp = client.post(
+            "/ui/kb/upload",
+            files={"file": (f"backup_{_GITHUB_TOKEN}.md", b"Clean guide body.", "text/markdown")},
+            data={"slug": "clean-upload-slug", "csrf_token": csrf},
+            cookies={SESSION_COOKIE_NAME: session_id_str, CSRF_COOKIE_NAME: csrf},
+            headers={CSRF_HEADER_NAME: csrf},
+        )
+    assert resp.status_code == 200
+    assert _GITHUB_TOKEN not in resp.text
+    assert "[REDACTED:secret_detected]" in resp.text
+    docs = await _kb_docs(_TENANT_A)
+    assert all(d.source_id != "clean-upload-slug" for d in docs)
+
+
+async def test_page_import_scans_parsed_metadata_before_header_validation(
+    kb_db: Path,
+) -> None:
+    """Malformed lesson headers carrying secret metadata refuse without echoing the secret."""
+    from meho_backplane.kb.page_import import KbImportPage, KbImportRequest, import_pages
+
+    canary = "synthetic_header_cred_998877"
+    page = KbImportPage(
+        path="ops/bad-header.md",
+        content=(
+            "---\n"
+            "type: procedure\n"
+            "applies_to: internal\n"
+            "status: active\n"
+            f"summary:\n  credentials: {canary}\n"
+            "---\n"
+            "Clean body text.\n"
+        ),
+    )
+    dry = await import_pages(
+        KbImportRequest(pages=[page], dry_run=True),
+        tenant_id=_TENANT_A,
+        actor_sub="import-admin",
+    )
+    assert dry.skipped_count == 1
+    assert canary not in str(dry.model_dump())
+
+    real = await import_pages(
+        KbImportRequest(pages=[page], dry_run=False),
+        tenant_id=_TENANT_A,
+        actor_sub="import-admin",
+    )
+    assert real.skipped_count == 1
+    assert canary not in str(real.model_dump())
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:kb"]
+    assert refusals
+    assert all(canary not in str(r.payload) for r in refusals)

@@ -312,7 +312,13 @@ def _read_header(item: KbImportPage) -> tuple[dict[str, Any], str]:
     try:
         raw, body = parse_front_matter(item.content, item.path)
     except KbFileParseError as exc:
-        raise _PageSkippedError(str(exc)) from exc
+        msg = str(exc)
+        if find_secret(msg) is not None:
+            msg = "could not parse lesson front matter (details omitted)"
+        raise _PageSkippedError(msg) from exc
+    # Scan parsed metadata before header validation so malformed-header skip
+    # reasons can never echo secret-keyed values (e.g. summary: {credentials: ...}).
+    check_entry_for_secrets(slug="", body="", metadata=raw)
     header = {key: value for key, value in raw.items() if not _is_empty(value)}
     missing = [name for name in REQUIRED_HEADER_FIELDS if name not in header]
     if missing:
@@ -324,7 +330,10 @@ def _read_header(item: KbImportPage) -> tuple[dict[str, Any], str]:
         metadata = normalise_lesson_header(header, allowed_reserved=frozenset({META_PROVENANCE}))
         assert_header_storable(metadata, item.path)
     except (LessonHeaderError, KbFileParseError) as exc:
-        raise _PageSkippedError(str(exc)) from exc
+        msg = str(exc)
+        if find_secret(msg) is not None:
+            msg = "invalid lesson header (details omitted)"
+        raise _PageSkippedError(msg) from exc
     return metadata, body
 
 

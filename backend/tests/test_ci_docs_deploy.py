@@ -217,6 +217,18 @@ def test_malformed_tag_publishes_nothing(site: Path) -> None:
     assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
 
 
+@pytest.mark.parametrize("tag", ["v1.0.3x", "v1.0.3.1", "v1.0.x"])
+def test_final_tag_that_is_not_a_full_version_publishes_nothing(site: Path, tag: str) -> None:
+    assert _deploy(site, "v0.9.0").returncode == 0
+    before = _pages_head(site)
+
+    result = _deploy(site, tag)
+    assert result.returncode == 1
+    assert "not a vMAJOR.MINOR" in result.stderr
+    assert _output_version(site) == ""
+    assert _pages_head(site) == before
+
+
 def _publish_dev(
     site: Path, page: str | None, mike: Path = _MIKE, build_time: int | None = None
 ) -> subprocess.CompletedProcess[str]:

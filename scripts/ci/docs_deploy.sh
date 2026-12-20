@@ -41,13 +41,17 @@ read -r -a MIKE <<< "${MIKE:-uv run --project backend --no-sync mike}"
 
 # Require a full vMAJOR.MINOR prefix: a malformed tag (e.g. `v1-hotfix`)
 # must fail here, not publish a garbage entry in the version selector.
+# A final tag must match the whole form: `latest` is picked by comparing
+# final tags by version number, and a tag like `v1.0.3x` has none.
 case "${TAG}" in
-  v[0-9]*.[0-9]*) ;;
-  *)
-    echo "Ref '${TAG}' is not a vMAJOR.MINOR[.PATCH] tag — nothing to deploy." >&2
-    exit 1
-    ;;
+  v[0-9]*.[0-9]*-*) ;;
+  v[0-9]*.[0-9]*) [[ "${TAG}" =~ ^v[0-9]+\.[0-9]+(\.[0-9]+)?$ ]] || TAG_BAD=1 ;;
+  *) TAG_BAD=1 ;;
 esac
+if [ -n "${TAG_BAD:-}" ]; then
+  echo "Ref '${TAG}' is not a vMAJOR.MINOR[.PATCH] tag — nothing to deploy." >&2
+  exit 1
+fi
 MINOR=$(printf '%s' "${TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')
 
 # shellcheck source=scripts/ci/docs_pages.sh disable=SC1091 # checked on its own
@@ -76,7 +80,8 @@ attempt_deploy() {
         { printf '%s\n' "${TAGS}" | awk '{print $2}' | sed -e 's#^refs/tags/##' -e 's/\^{}$//'
           printf '%s\n' "${TAG}"; } \
           | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1
-      )
+      ) || return 1
+      [ -n "${NEWEST}" ] || return 1
       VERSION="${MINOR}"
       if [ "${NEWEST}" = "${TAG}" ]; then
         "${MIKE[@]}" deploy --update-aliases "${VERSION}" latest || return 1

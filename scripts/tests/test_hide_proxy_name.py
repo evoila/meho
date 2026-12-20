@@ -114,6 +114,23 @@ class HideProxyNameTests(unittest.TestCase):
         self.assertNotIn("example.test", printed)
         self.assertNotIn(PROJECT, printed)
 
+    def test_a_value_without_a_host_stops_the_upload(self) -> None:
+        for proxy in (f":5443/{PROJECT}", f"/{PROJECT}", "."):
+            with self.subTest(proxy=proxy):
+                self.report.write_text(f"pull {PROXY}/alpine\n")
+                code, printed = self.run_step(proxy)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.report.read_text(), f"pull {PROXY}/alpine\n")
+                self.assertNotIn(PROJECT, printed)
+
+    def test_a_value_with_a_trailing_dot_on_the_host_is_hidden(self) -> None:
+        self.report.write_text(f"lookup {HOST}: no such host; dial tcp {ADDRESSES[0]}:5443\n")
+
+        code, _ = self.run_step(f"{HOST}.:5443/{PROJECT}")
+
+        self.assertEqual(code, 0)
+        self.assertEqual(self.report.read_text(), "lookup PROXY: no such host; dial tcp PROXY:5443\n")
+
     def test_an_empty_value_changes_nothing(self) -> None:
         for proxy in ("", "  "):
             with self.subTest(proxy=proxy):

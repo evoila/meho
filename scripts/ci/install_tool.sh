@@ -35,6 +35,11 @@ sha="$4"
 member="${5:-}"
 version_arg="${VERSION_ARG:---version}"
 
+if [[ ! "${sha}" =~ ^[0-9a-fA-F]{64}$ ]]; then
+  echo "${name}: the sha256 must be 64 hex characters; nothing is installed." >&2
+  exit 2
+fi
+
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 tool_dir="${HOME}/.cache/meho-ci-tools/${name}-${version}"
 bin_dir="${HOME}/.local/bin"

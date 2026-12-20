@@ -25,8 +25,8 @@ The script replaces, in any letter case:
 each also in URL-encoded form (``/`` as ``%2F``, ``:`` as ``%3A``). It
 reads the value as text, never as a pattern. A file that does not exist is
 skipped. With an empty ``CI_IMAGE_PROXY`` the script changes nothing. When
-the host does not resolve, the script changes nothing and exits 1, so the
-upload after it does not run. It prints no value and no file content.
+the value has no host part, or the host does not resolve, the script
+changes nothing and exits 1, so the upload after it does not run. It prints no value and no file content.
 
 Standard library only, so it runs with ``python3 -I`` before or without
 the project's environment.
@@ -50,8 +50,8 @@ def _encoded(text: str) -> set[str]:
 
 
 def _host(proxy: str) -> str:
-    """The host part without its port."""
-    return proxy.split("/", 1)[0].rsplit(":", 1)[0]
+    """The host part without its port and without a trailing dot."""
+    return proxy.split("/", 1)[0].rsplit(":", 1)[0].rstrip(".")
 
 
 def addresses_of(host: str) -> set[str]:
@@ -84,8 +84,11 @@ def main(argv: list[str]) -> int:
         print("CI_IMAGE_PROXY is empty: the reports stay as they are.")
         return 0
     host = _host(proxy)
+    if not host:
+        print("CI_IMAGE_PROXY has no host part. The reports stay as they are and must not be uploaded.")
+        return 1
     try:
-        addresses = addresses_of(host) if host else set()
+        addresses = addresses_of(host)
     except OSError:
         print(
             "The proxy host does not resolve, so its addresses cannot be hidden. "

@@ -373,6 +373,16 @@ class InstallToolTests(FakeCommandsTestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.downloads(), 0)
 
+    def test_a_sha256_that_is_not_64_hex_characters_is_a_usage_error(self) -> None:
+        self.fake_tool_on_runner("2.12.2")
+        for sha in ("", "abc", "g" * 64, "0" * 63):
+            with self.subTest(sha=sha):
+                result = self.install(sha)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("64 hex characters", result.stderr)
+                self.assertEqual(self.downloads(), 0)
+                self.assertFalse(self.installed.exists())
+
 
 class InstallSpacyModelTests(FakeCommandsTestCase):
     def setUp(self) -> None:

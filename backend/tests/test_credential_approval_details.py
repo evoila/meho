@@ -37,7 +37,9 @@ pytestmark = pytest.mark.usefixtures("required_settings_env")
 _TENANT_A = uuid.UUID("00000000-0000-0000-0000-00000000787a")
 _TENANT_B = uuid.UUID("00000000-0000-0000-0000-00000000787b")
 _CANARY_RAW = "madeUpOpaqueSecretValue_7878_X9q"
-_CANARY_BEARER = "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ0ZXN0In0.madeUpSig7878"
+_CANARY_BEARER = (
+    "Bearer " + "eyJhbGciOiJIUzI1NiJ9." + "eyJzdWIiOiJ0ZXN0In0." + "madeUpSig7878"
+)  # gitleaks:allow -- synthetic JWT
 
 
 @pytest.fixture(autouse=True)

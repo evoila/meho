@@ -7786,8 +7786,11 @@ type IngestJobHandleStatus string
 //     it ended in.
 //   - **Result vs error** -- keyed on status. “succeeded“ populates
 //     “ingestion“ (with optional “grouping“) and leaves “error“
-//     “None“; “failed“ populates “error“ / “error_class“ and
-//     leaves “ingestion“ “None“ (the pipeline raised, no result).
+//     “None“; “failed“ populates “error“ / “error_class“ and may
+//     also carry “ingestion“ (with “grouping“ set to “None“) when
+//     the register step already committed before grouping raised (#8330),
+//     or leaves “ingestion“ “None“ when the failure happened before
+//     register committed.
 //     “degraded“ populates **both** — the pipeline returned a result
 //     (so “ingestion“ carries the counts that landed) but a
 //     postcondition found it non-dispatchable (so “error“ /

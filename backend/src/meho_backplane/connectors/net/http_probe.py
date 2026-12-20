@@ -463,18 +463,56 @@ def _address_host(value: str, base: httpx.URL) -> str:
     return host_for_log(url)
 
 
-#: One ``<address>; params`` entry of a ``Link`` header, and valid RFC 8288 ``rel`` tokens.
-_LINK_ENTRY = re.compile(r"<([^>]*)>([^<]*)")
-_LINK_REL_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9.-]*)*")
+#: Valid RFC 8288 §3.3 registered ``rel`` tokens (ASCII SP separated).
+_LINK_REL_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*(?:[ ]+[A-Za-z0-9][A-Za-z0-9.-]*)*")
+
+
+def _split_link_entries(value: str) -> list[str]:
+    """Split a ``Link`` header on top-level commas outside ``<...>`` and ``"..."``."""
+    entries: list[str] = []
+    buf: list[str] = []
+    in_angle = False
+    in_quote = False
+    escaped = False
+    for ch in value:
+        if in_quote:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if in_angle:
+            buf.append(ch)
+            if ch == ">":
+                in_angle = False
+            continue
+        if ch == "<":
+            in_angle = True
+            buf.append(ch)
+        elif ch == '"':
+            in_quote = True
+            buf.append(ch)
+        elif ch == ",":
+            entries.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if in_quote or in_angle:
+        return []
+    entries.append("".join(buf))
+    return entries
 
 
 def _link_rel_param(params_text: str) -> str | None:
     """Return the first valid registered ``rel`` value in *params_text*, respecting quotes.
 
-    Stops at an unquoted ``,`` (the next Link header entry), splits ``;`` outside double
-    quotes (honoring ``\\"`` escapes), accepts only exact parameter name ``rel``, and
-    requires the full unquoted value to match RFC 8288 registered relation tokens so
-    secrets in ``anchor``, ``title``, ``x-rel``, or extension URIs never leak.
+    Requires whitespace only before the first ``;``, splits ``;`` outside double quotes
+    (honoring ``\\"`` escapes), accepts only exact parameter name ``rel``, and requires
+    the full unquoted value to match RFC 8288 registered relation tokens so secrets in
+    ``anchor``, ``title``, ``x-rel``, or extension URIs never leak.
     """
     segments: list[str] = []
     buf: list[str] = []
@@ -493,8 +531,6 @@ def _link_rel_param(params_text: str) -> str | None:
         if ch == '"':
             in_quote = True
             buf.append(ch)
-        elif ch == ",":
-            break
         elif ch == ";":
             segments.append("".join(buf))
             buf = []
@@ -503,7 +539,9 @@ def _link_rel_param(params_text: str) -> str | None:
     if in_quote:
         return None
     segments.append("".join(buf))
-    for seg in segments:
+    if segments[0].strip():
+        return None
+    for seg in segments[1:]:
         if "=" not in seg:
             continue
         raw_name, raw_val = seg.split("=", 1)
@@ -538,9 +576,15 @@ def _link_hosts(value: str, base: httpx.URL) -> str:
     Every other parameter of an entry is left out: it can hold an address too.
     """
     entries = []
-    for match in _LINK_ENTRY.finditer(value):
-        entry = f"<{_address_host(match.group(1), base)}>"
-        rel = _link_rel_param(match.group(2))
+    for raw_entry in _split_link_entries(value):
+        stripped = raw_entry.strip()
+        if not stripped.startswith("<"):
+            continue
+        close = stripped.find(">")
+        if close == -1:
+            continue
+        entry = f"<{_address_host(stripped[1:close], base)}>"
+        rel = _link_rel_param(stripped[close + 1 :])
         if rel is not None:
             entry += f'; rel="{rel}"'
         entries.append(entry)

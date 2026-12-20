@@ -305,6 +305,14 @@ async def test_link_header_with_no_address_shows_one_fixed_mark(meho_logs: MehoL
             "<a.test.invalid>",
         ),
         ("<https://a.test.invalid/p>, garbage; rel={secret}", "<a.test.invalid>"),
+        ('<https://a.test.invalid/p>; title="<x>; rel={secret}, bar"', "<a.test.invalid>"),
+        ('<https://a.test.invalid/p>; title="<//{secret}>"', "<a.test.invalid>"),
+        (
+            '<https://a.test.invalid/p>; title="a < b", '
+            '<https://c.test.invalid/p?t={secret}>; rel="next"',
+            '<a.test.invalid>, <c.test.invalid>; rel="next"',
+        ),
+        ("<https://a.test.invalid/p>rel={secret}", "<a.test.invalid>"),
     ],
     ids=[
         "anchor-query-rel",
@@ -313,6 +321,10 @@ async def test_link_header_with_no_address_shows_one_fixed_mark(meho_logs: MehoL
         "title-rel",
         "extension-rel-uri",
         "trailing-comma-garbage-rel",
+        "quoted-angle-brackets-rel",
+        "quoted-angle-brackets-host",
+        "quoted-less-than-before-next-entry",
+        "missing-semicolon-rel",
     ],
 )
 async def test_link_header_never_leaks_secrets_from_other_params_or_extension_rels(

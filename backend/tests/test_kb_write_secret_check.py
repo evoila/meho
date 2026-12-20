@@ -1537,7 +1537,9 @@ async def test_indented_blockquoted_and_inline_yaml_name_value_secrets_refused(
 
 
 def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
-    """YAML block scalar placeholders are allowed; real block scalar secrets are refused."""
+    """Block placeholders pass; real/mixed secrets and prose-adjacent SNMP fail."""
+    import time
+
     from meho_backplane.kb.secret_check import find_secret
 
     assert find_secret("password: |\n  <password>\n") is None
@@ -1545,6 +1547,15 @@ def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
     assert find_secret("env:\n  - name: DB_PASSWORD\n    value: |\n      <password>\n") is None
     assert find_secret("password: |\n  realpass99\n") is not None
     assert find_secret("password: |\n  <password>\n  realpass99\n") is not None
+    # Mixed placeholder + multiline YAML plain scalar continuation must be refused.
+    assert find_secret("- name: DB_PASSWORD\n  value: <password>\n    realpass99\n") is not None
+    # Prose-adjacent SNMP credentials without a blank line must be refused.
+    assert find_secret("Use this config.\nsnmp:\n  community: realpass99\n") is not None
+    assert find_secret("Use this config.\nsnmp:\n  community: realpass99\nDone.\n") is not None
+    # Long leading-space lines before placeholders must scan in O(n) linear time.
+    started = time.monotonic()
+    assert find_secret(" " * 32_000 + "x\npassword: <password>\n") is None
+    assert time.monotonic() - started < 0.5
 
 
 def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:

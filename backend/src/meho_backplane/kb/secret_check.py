@@ -228,6 +228,23 @@ def _find_secret_in_text(text: str) -> str | None:
 _PLACEHOLDER_TOKEN: Final[str] = "[REDACTED:placeholder]"
 
 
+def _next_nonblank_is_more_indented(text: str, after_newline_idx: int, base_indent: int) -> bool:
+    """Return True if the next non-blank line after *after_newline_idx* is indented deeper."""
+    n = len(text)
+    pos = after_newline_idx
+    while pos < n:
+        nl = text.find("\n", pos)
+        line_end = n if nl == -1 else nl
+        line = text[pos:line_end].rstrip("\r")
+        if line.strip():
+            indent = len(line) - len(line.lstrip(" \t"))
+            return indent > base_indent
+        if nl == -1:
+            return False
+        pos = nl + 1
+    return False
+
+
 def _quote_bare_placeholders(text: str) -> str:
     """Quote bare ``[REDACTED:placeholder]`` scalars after ``:`` or ``=`` in O(n) time."""
     if _PLACEHOLDER_TOKEN not in text:
@@ -250,8 +267,21 @@ def _quote_bare_placeholders(text: str) -> str:
             after_idx += 1
         preceded_by_sep = ws_start > 0 and text[ws_start - 1] in ":="
         followed_by_end = after_idx == length or text[after_idx] in "\r\n,}]"
+        # Do not quote when followed by a more-indented YAML plain-scalar continuation
+        # (e.g. ``value: <password>\n    realpass99``), so YAML keeps the full scalar
+        # and redacts the mixed value.
+        has_multiline_continuation = False
+        if preceded_by_sep and followed_by_end and after_idx < length and text[after_idx] in "\r\n":
+            nl_pos = text.find("\n", after_idx)
+            if nl_pos != -1:
+                line_start = text.rfind("\n", 0, idx) + 1
+                key_line = text[line_start:idx]
+                base_indent = len(key_line) - len(key_line.lstrip(" \t"))
+                has_multiline_continuation = _next_nonblank_is_more_indented(
+                    text, nl_pos + 1, base_indent
+                )
         out.append(text[pos:idx])
-        if preceded_by_sep and followed_by_end:
+        if preceded_by_sep and followed_by_end and not has_multiline_continuation:
             out.append(f'"{_PLACEHOLDER_TOKEN}"')
         else:
             out.append(_PLACEHOLDER_TOKEN)
@@ -375,6 +405,19 @@ def _iter_paragraph_blocks(text: str) -> list[tuple[int, str]]:
         chunk = "\n".join(buf)
         if ":" in chunk and _MAY_HOLD_SECRET_NAME.search(chunk):
             blocks.append((start, textwrap.dedent(chunk)))
+            first_colon = next((k for k, ln in enumerate(buf) if ":" in ln), 0)
+            last_yaml = len(buf)
+            while last_yaml > first_colon:
+                tail = buf[last_yaml - 1]
+                tail_indent = len(tail) - len(tail.lstrip(" \t"))
+                if tail_indent == 0 and ":" not in tail and not tail.lstrip(" \t").startswith("-"):
+                    last_yaml -= 1
+                else:
+                    break
+            if (first_colon > 0 or last_yaml < len(buf)) and first_colon < last_yaml:
+                sub = "\n".join(buf[first_colon:last_yaml])
+                if ":" in sub and _MAY_HOLD_SECRET_NAME.search(sub):
+                    blocks.append((start + first_colon, textwrap.dedent(sub)))
     return blocks
 
 
@@ -437,21 +480,34 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
                 pending_value_indent = indent
                 continue
             unquoted = val.strip("\"'`").strip()
-            if (
-                unquoted
-                and unquoted.lower() not in {"null", "~", "none", "true", "false"}
-                and unquoted != _PLACEHOLDER_TOKEN
-                and not _is_placeholder_value(val)
-            ):
+            if unquoted == _PLACEHOLDER_TOKEN or _is_placeholder_value(val):
+                # Keep watching for indented YAML plain-scalar continuations after a
+                # placeholder (e.g. ``value: <password>\n    realpass99``).
+                pending_value_indent = indent
+                continue
+            if unquoted and unquoted.lower() not in {"null", "~", "none", "true", "false"}:
                 secret_val_line = lineno
                 if has_secret_name:
                     return lineno
     return None
 
 
-_YAML_BLOCK_HEADER_RE: Final[re.Pattern[str]] = re.compile(
-    r"""^([ \t]*(?:-[ \t]+)?[^:\r\n]+:[ \t]*)[|>][+-]?[0-9]*[ \t]*(?:#.*)?$"""
-)
+def _split_yaml_block_header(raw: str) -> str | None:
+    """Return the ``key: `` prefix if *raw* opens a YAML block scalar in O(n), else ``None``."""
+    colon = raw.find(":")
+    if colon == -1:
+        return None
+    key_part = raw[:colon].strip()
+    if not key_part or key_part.startswith("#"):
+        return None
+    after = raw[colon + 1 :].lstrip(" \t")
+    if not after or after[0] not in "|>":
+        return None
+    indicator = after.split(" #", 1)[0].strip()
+    if _YAML_BLOCK_SCALAR_INDICATOR_RE.fullmatch(indicator) is None:
+        return None
+    ws_after_colon = len(raw[colon + 1 :]) - len(after)
+    return raw[: colon + 1 + ws_after_colon]
 
 
 def _collapse_placeholder_yaml_blocks(text: str) -> str:
@@ -469,8 +525,8 @@ def _collapse_placeholder_yaml_blocks(text: str) -> str:
     i = 0
     while i < n:
         raw = lines[i].rstrip("\r\n")
-        m = _YAML_BLOCK_HEADER_RE.match(raw)
-        if m is None:
+        header_prefix = _split_yaml_block_header(raw)
+        if header_prefix is None:
             i += 1
             continue
         base_indent = len(raw) - len(raw.lstrip(" \t"))
@@ -493,7 +549,7 @@ def _collapse_placeholder_yaml_blocks(text: str) -> str:
             j += 1
         if all_placeholders and last_content != -1:
             eol = lines[i][len(raw) :]
-            out[i] = f'{m.group(1)}"{_PLACEHOLDER_TOKEN}"{eol}'
+            out[i] = f'{header_prefix}"{_PLACEHOLDER_TOKEN}"{eol}'
             for k in range(i + 1, last_content + 1):
                 k_raw = lines[k].rstrip("\r\n")
                 out[k] = lines[k][len(k_raw) :]

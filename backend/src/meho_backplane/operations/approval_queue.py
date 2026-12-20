@@ -4177,6 +4177,41 @@ async def _refuse_resume(
     )
 
 
+#: Extras flag set on a stored refusal recorded before an approved run started.
+REFUSED_BEFORE_RUN_KEY: Final[str] = "refused_before_run"
+
+#: Error code of the params-unavailable refusal that stays re-runnable once params are supplied.
+RESUME_PARAMS_UNAVAILABLE_CODE: Final[str] = "approval_resume_params_unavailable"
+
+#: Pre-run refusal error codes that stay re-runnable once inputs or dependencies recover.
+RERUNNABLE_PRE_RUN_CODES: Final[frozenset[str]] = frozenset(
+    {
+        RESUME_PARAMS_UNAVAILABLE_CODE,
+        "principal_block_check_unavailable",
+    }
+)
+
+#: Final pre-run refusal error codes from rows persisted before REFUSED_BEFORE_RUN_KEY existed.
+LEGACY_FINAL_PRE_RUN_REFUSAL_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "release_changed_while_waiting",
+        "target_changed_since_approval",
+        "target_gone_since_approval",
+        "target_not_recorded",
+        "preview_changed_since_approval",
+        "object_changed_since_approval",
+        "principal_blocked",
+    }
+)
+
+#: Final pre-run refusal reason codes from legacy rows that stored ``error_code="denied"``.
+LEGACY_FINAL_PRE_RUN_REASON_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "not_the_approved_call",
+    }
+)
+
+
 async def _record_refusal(
     operator: Operator,
     request: ApprovalRequest,
@@ -4187,6 +4222,10 @@ async def _record_refusal(
 ) -> OperationResult:
     """The steps of :func:`_refuse_resume` after its claim: input deleted, audit row, result."""
     error_code = str((refusal.extras or {}).get("error_code"))
+    if error_code not in RERUNNABLE_PRE_RUN_CODES:
+        refusal = refusal.model_copy(
+            update={"extras": {**(refusal.extras or {}), REFUSED_BEFORE_RUN_KEY: True}}
+        )
     await _discard_refused_handoff(request)
     errors: list[Exception] = []
     audit_id: uuid.UUID | None = None
@@ -4300,7 +4339,7 @@ async def refuse_resume_if_preview_changed(
             request.op_id,
             earlier_sent=earlier_step_sent(request),
         )
-        return await _store_preview_refusal(operator, request, refusal)
+        return await _store_preview_refusal(operator, request, refusal, final=False)
     if preview_changed:
         refusal = result_preview_changed_since_approval(
             request.op_id, approval_request_id=request.id
@@ -4322,13 +4361,24 @@ async def refuse_resume_if_preview_changed(
 
 
 async def _store_preview_refusal(
-    operator: Operator, request: ApprovalRequest, refusal: OperationResult
+    operator: Operator,
+    request: ApprovalRequest,
+    refusal: OperationResult,
+    *,
+    final: bool = True,
 ) -> OperationResult:
     """Store the refusal of :func:`refuse_resume_if_preview_changed` as the run result.
 
     A request whose card names the target the call changes first gets the
-    ``approval.resume`` audit row of the refusal.
+    ``approval.resume`` audit row of the refusal. Final pre-run refusals
+    (preview/object/grant/state changed) are marked with
+    :data:`REFUSED_BEFORE_RUN_KEY` so they cannot be re-run under the original
+    approval.
     """
+    if final:
+        refusal = refusal.model_copy(
+            update={"extras": {**(refusal.extras or {}), REFUSED_BEFORE_RUN_KEY: True}}
+        )
     if card_target_id(request.op_id, request.proposed_effect) is not None:
         # The card names the target the call changes: the refused run gets
         # an audit row, so the history of that target shows it.

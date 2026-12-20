@@ -438,12 +438,19 @@ async def test_cross_tenant_isolation(client: TestClient) -> None:
         respx.mock as r,
     ):
         mock_discovery_and_jwks(r, public_jwks(key_b))
-        # Tenant B registers a principal.
-        client.post(
+        headers_b = {"Authorization": f"Bearer {_token(key_b, tenant_id=_TENANT_B)}"}
+        # Tenant B registers a principal and can read it back, so tenant
+        # A's empty list and 404 below come from the tenant check.
+        created = client.post(
             "/api/v1/agent-principals",
             json={"name": "tenant-b-bot", "starting_grants": {"set": "none"}},
-            headers={"Authorization": f"Bearer {_token(key_b, tenant_id=_TENANT_B)}"},
+            headers=headers_b,
         )
+        assert created.status_code == 201, created.text
+        own_list = client.get("/api/v1/agent-principals", headers=headers_b)
+        assert [p["name"] for p in own_list.json()["principals"]] == ["tenant-b-bot"]
+        own_show = client.get("/api/v1/agent-principals/tenant-b-bot", headers=headers_b)
+        assert own_show.status_code == 200
 
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key_a))

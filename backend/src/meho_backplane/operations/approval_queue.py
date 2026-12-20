@@ -4177,6 +4177,13 @@ LEGACY_FINAL_PRE_RUN_REFUSAL_CODES: Final[frozenset[str]] = frozenset(
     }
 )
 
+#: Final pre-run refusal reason codes from legacy rows that stored ``error_code="denied"``.
+LEGACY_FINAL_PRE_RUN_REASON_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "not_the_approved_call",
+    }
+)
+
 
 async def _record_refusal(
     operator: Operator,

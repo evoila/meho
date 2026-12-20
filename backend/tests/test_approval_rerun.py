@@ -1492,3 +1492,35 @@ async def test_legacy_unmarked_pre_run_refusal_is_blocked_from_rerun(
     assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
     assert "refused before the run" in response.json()["detail"]
     assert fake_dispatch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_unmarked_host_mismatch_refusal_is_blocked_from_rerun(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+) -> None:
+    """Legacy host-mismatch refusals (reason_code=not_the_approved_call) stay final."""
+    from meho_backplane.operations.approval_rerun import _claim_rerun
+
+    ac, key = client
+    request_id = await _park_failed(
+        resume_result={
+            "status": "denied",
+            "op_id": _OP_ID,
+            "error": "denied: not_the_approved_call",
+            "extras": {
+                "error_code": "denied",
+                "reason_code": "not_the_approved_call",
+            },
+        }
+    )
+    row = await _row(request_id)
+    assert await _claim_rerun(_operator(), row) is None
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key)
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
+    assert "refused before the run" in response.json()["detail"]
+    assert fake_dispatch.calls == []

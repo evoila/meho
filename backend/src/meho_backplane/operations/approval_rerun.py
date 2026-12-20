@@ -91,6 +91,7 @@ from meho_backplane.operations._validate import params_hash_matches
 from meho_backplane.operations.approval_card_inputs import stored_preview_differs
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_queue import (
+    LEGACY_FINAL_PRE_RUN_REASON_CODES,
     LEGACY_FINAL_PRE_RUN_REFUSAL_CODES,
     REFUSED_BEFORE_RUN_KEY,
     RERUNNABLE_PRE_RUN_CODES,
@@ -342,7 +343,12 @@ def _refused_before_run(request: ApprovalRequest) -> bool:
     code = extras.get("error_code")
     if code in RERUNNABLE_PRE_RUN_CODES:
         return False
-    return extras.get(REFUSED_BEFORE_RUN_KEY) is True or code in LEGACY_FINAL_PRE_RUN_REFUSAL_CODES
+    reason_code = extras.get("reason_code")
+    return (
+        extras.get(REFUSED_BEFORE_RUN_KEY) is True
+        or code in LEGACY_FINAL_PRE_RUN_REFUSAL_CODES
+        or reason_code in LEGACY_FINAL_PRE_RUN_REASON_CODES
+    )
 
 
 def _not_failed_state(request: ApprovalRequest) -> str | None:
@@ -566,6 +572,7 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
     result_status = ApprovalRequest.resume_result["status"].as_string()
     execution_outcome = ApprovalRequest.resume_result[("extras", "execution_outcome")].as_string()
     error_code = ApprovalRequest.resume_result[("extras", "error_code")].as_string()
+    reason_code = ApprovalRequest.resume_result[("extras", "reason_code")].as_string()
     refused_before_run = ApprovalRequest.resume_result[
         ("extras", REFUSED_BEFORE_RUN_KEY)
     ].as_boolean()
@@ -582,6 +589,7 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
                 # The refusal of a blocked asker or any legacy final pre-run refusal is final.
                 func.coalesce(error_code, "") != BLOCKED_ERROR_CODE,
                 func.coalesce(error_code, "").notin_(LEGACY_FINAL_PRE_RUN_REFUSAL_CODES),
+                func.coalesce(reason_code, "").notin_(LEGACY_FINAL_PRE_RUN_REASON_CODES),
                 # Any refusal recorded before the run started is final.
                 func.coalesce(refused_before_run, False).is_(False),
             )

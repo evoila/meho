@@ -95,14 +95,20 @@ def _server(vpnid: str, network: str, *, mode: str = "server_user", disabled: bo
     )
 
 
-def _csc(name: str, vpnid: str, tunnel: str = "", routes: str = "", server_list: str = "") -> str:
+def _csc(
+    name: str,
+    vpnid: str,
+    tunnel: str = "",
+    routes: str = "",
+    server_list: str = "",
+    custom_options: str = "",
+) -> str:
+    opts = f"<custom_options>{custom_options}</custom_options>" if custom_options else ""
     return (
         f"<openvpn-csc><common_name>{name}</common_name>"
         f"<server_list>{server_list or vpnid}</server_list><description>d {name}</description>"
         f"<tunnel_network>{tunnel}</tunnel_network><local_network>{routes}</local_network>"
-        # The same option text as ``_csc_row`` (the PHP side): the fragment's
-        # check compares it.
-        "<custom_options>keep-me</custom_options>"
+        f"{opts}"
         "</openvpn-csc>"
     )
 
@@ -797,7 +803,7 @@ def test_csc_fragment_run_in_php_touches_only_the_named_entries(tmp_path: Path) 
         ]
     )
     plan = _plan_for(
-        _config(csc=_csc("old", "1", "198.51.100.5/24", "192.0.2.0/25")),
+        _config(csc=_csc("old", "1", "198.51.100.5/24", "192.0.2.0/25", custom_options="keep-me")),
         [
             _entry("old", routes=["192.0.2.0/24"]),
             _entry("new", tunnel_address="198.51.100.9", routes=["192.0.2.0/24"]),
@@ -850,7 +856,7 @@ def test_csc_fragment_run_in_php_does_not_add_a_second_entry_or_edit_a_duplicate
 def test_csc_fragment_run_in_php_keeps_a_route_added_after_the_plan(tmp_path: Path) -> None:
     """A route added in the web page between the plan and the write is not lost."""
     plan = _plan_for(
-        _config(csc=_csc("old", "1", "198.51.100.5/24", "192.0.2.0/25")),
+        _config(csc=_csc("old", "1", "198.51.100.5/24", "192.0.2.0/25", custom_options="keep-me")),
         [_entry("old", routes=["192.0.2.0/24"]), _entry("new", tunnel_address="198.51.100.9")],
     )
     now = _php_csc_config([_csc_row("old", "1", "198.51.100.5/24", "192.0.2.0/25, 10.77.0.0/16")])
@@ -878,7 +884,7 @@ def test_csc_fragment_run_in_php_writes_nothing_after_other_changes(
     tmp_path: Path, now: list[dict[str, Any]]
 ) -> None:
     plan = _plan_for(
-        _config(csc=_csc("old", "1", "198.51.100.5/24", "192.0.2.0/25")),
+        _config(csc=_csc("old", "1", "198.51.100.5/24", "192.0.2.0/25", custom_options="keep-me")),
         [_entry("old", routes=["192.0.2.0/24"]), _entry("new", tunnel_address="198.51.100.9")],
     )
     config = _php_csc_config(now)
@@ -892,7 +898,15 @@ def test_csc_fragment_run_in_php_accepts_spaces_in_an_unchanged_route_list(
     tmp_path: Path,
 ) -> None:
     """The parser trims the route list; the fragment's check compares it the same way."""
-    xml = _config(csc=_csc("old", "1", " 198.51.100.5/24 ", "192.0.2.0/25 , 10.7.0.0/16"))
+    xml = _config(
+        csc=_csc(
+            "old",
+            "1",
+            " 198.51.100.5/24 ",
+            "192.0.2.0/25 , 10.7.0.0/16",
+            custom_options="keep-me",
+        )
+    )
     plan = _plan_for(xml, [_entry("old", routes=["192.0.2.0/24"])])
     now = _php_csc_config([_csc_row("old", "1", " 198.51.100.5/24 ", "192.0.2.0/25 , 10.7.0.0/16")])
     printed, out = _run_php(tmp_path, now, build_csc_sync_playback(plan, 1))

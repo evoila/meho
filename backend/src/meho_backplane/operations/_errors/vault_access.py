@@ -35,8 +35,11 @@ _TENANT_PATH_UUID_RE = re.compile(
 )
 
 #: Pattern matching modern (``hvs.``/``hvb.``/``hvr.``) and legacy (``s.``/``b.``/``r.``)
-#: HashiCorp Vault / OpenBao tokens embedded in a path string.
-_VAULT_TOKEN_RE = re.compile(r"(?:^|[^A-Za-z0-9_])(?:hv[sbr]|[sbr])\.[A-Za-z0-9_-]{16,}")
+#: HashiCorp Vault / OpenBao tokens embedded in a path or target name, including prefixed forms
+#: like ``prod_hvs....`` or ``prod_s....``.
+_VAULT_TOKEN_RE = re.compile(
+    r"(?:hv[sbr]\.[A-Za-z0-9_-]{16,}|(?:^|[^A-Za-z0-9])[sbr]\.[A-Za-z0-9_-]{16,})"
+)
 
 
 def _tenant_id_from_expected_ref(expected_secret_ref: str | None) -> UUID | None:

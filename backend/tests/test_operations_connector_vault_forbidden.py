@@ -1284,16 +1284,21 @@ def test_target_name_containing_vault_token_is_scrubbed_from_errors_and_probe() 
 
     tok_modern = "hvs." + "A1b2C3d4" * 4  # gitleaks:allow -- synthetic Vault token
     tok_legacy = "s." + "Z9y8X7w6" * 4  # gitleaks:allow -- synthetic legacy Vault token
-    for tok in (tok_modern, tok_legacy):
-        expected = tenant_secret_ref(_TENANT, tok)
+    for tok, name in (
+        (tok_modern, tok_modern),
+        (tok_legacy, tok_legacy),
+        (tok_modern, f"prod_{tok_modern}"),
+        (tok_legacy, f"prod_{tok_legacy}"),
+    ):
+        expected = tenant_secret_ref(_TENANT, name)
         for exc in (
             TargetSecretForbiddenError(
-                target_name=tok,
-                secret_ref=f"outside/{tok}",
+                target_name=name,
+                secret_ref=f"outside/{name}",
             ),
             TargetSecretTenantScopeError(
-                target_name=tok,
-                secret_ref=f"outside/{tok}",
+                target_name=name,
+                secret_ref=f"outside/{name}",
                 reason=REASON_OUTSIDE_TENANT,
             ),
         ):

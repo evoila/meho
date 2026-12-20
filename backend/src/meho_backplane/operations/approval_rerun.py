@@ -91,6 +91,8 @@ from meho_backplane.operations._validate import params_hash_matches
 from meho_backplane.operations.approval_card_inputs import stored_preview_differs
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_queue import (
+    REFUSED_BEFORE_RUN_KEY,
+    RESUME_PARAMS_UNAVAILABLE_CODE,
     ApprovalError,
     ApprovalNotFoundError,
     ApprovalResultState,
@@ -330,8 +332,21 @@ class RerunOutcome:
     result: OperationResult
 
 
+def _refused_before_run(request: ApprovalRequest) -> bool:
+    """True when MEHO refused *request* before the run started (final refusal)."""
+    stored = request.resume_result if isinstance(request.resume_result, dict) else {}
+    extras = stored.get("extras")
+    if not isinstance(extras, dict):
+        return False
+    if extras.get("error_code") == RESUME_PARAMS_UNAVAILABLE_CODE:
+        return False
+    return extras.get(REFUSED_BEFORE_RUN_KEY) is True
+
+
 def _not_failed_state(request: ApprovalRequest) -> str | None:
     """The state name when *request* is not a failed approved run, else ``None``."""
+    if _refused_before_run(request):
+        return "refused before the run"
     state = approval_result_state(request)
     if state is ApprovalResultState.FAILED:
         return None
@@ -549,6 +564,9 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
     result_status = ApprovalRequest.resume_result["status"].as_string()
     execution_outcome = ApprovalRequest.resume_result[("extras", "execution_outcome")].as_string()
     error_code = ApprovalRequest.resume_result[("extras", "error_code")].as_string()
+    refused_before_run = ApprovalRequest.resume_result[
+        ("extras", REFUSED_BEFORE_RUN_KEY)
+    ].as_boolean()
     async with get_sessionmaker()() as session:
         claimed = await session.execute(
             update(ApprovalRequest)
@@ -561,6 +579,8 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
                 func.coalesce(execution_outcome, "") != UNCERTAIN_OUTCOME,
                 # The refusal of a blocked asker is final.
                 func.coalesce(error_code, "") != BLOCKED_ERROR_CODE,
+                # Any refusal recorded before the run started is final.
+                func.coalesce(refused_before_run, False).is_(False),
             )
             .values(
                 resume_result=null(),

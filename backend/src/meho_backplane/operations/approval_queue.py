@@ -4150,6 +4150,13 @@ async def _refuse_resume(
     )
 
 
+#: Extras flag set on a stored refusal recorded before an approved run started.
+REFUSED_BEFORE_RUN_KEY: Final[str] = "refused_before_run"
+
+#: Error code of the one pre-run refusal that stays re-runnable once params are supplied.
+RESUME_PARAMS_UNAVAILABLE_CODE: Final[str] = "approval_resume_params_unavailable"
+
+
 async def _record_refusal(
     operator: Operator,
     request: ApprovalRequest,
@@ -4160,6 +4167,10 @@ async def _record_refusal(
 ) -> OperationResult:
     """The steps of :func:`_refuse_resume` after its claim: input deleted, audit row, result."""
     error_code = str((refusal.extras or {}).get("error_code"))
+    if error_code != RESUME_PARAMS_UNAVAILABLE_CODE:
+        refusal = refusal.model_copy(
+            update={"extras": {**(refusal.extras or {}), REFUSED_BEFORE_RUN_KEY: True}}
+        )
     await _discard_refused_handoff(request)
     errors: list[Exception] = []
     audit_id: uuid.UUID | None = None

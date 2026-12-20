@@ -1059,3 +1059,249 @@ async def test_route_unknown_request_gets_404(client: tuple[httpx.AsyncClient, A
         f"/api/v1/approvals/{uuid.uuid4()}/rerun", json={}, headers=_headers(key)
     )
     assert response.status_code == 404, response.text
+
+
+# ---------------------------------------------------------------------------
+# Pre-run refusals are final (cannot be re-run even if the condition reverts)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_route_refused_on_target_change_never_reruns_after_target_restored(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+) -> None:
+    """Target changed -> refused before run -> reverted -> re-run still gets 409."""
+    from meho_backplane.db.models import Target
+
+    ac, key = client
+    admin = _operator(sub=_OTHER_SUB).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "principal_kind": PrincipalKind.USER}
+    )
+    async with get_sessionmaker()() as s:
+        target = Target(
+            id=uuid.uuid4(),
+            tenant_id=_TENANT_ID,
+            name="vc-rerun-final",
+            product="vmware",
+            host="vc.example.test",
+            port=443,
+            aliases=[],
+        )
+        s.add(target)
+        await s.flush()
+        parked = await create_pending_request(
+            s,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=target,
+            params=_PARAMS,
+            params_hash=compute_params_hash(_PARAMS),
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
+        )
+        await s.commit()
+        target_id = target.id
+        request_id = parked.id
+
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=admin, params=_PARAMS)
+        t_row = await s.get(Target, target_id)
+        assert t_row is not None
+        t_row.port = 8443
+        await s.commit()
+
+    resumed = await resume_dispatch_after_approval(operator=admin, request=await _row(request_id))
+    assert resumed.status == "denied"
+    assert (resumed.extras or {}).get("error_code") == "target_changed_since_approval"
+    assert fake_dispatch.calls == []
+
+    # Put the target port back to its original value.
+    async with get_sessionmaker()() as s:
+        t_row = await s.get(Target, target_id)
+        assert t_row is not None
+        t_row.port = 443
+        await s.commit()
+
+    # Read surface still sees result_state=failed with the refusal code.
+    stored = await _row(request_id)
+    assert approval_result_state(stored) is ApprovalResultState.FAILED
+    assert stored.resume_result["extras"]["error_code"] == "target_changed_since_approval"
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key)
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
+    assert "refused before the run" in response.json()["detail"]
+    assert fake_dispatch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_route_refused_on_release_change_never_reruns_after_release_restored(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Release changed -> refused before run -> old release restored -> re-run gets 409."""
+    ac, key = client
+    admin = _operator(sub=_OTHER_SUB).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "principal_kind": PrincipalKind.USER}
+    )
+    monkeypatch.setenv("GIT_SHA", "rev-old-1111")
+    get_settings.cache_clear()
+
+    async with get_sessionmaker()() as s:
+        parked = await create_pending_request(
+            s,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=_PARAMS,
+            params_hash=compute_params_hash(_PARAMS),
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
+        )
+        await s.commit()
+        request_id = parked.id
+
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=admin, params=_PARAMS)
+        await s.commit()
+
+    monkeypatch.setenv("GIT_SHA", "rev-new-2222")
+    get_settings.cache_clear()
+    resumed = await resume_dispatch_after_approval(operator=admin, request=await _row(request_id))
+    assert resumed.status == "denied"
+    assert (resumed.extras or {}).get("error_code") == "release_changed_while_waiting"
+    assert fake_dispatch.calls == []
+
+    # Roll back to the original release.
+    monkeypatch.setenv("GIT_SHA", "rev-old-1111")
+    get_settings.cache_clear()
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key)
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
+    assert "refused before the run" in response.json()["detail"]
+    assert fake_dispatch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_agent_waiter_pre_run_refusal_never_reruns_after_release_restored(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Agent waiter pre-run refusal is also final and blocks later re-runs."""
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+
+    ac, key = client
+    admin = _operator(sub=_OTHER_SUB).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "principal_kind": PrincipalKind.USER}
+    )
+    monkeypatch.setenv("GIT_SHA", "rev-wait-old")
+    get_settings.cache_clear()
+
+    async with get_sessionmaker()() as s:
+        parked = await create_pending_request(
+            s,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=_PARAMS,
+            params_hash=compute_params_hash(_PARAMS),
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
+        )
+        await s.commit()
+        request_id = parked.id
+
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=admin, params=_PARAMS)
+        await s.commit()
+
+    monkeypatch.setenv("GIT_SHA", "rev-wait-new")
+    get_settings.cache_clear()
+    out = await _resume_approved_or_already_resumed(
+        operator=_operator(),
+        approval_request_id=request_id,
+        call_arguments={"op_id": _OP_ID, "connector_id": _CONNECTOR_ID, "params": _PARAMS},
+        awaiting_envelope={"status": "awaiting_approval", "op_id": _OP_ID},
+    )
+    assert out["status"] == "denied"
+    assert out["extras"]["error_code"] == "release_changed_while_waiting"
+
+    monkeypatch.setenv("GIT_SHA", "rev-wait-old")
+    get_settings.cache_clear()
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key)
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
+    assert fake_dispatch.calls == []
+
+
+@pytest.mark.asyncio
+async def test_params_unavailable_refusal_stays_rerunnable_when_params_sent(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+) -> None:
+    """The one exception: approval_resume_params_unavailable stays re-runnable with params."""
+    ac, key = client
+    admin = _operator(sub=_OTHER_SUB).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "principal_kind": PrincipalKind.USER}
+    )
+    async with get_sessionmaker()() as s:
+        parked = await create_pending_request(
+            s,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=_PARAMS,
+            params_hash=compute_params_hash(_PARAMS),
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
+        )
+        parked.params = None
+        await s.commit()
+        request_id = parked.id
+
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=admin)
+        await s.commit()
+
+    resumed = await resume_dispatch_after_approval(operator=admin, request=await _row(request_id))
+    assert (resumed.extras or {}).get("error_code") == "approval_resume_params_unavailable"
+    assert fake_dispatch.calls == []
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun",
+        json={"params": _PARAMS},
+        headers=_headers(key),
+    )
+    assert response.status_code == 200, response.text
+    assert response.json()["dispatch_status"] == "ok"
+    assert len(fake_dispatch.calls) == 1
+
+
+@pytest.mark.asyncio
+async def test_claim_rerun_rejects_refused_before_run_row() -> None:
+    """Direct DB claim filter also refuses rows marked refused_before_run=True."""
+    from meho_backplane.operations.approval_rerun import _claim_rerun
+
+    request_id = await _park_failed(
+        resume_result={
+            "status": "denied",
+            "op_id": _OP_ID,
+            "error": "denied: target changed",
+            "extras": {
+                "error_code": "target_changed_since_approval",
+                "refused_before_run": True,
+            },
+        }
+    )
+    row = await _row(request_id)
+    assert await _claim_rerun(_operator(), row) is None

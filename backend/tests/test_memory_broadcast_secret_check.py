@@ -673,3 +673,134 @@ async def test_console_memory_promote_secret_refusal_writes_audit_row(
     refusals = [r for r in rows if r.policy_rule == "secret_check:memory"]
     assert len(refusals) == 1
     assert _PASSWORD_SECRET not in str(refusals[0].payload)
+
+
+@pytest.mark.parametrize(
+    "json_text",
+    [
+        '{"password":["canary12345678"]}',
+        '{"name":"password","value":"canary12345678"}',
+        'Note with {"key":"password","value":"canary12345678"} inside.',
+    ],
+)
+async def test_embedded_json_secrets_refused_in_memory_and_broadcast_rest_and_mcp(
+    mem_bcast_db: None,
+    json_text: str,
+) -> None:
+    """Embedded JSON secret containers and name/value pairs are refused on REST and MCP."""
+    op = _make_operator(tenant_id=_TENANT_A, sub="json-secret-op")
+    admission = _agent_admission(op)
+    session_id = str(issue_session_id(op))
+
+    with (
+        patch(
+            "meho_backplane.api.v1.broadcast.resolve_agent_admission",
+            new=AsyncMock(return_value=admission),
+        ),
+        patch(
+            "meho_backplane.api.v1.broadcast.enforce_announce_rate_limit",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "meho_backplane.mcp.tools.broadcast.resolve_agent_admission",
+            new=AsyncMock(return_value=admission),
+        ),
+        patch(
+            "meho_backplane.mcp.tools.broadcast.enforce_announce_rate_limit",
+            new=AsyncMock(return_value=None),
+        ),
+        TestClient(_build_api_app(op)) as client,
+    ):
+        mem_resp = client.post(
+            "/api/v1/memory",
+            json={"scope": "user", "slug": "json-secret-note", "body": json_text},
+        )
+        assert mem_resp.status_code == 422
+        assert "refused" in str(mem_resp.json()["detail"]).lower()
+        assert "canary12345678" not in mem_resp.text
+
+        mcp_mem = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_to_memory",
+                    "arguments": {
+                        "scope": "user",
+                        "slug": "json-secret-note-mcp",
+                        "body": json_text,
+                    },
+                },
+            },
+            headers={"Mcp-Session-Id": session_id},
+        )
+        assert mcp_mem.status_code == 200
+        assert mcp_mem.json().get("error", {}).get("code") == -32602
+        assert "canary12345678" not in mcp_mem.text
+
+        bcast_resp = client.post(
+            "/api/v1/broadcast/announce",
+            json={"activity": json_text, "phase": "start"},
+        )
+        assert bcast_resp.status_code == 422
+        assert bcast_resp.json()["detail"]["code"] == "secret_detected"
+        assert "canary12345678" not in bcast_resp.text
+
+        mcp_bcast = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "meho_broadcast_announce",
+                    "arguments": {"activity": json_text, "phase": "start"},
+                },
+            },
+            headers={"Mcp-Session-Id": session_id},
+        )
+        assert mcp_bcast.status_code == 200
+        assert mcp_bcast.json().get("error", {}).get("code") == -32602
+        assert "canary12345678" not in mcp_bcast.text
+
+
+async def test_broadcast_rest_audits_secret_refusal_from_hosted_inherited_work_ref(
+    mem_bcast_db: None,
+) -> None:
+    """When a hosted run stamps a secret-bearing work_ref, REST returns 422 and commits audit."""
+    op = _make_operator(tenant_id=_TENANT_A, sub="hosted-agent-1")
+    hosted_secret = "hosted_ref_tok_5544332211"
+    hosted_admission = AgentAdmission(
+        source="hosted_run",
+        principal_sub=op.sub,
+        owner_sub="agent-client-1",
+        actor_sub=op.sub,
+        run_id=uuid.uuid4(),
+        work_ref=f"ticket:password={hosted_secret}",
+    )
+    with (
+        patch(
+            "meho_backplane.api.v1.broadcast.resolve_agent_admission",
+            new=AsyncMock(return_value=hosted_admission),
+        ),
+        patch(
+            "meho_backplane.api.v1.broadcast.enforce_announce_rate_limit",
+            new=AsyncMock(return_value=None),
+        ),
+        TestClient(_build_api_app(op)) as client,
+    ):
+        resp = client.post(
+            "/api/v1/broadcast/announce",
+            json={"activity": "Checking status cleanly.", "phase": "start"},
+        )
+    assert resp.status_code == 422
+    assert resp.json()["detail"]["code"] == "secret_detected"
+    assert hosted_secret not in resp.text
+
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:broadcast"]
+    assert len(refusals) == 1
+    assert refusals[0].status_code == 422
+    assert hosted_secret not in str(refusals[0].payload)

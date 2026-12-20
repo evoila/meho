@@ -13,6 +13,7 @@ echoing any secret value.
 
 from __future__ import annotations
 
+import json
 import re
 import uuid
 from collections.abc import Mapping
@@ -113,7 +114,42 @@ def _is_placeholder_match(name: str, found: str) -> bool:
     return _PLACEHOLDER_VALUE.fullmatch(found.rstrip(" \t")) is not None
 
 
-def _find_secret_in_text(text: str) -> str | None:
+def _find_secret_in_embedded_json(text: str) -> str | None:
+    """Scan JSON objects/arrays embedded in free text using structured metadata rules."""
+    decoder = json.JSONDecoder()
+    idx = 0
+    length = len(text)
+    scanned = 0
+    while idx < length and scanned < 64:
+        next_obj = text.find("{", idx)
+        next_arr = text.find("[", idx)
+        candidates = [pos for pos in (next_obj, next_arr) if pos != -1]
+        if not candidates:
+            break
+        pos = min(candidates)
+        try:
+            parsed, end = decoder.raw_decode(text, pos)
+        except json.JSONDecodeError:
+            idx = pos + 1
+            continue
+        scanned += 1
+        if isinstance(parsed, (dict, list)):
+            try:
+                _scan_metadata(
+                    parsed,
+                    surface_label="Text",
+                    field_path="json",
+                    depth=0,
+                    scan_json=False,
+                )
+            except FreeTextSecretDetectedError as exc:
+                line = text.count("\n", 0, pos) + 1
+                return f"{exc.secret_kind} on line {line}"
+        idx = max(end, pos + 1)
+    return None
+
+
+def _find_secret_in_text(text: str, *, scan_json: bool = True) -> str | None:
     if not text:
         return None
     for name in _SECRET_PATTERNS:
@@ -152,6 +188,8 @@ def _find_secret_in_text(text: str) -> str | None:
             continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
+    if scan_json and ("{" in text or "[" in text):
+        return _find_secret_in_embedded_json(text)
     return None
 
 
@@ -210,6 +248,7 @@ def _scan_metadata(
     field_path: str,
     depth: int = 0,
     in_snmp: bool = False,
+    scan_json: bool = True,
 ) -> None:
     if depth > 16:
         raise FreeTextSecretDetectedError(
@@ -218,7 +257,7 @@ def _scan_metadata(
             location="nesting_depth_exceeded",
         )
     if isinstance(value, str):
-        hit = _find_secret_in_text(value)
+        hit = _find_secret_in_text(value, scan_json=scan_json)
         if hit is not None:
             raise FreeTextSecretDetectedError(
                 surface_label=surface_label,

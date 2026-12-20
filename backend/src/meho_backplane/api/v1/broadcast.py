@@ -275,6 +275,25 @@ async def announce_broadcast(
             ts=datetime.now(UTC),
         )
         result = await publish_agent_announcement(event, idempotency_key=payload.idempotency_key)
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="meho_broadcast_announce",
+            policy_rule="secret_check:broadcast",
+            surface="rest",
+            error=exc,
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "secret_detected",
+                "message": str(exc),
+                "field": exc.field,
+                "secret_kind": exc.secret_kind,
+            },
+        ) from exc
     except AnnouncementClaimError as exc:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,

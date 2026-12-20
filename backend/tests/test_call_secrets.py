@@ -427,13 +427,57 @@ def test_depth_boundary_and_partial_collection_fail_closed() -> None:
         collect_param_secrets(over_limit)
 
     # Partial collection (shallow token + deep secret beyond limit) marks CallSecrets
-    # incomplete and refuses find_spans so callers cannot trust a partial registry.
+    # incomplete and refuses every accessor so callers cannot trust empty or partial state.
     mixed: dict[str, Any] = {"token": "shallow-token-value", "deep": over_limit}
     with call_secrets_scope(mixed) as secrets:
         assert not secrets.complete
         assert secrets.incomplete
+        assert bool(secrets) is True
+        assert "complete=False" in repr(secrets)
+        with pytest.raises(CallSecretsIncompleteError):
+            _ = secrets.values
+        with pytest.raises(CallSecretsIncompleteError):
+            _ = secrets.has_values
+        with pytest.raises(CallSecretsIncompleteError):
+            _ = len(secrets)
         with pytest.raises(CallSecretsIncompleteError):
             secrets.find_spans("shallow-token-value")
+
+    # Subsequent failed collection on an existing registry with earlier secrets also
+    # fails closed on every accessor instead of returning the stale partial snapshot.
+    existing = CallSecrets(["earlier-known-secret"])
+    assert existing.complete
+    assert existing.has_values is True
+    assert len(existing) == 1
+    existing.add_params(over_limit)
+    assert not existing.complete
+    assert existing.incomplete
+    assert "earlier-known-secret" not in repr(existing)
+    with pytest.raises(CallSecretsIncompleteError):
+        _ = existing.values
+    with pytest.raises(CallSecretsIncompleteError):
+        _ = existing.has_values
+    with pytest.raises(CallSecretsIncompleteError):
+        _ = len(existing)
+    with pytest.raises(CallSecretsIncompleteError):
+        existing.find_spans("earlier-known-secret")
+
+
+def test_compile_uncached_refuses_when_uncached_compiler_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When Python's uncached compiler is absent, refuse compilation instead of touching caches."""
+    import re
+    import types
+
+    from meho_backplane.redaction import call_secrets as mod
+
+    canary = "uncached-missing-" + "canary-secret"
+    monkeypatch.setattr(mod, "re", types.SimpleNamespace(compile=re.compile))
+    with pytest.raises(RuntimeError, match="Uncached regex compiler is unavailable"):
+        mod._compile_uncached(canary)
+    assert (str, canary, 0) not in getattr(re, "_cache", {})
+    assert (str, canary, 0) not in getattr(re, "_cache2", {})
 
 
 def test_large_integers_do_not_overflow_in_params_or_store() -> None:

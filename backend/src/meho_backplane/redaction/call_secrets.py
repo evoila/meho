@@ -83,16 +83,15 @@ _CURRENT_CALL_SECRETS: ContextVar[CallSecrets | None] = ContextVar(
 
 
 def _compile_uncached(pattern: str) -> re.Pattern[str]:
-    """Compile *pattern* without inserting secret values into Python's global ``re._cache``."""
+    """Compile *pattern* without inserting secret values into Python's global regex caches."""
     re_compiler = getattr(re, "_compiler", None)
-    if re_compiler is not None and hasattr(re_compiler, "compile"):
-        return cast("re.Pattern[str]", re_compiler.compile(pattern, 0))
-    # Fallback if a future Python moves ``re._compiler``: compile and purge ``re._cache``.
-    compiled = re.compile(pattern)
-    cache = getattr(re, "_cache", None)
-    if isinstance(cache, dict):
-        cache.pop((str, pattern, 0), None)
-    return compiled
+    compile_fn = getattr(re_compiler, "compile", None)
+    if not callable(compile_fn):
+        raise RuntimeError(
+            "Uncached regex compiler is unavailable; refusing to compile secret patterns "
+            "into global regex caches"
+        )
+    return cast("re.Pattern[str]", compile_fn(pattern, 0))
 
 
 def _lower_percent_hex(encoded: str) -> str:
@@ -313,7 +312,15 @@ class CallSecrets:
     def __bool__(self) -> bool:
         return bool(self._values) or self._incomplete
 
+    def _require_complete(self) -> None:
+        if self._incomplete:
+            raise CallSecretsIncompleteError(
+                "Secret collection for this call was incomplete; refusing to return "
+                "partial secret state"
+            )
+
     def __len__(self) -> int:
+        self._require_complete()
         return len(self._values)
 
     @property
@@ -328,12 +335,20 @@ class CallSecrets:
 
     @property
     def has_values(self) -> bool:
-        """True when at least one qualifying secret value is known for this call."""
+        """True when at least one qualifying secret value is known for this call.
+
+        Raises :class:`CallSecretsIncompleteError` when collection failed closed.
+        """
+        self._require_complete()
         return bool(self._values)
 
     @property
     def values(self) -> tuple[str, ...]:
-        """Snapshot of the raw secret values known for this call (internal use only)."""
+        """Snapshot of the raw secret values known for this call (internal use only).
+
+        Raises :class:`CallSecretsIncompleteError` when collection failed closed.
+        """
+        self._require_complete()
         return tuple(self._values)
 
     def add(self, value: str) -> None:

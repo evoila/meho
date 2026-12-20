@@ -116,6 +116,8 @@ class OsPackagesTests(UpdateTestCase):
         self.machine.host_file(KEYRING, "fake key\n")
         self.package_file = self.machine.home / "meho-appliance-0.37.0-os-packages.tar"
         self.package_file.write_bytes(tar_bytes(flat_repository()))
+        # Every appliance has /var/log; the update sets its files to 0640.
+        self.machine.host_path("/var/log").mkdir(parents=True, exist_ok=True)
 
     def run_update(self) -> subprocess.CompletedProcess[str]:
         return self.machine.run("--confirm-backup", "--os-packages", str(self.package_file))
@@ -296,24 +298,87 @@ class OsPackagesTests(UpdateTestCase):
         self.assert_succeeds(result)
         self.assertIn("[note] the new OS packages need a restart of this machine.", result.stdout)
 
-    def test_apt_logs_are_at_most_0640_after_the_update(self) -> None:
-        # CIS 6.1.4.1; real apt sets these two back to 0644, eipp.log.xz even
-        # on the dry run after the upgrade (#8254).
-        logs = ["/var/log/apt/history.log", "/var/log/apt/eipp.log.xz", "/var/log/apt/term.log"]
-        for log in logs:
-            self.machine.host_file(log, "apt log\n")
-            self.machine.host_path(log).chmod(0o644)
-        self.machine.host_path("/var/log/apt/term.log").chmod(0o600)
+    def test_every_log_is_at_most_0640_after_the_update(self) -> None:
+        # CIS 6.1.4.1 (permissions_local_var_log): the update of an appliance
+        # failed it, while a new appliance passed (#8254). apt sets its logs
+        # back to 0644, and the steps after apt may write logs too: here
+        # Helm writes one in the step that updates the MEHO core.
+        logs = {
+            "/var/log/apt/history.log": 0o644,
+            "/var/log/apt/eipp.log.xz": 0o644,
+            "/var/log/dpkg.log": 0o644,
+            "/var/log/sysstat/sa20": 0o644,
+            "/var/log/a name with spaces.log": 0o755,
+        }
+        kept = {
+            "/var/log/apt/term.log": 0o600,
+            "/var/log/syslog": 0o640,
+            "/var/log/wtmp": 0o664,
+            "/var/log/wtmp.1": 0o664,
+            "/var/log/btmp": 0o660,
+            "/var/log/lastlog": 0o664,
+        }
+        for log, mode in {**logs, **kept}.items():
+            self.machine.host_file(log, "log lines\n")
+            self.machine.host_path(log).chmod(mode)
         self.machine.host_file("/etc/outside", "not a log\n")
         outside = self.machine.host_path("/etc/outside")
         outside.chmod(0o644)
         self.machine.host_path("/var/log/apt/link.log").symlink_to(outside)
+        helm = self.machine.download / "bin" / "helm"
+        late_log = self.machine.host_path("/var/log/after-apt.log")
+        shebang, body = helm.read_text().split("\n", 1)
+        write_late_log = f'[ "$1" = upgrade ] && echo line > "{late_log}" && chmod 0644 "{late_log}"'
+        helm.write_text(f"{shebang}\n{write_late_log}\n{body}")
 
-        self.assert_succeeds(self.run_update())
+        result = self.run_update()
 
-        modes = [self.machine.host_path(log).stat().st_mode & 0o777 for log in logs]
-        self.assertEqual([0o640, 0o640, 0o600], modes)
+        self.assert_succeeds(result)
+        for log in [*logs, "/var/log/after-apt.log"]:
+            with self.subTest(log=log):
+                self.assertEqual(0o640, self.machine.host_path(log).stat().st_mode & 0o777)
+        for log, mode in kept.items():
+            with self.subTest(log=log):
+                self.assertEqual(mode, self.machine.host_path(log).stat().st_mode & 0o777)
         self.assertEqual(0o644, outside.stat().st_mode & 0o777)
+        line = next(
+            line for line in result.stdout.splitlines() if "in /var/log to 0640 or less" in line
+        )
+        self.assertIn("/var/log/dpkg.log", line)
+        self.assertIn("/var/log/a name with spaces.log", line)
+        self.assertIn("/var/log/after-apt.log", line)
+        self.assertNotIn(str(self.machine.root), line)
+        self.assertNotIn("term.log", line)
+
+    def test_logs_already_at_0640_are_left_as_they_are(self) -> None:
+        self.machine.host_file("/var/log/syslog", "log lines\n")
+        self.machine.host_path("/var/log/syslog").chmod(0o640)
+
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        self.assertIn("[ok]   every file in /var/log is at 0640 or less (CIS 6.1.4.1)", result.stdout)
+        self.assertEqual(0o640, self.machine.host_path("/var/log/syslog").stat().st_mode & 0o777)
+
+    def test_an_update_that_cannot_set_the_logs_fails(self) -> None:
+        self.machine.add_stub("find", "echo 'find: /var/log/x: Input/output error' >&2; exit 1")
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "could not set the files in /var/log to 0640 or less")
+        self.assertNotIn("is installed on", result.stdout)
+
+    def test_a_linux_server_keeps_its_log_modes(self) -> None:
+        # Without --os-packages the update runs on a plain Linux server,
+        # whose logs its owner looks after.
+        self.machine.host_file("/var/log/dpkg.log", "log lines\n")
+        self.machine.host_path("/var/log/dpkg.log").chmod(0o644)
+
+        result = self.machine.run("--confirm-backup")
+
+        self.assert_succeeds(result)
+        self.assertEqual(0o644, self.machine.host_path("/var/log/dpkg.log").stat().st_mode & 0o777)
+        self.assertNotIn("/var/log to 0640", result.stdout)
 
     def test_without_the_option_apt_does_not_run(self) -> None:
         result = self.machine.run("--confirm-backup")

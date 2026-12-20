@@ -1339,7 +1339,7 @@ A probe that cannot detect the system stores `reachable: false` and a
     store's status. A connector's own message is used only when no failed
     read at the store is on record. Before MEHO's answer replaces the
     store's error, that error is logged once as `vault_request_failed`,
-    with the store's request ID and, during a probe, no store text.
+    with the store's request ID and no store text.
   - **The answer with the switch off.** An error that v0.49.0 answered as
     an error (one the connector lets out, and one of a catch this change
     added, such as the Kubernetes fingerprint's) is that error again: the

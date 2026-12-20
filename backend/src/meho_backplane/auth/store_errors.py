@@ -4,28 +4,22 @@
 """What MEHO shows and what it logs when the secret store fails.
 
 An answer holds a sentence MEHO wrote (:func:`text_without_store_detail`).
-The server log holds the store's own text, with the address and the secrets
-replaced by a mark (:func:`store_text_for_log`, :func:`log_store_error`).
+The server log holds the error class, the store's status and its request id
+(:func:`log_store_error`). No text of the store's error reaches a log line:
+a failed login logs a reason only when it is one of MEHO's listed reasons
+(:func:`store_reason_for_log`), written from MEHO's own list.
 """
 
 from __future__ import annotations
 
-import functools
 import re
 import traceback
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
 from typing import Final
 
 import hvac.exceptions
 import requests.exceptions
 import structlog
 
-from meho_backplane.redaction.engine import redact
-from meho_backplane.redaction.resolver import get_default_policy
-from meho_backplane.redaction.secret_fields import SECRET_FIELD_MARKER
-from meho_backplane.redaction.secret_text import hide_secret_text
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -37,13 +31,10 @@ __all__ = [
     "STORE_REFUSED_TEXT",
     "has_store_detail",
     "hide_store_address",
-    "log_holds_store_text",
     "log_store_error",
-    "log_without_store_text",
-    "logs_without_store_text",
+    "store_reason_for_log",
     "store_request_id",
     "store_status",
-    "store_text_for_log",
     "text_without_store_detail",
 ]
 
@@ -71,9 +62,6 @@ HEADER_ERROR_UNSURE_TEXT: Final = (
     "An HTTP header is not valid. The request may have reached the server."
 )
 
-_TEXT_WITHHELD: Final = "<store text withheld>"
-
-#: A longer store text is withheld from the log, so the cleaning stays cheap.
 #: Where a one-word host stands as an address: after ``//`` or ``@``, in the
 #: ``host='...'`` and ``resolve '...'`` forms of the HTTP client, and in the
 #: ``hostname '...'`` and ``not valid for '...'`` forms of a certificate error.
@@ -94,8 +82,8 @@ _BEFORE_SEND_CALLS: Final = frozenset(
     {"prepare_headers", "check_header_validity", "_validate_header_part", "putheader"}
 )
 
+#: A longer store text is not read for a listed reason, so the check stays cheap.
 _LOG_INPUT_LIMIT: Final = 8192
-_LOG_TEXT_CAP: Final = 2048
 
 #: Set on a store error when its detail is in the log, so it is logged once.
 _LOGGED_ATTR: Final = "_meho_store_error_logged"
@@ -109,23 +97,8 @@ _STATUS_BY_CLASS: Final = {
     for code in (400, 401, 403, 404, 429, 500, 501, 502, 503)
 }
 
-# The default policy finds a secret by a label and a value of 8 or more
-# characters. The store also quotes values in sentences, writes short values
-# and names its own tokens without a label. These rules cover those shapes.
-# A quoted value has no sure end (an escape, a quote or a line break can stand
-# in it), and neither has a labelled value with spaces. So the text is withheld
-# from there on, and the words in front stay.
-# A labelled value becomes "<label> <mark>": the log holds no label=value pair.
-_STORE_TOKEN: Final = re.compile(
-    r"\bhv[sbr]\.[A-Za-z0-9_-]{8,}|(?<![\w./-])[sbr]\.[A-Za-z0-9_-]{24,}"
-)
-_SECRET_WORD: Final = re.compile(
-    r"passw|passphrase|passcode|pwd|token|secret(?!/| store>)|jwt|credential|psk|bearer"
-    r"|(?:api|private|access|unseal)[ _-]?key",
-    re.IGNORECASE,
-)
-#: A quote or an escape. An apostrophe inside a word (``doesn't``) is none.
-_QUOTE_OR_ESCAPE: Final = re.compile(r"[\"`\\]|(?<!\w)'|'(?!\w)")
+#: A label and a colon, then the rest of the text: where the store writes
+#: the reason of a failed login (``token: token is expired``).
 _PLAIN_VALUE: Final = re.compile(
     r"(?P<label>(?:password|passwd|passphrase|pwd|client_secret|secret_id"
     r"|token|secret|jwt|api_?key)\w{0,32}(?=\s*[=:]))"
@@ -138,10 +111,11 @@ _REASON_LABELS: Final = frozenset({"token", "secret", "jwt"})
 
 #: Plain words of the store's own login error texts (Vault, OpenBao and the
 #: JWT libraries they use). None holds a value or a colon. After a reason
-#: label and a colon, the log keeps the rest only when each part of it,
-#: split at ": ", is one of these.
-_KNOWN_REASONS: Final = frozenset(
-    phrase.casefold()
+#: label and a colon, the log names the reason only when each part of the
+#: rest, split at ": ", is one of these. The log takes the words from here,
+#: never from the store's text.
+_KNOWN_REASONS: Final = {
+    phrase.casefold(): phrase
     for phrase in (
         "invalid role name",
         "token is expired",
@@ -186,45 +160,7 @@ _KNOWN_REASONS: Final = frozenset(
         "failed to verify id token signature",
         "id token not signed",
     )
-)
-
-#: Said in the log in place of a reason that holds words not on the list.
-_REASON_WITHHELD: Final = (
-    "(the store gave a reason that MEHO does not log; see the store's own log)"
-)
-
-
-_log_holds_text: ContextVar[bool] = ContextVar("store_error_log_holds_text", default=True)
-
-
-@contextmanager
-def log_without_store_text() -> Iterator[None]:
-    """Log store request failures in this block without the store's text.
-
-    The health check uses it: its log holds class names only. The event still
-    has the error class, the store status and the request id.
-    """
-    token = _log_holds_text.set(False)
-    try:
-        yield
-    finally:
-        _log_holds_text.reset(token)
-
-
-def logs_without_store_text[**P, R](func: Callable[P, Awaitable[R]]) -> Callable[P, Awaitable[R]]:
-    """Run the whole of *func* inside :func:`log_without_store_text` (a probe)."""
-
-    @functools.wraps(func)
-    async def wrapper(*args: P.args, **kwargs: P.kwargs) -> R:
-        with log_without_store_text():
-            return await func(*args, **kwargs)
-
-    return wrapper
-
-
-def log_holds_store_text() -> bool:
-    """Say whether a store failure logged now may hold the store's text."""
-    return _log_holds_text.get()
+}
 
 
 def hide_store_address(text: str) -> str:
@@ -259,28 +195,12 @@ def hide_store_address(text: str) -> str:
     return text
 
 
-def _withhold_from_first_quote(text: str) -> str:
-    """Withhold *text* from its first quote or escape when it names a secret.
+def store_reason_for_log(exc: BaseException) -> str | None:
+    """Return the listed reason of a failed login in *exc*, or ``None``.
 
-    The cut is at the start of the word that holds the quote, so no first part
-    of a value stays.
-    """
-    quote = _QUOTE_OR_ESCAPE.search(text)
-    if quote is None or not _SECRET_WORD.search(text):
-        return text
-    start = quote.start()
-    while start and not text[start - 1].isspace():
-        start -= 1
-    return f"{text[:start]}{SECRET_FIELD_MARKER}"
-
-
-def store_text_for_log(exc: BaseException) -> str:
-    """Return the text of *exc* for the server log: no address and no secret.
-
-    For an hvac error this is the store's own message, without the method and
-    URL that hvac adds. Secrets are replaced first and the text is cut after.
-    A part that cannot be cleaned safely is withheld, and so is the whole
-    text when the cleaning fails.
+    The reason is taken from MEHO's own list, never from the store's text:
+    each part after ``token:``, ``secret:`` or ``jwt:`` must be a listed
+    reason. Any other text, a header error and a very long text give ``None``.
     """
     try:
         if isinstance(exc, hvac.exceptions.VaultError):
@@ -288,24 +208,16 @@ def store_text_for_log(exc: BaseException) -> str:
         else:
             text = str(exc)
         if len(text) > _LOG_INPUT_LIMIT or _quotes_header(exc):
-            return _TEXT_WITHHELD
-        text = hide_store_address(text)
-        reason = _known_reason(text)
-        if reason is not None:
-            text = text[: reason.end("label")]
-        cleaned = _clean_for_log(text)
-        if reason is not None:
-            cleaned += _text_after_label(reason)
-    except Exception:  # fail closed, and never raise on an error path
-        return _TEXT_WITHHELD
-    return cleaned[:_LOG_TEXT_CAP]
-
-
-def _clean_for_log(text: str) -> str:
-    text = hide_secret_text(_withhold_from_first_quote(text))
-    text = _STORE_TOKEN.sub(SECRET_FIELD_MARKER, text)
-    text = _PLAIN_VALUE.sub(_mark_labelled_value, text)
-    return str(redact(text, get_default_policy()).redacted).strip()
+            return None
+        match = _PLAIN_VALUE.search(text)
+        if match is None or not _is_reason_label(match):
+            return None
+        parts = [part.strip().casefold() for part in match.group("rest").split(": ")]
+        if not all(part in _KNOWN_REASONS for part in parts):
+            return None
+        return ": ".join(_KNOWN_REASONS[part] for part in parts)
+    except Exception:  # never raise on an error path
+        return None
 
 
 def _is_reason_label(match: re.Match[str]) -> bool:
@@ -317,27 +229,6 @@ def _is_reason_label(match: re.Match[str]) -> bool:
         and match.group("sep") == ":"
         and not (before.isalnum() or before == "_")
     )
-
-
-def _known_reason(text: str) -> re.Match[str] | None:
-    """Return the label match when the whole rest after it is listed reasons."""
-    match = _PLAIN_VALUE.search(text)
-    if match is None or not _is_reason_label(match):
-        return None
-    parts = match.group("rest").split(": ")
-    if all(part.strip().casefold() in _KNOWN_REASONS for part in parts):
-        return match
-    return None
-
-
-def _text_after_label(match: re.Match[str]) -> str:
-    """Return the separator and the listed reasons after the label, as written."""
-    return match.string[match.end("label") :].rstrip()
-
-
-def _mark_labelled_value(match: re.Match[str]) -> str:
-    marked = f"{match.group('label')} {SECRET_FIELD_MARKER}"
-    return f"{marked} {_REASON_WITHHELD}" if _is_reason_label(match) else marked
 
 
 def store_status(exc: BaseException) -> int | None:
@@ -372,7 +263,7 @@ def _chain(exc: BaseException) -> list[BaseException]:
     link: BaseException | None = exc
     while link is not None and link not in links and len(links) < _CHAIN_DEPTH:
         links.append(link)
-        if getattr(link, "store_text", None) is not None:
+        if getattr(link, "store_logged", False):
             break  # ``vault_login_failed`` has the detail of this one
         link = link.__cause__ or link.__context__
     return links
@@ -415,7 +306,6 @@ def log_store_error(exc: BaseException, *, op_id: str) -> None:
                 error_class=type(link).__name__,
                 store_status=store_status(link),
                 store_request_id=store_request_id(link),
-                store_text=store_text_for_log(link) if log_holds_store_text() else None,
             )
             return
 

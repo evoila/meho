@@ -33,8 +33,7 @@ from meho_backplane.auth.store_errors import (
     HEADER_ERROR_UNSURE_TEXT,
     has_store_detail,
     hide_store_address,
-    log_without_store_text,
-    store_text_for_log,
+    store_reason_for_log,
 )
 from meho_backplane.auth.vault import (
     VaultClientError,
@@ -129,8 +128,9 @@ def _assert_clean(result: Any) -> None:
 
 
 def _assert_log_is_clean(event: Any) -> None:
-    assert _STORE_TEXT in event["store_text"]
+    assert "store_text" not in event
     text = json.dumps(event, default=str)
+    assert _STORE_TEXT not in text
     assert _HOST not in text
     for value in _SECRET_VALUES:
         assert value not in text
@@ -201,7 +201,6 @@ def test_a_one_word_host_in_a_name_or_path_stays(
     monkeypatch.setenv("VAULT_ADDR", "http://vault:8200")
     get_settings.cache_clear()
     assert _sanitize_free_text(text) == text
-    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
 
 
 @pytest.mark.parametrize(
@@ -220,7 +219,6 @@ def test_a_one_word_host_in_a_certificate_error_is_replaced(
     for shown in (
         hide_store_address(text),
         _sanitize_free_text(text),
-        store_text_for_log(hvac.exceptions.InvalidRequest(text)),
     ):
         assert "<secret store>" in shown
         assert "'vault'" not in shown
@@ -248,7 +246,6 @@ def test_a_longer_host_name_that_starts_with_the_store_host_stays(
     get_settings.cache_clear()
     assert hide_store_address(text) == text
     assert _sanitize_free_text(text) == text
-    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
 
 
 @pytest.mark.parametrize(
@@ -268,7 +265,6 @@ def test_a_longer_host_name_that_ends_with_the_store_host_stays(
     get_settings.cache_clear()
     assert hide_store_address(text) == text
     assert _sanitize_free_text(text) == text
-    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
 
 
 @pytest.mark.parametrize(
@@ -295,12 +291,10 @@ def test_a_host_name_with_a_dot_before_the_store_host_stays(
     get_settings.cache_clear()
     assert hide_store_address(text) == text
     assert _sanitize_free_text(text) == text
-    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
     host = store_addr.removeprefix("http://").removeprefix("https://").split(":")[0]
     for shown in (
         hide_store_address(own_text),
         _sanitize_free_text(own_text),
-        store_text_for_log(hvac.exceptions.InvalidRequest(own_text)),
     ):
         assert "<secret store>" in shown
         assert host not in shown
@@ -390,48 +384,21 @@ async def test_a_failed_login_gives_a_meho_sentence_and_a_log_event(
     _assert_clean(result)
     assert "message_source" not in result.extras
 
-    # The log has the detail, with the address cut.
+    # The log has the class, the status and the request id: no store text, no mount.
     events = [e for e in logs if e["event"] == "vault_login_failed"]
     assert len(events) == 1
     event = events[0]
     assert event["error_class"] == store_exc.__name__
     assert event["store_request_id"] == "req-1"
+    assert event["store_status"] == caught.value.store_status
     assert event["role"]
-    assert event["login_mount"]
+    assert "login_mount" not in event
+    assert event["store_reason"] is None
     _assert_log_is_clean(event)
-    assert caught.value.store_text == event["store_text"]
+    assert caught.value.store_logged
     # A traceback of the login error does not show the client's exception.
     assert caught.value.__cause__ is None
     assert caught.value.__suppress_context__
-
-
-@pytest.mark.parametrize(
-    ("template", "value"),
-    [
-        ('bad password "{}"', _SHORT_PASSWORD),
-        ("1 error occurred:\n\t* invalid password: {}\n\n", _SHORT_PASSWORD),
-        ("password: {}", _SHORT_PASSWORD),
-        ("client_secret={}", _SHORT_PASSWORD),
-        ("bad token: {} for this mount", "ab12"),
-        ("token='{}'", _SHORT_PASSWORD),
-        ("token={}", "abc"),
-        ("invalid token: {}", "abc"),
-        ("invalid secret: {}", "allletters"),
-        ("error validating token: {}", "abc"),
-    ],
-)
-def test_a_secret_in_the_store_text_is_cut_from_the_log(template: str, value: str) -> None:
-    logged = store_text_for_log(hvac.exceptions.InvalidRequest(template.format(value)))
-    assert value not in logged
-    assert "REDACTED" in logged
-
-
-@pytest.mark.parametrize(
-    "text",
-    ["permission denied", "error validating token", "invalid audience (aud) claim"],
-)
-def test_the_log_keeps_the_stores_diagnosis(text: str) -> None:
-    assert store_text_for_log(hvac.exceptions.Forbidden(text)) == text
 
 
 _WORD_1 = "allletters"
@@ -441,99 +408,73 @@ _WORD_2 = "extra-" + "secret-part"
 @pytest.mark.parametrize(
     "template",
     [
+        'bad password "{}"',
+        "1 error occurred:\n\t* invalid password: {}\n\n",
+        "client_secret={}",
+        "token='{}'",
         "invalid token: {} {}",
         "invalid secret: {} {}",
         "jwt: {} {}",
         "api_key = {} {}",
         "bad token:{}\n{}",
-    ],
-)
-async def test_both_events_withhold_a_short_or_spaced_secret_after_a_label(
-    monkeypatch: pytest.MonkeyPatch, template: str
-) -> None:
-    text = f"{_STORE_TEXT}: " + template.format(_WORD_1, _WORD_2)
-    fake = _FakeClient(hvac.exceptions.InvalidRequest(text))
-    monkeypatch.setattr(vault_module, "_build_client", lambda *_a, **_k: fake)
-
-    with capture_logs() as logs:
-        with pytest.raises(VaultClientError) as caught:
-            async with vault_client_for_operator(_operator()):
-                pytest.fail("body must not run when login raises")
-        result_connector_error("op", hvac.exceptions.InvalidRequest(text), 1.0)
-
-    events = [e for e in logs if e["event"] in ("vault_login_failed", "vault_request_failed")]
-    assert [e["event"] for e in events] == ["vault_login_failed", "vault_request_failed"]
-    for event in events:
-        assert _STORE_TEXT in event["store_text"]
-        assert "REDACTED" in event["store_text"]
-        for word in (_WORD_1, _WORD_2):
-            assert word not in json.dumps(event, default=str)
-            assert word not in str(caught.value.store_text)
-
-
-_PART_1 = "ab" + "41"
-_PART_2 = "cd-" + "tail-9"
-
-
-@pytest.mark.parametrize(
-    "template",
-    [
         'bad password "{}\\"{}"',
-        'bad password "{}\\\\\\"{}"',
         "bad password '{}\\'{}'",
-        'bad password "{}"{}"',
-        'bad password "{} {}',
         'bad password "{}\n{}"',
         "bad password `{} {}`",
-        'bad password {}"{}',
-        "bad password {}\\{}",
-        'password={} "{}"',
-        "client_secret={} {}",
         'token: {}"{}',
-        "invalid password: {} {}",
         '{{"password": "{}\\"{}"}}',
-        '{{\\"password\\": \\"{}\\\\\\"{}\\"}}',
         '"{}\\"{}" is not a valid password',
+        'unknown role "{}" for {}',
+        "no handler for route secret/data/{}/{}",
     ],
 )
-async def test_both_events_withhold_a_secret_with_no_sure_end(
-    monkeypatch: pytest.MonkeyPatch, template: str
+@pytest.mark.parametrize(
+    "store_exc", [hvac.exceptions.InvalidRequest, hvac.exceptions.InternalServerError]
+)
+async def test_no_log_event_holds_a_word_of_the_store_text(
+    monkeypatch: pytest.MonkeyPatch, template: str, store_exc: type[hvac.exceptions.VaultError]
 ) -> None:
-    text = f"{_STORE_TEXT}: " + template.format(_PART_1, _PART_2)
-    fake = _FakeClient(hvac.exceptions.InternalServerError(text))
+    text = f"{_STORE_TEXT}: " + template.format(_WORD_1, _WORD_2)
+    fake = _FakeClient(store_exc(text))
     monkeypatch.setattr(vault_module, "_build_client", lambda *_a, **_k: fake)
 
     with capture_logs() as logs:
         with pytest.raises(VaultClientError) as caught:
             async with vault_client_for_operator(_operator()):
                 pytest.fail("body must not run when login raises")
-        result_connector_error("op", hvac.exceptions.InternalServerError(text), 1.0)
+        result_connector_error("op", store_exc(text), 1.0)
 
     events = [e for e in logs if e["event"] in ("vault_login_failed", "vault_request_failed")]
     assert [e["event"] for e in events] == ["vault_login_failed", "vault_request_failed"]
+    assert events[0]["store_reason"] is None
     for event in events:
-        assert _STORE_TEXT in event["store_text"]
-        assert "REDACTED" in event["store_text"]
-        for part in (_PART_1, _PART_2):
-            assert part not in json.dumps(event, default=str)
-            assert part not in str(caught.value.store_text)
+        _assert_log_is_clean(event)
+    logged = json.dumps(logs, default=str)
+    for word in (_STORE_TEXT, _WORD_1, _WORD_2):
+        assert word not in logged
+        assert word not in str(vars(caught.value))
 
 
 @pytest.mark.parametrize(
-    "text",
+    "exc",
     [
-        'unknown role "reader"',
-        "the token doesn't match the claim",
-        "no handler for route secret/data/app",
+        hvac.exceptions.Forbidden(),
+        hvac.exceptions.Forbidden(None),
+        hvac.exceptions.Forbidden(""),
+        hvac.exceptions.Forbidden("token: " + "token is expired: " * 600),
+        hvac.exceptions.Forbidden("permission denied"),
+        hvac.exceptions.Forbidden("missing token"),
+        hvac.exceptions.InvalidRequest("header value token: token is expired"),
+        requests.exceptions.InvalidHeader("token: token is expired"),
+        hvac.exceptions.InvalidRequest("mytoken: token is expired"),
+        hvac.exceptions.InvalidRequest("token=token is expired"),
+        hvac.exceptions.InvalidRequest("password: token is expired"),
+        hvac.exceptions.InvalidRequest(4721),
+        ValueError(),
     ],
 )
-def test_the_log_keeps_text_with_no_secret_value(text: str) -> None:
-    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
-
-
-def test_the_log_takes_empty_and_withholds_oversized_store_text() -> None:
-    assert store_text_for_log(hvac.exceptions.Forbidden()) == ""
-    assert store_text_for_log(hvac.exceptions.Forbidden("x" * 9000)) == "<store text withheld>"
+def test_a_text_with_no_listed_reason_gives_no_reason(exc: BaseException) -> None:
+    assert store_reason_for_log(exc) is None
 
 
 def test_a_wrapper_that_repeats_a_store_error_shows_the_meho_sentence() -> None:
@@ -628,36 +569,6 @@ def test_a_key_in_use_answer_shows_no_store_text() -> None:
     result = result_connector_error("op", error, 1.0)
     assert "currently referenced" not in result.model_dump_json()
     assert result.extras["upstream_message"] == "key 'k' is still used by these roles: r1"
-
-
-def test_a_caller_can_log_a_store_failure_without_the_store_text() -> None:
-    with capture_logs() as logs, log_without_store_text():
-        result_connector_vault_forbidden("op", _store_error(), None, 1.0)
-    events = [e for e in logs if e["event"] == "vault_request_failed"]
-    assert len(events) == 1
-    assert events[0]["store_text"] is None
-    assert events[0]["store_request_id"] == "req-1"
-    assert _STORE_TEXT not in json.dumps(events, default=str)
-
-
-@pytest.mark.parametrize(
-    "store_exc", [hvac.exceptions.Forbidden, hvac.exceptions.InternalServerError]
-)
-async def test_a_caller_can_log_a_failed_login_without_the_store_text(
-    monkeypatch: pytest.MonkeyPatch, store_exc: type[hvac.exceptions.VaultError]
-) -> None:
-    fake = _FakeClient(_store_error(store_exc))
-    monkeypatch.setattr(vault_module, "_build_client", lambda *_a, **_k: fake)
-
-    with capture_logs() as logs, log_without_store_text(), pytest.raises(VaultClientError):
-        async with vault_client_for_operator(_operator()):
-            pytest.fail("body must not run when login raises")
-
-    events = [e for e in logs if e["event"] == "vault_login_failed"]
-    assert len(events) == 1
-    assert events[0]["store_text"] is None
-    assert events[0]["error_class"] == store_exc.__name__
-    assert _STORE_TEXT not in json.dumps(logs, default=str)
 
 
 def test_the_store_error_builders_set_no_message_source() -> None:
@@ -823,35 +734,37 @@ async def test_a_failed_login_through_the_dispatcher_keeps_the_answer_keys(
     _assert_clean(result)
 
 
-_REASON_WITHHELD_WORDS = "the store gave a reason that MEHO does not log"
 _ALNUM = string.ascii_letters + string.digits
 
 
 def _random_value(length: int) -> str:
-    """A made-up value with a digit in it, so no fixed word of the log holds it."""
+    """A made-up value with a digit in it, so no listed reason holds it."""
     return "".join(secrets.choice(_ALNUM) for _ in range(length - 1)) + secrets.choice(
         string.digits
     )
 
 
-@pytest.mark.parametrize("phrase", sorted(_KNOWN_REASONS))
-def test_the_log_keeps_a_listed_reason_after_token(phrase: str) -> None:
+@pytest.mark.parametrize("phrase", sorted(_KNOWN_REASONS.values()))
+def test_the_log_names_a_listed_reason_after_token(phrase: str) -> None:
     text = "error validating token: " + phrase
-    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
+    assert store_reason_for_log(hvac.exceptions.InvalidRequest(text)) == phrase
+    # The words come from MEHO's list, not from the store's text.
+    shouted = "error validating token: " + phrase.upper()
+    assert store_reason_for_log(hvac.exceptions.InvalidRequest(shouted)) == phrase
 
 
 @pytest.mark.parametrize(
-    "text",
+    "reason",
     [
-        "error validating token: invalid audience (aud) claim: "
-        + "audience claim does not match any expected audience",
-        "error validating token: error verifying token signature: oidc: malformed jwt: "
+        "invalid audience (aud) claim: audience claim does not match any expected audience",
+        "error verifying token signature: oidc: malformed jwt: "
         + "go-jose/go-jose: compact JWS format must have three parts",
-        "jwt: signature is invalid",
     ],
 )
-def test_the_log_keeps_joined_listed_reasons(text: str) -> None:
-    assert store_text_for_log(hvac.exceptions.InvalidRequest(text)) == text
+def test_the_log_names_joined_listed_reasons(reason: str) -> None:
+    text = "error validating token: " + reason
+    assert store_reason_for_log(hvac.exceptions.InvalidRequest(text)) == reason
+    assert store_reason_for_log(hvac.exceptions.Forbidden("jwt: " + reason)) == reason
 
 
 @pytest.mark.parametrize(
@@ -866,20 +779,19 @@ def test_the_log_keeps_joined_listed_reasons(text: str) -> None:
         ("error validating token: password={}", 4),
     ],
 )
-def test_the_log_withholds_a_reason_that_is_not_listed(template: str, length: int) -> None:
+def test_the_log_names_no_reason_that_is_not_listed(template: str, length: int) -> None:
     value = _random_value(length)
-    logged = store_text_for_log(hvac.exceptions.InvalidRequest(template.format(value)))
-    assert value not in logged
-    assert "REDACTED" in logged
-    assert _REASON_WITHHELD_WORDS in logged
+    assert store_reason_for_log(hvac.exceptions.InvalidRequest(template.format(value))) is None
 
 
-async def test_both_events_keep_a_listed_reason_and_withhold_a_value(
+async def test_a_failed_login_logs_a_listed_reason_and_a_request_logs_none(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    kept = "error validating token: token is expired"
     value = _random_value(4)
-    for text in (kept, "error validating token: " + value):
+    for text, reason in (
+        ("error validating token: token is expired", "token is expired"),
+        ("error validating token: " + value, None),
+    ):
         fake = _FakeClient(hvac.exceptions.InvalidRequest(text))
         monkeypatch.setattr(vault_module, "_build_client", lambda *_a, _f=fake, **_k: _f)
         with capture_logs() as logs:
@@ -890,16 +802,15 @@ async def test_both_events_keep_a_listed_reason_and_withhold_a_value(
 
         events = [e for e in logs if e["event"] in ("vault_login_failed", "vault_request_failed")]
         assert [e["event"] for e in events] == ["vault_login_failed", "vault_request_failed"]
+        assert events[0]["store_reason"] == reason
+        assert "store_reason" not in events[1]
         for event in events:
+            assert "store_text" not in event
             assert value not in json.dumps(event, default=str)
-            if text == kept:
-                assert event["store_text"] == kept
-            else:
-                assert _REASON_WITHHELD_WORDS in event["store_text"]
 
 
 def test_no_listed_reason_holds_a_value_form() -> None:
-    for phrase in _KNOWN_REASONS:
+    for phrase in _KNOWN_REASONS.values():
         assert ":" not in phrase
         assert "=" not in phrase
         assert not re.search(r"\d{4,}", phrase)
@@ -950,6 +861,10 @@ async def test_the_preflight_log_has_a_traceback_only_without_store_detail(
     else:
         assert event.get("exc_info") is None
         assert _HOST not in json.dumps(event, default=str)
+    # The class, the status and the request id; never the text of the error.
+    assert "store_text" not in event
+    assert "permission denied" not in json.dumps(event, default=str)
+    assert "made-up-key" not in json.dumps({k: v for k, v in event.items() if k != "exc_info"})
 
 
 def _header_error(token: str) -> requests.exceptions.InvalidHeader:
@@ -1011,7 +926,7 @@ def test_a_header_error_is_withheld_from_the_log(kind: str) -> None:
         except RuntimeError as outer:
             exc = outer
     assert has_store_detail(exc)
-    assert value not in store_text_for_log(exc)
+    assert store_reason_for_log(exc) is None
 
 
 def _wrapped_header_error() -> BaseException:

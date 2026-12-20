@@ -65,7 +65,6 @@ from meho_backplane.api.v1.targets import (
     resolve_route_target,
 )
 from meho_backplane.auth.operator import TenantRole
-from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.fingerprint import SecretReadAnswer
 from meho_backplane.connectors.schemas import ProbeFailureReason
 from meho_backplane.connectors.targets.ops import (
@@ -342,7 +341,6 @@ def _not_seen(name: str) -> TargetNotFoundError:
     return TargetNotFoundError(name, [], message=_NO_TARGET_BY_ID_MESSAGE)
 
 
-@logs_without_store_text  # the whole probe: no log line holds store text
 async def targets_probe(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
     """Detect one target's product and version and store it on the row.
 

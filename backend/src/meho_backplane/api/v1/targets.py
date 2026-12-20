@@ -174,11 +174,7 @@ from meho_backplane.api.v1._wait_for_approval import (
 )
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
-from meho_backplane.auth.store_errors import (
-    log_store_error,
-    logs_without_store_text,
-    store_text_for_log,
-)
+from meho_backplane.auth.store_errors import log_store_error
 from meho_backplane.connectors._shared.credential_backend import (
     SecretReadFailure,
     split_credential_ref,
@@ -1558,7 +1554,6 @@ async def discover_targets(
                 connector=label,
                 tenant_id=str(operator.tenant_id),
                 error_class=type(exc).__name__,
-                error=store_text_for_log(exc),
             )
             # No cap here: the reason is the connector's whole message.
             reason = connector_failure_text(exc, op_id=_DISCOVER_OP_ID, cap=sys.maxsize)
@@ -1633,9 +1628,8 @@ def _raise_fingerprint_failed(
     dispatcher's ``connector_error`` envelope). The log line has the class
     of the exception and a fixed reason, never the exception's text or its
     stacktrace: a connector's error text can hold a credential. A secret
-    store error is logged once more as ``vault_request_failed``. During a
-    probe that line holds no text of the store's error: its ``store_text``
-    field is empty.
+    store error is logged once more as ``vault_request_failed``, with no
+    text of the store's error.
     """
     detail = _build_fingerprint_failed_detail(exc=exc, cls=cls, target_name=t.name)
     if isinstance(exc, CaughtSecretReadError):
@@ -1676,7 +1670,6 @@ def _raise_target_secret_error(
 
 
 @router.post("/{name}/probe", response_model=FingerprintResult)
-@logs_without_store_text  # the whole probe: no log line holds store text
 async def probe_target(
     name: str,
     operator: Operator = _require_operator,

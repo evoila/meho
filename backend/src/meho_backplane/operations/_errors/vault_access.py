@@ -143,6 +143,7 @@ def result_connector_vault_forbidden(
     *,
     check_runner: bool | None = None,
     tenant_id: UUID | None = None,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """Vault or MEHO's tenant folder check refused a secret read/write during dispatch.
 
@@ -200,20 +201,36 @@ def result_connector_vault_forbidden(
     )
     extras: dict[str, Any] = {
         "error_code": "connector_vault_forbidden",
-        "secret_ref": safe_secret_ref,
         "secret_ref_derived": derived,
-        "expected_secret_ref": safe_expected_secret_ref,
         "exception_class": exception_class,
     }
+    if not hide_secret_ref:
+        extras["secret_ref"] = safe_secret_ref
+        extras["expected_secret_ref"] = safe_expected_secret_ref
     if refused_by_tenant_scope:
         expected_phrase = (
             f"{safe_expected_secret_ref!r} on the 'secret' mount"
-            if safe_expected_secret_ref is not None
+            if (not hide_secret_ref and safe_expected_secret_ref is not None)
             else "'tenants/<tenant_id>/<name>' on the 'secret' mount"
         )
         reason_text = getattr(exc, "reason", None)
         path_could_move = isinstance(reason_text, str) and "'..'" in reason_text
-        if path_could_move:
+        if hide_secret_ref:
+            cause = (
+                "because the path has a '.' or '..' segment, a '%' or a backslash"
+                if path_could_move
+                else "because it is outside this tenant's Vault folder"
+            )
+            summary = (
+                f"connector_vault_forbidden: MEHO's tenant folder check refused "
+                f"the credential path for {safe_target_name} before Vault was asked "
+                f"{cause}. Ask an operator to store the credential under this "
+                f"tenant's Vault folder and update the target's secret_ref, then "
+                f"retry. See docs/codebase/connectors-vault-tenant-scope.md for the "
+                f"tenant folder rules and docs/codebase/error-message-shape.md for "
+                f"the dispatch error convention."
+            )
+        elif path_could_move:
             summary = (
                 f"connector_vault_forbidden: MEHO's tenant folder check refused "
                 f"the credential path for {safe_target_name} before Vault was asked "
@@ -239,43 +256,75 @@ def result_connector_vault_forbidden(
                 f"the dispatch error convention."
             )
     elif own_ref and derived:
-        shown_ref = repr(safe_secret_ref) if safe_secret_ref else "the default path"
-        summary = (
-            f"connector_vault_forbidden: Vault denied the credential read for "
-            f"{safe_target_name} for {login_kind} login (permission denied). The "
-            f"secret_ref {shown_ref} is the default path MEHO builds from the "
-            f"target name. MEHO set it when the target was added without a "
-            f"secret_ref, or a person set the same path. Vault's policy for "
-            f"that login did not allow reading that path. To fix, store the "
-            f"credential at another path that login may read (not {shown_ref}), "
-            f"then run `meho targets update {safe_target_name} --secret-ref <path>` "
-            f"and retry. Do NOT widen the backplane's Vault policy — it is "
-            f"deploy-owned and re-applied on every upgrade. See "
-            f"docs/codebase/error-message-shape.md for the dispatch error "
-            f"convention."
-        )
+        if hide_secret_ref:
+            summary = (
+                f"connector_vault_forbidden: Vault denied the credential read for "
+                f"{safe_target_name} for {login_kind} login (permission denied). The "
+                f"target's secret uses the default path MEHO builds from the target "
+                f"name, and Vault's policy for that login did not allow reading that "
+                f"path. Ask an operator to store the credential at a path that login "
+                f"may read and update the target's secret_ref, then retry. Do NOT "
+                f"widen the backplane's Vault policy — it is deploy-owned and "
+                f"re-applied on every upgrade. See "
+                f"docs/codebase/error-message-shape.md for the dispatch error "
+                f"convention."
+            )
+        else:
+            shown_ref = repr(safe_secret_ref) if safe_secret_ref else "the default path"
+            summary = (
+                f"connector_vault_forbidden: Vault denied the credential read for "
+                f"{safe_target_name} for {login_kind} login (permission denied). The "
+                f"secret_ref {shown_ref} is the default path MEHO builds from the "
+                f"target name. MEHO set it when the target was added without a "
+                f"secret_ref, or a person set the same path. Vault's policy for "
+                f"that login did not allow reading that path. To fix, store the "
+                f"credential at another path that login may read (not {shown_ref}), "
+                f"then run `meho targets update {safe_target_name} --secret-ref <path>` "
+                f"and retry. Do NOT widen the backplane's Vault policy — it is "
+                f"deploy-owned and re-applied on every upgrade. See "
+                f"docs/codebase/error-message-shape.md for the dispatch error "
+                f"convention."
+            )
     elif own_ref:
-        ref_clause = repr(safe_secret_ref) if safe_secret_ref else "the target's secret_ref"
-        summary = (
-            f"connector_vault_forbidden: Vault denied the credential read for "
-            f"{safe_target_name} for {login_kind} login (permission denied). Vault's "
-            f"policy for that login did not allow reading {ref_clause}. To fix, "
-            f"check which paths Vault allows that login to read, or store the "
-            f"credential at a path that login may read and update the target's "
-            f"secret_ref (`meho targets update {safe_target_name} --secret-ref <path>`), "
-            f"then retry. Do NOT widen the backplane's Vault policy — it is "
-            f"deploy-owned and re-applied on every upgrade. See "
-            f"docs/codebase/error-message-shape.md for the dispatch error "
-            f"convention."
-        )
+        if hide_secret_ref:
+            summary = (
+                f"connector_vault_forbidden: Vault denied the credential read for "
+                f"{safe_target_name} for {login_kind} login (permission denied). "
+                f"Vault's policy for that login did not allow reading the target's "
+                f"secret. Ask an operator to store the credential at a path that "
+                f"login may read and update the target's secret_ref, then retry. "
+                f"Do NOT widen the backplane's Vault policy — it is deploy-owned "
+                f"and re-applied on every upgrade. See "
+                f"docs/codebase/error-message-shape.md for the dispatch error "
+                f"convention."
+            )
+        else:
+            ref_clause = repr(safe_secret_ref) if safe_secret_ref else "the target's secret_ref"
+            summary = (
+                f"connector_vault_forbidden: Vault denied the credential read for "
+                f"{safe_target_name} for {login_kind} login (permission denied). Vault's "
+                f"policy for that login did not allow reading {ref_clause}. To fix, "
+                f"check which paths Vault allows that login to read, or store the "
+                f"credential at a path that login may read and update the target's "
+                f"secret_ref (`meho targets update {safe_target_name} --secret-ref <path>`), "
+                f"then retry. Do NOT widen the backplane's Vault policy — it is "
+                f"deploy-owned and re-applied on every upgrade. See "
+                f"docs/codebase/error-message-shape.md for the dispatch error "
+                f"convention."
+            )
     elif raw_secret_ref:
         refused_path = _safe_path_for_output(
             _vault_path_of(exc),
             caller_tenant_id=caller_tenant_id,
             refused_by_tenant_scope=False,
         )
-        extras["refused_path"] = refused_path
-        refused = repr(refused_path) if refused_path else "a Vault path"
+        if not hide_secret_ref:
+            extras["refused_path"] = refused_path
+        refused = (
+            "the target's secret"
+            if hide_secret_ref
+            else (repr(refused_path) if refused_path else "a Vault path")
+        )
         # hvac keeps the request method on the error: PUT, POST, PATCH and
         # DELETE change a secret, the rest read it.
         method = str(getattr(exc, "method", None) or "").upper()
@@ -308,7 +357,7 @@ def result_connector_vault_forbidden(
             caller_tenant_id=caller_tenant_id,
             refused_by_tenant_scope=False,
         )
-        if requested_path:
+        if not hide_secret_ref and requested_path:
             summary = f"{summary} The requested path is {requested_path!r}."
         extras["exception_message"] = STORE_REFUSED_TEXT
     return OperationResult(
@@ -349,6 +398,7 @@ def result_connector_vault_write_forbidden(
     identity_hint: str | None = None,
     target_name: str | None = None,
     vault_role: str | None = None,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """A KV-v2 write was denied by Vault RBAC (post-approval write-identity gap).
 
@@ -396,7 +446,7 @@ def result_connector_vault_write_forbidden(
     to the server log as ``vault_request_failed``.
     """
     log_store_error(exc, op_id=op_id)
-    path_clause = f" on {write_path!r}" if write_path else ""
+    path_clause = f" on {write_path!r}" if (write_path and not hide_secret_ref) else ""
     identity_clause = (
         f" The write dispatched under identity {identity_hint!r}." if identity_hint else ""
     )
@@ -432,19 +482,21 @@ def result_connector_vault_write_forbidden(
         f"backplane's shared Vault policy — the write grant is per-operator "
         f"templated. See {_VAULT_WRITE_POLICY_DOC} §6 for the write-identity contract."
     )
+    extras: dict[str, Any] = {
+        "error_code": "vault_write_identity_forbidden",
+        "identity_hint": identity_hint,
+        "doc_ref": f"{_VAULT_WRITE_POLICY_DOC}#6-kv-v2-write-surface",
+        "exception_class": type(exc).__name__,
+        "exception_message": STORE_REFUSED_TEXT,
+    }
+    if not hide_secret_ref:
+        extras["path"] = write_path
     return OperationResult(
         status="error",
         op_id=op_id,
         error=summary,
         duration_ms=duration_ms,
-        extras={
-            "error_code": "vault_write_identity_forbidden",
-            "path": write_path,
-            "identity_hint": identity_hint,
-            "doc_ref": f"{_VAULT_WRITE_POLICY_DOC}#6-kv-v2-write-surface",
-            "exception_class": type(exc).__name__,
-            "exception_message": STORE_REFUSED_TEXT,
-        },
+        extras=extras,
     )
 
 

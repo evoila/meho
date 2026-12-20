@@ -580,14 +580,15 @@ async def test_the_import_refuses_a_label_with_a_refused_character(
 
 
 @pytest.mark.asyncio
-async def test_only_the_last_versions_are_kept(embedding: AsyncMock) -> None:
+async def test_all_versions_are_kept(embedding: AsyncMock) -> None:
     await _register(embedding, "polfix.vm.list")
     for index in range(KEEP_REVISIONS + 2):
         await _apply(f"policy: v1\ndescription: version {index}\n")
     async with get_sessionmaker()() as session:
         history = await list_history(session, scope="tenant", tenant_id=_TENANT, limit=50)
-    assert len(history) == KEEP_REVISIONS
+    assert len(history) == KEEP_REVISIONS + 2
     assert history[0]["file"].endswith(f"version {KEEP_REVISIONS + 1}\n")
+    assert history[-1]["file"].endswith("version 0\n")
 
 
 @pytest.mark.asyncio

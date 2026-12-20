@@ -160,9 +160,10 @@ VAULT_TOKEN_REVOKE_ACCESSOR_PARAMETER_SCHEMA: dict[str, Any] = {
             "minLength": 1,
             "pattern": "\\S",
             "description": (
-                "The accessor of the single token to revoke (from a "
-                "token.create response or token.list_accessors). A reference "
-                "handle, not the token secret."
+                "The accessor of the token to revoke along with any child "
+                "tokens made under it (from a token.create_and_store or "
+                "token.list_accessors response). A reference handle, not the "
+                "token secret."
             ),
         },
     },
@@ -177,18 +178,20 @@ VAULT_TOKEN_REVOKE_ACCESSOR_RESPONSE_SCHEMA: dict[str, Any] = {
         "revoked": {"type": "boolean", "description": "Always true on success."},
     },
     "required": ["accessor", "revoked"],
-    "description": "Confirms the surgical, single-accessor revocation.",
+    "description": "Confirms revocation of the token and any child tokens made under it.",
 }
 
 VAULT_TOKEN_REVOKE_ACCESSOR_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
-        "Revoke ONE token by its accessor -- surgical, single-token "
-        "revocation. DANGEROUS, requires approval. Use to revoke a "
-        "specific leaked or stale token. There is intentionally NO "
-        "bulk-revoke op: never revoke broadly to recover from one leak."
+        "Revoke a token and every child token made under it by its accessor. "
+        "An orphan token has no parent, so it stays valid; every service using "
+        "the revoked token or a child token loses access at once. DANGEROUS, "
+        "requires approval. Use to revoke a specific leaked or stale token. "
+        "There is intentionally NO bulk-revoke op: never revoke broadly to "
+        "recover from one leak."
     ),
     "parameter_hints": {
-        "accessor": "Required. The accessor of the single token to revoke.",
+        "accessor": "Required. The accessor of the token to revoke (child tokens are revoked too).",
     },
     "output_shape": (
         "On success: {'accessor': ..., 'revoked': true}. On failure: a "
@@ -226,8 +229,8 @@ VAULT_TOKEN_LIST_ACCESSORS_LLM_INSTRUCTIONS: dict[str, Any] = {
     "when_to_use": (
         "Enumerate every active token by its accessor handle. Read-only; "
         "registered safe (no approval). Accessors are non-secret "
-        "references usable to look up or surgically revoke one token "
-        "(vault.token.lookup_accessor / vault.token.revoke_accessor) -- "
+        "references usable to look up a token or revoke a token and its "
+        "child tokens (vault.token.lookup_accessor / vault.token.revoke_accessor) -- "
         "this never returns token secrets."
     ),
     "parameter_hints": {},

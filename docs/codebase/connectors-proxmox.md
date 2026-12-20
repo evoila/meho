@@ -147,10 +147,10 @@ shared rule: a read follows a redirect on the same origin.
 ### Reads that wait for a person
 
 Most `proxmox.api.get` calls run at once: nodes, VM lists, VM status and
-`config`, snapshots, storage, tasks. Some paths can return a secret, so
+`config`, snapshots, storage, tasks. Some paths can return a secret or make the node send a request to an address the caller chooses, so
 such a call is a credential call: it counts at least as `dangerous`, so
 it waits for a person, also for a person's own call. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call"). `op_classes.py` of the connector tells them apart by
-the path (`path_reads_guest_or_secret`, registered with
+the path (`path_waits_for_a_person`, registered with
 `declare_credential_check`):
 
 - a read inside a guest: a guest agent read under
@@ -168,9 +168,17 @@ the path (`path_reads_guest_or_secret`, registered with
   `cluster/metrics/server`, `cluster/sdn/ipams`, `cluster/sdn/dns`,
   `access/domains/<realm>` and `nodes/<node>/subscription`, each with
   everything under it.
+- a path where the node itself sends a request to an address the caller
+  puts in the query: every storage scan under `nodes/<node>/scan/...`
+  outside the local scans (`lvm`, `lvmthin`, `usb`, `zfs`) — including
+  `nfs`, `cifs`, `pbs`, `iscsi`, `nvmeof`, `glusterfs`, deeper paths, and
+  any unknown future scan — plus `nodes/<node>/query-url-metadata`,
+  `nodes/<node>/query-oci-repo-tags`, `cluster/acme/meta`, and
+  `cluster/acme/tos`, each with everything under it. Only `nodes/<node>/scan`
+  and the four local scans (`lvm`, `lvmthin`, `usb`, `zfs`) run at once.
 
 MEHO compares the path in lower case. A path it cannot read (not text, an
-empty or a `.` segment) waits too. The `query` param does not change the
+empty, `.`, or `..` segment) waits too. The `query` param does not change the
 answer: the path alone decides. A sensor never runs a call that waits, and
 the migration inventory reads only paths that run at once.
 
@@ -182,12 +190,16 @@ colon field as the node). The agent follows it with `proxmox.task.status`
 (`wait=true`), which polls `GET /nodes/{node}/tasks/{upid}/status` until
 `status == "stopped"` (terminal) or the bounded timeout
 (`poll_timeout_seconds`, default 300, at most 1800), returning the
-`exitstatus` (`OK` on success) and `timed_out`.
+`exitstatus` (`OK` on success) and `timed_out`. `node` and `upid` must each
+be one path part (no `/`, not `.` or `..`); anything else is refused before a
+request is sent. An answer with no `status` raises `ProxmoxAnswerError`
+instead of reading as a task that is still running.
 
 ### Fingerprint / probe
 
 `fingerprint` issues `GET /version` (→ `version` / `release` / `repoid`) and
-`GET /nodes` (→ per-node `[{node, status}]`). Both require authentication (PVE
+`GET /nodes` (→ per-node `[{node, status}]`; `None`, meaning unknown, when
+that answer has the wrong shape). Both require authentication (PVE
 has no unauthenticated identity endpoint), so a background/`operator=None`
 call runs under the synthesised system operator and fails closed → `reachable=
 False`. `probe` delegates to `fingerprint`.

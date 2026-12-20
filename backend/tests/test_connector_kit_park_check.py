@@ -16,9 +16,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
+import meho_connector_kit as kit
 import pytest
 
-import meho_connector_kit as kit
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations._park_check import run_park_check

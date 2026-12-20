@@ -469,8 +469,9 @@ user and vendor data (`*user-data*`, `*vendor-data*`, the combined
 files), the nslcd LDAP client config `/etc/nslcd.conf` (bind password),
 the Vault config under `/etc/vault.d` and its data under `/var/lib/vault`,
 the MySQL maintenance login `/etc/mysql/debian.cnf`, the container
-`config.json` files under `/run/containerd/io.containerd.runtime.v2.task`
-and `/run/k3s/containerd` (container environment), the APT repository
+`config.json` files under `/run/containerd/io.containerd.runtime.v2.task`,
+`/run/k3s/containerd` and `/run/docker/containerd/daemon/io.containerd.runtime.v2.task`
+(the containerd that dockerd starts itself; container environment), the APT repository
 logins `/etc/apt/auth.conf` and under `/etc/apt/auth.conf.d`, the systemd
 credentials under `/etc/credstore` and `/run/credstore`, the RabbitMQ `/var/lib/rabbitmq/.erlang.cookie`, the
 kubelet registry logins `/var/lib/kubelet/config.json`, every backup of
@@ -480,9 +481,14 @@ case. Public files next to them (`/etc/passwd`, `*.pub`, `/etc/ssl/certs`,
 `/etc/ceph/ceph.conf`, `/var/log/secure`, RKE2 agent logs, pod logs under
 `/var/log/pods`, Docker container logs) stay readable. A Ceph key inside a
 readable file (`/etc/ceph/ceph.conf`, a log) is hidden by the `ceph_key`
-redaction rule of the default policy (`redaction.md`). A `bindpw` or
-`rootpw` line in a readable file (for example a copy of an LDAP client
-config) has its value hidden by the `api_key` rule.
+redaction rule of the default policy (`redaction.md`). A `bindpw`,
+`rootpw` or `olcRootPW:` line and a netrc `password` in a readable file
+(for example a copy of an LDAP client config) have their value hidden by
+the `api_key` rule, also after a byte order mark at the start of the file
+and in a file with a carriage return alone at each line end.
+`linux.log.tail` splits its rows at each new line only, as `tail` counts
+lines, so a value with a form feed or another line mark in it stays in
+one row.
 
 The check runs twice:
 

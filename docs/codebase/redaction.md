@@ -58,8 +58,10 @@ once, however many rules the policy has. The engine returns:
   row gives the same result as matching that row alone. Rows and
   matches are walked together once by index, so a long list with many
   secrets in every row costs about the same as its rows one by one.
-  A list of two or more objects is walked object by object, with the
-  rules in policy order, each at its own place. Each of the two
+  A list that holds two or more objects is walked object by object, with the
+  rules in policy order, each at its own place. Its other entries
+  (`None`, a number, a text, a list) are walked on their own and keep
+  their places; the key scan of the objects goes on over them. Each of the two
   private key rules (`pem_private_key_tail`, `pem_private_key`) runs
   as one scan per field over the text values of that field in every
   object, joined in list order. Every other rule checks each field by
@@ -83,8 +85,9 @@ once, however many rules the policy has. The engine returns:
   The two key rules also read each inner list as one text, in position
   order, as for a list of texts (`redaction/key_rows.py`), and a span
   found either way is hidden. A whole key inside one inner list is
-  hidden there and is left out of the column scan, so a row with no
-  key below it stays as it is. Part of a key inside one inner list is
+  hidden there and its text is left out of the column scan, so a row
+  with no key below it stays as it is; a second key that starts after
+  it in the same text runs on down the column. Part of a key inside one inner list is
   hidden there too. The row scan leaves it when the column holds that
   key whole, and the plain read (below) hides it. The entry time is
   left out of the row scan.
@@ -96,7 +99,10 @@ once, however many rules the policy has. The engine returns:
   `loki.query_range` and `loki.get`. For such an operation the two
   private key rules join the entries oldest first: a list that goes
   from newest to oldest is read backwards, and a list in no time order
-  is read sorted by time. Each entry is written back at its place in
+  is read sorted by time. Entries with the same time are read in both
+  orders, and what either order finds in them is hidden (not where the
+  first order already reads them inside a whole key). Each entry is
+  written back at its place in
   the answer, and the manifest keeps the answer's paths. When an entry
   has no time that is a number or a text of digits, the list order is
   used. The engine reads the declaration by the call's op id, so the
@@ -211,7 +217,7 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `pw` (`pw: ...`, `DB_PW=...`), `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `pw` (`pw: ...`, `DB_PW=...`), `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. So does `olcRootPW:` (and `olcRootPW::`) of the slapd LDIF config, with the lines folded after it (they start with one space). The rest of that line is the value and is hidden whole; the label later in a line does not match. A line starts at the start of the text, after a byte order mark there, after a new line and after a carriage return alone. A netrc line (`machine <host> login <user> password <value>`, or a line that starts with `login` or `password`) hides the word after the lower-case `password`. A labelled value has no length limit |
 | `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). When the lines of more than one key are mixed, every line from the first `BEGIN` line of the group to the `END` line that closes the last open key is hidden as one block; the rule keeps the number of open keys per label, so two keys of the same label count as two. A group with a key that stays open runs to the end of the text. Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. Rows that are plain strings (`linux.log.tail`, `k8s.logs`) are one text for the engine. In a list of objects each field is checked by itself, and a key block that runs over several entries (`linux.journal.tail`, field `message`; `pfsense.openvpn.log`, field `line`) is hidden in all of them. So the key rows and the `END` row become the marker, the rows after it stay, and the other fields of an entry (time, unit) stay |
@@ -327,6 +333,9 @@ one list of secret shapes. These places use it:
   * `env LC_ALL=C snmpwalk -v2c -c <community> agent.example.test`: command row `after env and a variable`;
   * `kubectl exec poller -- snmpwalk -c <community> agent.example.test`: command row `after kubectl exec`;
   * `ssh poller.example.test snmpwalk -c <community> agent.example.test`: command row `after the host of ssh`;
+  * `docker exec poller snmpwalk -v2c -c <community> agent.example.test`: command row `docker exec without --`;
+  * `ssh poller.example.test 'cd /tmp; snmpwalk -c <community> agent.example.test'`: command row `a second command in the ssh string`;
+  * `snmpwalk -v2c -c 2>/dev/null <community> agent.example.test`: command row `a redirect between -c and the community`;
   * `kubectl exec snmpwalk -- sh -c "id"`: command row `a pod with the name of a tool`;
   * `grep snmpwalk -c /var/log/messages`: command row `a search word`.
 
@@ -497,7 +506,9 @@ an error body, where a quote sits between the name and the `:`.
   secret-named key; a pair without a `value` key stays. Every walk of the
   name rule does this: this one, its text step (below), the default view of
   an answer (`scrub_secret_named_values`) and the params echo of a waiting
-  approval.
+  approval. The default view of an answer also reads the `name` of each
+  pair in the answer as the connector returned it, so the value stays
+  hidden when a redaction rule wrote over the name.
 - A validation error of a FastAPI or pydantic API repeats the refused
   value: `{"loc": ["body", "password"], "msg": "...", "input": "..."}`.
   When the `loc` list holds a secret name, the `input` is replaced. This

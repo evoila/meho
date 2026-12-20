@@ -797,7 +797,8 @@ words stay, but these values are hidden: the value of a `NAME=VALUE` or
 `--name=value` whose name holds a secret word (`PGPASSWORD=...`,
 `AWS_SECRET_ACCESS_KEY=...`, `--password=...`, any length), the argument
 after a secret flag (`--password x`, `--token x`, `-p x`; also when the
-flag ends `command` and the value starts `args`), the password in
+flag ends `command` and the value starts `args`, also when the value
+starts with a dash, and past a redirect and its target in a shell string), the password in
 `user:password` after `-u` or `--user`, the password in a URL that carries
 a user and password, and tokens with a known vendor prefix (`ghp_...`).
 How far such a value runs depends on who reads the list item. A list item

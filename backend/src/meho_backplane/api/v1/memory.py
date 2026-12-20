@@ -294,7 +294,7 @@ class RememberBody(BaseModel):
         return data
 
     scope: MemoryScope
-    body: str = Field(min_length=1, max_length=65_536)
+    body: str = Field(min_length=1)
     slug: str | None = Field(
         default=None,
         max_length=_SLUG_MAX_LENGTH,

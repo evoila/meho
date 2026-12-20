@@ -69,8 +69,13 @@ _NON_SECRET_UNQUOTED_LITERALS: Final[frozenset[str]] = frozenset(
         "withheld",
     }
 )
-_PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
-    r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
+#: Hard cap on any single field or metadata string scanned (matches MCP 64 KiB cap).
+_MAX_SCAN_TEXT_CHARS: Final[int] = 65_536
+#: Maximum failed raw_decode attempts before failing closed on embedded JSON scan.
+_MAX_FAILED_JSON_ATTEMPTS: Final[int] = 256
+#: Exact placeholder token after stripping outer quotes/punctuation (bounded for linear matching).
+_INNER_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:<[^<>\s]{1,128}>|\$\{[^{}\s]{1,128}\}|\*{3,64}|\[REDACTED(?::[^\]\s]{1,64})?\])$"
 )
 _LABEL_PREFIX: Final[dict[str, re.Pattern[str]]] = {
     "authorization_header": re.compile(r"Authorization\s*:\s*[A-Za-z]+\s+", re.IGNORECASE),
@@ -99,9 +104,31 @@ class FreeTextSecretDetectedError(ValueError):
         )
 
 
+def _matches_placeholder_value(raw: str) -> bool:
+    """Return True when *raw* is one placeholder token (bounded linear check)."""
+    s = raw.strip()
+    if not s or len(s) > 256:
+        return False
+    s = s.rstrip(".,;:!?)")
+    for _ in range(4):
+        if not s:
+            return False
+        candidate = s
+        if candidate[0] in "`'\"":
+            candidate = candidate[1:]
+        if candidate and candidate[-1] in "`'\"":
+            candidate = candidate[:-1]
+        if _INNER_PLACEHOLDER_RE.fullmatch(candidate) is not None:
+            return True
+        if s[-1] in "]}.,;:!?)":
+            s = s[:-1]
+        else:
+            return False
+    return False
+
+
 def _is_placeholder_value(value: str) -> bool:
-    stripped = value.strip()
-    return bool(stripped) and _PLACEHOLDER_VALUE.fullmatch(stripped) is not None
+    return _matches_placeholder_value(value)
 
 
 def _is_placeholder_match(name: str, found: str) -> bool:
@@ -111,7 +138,7 @@ def _is_placeholder_match(name: str, found: str) -> bool:
         if label is None:
             return False
         found = found[label.end() :]
-    return _PLACEHOLDER_VALUE.fullmatch(found.rstrip(" \t")) is not None
+    return _matches_placeholder_value(found.rstrip(" \t"))
 
 
 def _find_secret_in_embedded_json(text: str) -> str | None:
@@ -120,8 +147,9 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
     idx = 0
     length = len(text)
     scanned = 0
-    # Bound cumulative characters scanned across failed raw_decode attempts so
-    # pathological inputs like repeated '{"a":' stay O(n) instead of O(n^2).
+    failed_attempts = 0
+    # Bound cumulative characters scanned and failed decode attempts so
+    # pathological inputs like repeated '{"a":' or '{' stay fast and O(n).
     failed_work_budget = max(length * 2, 16_384)
     while idx < length:
         next_obj = text.find("{", idx)
@@ -137,8 +165,9 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
         try:
             parsed, end = decoder.raw_decode(text, pos)
         except json.JSONDecodeError as exc:
+            failed_attempts += 1
             failed_work_budget -= max(exc.pos - pos, 1)
-            if failed_work_budget <= 0:
+            if failed_attempts >= _MAX_FAILED_JSON_ATTEMPTS or failed_work_budget <= 0:
                 line = text.count("\n", 0, pos) + 1
                 return f"json_scan_limit on line {line}"
             idx = pos + 1
@@ -166,6 +195,8 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
 def _find_secret_in_text(text: str, *, scan_json: bool = True) -> str | None:
     if not text:
         return None
+    if len(text) > _MAX_SCAN_TEXT_CHARS:
+        return "text_size_limit"
     for name in _SECRET_PATTERNS:
         pattern = get_pattern(name)
         for start, end in secret_spans(pattern, text):

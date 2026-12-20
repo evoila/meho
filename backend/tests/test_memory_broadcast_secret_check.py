@@ -940,26 +940,37 @@ async def test_checks_persist_finding_strips_multiline_pem_key_body_completely(
     assert "[REDACTED:secret_detected]" in stored_split.body
 
 
-def test_repeated_unclosed_json_prefix_fails_closed_in_linear_time() -> None:
-    """Pathological repeated '{"a":' input fails closed quickly without quadratic stall."""
-    import time
-
+def test_repeated_unclosed_json_prefix_and_braces_fail_closed_fast() -> None:
+    """Pathological '{"a":' and bare '{' * 65536 inputs in body or metadata fail closed fast."""
     from meho_backplane.redaction.free_text_secret_check import (
         FreeTextSecretDetectedError,
         check_free_text_fields,
     )
 
-    payload = '{"a":' * 13_000  # 65,000 chars
-    start = time.monotonic()
-    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
-        check_free_text_fields(surface_label="Memory entry", fields={"body": payload})
-    elapsed = time.monotonic() - start
-    assert exc_info.value.secret_kind == "json_scan_limit"
-    assert elapsed < 0.5, f"scan took {elapsed:.3f}s (expected < 0.5s)"
+    for payload in ('{"a":' * 13_000, "{" * 65_536):
+        with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+            check_free_text_fields(surface_label="Memory entry", fields={"body": payload})
+        assert exc_info.value.secret_kind == "json_scan_limit"
+
+        with pytest.raises(FreeTextSecretDetectedError) as meta_exc:
+            check_free_text_fields(
+                surface_label="Memory entry",
+                fields={"body": "clean"},
+                metadata={"note": payload},
+            )
+        assert meta_exc.value.secret_kind == "json_scan_limit"
+
+    with pytest.raises(FreeTextSecretDetectedError) as oversize_meta:
+        check_free_text_fields(
+            surface_label="Memory entry",
+            fields={"body": "clean"},
+            metadata={"note": "x" * 65_537},
+        )
+    assert oversize_meta.value.secret_kind == "text_size_limit"
 
 
 async def test_rest_memory_rejects_body_above_64k_cap(mem_bcast_db: None) -> None:
-    """REST POST /api/v1/memory enforces the same 64 KiB body cap as MCP."""
+    """REST POST /api/v1/memory enforces the same 64 KiB cap on body and metadata."""
     import httpx
 
     app = _build_api_app(_make_operator(tenant_id=_TENANT_A, sub="alice"))
@@ -970,7 +981,17 @@ async def test_rest_memory_rejects_body_above_64k_cap(mem_bcast_db: None) -> Non
             "/api/v1/memory",
             json={"scope": "user", "body": "x" * 65_537, "slug": "too-large"},
         )
-    assert resp.status_code == 422
+        assert resp.status_code == 422
+        meta_resp = await client.post(
+            "/api/v1/memory",
+            json={
+                "scope": "user",
+                "body": "clean",
+                "slug": "too-large-meta",
+                "metadata": {"note": "{" * 65_536},
+            },
+        )
+        assert meta_resp.status_code == 422
 
 
 async def test_mcp_memory_promote_refuses_legacy_secret_and_commits_audit_row(

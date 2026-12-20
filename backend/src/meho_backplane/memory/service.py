@@ -184,7 +184,6 @@ class MemoryService:
             body=body,
             metadata=merged_metadata,
             written_by_sub=operator.sub,
-            already_secret_checked=True,
         )
         self._log.info(
             "memory_remember",

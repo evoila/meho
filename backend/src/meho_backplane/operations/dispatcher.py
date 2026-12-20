@@ -3728,6 +3728,8 @@ async def _build_proposed_effect(
             preview_error=reason,
             exc_info=True,
         )
+        if not has_blast_radius_preview(op_id):
+            return None
         failed = _preview_failed_effect(
             op_id=op_id,
             connector_id=connector_id,

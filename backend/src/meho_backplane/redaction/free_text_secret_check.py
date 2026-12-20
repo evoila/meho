@@ -372,18 +372,14 @@ def _scan_metadata(
             raw_pair_name = value.get("name")
             if isinstance(raw_pair_name, str) and (
                 is_secret_param_name(raw_pair_name)
-                or is_snmp_community_key(
-                    {raw_pair_name: value.get("value")}, raw_pair_name, in_snmp=in_snmp
-                )
+                or is_snmp_community_key(value, raw_pair_name, in_snmp=in_snmp)
             ):
                 pair_names.append(raw_pair_name)
         if "key" in value and "value" in value:
             raw_pair_key = value.get("key")
             if isinstance(raw_pair_key, str) and (
                 is_secret_param_name(raw_pair_key)
-                or is_snmp_community_key(
-                    {raw_pair_key: value.get("value")}, raw_pair_key, in_snmp=in_snmp
-                )
+                or is_snmp_community_key(value, raw_pair_key, in_snmp=in_snmp)
             ):
                 pair_names.append(raw_pair_key)
         for pair_name in pair_names:

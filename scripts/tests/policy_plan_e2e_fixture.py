@@ -474,6 +474,10 @@ class FakeInstall:
         self.mcp_preview_status = ""
         #: The lookup at the end shows the requests without their id.
         self.lookup_without_id = False
+        #: Optional X-Meho-More-Results: true header on /api/v1/approvals.
+        self.approvals_more_results = False
+        #: Optional extra items appended to /api/v1/approvals responses.
+        self.approvals_extra_items: list[Any] = []
         #: Optional next_cursor returned on /api/v1/audit/by-work-ref/.
         self.audit_next_cursor: str | None = None
         #: Fields put over each answer: "preview", "call", "row" (audit) or "approval".
@@ -1235,6 +1239,10 @@ class FakeInstall:
                 found = []
             if self.lookup_without_id and status == "all":
                 found = [{k: v for k, v in r.items() if k != "id"} for r in found]
+            if self.approvals_extra_items:
+                found = [*found, *self.approvals_extra_items]
+            if self.approvals_more_results:
+                return 200, found, {"X-Meho-More-Results": "true"}
             return 200, found
         if path.endswith("/reject"):
             request = self.requests.get(path.split("/")[-2])

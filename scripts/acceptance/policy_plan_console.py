@@ -31,6 +31,7 @@ __all__ = [
     "ConsoleDone",
     "ConsoleDoneEntry",
     "ConsoleDoneError",
+    "ConsolePlanError",
     "build_console_plan",
     "console_call_key",
     "load_console_done",
@@ -41,6 +42,98 @@ _RUN_REF_RE = re.compile(r"^policy-plan-e2e-[0-9a-f]{8}$")
 _CONSOLE_WORK_REF_RE = re.compile(r"^(policy-plan-e2e-[0-9a-f]{8}):console:([1-9][0-9]*)$")
 
 _COVER_KEY = {"none": "", "agent_rule": "_with_rule", "standing_grant": "_with_grant"}
+
+_CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+_PLAIN_KEY_NAMES = frozenset({"primary_key", "partition_key", "sort_key", "key_id", "public_key"})
+_SECRET_TOKENS = frozenset(
+    {
+        "password",
+        "passwd",
+        "passphrase",
+        "pwd",
+        "secret",
+        "secrets",
+        "token",
+        "tokens",
+        "credential",
+        "credentials",
+        "apikey",
+        "cookie",
+        "authorization",
+        "bearer",
+        "psk",
+        "preshared",
+        "community",
+        "totp",
+        "otp",
+        "pin",
+    }
+)
+_SECRET_KEY_PAIRS = frozenset(
+    {
+        ("api", "key"),
+        ("access", "key"),
+        ("private", "key"),
+        ("secret", "key"),
+        ("signing", "key"),
+        ("auth", "key"),
+        ("priv", "key"),
+        ("client", "key"),
+        ("master", "key"),
+        ("session", "key"),
+        ("encryption", "key"),
+        ("license", "key"),
+        ("hmac", "key"),
+        ("shared", "key"),
+        ("ssh", "key"),
+    }
+)
+
+
+def _is_secret_param_key(name: str) -> bool:
+    """True when a parameter key name looks like it may carry a secret value."""
+    flat = name.replace("-", "_").replace(".", "_")
+    split = _CAMEL_BOUNDARY_RE.sub("_", flat).lower()
+    if split in _PLAIN_KEY_NAMES:
+        return False
+    tokens = [tok for tok in split.split("_") if tok]
+    if not tokens:
+        return False
+    if any(tok in _SECRET_TOKENS for tok in tokens):
+        return True
+    if any(
+        (tokens[i], tokens[i + 1]) in _SECRET_KEY_PAIRS for i in range(len(tokens) - 1)
+    ):
+        return True
+    return flat.lower() in {a + b for a, b in _SECRET_KEY_PAIRS}
+
+
+def _has_secret_param(value: Any, *, _depth: int = 0) -> bool:
+    """True when *value* contains any secret-named parameter key or name/value pair."""
+    if _depth > 16:
+        # Fail closed on unusually deep parameter structures.
+        return True
+    if isinstance(value, Mapping):
+        if (
+            "value" in value
+            and isinstance(value.get("name"), str)
+            and _is_secret_param_key(value["name"])
+        ):
+            return True
+        for k, v in value.items():
+            if isinstance(k, str) and _is_secret_param_key(k):
+                return True
+            if _has_secret_param(v, _depth=_depth + 1):
+                return True
+    elif isinstance(value, list | tuple):
+        for item in value:
+            if _has_secret_param(item, _depth=_depth + 1):
+                return True
+    return False
+
+
+class ConsolePlanError(ValueError):
+    """Raised when ``--console-plan`` cannot safely be written (e.g. secret-named params)."""
 
 
 class ConsoleDoneError(ValueError):
@@ -156,6 +249,10 @@ def build_console_plan(
     def _add(login: Login | None, op: Operation | None, level: str, cell_id: str) -> None:
         if login is None or login.kind != "person" or op is None or not op.may_run:
             return
+        if _has_secret_param(op.params):
+            raise ConsolePlanError(
+                "refusing to write a console plan: an operation includes a secret-named parameter"
+            )
         key = console_call_key(login.name, op)
         if key not in meta:
             ordered_keys.append(key)

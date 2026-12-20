@@ -149,6 +149,7 @@ from policy_plan_cases import COVER_PROOF, GROUP_OF_ROLE, REQUESTER_KINDS
 from policy_plan_console import (
     ConsoleDone,
     ConsoleDoneError,
+    ConsolePlanError,
     build_console_plan,
     load_console_done,
 )
@@ -896,6 +897,11 @@ class Runner:
         )
         if found.code != 200 or not isinstance(found.body, list):
             self.left.append(f"{where}; the lookup {_answered(found)}")
+            return
+        if found.more_results:
+            self.left.append(
+                f"{where}; the lookup returned a truncated list (X-Meho-More-Results: true)"
+            )
             return
         ids, without_id = [], 0
         for request in found.body:
@@ -1735,9 +1741,32 @@ class Runner:
         if found.code != 200 or not isinstance(found.body, list):
             record.fail("request", _unread(what, found))
             return
-        matching = [
-            r for r in found.body if isinstance(r, dict) and r.get("work_ref") == record.ref
-        ]
+        if found.more_results:
+            record.fail(
+                "request",
+                "the approval request list for the console call was truncated (more results exist)",
+            )
+            return
+        matching: list[dict[str, Any]] = []
+        for item in found.body:
+            if not isinstance(item, dict):
+                record.fail(
+                    "request", "the approval request list for the console call contained a malformed item"
+                )
+                return
+            item_id = item.get("id")
+            item_ref = item.get("work_ref")
+            if (
+                not isinstance(item_id, str)
+                or not _UUID.fullmatch(item_id)
+                or not isinstance(item_ref, str)
+            ):
+                record.fail(
+                    "request", "the approval request list for the console call contained a malformed item"
+                )
+                return
+            if item_ref == record.ref:
+                matching.append(item)
         if len(matching) > 1:
             record.fail(
                 "request", "more than one approval request found for the console work reference"
@@ -2793,7 +2822,11 @@ def main(
         return 2
     run_ref = f"policy-plan-e2e-{uuid.uuid4().hex[:8]}"
     if args.console_plan is not None:
-        plan = build_console_plan(cases, stand_in, run_ref)
+        try:
+            plan = build_console_plan(cases, stand_in, run_ref)
+        except ConsolePlanError as exc:
+            _say(hider, str(exc))
+            return 2
         plan_text = json.dumps(hider.hide(plan), indent=2) + "\n"
         if not _out(hider, plan_text, args.console_plan):
             _say(hider, "nothing written: a secret value is still in the console plan")

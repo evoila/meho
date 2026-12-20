@@ -300,11 +300,12 @@ class Key:
 
 @dataclass
 class Reply:
-    """One answer: the HTTP status (0 when there was none) and the JSON body."""
+    """One answer: the HTTP status (0 when there was none), JSON body, and truncation flag."""
 
     code: int
     body: Any = None
     error: str = ""
+    more_results: bool = False
 
     @property
     def ok(self) -> bool:
@@ -345,8 +346,12 @@ class Install:
                 headers["Meho-Tenant"] = self.tenant
             if work_ref:
                 headers["Meho-Work-Ref"] = work_ref
-            code, _, raw, error = self._send(method, path, headers, body)
-            return Reply(code, _json(raw), error)
+            code, answer_headers, raw, error = self._send(method, path, headers, body)
+            more_results = any(
+                k.lower() == "x-meho-more-results" and v.strip().lower() == "true"
+                for k, v in answer_headers.items()
+            )
+            return Reply(code, _json(raw), error, more_results=more_results)
 
         return _signed_in(token, send)
 

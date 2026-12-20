@@ -1056,6 +1056,42 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             combined = out + err + out_path.read_text(encoding="utf-8")
             self.assertNotIn(leaked_secret, combined)
 
+    def test_console_plan_refuses_secret_named_params_without_writing_file(self) -> None:
+        secret_val = "CANARY_PLAN_PASSWORD_4411"
+        cases_params: list[tuple[str, dict[str, Any]]] = [
+            ("top_level_password", {"name": "x", "password": secret_val}),
+            ("nested_api_key", {"cfg": {"api_key": secret_val}}),
+            ("name_value_pair", {"items": [{"name": "TOKEN", "value": secret_val}]}),
+        ]
+        for label, bad_params in cases_params:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                cases_path, _ = _make_cases_file(folder)
+
+                def add_secret_param(
+                    data: dict[str, Any], params: dict[str, Any] = bad_params
+                ) -> None:
+                    data["levels"]["caution"]["params"] = dict(params)
+
+                stand_in_path = _make_stand_in_file(
+                    folder, "http://127.0.0.1:1", edit=add_secret_param
+                )
+                plan_path = folder / "plan.json"
+                code, out, err = _run_cli(
+                    [
+                        "--cases",
+                        str(cases_path),
+                        "--stand-in",
+                        str(stand_in_path),
+                        "--console-plan",
+                        str(plan_path),
+                    ],
+                    stand_in_env(),
+                )
+                self.assertEqual(code, 2, f"stdout:\n{out}\nstderr:\n{err}")
+                self.assertFalse(plan_path.exists())
+                self.assertNotIn(secret_val, out + err)
+
     def test_secret_named_params_pass_waiting_and_run_with_real_backend_hashes(self) -> None:
         from unittest.mock import patch
 
@@ -1077,28 +1113,35 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             folder = Path(tmp)
             cases_path, _ = _make_cases_file(folder)
 
-            def add_secret_param(data: dict[str, Any]) -> None:
-                data["levels"]["caution"]["params"] = dict(secret_params)
-                data["levels"]["dangerous"]["params"] = dict(secret_params)
-
-            stand_in_path = _make_stand_in_file(folder, fake.url, edit=add_secret_param)
-            plan_path = folder / "plan.json"
-            done_path = folder / "done.json"
-            out_path = folder / "out.jsonl"
-
+            # Generate a clean base plan (no secret params) to get the exact call list,
+            # then supply secret_params in the stand-in & done manifest directly
+            # (--console-plan itself refuses secret-named params).
+            base_stand_in_path = _make_stand_in_file(folder, fake.url)
+            base_plan_path = folder / "base-plan.json"
             code, _, err = _run_cli(
                 [
                     "--cases",
                     str(cases_path),
                     "--stand-in",
-                    str(stand_in_path),
+                    str(base_stand_in_path),
                     "--console-plan",
-                    str(plan_path),
+                    str(base_plan_path),
                 ],
                 stand_in_env(),
             )
             self.assertEqual(code, 0, err)
-            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            plan = json.loads(base_plan_path.read_text(encoding="utf-8"))
+            for call in plan["calls"]:
+                if call["op_id"] in (LEVEL_OPS["caution"], LEVEL_OPS["dangerous"]):
+                    call["params"] = dict(secret_params)
+
+            def add_secret_param(data: dict[str, Any]) -> None:
+                data["levels"]["caution"]["params"] = dict(secret_params)
+                data["levels"]["dangerous"]["params"] = dict(secret_params)
+
+            stand_in_path = _make_stand_in_file(folder, fake.url, edit=add_secret_param)
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
             done = _execute_console_plan(fake, plan)
 
             # Stamp the real backend hash functions onto preview, audit row, and approval request.
@@ -1136,6 +1179,104 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             self.assertEqual(code, 0, f"stdout:\n{out}\nstderr:\n{err}")
             combined = out + err + out_path.read_text(encoding="utf-8")
             self.assertNotIn("CANARY_PARAM_PASSWORD_7788", combined)
+
+    def test_fail_closed_on_malformed_approvals_list_item_even_for_non_waiting_call(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+
+            fake.approvals_extra_items = [{"error": "lookup failed"}]
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 1, f"stdout:\n{out}\nstderr:\n{err}")
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            caution_console = next(
+                line
+                for line in lines
+                if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+            )
+            self.assertEqual(caution_console["result"], "fail")
+            self.assertIn("malformed item", caution_console["note"])
+
+    def test_fail_closed_on_truncated_approvals_list_header(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+
+            fake.approvals_more_results = True
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 1, f"stdout:\n{out}\nstderr:\n{err}")
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            caution_console = next(
+                line
+                for line in lines
+                if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+            )
+            self.assertEqual(caution_console["result"], "fail")
+            self.assertIn("truncated", caution_console["note"])
 
 
 if __name__ == "__main__":

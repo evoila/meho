@@ -13,7 +13,7 @@ Coverage matrix (G0.7-T2 / Task #403 acceptance criteria):
   counts + ``connector_registered`` + ``operations_grouped`` flags.
 * Body-hash skip semantics -- second call with identical operations
   is a no-op for the embedding pipeline (assertion: stub mock
-  ``encode_one.call_count`` does not advance on the second batch).
+  number of texts sent to ``encode`` does not grow on the second batch).
 * Multi-spec merge -- two ingests with distinct ``spec_source``
   under the same connector_id produce rows whose ``tags`` are
   distinguishable via the ``"spec:<source>"`` marker.
@@ -38,7 +38,7 @@ Coverage matrix (G0.7-T2 / Task #403 acceptance criteria):
 
 The embedding service is mocked via the explicit
 ``embedding_service=`` parameter so tests don't pull fastembed or
-ONNX runtime; the mock's ``call_count`` is what proves the
+ONNX runtime; the texts the mock was sent are what prove the
 skip-re-embed branch is being exercised on idempotent re-calls.
 """
 
@@ -113,9 +113,14 @@ def stub_embedding_service() -> AsyncMock:
     """An :class:`AsyncMock` standing in for :class:`EmbeddingService`."""
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
+
+
+def _texts_embedded(service: AsyncMock) -> int:
+    """How many texts the import sent to the embedding service, over all batched calls."""
+    return sum(len(call.args[0]) for call in service.encode.await_args_list)
 
 
 @pytest.fixture
@@ -187,7 +192,7 @@ async def test_first_call_inserts_rows_with_ingested_source_kind(
     assert result.skipped_count == 0
     assert result.connector_registered is True
     assert result.operations_grouped is False
-    assert stub_embedding_service.encode_one.call_count == 2
+    assert _texts_embedded(stub_embedding_service) == 2
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as fresh:
@@ -281,7 +286,7 @@ async def test_second_call_with_identical_ops_skips_reembed(
     first = await register_ingested_operations(**kwargs)
     assert first.inserted_count == 2
     assert first.connector_registered is True
-    assert stub_embedding_service.encode_one.call_count == 2
+    assert _texts_embedded(stub_embedding_service) == 2
 
     second = await register_ingested_operations(**kwargs)
     assert second.inserted_count == 0
@@ -290,7 +295,7 @@ async def test_second_call_with_identical_ops_skips_reembed(
     assert second.connector_registered is False, (
         "Second ingest must not re-register the connector class"
     )
-    assert stub_embedding_service.encode_one.call_count == 2, (
+    assert _texts_embedded(stub_embedding_service) == 2, (
         "Embedding service must not be invoked when every row's embedding text is unchanged"
     )
 
@@ -311,7 +316,7 @@ async def test_second_call_with_changed_summary_triggers_reembed(
         operations=[op_v1],
         embedding_service=stub_embedding_service,
     )
-    assert stub_embedding_service.encode_one.call_count == 1
+    assert _texts_embedded(stub_embedding_service) == 1
 
     result = await register_ingested_operations(
         product="petstore",
@@ -323,7 +328,7 @@ async def test_second_call_with_changed_summary_triggers_reembed(
     )
     assert result.updated_count == 1
     assert result.skipped_count == 0
-    assert stub_embedding_service.encode_one.call_count == 2
+    assert _texts_embedded(stub_embedding_service) == 2
 
 
 @pytest.mark.asyncio
@@ -349,7 +354,7 @@ async def test_reingest_adding_no_trace_body_tag_stores_the_tag(
         ],
         **kwargs,
     )
-    assert stub_embedding_service.encode_one.call_count == 2
+    assert _texts_embedded(stub_embedding_service) == 2
 
     sessionmaker = get_sessionmaker()
 
@@ -382,7 +387,7 @@ async def test_reingest_adding_no_trace_body_tag_stores_the_tag(
         **kwargs,
     )
 
-    assert stub_embedding_service.encode_one.call_count == 2
+    assert _texts_embedded(stub_embedding_service) == 2
     tags_after_second = await _stored_tags()
     assert NO_TRACE_BODY_TAG in tags_after_second["POST:/pets"]
     assert "spec:petstore.yaml" in tags_after_second["POST:/pets"]
@@ -587,7 +592,7 @@ async def test_op_id_collision_across_calls_with_different_spec_sources_raises(
     # Track embedding-service call count: the cross-call raise must
     # fire BEFORE the re-embed branch, so the embedding service is
     # not invoked a second time.
-    encode_calls_before = stub_embedding_service.encode_one.call_count
+    encode_calls_before = _texts_embedded(stub_embedding_service)
 
     with pytest.raises(OpIdCollision) as excinfo:
         await register_ingested_operations(
@@ -619,7 +624,7 @@ async def test_op_id_collision_across_calls_with_different_spec_sources_raises(
     assert "meho_connector_delete" in msg
 
     # No second encode call: the raise short-circuits the re-embed path.
-    assert stub_embedding_service.encode_one.call_count == encode_calls_before
+    assert _texts_embedded(stub_embedding_service) == encode_calls_before
 
     # The original row is unchanged -- the second spec's payload did
     # not overwrite the first spec's summary / tags / updated_at.
@@ -650,28 +655,27 @@ async def test_op_id_collision_across_calls_with_different_spec_sources_raises(
 def _flaky_upsert_factory(
     *, fail_on_call: int, should_fail: Callable[[], bool] | None = None
 ) -> tuple[Callable[..., Any], Callable[[], int]]:
-    """Wrap the real ``upsert_one_operation`` to raise on the Nth invocation.
+    """Wrap the real ``upsert_operations`` to raise after its Nth invocation.
 
     Returns the replacement coroutine (to monkeypatch onto the
     ``register_ingested`` module namespace) plus a getter for the call
-    count so the test can assert how far into the batch the crash landed.
-    The wrapper delegates to the real helper on every other call, so the
-    earlier ops genuinely ``flush()`` -- proving the rollback discards
-    *flushed-but-uncommitted* rows, not merely un-flushed ones.
+    count. The wrapper always runs the real helper first, so the ops of
+    the batch genuinely ``flush()`` before the crash -- proving the
+    rollback discards *flushed-but-uncommitted* rows, not merely
+    un-flushed ones.
     """
     from meho_backplane.operations.ingest import register_ingested as _reg
 
-    real_upsert = _reg.upsert_one_operation
+    real_upsert = _reg.upsert_operations
     calls = 0
 
-    async def flaky_upsert(
-        session: AsyncSession, ctx: Any, *, embedding_service: Any
-    ) -> tuple[str, Any, Any]:
+    async def flaky_upsert(session: AsyncSession, contexts: Any, **kwargs: Any) -> list[Any]:
         nonlocal calls
         calls += 1
+        outcomes = await real_upsert(session, contexts, **kwargs)
         if calls == fail_on_call and (should_fail is None or should_fail()):
             raise RuntimeError("injected mid-batch crash")
-        return await real_upsert(session, ctx, embedding_service=embedding_service)
+        return outcomes
 
     return flaky_upsert, lambda: calls
 
@@ -686,14 +690,14 @@ async def test_mid_batch_crash_leaves_zero_persisted_rows(
     Registration commits once per call, not per row, so a fault injected
     partway through the batch leaves the already-upserted ops rolled back
     rather than stranded as retry-blocking debris. Exercised on the
-    production helper-owned-session path (no ``session=`` passed): the
-    first op flushes into the uncommitted transaction, the second raises,
+    production helper-owned-session path (no ``session=`` passed): every
+    op flushes into the uncommitted transaction, then the import raises,
     and the helper-owned session's context-manager exit rolls back.
     """
     from meho_backplane.operations.ingest import register_ingested as _reg
 
-    flaky_upsert, get_calls = _flaky_upsert_factory(fail_on_call=2)
-    monkeypatch.setattr(_reg, "upsert_one_operation", flaky_upsert)
+    flaky_upsert, get_calls = _flaky_upsert_factory(fail_on_call=1)
+    monkeypatch.setattr(_reg, "upsert_operations", flaky_upsert)
 
     operations = [
         _proto("GET:/pets", path="/pets"),
@@ -709,8 +713,8 @@ async def test_mid_batch_crash_leaves_zero_persisted_rows(
             operations=operations,
             embedding_service=stub_embedding_service,
         )
-    # op 0 upserted+flushed, op 1 raised, op 2 never reached.
-    assert get_calls() == 2
+    # All three ops upserted and flushed in one batch, then the crash.
+    assert get_calls() == 1
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as fresh:
@@ -741,8 +745,8 @@ async def test_reingest_same_uri_after_mid_batch_crash_succeeds(
     from meho_backplane.operations.ingest import register_ingested as _reg
 
     fail = True
-    flaky_upsert, _ = _flaky_upsert_factory(fail_on_call=2, should_fail=lambda: fail)
-    monkeypatch.setattr(_reg, "upsert_one_operation", flaky_upsert)
+    flaky_upsert, _ = _flaky_upsert_factory(fail_on_call=1, should_fail=lambda: fail)
+    monkeypatch.setattr(_reg, "upsert_operations", flaky_upsert)
 
     operations = [
         _proto("GET:/pets", path="/pets"),
@@ -1332,7 +1336,7 @@ async def test_register_ingested_blocks_when_version_outside_existing_class_rang
         )
     assert rows == []
     # The embedding pipeline was not invoked.
-    assert stub_embedding_service.encode_one.call_count == 0
+    assert _texts_embedded(stub_embedding_service) == 0
 
 
 @pytest.mark.asyncio
@@ -1823,7 +1827,7 @@ async def test_reingest_repairs_flagged_row_on_skip_reembed_branch(
     assert result.updated_count == 0
     assert result.skipped_count == 1
     # Skip branch: the unchanged embedding text is never re-encoded.
-    assert stub_embedding_service.encode_one.call_count == 0
+    assert _texts_embedded(stub_embedding_service) == 0
 
     row = await _reload_row(row_id)
     assert row.parameter_schema == _BUNDLED_SCHEMA

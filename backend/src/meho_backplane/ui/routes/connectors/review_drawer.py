@@ -38,25 +38,29 @@ never an HTTP call back to ``/api/v1``. The read drawer calls
 :func:`~meho_backplane.api.v1.connectors_ingest.get_review_endpoint` the
 same way.
 
-``op_id`` round-trip
---------------------
+The op id travels in the form
+-----------------------------
 
 ``connector_id`` (``<impl_id>-<version>``) and ``group_key`` (snake_case,
 max 64) are slash-free, so the drawer + group-body routes use plain
 string path params. ``op_id`` is the natural key ``f"{method}:{path}"``
-(e.g. ``GET:/repos/{owner}/{repo}/issues``) which CONTAINS slashes, so the per-op
-PATCH route uses the ``{op_id:path}`` converter -- the only param here
-that needs it -- and this module passes the captured ``op_id`` straight
-through to ``apply_op_edit`` intact.
+(e.g. ``GET:/repos/{owner}/{repo}/issues``), and the path of an imported
+API can hold any sign: ``./``, ``//``, ``%2F``, ``?``, ``#``. A browser
+and a proxy change such signs in the path of a URL, so no route of the
+drawer takes an op id as a part of its path. Every control of a row sends
+the op id as the required form field ``op_id``, and this module passes it
+straight through to ``apply_op_edit``. The path of such a request names no
+operation, so the audit row of the request holds the connector and the op
+id as fields of its own (:func:`name_op_in_audit_row`).
 
 Governance footgun
 ------------------
 
-A loosening edit (``is_enabled=true``, ``requires_approval=false``, or a
-``safety_level`` relaxation) widens the boundary, so each loosening
-control is confirm-gated via ``hx-confirm`` in the rendered row before it
-fires. Tightening edits (disable, add approval, raise safety) apply
-directly. The confirm decision is markup-only -- the server applies
+The row shows the risk level and the approval setting read-only, with a
+link to the Policy, which sets them. Its controls edit only the catalog:
+the enabled switch and the custom description. An enable makes the
+operation callable, so the row asks first via ``hx-confirm``; a disable
+applies directly. The confirm is markup-only -- the server applies
 whatever legal edit arrives (the REST handler is the authority).
 """
 
@@ -80,9 +84,11 @@ from meho_backplane.operations.ingest.payload import (
     ConnectorReviewOp,
     ConnectorReviewPayload,
 )
+from meho_backplane.operations.tenant_operation_settings import tenant_setting_reaches
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.reason import clean_reason
+from meho_backplane.ui.routes.approvals.sign_in import fresh_sign_in_url
 from meho_backplane.ui.routes.connectors.review_attributes import load_group_attributes
 from meho_backplane.ui.routes.connectors.review_copy import (
     COPY_LABELS,
@@ -99,6 +105,7 @@ __all__ = [
     "GROUP_KEY_MAX",
     "OP_ID_MAX",
     "REVIEW_EDIT_REFUSED_HEADER",
+    "name_op_in_audit_row",
     "render_group_body",
     "render_op_row",
     "render_review_drawer",
@@ -117,7 +124,7 @@ CONNECTOR_ID_MAX = 256
 GROUP_KEY_MAX = 64
 
 #: ``op_id`` is ``f"{method}:{path}"``; an HTTP path can be long, but a
-#: segment past this is not a real op -- bound it before any DB work.
+#: value past this is not a real op -- bound it before any DB work.
 OP_ID_MAX = 2048
 
 #: Set on the "Edit rejected" panel of a refused edit (400 / 403), so
@@ -158,9 +165,46 @@ def _validate_group_key(group_key: str) -> None:
 
 
 def _validate_op_id(op_id: str) -> None:
-    """Reject an over-long ``op_id`` segment with 404 before any work."""
+    """Reject an over-long ``op_id`` with 404 before any work."""
     if not op_id or len(op_id) > OP_ID_MAX:
         raise HTTPException(status_code=404, detail=f"operation {op_id!r} not found")
+
+
+async def name_op_in_audit_row(request: Request, connector_id: str) -> None:
+    """Put the connector and the op id of a row's control into the audit row of its request.
+
+    A dependency of the three routes of one operation (the edit, the
+    tenant setting, the switch in no group). The path of these requests
+    holds no op id, so the audit row gets the fields ``review_connector_id``
+    and ``review_op_id``. It runs before the role check of the route, so the
+    row of a refused request names its operation too. A value longer than
+    an id can be is left out.
+    """
+    form = await request.form()
+    op_id = form.get("op_id")
+    structlog.contextvars.bind_contextvars(
+        audit_review_connector_id=(
+            connector_id if 0 < len(connector_id) <= CONNECTOR_ID_MAX else None
+        ),
+        audit_review_op_id=(
+            op_id if isinstance(op_id, str) and 0 < len(op_id) <= OP_ID_MAX else None
+        ),
+    )
+
+
+async def _tenant_switches_reach(
+    connector_id: str, operator: Operator, payload: ConnectorReviewPayload
+) -> bool:
+    """Whether a tenant setting under *connector_id* is one for the connector of *payload*.
+
+    The drawer shows its tenant switches only then
+    (:func:`~meho_backplane.operations.tenant_operation_settings.tenant_setting_reaches`).
+    """
+    return await tenant_setting_reaches(
+        tenant_id=operator.tenant_id,
+        connector_id=connector_id,
+        connector=(payload.product, payload.version, payload.impl_id),
+    )
 
 
 def _copy_context(prefer: CopyName | None) -> dict[str, Any]:
@@ -200,7 +244,6 @@ def _op_context(op: ConnectorReviewOp) -> dict[str, Any]:
         "custom_description": op.custom_description,
         "safety_level": op.safety_level,
         "requires_approval": op.requires_approval,
-        "classified_safety_level": op.classified_safety_level or "safe",
         "is_enabled": op.is_enabled,
         "tenant_enabled": op.tenant_enabled,
         "tags": op.tags,
@@ -247,6 +290,29 @@ def _render_edit_rejected(request: Request, *, message: str, status_code: int) -
         title="Edit rejected",
         message=message,
         status_code=status_code,
+    )
+    response.headers[REVIEW_EDIT_REFUSED_HEADER] = "1"
+    return response
+
+
+def _render_sign_in_again(request: Request) -> HTMLResponse:
+    """The "Sign in again" panel of an edit that needs a newer sign-in; nothing was stored.
+
+    The panel of "Confirm as suggested", in the row's error slot as the
+    "Edit rejected" panel goes there (:func:`_render_edit_rejected`).
+    """
+    response = get_templates().TemplateResponse(
+        request,
+        "connectors/_review_confirm_panel.html",
+        {
+            "title": "Sign in again",
+            "message": (
+                "Turning approval off or lowering a risk level needs a recent sign-in. "
+                "Sign in again, then make the change. Nothing was stored."
+            ),
+            "link": fresh_sign_in_url("/ui/connectors/registry"),
+        },
+        status_code=403,
     )
     response.headers[REVIEW_EDIT_REFUSED_HEADER] = "1"
     return response
@@ -308,27 +374,16 @@ def _panel_from_http_exception(
     raise exc
 
 
-def _require_review_role(operator: Operator, payload: ConnectorReviewPayload | None) -> None:
-    """Refuse a role below Operator, except a platform admin on an install import.
-
-    An install import (``tenant_id`` ``None``) belongs to the whole install,
-    so a platform admin opens its drawer whatever their role in the tenant.
-    With *payload* ``None`` (not read yet) only a platform admin may go on.
-    """
-    if operator.platform_admin and (payload is None or payload.tenant_id is None):
-        return
-    _require_operator_role(operator)
-
-
 def _require_operator_role(operator: Operator) -> None:
     """Refuse a role below Operator in the tenant.
 
-    A panel of a failed read (the "ambiguous" or "not found" panel) tells
-    about the imports of the person's own tenant. So the drawer shows it
-    only to an Operator or an Admin of the tenant; any other person gets
-    the refusal.
+    The drawer, and a panel of a failed read (the "ambiguous" or "not
+    found" panel), tell about the imports of the person's own tenant. So
+    the drawer shows them only to an Operator or an Admin of the tenant;
+    any other person gets the refusal. A platform admin counts as an Admin
+    of the tenant, whatever their role group there is.
     """
-    if operator.tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
+    if operator.effective_tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
         return
     raise HTTPException(status_code=403, detail="operator_required")
 
@@ -367,7 +422,7 @@ async def render_review_drawer(
     edit and no confirm for it.
     """
     _validate_connector_id(connector_id)
-    _require_review_role(operator, None)
+    _require_operator_role(operator)
     if prefer is None:
         pick = await render_pick_copy(request, connector_id=connector_id, operator=operator)
         if pick is not None:
@@ -379,9 +434,7 @@ async def render_review_drawer(
             prefer=prefer,
         )
     except HTTPException as exc:
-        _require_operator_role(operator)
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
-    _require_review_role(operator, payload)
     loaded = picked_copy(prefer, connector_id, payload.tenant_id, payload.product)
 
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
@@ -392,6 +445,7 @@ async def render_review_drawer(
         "version": payload.version,
         "impl_id": payload.impl_id,
         "total_op_count": payload.total_op_count,
+        "ungrouped_op_count": payload.ungrouped_op_count,
         "groups": [_group_summary_context(group) for group in payload.groups],
         "kind": payload.kind,
         "dispatchable": payload.dispatchable,
@@ -434,10 +488,12 @@ async def render_group_body(
     show the risk level and the approval setting read-only: they hold for
     both copies of the operation, and the switches of the tenant's own
     setting are not shown: the tenant's own copy is the one MEHO calls.
+    They are not shown either when a tenant setting under this id is not
+    one for the loaded connector (:func:`_tenant_switches_reach`).
     """
     _validate_connector_id(connector_id)
     _validate_group_key(group_key)
-    _require_review_role(operator, None)
+    _require_operator_role(operator)
     if prefer is None:
         pick = await render_pick_copy(request, connector_id=connector_id, operator=operator)
         if pick is not None:
@@ -449,9 +505,7 @@ async def render_group_body(
             prefer=prefer,
         )
     except HTTPException as exc:
-        _require_operator_role(operator)
         return _panel_from_http_exception(request, exc, connector_id=connector_id)
-    _require_review_role(operator, payload)
 
     group = next((g for g in payload.groups if g.group_key == group_key), None)
     if group is None:
@@ -481,10 +535,13 @@ async def render_group_body(
         "attributes": attributes,
         "is_tenant_admin": is_tenant_admin and writable,
         "tenant_settable": (
-            is_tenant_admin and writable and payload.tenant_id is None and not shared
+            is_tenant_admin
+            and writable
+            and payload.tenant_id is None
+            and not shared
+            and await _tenant_switches_reach(connector_id, operator, payload)
         ),
         "can_confirm": writable and (is_tenant_admin or operator.platform_admin),
-        "op_policy_shared": shared,
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(
@@ -507,7 +564,8 @@ def render_op_row(
     tenant_settable: bool = False,
     group_key: str | None = None,
     prefer: CopyName | None = None,
-    op_policy_shared: bool = False,
+    suggested: str | None = None,
+    state_changed: str | None = None,
 ) -> HTMLResponse:
     """Render a single op row (the ``hx-swap="outerHTML"`` unit).
 
@@ -519,7 +577,9 @@ def render_op_row(
     ``tenant_settable`` shows the switches of the tenant's own setting:
     an Admin of the tenant, on an install-wide connector the tenant has no
     copy of. They send ``group_key``, the group of the row.
-    *op_policy_shared* shows the risk level and approval read-only.
+    *suggested* is MEHO's suggestion of the attributes of the operation, as
+    the group body shows it. *state_changed* is the line of a tenant switch
+    that stored nothing because the stored state is not the shown one.
     """
     response = get_templates().TemplateResponse(
         request,
@@ -527,13 +587,13 @@ def render_op_row(
         {
             **_copy_context(prefer),
             "connector_id": connector_id,
-            "op": _op_context(op),
+            "op": {**_op_context(op), "suggested": suggested},
             "is_tenant_admin": is_tenant_admin,
             "tenant_settable": tenant_settable,
             "group_key": group_key,
-            "op_policy_shared": op_policy_shared,
             "csrf_token": csrf_token,
             "warnings": warnings or [],
+            "state_changed": state_changed,
         },
     )
     return response
@@ -579,15 +639,15 @@ async def submit_op_edit(
 ) -> HTMLResponse:
     """Apply one per-op edit, then re-render just that op row.
 
-    The console counts as a person (#4711): it calls the shared edit with
-    ``person_present=True``, so a platform admin can turn approval off here
-    with a reason, without a fresh sign-in.
+    The console calls the shared edit with the login of its session (#4711).
+    Turning approval off or lowering a risk level needs that session's
+    sign-in to be at most ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` old; else
+    the answer is the "Sign in again" panel and nothing is stored.
 
     Builds an :class:`EditOpBody` from the submitted controls and calls
     :func:`apply_op_edit` in-process (TENANT_ADMIN -- the route gates
-    it). The ``op_id`` arrives intact from the ``{op_id:path}`` route (a
-    key like ``GET:/repos/{owner}/{repo}/issues`` round-trips without URL-encoding
-    breakage) and is passed straight through.
+    it). The ``op_id`` is the form field of the row and is passed straight
+    through.
 
     On success the response's ``warnings`` (the ``unreplaced_auto_shim``
     enable-time advisory) ride into the re-rendered row -- the edit landed,
@@ -630,11 +690,12 @@ async def submit_op_edit(
             op_id,
             body,
             operator,
-            person_present=True,
             prefer=prefer,
             one_copy_only=True,
         )
     except HTTPException as exc:
+        if isinstance(exc.detail, str) and exc.detail.startswith("needs_fresh_sign_in"):
+            return _render_sign_in_again(request)
         if names_several_copies(exc):
             pick = await render_pick_copy(
                 request, connector_id=connector_id, operator=operator, refused=True
@@ -696,31 +757,42 @@ async def _render_edited_row(
     session_ctx: UISessionContext,
     operator: Operator,
     prefer: CopyName | None,
+    state_changed: str | None = None,
 ) -> HTMLResponse:
     """Re-read the edited op + render its row (the ``hx-swap`` unit).
 
     The REST handler returns only the warnings envelope, not the row, so
     re-read the payload to reflect the persisted state. The op is in
     exactly one group; a miss (re-ingest / delete race between the write
-    and the re-read) renders a 404 panel rather than a blank row.
+    and the re-read) renders a 404 panel rather than a blank row. The row
+    keeps MEHO's suggestion of the attributes, as the group body shows it.
+    *state_changed* is the line of a tenant switch that stored nothing.
+    A connector the drawer cannot read now gets the same panel as an
+    operation that is gone.
     """
-    payload = await get_review_endpoint(
-        connector_id=connector_id,
-        operator=operator,
-        prefer=prefer,
-    )
-    edited = _find_op(payload, op_id)
-    if edited is None:
+    try:
+        payload: ConnectorReviewPayload | None = await get_review_endpoint(
+            connector_id=connector_id,
+            operator=operator,
+            prefer=prefer,
+        )
+    except HTTPException as exc:
+        if exc.status_code != 404:
+            raise
+        payload = None
+    edited = _find_op(payload, op_id) if payload is not None else None
+    if payload is None or edited is None:
+        what = "was not changed and" if state_changed else "was edited but"
         return _render_error_panel(
             request,
             title="Operation not found",
-            message=(
-                f"{op_id!r} was edited but is no longer in {connector_id!r}. Refresh the drawer."
-            ),
+            message=f"{op_id!r} {what} is not in {connector_id!r} now. Refresh the drawer.",
             status_code=404,
         )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     shared = await op_policy_shared(connector_id, operator)
+    group_key = next(group.group_key for group in payload.groups if edited in group.ops)
+    attributes = await load_group_attributes(payload, group_key)
     response = render_op_row(
         request,
         connector_id=connector_id,
@@ -728,10 +800,15 @@ async def _render_edited_row(
         is_tenant_admin=True,
         csrf_token=csrf_token,
         warnings=warnings,
-        tenant_settable=payload.tenant_id is None and not shared,
-        group_key=next(group.group_key for group in payload.groups if edited in group.ops),
+        tenant_settable=(
+            payload.tenant_id is None
+            and not shared
+            and await _tenant_switches_reach(connector_id, operator, payload)
+        ),
+        group_key=group_key,
         prefer=picked_copy(prefer, connector_id, payload.tenant_id, payload.product),
-        op_policy_shared=shared,
+        suggested=attributes.suggestions.get(op_id),
+        state_changed=state_changed,
     )
     _set_csrf_cookie(response, csrf_token)
     return response

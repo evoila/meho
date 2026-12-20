@@ -109,6 +109,7 @@ from meho_backplane.connectors.resolver import (
     resolve_connector,
 )
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.mcp.human_only import person_only_check
 from meho_backplane.mcp.profiles import profile_admits_connector, profile_connectors
 from meho_backplane.mcp.registry import (
     READ_ONLY,
@@ -121,15 +122,12 @@ from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._connector_classification import (
     CLASSIFICATION_PROPERTIES,
     CLASSIFICATION_TEXT,
-    classification_for_settings,
-    drop_classification_fields,
     request_from_tool,
 )
 from meho_backplane.mcp.tools._connector_policy_edit import request_policy_edit_from_tool
 from meho_backplane.mcp.tools._connector_product_filter import (
     LISTED_PRODUCTS_KEY,
     PRODUCT_FILTER_KEY,
-    connector_list_product_aliases,
     filter_by_product,
     keep_allowed_product_filter,
     listed_products,
@@ -165,6 +163,7 @@ from meho_backplane.operations.ingest import (
     list_ingested_connectors,
 )
 from meho_backplane.operations.ingest.exceptions import ReadsByVerbRetiredError
+from meho_backplane.operations.ingest.person_only import CONNECTOR_SETUP_PERSON_ONLY
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
@@ -259,9 +258,8 @@ async def list_connector_rows(
     Delegates to :func:`list_ingested_connectors` — the same query
     helper the REST route at ``GET /api/v1/connectors`` uses. ``status``
     has already been checked against the tool's JSON Schema. ``product``
-    keeps only rows with exactly that product; empty text means no
-    filter. With the switch ``CONNECTOR_LIST_PRODUCT_ALIASES`` on, the
-    filter also matches other product names and adds a ``product_filter``
+    keeps only rows of that product, case ignored, or of a product with
+    that other name; empty text means no filter. It adds a ``product_filter``
     block (:func:`filter_by_product`) and the products of all listed rows
     (``LISTED_PRODUCTS_KEY``, dropped by :func:`reduce_connector_list`).
     ``detail`` picks short rows (the default) or full rows.
@@ -279,13 +277,13 @@ async def list_connector_rows(
     target_name = (arguments.get("target") or "").strip()
     listed = await list_ingested_connectors(operator=operator, status=status)
     extra: dict[str, Any] = {}
-    if product and connector_list_product_aliases():
+    if product:
         connectors, extra[PRODUCT_FILTER_KEY] = filter_by_product(
             listed, product, operator.tenant_id
         )
         extra[LISTED_PRODUCTS_KEY] = listed_products(listed)
     else:
-        connectors = [item for item in listed if not product or item.product == product]
+        connectors = list(listed)
     if not target_name:
         return {"connectors": [_connector_row(item, detail) for item in connectors], **extra}
     target = await _load_target(operator, target_name)
@@ -597,7 +595,7 @@ async def _review_handler(
         # Unknown / cross-tenant label → -32602 connector_not_found
         # (#2481), not the dispatcher's bare -32603 class-name leak.
         raise_invalid_params_for_connector_not_found(exc)
-    return drop_classification_fields(_model_dump_json_safe(payload))
+    return _model_dump_json_safe(payload)
 
 
 async def _edit_group_handler(
@@ -698,7 +696,7 @@ async def _edit_op_handler(
     ``True``). Surfacing it here keeps MCP↔REST parity, the same
     discipline the ingest error envelopes follow (#1534 / #1610).
 
-    With ``CUSTOM_POLICY`` on, a call that sets ``safety_level`` or
+    A call that sets ``safety_level`` or
     ``requires_approval`` waits for an admin's click in the web console
     (:func:`~meho_backplane.mcp.tools._connector_policy_edit.request_policy_edit_from_tool`);
     it still refuses a looser edit before anything waits.
@@ -1045,7 +1043,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class=_OP_CLASS_WRITE,
-        for_settings=classification_for_settings,
+        caller_check=person_only_check("meho_connector_edit_group", CONNECTOR_SETUP_PERSON_ONLY),
     ),
     handler=_edit_group_handler,
 )
@@ -1114,7 +1112,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class=_OP_CLASS_WRITE,
-        for_settings=classification_for_settings,
+        caller_check=person_only_check("meho_connector_edit_op", CONNECTOR_SETUP_PERSON_ONLY),
     ),
     handler=_edit_op_handler,
 )
@@ -1152,6 +1150,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class=_OP_CLASS_WRITE,
+        caller_check=person_only_check("meho_connector_enable", CONNECTOR_SETUP_PERSON_ONLY),
     ),
     handler=_enable_handler,
 )
@@ -1222,6 +1221,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class=_OP_CLASS_WRITE,
+        caller_check=person_only_check("meho_connector_disable", CONNECTOR_SETUP_PERSON_ONLY),
     ),
     handler=_disable_handler,
 )
@@ -1283,6 +1283,7 @@ register_mcp_tool(
         },
         required_role=TenantRole.TENANT_ADMIN,
         op_class=_OP_CLASS_WRITE,
+        caller_check=person_only_check("meho_connector_delete", CONNECTOR_SETUP_PERSON_ONLY),
     ),
     handler=_delete_handler,
 )

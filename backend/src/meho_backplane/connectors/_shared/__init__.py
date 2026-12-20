@@ -13,6 +13,9 @@ Exports:
   synthesised system :class:`~meho_backplane.auth.operator.Operator` the
   operator-less connector probe/fingerprint paths thread to the HTTP auth
   surface (G3.9-T1).
+* :mod:`meho_backplane.connectors._shared.execute_shim` — the shared body
+  of the old ``Connector.execute`` shim: it runs an operation through the
+  dispatcher as a system operator named after the connector.
 * :mod:`meho_backplane.connectors._shared.vault_creds` — the single
   reusable operator-context Vault KV-v2 basic-credentials reader
   (G3.9-T2 #941). Every REST connector loader resolves a target's
@@ -50,6 +53,10 @@ Exports:
   ``<soapenv:Fault>`` body and carries the parsed fault on an exception.
   The core error builders use it to fill ``upstream_fault``, so it must not
   live in a connector folder.
+* :mod:`meho_backplane.connectors._shared.url_safety` — ``vendor_segment``
+  and ``vendor_path`` check each value a connector puts into a vendor URL
+  path and refuse ``..``, ``/``, ``%2f`` and other unsafe values with a
+  fixed error that never holds the value.
 
 New cross-connector shared modules land alongside these — keep each
 module focused on a single concern (auth, retries, pagination, etc.)

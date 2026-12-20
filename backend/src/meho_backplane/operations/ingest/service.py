@@ -86,6 +86,7 @@ from meho_backplane.auth.operator import Operator, TenantRole, is_human_principa
 from meho_backplane.db.connector_usage_lock import lock_connector_usage_exclusive
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass
+from meho_backplane.operations.caller_waits import token_call_waits
 from meho_backplane.operations.change_reason import reason_refusal
 from meho_backplane.operations.ingest._internals import (
     _UNSET,
@@ -108,7 +109,7 @@ from meho_backplane.operations.ingest._internals import (
     legacy_tenant_products,
     load_group,
     load_groups,
-    load_ingested_writes_in_scope,
+    load_ingested_rows_in_scope,
     load_op,
     load_ops_in_groups,
     load_ops_outside_groups,
@@ -132,6 +133,7 @@ from meho_backplane.operations.ingest.connector_copies import (
     CopyName,
     find_copies,
     op_policy_is_shared,
+    tenant_holds_copy,
 )
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.connector_registration import (
@@ -204,11 +206,14 @@ from meho_backplane.operations.op_policy import (
     remove_override,
 )
 from meho_backplane.operations.tenant_operation_settings import (
+    DrawerCannotShowConnectorError,
+    ShownSetting,
+    TenantOwnsConnectorError,
+    connector_of_a_call,
     load_tenant_settings,
     set_group_setting,
     set_operation_setting,
 )
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -226,6 +231,14 @@ _log = structlog.get_logger(__name__)
 def _scope_name(tenant_id: UUID | None) -> Literal["tenant", "install"]:
     """Name the scope of a change for the audit row: one tenant or the whole install."""
     return "install" if tenant_id is None else "tenant"
+
+
+def _is_enabled_fields(is_enabled: bool | None, row: EndpointDescriptor) -> dict[str, Any]:
+    """The ``edit_op`` audit fields of an ``is_enabled`` edit: the value and whose row changed."""
+    if is_enabled is None:
+        return {}
+    row_tenant_id = None if row.tenant_id is None else str(row.tenant_id)
+    return {"is_enabled_set_to": is_enabled, "row_tenant_id": row_tenant_id}
 
 
 def _several_copies_error(
@@ -260,15 +273,18 @@ def _review_op(
     settings for a built-in connector (#5029); empty otherwise.
     """
     policy = (policies or {}).get(OpKey.of(op))
+    safety_level = policy.safety_level if policy else op.safety_level
+    requires_approval = policy.requires_approval if policy else op.requires_approval
     return ConnectorReviewOp(
         op_id=op.op_id,
         summary=op.summary,
         description=op.description,
         custom_description=op.custom_description,
-        safety_level=policy.safety_level if policy else op.safety_level,
-        requires_approval=policy.requires_approval if policy else op.requires_approval,
+        safety_level=safety_level,
+        requires_approval=requires_approval,
         classified_safety_level=op.safety_level,
         classified_requires_approval=op.requires_approval,
+        token_call_waits=token_call_waits(safety_level, requires_approval),
         is_enabled=op.is_enabled,
         tags=list(op.tags),
         needs_reingest=op.needs_reingest,
@@ -488,7 +504,7 @@ class ReviewService:
         (#3800). Every review and enable path keeps the strict check.
         """
         if tenant_id is None:
-            if self._operator.tenant_role is not TenantRole.TENANT_ADMIN:
+            if self._operator.effective_tenant_role is not TenantRole.TENANT_ADMIN:
                 raise ConnectorNotFoundError(
                     connector_id=connector_id,
                     tenant_id=tenant_id,
@@ -824,8 +840,9 @@ class ReviewService:
     ) -> ConnectorScope:
         """Resolve ``(connector_id, tenant_id)`` for a mutating state/edit action.
 
-        *prefer* names the copy; *one_copy_only* (the console) picks the only
-        copy of a write that names none (:meth:`_resolve_picked_copy`).
+        *prefer* names the copy; *one_copy_only* (the console's writes and the
+        REST group confirm) picks the only copy of a write that names none
+        (:meth:`_resolve_picked_copy`).
 
         *builtin_needs_platform_admin* ``False`` skips the ``platform_admin``
         gate on a built-in row. :meth:`edit_op` passes it for an edit of only
@@ -854,12 +871,11 @@ class ReviewService:
         * neither → :class:`ConnectorNotFoundError` (the ``404``
           conflation every sibling method uses).
 
-        Unlike :meth:`_resolve_existing_scope` this does **not** raise
-        :class:`AmbiguousConnectorScopeError` when both a tenant row and a built-in row
-        exist (except with *one_copy_only*): the transition + edit surfaces never wired
-        the #1801 disambiguation (only ``/review`` has it), so they have always silently
-        acted on the tenant row in that case and that behaviour is deliberately
-        preserved. When ``tenant_id is None`` (the MCP admin path's explicit built-in
+        With *one_copy_only*, two or more copies raise
+        :class:`AmbiguousConnectorScopeError`, as :meth:`_resolve_existing_scope`
+        does. Without it, when both a tenant row and a built-in row exist, the
+        write acts on the tenant row: the REST and MCP enable, disable and edit
+        paths. When ``tenant_id is None`` (the MCP admin path's explicit built-in
         probe) the tenant branch is skipped and the built-in row is resolved (still
         behind the ``platform_admin`` gate). A cross-tenant ``tenant_id`` never
         reaches here: :meth:`_resolve_scope` -> :meth:`_authorize_scope` already
@@ -915,7 +931,7 @@ class ReviewService:
     async def _lock_copies_for_console_write(
         session: AsyncSession, scope: ConnectorScope, one_copy_only: bool
     ) -> None:
-        """Take, for a console write, the lock of the connector's product and implementation.
+        """Lock the connector's product and implementation for a write with *one_copy_only*.
 
         An import of the connector and the start step take this lock too
         (:func:`lock_connector_op_classes`), so no copy of the id comes or
@@ -960,7 +976,7 @@ class ReviewService:
         probe: Callable[[AsyncSession, ConnectorScope], Awaitable[bool]],
         builtin_needs_platform_admin: bool,
     ) -> ConnectorScope:
-        """The copy of a console write: the one *prefer* names, else the only copy of the id.
+        """The copy of a write with *one_copy_only*: the one *prefer* names, else the only copy.
 
         A named copy resolves as :meth:`_resolve_named_writable_scope` does.
         For a write that names no copy, one read of the copies
@@ -968,7 +984,7 @@ class ReviewService:
         the write goes to exactly that copy: no second query chooses one. Two
         or more copies raise :class:`AmbiguousConnectorScopeError` (the
         ``409`` of the drawer). A copy under a former product name is refused
-        as on the other write paths. A console write holds the lock of an
+        as on the other write paths. Such a write holds the lock of an
         import of the connector from before this read until its commit
         (:meth:`_resolve_writable_scope`), so an import of a second copy
         commits before the read or after the write.
@@ -1000,8 +1016,12 @@ class ReviewService:
         prefer: CopyName | None,
         *,
         policy_edit: bool = False,
+        scope: ConnectorScope | None = None,
     ) -> None:
-        """Refuse a console write (*one_copy_only*), before its commit, that the copies forbid.
+        """Refuse a write with *one_copy_only*, before its commit, that the copies forbid.
+
+        *scope* is the tenant scope of a write that found its connector
+        already; without it the id is read here (:meth:`_resolve_scope`).
 
         * *prefer* is ``None``: the write named no copy, and the id has more
           than one copy. :class:`AmbiguousConnectorScopeError` rolls the write
@@ -1016,7 +1036,7 @@ class ReviewService:
         """
         if not one_copy_only or (prefer is not None and not policy_edit):
             return
-        scope = self._resolve_scope(connector_id, tenant_id)
+        scope = scope or self._resolve_scope(connector_id, tenant_id)
         copies = await find_copies(session, scope)
         if len(copies) < 2:
             return
@@ -1158,7 +1178,7 @@ class ReviewService:
         # fresh ingest would give, so an operator sees which rows still run
         # without approval before one of them is hit live.
         delete_review = build_delete_review(
-            await load_ingested_writes_in_scope(session, scope), scope
+            await load_ingested_rows_in_scope(session, scope), scope
         )
         # #2291: durable per-spec provenance for this connector scope,
         # ordered by ``uri``. Empty for connectors ingested before the
@@ -1261,7 +1281,6 @@ class ReviewService:
         is_enabled: bool | None = None,
         llm_instructions: dict[str, object] | None = None,
         reason: str | None = None,
-        person_present: bool = False,
         tighten_only: bool = False,
         policy_scope_tenant_id: UUID | _UnsetType | None = _UNSET,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
@@ -1314,7 +1333,8 @@ class ReviewService:
         approval requirement through an install-wide change.
         The ``is_enabled_set_to`` key is included verbatim only
         when ``is_enabled`` was edited — that's the key the cascade
-        query reads. The ``llm_instructions`` value itself is NOT
+        query reads — with ``row_tenant_id``, the tenant of the edited
+        row (``None`` for a built-in row). The ``llm_instructions`` value itself is NOT
         echoed into the payload (operator-authored blobs are big
         enough to bloat the audit table without value, same
         rationale ``edit_group`` uses for ``when_to_use``).
@@ -1336,7 +1356,6 @@ class ReviewService:
             is_enabled=is_enabled,
             llm_instructions=llm_instructions,
             reason=reason,
-            person_present=person_present,
             tighten_only=tighten_only,
             policy_scope_tenant_id=policy_scope_tenant_id,
             card_check=card_check,
@@ -1360,7 +1379,6 @@ class ReviewService:
         is_enabled: bool | None,
         llm_instructions: dict[str, object] | None,
         reason: str | None,
-        person_present: bool,
         tighten_only: bool,
         policy_scope_tenant_id: UUID | _UnsetType | None,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None,
@@ -1400,7 +1418,6 @@ class ReviewService:
                 safety_level=safety_level,
                 requires_approval=requires_approval,
                 reason=reason,
-                person_present=person_present,
                 tighten_only=tighten_only,
                 scope_tenant_id=policy_scope_tenant_id,
             )
@@ -1433,8 +1450,7 @@ class ReviewService:
                 "approval_ended_for_tenants": [str(t) for t in policy.approval_ended_for_tenants],
                 "reason": reason,
             }
-            if is_enabled is not None:
-                payload["is_enabled_set_to"] = is_enabled
+            payload.update(_is_enabled_fields(is_enabled, op_row))
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,
@@ -1458,9 +1474,9 @@ class ReviewService:
         safety_level: str | None,
         requires_approval: bool | None,
         reason: str | None,
-        person_present: bool,
         tighten_only: bool,
         scope_tenant_id: UUID | _UnsetType | None = _UNSET,
+        check_only: bool = False,
     ) -> PolicyEditResult:
         """Store a risk level / approval edit as an override; return what changed.
 
@@ -1470,10 +1486,11 @@ class ReviewService:
 
         The rules are in :func:`~meho_backplane.operations.op_policy.apply_policy_edit`:
         the risk level can only go up; turning approval off needs
-        ``platform_admin``, a reason and *person_present* (a fresh sign-in on
-        REST, the web session in the console) and is never allowed for a
-        destructive operation; *tighten_only* (the MCP tool) refuses every
-        loosening. *scope_tenant_id*, when given, replaces that choice of
+        ``platform_admin`` and a reason, and is never allowed for a
+        destructive operation; an edit that turns approval off or lowers the
+        level in force needs a fresh sign-in of the operator, unless
+        *check_only* (the checks of an ask); *tighten_only* (the MCP tool)
+        refuses every loosening. *scope_tenant_id*, when given, replaces that choice of
         scope: the approved run of ``policy.op_edit`` stores the override in
         the scope its approval card names, not in the approver's scope.
         """
@@ -1491,9 +1508,8 @@ class ReviewService:
             safety_level=safety_level,
             requires_approval=requires_approval,
             reason=reason,
-            person_present=person_present,
             tighten_only=tighten_only,
-            max_age_seconds=get_settings().per_action_sign_in_max_age_seconds,
+            check_only=check_only,
         )
 
     def _policy_scope_tenant_id(self, scope: ConnectorScope) -> UUID | None:
@@ -1522,8 +1538,9 @@ class ReviewService:
         """Run the checks of one :meth:`edit_op` and write nothing.
 
         For an edit that waits for an admin's click in the web console
-        (``policy.op_edit``). The checks run as for a person with a fresh
-        sign-in, because the approved run is that click. *row_edit* says
+        (``policy.op_edit``). The checks skip the fresh sign-in
+        (``check_only``): the sign-in that counts is the one of the person
+        who clicks, at the run. *row_edit* says
         whether the edit also sets ``custom_description`` or ``is_enabled``.
         *policy_scope_tenant_id* is where the override goes; left out, it is
         worked out from the operator, as :meth:`edit_op` does.
@@ -1551,9 +1568,9 @@ class ReviewService:
                 safety_level=safety_level,
                 requires_approval=requires_approval,
                 reason=reason,
-                person_present=True,
                 tighten_only=tighten_only,
                 scope_tenant_id=policy_scope_tenant_id,
+                check_only=True,
             )
             result = await _with_both_values(
                 session, result, OpKey.of(op_row), policy_scope_tenant_id, op_row
@@ -1582,9 +1599,9 @@ class ReviewService:
     ) -> tuple[PolicyEditResult, UUID | None]:
         """Run the checks of one :meth:`remove_op_override` and write nothing.
 
-        Like :meth:`check_op_edit`: the checks run as for a person with a
-        fresh sign-in. Returns what would change (always the old and new
-        risk level and approval) and the tenant of the operation row that
+        Like :meth:`check_op_edit`: the checks skip the fresh sign-in.
+        Returns what would change (always the old and new risk level and
+        approval) and the tenant of the operation row that
         the scope sees (``None`` for the install's row). Raises the errors
         of :meth:`remove_op_override`.
         """
@@ -1597,8 +1614,7 @@ class ReviewService:
                 scope_tenant_id=override_tenant_id,
                 operator=self._operator,
                 reason=reason,
-                person_present=True,
-                max_age_seconds=get_settings().per_action_sign_in_max_age_seconds,
+                check_only=True,
             )
             result = await _with_both_values(session, result, key, override_tenant_id, row)
             row_tenant_id = None if row is None else row.tenant_id
@@ -1612,7 +1628,6 @@ class ReviewService:
         *,
         override_tenant_id: UUID | None,
         reason: str | None,
-        person_present: bool,
         card_check: Callable[[PolicyEditResult, UUID | None, UUID | None], None] | None = None,
     ) -> None:
         """Remove one stored risk level / approval override (#4711).
@@ -1626,8 +1641,9 @@ class ReviewService:
 
         When the removal ends approval in that scope, or for a tenant whose
         own copy of the operation the install-wide override reached, it
-        passes the same checks as turning approval off: ``platform_admin``,
-        a reason and *person_present* (:class:`OpPolicyEditError`
+        passes the same checks as turning approval off: ``platform_admin``
+        and a reason. A removal that ends approval or lowers the level in
+        force needs a fresh sign-in of the operator (:class:`OpPolicyEditError`
         otherwise). A scope without an override raises
         :class:`~meho_backplane.operations.op_policy.OverrideNotFoundError`.
 
@@ -1646,8 +1662,6 @@ class ReviewService:
                 scope_tenant_id=override_tenant_id,
                 operator=self._operator,
                 reason=reason,
-                person_present=person_present,
-                max_age_seconds=get_settings().per_action_sign_in_max_age_seconds,
             )
             if card_check is not None:
                 card_check(
@@ -1916,8 +1930,8 @@ class ReviewService:
         *answers* ``None`` confirms the suggestion of each operation. The
         role is checked on the resolved scope, not by a role floor of the
         route: an Admin of the tenant for a tenant import; a platform admin
-        for an install import, whatever their role in the current tenant
-        (also a Reader). The
+        for an install import. A platform admin counts as an Admin of the
+        tenant, whatever their role group there is (also Readers). The
         attributes, the group's "confirmed by, at" and one audit row
         commit together; a refusal
         (:class:`~meho_backplane.operations.ingest.group_attributes.AttributesNotConfirmableError`)
@@ -1929,7 +1943,7 @@ class ReviewService:
             scope = await self._resolve_writable_scope(
                 connector_id, tenant_id, session, prefer=prefer, one_copy_only=one_copy_only
             )
-            if scope.tenant_id is not None and self._operator.tenant_role is not (
+            if scope.tenant_id is not None and self._operator.effective_tenant_role is not (
                 TenantRole.TENANT_ADMIN
             ):
                 raise ConfirmNeedsTenantAdminError()
@@ -2004,36 +2018,61 @@ class ReviewService:
         prefer: CopyName | None,
         group_key: str | None,
         op_id: str | None = None,
+        shown: ShownSetting | None = None,
     ) -> None:
         """Store the tenant's own setting that a row of the console review drawer asks for.
 
-        With *op_id*: the setting of that operation, and *group_key* is the
+        With *op_id*: the setting of that operation, *group_key* is the
         group the page showed it in (``None``: the list "Operations in no
-        group"). Without *op_id*: the setting of every operation of the
-        group *group_key*. ``enabled=None`` removes the setting.
+        group"), and *shown* is the install default and the tenant setting
+        the page showed; a switch of one operation without *shown* is a
+        :class:`ValueError`. Without *op_id*: the setting of every operation
+        of the group *group_key*. ``enabled=None`` removes the setting.
 
-        One transaction does all of it, after it takes the lock of an import
-        of the connector: it finds the copy (*prefer*, else the only copy of
-        the id, :meth:`_resolve_writable_scope`), checks that the operation
+        One transaction does all of it. It finds the connector with the one
+        function every reader and writer of a tenant setting uses
+        (:func:`~meho_backplane.operations.tenant_operation_settings.connector_of_a_call`:
+        the connector a call of the id runs). When the drawer reads the id
+        as another connector, or cannot read it (:func:`parse_connector_id`),
+        it refuses with
+        :class:`~meho_backplane.operations.tenant_operation_settings.DrawerCannotShowConnectorError`
+        and stores nothing. Then it takes the lock of an import of that connector, picks
+        the copy (*prefer*, else the only copy of the id,
+        :meth:`_resolve_picked_copy`), refuses while the tenant
+        holds its own copy of the connector (a group or an operation of its
+        own, :func:`~meho_backplane.operations.ingest.connector_copies.tenant_holds_copy`:
+        the drawer shows no tenant switch then), checks that the operation
         is in the place the page showed it
-        (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`),
-        and stores the setting with its audit row
+        (:func:`~meho_backplane.operations.ingest.shown_rows.require_row_as_shown`)
+        and that its stored state is the shown one
+        (:class:`~meho_backplane.operations.tenant_operation_settings.TenantSettingChangedError`
+        if not), and stores the setting with its audit row
         (:func:`~meho_backplane.operations.tenant_operation_settings.set_operation_setting`,
         :func:`~meho_backplane.operations.tenant_operation_settings.set_group_setting`).
         A refusal of one of these steps stores nothing.
         """
+        if op_id is not None and shown is None:
+            raise ValueError("a switch of one operation needs the values the page showed")
         tenant_id = self._operator.tenant_id
         async with self._sessionmaker()() as session:
-            scope = await self._resolve_writable_scope(
-                connector_id,
-                tenant_id,
-                session,
-                probe=scope_has_rows,
-                builtin_needs_platform_admin=False,
-                prefer=prefer,
-                one_copy_only=True,
+            product, version, impl_id = await connector_of_a_call(
+                session, tenant_id=tenant_id, connector_id=connector_id
             )
-            connector = (scope.product, scope.version, scope.impl_id)
+            try:
+                drawer_reads = parse_connector_id(connector_id)
+            except ValueError:
+                raise DrawerCannotShowConnectorError from None
+            if (product, version, impl_id) != drawer_reads:
+                raise DrawerCannotShowConnectorError
+            own = ConnectorScope(
+                product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+            )
+            await self._lock_copies_for_console_write(session, own, True)
+            scope = await self._resolve_picked_copy(
+                connector_id, own, session, prefer, scope_has_rows, False
+            )
+            if await tenant_holds_copy(session, own):
+                raise TenantOwnsConnectorError(connector_id)
             if op_id is not None:
                 await require_row_as_shown(session, scope, op_id, group_key)
                 await set_operation_setting(
@@ -2042,8 +2081,8 @@ class ReviewService:
                     connector_id=connector_id,
                     op_id=op_id,
                     enabled=enabled,
-                    connector=connector,
                     session=session,
+                    shown=shown,
                 )
             elif group_key is not None:
                 await set_group_setting(
@@ -2052,10 +2091,11 @@ class ReviewService:
                     connector_id=connector_id,
                     group_key=group_key,
                     enabled=enabled,
-                    connector=connector,
                     session=session,
                 )
-            await self._check_copies_before_commit(connector_id, tenant_id, session, True, prefer)
+            await self._check_copies_before_commit(
+                connector_id, tenant_id, session, True, prefer, scope=own
+            )
             await session.commit()
 
     async def ungrouped_operations(
@@ -2132,7 +2172,7 @@ class ReviewService:
                 prefer=prefer,
                 one_copy_only=one_copy_only,
             )
-            if scope.tenant_id is not None and self._operator.tenant_role is not (
+            if scope.tenant_id is not None and self._operator.effective_tenant_role is not (
                 TenantRole.TENANT_ADMIN
             ):
                 raise ConfirmNeedsTenantAdminError()

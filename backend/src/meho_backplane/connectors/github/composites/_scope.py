@@ -4,9 +4,8 @@
 """Keep the five GitHub ticket writes inside the target's repository and board.
 
 The ticket writes (file an issue, comment on an issue, link a sub-issue, add
-an item to a board, set a board field) are ``safe``: they run at once, with
-no approval. That is true only while each write stays inside the one
-repository and the one board its target names
+an item to a board, set a board field) are ``caution``. Each write stays
+inside the one repository and the one board its target names
 (``docs/decisions/2026-11-02-github-ticket-writes-are-safe.md``).
 
 * The **repository** comes from the target's ``host``:
@@ -22,13 +21,12 @@ board; the message says what to add to the target.
 
 from __future__ import annotations
 
-import re
 from collections.abc import Mapping
 from typing import Any, Final
 
 # The probe uses the same private helper to read ``owner/repo`` from the
 # target host. Reusing it keeps the write scope and the probe in step.
-from meho_backplane.connectors.github.connector import _extract_repo_path
+from meho_backplane.connectors.github.connector import GitHubHostError, _extract_repo_path
 
 __all__ = [
     "BOARD_EXTRAS_KEY",
@@ -41,10 +39,6 @@ __all__ = [
 
 #: The target ``extras`` key that holds the node id of the target's board.
 BOARD_EXTRAS_KEY: Final = "project_id"
-
-# A GitHub owner login. It has no dot, so a bare host such as
-# ``api.github.com/<owner>`` is never read as ``owner/repo``.
-_OWNER: Final = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})")
 
 
 class TicketWriteScopeError(ValueError):
@@ -60,12 +54,13 @@ def target_repo(target: Any) -> tuple[str, str] | None:
     host = getattr(target, "host", None)
     if not isinstance(host, str):
         return None
-    path = _extract_repo_path(host.strip().strip("/"))
+    try:
+        path = _extract_repo_path(host.strip())
+    except GitHubHostError:
+        return None
     if path is None:
         return None
     owner, _, repo = path.partition("/")
-    if not _OWNER.fullmatch(owner) or not repo:
-        return None
     return owner, repo
 
 

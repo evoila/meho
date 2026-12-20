@@ -3,7 +3,7 @@
 
 """Read-only tier for :class:`Rke2SshConnector` (G-Node/RKE2-T1 #2221).
 
-Hosts the connector's safe, non-mutating read ops:
+Hosts the connector's non-mutating read ops:
 
 * ``rke2.posture.show`` -- the config-surface security posture (below).
 * ``rke2.node.service.status`` -- the systemd service-state probe added by
@@ -74,12 +74,14 @@ import re
 import shlex
 from typing import TYPE_CHECKING, Any
 
-import yaml
-
+from meho_backplane.connectors._shared.yaml_text import YamlTextError, load_yaml_text
 from meho_backplane.connectors.rke2.ops import SSH_TRANSPORT_NOTE, Rke2Op
 from meho_backplane.operations import register_plain_fields
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from meho_backplane.auth.operator import Operator
     from meho_backplane.connectors.rke2.connector import Rke2SshConnector, Target
 
@@ -103,6 +105,7 @@ __all__ = [
     "parse_posture",
     "parse_posture_probe_output",
     "parse_service_status",
+    "read_server_config",
     "redact_config_content",
     "rke2_config_get",
     "rke2_posture_show",
@@ -818,12 +821,24 @@ def _mask_dsn_userinfo(value: Any) -> tuple[Any, bool]:
     return masked, count > 0
 
 
+def _flag_name(key: Any) -> Any:
+    """Return the RKE2 flag a config key sets.
+
+    RKE2 reads a key written with a trailing ``+`` (``token+``) as the same
+    flag, and adds its value to the value it already has
+    (https://docs.rke2.io/install/configuration, "Multiple Config Files").
+    """
+    return key.rstrip("+") if isinstance(key, str) else key
+
+
 def redact_config_content(content: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     """Return a redacted copy of *content* plus the sorted redacted key names.
 
     Secret-bearing top-level keys (:data:`SECRET_CONFIG_KEYS`) have their value
     replaced by :data:`REDACTED_SENTINEL`; ``datastore-endpoint`` has only its
-    DSN userinfo masked. The input mapping is not mutated. A key lands in the
+    DSN userinfo masked. A key written with a trailing ``+`` counts as the
+    same key (:func:`_flag_name`) and is listed as it is written. The input
+    mapping is not mutated. A key lands in the
     returned name list only when it was actually present and masked, mirroring
     the write side's ``changed_config_keys`` names-only discipline -- so the
     secret VALUE never appears in the result envelope (and therefore never in
@@ -833,10 +848,11 @@ def redact_config_content(content: dict[str, Any]) -> tuple[dict[str, Any], list
     redacted = dict(content)
     touched: set[str] = set()
     for key, value in content.items():
-        if key in SECRET_CONFIG_KEYS:
+        flag = _flag_name(key)
+        if flag in SECRET_CONFIG_KEYS:
             redacted[key] = REDACTED_SENTINEL
             touched.add(key)
-        elif key == _DATASTORE_ENDPOINT_KEY:
+        elif flag == _DATASTORE_ENDPOINT_KEY:
             masked, changed = _mask_dsn_userinfo(value)
             if changed:
                 redacted[key] = masked
@@ -950,45 +966,24 @@ def _parse_config_yaml(stdout: str, path: str) -> dict[str, Any]:
     """Parse the config file text into a mapping, or raise ``Rke2ConfigReadError``.
 
     Text with no YAML document (empty, or only comments) is the empty
-    mapping. Every error of the YAML read step -- the reader refusing a byte
-    (a NUL), a parse error or a value that cannot be converted
-    (``token: !!int ...``) -- becomes one message that names the line when the
-    parser has one. The parser's own message is never used: it can quote a
-    value of the file, and the file can hold the cluster's join token.
+    mapping. The text is read with
+    :func:`~meho_backplane.connectors._shared.yaml_text.load_yaml_text`: a
+    file over 1 MiB or with a YAML anchor or alias is refused, and every error
+    of the read step -- the reader refusing a byte (a NUL), a parse error or a
+    value that cannot be converted (``token: !!int ...``) -- becomes one
+    message that names at most the line. The parser's own message is never
+    used: it can quote a value of the file, and the file can hold the
+    cluster's join token.
     """
     try:
-        has_document, parsed = _load_single_yaml_document(stdout)
-    except Exception as exc:
-        line = _yaml_error_line(exc) if isinstance(exc, yaml.YAMLError) else ""
-        raise Rke2ConfigReadError(f"the config file {path} is not valid YAML{line}") from None
+        has_document, parsed = load_yaml_text(stdout)
+    except YamlTextError as exc:
+        raise Rke2ConfigReadError(f"the config file {path} {exc}") from None
     if not has_document:
         return {}
     if not isinstance(parsed, dict):
         raise Rke2ConfigReadError(f"the config file {path} is not a YAML mapping")
     return parsed
-
-
-def _load_single_yaml_document(text: str) -> tuple[bool, Any]:
-    """Load *text* with the safe loader: ``(False, None)`` when it holds no document."""
-    loader = yaml.SafeLoader(text)
-    try:
-        node = loader.get_single_node()
-        if node is None:
-            return False, None
-        return True, loader.construct_document(node)
-    finally:
-        loader.dispose()
-
-
-def _yaml_error_line(exc: yaml.YAMLError) -> str:
-    """Return `` (line N)`` for a YAML parse error, or an empty string.
-
-    ``str(exc)`` of a PyYAML error quotes the bad line of the file, which can
-    hold the join token, so only the line number is used.
-    """
-    mark = getattr(exc, "problem_mark", None) or getattr(exc, "context_mark", None)
-    line = getattr(mark, "line", None)
-    return f" (line {line + 1})" if isinstance(line, int) else ""
 
 
 def bound_read_config_path(raw_path: Any) -> str:
@@ -1002,8 +997,8 @@ def bound_read_config_path(raw_path: Any) -> str:
     ``*.yaml`` under the root -- notably the admin kubeconfig ``rke2.yaml`` and
     ``registries.yaml``, whose secrets live in nested keys
     :func:`redact_config_content` cannot mask -- is rejected before any SSH
-    round trip, so a ``safe`` / no-approval call can never spill a cluster-admin
-    private key or a registry password in cleartext.
+    round trip, so a call never returns a cluster-admin private key or a
+    registry password in cleartext.
     """
     from meho_backplane.connectors.rke2.ops_write import (
         ConfigPathRejectedError,
@@ -1025,41 +1020,19 @@ def bound_read_config_path(raw_path: Any) -> str:
     )
 
 
-async def rke2_config_get(
+async def read_server_config(
     connector: Rke2SshConnector,
     target: Target,
-    params: dict[str, Any],
-    operator: Operator | None = None,
+    path: str,
+    operator: Operator | None,
 ) -> dict[str, Any]:
-    """Handler for ``rke2.node.config.get`` -- redacted config.yaml read (#2854).
+    """Read and parse the server config file *path*; a missing file is ``{}``.
 
-    Reads the RKE2 server ``config.yaml`` (or a ``config.yaml.d/*.yaml``
-    drop-in) over SSH with the
-    same ``cat`` + :func:`yaml.safe_load` step ``rke2.node.config.update``
-    already runs, and returns the parsed top-level mapping with secret-bearing
-    keys redacted (:func:`redact_config_content`) -- so an operator can verify
-    ``tls-san`` / ``datastore-endpoint`` / ``node-taint`` before or after a
-    config patch without an untracked ``ssh cat`` that would spill the join
-    token into shell history.
-
-    The path is confined by :func:`bound_read_config_path` to the RKE2 server
-    config only -- ``config.yaml`` or a ``config.yaml.d/*.yaml`` drop-in -- so a
-    traversal attempt *and* a sibling file whose nested secrets this op cannot
-    redact (the admin kubeconfig ``rke2.yaml``, ``registries.yaml``) are
-    rejected before any SSH round trip. Never mutates the node.
-
-    A failure is never an OK answer: a rejected path raises
-    :class:`~meho_backplane.connectors.rke2.ops_write.ConfigPathRejectedError`,
-    and a failed read, a path the login cannot check, a link to a file that is
-    not a server config file, invalid YAML (also bytes that are not UTF-8
-    text) or a file that is not a mapping raise :class:`Rke2ConfigReadError`. A missing file
-    and an empty file yield ``content: {}``; any other read outcome than
-    exit status 0 with no error output is an error. The dispatcher maps both errors
-    to a
-    ``connector_error`` result.
+    *path* must already be checked by :func:`bound_read_config_path`.
+    ``rke2.node.config.get`` and ``rke2.node.config.update`` (also its
+    approval preview) read the file this one way. Raises
+    :class:`Rke2ConfigReadError` for every read that is not known good.
     """
-    path = bound_read_config_path(params.get("path"))
-
     try:
         read_proc = await connector._run_command(
             target, _config_read_command(path), operator=operator
@@ -1094,7 +1067,45 @@ async def rke2_config_get(
             f"{stderr_txt or 'no stderr'}"
         )
 
-    content = _parse_config_yaml(stdout, path)
+    return _parse_config_yaml(stdout, path)
+
+
+async def rke2_config_get(
+    connector: Rke2SshConnector,
+    target: Target,
+    params: dict[str, Any],
+    operator: Operator | None = None,
+) -> dict[str, Any]:
+    """Handler for ``rke2.node.config.get`` -- redacted config.yaml read (#2854).
+
+    Reads the RKE2 server ``config.yaml`` (or a ``config.yaml.d/*.yaml``
+    drop-in) over SSH with the
+    same ``cat`` + YAML read step (:func:`read_server_config`) ``rke2.node.config.update``
+    already runs, and returns the parsed top-level mapping with secret-bearing
+    keys redacted (:func:`redact_config_content`) -- so an operator can verify
+    ``tls-san`` / ``datastore-endpoint`` / ``node-taint`` before or after a
+    config patch without an untracked ``ssh cat`` that would spill the join
+    token into shell history.
+
+    The path is confined by :func:`bound_read_config_path` to the RKE2 server
+    config only -- ``config.yaml`` or a ``config.yaml.d/*.yaml`` drop-in -- so a
+    traversal attempt *and* a sibling file whose nested secrets this op cannot
+    redact (the admin kubeconfig ``rke2.yaml``, ``registries.yaml``) are
+    rejected before any SSH round trip. Never mutates the node.
+
+    A failure is never an OK answer: a rejected path raises
+    :class:`~meho_backplane.connectors.rke2.ops_write.ConfigPathRejectedError`,
+    and a failed read, a path the login cannot check, a link to a file that is
+    not a server config file, invalid YAML (also bytes that are not UTF-8
+    text) or a file that is not a mapping raise :class:`Rke2ConfigReadError`. A missing file
+    and an empty file yield ``content: {}``; any other read outcome than
+    exit status 0 with no error output is an error. The dispatcher maps both errors
+    to a
+    ``connector_error`` result.
+    """
+    path = bound_read_config_path(params.get("path"))
+
+    content = await read_server_config(connector, target, path, operator)
     redacted, redacted_keys = redact_config_content(content)
     return {"path": path, "content": redacted, "redacted_keys": redacted_keys}
 
@@ -1113,15 +1124,21 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
         "S3 credentials (``etcd-s3-access-key`` / ``etcd-s3-secret-key`` / "
         "``etcd-s3-session-token``) are replaced with ``***redacted***``, and "
         "``datastore-endpoint`` has only its ``user:pass@`` DSN userinfo "
-        "masked (host/port/db preserved). The masked key NAMES are listed in "
-        "``redacted_keys``. The path is confined to the server config "
+        "masked (host/port/db preserved). A key written with a trailing "
+        "``+`` (``token+``) is masked the same way. The masked key NAMES are "
+        "listed in ``redacted_keys``. Every other key is left as it is: "
+        "the free lists (``*-arg``, ``*-extra-env``, ``*-extra-mount``) and "
+        "the other addresses can hold a secret that someone typed in. So "
+        "with the shipped policy a call waits for a person, unless a standing "
+        "grant or a run approval that a person gave for this operation covers "
+        "it. The path is "
+        "confined to the server config "
         "``config.yaml`` + ``config.yaml.d/*.yaml`` drop-ins -- sibling files "
         "like ``rke2.yaml`` / ``registries.yaml`` and traversal are rejected "
         "before any SSH. A rejected path, a failed read (for example no "
         "right to read the file), a path the login cannot check, invalid "
         "YAML or a file that is not a mapping ends the call as an error. "
-        "safety_level=safe, "
-        "requires_approval=False, read-only."
+        "safety_level=dangerous, requires_approval=True. Read-only."
     ),
     parameter_schema={
         "type": "object",
@@ -1153,15 +1170,15 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
     },
     group_key="rke2-config-read",
     tags=("read-only", "rke2", "config"),
-    safety_level="safe",
-    requires_approval=False,
+    safety_level="dangerous",
+    requires_approval=True,
     effect="read",
     deletes=False,
     cannot_be_undone=False,
     runs_caller_code=False,
     turns_off_safeguard=False,
     interrupts_service=False,
-    credential="none",
+    credential="read",
     changes_rights=False,
     caller_address=False,
     llm_instructions={
@@ -1173,11 +1190,22 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
             "post-token-rotation config edit landed on every server. Prefer "
             "this over an untracked ``ssh cat`` of the file: it is governed "
             "(policy/audit/broadcast) and it REDACTS the join tokens + etcd "
-            "S3 credentials so they never reach the transcript. It reports "
+            "S3 credentials so they never reach the transcript. The other "
+            "keys are returned as they are, and a free list (``*-arg``, "
+            "``*-extra-env``) can hold a secret that someone typed in. So "
+            "with the shipped policy a call waits for a person, unless a "
+            "standing grant or a run approval that a person gave for this "
+            "operation covers it. It reports "
             "content, not permission modes -- use ``rke2.posture.show`` for "
             "file modes / token presence. Transport: plain SSH (read-only "
             "``cat`` of the server ``config.yaml`` / a ``config.yaml.d`` "
             "drop-in)."
+        ),
+        "preconditions": (
+            "With the shipped policy a call waits for a person, unless a "
+            "standing grant or a run approval that a person gave for this "
+            "operation covers it. For file modes and whether the join token "
+            "exists, use ``rke2.posture.show``."
         ),
         "parameter_hints": {
             "path": (
@@ -1193,12 +1221,20 @@ _RKE2_CONFIG_GET_OP = Rke2Op(
             "``token`` / ``agent-token`` / ``etcd-s3-*`` keys shown as "
             "``***redacted***`` and ``datastore-endpoint`` userinfo masked; "
             "``redacted_keys`` lists exactly which keys were masked (empty "
-            "when the file holds no secrets). A missing or empty file yields "
+            "when the file holds none of these keys). A missing or empty file yields "
             "``content: {}``. A rejected path, a failed read, a path the "
             "login cannot check, invalid YAML or a file that is not a mapping "
             "(also a file that holds only a YAML null) ends the call as an "
             "error, not as an answer."
         ),
+        # A credential-class op gets no default copy of the fields next to a
+        # reduced list (``redacted_keys``). ``path`` and ``error`` stay
+        # inline. ``content`` is stored whole with the rows, and the settings
+        # an operator checks most ride inline.
+        "result_scalars": {"keys": ["path", "error"]},
+        "result_objects": {
+            "objects": {"content": ["server", "tls-san", "node-taint", "cni", "datastore-endpoint"]}
+        },
     },
 )
 
@@ -1216,3 +1252,19 @@ READ_OPS: tuple[Rke2Op, ...] = (
 # The ``token`` entry of the posture read holds the mode and owner of the token
 # file (``redacted: true``), never its content.
 register_plain_fields(_RKE2_POSTURE_OP.op_id, ("token",))
+
+
+def _config_get_sentence(params: Mapping[str, Any]) -> str:
+    return (
+        f"MEHO reads the RKE2 config file {params.get('path')} on the node over SSH and "
+        "returns it with the join tokens and the etcd S3 keys hidden. Another key can "
+        "still hold a secret that a person typed in."
+    )
+
+
+# The approver sees which config file the call reads.
+register_effect_sentence(
+    _RKE2_CONFIG_GET_OP.op_id,
+    _config_get_sentence,
+    defaults=lambda _params: {"path": _READ_CONFIG_PATH},
+)

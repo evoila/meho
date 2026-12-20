@@ -135,9 +135,11 @@ from meho_backplane.operations.ingest._llm_grouping_internals import build_conne
 from meho_backplane.operations.ingest._upsert import (
     SafetyLevelChange,
     UpsertContext,
+    UpsertOutcome,
     build_upsert_context,
+    let_loop_run,
     source_identity,
-    upsert_one_operation,
+    upsert_operations,
 )
 from meho_backplane.operations.ingest.api_schemas import LoginSetupOutcome
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
@@ -155,7 +157,12 @@ from meho_backplane.operations.ingest.group_attributes import (
     person_marks,
     record_emptied_ungrouped_facts,
 )
-from meho_backplane.operations.ingest.op_allowlist import DroppedOp, apply_op_allowlist
+from meho_backplane.operations.ingest.op_allowlist import (
+    DroppedOp,
+    apply_op_allowlist,
+    remove_disallowed_ingested_rows,
+)
+from meho_backplane.operations.ingest.rules_version import rules_version_for
 from meho_backplane.operations.ingest.safety_floors import apply_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.source_replacement import (
@@ -346,13 +353,19 @@ def _prepare_ingested_operations(
     product: str,
     version: str,
     impl_id: str,
+    rules_version: str | None = None,
 ) -> tuple[EndpointDescriptorProto, ...]:
-    """Apply connector corrections and floors, then reject duplicate natural keys."""
+    """Apply connector corrections and floors, then reject duplicate natural keys.
+
+    The corrections and floors run under *rules_version*, the catalog version
+    whose rules hold for the label *version*, or under *version* without one.
+    """
+    rules = rules_version or version
     corrected = apply_spec_corrections(
-        product=product, version=version, impl_id=impl_id, protos=operations
+        product=product, version=rules, impl_id=impl_id, protos=operations
     )
     floored_operations = tuple(
-        apply_safety_floor(product=product, version=version, impl_id=impl_id, proto=operation)
+        apply_safety_floor(product=product, version=rules, impl_id=impl_id, proto=operation)
         for operation in corrected
     )
     _detect_op_id_collisions(
@@ -404,6 +417,7 @@ class _BatchCoordinates:
     version: str
     impl_id: str
     claims: Sequence[SourceClaim] = ()
+    rules_version: str | None = None
 
     @property
     def scope(self) -> ConnectorCoordinates:
@@ -600,15 +614,17 @@ async def register_ingested_specs(
         # The registry refuses such a shim at registration; refuse it here,
         # before the first write, so the refusal stores nothing.
         check_product_round_trips(product=product, version=version, impl_id=impl_id)
+    # The rules of the catalog version the label belongs to hold (#8129);
+    # a label that belongs to none of them is refused before any write.
+    rules_version = rules_version_for(product=product, version=version, impl_id=impl_id)
+    rules = rules_version or version
     dropped: list[DroppedOp] = []
     batches: list[tuple[str, Sequence[EndpointDescriptorProto]]] = []
     for spec_source, operations in specs:
         # Security floor (T3-F01): drop any parsed op outside the product's
         # declared ingest allowlist BEFORE persistence, so it is never staged
         # and a later ``enable_connector`` cascade cannot reach it.
-        allowlist_result = apply_op_allowlist(
-            product=product, version=version, operations=operations
-        )
+        allowlist_result = apply_op_allowlist(product=product, version=rules, operations=operations)
         if allowlist_result.dropped:
             _log.info(
                 "ingest_op_allowlist_dropped",
@@ -621,7 +637,11 @@ async def register_ingested_specs(
             )
         dropped.extend(allowlist_result.dropped)
         floored = _prepare_ingested_operations(
-            allowlist_result.kept, product=product, version=version, impl_id=impl_id
+            allowlist_result.kept,
+            product=product,
+            version=version,
+            impl_id=impl_id,
+            rules_version=rules_version,
         )
         batches.append((spec_source, floored))
     # A caller's session commits later, so its class is registered now.
@@ -641,6 +661,7 @@ async def register_ingested_specs(
             version=version,
             impl_id=impl_id,
             claims=claims,
+            rules_version=rules_version,
         ),
         batches=batches,
         embedding_service=embedding_service,
@@ -839,6 +860,7 @@ async def _register_in_session(
 
     now = datetime.now(UTC)
     replaced: set[str] = set()
+    unconfirmed: set[UUID] = set()
     for index, (spec_source, operations) in enumerate(batches):
         claim = coords.claims[index] if coords.claims else None
         replaces = frozenset[str]()
@@ -849,17 +871,27 @@ async def _register_in_session(
         replaced |= replaces
         for proto in operations:
             _refuse_clash_within_import(tally, coords, spec_source, proto.op_id)
-            ctx = build_upsert_context(
-                tenant_id=coords.tenant_id,
-                product=coords.product,
-                version=coords.version,
-                impl_id=coords.impl_id,
-                spec_source=spec_source,
-                proto=proto,
-                now=now,
-                replaces=replaces,
+        contexts: list[UpsertContext] = []
+        for op_index, proto in enumerate(operations):
+            await let_loop_run(op_index)
+            contexts.append(
+                build_upsert_context(
+                    tenant_id=coords.tenant_id,
+                    product=coords.product,
+                    version=coords.version,
+                    impl_id=coords.impl_id,
+                    spec_source=spec_source,
+                    proto=proto,
+                    now=now,
+                    replaces=replaces,
+                    rules_version=coords.rules_version,
+                )
             )
-            await _upsert_and_tally(session, ctx, tally, embedding_service=embedding_service)
+        outcomes = await upsert_operations(
+            session, contexts, embedding_service=embedding_service, unconfirmed=unconfirmed
+        )
+        for ctx, outcome in zip(contexts, outcomes, strict=True):
+            _tally_outcome(ctx, outcome, tally)
         if claim is not None:
             await record_source(
                 session,
@@ -876,6 +908,23 @@ async def _register_in_session(
             real = [uri for uri in replaces if source_identity(uri) in lost]
             await record_replacement(session, coords.scope, claim, real, operator=operator)
     await forget_unused_sources(session, coords.scope, replaced)
+    removed_disallowed = await remove_disallowed_ingested_rows(
+        session,
+        tenant_id=coords.tenant_id,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        rules_version=coords.rules_version,
+    )
+    if removed_disallowed:
+        log.warning(
+            "ingest_op_allowlist_removed_existing",
+            product=coords.product,
+            version=coords.version,
+            impl_id=coords.impl_id,
+            removed_count=len(removed_disallowed),
+            removed_ops=list(removed_disallowed),
+        )
 
     safety_changes = await _collect_safety_changes(
         session,
@@ -910,7 +959,7 @@ async def _register_in_session(
         # batches are a single unit of work. A crash mid-loop rolls the
         # helper-owned session back on context exit, so a failed ingest leaves
         # zero descriptor rows instead of stranding the already-upserted ops as
-        # retry-blocking debris (#2273). The per-op upserts above only flush.
+        # retry-blocking debris (#2273). The upserts above only flush.
         await session.commit()
 
     log.info(
@@ -949,14 +998,8 @@ def _refuse_clash_within_import(
         )
 
 
-async def _upsert_and_tally(
-    session: AsyncSession,
-    ctx: UpsertContext,
-    tally: _Tally,
-    *,
-    embedding_service: EmbeddingService | None,
-) -> None:
-    """Write one operation and add its outcome to *tally*."""
+def _tally_outcome(ctx: UpsertContext, outcome: UpsertOutcome, tally: _Tally) -> None:
+    """Add the outcome of one written operation to *tally*."""
     log = structlog.get_logger(__name__)
     op_id = ctx.proto.op_id
     where = {
@@ -966,11 +1009,7 @@ async def _upsert_and_tally(
         "op_id": op_id,
         "spec_source": spec_source_for_log(ctx.spec_source),
     }
-    action, safety_shift, changed, cleared_mark = await upsert_one_operation(
-        session,
-        ctx,
-        embedding_service=embedding_service,
-    )
+    action, safety_shift, changed, cleared_mark = outcome
     tally.answer_changes.extend(changed)
     if cleared_mark is not None:
         tally.marks_cleared.setdefault(*cleared_mark)

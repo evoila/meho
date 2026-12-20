@@ -110,6 +110,7 @@ _TENANT_B = uuid.UUID("bbbbbbbb-2222-2222-2222-bbbbbbbbbbbb")
 _TENANT_C = uuid.UUID("cccccccc-3333-3333-3333-cccccccccccc")
 
 _ENTRY_A_READERS = f"{_TENANT_A}:team-a:Readers"
+_ENTRY_A_OPERATORS = f"{_TENANT_A}:team-a:Operators"
 _ENTRY_B_OPERATORS = f"{_TENANT_B}:team-b:Operators"
 _ENTRY_B_ADMINS = f"{_TENANT_B}:team-b:Admins"
 
@@ -476,10 +477,14 @@ def _seed_target_and_approval(tenant_id: uuid.UUID, name: str) -> None:
 
 
 def test_pages_show_only_the_current_tenant(keypair: Any) -> None:
+    """The person is an Operator in both tenants, so both approval lists open."""
     _seed_tenants((_TENANT_A, "team-a"), (_TENANT_B, "team-b"))
     _seed_target_and_approval(_TENANT_A, "target-in-a")
     _seed_target_and_approval(_TENANT_B, "target-in-b")
-    session_id = _seed_session(_two_tenant_token(keypair), tenant_id=_TENANT_A)
+    token = _two_tenant_token(
+        keypair, extra_claims={"meho_tenants": [_ENTRY_A_OPERATORS, _ENTRY_B_OPERATORS]}
+    )
+    session_id = _seed_session(token, tenant_id=_TENANT_A)
     client = _client(session_id)
 
     def _seen() -> tuple[str, str, str]:
@@ -502,6 +507,27 @@ def test_pages_show_only_the_current_tenant(keypair: Any) -> None:
     assert "target-in-b.op.create" in approvals and "target-in-a.op.create" not in approvals
     assert f'data-meho-tenant="{_TENANT_B}"' in dashboard
     assert "Tenant team-b" in dashboard
+
+
+def test_a_reader_in_one_tenant_gets_no_approval_list_there(keypair: Any) -> None:
+    """A Reader in tenant A gets 403, as on REST; an Operator in tenant B sees B's list."""
+    _seed_tenants((_TENANT_A, "team-a"), (_TENANT_B, "team-b"))
+    _seed_target_and_approval(_TENANT_A, "target-in-a")
+    _seed_target_and_approval(_TENANT_B, "target-in-b")
+    session_id = _seed_session(_two_tenant_token(keypair), tenant_id=_TENANT_A)
+    client = _client(session_id)
+
+    refused = client.get("/ui/approvals", headers={"HX-Request": "true"})
+    assert refused.status_code == 403
+    assert refused.json() == {"detail": "insufficient_role"}
+    assert "target-in-a" not in refused.text and "target-in-b" not in refused.text
+
+    assert _switch(client, session_id, str(_TENANT_B)).status_code == 303
+
+    approvals = client.get("/ui/approvals", headers={"HX-Request": "true"})
+    assert approvals.status_code == 200, approvals.text
+    assert "target-in-b.op.create" in approvals.text
+    assert "target-in-a.op.create" not in approvals.text
 
 
 # ---------------------------------------------------------------------------
@@ -741,6 +767,34 @@ def test_account_page_lists_the_tenants_with_the_role_in_each(keypair: Any) -> N
     assert "Operators" in page.text
     # The role shown is the role in the current tenant (B: Operators).
     assert 'data-field="role">operator<' in page.text
+
+
+def test_account_page_after_a_switch_lists_the_own_tenant_of_a_token_without_a_list(
+    keypair: Any,
+) -> None:
+    """A platform admin who is a Reader in the token's tenant works in another tenant."""
+    _seed_tenants((_TENANT_A, "team-a"), (_TENANT_C, "team-c"))
+    token = mint_token(
+        keypair,
+        sub=_PERSON,
+        platform_admin=True,
+        tenant_id=str(_TENANT_A),
+        tenant_role=TenantRole.READ_ONLY.value,
+    )
+    session_id = _seed_session(token, tenant_id=_TENANT_A)
+    client = _client(session_id)
+    assert _switch(client, session_id, str(_TENANT_C)).status_code == 303
+
+    page = client.get("/ui/account")
+
+    assert page.status_code == 200, page.text
+    tenants = page.text.split('data-field="tenants"', 1)[1].split("</ul>", 1)[0]
+    # "Your tenants" names the token's own tenant with the role there.
+    assert "Tenant team-a" in tenants
+    assert 'data-field="tenant-role">read_only<' in tenants
+    assert "Tenant team-c" not in tenants
+    # The role shown is the role in the current tenant (C: Admin as platform admin).
+    assert 'data-field="role">tenant_admin<' in page.text
 
 
 # ---------------------------------------------------------------------------

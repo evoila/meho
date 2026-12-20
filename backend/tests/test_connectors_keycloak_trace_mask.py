@@ -478,3 +478,92 @@ async def test_a_call_with_a_passed_realm_check_keeps_the_trace_link(
     window = await read_result_window(operator, UUID(handle_json["handle_id"]), offset=0, limit=50)
     assert window["total_rows"] >= 2
     assert _MADE_UP_SECRET not in json.dumps(window)
+
+
+_PROXY_ERROR_PAGE = "<html><body><h1>502 Bad Gateway</h1></body></html>"
+
+
+def _proxy_error_then(json_body: Any) -> list[httpx.Response]:
+    """A proxy's HTML error page first, then Keycloak's JSON answer."""
+    return [
+        httpx.Response(502, text=_PROXY_ERROR_PAGE, headers={"Content-Type": "text/html"}),
+        httpx.Response(200, json=json_body),
+    ]
+
+
+async def _assert_mark_first_and_agent_link(
+    operator: Operator, result: dict[str, Any], *, vendor_calls_seen: int
+) -> list[DispatchTraceSpan]:
+    assert result["status"] == "ok", f"the call failed: {result.get('error')}"
+    header, spans = await _stored_spans(operator.tenant_id)
+    assert header.redaction_uncertain is False
+    vendor_calls = [span for span in spans if span.span_kind == "vendor_call"]
+    assert len(vendor_calls) == vendor_calls_seen
+    assert vendor_calls[0].attributes["response_body"] == _TRACE_BODY_WITHHELD
+    stored = json.dumps([span.attributes for span in spans])
+    assert "Bad Gateway" not in stored
+    assert _MADE_UP_SECRET not in stored
+    handle_json = result["extras"][AGENT_TRACE_HANDLE_EXTRA_KEY]
+    window = await read_result_window(operator, UUID(handle_json["handle_id"]), offset=0, limit=50)
+    assert window["total_rows"] >= vendor_calls_seen
+    assert _MADE_UP_SECRET not in json.dumps(window)
+    return vendor_calls
+
+
+@pytest.mark.asyncio
+async def test_an_html_error_page_stored_as_the_mark_keeps_the_trace_link(
+    recorded_keycloak: Operator,
+    shared_store: ResultHandleStore,
+) -> None:
+    """A proxy answers 502 with HTML, the retry answers JSON: the agent keeps its trace link."""
+    operator = recorded_keycloak
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        mock.post("/realms/master/protocol/openid-connect/token").respond(
+            200, json={"access_token": "kc-admin-token", "expires_in": 300}
+        )
+        mock.get(f"/admin/realms/{_MANAGED_REALM}/clients/{_CLIENT_UUID}").mock(
+            side_effect=_proxy_error_then(_CLIENT_ANSWER)
+        )
+        result = await call_operation(
+            operator,
+            {
+                "connector_id": _CONNECTOR_ID,
+                "op_id": "keycloak.client.get",
+                "target": {"name": _TARGET_NAME},
+                "params": {"id": _CLIENT_UUID},
+            },
+        )
+    vendor_calls = await _assert_mark_first_and_agent_link(operator, result, vendor_calls_seen=2)
+    assert vendor_calls[1].attributes["response_body"]["secret"] == REDACTED
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("real_managed_realm_check")
+async def test_an_html_answer_to_the_realm_name_check_keeps_the_trace_link(
+    recorded_keycloak: Operator,
+    shared_store: ResultHandleStore,
+) -> None:
+    """The realm name check first gets an HTML page: it is stored as the mark, the link stays."""
+    operator = recorded_keycloak
+    with respx.mock(base_url=_KC_BASE_URL, assert_all_called=False) as mock:
+        mock.post("/realms/master/protocol/openid-connect/token").respond(
+            200, json={"access_token": "kc-admin-token", "expires_in": 300}
+        )
+        mock.get(f"/admin/realms/{_MANAGED_REALM}").mock(
+            side_effect=_proxy_error_then({"realm": _MANAGED_REALM, "id": "realm-id"})
+        )
+        mock.get(f"/admin/realms/{_MANAGED_REALM}/clients/{_CLIENT_UUID}").respond(
+            200, json=_CLIENT_ANSWER
+        )
+        result = await call_operation(
+            operator,
+            {
+                "connector_id": _CONNECTOR_ID,
+                "op_id": "keycloak.client.get",
+                "target": {"name": _TARGET_NAME},
+                "params": {"id": _CLIENT_UUID},
+            },
+        )
+    vendor_calls = await _assert_mark_first_and_agent_link(operator, result, vendor_calls_seen=3)
+    assert vendor_calls[1].attributes["response_body"] == _TRACE_BODY_WITHHELD
+    assert vendor_calls[2].attributes["response_body"]["secret"] == REDACTED

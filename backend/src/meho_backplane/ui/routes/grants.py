@@ -8,12 +8,17 @@ agent-grant console.  This page is its governance-plane sibling: operators
 can inspect service grants, while tenant administrators can additionally
 inspect agent grants and create, elevate, or revoke either kind.  The split is
 deliberate: agent-grant reads are tenant-admin-only at their backing service.
+
+With ``APPROVAL_PRESENCE_TOUCH=required`` (#6220) issuing or revoking a
+grant here shows the passkey touch card first, and the change is made only
+after a good touch for exactly that change (:mod:`.grant_touch`).
 """
 
 from __future__ import annotations
 
+import hmac
 from datetime import UTC, datetime
-from urllib.parse import quote
+from typing import Final
 from uuid import UUID
 
 import structlog
@@ -26,11 +31,17 @@ from meho_backplane.agents.grant_schemas import (
     AgentGrantRead,
     GrantVerdict,
 )
-from meho_backplane.agents.grants import AgentGrantService
+from meho_backplane.agents.grants import AgentGrantService, validate_target_scope
 from meho_backplane.agents.grants import GrantValidationError as AgentGrantValidationError
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.timestamps import as_utc
+from meho_backplane.operations.grant_touch import (
+    GrantKind,
+    grant_card,
+    grant_touch_required,
+    read_grant_card,
+)
 from meho_backplane.operations.service_grant_schemas import (
     ServiceGrantCreate,
     ServiceGrantRead,
@@ -39,7 +50,6 @@ from meho_backplane.operations.service_grants import (
     GrantValidationError as ServiceGrantValidationError,
 )
 from meho_backplane.operations.service_grants import ServicePrincipalGrantService
-from meho_backplane.sandbox_mode import SANDBOX_DELETE_GRANT_MAX_DAYS, sandbox_mode_active
 from meho_backplane.targets.resolver import resolve_target_by_id
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
@@ -49,6 +59,11 @@ from meho_backplane.ui.routes.agents.grants.forms import (
     _validation_errors_by_field,
 )
 from meho_backplane.ui.routes.agents.operator import _lift_operator
+from meho_backplane.ui.routes.grant_touch import (
+    GrantChangeError,
+    add_grant_touch_routes,
+    render_grant_touch_card,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_grants_router"]
@@ -58,7 +73,7 @@ _session = Depends(require_ui_session)
 
 async def _operator(session: UISessionContext = _session) -> Operator:
     operator = await _lift_operator(session)
-    if operator.tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
+    if operator.effective_tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="grants_require_operator",
@@ -68,7 +83,7 @@ async def _operator(session: UISessionContext = _session) -> Operator:
 
 async def _admin(session: UISessionContext = _session) -> Operator:
     operator = await _operator(session)
-    if operator.tenant_role != TenantRole.TENANT_ADMIN:
+    if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="grants_require_tenant_admin",
@@ -81,8 +96,7 @@ async def _human_admin(session: UISessionContext = _session) -> Operator:
 
     The console session carries the access token of its login. An agent,
     service or runner token with the tenant-admin role still gets 403, as
-    on the REST routes (#4619); in sandbox mode this is the one place a
-    delete grant is made (#4622).
+    on the REST routes (#4619).
     """
     operator = await _admin(session)
     if not is_human_principal(operator):
@@ -113,10 +127,8 @@ _CREATE_FORM_FIELDS = frozenset(
         "principal_sub",
         "op",
         "connector_id",
-        "target_id",
+        "target_ids",
         "target_scope",
-        "target_product",
-        "target_name_pattern",
         "reason",
         "verdict",
         "expires_at",
@@ -125,14 +137,19 @@ _CREATE_FORM_FIELDS = frozenset(
 _SCHEMA_TO_FORM_FIELD = {"op_id": "op", "op_pattern": "op"}
 
 
+# The target fields of older releases. A standing grant now names its targets in ``target_ids``.
+_REMOVED_TARGET_FIELDS = ("target_id", "target_product", "target_name_pattern")
+# Enough for the most targets one grant takes (50 UUIDs) with any separators.
+_TARGET_IDS_TEXT_MAX = 4096
+
+
 def _create_form_errors(exc: Exception) -> dict[str, str]:
     """Map a refused create to form field -> message.
 
     An error with no field on the form goes to ``__root__`` (the top of the
     form), so a refused form never shows no message at all. The agent grant
     service names the field in its message, so that message goes next to
-    the field; the service grant errors (for example the sandbox limit)
-    stay at the top.
+    the field; the service grant errors stay at the top.
     """
     if isinstance(exc, AgentGrantValidationError):
         return {
@@ -192,9 +209,6 @@ async def _agent_row(grant: AgentGrantRead, tenant_id: UUID) -> dict[str, object
 
 
 async def _service_row(grant: ServiceGrantRead, tenant_id: UUID) -> dict[str, object]:
-    selector = ", ".join(
-        value for value in (grant.target_product, grant.target_name_pattern) if value
-    )
     effect = "active"
     # SQLite returns a naive datetime for a timezone-aware column; treat it
     # as UTC so the expiry comparison works on every database.
@@ -208,14 +222,11 @@ async def _service_row(grant: ServiceGrantRead, tenant_id: UUID) -> dict[str, ob
     return {
         "id": str(grant.id),
         "kind": "service",
-        "delete_grant": grant.delete_grant,
         "subject": subject_ref(grant.principal_sub, None),
         "op": grant.op_id,
         "connector": grant.connector_id,
         "target": (
-            await _target_label(grant.target_id, tenant_id)
-            if grant.target_id
-            else (selector or "targetless")
+            await _target_label(grant.target_id, tenant_id) if grant.target_id else "targetless"
         ),
         "effect": effect,
         "remediation": grant.orphan_remediation,
@@ -245,7 +256,7 @@ async def _index(
         offset=service_offset,
     )
     agent_rows: list[dict[str, object]] = []
-    if operator.tenant_role == TenantRole.TENANT_ADMIN:
+    if operator.effective_tenant_role == TenantRole.TENANT_ADMIN:
         agents = await AgentGrantService().list_(
             session.tenant_id,
             principal_sub=principal or None,
@@ -262,7 +273,7 @@ async def _index(
     context = {
         "page_title": "Permission grants",
         "active_surface": "grants",
-        "can_write": operator.tenant_role == TenantRole.TENANT_ADMIN,
+        "can_write": operator.effective_tenant_role == TenantRole.TENANT_ADMIN,
         "agent_rows": agent_rows,
         "service_rows": [
             await _service_row(entry, session.tenant_id) for entry in service_grants[:limit]
@@ -276,7 +287,6 @@ async def _index(
         "service_has_next": service_has_next,
         "agent_has_next": agent_has_next,
         "csrf_token": csrf_token,
-        "sandbox_mode_on": sandbox_mode_active(),
     }
     response = get_templates().TemplateResponse(request, "grants/index.html", context)
     response.set_cookie(
@@ -294,8 +304,6 @@ def _modal_context(session: UISessionContext) -> dict[str, object]:
     return {
         "csrf_token": mint_csrf_token(str(session.session_id)),
         "verdicts": [v.value for v in GrantVerdict],
-        "sandbox_mode_on": sandbox_mode_active(),
-        "delete_grant_max_days": SANDBOX_DELETE_GRANT_MAX_DAYS,
     }
 
 
@@ -313,10 +321,8 @@ async def _create(
     principal_sub: str = Form(default=""),
     op: str = Form(default=""),
     connector_id: str = Form(default=""),
-    target_id: str | None = Form(default=None),
+    target_ids: str | None = Form(default=None),
     target_scope: str | None = Form(default=None),
-    target_product: str | None = Form(default=None),
-    target_name_pattern: str | None = Form(default=None),
     reason: str | None = Form(default=None),
     verdict: str = Form(default="deny"),
     expires_at: str | None = Form(default=None),
@@ -324,8 +330,9 @@ async def _create(
     operator: Operator = Depends(_human_admin),
 ) -> HTMLResponse:
     try:
+        payload: AgentGrantCreate | ServiceGrantCreate
         if kind == "agent":
-            agent_payload = AgentGrantCreate.model_validate(
+            payload = AgentGrantCreate.model_validate(
                 {
                     "principal_sub": principal_sub,
                     "op_pattern": op,
@@ -334,38 +341,40 @@ async def _create(
                     "expires_at": _iso(expires_at),
                 }
             )
-            await AgentGrantService().grant(session.tenant_id, session.operator_sub, agent_payload)
+            # Before the touch card, so a target the grant service refuses makes no challenge row.
+            validate_target_scope(payload.target_scope)
         elif kind == "service":
-            service_payload = ServiceGrantCreate.model_validate(
+            if len(target_ids or "") > _TARGET_IDS_TEXT_MAX:
+                raise ValueError(
+                    f"The targets box takes at most {_TARGET_IDS_TEXT_MAX} characters."
+                )
+            # A form of an older page can still send a removed target field. Refuse it, so the
+            # form never makes a grant with no target in its place.
+            form = await request.form()
+            removed = [key for key in _REMOVED_TARGET_FIELDS if key in form]
+            if removed:
+                raise ValueError(
+                    f"This form is from an older page and sends {', '.join(removed)}. Reload the "
+                    "page. A grant names each target by its UUID in the Targets box."
+                )
+            payload = ServiceGrantCreate.model_validate(
                 {
                     "principal_sub": principal_sub,
                     "op_id": op,
                     "connector_id": connector_id,
-                    "target_id": target_id or None,
-                    "target_product": target_product or None,
-                    "target_name_pattern": target_name_pattern or None,
+                    "target_ids": (target_ids or "").replace(",", " ").split(),
                     "reason": reason or "",
                     "expires_at": _iso(expires_at),
                 }
             )
-            structlog.contextvars.bind_contextvars(
-                audit_op_id="service_grant.create",
-                audit_op_class="write",
-                audit_agent_name=service_payload.principal_sub,
-                audit_created_via="console",
-            )
-            # #4622: the console mark lets a tenant admin make a delete grant
-            # here. The mark is set in server code; no form field sets it.
-            # REST needs MEHO_SANDBOX_DELETE_GRANTS_FROM_API for it (#5251).
-            await ServicePrincipalGrantService().create(
-                session.tenant_id,
-                session.operator_sub,
-                service_payload,
-                from_console=True,
-                creator_role=operator.tenant_role,
-            )
         else:
             raise ValueError("choose agent or service grant")
+        if grant_touch_required():
+            # The grant is made after a good passkey touch for exactly these fields.
+            grant_kind: GrantKind = "agent" if kind == "agent" else "service"
+            card = _card_of(grant_kind, payload)
+            return await render_grant_touch_card(request, session, operator, card)
+        await _write_create(kind, payload, session, operator)
     except (
         ValidationError,
         AgentGrantValidationError,
@@ -385,10 +394,8 @@ async def _create(
                     "principal_sub": principal_sub,
                     "op": op,
                     "connector_id": connector_id,
-                    "target_id": target_id or "",
+                    "target_ids": target_ids or "",
                     "target_scope": target_scope or "",
-                    "target_product": target_product or "",
-                    "target_name_pattern": target_name_pattern or "",
                     "reason": reason or "",
                     "verdict": verdict,
                     "expires_at": expires_at or "",
@@ -401,81 +408,175 @@ async def _create(
     return HTMLResponse(status_code=204, headers={"HX-Redirect": "/ui/grants"})
 
 
-async def _renew_delete_grants(
-    request: Request,
-    principal_sub: str = Form(default=""),
-    expires_at: str | None = Form(default=None),
-    reason: str | None = Form(default=None),
-    session: UISessionContext = _session,
-    operator: Operator = Depends(_human_admin),
-) -> HTMLResponse:
-    """Renew the live delete grants of one service principal as one set (#4622)."""
-    principal_sub = principal_sub.strip()
-    structlog.contextvars.bind_contextvars(
-        audit_op_id="service_grant.renew_delete_grants",
-        audit_op_class="write",
-        audit_agent_name=principal_sub,
-    )
-    try:
-        if not principal_sub:
-            raise ValueError("name the service principal whose delete grants to renew")
-        expiry = _iso(expires_at)
-        if isinstance(expiry, str):
-            raise ValueError(f"expires_at {expiry!r} is not an ISO-8601 timestamp")
-        await ServicePrincipalGrantService().renew_delete_grants(
+async def _write_create(
+    kind: str,
+    payload: AgentGrantCreate | ServiceGrantCreate,
+    session: UISessionContext,
+    operator: Operator,
+) -> None:
+    """Make the grant of a checked create form."""
+    if kind == "agent" and isinstance(payload, AgentGrantCreate):
+        await AgentGrantService().grant(session.tenant_id, session.operator_sub, payload)
+    elif kind == "service" and isinstance(payload, ServiceGrantCreate):
+        structlog.contextvars.bind_contextvars(
+            audit_op_id="service_grant.create",
+            audit_op_class="write",
+            row_is_audit_query=False,
+            audit_agent_name=payload.principal_sub,
+            audit_created_via="console",
+        )
+        await ServicePrincipalGrantService().create(
             session.tenant_id,
-            principal_sub,
             session.operator_sub,
-            expires_at=expiry,
-            reason=(reason or "").strip() or None,
+            payload,
             from_console=True,
-            creator_role=operator.tenant_role,
+            creator_role=operator.effective_tenant_role,
+            creator_platform_admin=operator.platform_admin,
         )
-    except (ValidationError, ServiceGrantValidationError, ValueError) as exc:
-        response = get_templates().TemplateResponse(
-            request,
-            "grants/_renew.html",
-            {
-                "csrf_token": mint_csrf_token(str(session.session_id)),
-                "error": str(exc),
-                "values": {
-                    "principal_sub": principal_sub,
-                    "expires_at": expires_at or "",
-                    "reason": reason or "",
-                },
-            },
-            status_code=422,
+    else:
+        raise ValueError("choose agent or service grant")
+
+
+async def _write_revoke(kind: str, grant_id: UUID, session: UISessionContext) -> bool:
+    """Revoke one grant of the session's tenant; ``False`` when there is none."""
+    if kind == "agent":
+        return await AgentGrantService().revoke(session.tenant_id, grant_id)
+    if kind == "service":
+        structlog.contextvars.bind_contextvars(
+            audit_op_id="service_grant.revoke",
+            audit_op_class="write",
+            row_is_audit_query=False,
         )
-        _csrf(response, session)
-        return response
-    return HTMLResponse(
-        status_code=204,
-        headers={"HX-Redirect": f"/ui/grants?principal={quote(principal_sub, safe='')}"},
-    )
+        return await ServicePrincipalGrantService().revoke(
+            session.tenant_id, grant_id, session.operator_sub
+        )
+    return False
+
+
+async def _grant_exists(kind: str, grant_id: UUID, tenant_id: UUID) -> bool:
+    """Whether the tenant has a grant of *kind* with *grant_id* to revoke."""
+    if kind == "agent":
+        return await AgentGrantService().get(tenant_id, grant_id) is not None
+    if kind == "service":
+        found = await ServicePrincipalGrantService().get(tenant_id, grant_id)
+        return found is not None and found.revoked_at is None
+    return False
 
 
 async def _revoke(
+    request: Request,
     kind: str,
     grant_id: UUID,
     session: UISessionContext = _session,
     operator: Operator = Depends(_human_admin),
 ) -> HTMLResponse:
-    del operator
-    if kind == "agent":
-        revoked = await AgentGrantService().revoke(session.tenant_id, grant_id)
-    elif kind == "service":
-        structlog.contextvars.bind_contextvars(
-            audit_op_id="service_grant.revoke",
-            audit_op_class="write",
-        )
-        revoked = await ServicePrincipalGrantService().revoke(
-            session.tenant_id, grant_id, session.operator_sub
-        )
-    else:
-        raise HTTPException(status_code=404, detail="grant_not_found")
-    if not revoked:
+    if grant_touch_required():
+        # The grant is revoked after a good passkey touch for this grant id.
+        if kind not in ("agent", "service") or not await _grant_exists(
+            kind, grant_id, session.tenant_id
+        ):
+            raise HTTPException(status_code=404, detail="grant_not_found")
+        revoke_kind: GrantKind = "agent" if kind == "agent" else "service"
+        card = _card_of(revoke_kind, grant_id)
+        return await render_grant_touch_card(request, session, operator, card)
+    if not await _write_revoke(kind, grant_id, session):
         raise HTTPException(status_code=404, detail="grant_not_found")
     return HTMLResponse(status_code=204, headers={"HX-Redirect": "/ui/grants"})
+
+
+#: The keys of a grant card, by its action (:func:`grant_card`).
+_CARD_KEYS: Final[dict[str, frozenset[str]]] = {
+    "create": frozenset({"kind", "action", "grant"}),
+    "revoke": frozenset({"kind", "action", "grant_id"}),
+}
+
+_CARD_INVALID: Final[str] = "MEHO did not make the grant change: it is not a valid grant change."
+
+
+def _read_change(
+    change: dict[str, object],
+) -> tuple[GrantKind, AgentGrantCreate | ServiceGrantCreate | UUID]:
+    """The kind and the checked content of a grant card's change.
+
+    A create gives its checked create fields, a revoke its grant id. A
+    change that MEHO does not make (another kind or action, other keys,
+    fields the create form refuses, an agent target that is neither ``*``
+    nor a UUID, a grant id that is no UUID) raises
+    :class:`GrantChangeError` 422.
+    """
+    kind = change.get("kind")
+    action = change.get("action")
+    keys = _CARD_KEYS.get(action) if isinstance(action, str) else None
+    if kind not in ("agent", "service") or keys is None or set(change) != keys:
+        raise GrantChangeError(422, _CARD_INVALID)
+    grant_kind: GrantKind = "agent" if kind == "agent" else "service"
+    try:
+        if action == "revoke":
+            return grant_kind, UUID(str(change["grant_id"]))
+        if grant_kind == "service":
+            return grant_kind, ServiceGrantCreate.model_validate(change["grant"])
+        agent_fields = AgentGrantCreate.model_validate(change["grant"])
+        validate_target_scope(agent_fields.target_scope)
+        return grant_kind, agent_fields
+    except (ValidationError, ValueError, AgentGrantValidationError) as exc:
+        raise GrantChangeError(422, _CARD_INVALID) from exc
+
+
+def _card_of(kind: GrantKind, change: AgentGrantCreate | ServiceGrantCreate | UUID) -> str:
+    """The canonical card of a checked grant change (:func:`grant_card`)."""
+    if isinstance(change, UUID):
+        return grant_card(kind, "revoke", grant_id=change)
+    return grant_card(kind, "create", fields=change.model_dump(mode="json"))
+
+
+async def _check_card(session: UISessionContext, card: str) -> None:
+    """Check a grant card the browser sent back, before a touch starts.
+
+    The card must be one MEHO makes: a valid change (:func:`_read_change`)
+    whose canonical text is exactly *card*, so the person saw what is
+    checked. A revoke must name a grant of the session's tenant. Else
+    :class:`GrantChangeError`: 422 for a card MEHO did not make, 404 for a
+    grant that is not there.
+    """
+    try:
+        change = read_grant_card(card)
+    except ValueError as exc:
+        raise GrantChangeError(422, _CARD_INVALID) from exc
+    kind, checked = _read_change(change)
+    if not hmac.compare_digest(_card_of(kind, checked).encode(), card.encode()):
+        raise GrantChangeError(422, _CARD_INVALID)
+    if isinstance(checked, UUID) and not await _grant_exists(kind, checked, session.tenant_id):
+        raise GrantChangeError(404, "MEHO did not revoke the grant: it is not there.")
+
+
+async def _apply_change(
+    session: UISessionContext, operator: Operator, change: dict[str, object]
+) -> None:
+    """Make the grant change of a good passkey touch (:mod:`.grant_touch`).
+
+    The change is the one the person saw on the touch card, checked
+    against the hash of the touch. A refused change raises
+    :class:`~meho_backplane.ui.routes.grant_touch.GrantChangeError`: 422
+    for a change MEHO does not make, 404 for a grant that is gone.
+    """
+    kind, checked = _read_change(change)
+    if isinstance(checked, UUID):
+        bind_op = "agent.grant.revoke" if kind == "agent" else "service_grant.revoke"
+        structlog.contextvars.bind_contextvars(
+            audit_op_id=bind_op, audit_op_class="write", row_is_audit_query=False
+        )
+        if not await _write_revoke(kind, checked, session):
+            raise GrantChangeError(404, "MEHO did not revoke the grant: it is not there anymore.")
+        return
+    if kind == "agent":
+        structlog.contextvars.bind_contextvars(
+            audit_op_id="agent.grant.create", audit_op_class="write", row_is_audit_query=False
+        )
+    try:
+        await _write_create(kind, checked, session, operator)
+    except (AgentGrantValidationError, ServiceGrantValidationError, ValueError) as exc:
+        message = getattr(exc, "message", None) or str(exc)
+        raise GrantChangeError(422, f"MEHO did not make the grant: {message}") from exc
 
 
 def build_grants_router() -> APIRouter:
@@ -492,15 +593,12 @@ def build_grants_router() -> APIRouter:
         "/ui/grants/create", _create, methods=["POST"], response_class=HTMLResponse
     )
     router.add_api_route(
-        "/ui/grants/service/renew-delete-grants",
-        _renew_delete_grants,
-        methods=["POST"],
-        response_class=HTMLResponse,
-    )
-    router.add_api_route(
         "/ui/grants/{kind}/{grant_id}/revoke",
         _revoke,
         methods=["POST"],
         response_class=HTMLResponse,
+    )
+    add_grant_touch_routes(
+        router, human_admin=_human_admin, check_card=_check_card, apply_change=_apply_change
     )
     return router

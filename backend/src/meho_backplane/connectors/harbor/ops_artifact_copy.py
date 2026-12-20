@@ -162,7 +162,7 @@ def _artifact_path(project: str, repository: str, reference: str) -> str:
         _ARTIFACT_PATH,
         {
             "project_name": encode_segment(project),
-            "repository_name": encode_segment(repository),
+            "repository_name": encode_segment(repository, nested=True),
             "reference": encode_segment(reference),
         },
     )
@@ -198,11 +198,20 @@ async def harbor_artifact_copy_impl(
     repository = str(params["repository"])
     source = str(params["from"])
     src_project, src_repository, reference, is_digest = _split_from(source)
+    # Check every path value, target and source, before Vault is read or
+    # anything is sent. The source parts also go into the copy's ``from``.
+    src_path = _artifact_path(src_project, src_repository, reference)
+    artifacts_path = fill_path(
+        _ARTIFACTS_PATH,
+        {
+            "project_name": encode_segment(project),
+            "repository_name": encode_segment(repository, nested=True),
+        },
+    )
 
     if is_digest:
         digest = reference
     else:
-        src_path = _artifact_path(src_project, src_repository, reference)
         found = await _read_digest(connector, operator, target, src_path)
         if found is None:
             raise LookupError(f"source image {source} was not found")
@@ -216,15 +225,10 @@ async def harbor_artifact_copy_impl(
     )
     copied = held is None
     if copied:
-        path = fill_path(
-            _ARTIFACTS_PATH,
-            {
-                "project_name": encode_segment(project),
-                "repository_name": encode_segment(repository),
-            },
-        )
         pinned = f"{src_project}/{src_repository}@{digest}"
-        await connector._post_json(target, path, operator=operator, params={"from": pinned})
+        await connector._post_json(
+            target, artifacts_path, operator=operator, params={"from": pinned}
+        )
     return {
         "project": project,
         "repository": repository,

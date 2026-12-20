@@ -10,7 +10,8 @@ The G0.1 RBAC surface is intentionally small: three roles
 ordering, one dependency. Routes that require a minimum role declare
 ``Depends(require_role(TenantRole.OPERATOR))`` (or ``TENANT_ADMIN``);
 the dependency runs after :func:`verify_jwt_and_bind` succeeds, reads
-``operator.tenant_role``, and raises HTTP 403 if the operator's role
+``operator.effective_tenant_role`` (a platform admin counts as
+``tenant_admin`` in every tenant), and raises HTTP 403 if that role
 ranks below the required minimum.
 
 Role ordering is **explicit**, not implicit in the StrEnum. Iterating
@@ -46,18 +47,22 @@ from uuid import UUID
 import structlog
 from fastapi import Depends, HTTPException, Request, status
 
-from meho_backplane.auth.approval_sign_in import ApprovalAuth, check_fresh_approval_sign_in
+from meho_backplane.auth.approval_sign_in import ApprovalAuth, approval_sign_in_auth
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.settings import get_settings
 
 __all__ = [
+    "HUMAN_ADMIN_REMEDIATION",
     "HUMAN_ONLY_REST_REMEDIATION",
+    "KNOWLEDGE_ADMIN_PERSON_ONLY",
     "authorize_tenant_scope",
     "ensure_human_principal",
+    "may_read_approvals",
     "require_approvals_access",
+    "require_call_role",
+    "require_human_admin",
     "require_human_principal",
-    "require_operator_for_call",
     "require_role",
 ]
 
@@ -92,7 +97,8 @@ def require_role(
 
     Returns a callable suitable for ``Depends(...)`` whose body reads
     the validated :class:`Operator` produced by
-    :func:`verify_jwt_and_bind`, compares ``operator.tenant_role``
+    :func:`verify_jwt_and_bind`, compares ``operator.effective_tenant_role``
+    (a platform admin counts as ``tenant_admin`` in every tenant)
     against *min_role* using the linear ordering in
     :data:`_ROLE_ORDER`, and either returns the operator (route is
     authorised) or raises HTTP 403 ``insufficient_role`` (see :func:`_raise_reader_change_refusal`).
@@ -147,7 +153,7 @@ def require_role(
         operator: Operator = Depends(verify_jwt_and_bind),
         request: Request = _NO_REQUEST,
     ) -> Operator:
-        actual_rank = _ROLE_ORDER.index(operator.tenant_role)
+        actual_rank = _ROLE_ORDER.index(operator.effective_tenant_role)
         if actual_rank < min_rank:
             # Resolve the logger per-call rather than from a module-
             # level proxy. The module-level shape interacts badly with
@@ -189,26 +195,22 @@ def require_role(
 #: HTTP methods that only read.
 _READ_METHODS: Final[frozenset[str]] = frozenset({"GET", "HEAD", "OPTIONS"})
 
-#: The plain ``operator`` check of the general call route, used after the
-#: Reader lookup of :func:`require_operator_for_call`.
-_OPERATOR_PLAIN_CHECK: Final = require_role(TenantRole.OPERATOR, reads_only=True)
 
-
-async def require_operator_for_call(
+async def require_call_role(
     request: Request,
     operator: Operator = Depends(verify_jwt_and_bind),
 ) -> Operator:
-    """The ``operator`` role check of ``POST /api/v1/operations/call``.
+    """The role check of ``POST /api/v1/operations/call``.
 
-    A Reader's answer depends on the operation, so this check looks it up
-    from the body first
-    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`).
-    An operation that asks for a change gets ``403 insufficient_role`` with
-    the sentence in ``message``. A plain read, an operation that cannot be
-    found and a body that names no operation get the plain ``403
-    {"detail": "insufficient_role"}``. MEHO stores nothing and runs nothing.
+    Every role may call; the policy gate then decides. A Reader's call that
+    asks for a change is refused here already, so MEHO stores nothing and
+    runs nothing: the check looks the operation up from the body
+    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`) and
+    answers ``403 insufficient_role`` with the sentence in ``message``. A
+    Reader's read, an operation that cannot be found and a body that names
+    no operation go on to the call, and the policy gate decides.
     """
-    if operator.tenant_role is TenantRole.READ_ONLY:
+    if operator.effective_tenant_role is TenantRole.READ_ONLY:
         from meho_backplane.auth.role_refusal import RoleRefusedError
         from meho_backplane.operations.reader_call import reader_call_refusal
         from meho_backplane.operations.role_floors import READER_CHANGE_CODE
@@ -222,19 +224,19 @@ async def require_operator_for_call(
                 required_role=TenantRole.OPERATOR.value,
             )
             raise RoleRefusedError(READER_CHANGE_CODE, sentence)
-    return _OPERATOR_PLAIN_CHECK(operator)
+    return operator
 
 
 async def _json_body_or_none(request: Request) -> object:
     """The JSON body of *request*, or ``None`` when the body names no operation.
 
     An empty body, a form body and a ``text/plain`` body that is not JSON
-    name no operation: a Reader gets the plain ``403 {"detail":
-    "insufficient_role"}``. A body with the content type
+    name no operation: a Reader's call goes on, and the route answers it as
+    it answers every caller. A body with the content type
     ``application/json`` that is not valid JSON gets ``422`` before the role
     check runs. A body that this check cannot read (its JSON is nested too
-    deep for the parser) also names no operation, so a Reader gets the plain
-    ``403`` of the door, never a server error. FastAPI read the body before
+    deep for the parser) also names no operation, never a server error.
+    FastAPI read the body before
     the dependencies run and the request keeps it, so this read does not
     wait on the client.
     """
@@ -268,7 +270,7 @@ def _raise_reader_change_refusal(
         and request is not None
         and request.method.upper() not in _READ_METHODS
     )
-    sentence = reader_change_refusal(operator.tenant_role, is_change=is_change)
+    sentence = reader_change_refusal(operator.effective_tenant_role, is_change=is_change)
     if sentence is not None:
         raise RoleRefusedError(READER_CHANGE_CODE, sentence)
 
@@ -281,6 +283,16 @@ def _raise_reader_change_refusal(
 #: enum widening that misses :data:`_ROLE_ORDER` surfaces as an import-time
 #: :class:`ValueError`, not a per-request 500.
 _OPERATOR_RANK: Final[int] = _ROLE_ORDER.index(TenantRole.OPERATOR)
+
+
+def may_read_approvals(operator: Operator) -> bool:
+    """Whether *operator* passes :func:`require_approvals_access`, with no log line and no refusal.
+
+    The console bell asks it, so that it shows a count only to a login that
+    may read the approval requests.
+    """
+    actual_rank = _ROLE_ORDER.index(operator.effective_tenant_role)
+    return actual_rank >= _OPERATOR_RANK or operator.approver
 
 
 def require_approvals_access(
@@ -320,8 +332,7 @@ def require_approvals_access(
     parameter to bind), so it is used directly as
     ``Depends(require_approvals_access)`` rather than via a factory call.
     """
-    actual_rank = _ROLE_ORDER.index(operator.tenant_role)
-    if actual_rank >= _OPERATOR_RANK or operator.approver:
+    if may_read_approvals(operator):
         return operator
     structlog.get_logger(__name__).warning(
         "insufficient_approvals_access",
@@ -409,6 +420,16 @@ HUMAN_ONLY_REST_REMEDIATION: Final[str] = (
     "register ...`)."
 )
 
+#: Remediation for the knowledge and docs admin writes a machine login may
+#: not make: knowledge entry create / delete / bulk ingest and doc-collection
+#: create / update / probe / enable / disable / delete. These decide what
+#: agents read as trusted knowledge, so a person makes them.
+KNOWLEDGE_ADMIN_PERSON_ONLY: Final[str] = (
+    "Only a person may change knowledge entries and doc collections, because "
+    "they decide what agents read as trusted knowledge. Ask a person to do it "
+    "in the operator console or with the meho CLI."
+)
+
 
 def ensure_human_principal(
     operator: Operator, *, remediation: str = HUMAN_ONLY_REST_REMEDIATION
@@ -453,6 +474,38 @@ def ensure_human_principal(
     )
 
 
+#: Text after ``human_principal_required:`` when a machine login asks for
+#: an admin change on a :func:`require_human_admin` route.
+HUMAN_ADMIN_REMEDIATION: Final[str] = (
+    "this admin change is made by a person: a machine login (agent, service "
+    "or runner) may not make it, also with the tenant_admin role. Sign in as "
+    "a person with the tenant_admin role in the operator console or the meho CLI."
+)
+
+#: The ``tenant_admin`` role check that :func:`require_human_admin` runs.
+_TENANT_ADMIN_CHECK: Final = require_role(TenantRole.TENANT_ADMIN)
+
+
+def require_human_admin(
+    operator: Operator = Depends(verify_jwt_and_bind),
+) -> Operator:
+    """FastAPI dependency: a person with the ``tenant_admin`` role.
+
+    The default check of an admin route that changes data. A machine login
+    (agent, service or runner) gets ``403 human_principal_required`` first,
+    also when its token holds ``tenant_admin``. A person below
+    ``tenant_admin`` gets ``403 insufficient_role``.
+
+    A route that machine logins must reach uses
+    ``require_role(TenantRole.TENANT_ADMIN)`` instead and is named, with
+    its reason, in ``backend/tests/cross/machine_admin_routes.txt``. The
+    test ``tests/cross/test_admin_routes_human_only.py`` fails for an admin
+    route that changes data and has neither.
+    """
+    ensure_human_principal(operator, remediation=HUMAN_ADMIN_REMEDIATION)
+    return _TENANT_ADMIN_CHECK(operator)
+
+
 def require_human_principal(
     operator: Operator = Depends(verify_jwt_and_bind),
 ) -> Operator:
@@ -470,26 +523,18 @@ def require_human_principal(
     return operator
 
 
-async def require_fresh_approval_sign_in(
+def require_approval_sign_in(
     operator: Operator = Depends(verify_jwt_and_bind),
 ) -> ApprovalAuth:
-    """FastAPI dependency: the token must come from a fresh approval sign-in (#3979, #5515).
+    """FastAPI dependency: the token must be a person's token of the approval client.
 
     Returns the :class:`~meho_backplane.auth.approval_sign_in.ApprovalAuth`
-    the route passes on to the approvals service, or raises ``401`` with
-    the RFC 9470 challenge. Attach it after :func:`require_human_principal`
-    so a machine principal still gets its ``403`` first. Only for approve:
-    a reject never runs anything and needs no fresh sign-in.
+    the route passes on to the approvals service, or raises ``401``
+    ``approval_sign_in_required`` with the RFC 9470 challenge
+    (:func:`~meho_backplane.auth.approval_sign_in.approval_sign_in_auth`).
+    Nothing else about the sign-in is asked. Attach it after
+    :func:`require_human_principal` so a machine principal still gets its
+    ``403`` first. Only for approve: a reject never runs anything and needs
+    no approval sign-in.
     """
-    # Imported here: the check reads Keycloak through the Keycloak connector
-    # package, and loading that package registers the connector.
-    from meho_backplane.auth.approval_sign_in_flow import sign_in_level_in_force
-
-    settings = get_settings()
-    level = await sign_in_level_in_force(settings)
-    return check_fresh_approval_sign_in(
-        operator,
-        settings,
-        level_in_force=level.in_force,
-        level_check_failed=level.check_failed,
-    )
+    return approval_sign_in_auth(operator, get_settings())

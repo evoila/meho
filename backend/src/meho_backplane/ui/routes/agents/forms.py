@@ -95,7 +95,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import ValidationError
 
 from meho_backplane.agents.grant_sets import (
-    PERSON_ONLY_REMEDIATION,
+    AGENT_SETUP_PERSON_ONLY,
     audit_fields,
     writes_rows,
 )
@@ -299,7 +299,10 @@ async def submit_create(
     """
     # Bound first, so the audit row of an early refusal names the operation.
     structlog.contextvars.bind_contextvars(
-        audit_op_id="agent.create", audit_op_class="write", audit_agent_name=name
+        audit_op_id="agent.create",
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_agent_name=name,
     )
     targets = grant_targets or []
     raw_values = {
@@ -331,8 +334,7 @@ async def submit_create(
     except (ValidationError, ValueError) as exc:
         return await _render_errors(request, session_ctx, "create", raw_values, exc=exc)
     structlog.contextvars.bind_contextvars(**audit_fields(pick, agent=body.identity_ref))
-    if writes_rows(pick):
-        ensure_human_principal(operator, remediation=PERSON_ONLY_REMEDIATION)
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
 
     field_errors = await save_create(session_ctx, operator, body)
     if field_errors:
@@ -400,7 +402,10 @@ async def submit_edit(
     """
     # Bound first, so the audit row of an early refusal names the operation.
     structlog.contextvars.bind_contextvars(
-        audit_op_id="agent.edit", audit_op_class="write", audit_agent_name=name
+        audit_op_id="agent.edit",
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_agent_name=name,
     )
     targets = grant_targets or []
     raw_values = {
@@ -431,8 +436,7 @@ async def submit_edit(
     except (ValidationError, ValueError) as exc:
         return await _render_errors(request, session_ctx, "edit", raw_values, exc=exc)
     structlog.contextvars.bind_contextvars(**audit_fields(pick, agent=identity_ref))
-    if writes_rows(pick):
-        ensure_human_principal(operator, remediation=PERSON_ONLY_REMEDIATION)
+    ensure_human_principal(operator, remediation=AGENT_SETUP_PERSON_ONLY)
 
     field_errors = await save_edit(session_ctx, operator, name, body)
     if field_errors:

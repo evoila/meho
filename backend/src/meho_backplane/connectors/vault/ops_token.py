@@ -45,7 +45,8 @@ when set, else the deployment-wide role; a refused target role fails the
 call with no fallback), offloads the blocking hvac call with
 ``asyncio.to_thread``. The ``token`` backend is
 core (always mounted); ``list_accessors`` normalises an empty-store
-``404`` to ``{"keys": []}``.
+``404`` (no error in the body) to ``{"keys": []}``; any other ``404``
+raises.
 """
 
 from __future__ import annotations
@@ -54,7 +55,8 @@ from typing import Any, Final
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.send_check import to_thread_checked
-from meho_backplane.connectors.vault.ops_auth import _extract_data, _extract_keys
+from meho_backplane.connectors.vault.list_answer import list_or_empty
+from meho_backplane.connectors.vault.ops_auth import _extract_data
 from meho_backplane.connectors.vault.ops_token_schemas import (
     VAULT_TOKEN_CREATE_LLM_INSTRUCTIONS,
     VAULT_TOKEN_CREATE_PARAMETER_SCHEMA,
@@ -70,6 +72,7 @@ from meho_backplane.connectors.vault.ops_token_schemas import (
     VAULT_TOKEN_REVOKE_ACCESSOR_RESPONSE_SCHEMA,
 )
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
+from meho_backplane.op_classes import declare_per_call_approval
 from meho_backplane.operations._validate import params_problem, register_params_check
 
 __all__ = [
@@ -83,19 +86,6 @@ __all__ = [
     "vault_token_lookup_accessor",
     "vault_token_revoke_accessor",
 ]
-
-
-def _hvac_invalid_path() -> type[BaseException]:
-    """Return :class:`hvac.exceptions.InvalidPath` (lazy import).
-
-    Kept as a tiny indirection so the ``except`` clause reads uniformly.
-    hvac is a hard dependency (imported transitively via ``ops_auth``),
-    so this never fails.
-    """
-    import hvac.exceptions
-
-    invalid_path: type[BaseException] = hvac.exceptions.InvalidPath
-    return invalid_path
 
 
 #: The refusal of every ``vault.token.create`` call.
@@ -135,13 +125,14 @@ async def vault_token_create(
 async def vault_token_revoke_accessor(
     operator: Operator, target: Any, params: dict[str, Any]
 ) -> dict[str, Any]:
-    """Revoke ONE token by its accessor (surgical; NO bulk-revoke).
+    """Revoke a token and its child tokens by accessor (no bulk-revoke).
 
     Op-id: ``vault.token.revoke_accessor``. Delegates to hvac's
-    ``client.auth.token.revoke_accessor(accessor=...)``. Revokes exactly
-    the one token the accessor references -- never a tree, never a bulk
-    sweep (there is no bulk-revoke op by design). The accessor is a
-    reference handle, not the token secret.
+    ``client.auth.token.revoke_accessor(accessor=...)``. Revokes the token
+    that the accessor points to, and every child token made under it (an
+    orphan token has no parent, so it is not a child and stays valid).
+    There is no bulk-revoke op by design. The accessor is a reference
+    handle, not the token secret.
     """
     accessor: str = str(params["accessor"]).strip()
 
@@ -162,12 +153,8 @@ async def vault_token_list_accessors(
     token secrets). An empty token store normalises to ``{"keys": []}``.
     """
     async with vault_client_for_target(operator, target) as client:
-        try:
-            payload = await to_thread_checked(client.auth.token.list_accessors)
-        except _hvac_invalid_path():
-            return {"keys": []}
-
-    return {"keys": _extract_keys(payload)}
+        keys = await list_or_empty(client.auth.token.list_accessors)
+    return {"keys": keys}
 
 
 async def vault_token_lookup_accessor(
@@ -200,8 +187,8 @@ async def vault_token_lookup_accessor(
 # --- spec table ------------------------------------------------------------
 
 TOKEN_WHEN_TO_USE: str = (
-    "Use to manage Vault TOKEN lifecycle: surgically revoke ONE token by its "
-    "accessor (vault.token.revoke_accessor -- requires approval), "
+    "Use to manage Vault TOKEN lifecycle: revoke a token and its child tokens "
+    "by its accessor (vault.token.revoke_accessor -- requires approval), "
     "list active token accessors (vault.token.list_accessors -- safe), "
     "and look up one token's TTL/policies/expiry by its accessor "
     "(vault.token.lookup_accessor -- safe). "
@@ -264,14 +251,16 @@ TOKEN_OP_SPECS: tuple[dict[str, Any], ...] = (
         "caller_address": False,
         "handler": vault_token_revoke_accessor,
         "group_key": "token",
-        "summary": "Revoke ONE token by its accessor (surgical; no bulk-revoke).",
+        "summary": "Revoke a token and its child tokens by accessor (no bulk-revoke).",
         "description": (
-            "Revokes exactly the one token an accessor references (POST "
-            "/v1/auth/token/revoke-accessor). Surgical, single-accessor -- "
-            "never a tree, never a bulk sweep. There is intentionally no "
-            "bulk-revoke op (never revoke broadly to recover from one "
-            "leak). safety_level=dangerous, requires_approval=True. The "
-            "accessor is a reference handle, not the token secret."
+            "Revokes the token that the accessor points to, and every child "
+            "token made under it (Vault POST /v1/auth/token/revoke-accessor). "
+            "An orphan token has no parent, so it is not a child and stays "
+            "valid. Every service that uses one of these tokens loses access "
+            "at once. There is intentionally no bulk-revoke op (never revoke "
+            "broadly to recover from one leak). safety_level=dangerous, "
+            "requires_approval=True. The accessor is a reference handle, not "
+            "the token secret."
         ),
         "parameter_schema": VAULT_TOKEN_REVOKE_ACCESSOR_PARAMETER_SCHEMA,
         "response_schema": VAULT_TOKEN_REVOKE_ACCESSOR_RESPONSE_SCHEMA,
@@ -349,3 +338,8 @@ TOKEN_OP_SPECS: tuple[dict[str, Any], ...] = (
 
 
 register_params_check("vault.token.create", check_token_create)
+
+# A revoked token cannot come back, and the op has no blast-radius preview
+# yet, so it registers below the rule table's ``destructive``. No standing
+# grant and no run approval covers it: a person approves each call.
+declare_per_call_approval(("vault.token.revoke_accessor",))

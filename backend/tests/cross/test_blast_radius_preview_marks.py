@@ -60,6 +60,7 @@ from meho_backplane.connectors.freeipa.connector import FreeipaConnector
 from meho_backplane.connectors.harbor.connector import HarborConnector
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
+from meho_backplane.connectors.linux.connector import LinuxSshConnector
 from meho_backplane.connectors.pfsense.connector import PfSenseConnector
 from meho_backplane.connectors.windows_dns.connector import WindowsDnsConnector
 from meho_backplane.db.engine import get_sessionmaker
@@ -75,6 +76,7 @@ from meho_backplane.operations._preview import (
 )
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 
 _TENANT_ID: Final[uuid.UUID] = uuid.UUID(int=7881)
 
@@ -221,7 +223,8 @@ async def _effect(
         connector_id=f"{descriptor.impl_id}-{descriptor.version}",
         agent_preview=False,
     )
-    return await asyncio.wait_for(build_proposed_effect(ctx), _BUILDER_TIME_LIMIT_S)
+    with bound_target_view(WHOLE_TENANT):
+        return await asyncio.wait_for(build_proposed_effect(ctx), _BUILDER_TIME_LIMIT_S)
 
 
 def _with_block_on_top(effect: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -259,7 +262,12 @@ def _fake_run_command(
 
 
 def _bind9(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
-    """``named-checkconf -p`` names the zone; ``cat`` gives a zonefile with the record."""
+    """``named-checkconf -p`` names the zone; only the sudo read gives the zonefile.
+
+    A plain ``cat`` as the sign-in user is refused, as on a server whose
+    zone files only root and the ``bind`` group can read. The delete reads
+    the file with sudo, so its preview must too.
+    """
     checkconf = 'zone "example.com" {\n\ttype master;\n\tfile "/etc/bind/db.example.com";\n};\n'
     host = str(params["fqdn"]).removesuffix(".example.com")
     zonefile = (
@@ -274,11 +282,18 @@ def _bind9(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector
     def answer(cmd: str) -> str:
         if cmd.startswith("named-checkconf"):
             return checkconf
-        if cmd.startswith("cat "):
-            return zonefile
         raise AssertionError(f"unexpected bind9 command {cmd!r}")
 
+    async def resolve_secret(_self: Any, _target: Any, _operator: Any = None) -> dict[str, str]:
+        return {"username": "dns-admin", "password": "made-up-sudo-value"}  # NOSONAR
+
+    async def remote_bash_with_sudo(_self: Any, _target: Any, script: str, **_kw: Any) -> Any:
+        assert "flock -s" in script, f"unexpected bind9 sudo script {script!r}"
+        return _proc(zonefile)
+
     _fake_run_command(monkeypatch, Bind9Connector, answer)
+    monkeypatch.setattr(Bind9Connector, "_resolve_secret", resolve_secret)
+    monkeypatch.setattr(Bind9Connector, "_remote_bash_with_sudo", remote_bash_with_sudo)
     return Bind9Connector()
 
 
@@ -320,9 +335,27 @@ def _pfsense(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connect
     return PfSenseConnector()
 
 
+def _linux_packages(monkeypatch: pytest.MonkeyPatch, _params: dict[str, Any]) -> Connector:
+    """The pending-updates read gives one security update of ``openssl`` on an apt host."""
+    answer = (
+        "===MEHO_PKG_MANAGER=apt===\n"
+        "===MEHO_PKG_SECTION=upgrades===\n"
+        "Listing...\n"
+        "openssl/jammy-updates,jammy-security 3.0.2-0ubuntu1.18 amd64 "
+        "[upgradable from: 3.0.2-0ubuntu1.15]\n"
+        "===MEHO_PKG_SECTION=installed===\n"
+        "ii \topenssl\t3.0.2-0ubuntu1.15\tamd64\n"
+        "===MEHO_PKG_SECTION=reboot===\n"
+        "no\n"
+    )
+    _fake_run_command(monkeypatch, LinuxSshConnector, lambda _cmd: answer)
+    return LinuxSshConnector()
+
+
 def _windns(monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]) -> Connector:
     """The PowerShell read of the record set answers with one value."""
-    answer = f'{{"rows": [{{"type": "{params["type"]}", "rdata": "192.0.2.40"}}], "total": 1}}'
+    row = f'{{"type": "{params["type"]}", "rdata": "192.0.2.40"}}'
+    answer = f'{{"ok": true, "rows": [{row}], "total": 1}}'
     _fake_run_command(monkeypatch, WindowsDnsConnector, lambda _cmd: answer)
     return WindowsDnsConnector()
 
@@ -652,6 +685,9 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "keycloak.group.delete": BuilderCase(_keycloak, _KC_TARGET, {"name": "old-group"}),
     "keycloak.realm.delete": BuilderCase(_keycloak, _KC_TARGET, {}),
     "keycloak.user.delete": BuilderCase(_keycloak, _KC_TARGET, {"username": "old-user"}),
+    "linux.packages.upgrade": BuilderCase(
+        _linux_packages, _target("linux"), {"packages": ["openssl"]}
+    ),
     "pfsense.alias.delete": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.alias.member.remove": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.filter.rule.delete": BuilderCase(
@@ -661,6 +697,15 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "pfsense.nat.delete": BuilderCase(_pfsense, _target("pfsense"), {"tracker": "1585165239"}),
     "pfsense.route.static.delete": BuilderCase(
         _pfsense, _target("pfsense"), {"network": "198.51.100.0/24"}
+    ),
+    # The two builders read the stored target, like ``targets.update``.
+    "targets.mark_high_risk": BuilderCase(
+        _no_connector, _target("example"), {"target_id": str(_STORED_TARGET_ID)}
+    ),
+    "targets.unmark_high_risk": BuilderCase(
+        _no_connector,
+        _target("example"),
+        {"target_id": str(_STORED_TARGET_ID), "reason": "the system is a plain test box"},
     ),
     "vault.kv.metadata.delete": BuilderCase(_no_connector, _target("vault"), {}),
     "windns.record.remove": BuilderCase(_windns, _target("windns"), {"type": "A"}),
@@ -689,6 +734,12 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
         {"manifest": "apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: web\n"},
     ),
     "k8s.cronjob.run": BuilderCase(_k8s_cronjob, _target("kubernetes"), {}),
+    # The schema example path and patch are not ones the op accepts.
+    "rke2.node.config.update": BuilderCase(
+        _no_connector,
+        _target("rke2"),
+        {"path": "/etc/rancher/rke2/config.yaml", "patch": {"debug": True}, "semantics": "merge"},
+    ),
     "secret.move": BuilderCase(
         _no_connector,
         _target("example"),
@@ -697,17 +748,16 @@ UNMARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "keycloak.user.credential.delete": BuilderCase(
         _keycloak, _KC_TARGET, {"username": "old-user", "credential_type": "otp"}
     ),
-    # The four policy ops have no built-in row while the policy switches are
-    # off, so they run with a stand-in row and these params.
+    # The four policy ops run with a stand-in row and these params.
     "policy.apply": BuilderCase(
         _no_connector,
         _target("example"),
         {"scope": "tenant", "file": "policy: v1\nclassifications: []\n"},
     ),
     "policy.classify": BuilderCase(
-        _setting_on("POLICY_CLASSIFICATION"),
+        _no_connector,
         _target("example"),
-        {"match": {"op": _OVERRIDDEN_OP}, "always_wait": True},
+        {"match": {"op": _OVERRIDDEN_OP}, "category": "network"},
     ),
     "policy.op_edit": BuilderCase(
         _no_connector,
@@ -784,6 +834,7 @@ async def test_the_marked_ops_are_the_destructive_ops_and_each_gives_the_block(
         f"missing {sorted(marked - set(MARKED_CASES))}, extra {sorted(set(MARKED_CASES) - marked)}"
     )
 
+    await _store_records()
     problems: dict[str, str] = {}
     for op_id in sorted(marked):
         descriptor = descriptors[op_id]

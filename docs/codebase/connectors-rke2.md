@@ -39,7 +39,9 @@ A later read op (#2854) reads config **content** rather than modes:
   credentials (`etcd-s3-access-key` / `etcd-s3-secret-key` /
   `etcd-s3-session-token`) become `***redacted***`, and `datastore-endpoint`
   keeps its host/port/db while masking only the `user:pass@` DSN userinfo. The
-  masked key **names** are surfaced in `redacted_keys`. The `path` is confined
+  masked key **names** are surfaced in `redacted_keys`. A key written with a
+  trailing `+` (`token+`, which RKE2 reads as the same flag and adds to its
+  value) is masked the same way and listed as it is written. The `path` is confined
   by `bound_read_config_path` to the server config's flat schema — `config.yaml`
   and its `config.yaml.d/*.yaml` drop-ins — so sibling files whose secrets live
   in nested keys the flat redaction set cannot mask (the admin kubeconfig
@@ -72,9 +74,38 @@ A later read op (#2854) reads config **content** rather than modes:
   message. It never quotes the parser's message or a line of the file, because
   the file can hold the join token. See [Redaction guarantee](#redaction-guarantee).
 
-All three `safety_level="safe"` / `requires_approval=false`. `rke2.about` and
-`rke2.posture.show` take no params; `rke2.node.config.get` takes one optional
-path-bounded `path`.
+`rke2.about` and `rke2.posture.show` are `safety_level="safe"` /
+`requires_approval=false` and take no params. `rke2.node.config.get` takes one
+optional path-bounded `path`, and is `safety_level="dangerous"` /
+`requires_approval=True`.
+
+**Why the config read waits for a person.** The handler hides the keys above
+by name. Every other key is returned as it is. The free lists of the file
+(`*-arg`, `*-extra-env`, `*-extra-mount`), `node-label`, `node-taint` and the
+other addresses (`etcd-s3-proxy`, `etcd-s3-endpoint`, `server`) can hold a
+secret that a person typed in, and no field name tells MEHO that. So the op
+declares the credential fact `credential="read"` (it gives `dangerous` in the
+rule table) and the class `credential_read` (`op_classes.py` of the
+connector), with no `declare_no_secret_value` mark. With the shipped policy a
+call waits for a person, unless a standing grant or a run approval that a
+person gave for this operation covers it: a person, an agent login with a
+grant and a service login with no cover wait (`model:waits_for_person`), a
+service login with a live, matching standing grant runs
+(`model:standing_grant_runs`), a service login whose run has a run approval
+for the operation runs (`model:run_approval_runs`), and an agent login with
+no grant is refused (`agent_no_grant`). The tests are in
+`tests/test_config_text_reads_who_runs_them.py`. The flight recorder stores
+no body for the call, and the broadcast and the approval request show no
+detail of it. For file modes and whether the join token exists, use
+`rke2.posture.show`: it runs at once.
+
+A large answer. For a credential read, a reduced answer keeps only the fields
+the op names. So the op names `path` and `error` (`result_scalars`) and
+`content` (`result_objects`): when the answer is reduced, `content` is stored
+whole with the rows, where `result_query` reads it, and `server`, `tls-san`,
+`node-taint`, `cni` and `datastore-endpoint` ride inline. A large
+answer is reduced when `redacted_keys` names a key. An answer with no hidden
+key comes back whole, with no result handle.
 
 T2 (#2429) adds the **first approval-gated write op** (in the
 `rke2-token-write` group):
@@ -111,13 +142,28 @@ T3 (#2430) adds two more **approval-gated node-write ops**
   re-checked against a module-level frozenset in the handler (fail-closed,
   the proxmox method-allowlist mold); no other unit and no arbitrary
   `systemctl` action.
-- `rke2.node.config.update` — a **backplane-owned key merge** of a bounded
-  `/etc/rancher/rke2/*.yaml` file. The handler reads + parses the current
-  YAML in-process, applies the operator's key-level `patch`
-  (`semantics: merge|replace`), validates it re-parses, and writes it back
-  atomically (temp under `/etc/rancher/rke2`, `chmod 0600` + `chown
-  root:root`, `mv`). No host-side `sed`/`yq`, no arbitrary-file-write
-  primitive. RKE2 config is inert until a restart, so this op does **not**
+- `rke2.node.config.update` — a **backplane-owned key merge** of the RKE2
+  server config: `/etc/rancher/rke2/config.yaml` or a `config.yaml.d/*.yaml`
+  drop-in, the same files `rke2.node.config.get` reads
+  (`bound_update_config_path`). The admin kubeconfig `rke2.yaml` (RKE2
+  writes it) and `registries.yaml` are refused before any SSH call. The
+  handler reads the current file the way `config.get` does
+  (`read_server_config`: links are resolved and checked, and a read that is
+  not known good stops the update), applies the operator's key-level `patch`
+  (`semantics: merge|replace`), checks the new text reads back the same
+  with `load_yaml_text` (so it never writes a file over 1 MiB or with an
+  alias that `config.get` would refuse), and writes it back
+  atomically (temp in the same folder, `chmod 0600` + `chown root:root`,
+  `mv`). The new body goes to the write script on **stdin**, never on the
+  command line, so the join token does not show in the node's process list.
+  The file is read with `load_yaml_text` (over 1 MiB, or with a YAML
+  anchor or alias, is refused) and a YAML error names only the line number.
+  Every failure raises, so the call ends as an error with an error audit
+  row; nothing is written. In an approved run the handler computes the key
+  changes again (`config_key_diff`) and refuses to write when they differ
+  from the `added_keys` / `changed_keys` / `removed_keys` on the approval
+  card, or when the card has none. No host-side `sed`/`yq`, no
+  arbitrary-file-write primitive. RKE2 config is inert until a restart, so this op does **not**
   restart — it returns `restart_required: true` and changed key **names**
   only (never a value; the config body carries `token:` join credentials).
 
@@ -562,8 +608,12 @@ log line.
   `token:` value), so the broadcast collapses to aggregate-only.
 - Approval-park previews: `_rke2_service_restart_preview` renders
   `{resource: systemd_unit, unit, action, node}`; `_rke2_config_update_preview`
-  renders `{resource: config_file, path, semantics, key_names}` — key names
-  only, never the file body or values.
+  renders `{resource: config_file, path, semantics, key_names}` and, on the
+  approval request, reads the current file to add `added_keys`,
+  `changed_keys` and `removed_keys` (a `replace` that drops `token` shows
+  it as removed) — key names only, never the file body or values. It
+  declines a path, `semantics` or `patch` the run would refuse; a failed
+  read raises, so the approver sees that the preview is missing.
 
 ## Known issues / follow-ups
 

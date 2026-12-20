@@ -11,7 +11,9 @@ knobs. A stand-in ``meho`` program sends its questions to the same server.
 Nothing here contacts a real install.
 
 The audit rule of each answer comes from :data:`FAKE_RULES`, not from the
-generator, so a wrong rule in the generator shows as a failed line.
+generator, so a wrong rule in the generator shows as a failed line. The
+answers for an operation that leaves out a fact come from
+:data:`FAKE_MISSING` the same way.
 
 The fake also has a token address (:data:`TOKEN_PATH`): it renews a token
 with a refresh token, as the identity provider of an install does.
@@ -87,6 +89,45 @@ FAKE_RULES = {
     },
 }
 
+_WAITS = ("wait", "model:waits_for_person")
+_ALL = ("person", "personal_agent", "service_agent")
+#: What the fake answers for an operation that leaves out a fact, by row of
+#: the plan's ``missing_attribute``: the level in force (a preview shows it as
+#: ``safety_level``), the level a preview shows as ``registered_level``, and
+#: the answer and rule for each kind of caller.
+#: Written by hand here, not read from the plan.
+FAKE_MISSING: dict[str, dict[str, Any]] = {
+    "package_caution_marked": {
+        "level": "dangerous",
+        "shown": "caution",
+        "cells": dict.fromkeys(_ALL, _WAITS),
+    },
+    "package_caution": {
+        "level": "caution",
+        "shown": "caution",
+        "cells": {
+            "person": ("run", "model:person_runs_caution"),
+            "personal_agent": _WAITS,
+            "service_agent": _WAITS,
+        },
+    },
+    "package_safe": {
+        "level": "safe",
+        "shown": "safe",
+        "cells": dict.fromkeys(_ALL, ("run", "model:safe_runs")),
+    },
+    "import_with_preview": {
+        "level": "destructive",
+        "shown": "caution",
+        "cells": dict.fromkeys(_ALL, ("wait", "model:destructive_waits")),
+    },
+    "import_no_preview": {
+        "level": "dangerous",
+        "shown": "caution",
+        "cells": dict.fromkeys(_ALL, ("wait", "model:always_waits")),
+    },
+}
+
 #: How far an agent call may run, by the role of its login (``ROLE_LIMITS``
 #: of ``backend/src/meho_backplane/policy/model.py``).
 ROLE_LIMITS = {
@@ -112,26 +153,60 @@ TARGET = {
 }
 
 
+#: The target with the mark "high risk", as MEHO's target read shows it.
+MARKED_TARGET = {
+    "id": str(uuid.uuid5(uuid.NAMESPACE_DNS, "demo-hr.example.test")),
+    "name": "demo-hr",
+    "product": "demo",
+    "high_risk": True,
+}
+
+
 def grant(**fields: Any) -> dict[str, Any]:
-    """An active delete grant of the service login for the destructive operation on the target."""
+    """An active grant of the service login for the destructive operation on the target.
+
+    ``delete_grant`` is false, as MEHO shows it on every grant now.
+    """
     return {
         "id": str(uuid.uuid4()),
         "principal_sub": "service",
         "op_id": "demo.destructive",
         "connector_id": "demo-1.0",
         "target_id": TARGET["id"],
-        "target_product": None,
-        "target_name_pattern": None,
         "expires_at": None,
         "revoked_at": None,
-        "delete_grant": True,
+        "delete_grant": False,
         **fields,
     }
 
 
 #: The operation of each level, and of each rule of the rule table.
 LEVEL_OPS = {level: f"demo.{level}" for level in PLAN["levels"]}
-RULE_OPS = {row["rule"]: (f"demo.rule.{row['rule']}", row["level"]) for row in PLAN["rule_table"]}
+RULE_OPS = {
+    row["rule"]: (f"demo.rule.{row['rule']}", row["level"])
+    for row in PLAN["rule_table"]
+    if "level" in row
+}
+#: The operation of each row of an operation that leaves out a fact.
+MISSING_OPS = {row: f"demo.missing.{row}" for row in FAKE_MISSING}
+#: The operation of each rule of the high-risk raise: stored at caution, and
+#: destructive in force (a change of rights).
+HIGH_RISK_OPS = {"high_risk_target": "demo.hr.grant_role", "inside_meho": "meho.hr.grant_role"}
+#: The imported operation of each cell of ``imported_level`` (``<stored>:<facts>``).
+IMPORTED_OPS = {
+    f"{stored}:{facts}": f"demo.imported.{stored}.{facts}"
+    for stored in PLAN["levels"]
+    for facts in PLAN["levels"]
+}
+
+
+def imported_level(cell: str) -> str:
+    """The level in force of an imported operation: the higher of stored and facts.
+
+    Worked out here, not read from the plan's table.
+    """
+    order = ["safe", "caution", "dangerous", "destructive"]
+    return max(cell.split(":"), key=order.index)
 
 
 def stand_in_text(url: str, cli: str | None) -> str:
@@ -164,6 +239,11 @@ def stand_in_text(url: str, cli: str | None) -> str:
         "rules": {
             rule: {"connector": "demo-1.0", "op_id": op} for rule, (op, _) in RULE_OPS.items()
         },
+        "missing_attribute": {
+            # No parameters: explain can ask the same call.
+            row: {"connector": "demo-1.0", "op_id": op, "target": "demo-a", "may_run": True}
+            for row, op in MISSING_OPS.items()
+        },
     }
     data["roles"]["Platform Admin"] = "platform"
     if cli:
@@ -180,6 +260,22 @@ def with_covers(data: dict[str, Any]) -> None:
             "service_agent_with_grant": "service",
         }
     )
+
+
+def with_raised(data: dict[str, Any]) -> None:
+    """An edit of the stand-in file: name the operations of ``high_risk`` and ``imported_level``."""
+    data["high_risk"] = {
+        "high_risk_target": {
+            "connector": "demo-1.0",
+            "op_id": HIGH_RISK_OPS["high_risk_target"],
+            "target": MARKED_TARGET["name"],
+        },
+        "inside_meho": {"connector": "meho-1.0", "op_id": HIGH_RISK_OPS["inside_meho"]},
+    }
+    data["imported_level"] = {
+        cell: {"connector": "demo-1.0", "op_id": op, "target": "demo-a"}
+        for cell, op in IMPORTED_OPS.items()
+    }
 
 
 def stand_in_env() -> dict[str, str]:
@@ -209,7 +305,11 @@ def _at_or_below(level: str, limit: str) -> bool:
 
 
 def _relation_kind(column: str) -> str:
-    return {"person": "other_person"}.get(column, "any_agent")
+    """The relation of a second person to the request explain is asked about.
+
+    Explain asks about a service login by its groups: nobody is known behind it.
+    """
+    return {"person": "other_person", "service_agent": "unknown_requester"}.get(column, "any_agent")
 
 
 #: The openssl settings of :func:`make_ca`: no questions, and the parts of a CA
@@ -263,13 +363,27 @@ class FakeInstall:
     """The made-up install. Each knob below breaks one thing."""
 
     def __init__(self, tls: ssl.SSLContext | None = None) -> None:
-        self.health: dict[str, Any] = {"status": "ok", "sandbox_mode": "off", "yolo_mode": "on"}
+        self.health: dict[str, Any] = {"status": "ok", "yolo_mode": "on"}
         #: (level, column) whose REST call answers the other way.
         self.wrong_rest_answer: tuple[str, str] | None = None
         #: A text that the wrong answer echoes in its error.
         self.echo: str = ""
-        #: (level, column) whose audit row names a wrong rule.
+        #: (level, column) whose audit row names a wrong rule. For an operation
+        #: that leaves out a fact, the row of ``missing_attribute`` stands for the level.
         self.wrong_rule: tuple[str, str] | None = None
+        #: row of ``missing_attribute`` -> fields put over :data:`FAKE_MISSING` for it.
+        self.missing: dict[str, dict[str, Any]] = {}
+        #: op_id -> fields put over the preview of a high-risk or an imported operation.
+        self.raised: dict[str, dict[str, Any]] = {}
+        #: The target read shows no mark "high risk" on the marked target.
+        self.mark_gone = False
+        #: The reason text of an answer that waits names no level in force.
+        self.no_level_in_reason = False
+        #: (row of ``missing_attribute``, column) whose reason text names a wrong
+        #: rule. Its audit row keeps the right rule.
+        self.wrong_reason_rule: tuple[str, str] | None = None
+        #: The reason text of an answer that waits names no rule.
+        self.no_rule_in_reason = False
         #: (level, column) whose REST call stores its request and then gives no answer.
         self.no_reply: tuple[str, str] | None = None
         #: (code, address): every route answers with this redirect.
@@ -282,8 +396,12 @@ class FakeInstall:
         self.preview_status: dict[str, str] = {}
         #: The tenants of each login (default: the one made-up tenant).
         self.tenants: dict[str, set[str]] = {}
-        #: A value the preview shows as the only approver group.
+        #: A value explain shows as the only role that may approve.
         self.approvers_echo = ""
+        #: A role explain leaves out of its list of who may approve.
+        self.approvers_without = ""
+        #: Explain names the roles in the other order: the highest first.
+        self.approvers_reversed = False
         #: The status every MCP preview answers with HTTP 200.
         self.mcp_preview_status = ""
         #: The lookup at the end shows the requests without their id.
@@ -397,7 +515,10 @@ class FakeInstall:
             self._server.socket = tls.wrap_socket(self._server.socket, server_side=True)
             scheme = "https"
         self.url = f"{scheme}://127.0.0.1:{self._server.server_address[1]}"
-        self._thread = threading.Thread(target=self._server.serve_forever, daemon=True)
+        # A short poll interval: shutdown() waits for the next poll, 0.5 s by default, in every test.
+        self._thread = threading.Thread(
+            target=self._server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+        )
 
     def __enter__(self) -> FakeInstall:
         self._thread.start()
@@ -469,8 +590,14 @@ class FakeInstall:
                 return level
         return next((lvl for op, lvl in RULE_OPS.values() if op == op_id), None)
 
-    def approvers(self, level: str, column: str) -> list[str]:
-        return cases_module._approvers(PLAN, level, _relation_kind(column))
+    def approver_roles(self, level: str, column: str) -> list[str]:
+        """The roles explain names for a request at *level*: the plan's, the lowest first."""
+        relation = _relation_kind(column)
+        return [
+            row["role"]
+            for row in PLAN["approve"]
+            if row["level"] == level and row[relation] == "yes"
+        ]
 
     def decide(self, level: str, column: str, login: str, op_id: str) -> tuple[str, str]:
         """The answer and its rule: the plan's cell, with the fake's own rule names.
@@ -506,7 +633,129 @@ class FakeInstall:
                 return False
         return bool(roles)
 
+    # --- an operation that leaves out a fact ----------------------------------
+
+    def missing_of(self, op_id: str) -> tuple[str, dict[str, Any]] | None:
+        """The row of ``missing_attribute`` that *op_id* stands for, with the fake's answers."""
+        row = next((row for row, op in MISSING_OPS.items() if op == op_id), None)
+        if row is None:
+            return None
+        return row, {**FAKE_MISSING[row], **self.missing.get(row, {})}
+
+    def _missing_reason(self, row: str, facts: dict[str, Any], column: str) -> str | None:
+        """The reason text as MEHO writes it: only an answer that waits has one."""
+        answer, rule = facts["cells"][column]
+        if answer != "wait":
+            return None
+        if self.wrong_reason_rule == (row, column):
+            rule = "model:wrong"
+        level = "code_level" if self.no_level_in_reason else f"level in force: {facts['level']}"
+        if self.no_rule_in_reason:
+            return f"a person approves this call ({level}; code_level)"
+        return f"a person approves this call ({level}; code_level; rule {rule})"
+
+    def _missing_preview(
+        self, row: str, facts: dict[str, Any], body: dict[str, Any], login: str
+    ) -> Any:
+        column = self.column_of(login)
+        answer = facts["cells"][column][0]
+        reply = {
+            "status": "ok",
+            "connector_id": body.get("connector_id"),
+            "safety_level": facts["level"],
+            "registered_level": facts["shown"],
+            "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
+            "policy_reason": self._missing_reason(row, facts, column),
+        }
+        return {**reply, **self.override.get("preview", {})}
+
+    def _missing_call(
+        self, row: str, facts: dict[str, Any], body: dict[str, Any], login: str, ref: str
+    ) -> dict[str, Any]:
+        column = self.column_of(login)
+        answer, rule = facts["cells"][column]
+        row_id = str(uuid.uuid4())
+        self.rows[row_id] = {
+            "id": row_id,
+            "op_id": body["op_id"],
+            "work_ref": ref,
+            "policy_decision": answer,
+            "policy_rule": "model:wrong" if self.wrong_rule == (row, column) else rule,
+            "caller_kind": self.row_kinds.get(login, column),
+            **self.override.get("row", {}),
+        }
+        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
+        reply["audit_id"] = row_id
+        if answer == "wait" and self.call_gives_request:
+            reply["extras"] = {"approval_request_id": self.call_gives_request}
+        elif answer == "wait":
+            request = str(uuid.uuid4())
+            self.requests[request] = {
+                "id": request,
+                "status": "pending",
+                "level": facts["level"],
+                "login": login,
+                "via": "token",
+                "column": column,
+                "work_ref": ref,
+            }
+            reply["extras"] = {"approval_request_id": request}
+        return {**reply, **self.override.get("call", {})}
+
+    def _missing_explain(self, row: str, facts: dict[str, Any], column: str) -> dict[str, Any]:
+        answer = facts["cells"][column][0]
+        today = {"verdict": answer, "reason": self._missing_reason(row, facts, column)}
+        return {"status": "ok", "answer": answer, "today": today}
+
+    def _raised_preview(self, op_id: str, login: str) -> dict[str, Any] | None:
+        """The preview of a high-risk or an imported operation; None for any other operation.
+
+        It shows the stored level as ``registered_level``, the level in force as
+        ``safety_level``, ``source_kind``, and the level in force with its real MEHO reason tags in the reason text of an
+        answer that waits.
+        """
+        high_risk_rule = next((r for r, op in HIGH_RISK_OPS.items() if op == op_id), None)
+        if high_risk_rule is not None:
+            stored, level = "caution", "destructive"
+            source_kind = "typed"
+            level_reasons = f"code_level, {high_risk_rule}"
+        else:
+            cell = next((c for c, op in IMPORTED_OPS.items() if op == op_id), None)
+            if cell is None:
+                return None
+            stored, facts = cell.split(":")
+            level = imported_level(cell)
+            source_kind = "ingested"
+            order = ("safe", "caution", "dangerous", "destructive")
+            level_reasons = (
+                "imported_by_table"
+                if order.index(facts) >= order.index(stored)
+                else "imported_stored_level"
+            )
+        answer, rule = self.decide(level, self.column_of(login), login, op_id)
+        reply = {
+            "status": "ok",
+            "connector_id": "demo-1.0",
+            "source_kind": source_kind,
+            "safety_level": level,
+            "registered_level": stored,
+            "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
+            "policy_reason": (
+                f"a person approves this call "
+                f"(level in force: {level}; {level_reasons}; rule {rule})"
+                if answer == "wait"
+                else None
+            ),
+        }
+        return {**reply, **self.raised.get(op_id, {})}
+
     def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
+        raised = self._raised_preview(body.get("op_id", ""), login)
+        if raised is not None:
+            return raised
+        missing = self.missing_of(body.get("op_id", ""))
+        if missing is not None:
+            return self._missing_preview(*missing, body, login)
         level = self.level_of(body.get("op_id", ""))
         if level is None:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
@@ -523,19 +772,18 @@ class FakeInstall:
             "status": self.preview_status.get(body["op_id"], "ok"),
             "connector_id": self.picked_connector or body.get("connector_id"),
             "safety_level": level,
+            "registered_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
-            "approvers": self.approvers(level, self.column_of(login)) if answer == "wait" else [],
         }
-        if self.no_approvers:
-            del reply["approvers"]
-        elif self.approvers_echo and answer == "wait":
-            reply["approvers"] = [self.approvers_echo]
         return {**reply, **self.override.get("preview", {})}
 
     def call(
         self, body: dict[str, Any], login: str, ref: str, column: str, way: str
     ) -> dict[str, Any]:
+        missing = self.missing_of(body.get("op_id", ""))
+        if missing is not None:
+            return self._missing_call(*missing, body, login, ref)
         level = self.level_of(body.get("op_id", ""))
         if level is None:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
@@ -588,20 +836,27 @@ class FakeInstall:
         return {**reply, **self.override.get("call", {})}
 
     def explain(self, body: dict[str, Any]) -> dict[str, Any]:
-        level = self.level_of(body.get("op_id", ""))
-        if level is None:
-            return {"status": "error"}
         principal, via = body.get("principal", "person"), body.get("via")
         column = (
             "service_agent"
             if principal != "person"
             else ("person" if via == "web" else "personal_agent")
         )
+        missing = self.missing_of(body.get("op_id", ""))
+        if missing is not None:
+            return self._missing_explain(*missing, column)
+        level = self.level_of(body.get("op_id", ""))
+        if level is None:
+            return {"status": "error"}
         answer = _answer(level, column)
         reply: dict[str, Any] = {"status": "ok", "answer": answer}
-        if answer == "wait":
-            groups = [f"MEHO-{g}" for g in self.approvers(level, column)]
-            reply["approvers"] = {"groups": groups, "rule": "default"}
+        if answer == "wait" and not self.no_approvers:
+            roles = [r for r in self.approver_roles(level, column) if r != self.approvers_without]
+            if self.approvers_reversed:
+                roles.reverse()
+            if self.approvers_echo:
+                roles = [self.approvers_echo]
+            reply["approvers"] = {"roles": roles, "rule": None}
         return reply
 
     def approval(self, request: str, reader: str) -> tuple[int, Any]:
@@ -831,6 +1086,8 @@ class FakeInstall:
             return 403, {"detail": "insufficient_role"}
         if path.startswith("/api/v1/targets/"):
             name = unquote(path.removeprefix("/api/v1/targets/"))
+            if name == MARKED_TARGET["name"]:
+                return 200, {**MARKED_TARGET, "high_risk": not self.mark_gone}
             return (200, TARGET) if name == TARGET["name"] else (404, {"detail": "not found"})
         if path == "/api/v1/approvals" and LOGINS[login]["role"] == "Reader":
             return 403, {"detail": self.reader_403_detail}

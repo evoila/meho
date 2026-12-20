@@ -18,7 +18,7 @@ Route inventory::
     GET   /ui/connectors/registry/{connector_id}/review/ungrouped
     POST  /ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes
     POST  /ui/connectors/registry/{connector_id}/review/confirm-groups
-    PATCH /ui/connectors/registry/{connector_id}/operations/{op_id:path}
+    PATCH /ui/connectors/registry/{connector_id}/review/operation
 
 The two ``GET`` reads are **operator-level** via
 :func:`~meho_backplane.ui.routes.connectors.operator.resolve_role_probe`
@@ -33,16 +33,17 @@ Route-ordering contract (first-match-wins)
 ------------------------------------------
 
 ``connector_id`` (``<impl_id>-<version>``) and ``group_key`` (snake_case,
-max 64) are slash-free, so they use plain string path params -- NOT the
-``:path`` converter. ``op_id`` is the natural key ``f"{method}:{path}"``
-(e.g. ``GET:/repos/{owner}/{repo}/issues``) which CONTAINS slashes, so the per-op
-PATCH route uses ``{op_id:path}`` -- the only param here that needs it --
-so the key round-trips intact without URL-encoding breakage.
+max 64) are slash-free, so they use plain string path params. No route
+takes an op id in its path: the per-op PATCH reads it from the required
+form field ``op_id`` of the row, so an op id with a ``./``, a ``//`` or a
+``%2F`` in it reaches the server as the row has it. The audit row of the
+request names the connector and the op id
+(:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 The umbrella :func:`~meho_backplane.ui.routes.connectors.build_router`
 includes this router **before** the ``GET /ui/connectors/{name}`` detail
 catch-all (so the literal ``registry`` segment is never captured as a
-target ``name``). The ``.../review`` and ``.../operations/...`` routes
+target ``name``). The ``.../review`` and ``.../review/operation`` routes
 carry literal segments after ``{connector_id}``, so they are unambiguous
 against the registry-actions router's ``.../{connector_id}/enable`` etc.
 siblings -- but ``review`` is registered alongside them under the same
@@ -51,8 +52,6 @@ keeps the whole family ahead of the bare detail route.
 """
 
 from __future__ import annotations
-
-from functools import partial
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -81,7 +80,7 @@ from meho_backplane.ui.routes.connectors.review_drawer import (
     CONNECTOR_ID_MAX,
     GROUP_KEY_MAX,
     _require_operator_role,
-    _require_review_role,
+    name_op_in_audit_row,
     render_group_body,
     render_review_drawer,
     submit_op_edit,
@@ -150,7 +149,9 @@ async def _group_body_handler(
 async def _edit_handler(
     request: Request,
     connector_id: str,
-    op_id: str,
+    # The op id of the row, as a form field: never a part of the path. It
+    # is required: a request without it names no operation and gets 422.
+    op_id: str = Form(min_length=1),
     # ``Form(default=None)`` (not ``Form(...)``) so an omitted field flows
     # to the handler as "no edit to this field" rather than tripping
     # FastAPI's own raw-body 422 -- the review drawer owns the per-field
@@ -171,7 +172,7 @@ async def _edit_handler(
     operator: Operator = _require_admin_dep,
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
-    """``PATCH .../{connector_id}/operations/{op_id:path}`` -- one per-op edit."""
+    """``PATCH .../{connector_id}/review/operation`` -- one per-op edit."""
     # FastAPI hands an EMPTY form value (``requires_approval=``) to the
     # handler as ``None``, the same as an omitted field. The raw form
     # (already parsed and cached by Starlette) tells the two apart, so an
@@ -216,13 +217,12 @@ async def _confirm_handler(
     operator = await _resolve_operator(session_ctx)
     if not 0 < len(connector_id) <= CONNECTOR_ID_MAX or not 0 < len(group_key) <= GROUP_KEY_MAX:
         raise HTTPException(status_code=404, detail="group not found")
-    _require_review_role(operator, None)
+    _require_operator_role(operator)
     panel = await submit_confirm(
         request,
         connector_id=connector_id,
         group_key=group_key,
         operator=operator,
-        require_read_role=partial(_require_operator_role, operator),
         prefer=prefer,
     )
     if panel is not None:
@@ -241,11 +241,11 @@ async def _confirm_handler(
 
 
 def _can_confirm(operator: Operator) -> bool:
-    """Show the tick boxes to an Admin of the tenant or a platform admin.
+    """Show the tick boxes to an Admin of the tenant; a platform admin counts as one.
 
     The service checks the role against the group's scope on the click.
     """
-    return operator.tenant_role is TenantRole.TENANT_ADMIN or operator.platform_admin
+    return operator.effective_tenant_role is TenantRole.TENANT_ADMIN
 
 
 async def _waiting_groups_handler(
@@ -335,9 +335,8 @@ def build_review_router() -> APIRouter:
     Factory function (not a module-level constant) so a test app can build
     parallel routers without shared route state -- the list / detail /
     corpus / registry router convention. The two reads gate on
-    ``operator`` (soft-hide); the PATCH gates on ``tenant_admin``. The
-    ``{op_id:path}`` converter on the PATCH route is load-bearing: it lets
-    the slash-containing natural key round-trip. The include order in
+    ``operator`` (soft-hide); the PATCH gates on ``tenant_admin`` and
+    reads the op id from the form. The include order in
     :func:`~meho_backplane.ui.routes.connectors.build_router` registers
     this router before the ``GET /ui/connectors/{name}`` detail catch-all
     (first-match-wins) so the literal ``registry`` segment is never
@@ -387,10 +386,11 @@ def build_review_router() -> APIRouter:
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/registry/{connector_id}/operations/{op_id:path}",
+        "/ui/connectors/registry/{connector_id}/review/operation",
         _edit_handler,
         methods=["PATCH"],
         name="ui_connectors_registry_op_edit",
         response_class=HTMLResponse,
+        dependencies=[Depends(name_op_in_audit_row)],
     )
     return router

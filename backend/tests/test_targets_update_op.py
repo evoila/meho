@@ -57,6 +57,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE, role_floor_for
 from meho_backplane.settings import get_settings
+from tests._agent_grants import give_read_everything
 from tests._people_behind_helpers import give_known_person
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -81,6 +82,12 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
     clear_jwks_cache()
     reset_dispatcher_caches()
+
+
+@pytest.fixture(autouse=True)
+async def _agents_have_a_grant(_settings_env: None) -> None:
+    """The agents of these tests have a grant: an agent with no grant is refused."""
+    await give_read_everything(_TENANT_ID, "agent:a")
 
 
 @pytest_asyncio.fixture(autouse=True)
@@ -389,7 +396,7 @@ async def test_a_person_below_tenant_admin_is_denied_through_call_operation(
 
     assert call["status"] == "denied", call
     # A Reader who asks for a change is refused first, with the plain sentence.
-    expected = "tenant_admin" if role is TenantRole.OPERATOR else READER_CHANGE_SENTENCE
+    expected = "needs the Admin role" if role is TenantRole.OPERATOR else READER_CHANGE_SENTENCE
     assert expected in str(call.get("error"))
     assert (await _row(row.id)).secret_ref == _OLD_REF
     assert await _approval_rows() == []
@@ -405,7 +412,7 @@ async def test_the_preview_says_deny_for_an_operator() -> None:
     )
 
     assert preview["policy_verdict"] == "deny", preview
-    assert "tenant_admin" in str(preview["policy_reason"])
+    assert "needs the Admin role" in str(preview["policy_reason"])
     assert (await _row(row.id)).secret_ref == _OLD_REF
 
 

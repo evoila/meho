@@ -63,6 +63,7 @@ from sqlalchemy.exc import IntegrityError
 
 from meho_backplane.agents.grant_sets import (
     StartingGrants,
+    refuse_rows_without_touch,
     require_pick,
     resolve_scopes,
     write_starting_grants,
@@ -147,8 +148,7 @@ class AgentPrincipalCreate(BaseModel):
 
     name: str = Field(max_length=NAME_MAX_LENGTH)
     owner_sub: str | None = None
-    #: The agent's first grants (#6191). Required while
-    #: ``AGENT_GRANT_REQUIRED`` is not ``off``.
+    #: The agent's first grants (#6191). Required.
     starting_grants: StartingGrants | None = None
 
 
@@ -202,8 +202,8 @@ class AgentPrincipalService:
         AgentPrincipalExistsError
             Duplicate ``(tenant_id, name)`` (DB unique-index or Keycloak 409).
         StartingGrantsError
-            No starting grant pick while the switch is not ``off``, or a
-            target name that does not resolve (a ``ValueError``).
+            No starting grant pick, or a target name that does not
+            resolve (a ``ValueError``).
         KeycloakAdminNotConfiguredError / KeycloakAdminError
             Keycloak admin unconfigured / any Admin API failure.
         SchedulerVaultBrokerError
@@ -218,6 +218,7 @@ class AgentPrincipalService:
                 "underscore, dot)"
             )
         require_pick(payload.starting_grants)
+        refuse_rows_without_touch(payload.starting_grants)
         async with get_sessionmaker()() as session:
             grant_scopes = await resolve_scopes(session, tenant_id, payload.starting_grants)
         owner = payload.owner_sub or created_by_sub

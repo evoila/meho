@@ -5,8 +5,7 @@
 
 A synthetic connector package, like ``targets``: no vendor system backs
 it, and the wire connector id is ``policy-registry-1.x``. Importing it
-queues the registrar of ``policy.classify`` (which registers the
-operation only while the ``POLICY_CLASSIFICATION`` switch is on), records
+queues the registrar of ``policy.classify``, records
 that a person needs the ``tenant_admin`` role for it, marks every request
 of it as a change of rights, and marks it for approval on each call (no
 standing grant and no run approval covers it). Only a person asks for it,
@@ -24,8 +23,7 @@ the tenants whose stored policy the file affects. Only a platform admin
 reads those parts
 (:mod:`meho_backplane.connectors.policy.apply_card_readers`).
 
-With the ``CUSTOM_POLICY`` switch on, ``policy.op_edit`` and
-``policy.op_remove_override`` change the risk level or approval of one
+``policy.op_edit`` and ``policy.op_remove_override`` change the risk level or approval of one
 operation (:mod:`meho_backplane.connectors.policy.op_edit`). They follow
 the same rules as ``policy.classify``. Only a platform admin approves one
 that ends approval or changes the whole install.
@@ -36,6 +34,7 @@ from meho_backplane.connectors.policy.apply import (
     POLICY_APPLY_OP_ID,
     build_policy_apply_preview,
     import_refusal,
+    import_refusal_with,
     install_import_approver_refusal,
     policy_apply_requester_refusal,
     record_policy_apply_requester,
@@ -72,15 +71,14 @@ from meho_backplane.operations._preview import (
 )
 from meho_backplane.operations.grant_approval import (
     register_nobody_approves,
+    register_nobody_approves_on_policy,
     register_platform_admin_approves,
     register_rights_change_op,
 )
-from meho_backplane.operations.op_policy import register_policy_repair_op
 from meho_backplane.operations.platform_admin_card import (
     register_card_view,
     register_platform_admin_card_filter,
 )
-from meho_backplane.operations.rights_change_console import register_no_login_realm_op
 from meho_backplane.operations.role_floors import register_requester_check, register_role_floor
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
@@ -89,7 +87,6 @@ register_typed_op_registrar(register_policy_classify_preview_operation)
 register_role_floor(POLICY_CLASSIFY_OP_ID, TenantRole.TENANT_ADMIN)
 register_role_floor(POLICY_CLASSIFY_PREVIEW_OP_ID, TenantRole.TENANT_ADMIN)
 register_rights_change_op(POLICY_CLASSIFY_OP_ID)
-register_no_login_realm_op(POLICY_CLASSIFY_OP_ID)
 declare_per_call_approval([POLICY_CLASSIFY_OP_ID])
 register_requester_check(POLICY_CLASSIFY_OP_ID, policy_classify_requester_refusal)
 register_preview_builder(POLICY_CLASSIFY_OP_ID, build_policy_classify_preview)
@@ -98,16 +95,15 @@ register_permission_preflight(POLICY_CLASSIFY_OP_ID, record_policy_apply_request
 register_typed_op_registrar(register_policy_apply_operation)
 register_role_floor(POLICY_APPLY_OP_ID, TenantRole.TENANT_ADMIN)
 register_rights_change_op(POLICY_APPLY_OP_ID)
-register_no_login_realm_op(POLICY_APPLY_OP_ID)
 declare_per_call_approval([POLICY_APPLY_OP_ID])
 register_requester_check(POLICY_APPLY_OP_ID, policy_apply_requester_refusal)
 register_platform_admin_approves(POLICY_APPLY_OP_ID, install_import_approver_refusal)
 register_nobody_approves(POLICY_APPLY_OP_ID, import_refusal)
+register_nobody_approves_on_policy(POLICY_APPLY_OP_ID, import_refusal_with)
 register_preview_builder(POLICY_APPLY_OP_ID, build_policy_apply_preview)
 register_card_view(POLICY_APPLY_OP_ID, policy_card_as_read)
 register_permission_preflight(POLICY_APPLY_OP_ID, record_policy_apply_requester)
 register_platform_admin_card_filter(POLICY_APPLY_OP_ID, card_without_tenant_parts)
-register_policy_repair_op("policy-registry", POLICY_APPLY_OP_ID)
 
 register_typed_op_registrar(register_policy_op_edit_operations)
 for _op_id, _card, _park_check in (
@@ -116,7 +112,6 @@ for _op_id, _card, _park_check in (
 ):
     register_role_floor(_op_id, TenantRole.TENANT_ADMIN)
     register_rights_change_op(_op_id)
-    register_no_login_realm_op(_op_id)
     declare_per_call_approval([_op_id])
     register_requester_check(_op_id, op_edit_requester_refusal)
     register_preview_builder(_op_id, _card)

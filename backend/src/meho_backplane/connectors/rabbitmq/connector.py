@@ -47,7 +47,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final
 from urllib.parse import quote
 
 import httpx
@@ -59,6 +59,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -66,6 +67,7 @@ from meho_backplane.connectors._shared.system_operator import (
 )
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.rabbitmq.auth_error import rabbitmq_auth_error
 from meho_backplane.connectors.rabbitmq.ops import (
     RABBITMQ_OPS,
     RABBITMQ_WHEN_TO_USE_BY_GROUP,
@@ -84,11 +86,11 @@ from meho_backplane.connectors.schemas import (
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
-__all__ = ["RabbitMqConnector", "RabbitMqMethodNotAllowedError"]
+__all__ = ["RabbitMqConnector", "RabbitMqMethodNotAllowedError", "RabbitMqVhostRefusedError"]
 
 _log = structlog.get_logger(__name__)
 
-#: The two verbs the read-only connector permits on the wire.
+#: The two verbs the connector permits on the wire: GET and HEAD only.
 _READ_METHODS: frozenset[str] = frozenset({"GET", "HEAD"})
 
 _OVERVIEW_PATH = "/api/overview"
@@ -97,11 +99,11 @@ _PROBE_METHOD = f"GET {_OVERVIEW_PATH} + {_NODES_PATH}"
 
 
 class RabbitMqMethodNotAllowedError(ValueError):
-    """A non-GET/HEAD verb was requested against the read-only connector.
+    """A verb other than GET or HEAD was requested against the connector.
 
-    Raised by :func:`_assert_read_method` **before** any wire call so a
-    mutating request is refused inside the process — the code-level arm of
-    the read-only guarantee. Subclasses :exc:`ValueError` so the
+    Raised by :func:`_assert_read_method` **before** any wire call so such
+    a request is refused inside the process — the code-level arm of the
+    "GET and HEAD only" rule. Subclasses :exc:`ValueError` so the
     dispatcher's ``connector_error`` branch records it cleanly.
     """
 
@@ -118,6 +120,38 @@ def _assert_read_method(method: str) -> str:
             f"RabbitMqConnector permits only {sorted(_READ_METHODS)}; got {method!r}"
         )
     return normalized
+
+
+class RabbitMqVhostRefusedError(ValueError):
+    """A ``vhost`` that could climb out of the scoped path was given to a vhost-scoped read.
+
+    Refused: a ``/``-separated part that is ``.`` or ``..``, a backslash, a
+    control character, or an encoded dot or slash (``%2e``, ``%2f``). Percent-
+    encoding keeps dots, so ``..`` alone would become a dot segment
+    (``/api/queues/..`` is ``/api``); the rest could turn into one at a proxy
+    that decodes or rewrites the path. Raised before any wire call.
+    """
+
+
+#: Encoded dot and slash, compared in lower case.
+_ENCODED_PATH_TOKENS: Final = ("%2e", "%2f")
+
+
+def _vhost_segment(vhost: object) -> str:
+    """Return *vhost* percent-encoded as one path segment, or refuse a traversal shape."""
+    text = str(vhost)
+    reason: str | None = None
+    if any(part in (".", "..") for part in text.split("/")):
+        reason = "it has a . or .. part"
+    elif "\\" in text:
+        reason = "it has a backslash"
+    elif any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in text):
+        reason = "it has a control character"
+    elif any(token in text.lower() for token in _ENCODED_PATH_TOKENS):
+        reason = "it has an encoded dot or slash"
+    if reason is not None:
+        raise RabbitMqVhostRefusedError(f"vhost {text!r} is refused: {reason}")
+    return quote(text, safe="")
 
 
 def _basic_auth_header(username: str, password: str) -> str:
@@ -166,7 +200,7 @@ def _summarise_nodes(nodes: Any) -> list[dict[str, Any]]:
 
 
 class RabbitMqConnector(HttpConnector):
-    """RabbitMQ Management HTTP API connector — read-only, HTTP Basic auth.
+    """RabbitMQ Management HTTP API connector — GET and HEAD only, HTTP Basic auth.
 
     Registry v2 triple ``("rabbitmq", "3.x", "rabbitmq-management")``. The
     per-target ``username`` / ``password`` pair is cached in
@@ -285,6 +319,22 @@ class RabbitMqConnector(HttpConnector):
 
     # Read primitives (GET/HEAD only)
 
+    async def _get_json(
+        self,
+        target: RabbitMqTargetLike,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        """The base ``GET``, with a 401 told apart by RabbitMQ's reason."""
+        try:
+            return await super()._get_json(target, path, operator=operator, params=params)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise rabbitmq_auth_error(exc, target=target) from exc
+            raise
+
     async def _read(
         self,
         target: RabbitMqTargetLike,
@@ -314,7 +364,7 @@ class RabbitMqConnector(HttpConnector):
     ) -> Any:
         """GET *base_path*, appending a percent-encoded ``/{vhost}`` when supplied."""
         vhost = params.get("vhost")
-        path = base_path if not vhost else f"{base_path}/{quote(str(vhost), safe='')}"
+        path = base_path if not vhost else f"{base_path}/{_vhost_segment(vhost)}"
         return await self._read(target, path, operator=operator, redact=redact)
 
     async def _head(
@@ -338,7 +388,12 @@ class RabbitMqConnector(HttpConnector):
             headers=headers,
             extensions=self._request_extensions(target),
         )
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if resp.status_code == 401:
+                raise rabbitmq_auth_error(exc, target=target) from exc
+            raise
         return {"status_code": resp.status_code, "headers": dict(resp.headers)}
 
     # Fingerprint / probe
@@ -605,35 +660,11 @@ class RabbitMqConnector(HttpConnector):
         op_id: str,
         params: dict[str, Any],
     ) -> OperationResult:
-        """Legacy shim — delegates to the G0.6 dispatcher.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        Mirrors :meth:`HarborConnector.execute`. Post-G0.6 callers
-        (``/api/v1/operations/call``, MCP ``call_operation``) construct a
-        real :class:`Operator` and call
-        :func:`meho_backplane.operations.dispatch` directly.
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = Operator(
-            sub="system:rabbitmq-management-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        connector_id = f"{self.impl_id}-{self.version}"
-        return await dispatch(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        return await dispatch_as_shim(self, target, op_id, params)
 
     async def invalidate_credentials(self, target: RabbitMqTargetLike) -> None:
         """Duck-typed credential-eviction hook for the dispatch path (#2396).

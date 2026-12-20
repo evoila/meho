@@ -54,13 +54,13 @@ __all__ = [
     "DECLARABLE_OP_CLASSES",
     "GENERIC_OP_METHODS",
     "SECRET_REQUEST_OP_CLASSES",
-    "UNREADABLE_DELETE_REASON",
     "call_always_waits",
+    "card_reads_no_secret_ref",
     "connector_op_class_marks",
+    "declare_card_reads_no_secret_ref",
     "declare_credential_capable",
     "declare_credential_capable_match",
     "declare_credential_check",
-    "declare_delete_check",
     "declare_hidden_stored_map_values",
     "declare_hidden_stored_param",
     "declare_no_secret_value",
@@ -68,12 +68,13 @@ __all__ = [
     "declare_per_call_approval",
     "declare_root_shell",
     "declare_safe_writes",
-    "declare_sandbox_delete_grant",
+    "declare_secret_ref_params",
     "declare_wait_when_set",
     "declared_connector_op_class",
     "declared_op_class",
     "declared_op_ids",
     "generic_op_key",
+    "has_param_rule",
     "hidden_stored_map_values",
     "hidden_stored_param",
     "hidden_stored_param_refusal",
@@ -82,10 +83,11 @@ __all__ = [
     "is_root_shell",
     "is_safe_write",
     "needs_per_call_approval",
-    "params_delete_reason",
     "params_make_credential_call",
     "returns_no_secret_value",
-    "sandbox_delete_grant_allowed",
+    "secret_ref_params",
+    "sets_one_of",
+    "sets_secret_ref",
     "unscoped_generic_marks",
     "waits_when_set",
 ]
@@ -149,11 +151,11 @@ _ROOT_SHELL: set[str] = set()
 _PER_CALL_APPROVAL: set[str] = set()
 _NO_SECRET_VALUE: set[str] = set()
 _WAIT_WHEN_SET: dict[str, frozenset[str]] = {}
+_SECRET_REF_PARAMS: dict[str, frozenset[str]] = {}
+_CARD_READS_NO_SECRET_REF: set[str] = set()
 _CREDENTIAL_CAPABLE: set[str] = set()
 _CREDENTIAL_CAPABLE_MATCHES: list[Callable[[str], bool]] = []
-_SANDBOX_DELETE_GRANT: set[str] = set()
 _CREDENTIAL_CHECKS: dict[str, Callable[[Mapping[str, Any]], bool]] = {}
-_DELETE_CHECKS: dict[str, Callable[[Mapping[str, Any]], str | None]] = {}
 #: ``op_id`` -> (param name, check, refusal text or ``None``).
 _HIDDEN_STORED_PARAMS: dict[str, tuple[str, Callable[[Mapping[str, Any]], bool], str | None]] = {}
 _HIDDEN_STORED_MAP_VALUES: dict[str, str] = {}
@@ -439,12 +441,60 @@ def declare_wait_when_set(op_id: str, param_names: Iterable[str]) -> None:
     _WAIT_WHEN_SET[op_id] = _WAIT_WHEN_SET.get(op_id, frozenset()) | frozenset(param_names)
 
 
+def sets_one_of(params: object, names: Iterable[str]) -> bool:
+    """True when *params* set one of *names* to a value that is not null, ``{}`` or ``[]``.
+
+    Params that are not a map set nothing.
+    """
+    if not isinstance(params, Mapping):
+        return False
+    return any(params.get(name) is not None and params.get(name) not in ({}, []) for name in names)
+
+
 def waits_when_set(op_id: str, params: Mapping[str, Any]) -> bool:
     """Return ``True`` when *params* set a param marked with :func:`declare_wait_when_set`."""
-    return any(
-        params.get(name) is not None and params.get(name) not in ({}, [])
-        for name in _WAIT_WHEN_SET.get(op_id, ())
-    )
+    return sets_one_of(params, _WAIT_WHEN_SET.get(op_id, ()))
+
+
+def declare_secret_ref_params(op_id: str, param_names: Iterable[str]) -> None:
+    """Mark params of *op_id* that name a secret in Vault for MEHO to read.
+
+    The params also get the rule of :func:`declare_wait_when_set`: a call
+    that sets one waits for a person, and no standing grant and no run
+    approval covers it. On top, the approval card of such a call runs no
+    preview, check or warning of the connector, so MEHO reads the named
+    secret only in the call a person approved. Safe to call twice; the
+    names add up.
+    """
+    names = frozenset(param_names)
+    _SECRET_REF_PARAMS[op_id] = _SECRET_REF_PARAMS.get(op_id, frozenset()) | names
+    declare_wait_when_set(op_id, names)
+
+
+def sets_secret_ref(op_id: str, params: Mapping[str, Any]) -> bool:
+    """Return ``True`` when *params* set a param marked with :func:`declare_secret_ref_params`."""
+    return sets_one_of(params, _SECRET_REF_PARAMS.get(op_id, ()))
+
+
+def declare_card_reads_no_secret_ref(op_ids: Iterable[str]) -> None:
+    """Keep the card hooks of *op_ids* for a call that names its own secret.
+
+    A connector declares this only when no preview, check or warning of
+    the op reads the secret the call names: the hooks show the name, or
+    read the target system, never the secret. The call still waits for a
+    person on every call (:func:`declare_secret_ref_params`).
+    """
+    _CARD_READS_NO_SECRET_REF.update(op_ids)
+
+
+def card_reads_no_secret_ref(op_id: str) -> bool:
+    """True when *op_id* is declared with :func:`declare_card_reads_no_secret_ref`."""
+    return op_id in _CARD_READS_NO_SECRET_REF
+
+
+def secret_ref_params(op_id: str) -> frozenset[str]:
+    """The params of *op_id* marked with :func:`declare_secret_ref_params`."""
+    return _SECRET_REF_PARAMS.get(op_id, frozenset())
 
 
 def declare_credential_capable(op_ids: Iterable[str]) -> None:
@@ -460,40 +510,6 @@ def declare_credential_capable(op_ids: Iterable[str]) -> None:
     Safe to call twice with the same ids.
     """
     _CREDENTIAL_CAPABLE.update(op_ids)
-
-
-def declare_sandbox_delete_grant(op_ids: Iterable[str]) -> None:
-    """Mark *op_ids* as ops a sandbox delete grant may cover, although they always wait.
-
-    An op marked here waits for a person on every call because its
-    connector marked it with :func:`declare_credential_capable`. In sandbox
-    mode a live delete grant may still cover it, and only a delete grant:
-    no standing grant, no agent grant and no run approval does. Mark only
-    an op that has a delete sign and no credential class. Raises
-    :exc:`ValueError` when an op id has a declared credential class
-    (:func:`declared_op_class`). Safe to call twice with the same ids.
-    """
-    op_ids = tuple(op_ids)
-    for op_id in op_ids:
-        op_class = declared_op_class(op_id)
-        if op_class is not None and op_class.startswith("credential_"):
-            raise ValueError(
-                f"op id {op_id!r} is declared as {op_class!r}; "
-                "a sandbox delete grant never covers a credential operation"
-            )
-    _SANDBOX_DELETE_GRANT.update(op_ids)
-
-
-def sandbox_delete_grant_allowed(op_id: str) -> bool:
-    """Return ``True`` when *op_id* is marked with :func:`declare_sandbox_delete_grant`.
-
-    ``False`` for an op id that has a declared credential class, also when
-    the class was declared after the mark.
-    """
-    op_class = declared_op_class(op_id)
-    if op_class is not None and op_class.startswith("credential_"):
-        return False
-    return op_id in _SANDBOX_DELETE_GRANT
 
 
 def declare_credential_capable_match(match: Callable[[str], bool]) -> None:
@@ -555,44 +571,13 @@ def params_make_credential_call(op_id: str, params: Mapping[str, Any]) -> bool:
         return True
 
 
-#: The reason of a call whose delete check could not read its params.
-UNREADABLE_DELETE_REASON: Final[str] = (
-    "MEHO cannot tell from this call if it deletes something, so a person checks it."
-)
+def has_param_rule(op_id: str) -> bool:
+    """True when the values of a call of *op_id* can make it wait for a person.
 
-
-def declare_delete_check(op_id: str, check: Callable[[Mapping[str, Any]], str | None]) -> None:
-    """Register *check* to tell from the params whether a call of *op_id* deletes something.
-
-    *check* gets the params of one call. It returns one plain sentence that
-    says what the call deletes, or ``None`` when the call deletes nothing.
-    The sentence goes on the approval card. Only with the switch
-    ``CUSTOM_POLICY`` on does MEHO ask the check
-    (:func:`~meho_backplane.operations.wait_when_set.raise_descriptor_for_params`):
-    then a call that deletes something has a delete sign, so it waits for a
-    person, and no standing grant and no run approval covers it. A call
-    for which *check* returns ``None`` keeps the rules of the operation. A
-    new check for the same op id replaces the old one.
+    A param of :func:`declare_wait_when_set`, or a check of
+    :func:`declare_credential_check`.
     """
-    _DELETE_CHECKS[op_id] = check
-
-
-def params_delete_reason(op_id: str, params: Mapping[str, Any]) -> str | None:
-    """Return the sentence of the check of :func:`declare_delete_check` for *params*, or ``None``.
-
-    A check that raises, or that returns something other than a text or
-    ``None``, counts as a call that deletes: a call MEHO cannot read waits.
-    """
-    check = _DELETE_CHECKS.get(op_id)
-    if check is None:
-        return None
-    try:
-        reason = check(params)
-    except Exception:
-        return UNREADABLE_DELETE_REASON
-    if reason is None or (isinstance(reason, str) and reason):
-        return reason
-    return UNREADABLE_DELETE_REASON
+    return op_id in _WAIT_WHEN_SET or op_id in _CREDENTIAL_CHECKS
 
 
 def call_always_waits(op_id: str, params: Mapping[str, Any]) -> bool:
@@ -634,13 +619,15 @@ def declare_hidden_stored_param(
 
 
 def hidden_stored_param_refusal(op_id: str, params: Mapping[str, Any]) -> str | None:
-    """The refusal *op_id* declared for a request whose param is kept only in the hand-off.
+    """The refusal *op_id* declared for a request whose params are kept only in the hand-off.
 
-    ``None`` when *op_id* declared no refusal text, or when
-    :func:`hidden_stored_param` does not hide a param of *params*.
+    The text names what to set for the hand-off key. It answers every call of
+    *op_id* that MEHO cannot keep for want of the key, whatever rule kept its
+    params in the hand-off. ``None`` when *op_id* declared no refusal text, or
+    when *params* has no such param.
     """
     entry = _HIDDEN_STORED_PARAMS.get(op_id)
-    if entry is None or entry[2] is None or hidden_stored_param(op_id, params) is None:
+    if entry is None or entry[2] is None or entry[0] not in params:
         return None
     return entry[2]
 
@@ -694,11 +681,11 @@ def _reset_declared_op_classes_for_testing() -> None:
     _PER_CALL_APPROVAL.clear()
     _NO_SECRET_VALUE.clear()
     _WAIT_WHEN_SET.clear()
+    _SECRET_REF_PARAMS.clear()
+    _CARD_READS_NO_SECRET_REF.clear()
     _CREDENTIAL_CAPABLE.clear()
     _CREDENTIAL_CAPABLE_MATCHES.clear()
-    _SANDBOX_DELETE_GRANT.clear()
     _CREDENTIAL_CHECKS.clear()
-    _DELETE_CHECKS.clear()
     _HIDDEN_STORED_PARAMS.clear()
     _HIDDEN_STORED_MAP_VALUES.clear()
     _CONNECTOR_DECLARED.clear()

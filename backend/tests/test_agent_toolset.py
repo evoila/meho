@@ -105,6 +105,8 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, TenantConvention
 from meho_backplane.kb.service import KbService
 from meho_backplane.mcp.registry import ToolSurface, get_tool
+from meho_backplane.mcp.tools._kb_wiki_order_text import INTERLEAVED_ORDER, PLAIN_ORDER
+from meho_backplane.mcp.tools._kb_word_hint import QUERY_HINT
 from meho_backplane.memory.schemas import MemoryScope
 from meho_backplane.memory.service import MemoryService
 from meho_backplane.request_usage.collector import note_context_selected, open_request_usage
@@ -112,6 +114,7 @@ from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import BLOCK_START as UNTRUSTED_BLOCK_START
 from tests._kb_embedding_stub import fake_embedding_service
 from tests._request_usage_helpers import read_usage_events
+from tests._switches_off import kb_plain_sentences_off  # noqa: F401 — pytest-discovered fixture
 
 _TENANT_A = UUID("11111111-1111-1111-1111-111111111111")
 
@@ -194,18 +197,18 @@ def test_read_only_role_excludes_operator_floor_tools(
 ) -> None:
     """An op outside the identity's perms is NOT callable (#810 AC).
 
-    The three meta-tools carry an ``OPERATOR`` floor; a ``read_only``
-    identity ranks below it, so even with every tool explicitly listed in the
-    spec, none register — the intersection (spec ∩ identity perms) is empty.
-    To prove the gate is *role-driven* (not a blanket 'read_only gets
-    nothing'), one catalog entry is patched down to a ``READ_ONLY`` floor and
-    must then register for the same identity.
+    The meta-tools carry an ``OPERATOR`` floor, except ``preview_operation``,
+    which every role may call (the policy gate decides). A ``read_only``
+    identity ranks below the rest, so even with every tool explicitly listed
+    in the spec, only the preview registers. To prove the gate is
+    *role-driven*, one more catalog entry is patched down to a ``READ_ONLY``
+    floor and must then register for the same identity.
     """
     spec = {"meta_tools": list(META_TOOL_NAMES)}
     read_only = _make_operator(role=TenantRole.READ_ONLY, sub="op-read-only")
 
-    # Every catalog tool floors at OPERATOR -> read_only sees nothing.
-    assert resolve_agent_tools(spec, read_only) == []
+    # Every other catalog tool floors at OPERATOR -> read_only sees only the preview.
+    assert _tool_names(resolve_agent_tools(spec, read_only)) == {"preview_operation"}
 
     # An OPERATOR identity, same spec -> full surface (the tools ARE callable
     # for a role that meets the floor).
@@ -228,7 +231,7 @@ def test_read_only_role_excludes_operator_floor_tools(
     )
     monkeypatch.setattr(toolset_mod, "_META_TOOL_CATALOG", patched)
     relaxed_tools = resolve_agent_tools(spec, read_only)
-    assert _tool_names(relaxed_tools) == {"list_operation_groups"}
+    assert _tool_names(relaxed_tools) == {"list_operation_groups", "preview_operation"}
 
 
 def test_tenant_admin_sees_all_operator_floor_tools() -> None:
@@ -528,10 +531,10 @@ def test_missing_and_disabled_tools_are_reported_apart() -> None:
 
 
 def test_read_only_role_gets_no_governed_discovery_tool() -> None:
-    """The five adapters all have an OPERATOR floor."""
+    """The adapters have an OPERATOR floor, except the preview, where the policy gate decides."""
     read_only = _make_operator(role=TenantRole.READ_ONLY, sub="op-read-only")
     tools = resolve_agent_tools({}, read_only)
-    assert not (_tool_names(tools) & _DISCOVERY_TOOLS)
+    assert _tool_names(tools) & _DISCOVERY_TOOLS == {"preview_operation"}
 
 
 @pytest.mark.parametrize("name", DISCOVERY_META_TOOL_NAMES)
@@ -775,6 +778,7 @@ async def test_retrieval_tools_reject_a_smuggled_tenant_argument() -> None:
         await _tool("query_topology").function(ctx, kind="edges", tenant_id=str(_TENANT_B))
 
 
+@pytest.mark.usefixtures("kb_plain_sentences_off")
 async def test_search_knowledge_runs_under_the_run_tenant() -> None:
     """The real MCP handler searches the tenant of the call's operator."""
     captured: dict[str, Any] = {}
@@ -790,6 +794,31 @@ async def test_search_knowledge_runs_under_the_run_tenant() -> None:
         )
     assert captured["tenant_id"] == _TENANT_B
     assert result["hits"] == []
+
+
+@pytest.mark.parametrize("on", [False, True])
+def test_hosted_search_knowledge_has_the_texts_mcp_shows(
+    monkeypatch: pytest.MonkeyPatch, on: bool
+) -> None:
+    """A hosted run reads the order of the hits and the ``query`` hint as MCP shows them."""
+    monkeypatch.setenv("KB_WIKI_INTERLEAVE", "true" if on else "false")
+    monkeypatch.setenv("KB_SEARCH_WORD_HINT", "true" if on else "false")
+    get_settings.cache_clear()
+    registered = get_tool("search_knowledge")
+    assert registered is not None
+    definition = registered[0]
+    assert definition.for_settings is not None
+    on_mcp = definition.for_settings(definition, _make_operator())
+    mcp_query = on_mcp.inputSchema["properties"]["query"]["description"]
+
+    hosted = _tool("search_knowledge").tool_def
+    hosted_query = hosted.parameters_json_schema["properties"]["query"]["description"]
+
+    assert hosted.description == on_mcp.description + toolset_discovery._HOSTED_READ_NOTE
+    assert hosted_query == mcp_query
+    assert (INTERLEAVED_ORDER in hosted.description) is on
+    assert (PLAIN_ORDER in hosted.description) is not on
+    assert (hosted_query == QUERY_HINT) is on
 
 
 async def test_search_memory_runs_under_the_run_operator() -> None:

@@ -17,6 +17,7 @@ they were.
 
 from __future__ import annotations
 
+import uuid
 from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
@@ -50,6 +51,7 @@ from tests.test_operations_request_preview import (
 )
 
 _SECRET = "Pa55w0rd-made-up-value"
+_DEMO_TARGET_ID = uuid.UUID("00000000-0000-0000-0000-00000000de31")
 
 
 @pytest.fixture(autouse=True)
@@ -109,11 +111,13 @@ async def _register(
 
 
 async def _preview(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
+    target = _FakeTarget(product="demo", version="1.x", name="demo-prod")
+    target.id = _DEMO_TARGET_ID  # the hash binds the target, so every preview names the same one
     return await preview_dispatch(
         operator=_make_operator(),
         connector_id="demo-1.x",
         op_id=op_id,
-        target=_FakeTarget(product="demo", version="1.x", name="demo-prod"),
+        target=target,
         params=params,
     )
 
@@ -122,7 +126,11 @@ async def _preview(op_id: str, params: dict[str, Any]) -> dict[str, Any]:
 async def test_caution_write_without_requires_approval_previews(
     stub_embedding_service: AsyncMock,
 ) -> None:
-    """A caution write that needs no approval still previews."""
+    """A caution write not set to wait still previews.
+
+    The caller has a token, so the call waits (#3980), and the preview says
+    so in both fields (#8170).
+    """
     await _register(stub_embedding_service, "demo.lab.create", safety_level="caution")
     params = {"name": "lab-a", "product": "demo"}
 
@@ -131,7 +139,8 @@ async def test_caution_write_without_requires_approval_previews(
     assert envelope["status"] == "ok"
     assert envelope["method"] == "COMPOSITE"
     assert envelope["redacted_body"] == params
-    assert envelope["requires_approval"] is False
+    assert envelope["requires_approval"] is True
+    assert envelope["policy_verdict"] == "needs-approval"
     assert isinstance(envelope["preview_hash"], str)
     assert envelope["plan_shown"] is True
     assert envelope["proposed_effect"]["params_echo"]["name"] == "lab-a"
@@ -392,6 +401,8 @@ def _shown_preview_tool() -> dict[str, Any]:
 
 @pytest.mark.parametrize("short", [False, True], ids=["full-text", "short-text"])
 def test_switch_off_tool_text_is_unchanged(monkeypatch: pytest.MonkeyPatch, short: bool) -> None:
+    # Off: the dry run of ``k8s.apply`` (on by default) changes the same tool text.
+    _switch(monkeypatch, "K8S_APPLY_PREVIEW_DRY_RUN", False)
     _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", short)
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
     registered = mcp_registry._TOOLS["preview_operation"][0]
@@ -410,6 +421,8 @@ def test_switch_off_tool_text_is_unchanged(monkeypatch: pytest.MonkeyPatch, shor
 def test_switch_on_tool_text_says_the_new_rule(
     monkeypatch: pytest.MonkeyPatch, short: bool
 ) -> None:
+    # Off: the dry run of ``k8s.apply`` (on by default) changes the same tool text.
+    _switch(monkeypatch, "K8S_APPLY_PREVIEW_DRY_RUN", False)
     _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", short)
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", True)
     registered = mcp_registry._TOOLS["preview_operation"][0]

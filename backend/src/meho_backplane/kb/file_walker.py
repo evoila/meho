@@ -111,7 +111,7 @@ from typing import Any
 import frontmatter
 import structlog
 import yaml
-from frontmatter.default_handlers import YAMLHandler
+from frontmatter.default_handlers import JSONHandler, YAMLHandler
 
 from meho_backplane.kb.schemas import validate_slug
 from meho_backplane.lesson_header import normalise_lesson_header
@@ -158,6 +158,13 @@ class KbFileRecord:
     metadata: dict[str, object]
 
 
+#: Limits on a YAML header. A real header is a few short fields; these
+#: refuse a header built to use up memory or the call stack.
+_HEADER_MAX_BYTES = 64 * 1024
+_HEADER_MAX_DEPTH = 32
+_HEADER_MAX_NODES = 2000
+
+
 class _HeaderYamlLoader(yaml.SafeLoader):  # type: ignore[misc]
     """Header loader that keeps dates and decimal numbers as the author's text.
 
@@ -167,7 +174,43 @@ class _HeaderYamlLoader(yaml.SafeLoader):  # type: ignore[misc]
     digit. Both constructors return the text of the node instead. The
     subclass copies the parent's constructor table before it changes it,
     so ``yaml.SafeLoader`` itself stays as it is.
+
+    Anchors (``&name``) and aliases (``*name``) are refused before any
+    node is built. An alias counts as a full copy of the block it names,
+    so a few nested aliases in a small header stand for a very large
+    value (an alias bomb). A header must write each value out.
+
+    A header nested deeper than :data:`_HEADER_MAX_DEPTH` or with more
+    than :data:`_HEADER_MAX_NODES` values is refused too: PyYAML builds
+    nested values by recursion, so a short line of ``[`` would otherwise
+    end in a ``RecursionError``.
     """
+
+    def __init__(self, stream: str) -> None:
+        super().__init__(stream)
+        self._header_depth = 0
+        self._header_nodes = 0
+
+    def compose_node(self, parent: yaml.Node | None, index: Any) -> yaml.Node:
+        event = self.peek_event()
+        line = event.start_mark.line + 1
+        if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
+            raise yaml.YAMLError(
+                f"anchors (`&`) and aliases (`*`) are not accepted (line {line}); "
+                "write each value out"
+            )
+        self._header_nodes += 1
+        if self._header_nodes > _HEADER_MAX_NODES:
+            raise yaml.YAMLError(f"the header has more than {_HEADER_MAX_NODES} values")
+        if self._header_depth >= _HEADER_MAX_DEPTH:
+            raise yaml.YAMLError(
+                f"the header is nested more than {_HEADER_MAX_DEPTH} levels deep (line {line})"
+            )
+        self._header_depth += 1
+        try:
+            return super().compose_node(parent, index)
+        finally:
+            self._header_depth -= 1
 
 
 _HeaderYamlLoader.add_constructor("tag:yaml.org,2002:timestamp", lambda _loader, node: node.value)
@@ -178,11 +221,61 @@ class _HeaderYamlHandler(YAMLHandler):
     """``python-frontmatter`` handler that reads the header with :class:`_HeaderYamlLoader`."""
 
     def load(self, fm: str, **kwargs: object) -> Any:
+        if len(fm.encode("utf-8")) > _HEADER_MAX_BYTES:
+            raise yaml.YAMLError(f"the header is larger than {_HEADER_MAX_BYTES} bytes")
         kwargs.setdefault("Loader", _HeaderYamlLoader)
         return yaml.load(fm, **kwargs)
 
 
 _HEADER_HANDLER = _HeaderYamlHandler()
+
+
+class _HeaderTooDeepError(ValueError):
+    """A JSON header is nested more than :data:`_HEADER_MAX_DEPTH` levels deep."""
+
+
+def _check_json_header_depth(fm: str) -> None:
+    """Refuse a JSON header nested deeper than :data:`_HEADER_MAX_DEPTH`.
+
+    The json module reads nested values by recursion. How deep it gets
+    before it stops depends on the Python version and the stack size, and
+    on some runners a deep header can crash the process instead of
+    raising ``RecursionError``. This scan counts ``{`` and ``[`` outside
+    strings and stops at the limit, before ``json.loads`` runs. The outer
+    object is level 1, as the mapping is in a YAML header.
+    """
+    depth = 0
+    in_string = False
+    escaped = False
+    for char in fm:
+        if in_string:
+            if escaped:
+                escaped = False
+            elif char == "\\":
+                escaped = True
+            elif char == '"':
+                in_string = False
+        elif char == '"':
+            in_string = True
+        elif char in "{[":
+            depth += 1
+            if depth > _HEADER_MAX_DEPTH:
+                raise _HeaderTooDeepError(
+                    f"the header is nested more than {_HEADER_MAX_DEPTH} levels deep"
+                )
+        elif char in "}]":
+            depth -= 1
+
+
+class _HeaderJsonHandler(JSONHandler):
+    """``python-frontmatter`` handler that checks the JSON header depth first."""
+
+    def load(self, fm: str, **kwargs: object) -> Any:
+        _check_json_header_depth(fm)
+        return super().load(fm, **kwargs)
+
+
+_JSON_HEADER_HANDLER = _HeaderJsonHandler()
 
 
 class KbFileParseError(ValueError):
@@ -452,14 +545,22 @@ def parse_front_matter(raw: str, rel: str) -> tuple[dict[str, object], str]:
     Dates and decimal numbers in a YAML header stay as the author's text
     (:class:`_HeaderYamlLoader`). *rel* names the file in the error.
     Raises :class:`KbFileParseError` when the header is not valid YAML or
-    when a header key is not text (an unquoted ``on:`` is the YAML value
-    ``true``).
+    JSON, is too large or too deeply nested (:class:`_HeaderYamlLoader`,
+    :func:`_check_json_header_depth`),
+    or when a header key is not text (an unquoted ``on:`` is the YAML
+    value ``true``).
     """
     # Passing a handler skips the library's format detection. Keep the
-    # detection: use the text-keeping YAML handler only when the file
-    # starts with a YAML header, else let the library pick (a JSON
-    # header, or no header at all).
-    handler = _HEADER_HANDLER if _HEADER_HANDLER.detect(raw.strip()) else None
+    # detection in the library's order: the text-keeping YAML handler
+    # when the file starts with a YAML header, the depth-checking JSON
+    # handler when it starts with a JSON header, else let the library
+    # pick (no header at all).
+    stripped = raw.strip()
+    handler: YAMLHandler | JSONHandler | None = None
+    if _HEADER_HANDLER.detect(stripped):
+        handler = _HEADER_HANDLER
+    elif _JSON_HEADER_HANDLER.detect(stripped):
+        handler = _JSON_HEADER_HANDLER
     # frontmatter.loads builds Post(content, handler, **header), so a
     # header field named ``content`` or ``handler``, or a key that is not
     # text, raises TypeError there. frontmatter.parse returns the pair.
@@ -467,6 +568,12 @@ def parse_front_matter(raw: str, rel: str) -> tuple[dict[str, object], str]:
         header, body = frontmatter.parse(raw, handler=handler)
     except yaml.YAMLError as exc:
         raise KbFileParseError(f"front-matter parse error in {rel}: {exc}") from exc
+    except _HeaderTooDeepError as exc:
+        raise KbFileParseError(f"front-matter parse error in {rel}: {exc}") from exc
+    except ValueError as exc:
+        # A JSON header is read by the json module: a broken one raises
+        # ValueError. Depth is checked first (_check_json_header_depth).
+        raise KbFileParseError(f"front-matter parse error in {rel}: {type(exc).__name__}") from exc
     not_text = [key for key in header if not isinstance(key, str)]
     if not_text:
         names = ", ".join(repr(key) for key in not_text)

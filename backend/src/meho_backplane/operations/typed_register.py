@@ -158,6 +158,7 @@ from meho_backplane.operations._left_out import (
     publish_left_out_ops,
     without_written_keys,
 )
+from meho_backplane.operations.approval_detail import validate_approval_detail_inputs
 from meho_backplane.operations.attribute_rules import LEVELS, OperationFacts
 from meho_backplane.operations.built_in_check_upgrade import restore_built_in_check_defaults
 from meho_backplane.operations.caller_address import (
@@ -189,7 +190,9 @@ from meho_backplane.operations.level_fit import (
     registration_facts,
     validate_level_reason,
 )
+from meho_backplane.operations.secret_ref import declare_secret_ref_inputs
 from meho_backplane.operations.switch_registration import check_switch_names
+from meho_backplane.operations.targets_probe_upgrade import restore_targets_probe_defaults
 from meho_backplane.retrieval.embedding import EmbeddingService
 from meho_backplane.settings import get_settings
 from meho_backplane.version import build_git_sha
@@ -1165,7 +1168,8 @@ class _Marks(NamedTuple):
     *fit* is the comparison with the rule table (:func:`fit_to_table`);
     ``None`` skips the table checks. *declared* holds the nine declared facts.
     *address_mark* is whether the parameter schema marks an address
-    (``x-meho-caller-address``).
+    (``x-meho-caller-address``). *level_reason* is the line that says why the
+    level is above the rule table, or ``None``.
     """
 
     safety_level: str
@@ -1177,6 +1181,7 @@ class _Marks(NamedTuple):
     facts: OperationFacts | None = None
     declared: Mapping[str, object] | None = None
     address_mark: bool = False
+    level_reason: str | None = None
 
 
 def _hard_to_undo_on_safe(marks: _Marks) -> str | None:
@@ -1261,6 +1266,24 @@ def _built_in_level_below_table(marks: _Marks) -> str | None:
     )
 
 
+def _built_in_level_above_table_without_reason(marks: _Marks) -> str | None:
+    """Why a built-in level above the table is not allowed, or ``None``.
+
+    A built-in operation may sit above the table only with a ``level_reason``.
+    A pin does not stand in for the reason.
+    """
+    fit = marks.fit
+    if fit is None or not fit.built_in or marks.level_reason is not None:
+        return None
+    if LEVELS.index(fit.level) <= LEVELS.index(fit.table.level):
+        return None
+    return (
+        f"safety_level {fit.level!r} is above the level of the rule table: "
+        f"{fit.table.level!r} (rule {fit.table.rule}); a built-in operation above "
+        "the table says why in level_reason"
+    )
+
+
 #: The checks of an operation's marks against its risk level and against
 #: each other (a delete must answer ``cannot_be_undone``), and of a
 #: built-in operation's facts against the rule table. Each returns why the
@@ -1277,6 +1300,7 @@ _MARK_FIT_CHECKS: tuple[Callable[[_Marks], str | None], ...] = (
     _built_in_address_mark_differs,
     _built_in_read_says_yes,
     _built_in_level_below_table,
+    _built_in_level_above_table_without_reason,
 )
 
 
@@ -1315,6 +1339,7 @@ def _fit_marks(
         facts=facts,
         declared=declared,
         address_mark=has_caller_address(parameter_schema),
+        level_reason=level_reason,
     )
 
 
@@ -1391,6 +1416,12 @@ def _check_registration(
     # A parameter switch name that MEHO does not know stops the op from
     # registering, so a typo never shows a parameter.
     check_switch_names(parameter_schema, op_id=op_id)
+    # An input that names a secret in Vault makes a call that sets it wait
+    # for a person, and its approval card reads nothing.
+    declare_secret_ref_inputs(op_id, parameter_schema)
+    # Opt-in approval card details for credential-class ops (#7878): fail fast
+    # on marks outside properties, non-bools, secret-named inputs, or objects.
+    validate_approval_detail_inputs(op_id, parameter_schema)
     return level, approval
 
 
@@ -1808,7 +1839,9 @@ async def register_typed_operation(
         fact, or a level below the table, gives one warning
         (:mod:`meho_backplane.operations.level_fit`).
     level_reason
-        Optional: one line that says why the level is above the rule table.
+        One line that says why the level is above the rule table. A
+        built-in operation above the table is left out without it
+        (:data:`_MARK_FIT_CHECKS`); any other operation may leave it out.
         The warning for a level above the table carries it. Not stored.
     llm_instructions
         Optional structured agent guidance ("when to call",
@@ -1948,7 +1981,6 @@ async def register_typed_operation(
         marks=marks,
     ):
         return
-
     if session is None:
         session = _CATALOG_SESSION.get()
     if session is not None:
@@ -2240,7 +2272,6 @@ async def register_composite_operation(
         marks=marks,
     ):
         return
-
     if session is None:
         session = _CATALOG_SESSION.get()
     if session is not None:
@@ -2472,6 +2503,10 @@ async def _register_in_session(
             parameter_schema=parameter_schema,
             safety_level=safety_level,
             requires_approval=requires_approval,
+        )
+        # The same for targets.probe, stored by release 0.50 as a change that waits.
+        restore_targets_probe_defaults(
+            existing, safety_level=safety_level, requires_approval=requires_approval
         )
         # The facts of what a call does follow the code on every start, also
         # when a later release takes one away: hard_to_undo, changes_rights,

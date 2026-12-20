@@ -31,7 +31,7 @@ needs no cluster and no DNS name.
 | **A DNS name** | A hostname for MEHO, for example `meho.example.com`, that points to your ingress controller. It must resolve through real DNS, for every person who uses MEHO and inside the cluster. A name that is only in the `/etc/hosts` file of your workstation is not enough: the logins of other people and MEHO's own checks of its address then fail. |
 | **Cluster capacity** | With the default values, all parts together (MEHO, PostgreSQL, Keycloak, OpenBao and Valkey) ask for 0.77 CPU and 2.2 GiB of memory (requests). They may use up to 4.2 CPU and 5.1 GiB of memory (limits). They need 20 GiB of disk: 10 GiB for PostgreSQL and 10 GiB for OpenBao. Short setup jobs and the migration step run at install and upgrade. Each asks for 0.05 CPU and 256 MiB, so leave a little room. Bigger estates need more. See `values.yaml` to change each part. |
 | **A browser** | The web console is built with Tailwind CSS 4, which is made for Chrome 111, Safari 16.4 and Firefox 128 or newer. Use a browser at least that new. |
-| **A second platform admin** | Plan for a second platform admin. An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). |
+| **A second platform admin** | Plan for a second platform admin. One platform admin is enough: as a platform admin you approve your own changes of rights, also in MEHO's own login realm. A second platform admin is good practice, in case the first one loses access, and for the one change only another person approves: a new password for your own login. MEHO refuses some changes in its own login realm completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin). |
 
 Everything else ships inside the Helm release: the activity-feed store
 (Valkey), the database migrations and the operations catalog.
@@ -320,6 +320,32 @@ from
 [TLS and ingress](tls-ingress.md#the-backplanes-own-trust-internal-ca-bundle)
 to `values.yaml`.
 
+### Set the first admin's password
+
+The install makes one Admin login, `admin`. Choose its temporary
+password now, so you never have to read it back from the cluster. Use at
+least 16 characters, with no space at the start or the end. The prompt
+does not show what you type:
+
+```bash
+kubectl get namespace meho >/dev/null 2>&1 || kubectl create namespace meho
+printf 'Temporary password of admin (16 or more characters): '; IFS= read -rs ADMIN_PASSWORD; echo
+printf '%s' "$ADMIN_PASSWORD" \
+  | kubectl -n meho create secret generic meho-core-first-login \
+      --from-literal=admin_username=admin --from-file=admin_password=/dev/stdin
+unset ADMIN_PASSWORD
+kubectl -n meho label secret meho-core-first-login meho.evoila.com/managed-by=core-bootstrap
+```
+
+The install keeps this Secret. At the first sign-in, the login system
+asks for a new password and an authenticator code, so this password
+works only once. If the password is too short or has a space at an end,
+the install stops and says so. Then delete the Secret, run this block
+again, and run the install again.
+
+If you skip this step, the install makes a random password and keeps it
+in the same Secret. Step 6 says how to copy it.
+
 ## Step 4: Install the chart
 
 ```bash
@@ -424,11 +450,14 @@ Have this ready:
 
 - **A one-time code app** on your phone, for example FreeOTP, Google
   Authenticator or Microsoft Authenticator.
-- **The admin's login.** The install made one Admin login with a
-  temporary password (`admin`, in `MEHO-Admins` and
-  `MEHO-Platform-Admins`). It is in the Secret `meho-core-first-login`.
-  Read the user name, and copy the password to the clipboard, so it
-  does not show on your screen:
+- **The admin's login.** The install made one Admin login, `admin`
+  (in `MEHO-Admins` and `MEHO-Platform-Admins`), with the temporary
+  password you set in
+  [Step 3](#set-the-first-admins-password).
+  If you skipped that step, the install made a random password and keeps
+  it in the Secret `meho-core-first-login`. Then read the user name, and
+  copy the password to the clipboard, so it does not show on your
+  screen:
 
     ```bash
     kubectl -n meho get secret meho-core-first-login \
@@ -538,7 +567,8 @@ Do not turn on the emergency switch for this.
   one and when they approve one, also with break-glass on.
 - In MEHO's own login realm, a change that can change the sign-in MEHO asks
   for before an approval never runs alone, also not for a platform admin
-  with a fresh sign-in. It waits, and a second platform admin approves it.
+  with a fresh sign-in. It waits, and a platform admin approves it; that
+  may be the platform admin who asked.
   This holds for a change that MEHO lets wait. MEHO refuses some of these
   changes at once, for example a change of the login flow of an approval
   client.
@@ -560,10 +590,9 @@ To add a second admin:
 2. Log in to the console as the console admin. Its steps are in
    [The console admin](keycloak-realm.md#the-console-admin).
 3. Create the person and join them to the group **MEHO-Admins**. The
-   steps are in [Local users](login/local-users.md). An admin alone
-   cannot approve a change of rights that someone sent with a token in MEHO's own login realm. Only a second
-   person who is a platform admin approves it. If this person should do
-   that, also join them to the group **MEHO-Platform-Admins**. The rule
+   steps are in [Local users](login/local-users.md). In MEHO's own login
+   realm only a platform admin approves a change of rights. If this person
+   should do that, also join them to the group **MEHO-Platform-Admins**. The rule
    is in
    [More rules for a change of one login or one group](../guides/approvals-and-break-glass.md#more-rules-for-a-change-of-one-login-or-one-group).
 4. Set the route back when you are done:
@@ -659,21 +688,14 @@ It sets:
   `traefik.ingress.kubernetes.io/router.entrypoints: websecure`. MEHO
   then answers on HTTPS only.
 - `networkPolicy.ingressControllerNamespace: kube-system`. Only pods in
-  `kube-system`, where Traefik runs, may reach MEHO. This rule names the
-  namespace, not the Traefik pods, so every pod in `kube-system` can reach
-  MEHO.
+  `kube-system`, where Traefik runs, may reach MEHO and the Keycloak login
+  page. This rule names the namespace, not the Traefik pods, so every pod
+  in `kube-system` can reach them.
 - `networkPolicy.ingressControllerEgress.podLabels` with the label
   `app.kubernetes.io/name: traefik`. MEHO can then reach its own address
   through Traefik, on the pod port 8443.
 - `uiConsole.enabled: true` and `config.uiKeycloakClientId: meho-web`:
   the web console.
-- `coreKeycloak.networkPolicy` and `coreVault.networkPolicy`, on. Only
-  MEHO and the setup Jobs reach them. Keycloak also lets in every pod in
-  `kube-system`, where Traefik runs, for browser and CLI logins. If you
-  copy this file for a Traefik in another namespace, put the namespace
-  of your Traefik in `coreKeycloak.networkPolicy.extraFrom` (and in
-  `networkPolicy.ingressControllerNamespace`). Otherwise the login page
-  answers 504, while the health page of MEHO stays green.
 - `corePostgres.persistence.storageClass` and
   `coreVault.persistence.storageClass`, empty. The disks use the default
   class of k3s, `local-path`.

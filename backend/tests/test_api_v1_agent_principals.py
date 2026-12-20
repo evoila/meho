@@ -175,7 +175,7 @@ async def test_full_lifecycle_round_trip(client: TestClient) -> None:
         # Register.
         created = client.post(
             "/api/v1/agent-principals",
-            json={"name": "deploy-bot"},
+            json={"name": "deploy-bot", "starting_grants": {"set": "none"}},
             headers=headers,
         )
         assert created.status_code == 201, created.text
@@ -232,7 +232,7 @@ async def test_operator_can_read_but_not_write(client: TestClient) -> None:
         mock_discovery_and_jwks(r, public_jwks(admin_key))
         client.post(
             "/api/v1/agent-principals",
-            json={"name": "read-test-bot"},
+            json={"name": "read-test-bot", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(admin_key)}"},
         )
 
@@ -247,7 +247,7 @@ async def test_operator_can_read_but_not_write(client: TestClient) -> None:
         assert (
             client.post(
                 "/api/v1/agent-principals",
-                json={"name": "other-bot"},
+                json={"name": "other-bot", "starting_grants": {"set": "none"}},
                 headers=op_headers,
             ).status_code
             == 403
@@ -272,7 +272,7 @@ async def test_read_only_rejected_everywhere(client: TestClient) -> None:
         assert (
             client.post(
                 "/api/v1/agent-principals",
-                json={"name": "x"},
+                json={"name": "x", "starting_grants": {"set": "none"}},
                 headers=headers,
             ).status_code
             == 403
@@ -299,9 +299,17 @@ async def test_duplicate_register_returns_409(client: TestClient) -> None:
     ):
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = {"Authorization": f"Bearer {_token(key)}"}
-        first = client.post("/api/v1/agent-principals", json={"name": "dup-bot"}, headers=headers)
+        first = client.post(
+            "/api/v1/agent-principals",
+            json={"name": "dup-bot", "starting_grants": {"set": "none"}},
+            headers=headers,
+        )
         assert first.status_code == 201
-        second = client.post("/api/v1/agent-principals", json={"name": "dup-bot"}, headers=headers)
+        second = client.post(
+            "/api/v1/agent-principals",
+            json={"name": "dup-bot", "starting_grants": {"set": "none"}},
+            headers=headers,
+        )
     assert second.status_code == 409, second.text
     assert second.json()["detail"] == "agent_principal_already_exists"
 
@@ -323,7 +331,7 @@ async def test_register_rejects_overlong_name_422(client: TestClient) -> None:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": overlong},
+            json={"name": overlong, "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
     assert resp.status_code == 422, resp.text
@@ -389,7 +397,11 @@ async def test_include_revoked_param(client: TestClient) -> None:
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = {"Authorization": f"Bearer {_token(key)}"}
         # Register + immediately revoke.
-        client.post("/api/v1/agent-principals", json={"name": "to-revoke"}, headers=headers)
+        client.post(
+            "/api/v1/agent-principals",
+            json={"name": "to-revoke", "starting_grants": {"set": "none"}},
+            headers=headers,
+        )
         client.delete("/api/v1/agent-principals/to-revoke/revoke", headers=headers)
 
         # Default list hides revoked.
@@ -426,12 +438,19 @@ async def test_cross_tenant_isolation(client: TestClient) -> None:
         respx.mock as r,
     ):
         mock_discovery_and_jwks(r, public_jwks(key_b))
-        # Tenant B registers a principal.
-        client.post(
+        headers_b = {"Authorization": f"Bearer {_token(key_b, tenant_id=_TENANT_B)}"}
+        # Tenant B registers a principal and can read it back, so tenant
+        # A's empty list and 404 below come from the tenant check.
+        created = client.post(
             "/api/v1/agent-principals",
-            json={"name": "tenant-b-bot"},
-            headers={"Authorization": f"Bearer {_token(key_b, tenant_id=_TENANT_B)}"},
+            json={"name": "tenant-b-bot", "starting_grants": {"set": "none"}},
+            headers=headers_b,
         )
+        assert created.status_code == 201, created.text
+        own_list = client.get("/api/v1/agent-principals", headers=headers_b)
+        assert [p["name"] for p in own_list.json()["principals"]] == ["tenant-b-bot"]
+        own_show = client.get("/api/v1/agent-principals/tenant-b-bot", headers=headers_b)
+        assert own_show.status_code == 200
 
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key_a))
@@ -479,7 +498,7 @@ async def test_keycloak_not_configured_returns_503(
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "bot-503"},
+            json={"name": "bot-503", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
     assert resp.status_code == 503, resp.text
@@ -520,7 +539,7 @@ async def test_keycloak_admin_error_returns_502(client: TestClient) -> None:
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "bot-502"},
+            json={"name": "bot-502", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
     assert resp.status_code == 502, resp.text
@@ -553,7 +572,11 @@ async def test_revoke_fires_keycloak_kill_switch(client: TestClient) -> None:
     ):
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = {"Authorization": f"Bearer {_token(key)}"}
-        client.post("/api/v1/agent-principals", json={"name": "kill-bot"}, headers=headers)
+        client.post(
+            "/api/v1/agent-principals",
+            json={"name": "kill-bot", "starting_grants": {"set": "none"}},
+            headers=headers,
+        )
         resp = client.delete("/api/v1/agent-principals/kill-bot/revoke", headers=headers)
         assert resp.status_code == 200, resp.text
 
@@ -583,7 +606,11 @@ async def test_revoke_swallows_keycloak_not_found(client: TestClient) -> None:
     ):
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = {"Authorization": f"Bearer {_token(key)}"}
-        client.post("/api/v1/agent-principals", json={"name": "gone-bot"}, headers=headers)
+        client.post(
+            "/api/v1/agent-principals",
+            json={"name": "gone-bot", "starting_grants": {"set": "none"}},
+            headers=headers,
+        )
         resp = client.delete("/api/v1/agent-principals/gone-bot/revoke", headers=headers)
         assert resp.status_code == 200, resp.text
         assert resp.json()["revoked"] is True
@@ -617,7 +644,11 @@ async def test_revoke_aborts_without_marking_revoked_when_disable_fails(
     ):
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = {"Authorization": f"Bearer {_token(key)}"}
-        client.post("/api/v1/agent-principals", json={"name": "stuck-bot"}, headers=headers)
+        client.post(
+            "/api/v1/agent-principals",
+            json={"name": "stuck-bot", "starting_grants": {"set": "none"}},
+            headers=headers,
+        )
         resp = client.delete("/api/v1/agent-principals/stuck-bot/revoke", headers=headers)
         assert resp.status_code == 502, resp.text
 
@@ -672,7 +703,7 @@ async def test_register_rolls_back_orphan_client_on_db_failure(client: TestClien
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "orphan-bot"},
+            json={"name": "orphan-bot", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
 
@@ -717,7 +748,7 @@ async def test_register_rolls_back_keycloak_client_when_secret_fetch_fails(
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "secret-orphan-bot"},
+            json={"name": "secret-orphan-bot", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
 
@@ -768,7 +799,7 @@ async def test_register_persists_captured_secret_to_vault(
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "vault-bot"},
+            json={"name": "vault-bot", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
 
@@ -831,7 +862,7 @@ async def test_register_variant_names_write_distinct_vault_paths(
         for name in ("a-b", "a_b"):
             resp = client.post(
                 "/api/v1/agent-principals",
-                json={"name": name},
+                json={"name": name, "starting_grants": {"set": "none"}},
                 headers={"Authorization": f"Bearer {_token(key)}"},
             )
             assert resp.status_code == 201, resp.text
@@ -879,7 +910,7 @@ async def test_register_rolls_back_client_on_vault_write_failure(
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "vault-fail-bot"},
+            json={"name": "vault-fail-bot", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
 
@@ -934,7 +965,7 @@ async def test_register_vault_write_failure_detail_splits_on_token_validity(
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "vault-disposition-bot"},
+            json={"name": "vault-disposition-bot", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
 
@@ -983,7 +1014,7 @@ async def test_register_skips_vault_when_token_unset(
         mock_discovery_and_jwks(r, public_jwks(key))
         resp = client.post(
             "/api/v1/agent-principals",
-            json={"name": "no-token-bot"},
+            json={"name": "no-token-bot", "starting_grants": {"set": "none"}},
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
 
@@ -1030,7 +1061,9 @@ def test_machine_principal_denied_on_register(client: TestClient, kind: str) -> 
         mock_discovery_and_jwks(r, public_jwks(key))
         headers = {"Authorization": f"Bearer {_machine_admin_token(key, kind=kind)}"}
         response = client.post(
-            "/api/v1/agent-principals", json={"name": "sneaky-bot"}, headers=headers
+            "/api/v1/agent-principals",
+            json={"name": "sneaky-bot", "starting_grants": {"set": "none"}},
+            headers=headers,
         )
     assert response.status_code == 403, response.text
     assert response.json()["detail"].startswith("human_principal_required"), response.text
@@ -1050,3 +1083,75 @@ def test_human_admin_passes_kind_gate_on_register(client: TestClient) -> None:
         headers = {"Authorization": f"Bearer {_token(key)}"}
         response = client.post("/api/v1/agent-principals", json={}, headers=headers)
     assert response.status_code == 422, response.text
+
+
+async def _seed_agent_row(name: str) -> None:
+    async with get_sessionmaker()() as session:
+        session.add(
+            AgentPrincipal(
+                tenant_id=_TENANT_A,
+                name=name,
+                keycloak_client_id=f"agent-{name}",
+                keycloak_internal_id=_KC_INTERNAL_ID,
+                owner_sub="owner-sub",
+                created_by_sub="creator-sub",
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", _MACHINE_KINDS)
+@pytest.mark.parametrize("tenant_id", [_TENANT_A, _TENANT_B], ids=["same-tenant", "other-tenant"])
+async def test_machine_principal_denied_on_revoke(
+    client: TestClient, kind: str, tenant_id: uuid.UUID
+) -> None:
+    """A machine tenant_admin cannot revoke an agent: 403, Keycloak untouched, row active.
+
+    A machine login of another tenant gets the same 403 before any lookup.
+    """
+    await _seed_tenants()
+    await _seed_agent_row("inventory")
+    key = make_rsa_keypair(f"kid-machine-revoke-{kind}")
+    token = mint_token(
+        key,
+        sub="machine-admin",
+        tenant_role=TenantRole.TENANT_ADMIN.value,
+        tenant_id=str(tenant_id),
+        principal_kind=kind,
+    )
+    factory = _mock_kc_ok()
+    with (
+        patch("meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settings", factory),
+        respx.mock as r,
+    ):
+        mock_discovery_and_jwks(r, public_jwks(key))
+        response = client.delete(
+            "/api/v1/agent-principals/inventory/revoke",
+            headers={"Authorization": f"Bearer {token}"},
+        )
+    assert response.status_code == 403, response.text
+    detail = response.json()["detail"]
+    assert detail.startswith("human_principal_required"), detail
+    assert "meho agent-principal revoke" in detail
+    factory.return_value.disable_client.assert_not_awaited()
+    (row,) = await _fetch_principals(_TENANT_A)
+    assert row.revoked is False
+
+
+@pytest.mark.asyncio
+async def test_operator_person_still_gets_insufficient_role_on_revoke(client: TestClient) -> None:
+    """A person below tenant_admin passes the person check and gets the role answer."""
+    await _seed_tenants()
+    await _seed_agent_row("inventory")
+    key = make_rsa_keypair("kid-operator-revoke")
+    with respx.mock as r:
+        mock_discovery_and_jwks(r, public_jwks(key))
+        response = client.delete(
+            "/api/v1/agent-principals/inventory/revoke",
+            headers={"Authorization": f"Bearer {_token(key, role=TenantRole.OPERATOR)}"},
+        )
+    assert response.status_code == 403, response.text
+    assert response.json()["detail"] == "insufficient_role"
+    (row,) = await _fetch_principals(_TENANT_A)
+    assert row.revoked is False

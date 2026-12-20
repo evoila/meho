@@ -72,6 +72,7 @@ from meho_backplane.ui.routes.connectors.connection_router import build_connecti
 from meho_backplane.ui.routes.connectors.credential import build_credential_router
 from meho_backplane.ui.routes.connectors.detail import build_detail_router
 from meho_backplane.ui.routes.connectors.forms_router import build_forms_router
+from meho_backplane.ui.routes.connectors.high_risk import build_high_risk_router
 from meho_backplane.ui.routes.connectors.import_router import build_import_router
 from meho_backplane.ui.routes.connectors.ingest_router import build_ingest_router
 from meho_backplane.ui.routes.connectors.list_view import build_list_router
@@ -122,16 +123,14 @@ def build_router() -> APIRouter:
     (#1887) review router is included for the same reason -- its three
     routes (``GET /ui/connectors/registry/{connector_id}/review`` +
     ``.../review/groups/{group_key}`` + the per-op
-    ``PATCH .../operations/{op_id:path}``) must win the first-match-wins
+    ``PATCH .../review/operation``) must win the first-match-wins
     lookup over ``GET /ui/connectors/{name}`` (otherwise ``"registry"``
-    binds to ``name``). Each review route carries a literal segment after
-    ``{connector_id}`` (``/review`` or ``/operations``) so it is
-    unambiguous against the registry-actions ``.../{connector_id}/enable``
-    siblings, and the per-op ``PATCH`` is further method-distinct; the
-    ``{op_id:path}`` converter on the per-op route is the only ``:path``
-    param in the connectors surface -- the slash-containing natural key
-    ``f"{method}:{path}"`` round-trips intact, whereas ``connector_id``
-    and ``group_key`` are slash-free and use plain string params. The
+    binds to ``name``). Each review route carries the literal segment
+    ``/review`` after ``{connector_id}``, so it is unambiguous against the
+    registry-actions ``.../{connector_id}/enable`` siblings. No route takes
+    an op id in its path: the natural key ``f"{method}:{path}"`` travels in
+    the form field ``op_id``, and ``connector_id`` and ``group_key`` are
+    slash-free and use plain string params. The
     probe route's path is fully literal
     (``/ui/connectors/{name}/probe``) so the ``POST`` verb plus the
     extra ``/probe`` segment makes it unambiguous regardless of order;
@@ -143,6 +142,7 @@ def build_router() -> APIRouter:
     router = APIRouter()
     router.include_router(build_list_router())
     router.include_router(build_forms_router())
+    router.include_router(build_high_risk_router())
     router.include_router(build_import_router())
     # #4711: literal ``/ui/connectors/overrides`` must win over the
     # ``GET /ui/connectors/{name}`` detail catch-all.

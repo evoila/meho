@@ -59,6 +59,7 @@ from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.redaction.flight_recorder import SECRET_FAMILY_OMITTED_MARKER
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
 
 _CONNECTOR_ID = "argocd-api-3.x"
@@ -245,7 +246,8 @@ async def _dispatch(op_id: str, params: dict[str, Any], *, approved: bool = True
     """
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        resolved_target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+        with bound_target_view(WHOLE_TENANT):
+            resolved_target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
     result = await dispatch(
         operator=_OPERATOR,
         connector_id=_CONNECTOR_ID,
@@ -538,6 +540,22 @@ async def test_appproject_update_captures_before_after(
     effect = result["result"]["proposed_effect"]
     assert len(effect["before_spec"]["sourceRepos"]) == 1
     assert len(effect["after_spec"]["sourceRepos"]) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["..", "team/a", "team-a?upsert=true", "team-a#x", " "])
+async def test_appproject_update_refuses_a_bad_name_before_any_request(
+    argocd_write_e2e: ArgoCdConnector,
+    name: str,
+) -> None:
+    """A project name that can change the path fails before the snapshot read and the PUT."""
+    project = {**_PROJECT_AFTER, "metadata": {**_PROJECT_AFTER["metadata"], "name": name}}
+    with respx.mock(base_url=_ARGOCD_BASE_URL, assert_all_called=False) as mock:
+        catch_all = mock.route().respond(200, json=_PROJECT_LIST)
+        result = await _dispatch("argocd.appproject.update", {"project": project})
+    assert result["status"] != "ok"
+    assert result["result"] is None
+    assert not catch_all.called
 
 
 # ---------------------------------------------------------------------------

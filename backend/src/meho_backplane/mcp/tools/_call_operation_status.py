@@ -12,11 +12,6 @@ follow that request. This module adds one:
 * Only with the switch ``MCP_OWN_REQUEST_STATUS`` on (off by default). With
   it off, :func:`status_for_settings` leaves the input and its text out of
   ``call_operation``, so the input check refuses it.
-* With ``MCP_REVEAL_FETCH`` also on, the handler first looks up the request
-  to see if it is the caller's own approved secret reveal
-  (:func:`is_approved_reveal`). That lookup only picks the path: it writes
-  no audit row and its result is not sent. A reveal goes to the fetch. Every
-  other request comes here, and the checks below begin.
 * Only ``connector_id``, ``op_id`` and ``approval_request_id`` may be sent.
   Any other input is refused as bad input (``-32602``). This is the first
   check of this module, so the request is not read for the answer and no
@@ -25,22 +20,33 @@ follow that request. This module adds one:
 * The checks run in this order. Each refusal writes one audit row (path
   ``approval.status``, with an ``outcome``) and no ``approval.result`` row:
 
-  1. the request is the caller's own, in its tenant. Another person, another
-     tenant and an unknown id all get the same answer,
+  1. the request is the caller's own, in its tenant, and was asked under
+     the same MCP tool profile with a connector list as this session
+     (:func:`request_visible_to_profile`). Another person, another tenant,
+     another profile and an unknown id all get the same answer,
      ``approval_request_not_found``. The audit row of that refusal is the
      caller's own and is not linked to any request;
   2. under an agent's connector list, the request's connector and target are
      inside the list, else ``connector_not_allowed``;
   3. ``connector_id`` and ``op_id`` are the ones of the request, else
      ``request_wrong_operation``. For a request made by a step of a
-     multi-step operation, they are the step's, not the operation's.
+     multi-step operation, they are the step's, not the operation's;
+  4. the request is not stored with ``reveal_secret``. Such a request runs
+     only on its value page in the web console
+     (:mod:`meho_backplane.operations.approved_reveal`), so the call is
+     refused with the reason code and the text of
+     :func:`~meho_backplane.operations.reveal_console_only.reveal_refusal`:
+     ``reveal_console_only`` with the fixed sentence and the console
+     address, or the agent refusal for an agent. This holds in every state
+     of the request: it still waits, it is approved, the approval is used,
+     it is rejected, expired or withdrawn. The answer holds no value, no
+     result and no state of the request. Nothing runs and nothing is used
+     up.
 
 * A read that passes the checks writes one ``approval.result`` audit row, as
   ``GET /api/v1/approvals/{id}/result`` does.
-* An approved secret reveal with ``MCP_REVEAL_FETCH`` on still goes to the
-  fetch of :mod:`._call_operation_reveal`, as before.
 
-The answer by state:
+The answer by state, for a request that is not stored with ``reveal_secret``:
 
 * waiting: the same ``awaiting_approval`` answer the first call got, with its
   ``audit_id`` and its note about a change of rights;
@@ -75,9 +81,10 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditEventClass
 from meho_backplane.mcp.audit import write_mcp_audit_row
+from meho_backplane.mcp.profiles import TOOL_PROFILES
 from meho_backplane.mcp.registry import ToolDefinition
 from meho_backplane.mcp.server import McpInvalidParamsError
-from meho_backplane.mcp.tools._call_operation_reveal import APPROVAL_REQUEST_ID
+from meho_backplane.mcp_profile_config import is_profile_name
 from meho_backplane.operations._errors import result_awaiting_approval
 from meho_backplane.operations._target_connector_limit import stored_request_outside_limit
 from meho_backplane.operations.approval_queue import (
@@ -91,10 +98,10 @@ from meho_backplane.operations.approval_queue import (
     approval_result_state,
     get_request,
     read_approval_result,
+    requester_of,
     rights_change_note,
 )
 from meho_backplane.operations.approved_reveal import (
-    SHOW_VALUE_STEP,
     is_secret_reveal,
     runs_when_called_again,
     waits_for_requester,
@@ -102,14 +109,21 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.operations.delivery_budget import bound_complete_response
 from meho_backplane.operations.deny_reasons import CONNECTOR_NOT_ALLOWED
 from meho_backplane.operations.requester_run_text import mcp_step
+from meho_backplane.operations.reveal_console_only import reveal_refusal
+from meho_backplane.operations.secondary_target_policy import MCP_PROFILE_KEY
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = [
-    "is_approved_reveal",
+    "APPROVAL_REQUEST_ID",
+    "read_own_request_by_id",
     "read_own_request_over_mcp",
+    "request_visible_to_profile",
     "status_for_settings",
 ]
+
+#: The ``call_operation`` input that names the caller's own approval request.
+APPROVAL_REQUEST_ID: Final[str] = "approval_request_id"
 
 #: The path of the audit row of a refused read.
 _REFUSAL_PATH: Final[str] = "approval.status"
@@ -166,12 +180,10 @@ def status_for_settings(definition: ToolDefinition) -> ToolDefinition:
     if not get_settings().mcp_own_request_status:
         return definition
     schema = definition.inputSchema
-    properties = dict(schema.get("properties", {}))
-    existing = properties.get(APPROVAL_REQUEST_ID)
-    text = _PROPERTY_TEXT
-    if existing is not None:
-        text = f"{_PROPERTY_TEXT} {existing['description']}"
-    properties[APPROVAL_REQUEST_ID] = {"type": "string", "format": "uuid", "description": text}
+    properties = {
+        **schema.get("properties", {}),
+        APPROVAL_REQUEST_ID: {"type": "string", "format": "uuid", "description": _PROPERTY_TEXT},
+    }
     return definition.model_copy(
         update={
             "description": definition.description + _TOOL_TEXT,
@@ -184,40 +196,34 @@ class _UnreadableResultError(Exception):
     """The stored result of an approved request is not an operation result."""
 
 
-def _denied(op_id: str, request_id: uuid.UUID, error_code: str, message: str) -> dict[str, Any]:
-    """An answer with no state of a request: nothing ran, nothing was read."""
-    return with_data_notice(
-        OperationResult(
-            status="denied",
-            op_id=op_id,
-            error=f"{error_code}: {message}",
-            duration_ms=0.0,
-            extras={"error_code": error_code, "approval_request_id": str(request_id)},
-        ).model_dump(mode="json")
-    )
+def _denied_envelope(
+    op_id: str, request_id: uuid.UUID, error_code: str, message: str
+) -> dict[str, Any]:
+    """An ``OperationResult`` dict with no state of a request: nothing ran, nothing was read."""
+    return OperationResult(
+        status="denied",
+        op_id=op_id,
+        error=f"{error_code}: {message}",
+        duration_ms=0.0,
+        extras={"error_code": error_code, "approval_request_id": str(request_id)},
+    ).model_dump(mode="json")
 
 
-def _unreadable(op_id: str, request_id: uuid.UUID) -> dict[str, Any]:
-    """The answer for an approved request whose stored result cannot be read.
-
-    The operation may have run, so this is ``error`` with an ``uncertain``
-    result, not ``denied``: ``denied`` means that nothing ran.
-    """
-    return with_data_notice(
-        OperationResult(
-            status="error",
-            op_id=op_id,
-            error=f"{_RESULT_UNREADABLE}: {_UNREADABLE_MESSAGE}",
-            duration_ms=0.0,
-            extras={
-                "error_code": _RESULT_UNREADABLE,
-                "approval_request_id": str(request_id),
-                "approval_status": ApprovalRequestStatus.APPROVED.value,
-                "result_state": ApprovalResultState.UNCERTAIN.value,
-                "retry": False,
-            },
-        ).model_dump(mode="json")
-    )
+def _unreadable_envelope(op_id: str, request_id: uuid.UUID) -> dict[str, Any]:
+    """The ``OperationResult`` dict for an approved request whose stored result cannot be read."""
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"{_RESULT_UNREADABLE}: {_UNREADABLE_MESSAGE}",
+        duration_ms=0.0,
+        extras={
+            "error_code": _RESULT_UNREADABLE,
+            "approval_request_id": str(request_id),
+            "approval_status": ApprovalRequestStatus.APPROVED.value,
+            "result_state": ApprovalResultState.UNCERTAIN.value,
+            "retry": False,
+        },
+    ).model_dump(mode="json")
 
 
 def _parse_request_id(raw: Any) -> uuid.UUID:
@@ -230,33 +236,57 @@ def _parse_request_id(raw: Any) -> uuid.UUID:
         ) from exc
 
 
+def request_visible_to_profile(operator: Operator, request: ApprovalRequest) -> bool:
+    """Whether a session of *operator*'s MCP tool profile may read *request*.
+
+    The same rule as an async run and a stored result (#6099): a request
+    asked under a profile with a connector list is known only to a session
+    of that profile. A request asked under another profile, under no
+    profile, or with no recorded profile (made before the profile was
+    recorded) is unknown to such a session. A session without such a
+    profile reads every request that is not kept for one.
+
+    With ``MCP_PROFILE_CONNECTOR_LISTS`` on, the check fails closed:
+
+    * a request keeps the profile it was asked under, also when the install
+      no longer has that profile, so removing a profile never opens its
+      requests to other sessions;
+    * a recorded value that cannot be a profile name (a number, an empty
+      text) is readable by no session;
+    * a session of a profile the install does not know reads nothing.
+    """
+    settings = get_settings()
+    if not settings.mcp_profile_connector_lists:
+        return True
+    caller = operator.mcp_tool_profile
+    known = caller is None or caller in TOOL_PROFILES or caller in settings.mcp_connector_profiles
+    if not known:
+        return False
+    record = requester_of(request).subject
+    recorded = record.get(MCP_PROFILE_KEY) if record is not None else None
+    if recorded is not None and not is_profile_name(recorded):
+        return False
+    return _scope(recorded) == _scope(caller)
+
+
+def _scope(profile: str | None) -> str | None:
+    """The profile a request is kept for: ``None`` for no profile and a built-in one."""
+    return None if profile is None or profile in TOOL_PROFILES else profile
+
+
 async def _owned_request(operator: Operator, request_id: uuid.UUID) -> ApprovalRequest | None:
-    """The request when the caller owns it in its tenant, else ``None``. Writes no audit row."""
+    """The request when the caller owns it in its tenant and profile, else ``None``.
+
+    Writes no audit row.
+    """
     try:
         async with get_sessionmaker()() as session:
             row = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
     except ApprovalNotFoundError:
         return None
-    return row if row.principal_sub == operator.sub else None
-
-
-async def is_approved_reveal(operator: Operator, arguments: dict[str, Any]) -> bool:
-    """True when ``approval_request_id`` names the caller's own approved secret reveal.
-
-    Such a request goes to the value fetch while ``MCP_REVEAL_FETCH`` is on.
-    A bad id, an unknown request, and a request of another person or tenant
-    give ``False``, so they get the plain "not found" answer.
-    """
-    try:
-        request_id = uuid.UUID(str(arguments[APPROVAL_REQUEST_ID]))
-    except ValueError:
-        return False
-    row = await _owned_request(operator, request_id)
-    return (
-        row is not None
-        and is_secret_reveal(row)
-        and row.status == ApprovalRequestStatus.APPROVED.value
-    )
+    if row.principal_sub != operator.sub or not request_visible_to_profile(operator, row):
+        return None
+    return row
 
 
 async def _audit_refusal(
@@ -299,25 +329,23 @@ async def _not_found(operator: Operator, op_id: str, request_id: uuid.UUID) -> d
         status_code=_NOT_FOUND_STATUS_CODE,
         duration_ms=0.0,
         payload={"outcome": _NOT_FOUND, "asked_request_id": str(request_id)},
+        audit_query=False,
     )
-    return _denied(op_id, request_id, _NOT_FOUND, _NOT_FOUND_MESSAGE)
+    return _denied_envelope(op_id, request_id, _NOT_FOUND, _NOT_FOUND_MESSAGE)
 
 
 async def _answer_for(row: ApprovalRequest) -> dict[str, Any]:
-    """The answer for the state of *row*."""
+    """The ``OperationResult`` dict for the state of *row* (without ``data_notice``)."""
     request_id = row.id
     if row.status == ApprovalRequestStatus.PENDING.value:
         # The same answer as the first call: its audit row and its note.
-        return with_data_notice(
-            result_awaiting_approval(
-                row.op_id,
-                request_id,
-                0.0,
-                audit_id=row.request_audit_id,
-                note=await rights_change_note(row),
-                reveal=bool(row.reveal_secret),
-            ).model_dump(mode="json")
-        )
+        return result_awaiting_approval(
+            row.op_id,
+            request_id,
+            0.0,
+            audit_id=row.request_audit_id,
+            note=await rights_change_note(row),
+        ).model_dump(mode="json")
     if row.status == ApprovalRequestStatus.APPROVED.value:
         return _approved_answer(row)
     if row.status == ApprovalRequestStatus.EXPIRED.value:
@@ -325,16 +353,16 @@ async def _answer_for(row: ApprovalRequest) -> dict[str, Any]:
         message = EXPIRED_REASON_MESSAGES[reason]
     else:
         message = _DENIED_MESSAGES[row.status]
-    return _denied(row.op_id, request_id, f"approval_request_{row.status}", message)
+    return _denied_envelope(row.op_id, request_id, f"approval_request_{row.status}", message)
 
 
 def _stored_result_answer(envelope: dict[str, Any], extras: dict[str, Any]) -> dict[str, Any]:
     """The stored result with the approval fields added, inside the response size limit.
 
     The added fields make the stored result larger, so the limit is checked
-    on the answer that is sent. The limiter also counts ``data_notice``.
-    The stored result is checked as it is stored, before the fields are
-    added, so a wrong field in it is never hidden by the added ones.
+    on the answer that is sent. The stored result is checked as it is stored,
+    before the fields are added, so a wrong field in it is never hidden by
+    the added ones.
     """
     try:
         stored = OperationResult.model_validate(envelope)
@@ -344,7 +372,7 @@ def _stored_result_answer(envelope: dict[str, Any], extras: dict[str, Any]) -> d
     bounded = bound_complete_response(
         stored, get_settings().result_complete_response_wire_max_bytes
     )
-    return with_data_notice(bounded.model_dump(mode="json"))
+    return bounded.model_dump(mode="json")
 
 
 def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
@@ -359,6 +387,19 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     }
     envelope = row.resume_result
     if envelope is not None:
+        if envelope.get("status") == "awaiting_approval":
+            # A resumed multi-step run parked again at a later approval (#7673).
+            # Keep the next request's id rather than overwriting it with this
+            # already-approved step's id; if the stored envelope has none, omit
+            # it so the caller fails closed instead of looping on this step.
+            next_extras = envelope.get("extras")
+            next_req = (
+                next_extras.get("approval_request_id") if isinstance(next_extras, dict) else None
+            )
+            if isinstance(next_req, str) and next_req:
+                extras["approval_request_id"] = next_req
+            else:
+                extras.pop("approval_request_id", None)
         return _stored_result_answer(envelope, extras)
     if waits_for_requester(row) and row.resumed_at is not None:
         # The one who asked used the approval, and the run has stored no
@@ -370,28 +411,102 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
         )
     elif runs_when_called_again(row):
         next_step = f"Approved. The operation did not run. {mcp_step(row.id)}"
-    elif is_secret_reveal(row):
-        next_step = (
-            "Approved. The operation did not run. It runs once, when the person "
-            f"who asked {SHOW_VALUE_STEP}."
-        )
     else:
         next_step = "Approved. The operation is running. Call again later to read the result."
-    return with_data_notice(
-        OperationResult(
-            status="pending",
-            op_id=row.op_id,
-            error=None,
-            duration_ms=0.0,
-            extras={**extras, "next_step": next_step},
-        ).model_dump(mode="json")
-    )
+    return OperationResult(
+        status="pending",
+        op_id=row.op_id,
+        error=None,
+        duration_ms=0.0,
+        extras={**extras, "next_step": next_step},
+    ).model_dump(mode="json")
+
+
+def _matches_composite_parent(
+    owned: ApprovalRequest,
+    *,
+    connector_id: str,
+    op_id: str,
+) -> bool:
+    """Whether *owned* is a parked composite step whose parent is ``(connector_id, op_id)``."""
+    if owned.connector_id != connector_id:
+        return False
+    if not isinstance(owned.resume_parent, dict):
+        return False
+    parent_op_id = owned.resume_parent.get("op_id")
+    if not isinstance(parent_op_id, str) or parent_op_id != op_id:
+        return False
+    return bool(owned.resume_parent_params_hash)
+
+
+async def read_own_request_by_id(
+    operator: Operator,
+    *,
+    connector_id: str,
+    op_id: str,
+    request_id: uuid.UUID,
+    allow_composite_parent: bool = False,
+) -> dict[str, Any]:
+    """Read the caller's own approval request and return an ``OperationResult`` dict.
+
+    Enforces tenant, caller, MCP profile, agent connector-list, operation
+    match, and ``reveal_secret`` checks, and writes the synchronous
+    ``approval.result`` or ``approval.status`` audit row. Used by both
+    ``approval_request_id`` status reads and ``run_id`` polling of an async
+    call that parked for approval (#7673).
+    """
+    owned = await _owned_request(operator, request_id)
+    if owned is None:
+        return await _not_found(operator, op_id, request_id)
+    # Before the wrong-operation check: that answer names the request's
+    # connector, and a refusal under a list names no connector outside it.
+    if await stored_request_outside_limit(operator, owned):
+        await _audit_refusal(operator, owned, CONNECTOR_NOT_ALLOWED, _REFUSED_STATUS_CODE)
+        return _denied_envelope(
+            op_id,
+            request_id,
+            CONNECTOR_NOT_ALLOWED,
+            "The request is not for a target of this agent's allowed connectors.",
+        )
+    same_op = owned.connector_id == connector_id and owned.op_id == op_id
+    if not same_op and not (
+        allow_composite_parent
+        and _matches_composite_parent(owned, connector_id=connector_id, op_id=op_id)
+    ):
+        await _audit_refusal(operator, owned, _WRONG_OPERATION, _REFUSED_STATUS_CODE)
+        return _denied_envelope(
+            op_id,
+            request_id,
+            _WRONG_OPERATION,
+            f"The request is for `{owned.op_id}` on `{owned.connector_id}`. Send those.",
+        )
+    if is_secret_reveal(owned):
+        # It runs once, on its value page in the web console. The answer is
+        # the same in every state of the request and tells none of it.
+        error_code, message = reveal_refusal(operator)
+        await _audit_refusal(operator, owned, error_code, _REFUSED_STATUS_CODE)
+        return _denied_envelope(op_id, request_id, error_code, message)
+    try:
+        async with get_sessionmaker()() as session:
+            row = await read_approval_result(session, operator=operator, request_id=request_id)
+            await session.commit()
+    except (ApprovalNotFoundError, ResultAccessForbiddenError):
+        return await _not_found(operator, op_id, request_id)
+    try:
+        return await _answer_for(row)
+    except _UnreadableResultError:
+        await _audit_refusal(operator, row, _RESULT_UNREADABLE, _UNREADABLE_STATUS_CODE)
+        return _unreadable_envelope(row.op_id, request_id)
 
 
 async def read_own_request_over_mcp(
     operator: Operator, arguments: dict[str, Any]
 ) -> dict[str, Any]:
-    """Answer with the state of the caller's own approval request. Nothing runs."""
+    """Answer with the state of the caller's own approval request. Nothing runs.
+
+    The caller's own request stored with ``reveal_secret`` gets no state:
+    the call is refused, in every state of the request.
+    """
     if not get_settings().mcp_own_request_status:
         raise McpInvalidParamsError(
             "`approval_request_id` is not an input of call_operation here",
@@ -407,35 +522,8 @@ async def read_own_request_over_mcp(
     request_id = _parse_request_id(arguments[APPROVAL_REQUEST_ID])
     connector_id = str(arguments.get("connector_id", ""))
     op_id = str(arguments.get("op_id", ""))
-    owned = await _owned_request(operator, request_id)
-    if owned is None:
-        return await _not_found(operator, op_id, request_id)
-    # Before the wrong-operation check: that answer names the request's
-    # connector, and a refusal under a list names no connector outside it.
-    if await stored_request_outside_limit(operator, owned):
-        await _audit_refusal(operator, owned, CONNECTOR_NOT_ALLOWED, _REFUSED_STATUS_CODE)
-        return _denied(
-            op_id,
-            request_id,
-            CONNECTOR_NOT_ALLOWED,
-            "The request is not for a target of this agent's allowed connectors.",
+    return with_data_notice(
+        await read_own_request_by_id(
+            operator, connector_id=connector_id, op_id=op_id, request_id=request_id
         )
-    if owned.connector_id != connector_id or owned.op_id != op_id:
-        await _audit_refusal(operator, owned, _WRONG_OPERATION, _REFUSED_STATUS_CODE)
-        return _denied(
-            op_id,
-            request_id,
-            _WRONG_OPERATION,
-            f"The request is for `{owned.op_id}` on `{owned.connector_id}`. Send those.",
-        )
-    try:
-        async with get_sessionmaker()() as session:
-            row = await read_approval_result(session, operator=operator, request_id=request_id)
-            await session.commit()
-    except (ApprovalNotFoundError, ResultAccessForbiddenError):
-        return await _not_found(operator, op_id, request_id)
-    try:
-        return await _answer_for(row)
-    except _UnreadableResultError:
-        await _audit_refusal(operator, row, _RESULT_UNREADABLE, _UNREADABLE_STATUS_CODE)
-        return _unreadable(row.op_id, request_id)
+    )

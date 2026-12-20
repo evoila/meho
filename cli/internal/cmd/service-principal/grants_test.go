@@ -34,12 +34,14 @@ func TestNewGrantsCmdRegistersAllVerbs(t *testing.T) {
 	}
 }
 
+const otherTargetID = "33333333-3333-3333-3333-333333333333"
+
 func TestBuildGrantCreateBody(t *testing.T) {
-	body, err := buildGrantCreateBody("svc:automation", "vmware.vm.power", "vmware-rest-9.0", testGrantID, "", "", "scheduled power-on", "2026-10-01T00:00:00Z")
+	body, err := buildGrantCreateBody("svc:automation", "vmware.vm.power", "vmware-rest-9.0", []string{testGrantID, otherTargetID}, "scheduled power-on", "2026-10-01T00:00:00Z")
 	if err != nil {
 		t.Fatalf("buildGrantCreateBody: %v", err)
 	}
-	if body.TargetId == nil || body.TargetId.String() != testGrantID || body.ExpiresAt == nil || body.Reason != "scheduled power-on" {
+	if body.TargetIds == nil || len(*body.TargetIds) != 2 || (*body.TargetIds)[0].String() != testGrantID || (*body.TargetIds)[1].String() != otherTargetID || body.ExpiresAt == nil || body.Reason != "scheduled power-on" {
 		t.Errorf("unexpected body: %+v", body)
 	}
 	if !body.ExpiresAt.Equal(time.Date(2026, 10, 1, 0, 0, 0, 0, time.UTC)) {
@@ -47,26 +49,32 @@ func TestBuildGrantCreateBody(t *testing.T) {
 	}
 }
 
-func TestBuildGrantCreateBodyTargetNameSelector(t *testing.T) {
-	body, err := buildGrantCreateBody("svc:automation", "vmware.vm.power", "vmware-rest-9.0", "", "", "dc-*", "planned run", "")
+func TestBuildGrantCreateBodyNoTargetSendsNoList(t *testing.T) {
+	body, err := buildGrantCreateBody("svc:automation", "vmware.vm.power", "vmware-rest-9.0", nil, "planned run", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if body.TargetId != nil || body.TargetNamePattern == nil || *body.TargetNamePattern != "dc-*" {
-		t.Errorf("selector body: %+v", body)
+	if body.TargetIds != nil {
+		t.Errorf("a grant with no target sends no list: %+v", body)
 	}
 }
 
 func TestBuildGrantCreateBodyRejectsUnsafeInput(t *testing.T) {
-	cases := []struct{ name, op, connector, target, product, pattern, wantMsg string }{
-		{"glob operation", "vmware.*", "vmware-rest-9.0", "", "", "", "globs are not allowed"},
-		{"glob connector", "vmware.vm.power", "vmware-*", "", "", "", "globs are not allowed"},
-		{"selector plus target", "vmware.vm.power", "vmware-rest-9.0", testGrantID, "vmware", "dc-*", "mutually exclusive"},
-		{"invalid target", "vmware.vm.power", "vmware-rest-9.0", "not-a-uuid", "", "", "not a valid UUID"},
+	cases := []struct {
+		name, op, connector string
+		targets             []string
+		wantMsg             string
+	}{
+		{"glob operation", "vmware.*", "vmware-rest-9.0", nil, "globs are not allowed"},
+		{"glob connector", "vmware.vm.power", "vmware-*", nil, "globs are not allowed"},
+		{"invalid target", "vmware.vm.power", "vmware-rest-9.0", []string{"not-a-uuid"}, "not a target UUID"},
+		{"wildcard target", "vmware.vm.power", "vmware-rest-9.0", []string{"*"}, "no wildcard or pattern"},
+		{"name pattern target", "vmware.vm.power", "vmware-rest-9.0", []string{testGrantID, "dc-*"}, "not a target UUID"},
+		{"empty target", "vmware.vm.power", "vmware-rest-9.0", []string{""}, "not a target UUID"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := buildGrantCreateBody("svc:automation", tc.op, tc.connector, tc.target, tc.product, tc.pattern, "reason", "")
+			_, err := buildGrantCreateBody("svc:automation", tc.op, tc.connector, tc.targets, "reason", "")
 			if err == nil {
 				t.Fatal("expected validation error")
 			}
@@ -78,7 +86,7 @@ func TestBuildGrantCreateBodyRejectsUnsafeInput(t *testing.T) {
 }
 
 func TestBuildGrantCreateBodyAllowsComposite(t *testing.T) {
-	body, err := buildGrantCreateBody("svc:automation", "vmware.composite.vm.create", "vmware-rest-9.0", "", "", "", "unattended build", "")
+	body, err := buildGrantCreateBody("svc:automation", "vmware.composite.vm.create", "vmware-rest-9.0", nil, "unattended build", "")
 	if err != nil {
 		t.Fatalf("a grant on a multi-step operation must be accepted: %v", err)
 	}
@@ -113,7 +121,7 @@ func TestCreateCompositePrintsStepNote(t *testing.T) {
 				}
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(http.StatusCreated)
-				_, _ = w.Write([]byte(`{"id":"` + testGrantID + `","tenant_id":"22222222-2222-2222-2222-222222222222","principal_sub":"svc:automation","op_id":"` + tc.opID + `","connector_id":"vmware-rest-9.0","target_id":null,"target_product":null,"target_name_pattern":null,"reason":"unattended build","created_by_sub":"operator","created_at":"2026-09-17T00:00:00Z","expires_at":null,"revoked_at":null,"revoked_by_sub":null}`))
+				_, _ = w.Write([]byte(`{"grants":[{"id":"` + testGrantID + `","tenant_id":"22222222-2222-2222-2222-222222222222","principal_sub":"svc:automation","op_id":"` + tc.opID + `","connector_id":"vmware-rest-9.0","target_id":null,"reason":"unattended build","created_by_sub":"operator","created_at":"2026-09-17T00:00:00Z","expires_at":null,"revoked_at":null,"revoked_by_sub":null,"revoked_reason":null}]}`))
 			}))
 			defer srv.Close()
 			seedCredentials(t, srv.URL)
@@ -155,63 +163,36 @@ func TestCreateCompositePrintsStepNote(t *testing.T) {
 	}
 }
 
-// A delete operation is no longer refused by the CLI: only the server knows
-// whether MEHO_SANDBOX_DELETE_GRANTS_FROM_API is on, so the CLI sends the
-// request and shows the server's answer.
+// A delete operation is not refused by the CLI: the server decides, so the
+// CLI sends the request and shows the server's answer.
 func TestCreateDeleteGrantGoesToTheServer(t *testing.T) {
 	const opID = "DELETE:/vcenter/vm/{vm}"
-	const consoleOnly = "delete_grant_console_only: op 'DELETE:/vcenter/vm/{vm}' has a delete sign, so this is a delete grant. REST and the CLI refuse it unless MEHO_SANDBOX_DELETE_GRANTS_FROM_API is on."
-	for _, tc := range []struct {
-		name       string
-		status     int
-		wantStdout string
-		wantStderr string
-	}{
-		{name: "setting on", status: http.StatusCreated, wantStdout: "created grant " + testGrantID},
-		{name: "setting off", status: http.StatusForbidden, wantStderr: "MEHO_SANDBOX_DELETE_GRANTS_FROM_API"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				var body map[string]any
-				if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-					t.Fatal(err)
-				}
-				if body["op_id"] != opID || body["reason"] != "disposable test run" || body["expires_at"] != "2026-11-20T00:00:00Z" {
-					t.Fatalf("body sent: %#v", body)
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(tc.status)
-				if tc.status == http.StatusForbidden {
-					detail, _ := json.Marshal(map[string]string{"detail": consoleOnly})
-					_, _ = w.Write(detail)
-					return
-				}
-				_, _ = w.Write([]byte(`{"id":"` + testGrantID + `","tenant_id":"22222222-2222-2222-2222-222222222222","principal_sub":"svc:test-runner","op_id":"DELETE:/vcenter/vm/{vm}","connector_id":"vmware-rest-9.0","target_id":null,"target_product":null,"target_name_pattern":null,"reason":"disposable test run","created_by_sub":"admin","created_at":"2026-10-28T00:00:00Z","expires_at":"2026-11-20T00:00:00Z","revoked_at":null,"revoked_by_sub":null,"delete_grant":true}`))
-			}))
-			defer srv.Close()
-			seedCredentials(t, srv.URL)
-			cmd := NewGrantsCmd()
-			cmd.SetArgs([]string{"create", "--principal", "svc:test-runner", "--op-id", opID, "--connector-id", "vmware-rest-9.0", "--reason", "disposable test run", "--expires", "2026-11-20T00:00:00Z"})
-			var stdout, stderr bytes.Buffer
-			cmd.SetOut(&stdout)
-			cmd.SetErr(&stderr)
-			err := cmd.Execute()
-			if tc.status == http.StatusCreated {
-				if err != nil {
-					t.Fatalf("create: %v stderr=%s", err, stderr.String())
-				}
-				if !strings.Contains(stdout.String(), tc.wantStdout) {
-					t.Errorf("stdout: %q", stdout.String())
-				}
-				return
-			}
-			if err == nil {
-				t.Fatal("expected an error for a 403 answer")
-			}
-			if !strings.Contains(stderr.String(), tc.wantStderr) {
-				t.Errorf("stderr must show the server's text: %q", stderr.String())
-			}
-		})
+	const refusal = "op 'DELETE:/vcenter/vm/{vm}' has a delete sign: MEHO makes no grant for it."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var body map[string]any
+		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+			t.Fatal(err)
+		}
+		if body["op_id"] != opID || body["reason"] != "disposable test run" || body["expires_at"] != "2026-11-20T00:00:00Z" {
+			t.Fatalf("body sent: %#v", body)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		detail, _ := json.Marshal(map[string]string{"detail": refusal})
+		_, _ = w.Write(detail)
+	}))
+	defer srv.Close()
+	seedCredentials(t, srv.URL)
+	cmd := NewGrantsCmd()
+	cmd.SetArgs([]string{"create", "--principal", "svc:test-runner", "--op-id", opID, "--connector-id", "vmware-rest-9.0", "--reason", "disposable test run", "--expires", "2026-11-20T00:00:00Z"})
+	var stdout, stderr bytes.Buffer
+	cmd.SetOut(&stdout)
+	cmd.SetErr(&stderr)
+	if err := cmd.Execute(); err == nil {
+		t.Fatal("expected an error for a refused grant")
+	}
+	if !strings.Contains(stderr.String(), "MEHO makes no grant for it") {
+		t.Errorf("stderr must show the server's text: %q", stderr.String())
 	}
 }
 
@@ -223,7 +204,7 @@ func TestGrantListParams(t *testing.T) {
 }
 
 func TestBuildGrantCreateBodyAllowsLiteralQueryMarker(t *testing.T) {
-	body, err := buildGrantCreateBody("svc:automation", "GET:/vcenter/vm?filter=powered_on", "vmware-rest-9.0", "", "", "", "reason", "")
+	body, err := buildGrantCreateBody("svc:automation", "GET:/vcenter/vm?filter=powered_on", "vmware-rest-9.0", nil, "reason", "")
 	if err != nil || body.OpId != "GET:/vcenter/vm?filter=powered_on" {
 		t.Fatalf("query-style op id rejected: body=%+v err=%v", body, err)
 	}
@@ -333,7 +314,7 @@ func TestListIncludeExpiredWiresTrue(t *testing.T) {
 	}
 }
 
-func TestCreateWiresTargetSelector(t *testing.T) {
+func TestCreateWiresTargetList(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodPost || r.URL.Path != "/api/v1/service-principals/grants" {
 			t.Fatalf("route: %s %s", r.Method, r.URL.Path)
@@ -342,21 +323,45 @@ func TestCreateWiresTargetSelector(t *testing.T) {
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			t.Fatal(err)
 		}
-		if body["target_product"] != "vmware" || body["target_name_pattern"] != "dc-*" || body["target_id"] != nil {
+		ids, ok := body["target_ids"].([]any)
+		if !ok || len(ids) != 2 || ids[0] != testGrantID || ids[1] != otherTargetID {
 			t.Fatalf("body: %#v", body)
+		}
+		for _, removed := range []string{"target_id", "target_product", "target_name_pattern"} {
+			if _, present := body[removed]; present {
+				t.Fatalf("body sends removed field %s: %#v", removed, body)
+			}
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusCreated)
-		_, _ = w.Write([]byte(`{"id":"11111111-1111-1111-1111-111111111111","tenant_id":"22222222-2222-2222-2222-222222222222","principal_sub":"svc:automation","op_id":"vmware.vm.power","connector_id":"vmware-rest-9.0","target_id":null,"target_product":"vmware","target_name_pattern":"dc-*","reason":"planned run","created_by_sub":"operator","created_at":"2026-09-17T00:00:00Z","expires_at":null,"revoked_at":null,"revoked_by_sub":null}`))
+		row := `"tenant_id":"22222222-2222-2222-2222-222222222222","principal_sub":"svc:automation","op_id":"vmware.vm.power","connector_id":"vmware-rest-9.0","reason":"planned run","created_by_sub":"operator","created_at":"2026-09-17T00:00:00Z","expires_at":null,"revoked_at":null,"revoked_by_sub":null,"revoked_reason":null`
+		_, _ = w.Write([]byte(`{"grants":[{"id":"44444444-4444-4444-4444-444444444444","target_id":"` + testGrantID + `",` + row + `},{"id":"55555555-5555-5555-5555-555555555555","target_id":"` + otherTargetID + `",` + row + `}]}`))
 	}))
 	defer srv.Close()
 	seedCredentials(t, srv.URL)
 	cmd := NewGrantsCmd()
-	cmd.SetArgs([]string{"create", "--principal", "svc:automation", "--op-id", "vmware.vm.power", "--connector-id", "vmware-rest-9.0", "--target-product", "vmware", "--target-name-pattern", "dc-*", "--reason", "planned run", "--json"})
+	cmd.SetArgs([]string{"create", "--principal", "svc:automation", "--op-id", "vmware.vm.power", "--connector-id", "vmware-rest-9.0", "--target", testGrantID, "--target", otherTargetID, "--reason", "planned run"})
 	var stdout bytes.Buffer
 	cmd.SetOut(&stdout)
 	if err := cmd.Execute(); err != nil {
 		t.Fatal(err)
+	}
+	for _, want := range []string{"target=" + testGrantID, "target=" + otherTargetID} {
+		if !strings.Contains(stdout.String(), want) {
+			t.Errorf("output %q does not name %s", stdout.String(), want)
+		}
+	}
+}
+
+func TestCreateRefusesTargetPatternFlags(t *testing.T) {
+	for _, flag := range []string{"--target-product", "--target-name-pattern"} {
+		cmd := NewGrantsCmd()
+		cmd.SetArgs([]string{"create", "--principal", "svc:automation", "--op-id", "vmware.vm.power", "--connector-id", "vmware-rest-9.0", flag, "dc-*", "--reason", "planned run"})
+		cmd.SetOut(&bytes.Buffer{})
+		cmd.SetErr(&bytes.Buffer{})
+		if err := cmd.Execute(); err == nil || !strings.Contains(err.Error(), "unknown flag") {
+			t.Fatalf("%s must be an unknown flag, got %v", flag, err)
+		}
 	}
 }
 

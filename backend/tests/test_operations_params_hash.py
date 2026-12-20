@@ -56,7 +56,6 @@ from meho_backplane.operations._validate import (
     params_hash_candidates,
     params_hash_matches,
 )
-from meho_backplane.operations.approval_handoff import ApprovalHandoffError
 from meho_backplane.operations.approval_queue import (
     ParamsMismatchError,
     approve_request,
@@ -431,7 +430,7 @@ async def _park(params_hash: str, *, idempotency_key: str | None = None) -> Appr
             params=dict(_PARAMS),
             params_hash=params_hash,
             idempotency_key=idempotency_key,
-            proposed_effect={"safety_level": "caution"},
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
         )
         await session.commit()
     return request
@@ -491,8 +490,9 @@ async def test_resume_runs_the_stored_input_under_either_hash(
         if params_hash == stored_hash:
             await resume_dispatch_after_approval(operator=reviewer, request=row)
         else:
-            with pytest.raises(ApprovalHandoffError):
-                await resume_dispatch_after_approval(operator=reviewer, request=row)
+            # The stored input is not the approved one: nothing runs, and the run ends as failed.
+            refused = await resume_dispatch_after_approval(operator=reviewer, request=row)
+            assert refused.extras["error_code"] == "approval_resume_params_unavailable"
     assert [call["params"] for call in calls] == [_PARAMS]
 
 

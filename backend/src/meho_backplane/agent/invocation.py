@@ -84,6 +84,7 @@ from typing import TYPE_CHECKING, Final
 
 import structlog
 from pydantic import SecretStr
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.agent.invoke import current_agent_run_id_var
@@ -111,6 +112,7 @@ from meho_backplane.agent.toolset import toolset_admits_runbook_execution
 from meho_backplane.agents.schemas import AgentDefinitionRead
 from meho_backplane.agents.service import AgentDefinitionService
 from meho_backplane.auth.agent_token import get_client_credentials_token
+from meho_backplane.auth.current_tenant import without_tenant_role_source
 from meho_backplane.auth.delegation import (
     actor_delegation,
     delegated_operator,
@@ -118,10 +120,10 @@ from meho_backplane.auth.delegation import (
 )
 from meho_backplane.auth.jwt import verify_jwt_for_audience
 from meho_backplane.auth.machine_logins import note_machine_login
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AgentPrincipal, AgentRunStatus, AgentRunTrigger
 from meho_backplane.db.models import AgentRun as AgentRunRow
-from meho_backplane.db.models import AgentRunStatus, AgentRunTrigger
 from meho_backplane.operations import agent_run as run_lifecycle
 from meho_backplane.operations import identity_budget, tenant_model_prices
 from meho_backplane.operations._audit import (
@@ -137,7 +139,11 @@ from meho_backplane.operations.budget_enforcement import (
     evaluate_pre_run_budget,
 )
 from meho_backplane.operations.identity_budget import TokenUsage
-from meho_backplane.session_store.hosted_runs import RunEventLog, add_run_session
+from meho_backplane.session_store.hosted_runs import (
+    RunEventLog,
+    add_run_session,
+    end_run_session,
+)
 from meho_backplane.settings import Settings, get_settings
 
 if TYPE_CHECKING:
@@ -150,6 +156,7 @@ __all__ = [
     "AgentInvoker",
     "AgentNotFoundError",
     "AgentNotOwnedError",
+    "AgentRevokedError",
     "AgentRunNotFoundError",
     "AgentRunOutcome",
     "AgentRunStatusView",
@@ -197,16 +204,30 @@ class AgentDisabledError(AgentInvocationError):
     404.
     """
 
-    def __init__(self, name: str) -> None:
+    def __init__(self, name: str, message: str | None = None) -> None:
         self.name = name
-        super().__init__(f"agent definition {name!r} is disabled")
+        super().__init__(message or f"agent definition {name!r} is disabled")
+
+
+class AgentRevokedError(AgentDisabledError):
+    """The definition's agent login (its agent principal) is revoked.
+
+    Revoking an agent principal is its kill switch: no new run starts for
+    the definitions that act as that agent, also when a person starts the
+    run. A subclass of :class:`AgentDisabledError`, so every boundary
+    answers it like a disabled agent (409 ``agent_disabled``).
+    """
+
+    def __init__(self, name: str) -> None:
+        super().__init__(name, f"agent definition {name!r} cannot run: its agent login is revoked")
 
 
 class AgentNotOwnedError(AgentInvocationError):
-    """An agent login asked to run a definition that is not its own.
+    """A machine login asked to run a definition that is not its own.
 
-    An agent starts only the definitions whose ``identity_ref`` names its
-    own Keycloak client. A person may start any definition of the tenant.
+    A machine login (an agent or a service account) starts only the
+    definitions whose ``identity_ref`` names its own Keycloak client. A
+    person may start any definition of the tenant.
     The boundary maps this to 403 (``agent_not_owned``); the scheduled path
     refuses the same case before it creates a run.
     """
@@ -354,6 +375,12 @@ class _RunState:
 _DEFAULT_PROVIDER: Final[str] = "anthropic"
 
 
+#: The error of a streamed run whose stream stopped before the run ended.
+_STREAM_STOPPED_TEXT: Final[str] = (
+    "cancelled: the event stream closed before the run ended (the client went away)"
+)
+
+
 def _lease_owner() -> str:
     """Compute a stable per-process identifier for the run's ``lease_owner``.
 
@@ -489,6 +516,21 @@ def _log_decision(
             tenant_id=str(operator.tenant_id),
             tier=decision.tier.value if decision.tier is not None else None,
         )
+
+
+#: The error class of a scheduled run MEHO does not start (see :func:`_stored_policy_not_readable`).
+SCHEDULED_RUN_POLICY_NOT_READABLE: Final = "policy_not_readable"
+_NOT_READABLE_RUN_TEXT: Final = (
+    "a stored policy part cannot be read, so MEHO started no scheduled run; the next "
+    "scheduled start runs once a Platform Admin has stored a readable policy"
+)
+
+
+async def _stored_policy_not_readable(operator: Operator) -> bool:
+    """True when a stored policy part of the tenant of *operator* cannot be read."""
+    from meho_backplane.operations.approval_queue import load_approve_policy
+
+    return bool((await load_approve_policy(operator.tenant_id)).not_readable_in())
 
 
 def _unexecutable_runbook_instruction(
@@ -629,11 +671,12 @@ class AgentInvoker:
     ) -> AgentDefinitionRead:
         """Load an enabled definition for the operator's tenant or raise.
 
-        An agent login gets only its own definition: the one whose
-        ``identity_ref`` is the agent's client id (``agent:<name>``, the
-        ``azp`` claim of its token). Every direct path (run, the event
-        stream) and the scheduled path load through here, so the owner
-        check is the same on all of them.
+        A machine login (an agent or a service account) gets only its own
+        definition: the one whose ``identity_ref`` is the login's client id
+        (``agent:<name>``, the ``azp`` claim of its token). A definition
+        whose agent login is revoked does not run for anyone. Every direct
+        path (run, the event stream) and the scheduled path load through
+        here, so the checks are the same on all of them.
         """
         service = AgentDefinitionService()
         entry = await service.get(operator.tenant_id, name)
@@ -641,13 +684,12 @@ class AgentInvoker:
             raise AgentNotFoundError(name)
         if not entry.enabled:
             raise AgentDisabledError(name)
-        if (
-            operator.principal_kind is PrincipalKind.AGENT
-            and entry.identity_ref != operator.client_id
-        ):
+        if not is_human_principal(operator) and entry.identity_ref != operator.client_id:
             raise AgentNotOwnedError(
                 name, client_id=operator.client_id, identity_ref=entry.identity_ref
             )
+        if await _agent_login_revoked(operator.tenant_id, entry.identity_ref):
+            raise AgentRevokedError(name)
         return entry
 
     async def ensure_runnable(self, operator: Operator, name: str) -> None:
@@ -879,6 +921,7 @@ class AgentInvoker:
         turns: int | None = None,
         request_usages: tuple[TokenUsage, ...] = (),
         charge: bool = True,
+        cancel_reason: str | None = None,
     ) -> None:
         """Record a run's terminal state on its durable row, committed.
 
@@ -930,6 +973,10 @@ class AgentInvoker:
         *charge* ``False`` (a child run, #5853) stores the token counts of
         *usage* and skips steps 1-3 and 5: no cost and no spend-limit
         increment, because the parent run already pays for these tokens.
+
+        *cancel_reason* ends the run ``cancelled`` with that text as its
+        error, for a run that stopped before it ended (its stream client
+        went away). The calls it made are charged the same way.
         """
         usages = request_usages or ((usage,) if usage is not None else ())
         sessionmaker = get_sessionmaker()
@@ -947,7 +994,14 @@ class AgentInvoker:
                     usages, _full_model_id(row.provider, row.model), fallback=tenant_price
                 )
             try:
-                if error is not None:
+                if cancel_reason is not None:
+                    row.error = cancel_reason
+                    await run_lifecycle.transition(session, row, AgentRunStatus.CANCELLED)
+                    await end_run_session(
+                        session, run_id=row.id, outcome=AgentRunStatus.CANCELLED.value
+                    )
+                    _record_cost(row, cost)
+                elif error is not None:
                     await run_lifecycle.fail_run(session, row, error=error, cost=cost)
                 else:
                     await run_lifecycle.succeed_run(
@@ -1437,6 +1491,16 @@ class AgentInvoker:
         finally:
             work_ref_var.reset(work_ref_token)
 
+    async def _refuse_scheduled_not_readable(
+        self, run_id: uuid.UUID, name: str, operator: Operator
+    ) -> AgentRunOutcome:
+        """Finalise a created scheduled run ``failed`` with ``policy_not_readable``; no loop."""
+        error = f"{SCHEDULED_RUN_POLICY_NOT_READABLE}: {_NOT_READABLE_RUN_TEXT}"
+        _log.warning("agent_scheduled_policy_not_readable", run_id=str(run_id), agent=name)
+        await RunEventLog(run_id, operator.tenant_id).save("error", {"error": error})
+        await self._finalize_run(run_id, output=None, error=error)
+        return AgentRunOutcome(run_id=run_id, status=AgentRunStatus.FAILED, error=error)
+
     async def _refuse_scheduled_no_input(
         self,
         run_id: uuid.UUID,
@@ -1546,6 +1610,10 @@ class AgentInvoker:
         # the run typed *before* launching the doomed loop. The row is
         # created first so the refusal is visible in the runs table the
         # same as any other terminal scheduled run.
+        # While a stored policy part of the tenant cannot be read, every call
+        # waits for a person: MEHO does not start the scheduled run.
+        if await _stored_policy_not_readable(operator):
+            return await self._refuse_scheduled_not_readable(run_id, name, operator)
         if prompt_is_effectively_empty(inputs):
             return await self._refuse_scheduled_no_input(run_id, name, operator)
         # Unexecutable-runbook guard (#2077) — same shape as the direct
@@ -1608,19 +1676,24 @@ class AgentInvoker:
         per-process stamp :meth:`_create_run_row` wrote with the lease;
         the loop's heartbeat sidecar reuses it (#1501). *model* is the
         model :meth:`_choose_model` built, named by *meta*.
+
+        The task copies the log context without the role note of the
+        person's request (:func:`without_tenant_role_source`): the run acts
+        with the agent's narrowed login, so its audit rows carry no note.
         """
-        task = asyncio.create_task(
-            self._run_loop_to_completion(
-                run_id,
-                definition,
-                operator,
-                inputs,
-                meta=meta,
-                lease_owner=lease_owner,
-                model=model,
-            ),
-            name=f"agent-invoke-{run_id}",
-        )
+        with without_tenant_role_source():
+            task = asyncio.create_task(
+                self._run_loop_to_completion(
+                    run_id,
+                    definition,
+                    operator,
+                    inputs,
+                    meta=meta,
+                    lease_owner=lease_owner,
+                    model=model,
+                ),
+                name=f"agent-invoke-{run_id}",
+            )
         self._store[run_id] = _RunState(
             task=task,
             operator_sub=operator.sub,
@@ -1786,7 +1859,7 @@ class AgentInvoker:
         operator: Operator,
         name: str,
         inputs: str,
-    ) -> AsyncIterator[tuple[uuid.UUID, AgentRunEvent]]:
+    ) -> AsyncGenerator[tuple[uuid.UUID, AgentRunEvent]]:
         """Run an agent inline and yield ``(run_id, event)`` for SSE.
 
         Drives the seam's :meth:`~meho_backplane.agent.run.AgentRun.stream_events`
@@ -1805,14 +1878,26 @@ class AgentInvoker:
         """
         entry = await self._load_definition(operator, name)
         # Same delegation binding as :meth:`run`: the person stays the
-        # subject and the definition's agent is the actor (#4237).
-        # ``aclosing`` runs the inner stream's cleanup (heartbeat stop, final
-        # run state) at once when the client goes away.
+        # subject and the definition's agent is the actor (#4237). The
+        # binding holds only inside a step of the run (the next event, and
+        # the close of the inner stream: heartbeat stop, final run state).
+        # The caller gets each event with its own actor, so the row of the
+        # person's request names the person, also when the client goes
+        # away while an event is sent. The first binding fails closed on an
+        # empty actor before the run starts.
         with actor_delegation(entry.identity_ref):
             stream = self._stream_delegated_run(operator, entry, name, inputs)
-            async with contextlib.aclosing(stream):
-                async for item in stream:
-                    yield item
+        try:
+            while True:
+                with actor_delegation(entry.identity_ref):
+                    try:
+                        item = await anext(stream)
+                    except StopAsyncIteration:
+                        break
+                yield item
+        finally:
+            with actor_delegation(entry.identity_ref):
+                await stream.aclose()
 
     async def _stream_delegated_run(
         self,
@@ -1878,40 +1963,82 @@ class AgentInvoker:
         # Usage of the requests the run finished, kept current by the runtime,
         # so a run that ends by an error or a closed stream is still charged.
         usage_sink: list[TokenUsage] = []
+        stream: AsyncIterator[AgentRunEvent] | None = None
         try:
-            async for event in self._runtime.stream_events(
-                definition,
-                delegated_operator(operator),
-                inputs,
-                run_id,
-                usage_sink=usage_sink,
-                model=chosen,
-            ):
-                if event.kind is AgentRunEventKind.FINAL:
-                    terminal_output = _project_output(event.data.get("output"))
-                    usage = event.usage
-                    request_usages = event.request_usages
-                elif event.kind is AgentRunEventKind.ERROR:
-                    terminal_error = str(event.data.get("error"))
-                elif event.kind is AgentRunEventKind.TURN:
-                    turns += 1
-                await events.save_event(event)
-                yield run_id, event
-        finally:
-            await heartbeat.close()
-            agent_run_audit_meta_var.reset(meta_token)
-            agent_session_id_var.reset(session_token)
-            current_agent_run_id_var.reset(run_token)
-            await _finish_despite_cancel(
-                self._finalize_run(
+            with without_tenant_role_source():
+                stream = self._runtime.stream_events(
+                    definition,
+                    delegated_operator(operator),
+                    inputs,
                     run_id,
-                    output=terminal_output,
-                    error=terminal_error,
-                    usage=usage,
-                    turns=turns,
-                    request_usages=request_usages or tuple(usage_sink),
+                    usage_sink=usage_sink,
+                    model=chosen,
                 )
-            )
+            while True:
+                # The run acts with the agent's narrowed login: each step of
+                # the run (the next event and its save) runs without the role
+                # note of the person's request, so the run's audit rows carry
+                # none. The caller has the note at every yield: its request
+                # row keeps it, also when the client goes away during a send.
+                with without_tenant_role_source():
+                    try:
+                        event = await anext(stream)
+                    except StopAsyncIteration:
+                        break
+                    if event.kind is AgentRunEventKind.FINAL:
+                        terminal_output = _project_output(event.data.get("output"))
+                        usage = event.usage
+                        request_usages = event.request_usages
+                    elif event.kind is AgentRunEventKind.ERROR:
+                        terminal_error = str(event.data.get("error"))
+                    elif event.kind is AgentRunEventKind.TURN:
+                        turns += 1
+                    await events.save_event(event)
+                yield run_id, event
+        except Exception as exc:
+            # The runtime failed, also at its start: the run ends as failed.
+            terminal_error = str(exc)
+            raise
+        finally:
+            # The loop is over: a lost lease must not cancel this task while
+            # the run is closed.
+            heartbeat.settle()
+            try:
+                # Close the runtime's stream here, in this task, when the
+                # client went away mid-run: left open, the loop would be closed
+                # later by the garbage collector in another task, where the
+                # loop's cancel scope does not belong.
+                aclose = getattr(stream, "aclose", None)
+                if aclose is not None:
+                    with without_tenant_role_source():
+                        await aclose()
+            except Exception as exc:
+                # Closing the stream failed: the run ends failed, not cancelled.
+                if terminal_output is None and terminal_error is None:
+                    terminal_error = str(exc)
+                raise
+            finally:
+                try:
+                    await heartbeat.close()
+                finally:
+                    agent_run_audit_meta_var.reset(meta_token)
+                    agent_session_id_var.reset(session_token)
+                    current_agent_run_id_var.reset(run_token)
+                    # No final and no error event: the stream stopped before
+                    # the run ended (the client went away). The run did not
+                    # succeed.
+                    stopped = terminal_output is None and terminal_error is None
+                    await _finish_despite_cancel(
+                        self._finalize_run(
+                            run_id,
+                            output=terminal_output,
+                            error=terminal_error,
+                            usage=usage,
+                            turns=turns,
+                            request_usages=request_usages or tuple(usage_sink),
+                            cancel_reason=_STREAM_STOPPED_TEXT if stopped else None,
+                        )
+                    )
 
 
 async def _resolve_child_definition(
@@ -1929,15 +2056,19 @@ async def _resolve_child_definition(
     :meth:`AgentInvoker._load_definition` but returns ``None`` instead of
     raising, per the resolver protocol.
 
-    The owner rule is the same as for a direct run: an agent login resolves
-    only the definitions whose ``identity_ref`` is its own client id. A
-    person resolves any enabled definition of the tenant.
+    The owner rule is the same as for a direct run: a machine login
+    resolves only the definitions whose ``identity_ref`` is its own client
+    id. A person resolves any enabled definition of the tenant. A definition
+    whose agent login is revoked does not resolve.
     """
     service = AgentDefinitionService()
     entry = await service.get(operator.tenant_id, agent_name)
     if entry is None or not entry.enabled:
         return None
-    if operator.principal_kind is PrincipalKind.AGENT and entry.identity_ref != operator.client_id:
+    if await _agent_login_revoked(operator.tenant_id, entry.identity_ref):
+        _log.info("agent_invoke_child_revoked", agent=agent_name, tenant_id=str(operator.tenant_id))
+        return None
+    if not is_human_principal(operator) and entry.identity_ref != operator.client_id:
         _log.info(
             "agent_invoke_child_not_owned",
             agent=agent_name,
@@ -1946,6 +2077,25 @@ async def _resolve_child_definition(
         )
         return None
     return AgentInvoker._to_agent_definition(entry)
+
+
+async def _agent_login_revoked(tenant_id: uuid.UUID, identity_ref: str) -> bool:
+    """Return ``True`` when the tenant's agent principal *identity_ref* is revoked.
+
+    The kill switch of an agent login. A definition with no principal row
+    is left to the other checks (the definition write already requires a
+    registered principal). A database error raises, so no run starts.
+    """
+    async with get_sessionmaker()() as session:
+        revoked = (
+            await session.execute(
+                select(AgentPrincipal.revoked).where(
+                    AgentPrincipal.tenant_id == tenant_id,
+                    AgentPrincipal.keycloak_client_id == identity_ref,
+                )
+            )
+        ).scalar_one_or_none()
+    return bool(revoked)
 
 
 async def _record_child_run(
@@ -2121,9 +2271,23 @@ def run_output_visible_to(row: AgentRunRow, operator: Operator, *, root_trigger:
     memory notes, so only that person reads its output and error. Other
     people in the tenant see its state and token usage. A scheduled or
     event run, and each child run under it, acts as the agent's own
-    login, so everyone in the tenant reads it.
+    login. Its output and error are for the people in the tenant and for
+    that login itself. Another agent or service login, and every hosted
+    agent run that acts for a person, see only its state: such a run can
+    hold rights the reader lacks. A hosted run is refused even for the
+    same agent, because its agent ID (the sign-in client name) is not the
+    same kind of ID as the run's login ID, so the two cannot be matched.
+    A run of another tenant is never visible.
     """
-    return root_trigger in _AGENT_OWN_LOGIN_TRIGGERS or row.identity_sub == operator.sub
+    if row.tenant_id != operator.tenant_id:
+        return False
+    if row.identity_sub == operator.sub:
+        return True
+    if root_trigger not in _AGENT_OWN_LOGIN_TRIGGERS:
+        return False
+    if resolve_actor_sub() is not None:
+        return False
+    return is_human_principal(operator)
 
 
 def _row_to_view(

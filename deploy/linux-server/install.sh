@@ -25,7 +25,9 @@
 # install, checks the machine and the version step, asks for a backup,
 # installs the appliance's OS packages with --os-packages, updates RKE2 and
 # the core, and leaves the firewall, the one-time files, the data and the
-# Secrets alone. On a half-installed machine it stops and changes nothing.
+# Secrets alone. It stops before any change when the download does not have a
+# connector package of the install, unless --confirm-connector-removal is
+# given. On a half-installed machine it stops and changes nothing.
 #
 # --from-disk runs only the steps that need the host name: RKE2's settings,
 # the start of RKE2, and steps 4 to 6. Before the start it also runs the
@@ -87,8 +89,13 @@ ADMIN_NETWORK=""
 # checks it and sets TARGET_NETWORKS, the list that goes to the record and
 # the values.
 TARGET_NETWORKS_GIVEN=""
+# Whether the MEHO address routes the Keycloak admin console: true or false.
+# Only meho-host keycloak-console changes it. A first install keeps it
+# closed, and the update takes it from the install record.
+KEYCLOAK_CONSOLE=false
 FROM_DISK=0
 CONFIRM_BACKUP=0
+CONFIRM_CONNECTOR_REMOVAL=0
 OS_PACKAGES_FILE=""
 RECORD_FROM_DISK=0
 # The options of a first install that this run got. An update refuses them.
@@ -173,6 +180,12 @@ Options:
   --os-packages <file>       Only for an update of the MEHO appliance: first
                              install the OS updates from the appliance's
                              OS-package file, with no network.
+  --confirm-connector-removal
+                             Only for an update: this download does not
+                             have a connector package that is installed,
+                             and the update may remove it. Without this
+                             option, such an update stops before it
+                             changes anything.
   -h, --help                 Show this help and stop.
 
 Each option with a value also takes the form --option=value.
@@ -221,6 +234,11 @@ parse_options() {
                 ;;
             --confirm-backup)
                 CONFIRM_BACKUP=1
+                shift
+                continue
+                ;;
+            --confirm-connector-removal)
+                CONFIRM_CONNECTOR_REMOVAL=1
                 shift
                 continue
                 ;;
@@ -277,8 +295,8 @@ validate_options() {
     if ((FROM_DISK)) && [[ -n $PUBLIC_ADDRESS ]]; then
         usage_error "--from-disk runs no DNS check, so --public-address has no effect. Leave it out."
     fi
-    if ((FROM_DISK)) && { ((CONFIRM_BACKUP)) || [[ -n $OS_PACKAGES_FILE ]]; }; then
-        usage_error "--from-disk installs the core again and updates nothing, so --confirm-backup and --os-packages have no effect. Leave them out."
+    if ((FROM_DISK)) && { ((CONFIRM_BACKUP || CONFIRM_CONNECTOR_REMOVAL)) || [[ -n $OS_PACKAGES_FILE ]]; }; then
+        usage_error "--from-disk installs the core again and updates nothing, so --confirm-backup, --confirm-connector-removal and --os-packages have no effect. Leave them out."
     fi
     if [[ -n $OS_PACKAGES_FILE ]]; then
         [[ -f $OS_PACKAGES_FILE && -r $OS_PACKAGES_FILE ]] ||
@@ -304,7 +322,7 @@ on_error() {
 # record until it wrote the record again.
 find_the_install() {
     local update_options=0
-    if ((CONFIRM_BACKUP)) || [[ -n $OS_PACKAGES_FILE ]]; then
+    if ((CONFIRM_BACKUP || CONFIRM_CONNECTOR_REMOVAL)) || [[ -n $OS_PACKAGES_FILE ]]; then
         update_options=1
     fi
     check_root
@@ -346,7 +364,9 @@ prepare_machine() {
 # own file, so a value that breaks the rules of its option means that the
 # file was changed by hand. A record of an older install.sh has no
 # join_address; the install then had no join options. Nor has it
-# target_networks: the list is then empty, as it was.
+# target_networks: the list is then empty, as it was. Nor has it
+# keycloak_console: the console is then closed, as it was, unless meho-host
+# keycloak-console added the key.
 use_install_answers() {
     local key bad=() target_networks
     for key in meho_version rke2_version installed_at hostname first_tenant_id \
@@ -364,6 +384,8 @@ use_install_answers() {
     SERVICE_CIDR=$(record_value service_cidr)
     JOIN_ADDRESS=$(record_value join_address)
     target_networks=$(record_value target_networks)
+    KEYCLOAK_CONSOLE=$(record_value keycloak_console)
+    KEYCLOAK_CONSOLE=${KEYCLOAK_CONSOLE:-false}
     if [[ $(record_value from_disk) == true ]]; then
         RECORD_FROM_DISK=1
     fi
@@ -374,6 +396,7 @@ use_install_answers() {
     is_ipv4_cidr "$CLUSTER_CIDR" || bad+=(cluster_cidr)
     is_ipv4_cidr "$SERVICE_CIDR" || bad+=(service_cidr)
     [[ -z $JOIN_ADDRESS || $JOIN_ADDRESS =~ $JOIN_ADDRESS_RE ]] || bad+=(join_address)
+    [[ $KEYCLOAK_CONSOLE == true || $KEYCLOAK_CONSOLE == false ]] || bad+=(keycloak_console)
     # The list comes only from the record. Its check needs the two ranges,
     # so it runs only with good ones.
     TARGET_NETWORKS=""
@@ -416,6 +439,7 @@ update_meho() {
     fi
     check_rke2_step "$(record_value rke2_version)" "$RKE2_VERSION"
     check_meho_step "$installed_version" "$MEHO_VERSION"
+    check_connector_removal "$CONFIRM_CONNECTOR_REMOVAL"
 
     update_step "confirm a backup"
     confirm_backup "$CONFIRM_BACKUP"
@@ -438,7 +462,7 @@ update_meho() {
 
     update_step "update the MEHO core"
     write_place_values "$HOSTNAME_FQDN" "$FIRST_TENANT_ID" "$ADMIN_USER" \
-        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$TARGET_NETWORKS"
+        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$TARGET_NETWORKS" "$KEYCLOAK_CONSOLE"
     install_core "$DOWNLOAD_DIR"
 
     update_step "install the meho command and meho-host, and write the install record"
@@ -447,7 +471,9 @@ update_meho() {
     write_console_ca
     write_install_record "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         "$HOSTNAME_FQDN" "$PUBLIC_ADDRESS" "$FIRST_TENANT_ID" "$ADMIN_USER" \
-        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$JOIN_ADDRESS" "$TARGET_NETWORKS" "$RECORD_FROM_DISK"
+        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$JOIN_ADDRESS" "$TARGET_NETWORKS" "$KEYCLOAK_CONSOLE" \
+        "$RECORD_FROM_DISK"
+    refresh_console_banner "$DOWNLOAD_DIR"
     print_update_result "$HOSTNAME_FQDN" "$installed_version"
 }
 
@@ -493,7 +519,7 @@ main() {
         FIRST_TENANT_ID=$(tenant_id)
     fi
     write_place_values "$HOSTNAME_FQDN" "$FIRST_TENANT_ID" "$ADMIN_USER" \
-        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$TARGET_NETWORKS"
+        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$TARGET_NETWORKS" "$KEYCLOAK_CONSOLE"
     install_core "$DOWNLOAD_DIR"
 
     step "Step 5: write the two one-time files"
@@ -506,7 +532,8 @@ main() {
     write_console_ca
     write_install_record "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
         "$HOSTNAME_FQDN" "$PUBLIC_ADDRESS" "$FIRST_TENANT_ID" "$ADMIN_USER" \
-        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$JOIN_ADDRESS" "$TARGET_NETWORKS" "$FROM_DISK"
+        "$CLUSTER_CIDR" "$SERVICE_CIDR" "$JOIN_ADDRESS" "$TARGET_NETWORKS" "$KEYCLOAK_CONSOLE" \
+        "$FROM_DISK"
     print_result "$HOSTNAME_FQDN" "$unseal_key_written"
 }
 

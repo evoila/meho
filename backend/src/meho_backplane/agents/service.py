@@ -79,6 +79,7 @@ from meho_backplane.agents.grant_sets import (
     StartingGrants,
     StartingGrantsError,
     has_live_grant,
+    refuse_rows_without_touch,
     require_pick,
     resolve_scopes,
     write_starting_grants,
@@ -208,13 +209,14 @@ class AgentDefinitionService:
             When ``identity_ref`` does not resolve to a registered,
             non-revoked agent principal in *tenant_id* (G11.2-T8 #1099).
         StartingGrantsError
-            No starting grant pick while the switch is not ``off`` and the
-            agent has no live grant, or a target name that does not
-            resolve (#6191). Nothing is written.
+            No starting grant pick while the agent has no live grant, or
+            a target name that does not resolve (#6191). Nothing is
+            written.
         ValueError
             When *name* contains characters outside the safe set.
         """
         validate_name(payload.name)
+        refuse_rows_without_touch(payload.starting_grants)
         row = build_definition_row(tenant_id, created_by_sub, payload)
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
@@ -374,13 +376,14 @@ class AgentDefinitionService:
         (:mod:`meho_backplane.auth.machine_logins`).
 
         A new ``identity_ref`` that names another agent with no live grant
-        needs a starting grant pick while ``AGENT_GRANT_REQUIRED`` is not
-        ``off``, the same rule as :meth:`create` (#6389). A pick that adds
+        needs a starting grant pick, the same rule as :meth:`create`
+        (#6389). A pick that adds
         rows writes them to that agent, with ``created_by_sub`` =
         *updated_by_sub*, in the same transaction. Raises
         :class:`StartingGrantsError` and writes nothing when the pick is
         missing or names a target that does not resolve.
         """
+        refuse_rows_without_touch(payload.starting_grants, outcome="Nothing was changed.")
         changes = payload.model_dump(
             exclude_unset=True, exclude_none=True, exclude={"starting_grants"}
         )

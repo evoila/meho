@@ -15,8 +15,10 @@ from sqlalchemy import select
 
 import tests.test_ui_agent_grants as agent_grants_test
 from meho_backplane.agents.grants import AgentGrantService
+from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, ServicePrincipalGrant, Target
+from tests._oidc_jwt_helpers import mint_token
 from tests.test_ui_agent_grants import (
     _OP_A,
     _TENANT_A,
@@ -64,8 +66,6 @@ def _seed_service(
                 op_id=op_id,
                 connector_id="vmware-rest-9.0",
                 target_id=None,
-                target_product="vmware",
-                target_name_pattern="esx-*",
                 reason="inventory automation",
                 created_by_sub=_OP_A,
             )
@@ -138,7 +138,7 @@ def test_admin_lists_both_grant_kinds_with_agent_name_and_scope() -> None:
     assert str(foreign_target) in response.text
     assert "service:inventory" in response.text
     assert "POST:/vcenter/vm?action=start" in response.text
-    assert "vmware, esx-*" in response.text
+    assert "targetless" in response.text
     assert "Issue grant" in response.text
     # The legacy elevation endpoint returns a modal fragment; navigation to it
     # would replace the full console shell, so it must remain an HTMX modal.
@@ -196,9 +196,34 @@ def test_write_routes_require_admin_before_create_or_revoke() -> None:
     assert create.status_code == revoke.status_code == 403
 
 
+def test_a_platform_admin_with_the_operator_group_may_write_grants() -> None:
+    """A platform admin counts as an Admin in every tenant, also with the Operator group."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    keypair, jwks = _make_keypair_and_jwks()
+    token = mint_token(
+        keypair,
+        sub=_OP_A,
+        tenant_id=str(_TENANT_A),
+        tenant_role=TenantRole.OPERATOR.value,
+        platform_admin=True,
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A, access_token=token, operator_sub=_OP_A)
+    client, mock, _ = _authenticated_client(session_id=session_id, jwks=jwks)
+    try:
+        page = client.get("/ui/grants")
+        form = client.get("/ui/grants/create")
+    finally:
+        mock.stop()
+    assert page.status_code == 200, page.text
+    assert "Issue grant" in page.text
+    assert form.status_code == 200, form.text
+
+
 def test_create_service_and_agent_use_real_scope_validation() -> None:
     _seed_tenant(_TENANT_A, "tenant-a")
     _register_principal(_TENANT_A, "agent:new")
+    first = _seed_target(_TENANT_A, "esx-01")
+    second = _seed_target(_TENANT_A, "esx-02")
     client, mock, token = _admin_client(csrf=True)
     try:
         service = client.post(
@@ -208,9 +233,7 @@ def test_create_service_and_agent_use_real_scope_validation() -> None:
                 "principal_sub": "service:new",
                 "op": "POST:/vcenter/vm?action=start",
                 "connector_id": "vmware-rest-9.0",
-                "target_id": "",
-                "target_product": "vmware",
-                "target_name_pattern": "esx-*",
+                "target_ids": f"{first}\n{second}",
                 "reason": "needed for inventory",
                 "expires_at": "",
             },
@@ -232,28 +255,30 @@ def test_create_service_and_agent_use_real_scope_validation() -> None:
         mock.stop()
     assert service.status_code == agent.status_code == 204
 
-    async def _check() -> tuple[ServicePrincipalGrant, AgentPermission | None]:
+    async def _check() -> tuple[list[ServicePrincipalGrant], AgentPermission | None]:
         async with get_sessionmaker()() as session:
-            service_row = (
-                await session.execute(
-                    select(ServicePrincipalGrant).where(
-                        ServicePrincipalGrant.principal_sub == "service:new"
+            service_rows = (
+                (
+                    await session.execute(
+                        select(ServicePrincipalGrant).where(
+                            ServicePrincipalGrant.principal_sub == "service:new"
+                        )
                     )
                 )
-            ).scalar_one()
+                .scalars()
+                .all()
+            )
             agent_row = (
                 await session.execute(
                     select(AgentPermission).where(AgentPermission.principal_sub == "agent:new")
                 )
             ).scalar_one()
-            return service_row, agent_row
+            return list(service_rows), agent_row
 
-    service_row, agent_row = asyncio.run(_check())
-    assert (service_row.target_id, service_row.target_product, service_row.target_name_pattern) == (
-        None,
-        "vmware",
-        "esx-*",
-    )
+    service_rows, agent_row = asyncio.run(_check())
+    assert sorted(
+        (row.target_id, row.target_product, row.target_name_pattern) for row in service_rows
+    ) == sorted([(first, None, None), (second, None, None)])
     assert agent_row.target_scope == "*"
 
 
@@ -271,7 +296,7 @@ def test_csrf_escape_and_cross_tenant_revoke_boundary() -> None:
                 "principal_sub": "service:retained",
                 "op": "POST:/x",
                 "connector_id": "connector-1",
-                "target_id": "<script>alert(1)</script>",
+                "target_ids": "<script>alert(1)</script>",
                 "reason": "ok",
             },
             headers=_csrf_headers(token),
@@ -410,7 +435,7 @@ def test_console_marks_orphaned_service_grant_with_remediation() -> None:
     assert "badge-warning" in row
     assert "orphaned" in row
     assert "data-grant-remediation" in row
-    assert "target_name_pattern=&#39;rebuilt-appliance&#39;" in row
+    assert "make a new grant that names the target" in row
 
 
 def _service_form(**overrides: str) -> dict[str, str]:
@@ -419,9 +444,7 @@ def _service_form(**overrides: str) -> dict[str, str]:
         "principal_sub": "service:form-errors",
         "op": "POST:/vcenter/vm?action=start",
         "connector_id": "vmware-rest-9.0",
-        "target_id": "",
-        "target_product": "",
-        "target_name_pattern": "",
+        "target_ids": "",
         "reason": "needed for inventory",
         "expires_at": "",
     }
@@ -463,9 +486,9 @@ def test_wrong_expiry_shows_its_message_next_to_the_expiry_field() -> None:
         ({"op": ""}, "op"),
         ({"connector_id": ""}, "connector_id"),
         ({"reason": ""}, "reason"),
-        ({"target_id": "not-a-uuid"}, "target_id"),
-        ({"target_product": "x" * 300}, "target_product"),
-        ({"target_name_pattern": "x" * 600}, "target_name_pattern"),
+        ({"target_ids": "not-a-uuid"}, "target_ids"),
+        ({"target_ids": "esx-*"}, "target_ids"),
+        ({"target_ids": "*"}, "target_ids"),
         ({"principal_sub": ""}, "principal_sub"),
     ],
 )
@@ -518,11 +541,40 @@ def test_wrong_agent_target_scope_shows_next_to_the_target_scope_field() -> None
     assert 'class="alert alert-error"' not in response.text
 
 
-def test_target_uuid_with_a_selector_shows_at_the_top_of_the_form() -> None:
-    response = _post_create(_service_form(target_id=str(uuid.uuid4()), target_product="vmware"))
+def test_a_target_named_twice_shows_next_to_the_targets_field() -> None:
+    target = str(uuid.uuid4())
+    response = _post_create(_service_form(target_ids=f"{target}, {target}"))
     assert response.status_code == 422, response.text
-    assert '<div class="alert alert-error" role="alert">' in response.text
-    assert "mutually exclusive with a target selector" in response.text
+    assert 'data-error-for="target_ids"' in response.text
+    assert "more than once" in response.text
+    assert _service_grant_count() == 0
+
+
+@pytest.mark.parametrize("field", ["target_id", "target_product", "target_name_pattern"])
+@pytest.mark.parametrize("value", ["", "vmware", "esx-*", str(uuid.UUID(int=7))])
+def test_a_removed_target_field_of_an_older_page_is_refused(field: str, value: str) -> None:
+    """Without the refusal, the blank Targets box would make a grant with no target."""
+    response = _post_create(_service_form(**{field: value}))
+    assert response.status_code == 422, response.text
+    assert "from an older page" in response.text
+    assert field in response.text
+    assert _service_grant_count() == 0
+
+
+def test_a_targets_box_over_the_length_cap_is_refused() -> None:
+    response = _post_create(_service_form(target_ids=" " * 4097))
+    assert response.status_code == 422, response.text
+    assert "at most 4096 characters" in response.text
+    assert _service_grant_count() == 0
+
+
+def test_a_target_of_another_tenant_is_refused_and_no_grant_is_made() -> None:
+    _seed_tenant(_TENANT_B, "tenant-b")
+    own = _seed_target(_TENANT_A, "esx-01")
+    foreign = _seed_target(_TENANT_B, "esx-01")
+    response = _post_create(_service_form(target_ids=f"{own}\n{foreign}"))
+    assert response.status_code == 422, response.text
+    assert f"target {foreign} was not found in this tenant" in response.text
     assert _service_grant_count() == 0
 
 

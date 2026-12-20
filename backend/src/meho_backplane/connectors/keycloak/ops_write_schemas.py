@@ -35,8 +35,7 @@ a tenant-rights change, like ``keycloak.group.member.add`` and
 All of them are also changes of rights (:mod:`.rights_changes`): an admin
 approves them in the web console (a tenant admin, or a platform admin for
 the platform admin group), and may be the admin who asked. No standing
-grant or run approval covers a call. The single-operator self-approval
-switch (``APPROVAL_ALLOW_SELF_APPROVAL``) does not cover them
+grant or run approval covers a call
 (``operations/approval_queue.py``).
 """
 
@@ -207,6 +206,9 @@ _USER_REPRESENTATION_PROP = _representation_prop("username", "email", "firstName
 
 _PASSWORD_SECRET_PROPS: dict[str, Any] = {
     "password_secret_ref": {
+        # The caller names the secret MEHO reads, so a call that sets
+        # it waits for a person (meho_backplane.operations.secret_ref).
+        "x-meho-secret-ref": True,
         "type": "string",
         "description": (
             "Vault KV-v2 path the password is read from under the operator's "

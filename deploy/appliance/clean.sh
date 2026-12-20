@@ -36,12 +36,17 @@
 # the console banner; of the OS hardening, the scanner files under
 # /opt/meho/appliance/cis and nftables.service with its include of the MEHO
 # firewall. The preset file that keeps RKE2 off at the first boot is
-# written.
+# written. The check also stops when the OS packages of the build are still
+# in /var/lib/meho-os-debs: step 3 of the build copies them and removes the
+# folder, so they are never in the OVA. With --os-packages-key-sha256 the
+# check also reads evoila's public key for the OS-package file once more,
+# right before the power-off and the export: the file is there, owned by
+# root, mode 0644, with that sha256.
 #
 # Usage:
-#   clean.sh --build-hostname <fqdn> [--build-user <name>]
+#   clean.sh --build-hostname <fqdn> [--build-user <name>] [--os-packages-key-sha256 <sum>]
 #                                    clean, check, power off
-#   clean.sh --check --build-hostname <fqdn> [--build-user <name>]
+#   clean.sh --check --build-hostname <fqdn> [--build-user <name>] [--os-packages-key-sha256 <sum>]
 #                                    only the check; exit 1 when anything is left
 #
 # Exit codes:
@@ -117,26 +122,39 @@ readonly SUDOERS_CLOUD_INIT=/etc/sudoers.d/90-cloud-init-users
 readonly MACHINE_ID=/etc/machine-id
 readonly ROOT_AUTHORIZED_KEYS=/root/.ssh/authorized_keys
 readonly ETC_HOSTNAME=/etc/hostname
+# MEHO_OS_PACKAGES_KEYRING in deploy/linux-server/lib/update.sh.
+readonly OS_PACKAGES_KEYRING=/etc/apt/keyrings/meho-os-packages.gpg
+# Where the hardening downloads the OS packages of the build
+# (BUILD_VM_OS_DEBS in build.sh). build.sh copies them and removes the
+# folder in its step 3. They are for the release, never for the OVA.
+readonly BUILD_OS_DEBS=/var/lib/meho-os-debs
 # The appliance's host name until first start sets the customer's.
 readonly NEUTRAL_HOSTNAME=meho-appliance
 
 BUILD_USER=meho-build
 BUILD_HOSTNAME=""
+OS_PACKAGES_KEY_SHA256=""
 CHECK_ONLY=0
 LEFT=0
+LEFT_FIX="fix clean.sh so that it removes them, and run the build again."
 
 usage() {
     cat <<'HELP'
 clean.sh: clean the appliance build VM for copying, check it, power off.
 
 Usage:
-  clean.sh --build-hostname <fqdn> [--build-user <name>]
-  clean.sh --check --build-hostname <fqdn> [--build-user <name>]
+  clean.sh --build-hostname <fqdn> [--build-user <name>] [--os-packages-key-sha256 <sum>]
+  clean.sh --check --build-hostname <fqdn> [--build-user <name>] [--os-packages-key-sha256 <sum>]
 
   --build-hostname <fqdn>
                        Required. The host name the build VM was installed
                        with. The clean replaces it with meho-appliance.
   --build-user <name>  The user the build logs in as. Default: meho-build.
+  --os-packages-key-sha256 <sum>
+                       The sha256 of the keyring the build put into
+                       /etc/apt/keyrings/meho-os-packages.gpg. The check
+                       then also needs that file, owned by root, mode 0644,
+                       with this sha256.
   --check              Only check that nothing is left. Exit 1 when it is.
   -h, --help           Show this help and stop.
 HELP
@@ -182,6 +200,11 @@ parse_options() {
             --build-hostname)
                 [[ -n ${2-} && $2 != --* ]] || usage_error "--build-hostname needs a value."
                 BUILD_HOSTNAME=${2,,}
+                shift
+                ;;
+            --os-packages-key-sha256)
+                [[ ${2-} =~ ^[0-9a-f]{64}$ ]] || usage_error "--os-packages-key-sha256 needs a sha256 (64 lowercase hex digits)."
+                OS_PACKAGES_KEY_SHA256=$2
                 shift
                 ;;
             *) usage_error "unknown option: $1" ;;
@@ -337,8 +360,38 @@ check_no_containers() {
     esac
 }
 
+# check_os_packages_key: a build step after the first read-back
+# (build.sh install_os_packages_key) could change or remove the key, and the
+# OVA would ship without the key it was built with.
+check_os_packages_key() {
+    local file=${HOST_ROOT}${OS_PACKAGES_KEYRING} want got
+    [[ -n $OS_PACKAGES_KEY_SHA256 ]] || return 0
+    if [[ ! -f $file ]]; then
+        left "$OS_PACKAGES_KEYRING is missing, so the appliance could not take OS updates"
+        return 0
+    fi
+    # root:root on the appliance. The tests' root folder belongs to the user
+    # that runs them, so the owner is that of /.
+    want="$(stat -c '%u:%g' "${HOST_ROOT}/") 644 $OS_PACKAGES_KEY_SHA256"
+    got="$(stat -c '%u:%g %a' "$file") $(sha256sum "$file" | cut -d ' ' -f 1)"
+    [[ $got == "$want" ]] ||
+        left "$OS_PACKAGES_KEYRING is not the key the build put there (owner root:root, mode 0644, sha256 $OS_PACKAGES_KEY_SHA256)"
+}
+
+# check_no_os_packages: the folder is still there when step 3 of the build
+# stopped before its copy was done and the build went on from step 4. Then
+# the release has no OS packages of this build, and the OVA would hold them.
+# The clean does not remove them: this build cannot be used.
+check_no_os_packages() {
+    [[ -e ${HOST_ROOT}${BUILD_OS_DEBS} || -L ${HOST_ROOT}${BUILD_OS_DEBS} ]] || return 0
+    left "$BUILD_OS_DEBS, the OS packages of the build, which build.sh removes after its copy in step 3"
+    LEFT_FIX="step 3 of this build did not keep the OS packages for the release, and the hardened build VM cannot download them again. Destroy the build VM and run the build again from step 1."
+}
+
 check_clean() {
     local item found
+    check_no_os_packages
+    check_os_packages_key
     check_core_secrets
     check_no_containers
     found=$(find "${HOST_ROOT}${MEHO_STATE_DIR}" -mindepth 1 2>/dev/null | head -n 1)
@@ -382,8 +435,7 @@ check_clean() {
     found=${found//"$HOST_ROOT"/}
     [[ -z $found ]] || left "the build's host name $BUILD_HOSTNAME in ${found//$'\n'/, }"
     ((LEFT == 0)) ||
-        fail "$LEFT thing(s) are still on the machine; see the [LEFT] lines." \
-            "fix clean.sh so that it removes them, and run the build again."
+        fail "$LEFT thing(s) are still on the machine; see the [LEFT] lines." "$LEFT_FIX"
     ok "nothing that must differ between appliances is left"
 }
 

@@ -42,14 +42,16 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.policy.document import file_sha256
-from meho_backplane.policy.limits import install_personal_agent_limit
+from meho_backplane.policy.limits import agent_limit
 from meho_backplane.policy.service import build_plan
+from meho_backplane.policy.store import _documents
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import create_session
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME, mint_csrf_token
 from meho_backplane.ui.routes.approvals import run_watch
 
+from ._fresh_sign_in_proof import fresh_proof
 from ._oidc_jwt_helpers import DEFAULT_TENANT_ID, mint_token
 from ._vault_fakes import install_fake_vault
 
@@ -67,7 +69,6 @@ TENANT_SENTENCE = (
 
 @pytest.fixture(name="switch_on")
 def switch_on_fixture(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
     monkeypatch.setenv("APPROVAL_SIGN_IN_LEVEL", "observe")
     get_settings.cache_clear()
     yield
@@ -99,7 +100,22 @@ async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
     return {"ran": True}
 
 
+#: The nine facts of a fixture operation that changes nothing else. An operation that
+#: leaves out a fact is decided as before the policy model: no agent rule counts for it.
+DECLARED_FACTS: dict[str, Any] = {
+    "credential": "none",
+    "changes_rights": False,
+    "caller_address": False,
+    "runs_caller_code": False,
+    "turns_off_safeguard": False,
+    "interrupts_service": False,
+    "deletes": False,
+    "cannot_be_undone": False,
+}
+
+
 async def setup_ops(embedding: AsyncMock) -> None:
+    """``policy.apply`` and two fixture operations that declare all nine facts."""
     await register_policy_apply_operation(embedding_service=embedding)
     for op_id, level in (("inslim.vm.list", "safe"), ("inslim.vm.restart", "caution")):
         await register_typed_operation(
@@ -115,6 +131,8 @@ async def setup_ops(embedding: AsyncMock) -> None:
             when_to_use="Fixture group.",
             safety_level=level,
             embedding_service=embedding,
+            effect="read" if level == "safe" else "change",
+            **DECLARED_FACTS,
         )
 
 
@@ -150,12 +168,17 @@ async def console_approve(
     action: str = "approve",
     reason: str = "checked",
     signed_in_ago: int = 0,
+    tenant_role: TenantRole = TenantRole.TENANT_ADMIN,
 ) -> Any:
-    """Click Approve (or *action*) in the web console as *sub*, after a fresh console sign-in."""
+    """Click Approve (or *action*) in the web console as *sub*, after a fresh console sign-in.
+
+    *tenant_role* is the role group of *sub* in the tenant.
+    """
     signed_in = token(
         key,
         sub=sub,
         platform_admin=platform_admin,
+        tenant_role=tenant_role.value,
         extra_claims={
             "auth_time": int(time.time()) - signed_in_ago,
             "acr": "1",
@@ -250,15 +273,19 @@ async def assert_refused_click(path: str, sub: str, kind: str, status_code: int 
 
 
 async def approve(request_id: uuid.UUID, approver: Operator) -> Any:
+    """Approve as *approver*, signed in just now (their own import needs a fresh sign-in)."""
     async with get_sessionmaker()() as session:
-        request = await approve_request(session, request_id, operator=approver)
+        request = await approve_request(
+            session, request_id, operator=approver, approval_auth=fresh_proof()
+        )
         await session.commit()
     return await resume_dispatch_after_approval(operator=approver, request=request)
 
 
 async def limit() -> str:
     async with get_sessionmaker()() as session:
-        return await install_personal_agent_limit(session, custom_policy=True)
+        install, _ = await _documents(session, None)
+    return agent_limit(None if install is None else install.document, "personal_agent")
 
 
 async def apply_params(content: str) -> dict[str, Any]:
@@ -268,7 +295,6 @@ async def apply_params(content: str) -> dict[str, Any]:
             scope="install",
             tenant_id=None,
             content=content.encode(),
-            custom_policy=True,
         )
     return {
         "scope": "install",
@@ -287,7 +313,6 @@ async def tenant_import(tenant_id: uuid.UUID) -> tuple[dict[str, Any], dict[str,
             scope="tenant",
             tenant_id=tenant_id,
             content=content.encode(),
-            custom_policy=False,
         )
     facts = {"file_sha256": plan.file_sha256, "based_on": plan.based_on}
     return {"scope": "tenant", "file": content, **facts}, {
@@ -299,11 +324,26 @@ async def tenant_import(tenant_id: uuid.UUID) -> tuple[dict[str, Any], dict[str,
     }
 
 
+async def approve_own_request(result: Any, operator: Operator) -> Any:
+    """The answer of a call after *operator* approved the own waiting request in the console.
+
+    An Admin's own change of rights in the web console waits like every
+    other call. The Admin then approves the request there, and it runs.
+    Every other answer comes back as it is.
+    """
+    waits = result.status == "awaiting_approval"
+    if not (waits and operator.web_session and operator.principal_kind is PrincipalKind.USER):
+        return result
+    return await approve(uuid.UUID(str(result.extras["approval_request_id"])), operator)
+
+
 async def dispatch_apply(operator: Operator, content: str) -> Any:
-    return await dispatch(
+    """Call ``policy.apply``; a console Admin also approves the own request, so it runs."""
+    result = await dispatch(
         operator=operator,
         connector_id=CONNECTOR,
         op_id=POLICY_APPLY_OP_ID,
         target=None,
         params=await apply_params(content),
     )
+    return await approve_own_request(result, operator)

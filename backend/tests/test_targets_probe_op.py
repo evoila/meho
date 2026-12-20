@@ -17,8 +17,8 @@
   probe before the system is contacted; another target is still probed.
 * **A call that waits for approval** -- an agent with a ``needs-approval``
   grant parks the call; the approved run by a second person probes and
-  stores. A deny for the target, before the park or while the request
-  waits, still stops the approved run.
+  stores. A deny for the target refuses the call before it waits, and a
+  deny made while the request waits stops the approved run.
 * **No extras** -- the connector's ``extras`` never reach the result.
 * **Audit** -- every call writes a row with op id ``targets.probe``.
 * **Why a probe failed** -- with ``TARGETS_PROBE_REASON`` off, the answer,
@@ -71,6 +71,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.settings import get_settings
 
+from ._agent_grants import give_read_everything
 from ._log_marker import SYSTEM_TEXT, marker_check, system_text_error
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import (
@@ -161,8 +162,10 @@ def _operator(
     kind: PrincipalKind = PrincipalKind.AGENT,
     tenant_id: uuid.UUID = _TENANT_ID,
     role: TenantRole = TenantRole.OPERATOR,
+    web_session: bool = False,
 ) -> Operator:
     return Operator(
+        web_session=web_session,
         sub=sub,
         name=None,
         email=None,
@@ -192,9 +195,14 @@ async def _stored_fingerprint(target_id: uuid.UUID) -> dict[str, Any] | None:
     return row.fingerprint
 
 
+def _person() -> Operator:
+    """A person in the web console: a probe runs at once."""
+    return _operator("person-1", kind=PrincipalKind.USER, web_session=True)
+
+
 async def _probe(name: str, operator: Operator | None = None) -> dict[str, Any]:
     return await call_operation(
-        operator or _operator(),
+        operator or _person(),
         {
             "connector_id": TARGETS_REGISTRY_CONNECTOR_ID,
             "op_id": TARGETS_PROBE_OP_ID,
@@ -218,7 +226,7 @@ def _error_text(result: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-async def test_registered_as_a_safe_op_without_approval() -> None:
+async def test_registered_as_a_safe_op_with_no_approval() -> None:
     async with get_sessionmaker()() as session:
         row = (
             await session.execute(
@@ -604,7 +612,7 @@ async def test_an_unknown_target_is_an_error() -> None:
     _use_connector(_fingerprint())
     result = await _probe("no-such-target")
     assert result["status"] == "error", result
-    assert "no_target" in _error_text(result)
+    assert result["extras"]["error_code"] == "no_target"
 
 
 @pytest.mark.parametrize("by", ["name", "id"])
@@ -615,7 +623,8 @@ async def test_a_target_of_another_tenant_is_refused(by: str) -> None:
     result = await _probe("elsewhere" if by == "name" else str(row.id))
 
     assert result["status"] == "error", result
-    assert "no_target" in _error_text(result)
+    assert result["extras"]["error_code"] == "no_target"
+    assert result["extras"]["matches"] == []
     assert await _stored_fingerprint(row.id) is None
 
 
@@ -625,7 +634,7 @@ async def test_a_target_of_another_tenant_is_refused(by: str) -> None:
 
 
 async def test_a_read_only_login_is_refused() -> None:
-    """MEHO's policy makes a read_only call wait for approval; the op itself refuses it too."""
+    """A Reader may not ask for a probe: MEHO refuses it before any approval."""
     _use_connector(_fingerprint())
     row = await _seed("read-only-asks")
     read_only = _operator(role=TenantRole.READ_ONLY)
@@ -641,8 +650,9 @@ async def test_a_read_only_login_is_refused() -> None:
         params={"name": "read-only-asks"},
         _approved=True,
     )
-    assert run.status == "error", run
-    assert "read_only" in str(run.extras.get("exception_message"))
+    # A probe stores what it found (a safe write), so a Reader may not even ask for it.
+    assert run.status == "denied", run
+    assert "Reader" in str(run.error)
     assert await _stored_fingerprint(row.id) is None
 
 
@@ -651,7 +661,8 @@ async def test_operator_and_tenant_admin_may_probe(role: TenantRole) -> None:
     _use_connector(_fingerprint())
     await _seed(f"role-{role.value}")
     result = await _probe(
-        f"role-{role.value}", _operator("person-1", kind=PrincipalKind.USER, role=role)
+        f"role-{role.value}",
+        _operator("person-1", kind=PrincipalKind.USER, role=role, web_session=True),
     )
     assert result["status"] == "ok", result
 
@@ -676,28 +687,43 @@ async def _grant(agent_sub: str, verdict: PermissionVerdict, target_scope: str) 
         await session.commit()
 
 
+async def _approved_probe(name: str, agent: Operator) -> dict[str, Any]:
+    """The run of an approved probe of *agent*, as after a wait."""
+    run = await dispatch(
+        operator=agent,
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        op_id=TARGETS_PROBE_OP_ID,
+        target=None,
+        params={"name": name},
+        _approved=True,
+    )
+    return {"status": run.status, "extras": dict(run.extras)}
+
+
 async def _deny_on_target(agent_sub: str, target_id: uuid.UUID) -> None:
     await _grant(agent_sub, PermissionVerdict.DENY, str(target_id))
 
 
 @pytest.mark.parametrize("by", ["name", "id"])
 async def test_a_deny_grant_for_the_target_stops_the_probe(by: str) -> None:
-    """The dispatcher checks policy with no target; the handler checks it on the found target."""
+    """The dispatcher checks an agent's deny grant on the found target, also in an approved run."""
     asked = _use_connector(_fingerprint())
     denied = await _seed("denied-system")
     other = await _seed("other-system")
     agent = _operator("agent-denied")
+    # An agent needs a grant for the probe itself. The deny row of one target still wins there.
+    await give_read_everything(_TENANT_ID, agent.sub)
     await _deny_on_target(agent.sub, denied.id)
 
-    result = await _probe("denied-system" if by == "name" else str(denied.id), agent)
+    result = await _approved_probe("denied-system" if by == "name" else str(denied.id), agent)
 
-    assert result["status"] == "error", result
-    assert "policy_denied" in _error_text(result)
-    assert "denied-system" in _error_text(result)
+    assert result["status"] == "denied", result
+    # The answer names the rule that refused, not a general code.
+    assert result["extras"]["reason_code"] == "agent_grant_denied", result
     assert await _stored_fingerprint(denied.id) is None
     assert asked == []
 
-    allowed = await _probe("other-system", agent)
+    allowed = await _approved_probe("other-system", agent)
     assert allowed["status"] == "ok", allowed
     assert asked == ["other-system"]
     assert await _stored_fingerprint(other.id) is not None
@@ -749,11 +775,8 @@ async def test_an_approved_probe_runs_and_stores_the_version() -> None:
 
     assert asked == []
     assert await _stored_fingerprint(row.id) is None
-    preflight = dict(request.proposed_effect)["permission_preflight"]
-    assert preflight["requester"]["sub"] == agent.sub
-    assert preflight["requester"]["principal_kind"] == "agent"
-    assert preflight["requester_denied"] is False
-    assert preflight["requester_reason"] is None
+    # The request records the target the name names.
+    assert request.target_id == row.id
 
     result = await _approve_and_run(request.id)
 
@@ -767,27 +790,31 @@ async def test_an_approved_probe_runs_and_stores_the_version() -> None:
 
 @pytest.mark.parametrize("deny_when", ["before the park", "while the request waits"])
 async def test_a_target_deny_still_stops_the_approved_probe(deny_when: str) -> None:
-    """The reviewer runs the approved call; the requester's policy on the target still counts."""
+    """The requester's policy on the target counts: before the wait, and in the approved run."""
     asked = _use_connector(_fingerprint())
     row = await _seed("denied-later")
     agent = _operator("agent-denied-later")
     await _grant(agent.sub, PermissionVerdict.NEEDS_APPROVAL, "*")
     if deny_when == "before the park":
         await _deny_on_target(agent.sub, row.id)
-
-    request = await _park(agent, "denied-later")
-
-    preflight = dict(request.proposed_effect)["permission_preflight"]
-    assert preflight["requester_denied"] is (deny_when == "before the park")
-    if deny_when == "while the request waits":
+        refused = await dispatch(
+            operator=agent,
+            connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+            op_id=TARGETS_PROBE_OP_ID,
+            target=None,
+            params={"name": "denied-later"},
+        )
+        assert refused.status == "denied", refused
+        async with get_sessionmaker()() as session:
+            assert (await session.execute(select(ApprovalRequest))).first() is None
+    else:
+        request = await _park(agent, "denied-later")
         await _deny_on_target(agent.sub, row.id)
 
-    result = await _approve_and_run(request.id)
+        result = await _approve_and_run(request.id)
 
-    assert result.status == "error", result
-    message = str(result.extras.get("exception_message"))
-    assert message.startswith(f"policy_denied: requester {agent.sub!r}: {TARGETS_PROBE_OP_ID}")
-    assert "denied-later" in message
+        assert result.status == "denied", result
+        assert "did not run" in str(result.error)
     assert asked == []
     assert await _stored_fingerprint(row.id) is None
 

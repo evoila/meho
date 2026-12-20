@@ -184,7 +184,7 @@ _raw_session_dep = Depends(get_raw_session)
 
 
 def _may_use_settings(operator: Operator) -> bool:
-    return operator.platform_admin or operator.tenant_role is TenantRole.TENANT_ADMIN
+    return operator.effective_tenant_role is TenantRole.TENANT_ADMIN
 
 
 async def require_ui_settings_admin(
@@ -213,11 +213,11 @@ _settings_admin_dep = Depends(require_ui_settings_admin)
 def _may_fill_in_form(operator: Operator) -> bool:
     """Whether the target form of ``/ui/connectors`` is open to this person.
 
-    That page shows the form, and its write routes accept it, only for
-    ``tenant_admin`` in the current tenant. A platform admin whose role in
-    this tenant is lower does not get it.
+    That page shows the form, and its write routes accept it, only for an
+    Admin of the current tenant. A platform admin counts as one, whatever
+    their role group in the tenant is.
     """
-    return operator.tenant_role is TenantRole.TENANT_ADMIN
+    return operator.effective_tenant_role is TenantRole.TENANT_ADMIN
 
 
 async def lands_on_settings(session_ctx: UISessionContext) -> bool:
@@ -250,7 +250,7 @@ def _summary_text(summary: dict[str, Any]) -> str:
 
 
 async def _history_rows(db_session: AsyncSession, operator: Operator) -> list[dict[str, Any]]:
-    rows = await list_history(db_session, operator, limit=_HISTORY_LIMIT)
+    rows = await list_history(db_session, operator, limit=_HISTORY_LIMIT, with_diff=False)
     return [{**row, "changed": _summary_text(row["summary"])} for row in rows]
 
 
@@ -466,7 +466,9 @@ async def _preview_handler(
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
     """``POST /ui/settings/preview``: the mistakes and the diff. Writes nothing."""
-    structlog.contextvars.bind_contextvars(audit_op_id=_OP_ID_PREVIEW, audit_op_class="read")
+    structlog.contextvars.bind_contextvars(
+        audit_op_id=_OP_ID_PREVIEW, audit_op_class="read", row_is_audit_query=False
+    )
     note_preview()
     content = await _read_file(request)
     if content is None:
@@ -550,7 +552,9 @@ async def _apply_handler(
     """
     # "read" until the service is about to write (it binds "write" there), so
     # a refused or unchanged file leaves no write in the audit log.
-    structlog.contextvars.bind_contextvars(audit_op_id=_OP_ID_IMPORT, audit_op_class="read")
+    structlog.contextvars.bind_contextvars(
+        audit_op_id=_OP_ID_IMPORT, audit_op_class="read", row_is_audit_query=False
+    )
     content = await _read_file(request)
     if content is None:
         return _refused(request, session_ctx, _NO_FILE)

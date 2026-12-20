@@ -43,7 +43,6 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.operations._validate import (
     _is_mutating,
-    _service_safety_gate_reason,
     policy_gate,
 )
 from meho_backplane.operations.composite import enforce_subop_policy
@@ -53,6 +52,7 @@ from meho_backplane.operations.service_grants import (
     ServicePrincipalGrantService,
 )
 from meho_backplane.settings import get_settings
+from tests._composite_wait_audit_helpers import store_step_rows
 
 _TENANT_ID = uuid.UUID("00000000-0000-0000-0000-0000000032a4")
 _CONNECTOR = "vmware-rest-9.0"
@@ -171,6 +171,9 @@ async def test_service_principal_parks_without_grant(
 @pytest.mark.asyncio
 async def test_service_principal_safe_read_auto_executes() -> None:
     """A ``safe`` read still auto-executes for a service principal (unchanged)."""
+    # The step's stored row, as an install has one: without it the step gate
+    # counts the step at least ``dangerous`` (#7998).
+    await store_step_rows(_CONNECTOR, ("GET:/vcenter/vm",), level="safe")
     result = await enforce_subop_policy(
         operator=_operator(principal_kind=PrincipalKind.SERVICE),
         connector_id=_CONNECTOR,
@@ -346,6 +349,8 @@ async def test_grant_target_scope_is_exact() -> None:
 @pytest.mark.asyncio
 async def test_user_principal_caution_mutation_auto_executes_in_web_interface() -> None:
     """A person in the web interface runs a ``caution`` op at once (#3980)."""
+    # The step's stored row, as an install has one (#7998).
+    await store_step_rows(_CONNECTOR, (_OP,), level="caution")
     operator = _operator(principal_kind=PrincipalKind.USER, sub="human-op").model_copy(
         update={"web_session": True}
     )
@@ -415,68 +420,6 @@ async def test_user_principal_requires_approval_parks_and_ignores_grant() -> Non
 _WARN_EVENT = "policy_gate_grant_holder_classified_non_service"
 
 
-@pytest.mark.asyncio
-async def test_grant_holding_user_park_emits_misclassification_warn(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    """A parking non-service principal that holds a live grant → WARN."""
-    await _seed_grant(principal_sub="human-op")
-    result = await enforce_subop_policy(
-        operator=_operator(principal_kind=PrincipalKind.USER, sub="human-op"),
-        connector_id=_CONNECTOR,
-        op_id=_OP,
-        safety_level="safe",
-        requires_approval=True,  # a USER only parks on requires_approval
-        target=None,
-        params=_PARAMS,
-    )
-    assert result is not None
-    assert result.status == "awaiting_approval"
-    out, _ = capfd.readouterr()
-    assert _WARN_EVENT in out, f"expected {_WARN_EVENT!r} in structlog stdout; got: {out!r}"
-
-
-@pytest.mark.asyncio
-async def test_parking_user_without_grant_emits_no_warn(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    """A parking non-service principal holding NO grant → no misclassification WARN."""
-    result = await enforce_subop_policy(
-        operator=_operator(principal_kind=PrincipalKind.USER, sub="human-op"),
-        connector_id=_CONNECTOR,
-        op_id=_OP,
-        safety_level="safe",
-        requires_approval=True,
-        target=None,
-        params=_PARAMS,
-    )
-    assert result is not None
-    assert result.status == "awaiting_approval"
-    out, _ = capfd.readouterr()
-    assert _WARN_EVENT not in out
-
-
-@pytest.mark.asyncio
-async def test_service_principal_park_emits_no_misclassification_warn(
-    capfd: pytest.CaptureFixture[str],
-) -> None:
-    """A correctly-classified SERVICE principal parking → no misclassification WARN."""
-    await _seed_grant(op_id="other.op")  # a live grant on a different op → still parks
-    result = await enforce_subop_policy(
-        operator=_operator(principal_kind=PrincipalKind.SERVICE),
-        connector_id=_CONNECTOR,
-        op_id=_OP,
-        safety_level="caution",
-        requires_approval=False,
-        target=None,
-        params=_PARAMS,
-    )
-    assert result is not None
-    assert result.status == "awaiting_approval"
-    out, _ = capfd.readouterr()
-    assert _WARN_EVENT not in out
-
-
 # ---------------------------------------------------------------------------
 # classification helper unit tests (method-based branch)
 # ---------------------------------------------------------------------------
@@ -509,31 +452,6 @@ def _descriptor(*, method: str | None, safety_level: str) -> EndpointDescriptor:
 )
 def test_is_mutating(method: str | None, safety_level: str, expected: bool) -> None:
     assert _is_mutating(_descriptor(method=method, safety_level=safety_level)) is expected
-
-
-@pytest.mark.parametrize(
-    "method, safety_level, gated",
-    [
-        ("POST", "caution", True),  # mutating caution parks
-        ("GET", "caution", False),  # a caution *read* does not park
-        ("DELETE", "dangerous", True),  # dangerous parks always
-        ("GET", "safe", False),  # safe read unchanged
-    ],
-)
-def test_service_safety_gate_reason(method: str, safety_level: str, gated: bool) -> None:
-    reason = _service_safety_gate_reason(_descriptor(method=method, safety_level=safety_level))
-    assert (reason is not None) is gated
-
-
-@pytest.mark.parametrize("method", ["DELETE", "POST", None])
-def test_service_safety_gate_reason_destructive_parks_always(method: str | None) -> None:
-    """The ``destructive`` tier (#3183) parks a service principal always,
-    regardless of HTTP method, and names the mandatory-human-approval
-    contract in its reason string."""
-    reason = _service_safety_gate_reason(_descriptor(method=method, safety_level="destructive"))
-    assert reason is not None
-    assert "destructive" in reason
-    assert "never satisfiable by a standing grant" in reason
 
 
 @pytest.mark.asyncio
@@ -628,14 +546,15 @@ async def test_null_target_grant_parks_target_scoped_dispatch_with_hint() -> Non
     )
     assert verdict is PermissionVerdict.NEEDS_APPROVAL
     assert reason is not None
-    assert "null-target" in reason
+    assert "standing grant with no target" in reason
     assert not await _grant_use_rows()
 
 
 @pytest.mark.asyncio
-async def test_selector_grant_auto_executes_for_runtime_created_target() -> None:
-    """A selector grant clears the gate for a target that did not exist at create time."""
-    grant_id = await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-host*")
+async def test_grant_use_row_names_the_target_that_matched() -> None:
+    """The audit row of a covered call names the one target the grant named."""
+    target_id = uuid.uuid4()
+    grant_id = await _seed_grant(target_id=target_id)
 
     result = await enforce_subop_policy(
         operator=_operator(principal_kind=PrincipalKind.SERVICE),
@@ -643,23 +562,22 @@ async def test_selector_grant_auto_executes_for_runtime_created_target() -> None
         op_id=_OP,
         safety_level="caution",
         requires_approval=False,
-        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-host19"),
+        target=SimpleNamespace(id=target_id, product="vmware", name="esx-host19"),
         params=_PARAMS,
     )
     assert result is None  # auto-executed
 
     rows = await _grant_use_rows(grant_id)
     assert len(rows) == 1
-    assert rows[0].payload.get("matched_by") == "selector"
-    assert rows[0].payload["target_selector"] == {
-        "target_product": "vmware",
-        "target_name_pattern": "esx-host*",
-    }
+    assert rows[0].target_id == target_id
+    assert rows[0].payload["matched_by"] == "target"
+    assert rows[0].payload["target_id"] == str(target_id)
+    assert "target_selector" not in rows[0].payload
 
 
 @pytest.mark.asyncio
-async def test_selector_grant_parks_on_fingerprint_mismatch() -> None:
-    """A selector grant does not clear the gate for a non-matching target fingerprint."""
+async def test_selector_grant_of_an_older_release_parks_on_a_fitting_target() -> None:
+    """A live row with a product and a name pattern covers no call, also on a target that fits."""
     await _seed_selector_grant(target_product="vmware", target_name_pattern="esx-host*")
 
     result = await enforce_subop_policy(
@@ -668,7 +586,7 @@ async def test_selector_grant_parks_on_fingerprint_mismatch() -> None:
         op_id=_OP,
         safety_level="caution",
         requires_approval=False,
-        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="mgmt-dc01"),
+        target=SimpleNamespace(id=uuid.uuid4(), product="vmware", name="esx-host19"),
         params=_PARAMS,
     )
     assert result is not None

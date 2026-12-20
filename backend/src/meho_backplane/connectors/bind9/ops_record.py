@@ -745,6 +745,7 @@ def _add_record_to_zonefile(
     ip: str,
     record_type: str,
     default_ttl: int = 3600,
+    explicit_ttl: int | None = None,
 ) -> str:
     """Return new zonefile text with the requested record added.
 
@@ -777,7 +778,17 @@ def _add_record_to_zonefile(
     rdtype = dns.rdatatype.from_text(record_type)
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)
     existing = zone.get_rdataset(name, rdtype)
-    ttl = existing.ttl if existing is not None else default_ttl
+    if existing is not None and explicit_ttl is not None and existing.ttl != explicit_ttl:
+        raise ZoneEditRefusedError(
+            f"The name already has {record_type} records with TTL {existing.ttl}, not "
+            f"{explicit_ttl}. Every record of the same name and type must share one TTL. "
+            "Nothing was changed."
+        )
+    ttl = (
+        existing.ttl
+        if existing is not None
+        else (explicit_ttl if explicit_ttl is not None else default_ttl)
+    )
     adds_a_line = existing is None or rdata not in existing
 
     span = _soa_serial_span(zonefile_text)
@@ -1331,30 +1342,6 @@ async def _apply_zone_change(
         return result, outcome
 
 
-async def _read_zonefile_text(
-    connector: Bind9Connector,
-    target: Any,
-    zonefile_path: str,
-    operator: Operator | None = None,
-) -> str:
-    """Read the current zonefile text via ``cat`` (no sudo needed).
-
-    bind9 zonefiles are world-readable per T2's design. Reuses the
-    same shell-quote pattern T2's ``bind9.zone.read`` uses for
-    path-safety.
-    """
-    quoted_path = "'" + zonefile_path.replace("'", "'\\''") + "'"
-    cmd = f"cat {quoted_path}"
-    # ``cat`` is non-zero on missing-file / permission-denied; a silent
-    # degrade to "" would let the dnspython parser surface the read
-    # failure as a malformed-zonefile error and lose the real root
-    # cause (the file isn't readable). Route through the typed surface
-    # so the dispatcher's connector_error envelope carries the actual
-    # remote exit status + stderr.
-    cat_proc = await connector._run_command(target, cmd, operator=operator)
-    return _require_zero_exit(cat_proc, command=cmd)
-
-
 async def _read_zonefile_text_locked(
     connector: Bind9Connector,
     target: Any,
@@ -1364,9 +1351,11 @@ async def _read_zonefile_text_locked(
 ) -> str:
     """Read the zonefile while holding the server lock that writes take.
 
-    Used by the write ops: a plain ``cat`` (:func:`_read_zonefile_text`)
+    Used by the write ops and the previews of the deletes: a plain ``cat``
     can run while another write has cut the file to zero length, and a
-    change planned on that text would fail or answer ``not_found``.
+    change planned on that text would fail or answer ``not_found``. A plain
+    ``cat`` also runs as the sign-in user, who may not be able to read the
+    zone file at all.
     """
     proc = await read_file_locked(
         connector,
@@ -1421,6 +1410,16 @@ async def bind9_record_add(
     record_type: str = params.get("type", "A").upper()
     explicit_zone: str | None = params.get("zone")
     explicit_view: str | None = params.get("view")
+    raw_ttl = params.get("ttl")
+    explicit_ttl: int | None = None
+    if raw_ttl is not None:
+        if (
+            isinstance(raw_ttl, bool)
+            or not isinstance(raw_ttl, int)
+            or not (0 <= raw_ttl <= 2147483647)
+        ):
+            raise ValueError("ttl must be a whole number from 0 to 2147483647")
+        explicit_ttl = raw_ttl
 
     if record_type not in _WRITE_SUPPORTED_TYPES:
         raise ValueError(
@@ -1447,6 +1446,7 @@ async def bind9_record_add(
                 fqdn=fqdn,
                 ip=ip,
                 record_type=record_type,
+                explicit_ttl=explicit_ttl,
             )
         except dns.exception.DNSException as exc:
             raise ValueError(
@@ -1875,6 +1875,16 @@ BIND9_RECORD_ADD_PARAMETER_SCHEMA: dict[str, Any] = {
                 "consumer wrapper never wrote them either)."
             ),
         },
+        "ttl": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 2147483647,
+            "description": (
+                "Optional. Record lifetime (TTL) in seconds (0 to 2147483647). "
+                "When omitted, uses the TTL of existing records of the same "
+                "name and type, or 3600 seconds."
+            ),
+        },
         "zone": {
             "type": "string",
             "minLength": 1,
@@ -2034,7 +2044,7 @@ _REMOVE_WARNING = (
     "DNS removal MEHO exposes, so it rides the same hardest gate as "
     "``bind9.record.delete``: ``safety_level=destructive`` + "
     "``requires_approval=True`` — mandatory human approval always (no agent "
-    "path, no standing grant except on an instance in sandbox mode, no "
+    "path, no standing grant, no "
     "self-approval even under break-glass), a "
     "mandatory preview-hash binding, and a mandatory blast-radius statement "
     "(the name plus EVERY A / AAAA value that dies) the four-eyes approver "
@@ -2083,8 +2093,7 @@ _DELETE_WARNING = (
     "value of that type — rdata); it never deletes zone-wide, a wildcard "
     "match, or a whole rrset. It is ``safety_level=destructive`` + "
     "``requires_approval=True``: the hardest gate MEHO has — mandatory human "
-    "approval always (no agent path, no standing grant except on an instance "
-    "in sandbox mode, no self-approval even "
+    "approval always (no agent path, no standing grant, no self-approval even "
     "under break-glass), a mandatory preview-hash binding, and a mandatory "
     "blast-radius statement (the exact zone / name / type / rdata that dies, "
     "plus the record's sibling values) the four-eyes approver reads before "
@@ -2337,13 +2346,17 @@ RECORD_OPS: tuple[Bind9Op, ...] = (
         llm_instructions=BIND9_RECORD_REMOVE_LLM_INSTRUCTIONS,
         effect="change",
         deletes=True,
-        cannot_be_undone=True,
+        cannot_be_undone=False,
         runs_caller_code=False,
         turns_off_safeguard=False,
         interrupts_service=True,
         credential="none",
         changes_rights=False,
         caller_address=False,
+        level_reason=(
+            "Clearing every A and AAAA record at a name drops traffic to that "
+            "name at once until the records are added back."
+        ),
     ),
     Bind9Op(
         op_id="bind9.record.delete",

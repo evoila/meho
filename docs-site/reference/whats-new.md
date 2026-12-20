@@ -9,6 +9,229 @@ for each breaking one.
 MEHO is under active development. Each release below links to its full
 notes.
 
+## [v0.52.0](https://github.com/evoila/meho/releases/tag/v0.52.0) — 2026-12-19
+
+- **Approve with a passkey on the approvals page.** Add a passkey (Touch ID,
+  Windows Hello, a phone or a security key) on your account page, then
+  click "Touch to approve" and touch it right in the approvals list.
+- **Standing grants name their targets one by one.** A grant for a service
+  login lists each target it covers. Grants that used a target product or a
+  name pattern end at the upgrade, so make them again with a target list.
+- **Open the Keycloak console on the Linux server.** `sudo meho-host
+  keycloak-console on` opens the Keycloak admin console, where you add
+  people and connect AD or LDAP. `off` closes it again.
+- **Policies for Kubernetes.** `deploy/k8s-policies/` has ready-made
+  Kyverno and Sigstore policies that let only signed MEHO release images
+  run.
+- **More steps need a person.** Changing connectors, agent definitions,
+  triggers, sensors, dashboards, runbooks, conventions, event sources and
+  add-on pairings, and giving or taking runner and agent rights, now need a
+  person, not a service or agent login.
+- **Tighter access.** An MCP session id works only for its own login. A
+  gcloud target acts only as a service account its tenant may use. A
+  service login's read scope also holds under a standing grant or run
+  approval. Connector values can no longer reach another endpoint, or act
+  on every Windows service, VM or checkpoint at once.
+- **Clearer console.** The review drawer shows the risk level and approval
+  read-only and links to the Policy page. An expired sign-in or touch link
+  shows a page with a way back. Signing out takes two clicks. Sign-in works
+  on installs with several replicas.
+- **The appliance image can be published again.** An appliance update keeps
+  apt's log files closed, so the release test passes.
+- **A hardening guide for security teams.** One page covers the choices
+  that decide how safe an install is.
+- **Before the upgrade.** Read the upgrade table (10 rows). Most important:
+  list your standing grants with a target product or name pattern, set
+  `GCLOUD_IMPERSONATION_BY_TENANT` if you use gcloud targets, and check
+  `networkPolicy.ingressControllerNamespace`, because the built-in Keycloak
+  and OpenBao network rules are now on. MCP clients start a new session
+  once. Three new database migrations, `0212` to `0214`.
+
+## [v0.51.1](https://github.com/evoila/meho/releases/tag/v0.51.1) — 2026-12-17
+
+- **Patch a Linux host.** Four new `linux-ssh` operations work with `apt`,
+  `dnf` and `zypper`: list installed packages, list pending updates, install
+  updates, and reboot. Installing updates is `destructive` and waits for a
+  person. The approval card lists every package and version, and MEHO
+  refuses the run if the list changed after the approval. A reboot is
+  `dangerous`, waits for a person, and starts 1 to 60 minutes later.
+- **Clearer Kubernetes errors.** An error from the Kubernetes API now shows
+  its HTTP status and the API server's message, not the start of the HTTP
+  headers.
+- **Passkey touch guide.** The approvals guide lists every approval that
+  needs a passkey touch with `required`, and the audit row each one writes.
+- **Before the upgrade.** Nothing to do. No new database migration since
+  `v0.51.0` (schema head stays `0211`) and no new upgrade row.
+
+## [v0.51.0](https://github.com/evoila/meho/releases/tag/v0.51.0) — 2026-12-17
+
+- **Passkey touch can be required.** Set `APPROVAL_PRESENCE_TOUCH` to
+  `required`, and a person approves a `dangerous` or `destructive` request,
+  a change of rights, a run approval list with a `dangerous` entry, and
+  every change of a standing grant only with a passkey touch made for that
+  one change. The default stays `off`. A passkey added just now can still
+  approve at once (the 24-hour wait for a new passkey comes later), so read
+  the known limit in the CHANGELOG first.
+- **Approve from the command line with a phone.** With `required`,
+  `meho approvals approve` and `meho approvals runs approve` print a match
+  code, a link and a QR code, and wait while you finish the touch in the
+  web console. The approvals guide shows each step.
+- **Harder-to-get-around approvals.** An imported change of rights is
+  `destructive`, so no grant or run approval list covers it. A call that
+  names its own secret in Vault waits for a person on every call. Who may
+  make a standing grant follows the one approve rule. One platform admin may
+  approve their own change of rights in MEHO's login realm.
+- **Clearer answers.** A preview gives the level in force in `safety_level`
+  and the row's level in `registered_level`, `requires_approval` says
+  whether your call waits, a refusal after an approval names its rule, and
+  policy reasons name roles in plain words.
+- **Readers can read.** A Reader's `safe` read runs, and a read above
+  `safe` waits for a person. A Reader's change is still refused.
+- **Connector kit 1.18.** A connector package declares operation classes
+  and per-call approval marks with kit names only.
+- **Before the upgrade.** No new database migration since `v0.50.3`
+  (schema head stays `0211`). Set `APPROVAL_HANDOFF_ENCRYPTION_KEY` if it is
+  not set, update the `meho` command line together with the server, and ask
+  again for any waiting `targets.probe`, `targets.mark_high_risk` or
+  `targets.unmark_high_risk` request. The upgrade table has 12 rows for this
+  release.
+
+## [v0.50.3](https://github.com/evoila/meho/releases/tag/v0.50.3) — 2026-12-16
+
+- **Container image security fix (`CVE-2026-150246`).** Upgrades Debian
+  `login.defs` and `passwd` (`shadow >= 1:4.17.5-0+deb13u1`) in the runtime
+  container image to address the Trivy security finding and allow the container
+  image to publish with all `v0.50.2` improvements.
+- **Policy decision record aligned with `0.50`.** Updates the policy model
+  decision record to match shipped `0.50` behavior for connector package
+  operations with missing attributes and declared steps without stored rows.
+- **Before the upgrade.** No new database migration since `v0.50.2` (schema
+  head stays `0211`). If you are upgrading from `v0.50.1` or earlier, back up
+  the database first and follow the `v0.50.2` upgrade steps below.
+
+## [v0.50.2](https://github.com/evoila/meho/releases/tag/v0.50.2) — 2026-12-16
+
+- **Policy and run-approvals pages in the web console.** View, diff, import,
+  and explain the tenant policy file on `/ui/policy`, and list, inspect,
+  approve, or revoke run approvals on `/ui/run-approvals`.
+- **Fast policy imports on large catalogs.** Policy validate skips the
+  run-list sweep, and policy diff and import batch database reads up front
+  instead of querying per operation, cutting multi-minute imports and log
+  floods on installs with thousands of operations.
+- **Pending approvals stay newest-first.** The Pending approvals list now
+  starts newest-first by default and the slide-out bell panel is always
+  newest-first; oldest-first ordering applies on the Pending list only when
+  filtering a specific change ticket (`work_ref`) with two or more pending
+  requests or picking `oldest` explicitly.
+- **Patch version imports keep safety rules.** Importing an API file under a
+  patch label (such as `9.0.2`) now applies the matching catalog version's
+  safety rules (`9.0`) without changing the connector name or grants, and
+  refuses labels that match no catalog version.
+- **Cleaner CLI and zero legacy built-in pins.** `meho version` and
+  `meho login` now decode numeric settings in `/version` so false read
+  warnings stop and skew/test-mode warnings show again, all 73 remaining
+  built-in `AS_ON_MAIN` exception pins are removed (`0` left), and dead
+  pre-0.50 policy evaluator modules are deleted.
+- **Before the upgrade.** Back up the database first: the upgrade runs 1
+  database migration (schema head becomes `0211`). If you previously
+  imported an API file under a patch version label, re-import it once under
+  the same label so stored operations pick up the catalog's safety rules.
+
+## [v0.50.1](https://github.com/evoila/meho/releases/tag/v0.50.1) — 2026-12-15
+
+- **Scoped agent rules enforced at call time.** Connector- and role-scoped
+  `agents` policy rules now apply per call instead of collapsing to four
+  global flags, the obsolete `rights_changes` key is refused on validate and
+  import, and import previews, `meho policy diff`, and limit warnings cover
+  `service_agent` as well as `personal_agent`.
+- **One clear answer when the block list cannot be read.** Every door
+  (REST, MCP, CLI, web console, multi-step runs, and re-runs) fails closed
+  with `principal_block_check_unavailable` rather than misreporting a block.
+- **Stronger approval and block checks.** Blocking a person ends their
+  active run approvals immediately, run approvals re-check the approver's
+  live role at each call, approval steps and passkey touches are rate-limited
+  per person, and config-text reads wait for a person unless covered by a
+  standing grant or run approval.
+- **Platform Admin rights in the web console & clearer group confirm.**
+  Web console pages give a Platform Admin the rights of a tenant Admin in
+  every tenant, and `meho connector confirm-group` names the copy with
+  `--prefer` while checking the Operator role first.
+- **Safer Linux server updates and cleaner audits.** `install.sh` stops
+  before removing installed connector packages unless explicitly confirmed,
+  console secret-value reveal audit rows name the viewer, and hosted-agent
+  tool rows carry no platform-admin role note.
+- **Before the upgrade.** Back up the database first: the upgrade runs 1
+  database migration (schema head becomes `0210`). Review the upgrade table
+  for `pfsense`/`rke2` config reads, `confirm-group` when two copies exist,
+  and removing obsolete `rights_changes` keys from policy files.
+
+## [v0.50.0](https://github.com/evoila/meho/releases/tag/v0.50.0) — 2026-12-14
+
+- **One decision for every call.** The new policy model is here, with no
+  switch, the same on every install. One decision says whether a call runs
+  at once, waits for a person, or is refused.
+- **Risk levels come from facts.** Every built-in operation says what it
+  does, for example whether it deletes, whether it can be undone, or whether
+  it changes rights. The level follows from these facts. Many built-in
+  levels go up, and no built-in level goes down. On an install that raised
+  levels in its policy file, or that used the old policy switches, some
+  calls can wait less: read the upgrade notes. Plan who approves.
+- **Imported operations need a person first.** An imported operation that is
+  not switched on is refused. An imported operation that is switched on, but
+  whose group nobody confirmed, waits for a person on every call. On a
+  target marked high risk it is refused for everyone, when it has no preview
+  of what else it affects: confirm its group first. A multi-step operation
+  is refused before it starts when a step that it lists is switched off.
+  With the vCenter 9.0 description imported and nothing switched on, this is
+  354 of 377 multi-step operations. Review and switch on the imported
+  operations that your multi-step operations use. An imported operation runs
+  only under a name that its connector registers, so import each API
+  description under the connector's own name.
+- **Simpler approvals.** In the web console, an approval needs only the
+  normal session of a signed-in person with the right role. On the command
+  line, `meho approvals approve` asks for one browser sign-in per run. One
+  approve rule says who may approve: an Operator up to `dangerous`, an Admin
+  or a Platform Admin for `destructive`. Some requests need a higher role,
+  for example `targets.register` needs an Admin: the upgrade table names
+  them. A run approval is stored only inside its deadline. Turning approval
+  off or lowering a risk level needs a fresh sign-in, also in the web
+  console.
+- **Secret values only in the web console.** A person reads a secret value
+  on a value page of the web console, after a fresh sign-in. `meho secret
+  read` is gone.
+- **High-risk targets.** MEHO marks its own secret store, login system and
+  database as high risk, and an Admin can mark more targets. On such a
+  target, a change of rights or a credential write needs an Admin.
+- **More to use.** A target page with a "Test connection" button, a reason
+  stored with a failed probe (the switch `TARGETS_PROBE_REASON`, off by
+  default, adds a reason for target errors too), settings file export and
+  import on the command line, one approval for the steps of a multi-step
+  operation, and new operations such as `vault.kv.read_hidden`. That one
+  approval covers the steps up to `dangerous`. Some steps ask for their own
+  approval, for example a Keycloak write in MEHO's own login realm, and the
+  approval card names the steps that may ask. Ten switches are on by
+  default: eight that were off in 0.49, and two new ones. Examples: a dry
+  run on the cluster in the preview of `k8s.apply`, and a knowledge search
+  that also finds long questions.
+- **Before the upgrade.** Helm refuses a values file that holds a removed
+  key, and MEHO does not start while one of three removed variables is set
+  to a true value. In every other case, a removed variable that is set gives
+  one warning. An agent with no grant is refused, and the standing grants
+  and run approvals end. The upgrade table gives the steps.
+- **After the upgrade.** All standing grants, run approvals and sandbox
+  delete grants end when the upgrade runs its database step. With your own
+  PostgreSQL, or with a rolling update, the 0.49 server serves while that
+  step runs: make no standing grant, no run approval and no per-operation
+  edit while a 0.49 pod runs. The upgrade table gives the steps. MEHO makes
+  no sandbox delete grant: for a delete that is not `destructive`, use an
+  agent rule, or a standing grant if the operation declares all its facts.
+  Import your API files again, confirm their groups, and switch on the
+  imported operations you use. The upgrade runs 15 database migrations, new
+  head `0209`.
+- **Update the command line too.** Update `meho` together with the server.
+  A 0.49 `meho` leaves new fields out of its `--json` output, and its
+  `meho policy explain` shows no one who may approve.
+
 ## [v0.49.0](https://github.com/evoila/meho/releases/tag/v0.49.0) — 2026-11-29
 
 - **An interim release.** It holds the changes since 0.48.0 (18

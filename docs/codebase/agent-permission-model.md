@@ -12,8 +12,9 @@ The verdict is the intersection of three independent gates:
 effective = user-role-allows ∩ agent-permission ∩ op-requirement
 ```
 
-People and service accounts do not use this resolver. They follow a
-simpler rule, set by the op's `safety_level` and `requires_approval`; see
+Since release 0.50 this resolver only refuses: a `deny` of an agent grant
+refuses the call. Whether a call runs or waits, for every kind of caller,
+comes from the policy model (`decide_call`); see
 [Principal-kind branch](#principal-kind-branch).
 
 The full resolution lives in `meho_backplane/auth/permissions.py`; the gate is
@@ -22,78 +23,45 @@ on the result in `meho_backplane/operations/dispatcher.py`.
 
 ## Safety levels at a glance
 
-This is what happens when no grant matches. The column "Agent login, no
-grant" depends on the switch `AGENT_GRANT_REQUIRED` (#6189):
+Since release 0.50, MEHO decides every call with the policy model
+(`decide_call` in `operations/decide_call.py`), with no switch. See
+[policy.md](policy.md), "The decision of a call" and "The default policy".
+The kinds of caller (`auth/caller_kind.py`):
 
-- **`off`** (the default): the risk-level default, as before. A `safe`
-  operation runs at once on every target of the tenant.
-- **`on`**: the call is refused on every risk level, also `safe`, with the
-  code `agent_no_grant`. The agent needs a grant first
-  ([agent-permission-grants.md](agent-permission-grants.md#starting-grant-sets-agentsgrant_setspy-6191)).
-- **`observe`**: the same as `off`, and MEHO logs one
-  `agent_no_grant_would_deny` line for each call that `on` would refuse.
-
-The switch changes only the agent login. People, service accounts and
-runners keep the rules in the other columns, in every switch state.
-
-In this table:
-
-- **Agent login** is a token for an agent identity (`principal_kind=agent`).
-- **Person, web interface** is a person working in the web interface
-  (`Operator.web_session`, #3980).
-- **Person, token** is a person's call made with a token: MCP (for
-  example an AI tool), the `meho` command line, REST, also the person's
-  own token. Only the web interface counts as a person; MEHO does not try
+- **Person** is a person working in the web console
+  (`Operator.web_session`).
+- **Personal agent** is a person's call made with a token: MCP (for
+  example an AI tool), the `meho` command line or REST. MEHO does not try
   to tell who is behind a token.
-- **Service account** is fixed automation that logs in with a client secret
-  (`principal_kind=service`).
+- **Service agent** is an agent login, a service login (fixed automation
+  with a client secret) or a hosted agent run.
 
-| Safety level | Agent login, no grant | Person, web interface | Person, token | Service account |
-|---|---|---|---|---|
-| `safe` | `off`: runs at once. `on`: refused, `agent_no_grant` | runs at once | runs at once | runs at once; a person can limit it to named targets with a read scope (#4992, see below) |
-| `caution` | `off`: waits for approval. `on`: refused, `agent_no_grant` | runs at once | waits for approval | a change waits for approval unless a standing grant covers it; a read runs at once (inside the read scope, when one is set) |
-| `dangerous` | `off`: waits for approval. `on`: refused, `agent_no_grant` | waits for approval | waits for approval | waits for approval unless a standing grant covers it |
-| `destructive` | `off`: waits for approval. `on`: refused, `agent_no_grant` | waits for approval | waits for approval | always waits for approval |
+The answer by the risk level in force, with the default policy:
 
-One sentence per level:
+| Level | Person | Personal agent | Service agent |
+|---|---|---|---|
+| `safe` | runs at once | runs at once | runs at once |
+| `caution` | runs at once | waits for approval | waits for approval |
+| `dangerous` | waits for approval | waits for approval | waits for approval |
+| `destructive` | waits for approval | waits for approval | waits for approval |
 
-- **`safe`:** everyone runs it at once. With the switch `on`, an agent
-  login runs it only when a grant covers it.
-- **`caution`:** a person in the web interface runs it at once. A token
-  call and an agent login wait until a person approves it. A person may
-  approve their own token `caution` change with a click in the web
-  interface ([approvals.md](approvals.md)).
-- **`dangerous`:** it waits for approval for an agent and for a person.
-- **`destructive`:** it always waits for approval. A destructive call must
-  first get a `preview_hash` from `preview_operation` and pass it to
-  `call_operation`; without a matching hash, MEHO refuses the call and
-  stores no approval request (#3197). Who may approve it follows the
-  group rules (for example a MEHO-Admin). Agents never approve.
+- An admin's agent rules (`agents` in the tenant's policy file) may let an
+  agent column run `caution` or `dangerous`, within the install's outer
+  limits (`limits`) and the role limit (Reader `safe`, Operator `caution`,
+  Admin `dangerous`).
+- A waiting call of a service login runs under a live standing grant or a
+  live run approval, by level only: up to `dangerous`, never
+  `destructive`.
+- `destructive` always waits, for every caller. A destructive call must
+  first get a `preview_hash` from `preview_operation` when the operation
+  was registered as `destructive` (#3197).
+- An operation named in `approvals.operations` waits for every caller.
+- Agents never approve, on any path.
 
-So an agent's `caution`, `dangerous` and `destructive` requests all wait
-for a person's approval (#3980). With the switch `on`, this holds only
-when a grant covers the call; with no grant the call is refused. Agents
-never approve, on any path: not their own requests and not anyone else's.
-Who may approve follows the approval groups
-([approvals.md](approvals.md#the-approval-groups-and-how-a-person-approves-3325)).
-
-An op marked `requires_approval` also waits for approval, for every kind of
-login. There are two exceptions. A refusal for an agent login stays a
-refusal. A service account's standing grant can still let the op run, but
-never a `destructive` one. No standing grant, agent grant or run approval
-covers an op of any credential class (`credential_read`, `credential_write`,
-`credential_mint` or `credential_use`), whether the class comes from its op
-id or is stored on its row by a connector floor
-([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)):
-a person approves each call (`credential_grant_reason` in
-`operations/service_grants.py`).
-
-With the switch `CUSTOM_POLICY` on, the plain mark (`requires_approval`
-with no reason behind it) no longer decides by itself. A `safe` or
-`caution` op with it counts as `dangerous`, and that level makes an
-agent's call wait through the risk-level ceiling, whatever its grant says.
-The agent sees `dangerous` in search, the call contract and the preview.
-See [approvals.md](approvals.md#the-plain-approval-mark-counts-as-dangerous-switch-custom_policy).
+An agent grant only counts when it refuses a call. An agent login also
+needs a matching grant (#6189): without one, the call is refused on every
+level, also `safe`, with the code `agent_no_grant`. This holds on every
+install; there is no setting for it.
 
 "Waits for approval" means MEHO stores an approval request and returns
 `awaiting_approval`. The op runs only after someone approves it. See
@@ -101,9 +69,8 @@ See [approvals.md](approvals.md#the-plain-approval-mark-counts-as-dangerous-swit
 
 A login with the Reader role (`read_only`) cannot ask for a change at all.
 MEHO refuses such a call at once, stores no approval request and runs
-nothing (see "A Reader cannot ask for a change" below). An agent with the
-`read_only` role also runs no read at once: its best result for a read is
-"waits for approval" (see step 5 below).
+nothing (see "A Reader cannot ask for a change" below). The agent of a
+Reader runs a `safe` operation at once.
 
 **An agent acts with operator rights, at most.** MEHO registers a new agent
 with `tenant_role=operator`. An agent registered earlier still has
@@ -128,7 +95,7 @@ unless the scope has the "no target" entry. Changes keep the rules above
 
 ## Key types
 
-### `PermissionVerdict` (db/models.py)
+### `PermissionVerdict` (db/models/grants.py)
 
 `StrEnum` with three closed values:
 
@@ -141,7 +108,7 @@ unless the scope has the "no target" entry. Changes keep the rules above
 The vocabulary is closed at the DB layer via a `CHECK` constraint on
 `agent_permission.verdict`.
 
-### `AgentPermission` (db/models.py, migration 0022)
+### `AgentPermission` (db/models/grants.py, migration 0022)
 
 One row = one permission grant for a principal.
 
@@ -168,60 +135,35 @@ One row = one permission grant for a principal.
 
 ### Principal-kind branch
 
-`policy_gate` (`_validate.py`) branches on `operator.principal_kind` (from
-G11.2-T1):
+Since release 0.50, `policy_gate` (`_validate.py`) runs four refusals
+(a revoked agent, a step whose operation the tenant may not use, a caller
+who may not ask, an MCP profile) and then asks
+`decide_call` for every kind of caller. `decide_call` refuses a person
+below the op's role floor; an agent login and a service login are not
+checked for the floor (see
+[Per-op role floor](#per-op-role-floor-operationsrole_floorspy)), and a
+call that an agent grant refuses. Then it reads the level in force and
+the column of the caller (see "Safety levels at a glance"). A service
+account with a read scope is still refused on a call that would run at
+once on a target outside the scope (#4992, `_service_read_scope_denial`).
+The scope is asked for every read, also when a standing grant or a run
+approval covers the call: a read outside the scope is refused, and the
+cover is not used (`decide_call._read_scope_refusal`). A change under a
+cover keeps the rules of the cover.
 
-- **Every kind that is not `agent`** (`user`, `service`, `runner`) —
-  `_non_agent_verdict` (`_validate.py`). It returns `deny` in two cases
-  only: a person whose role is below the op's role floor (see
-  [Per-op role floor](#per-op-role-floor-operationsrole_floorspy)), and a
-  service account with a read scope, on a read that would run at
-  once but whose target is outside the scope (#4992,
-  `_service_read_scope_denial`). It returns `needs-approval` in these
-  cases, in this order (`_non_agent_park_reason`):
-  1. `safety_level=destructive` — for every person and every service
-     account, even when `requires_approval` is false (#3198). No standing
-     grant can clear it.
-  2. `requires_approval=True` — the op goes to the approval queue, not a
-     hard deny (G11.7-T1 #1401).
-  3. Service accounts (`_service_safety_gate_reason`, #3152): a
-     `dangerous` op, and a `caution` op that changes something. A
-     `caution` read (`GET` / `HEAD`) runs at once. A typed `caution` op
-     has no HTTP method, so it always counts as a change.
-  4. Everyone else (`_person_park_reason`, #3980): in the web interface
-     every level except `safe` and `caution`; with a token every level
-     except `safe`.
-
-  A service account with a live standing grant that covers the op runs it
-  at once; MEHO records the grant use on the approvals audit ledger (#3151,
-  see [service-principal-grants.md](service-principal-grants.md)). Everything
-  else returns `auto-execute`.
-  **Outside a direct hosted-agent run, the per-agent resolver is never
-  consulted for a non-agent token: no `agent_permission` row is loaded on this
-  branch, so a grant has zero effect on a `user`/`service`-kind dispatch.** This is deliberate (G11.2-T3) — an op a
-  human operator has always been able to run must not silently start
-  pending/denying because someone wrote a grant.
-- **`agent`** — the full per-(principal, op, target) resolver below. After
-  resolution, `requires_approval=True` folds the verdict up to at least
-  `needs-approval`, so a connector-flagged op is never auto-executed by an agent
-  regardless of its `safety_level`.
+- **`agent`** — the per-(principal, op, target) resolver below runs, and
+  only its `deny` counts (`model:agent_grant_refused`). An `allow` grant
+  does not make a call run: the agent rules of the policy file decide.
 - **Any caller inside a direct hosted-agent run** (#4237) — when a caller
   starts a hosted agent run directly, the run binds the definition's agent
   (`identity_ref`, `agent:<name>`) as the actor
-  (`auth/delegation.py::actor_delegation`). `policy_gate` checks the bound
-  actor before it looks at the caller's kind, and works out two verdicts:
-  the hosted agent's (the resolver below, keyed on `agent:<name>`, with the
-  caller's role ceiling) and the caller's own (the branch above that matches
-  the caller's kind, so an `agent`-kind caller keeps its own grants). The
-  stricter one wins. The caller's verdict is skipped when it cannot change
-  the outcome: a hosted-agent `deny` returns at once, and a hosted-agent
-  `needs-approval` returns at once for a person or service caller, because
-  the non-agent branch denies only a read that would run at once (a call
-  that waits for a person's approval is not limited by a read scope). This
-  also means a standing grant is recorded as used only when the call runs.
-  An `agent`-kind caller
-  is still checked in that case, so its own `deny` grant refuses the call
-  instead of parking it. The caller's `Operator` that reaches the gate is
+  (`auth/delegation.py::actor_delegation`). `decide_call` first checks
+  the agent grants of the bound actor and of an `agent`-kind caller: a
+  `deny` refuses the call. Then it asks the model twice: once for the run's
+  agent in the `service_agent` column, and once for the caller in the
+  caller's own column. The stricter answer wins. When the run's agent
+  waits and the caller is not an agent, that answer stands at once. A
+  standing grant is recorded as used only when the call runs. The caller's `Operator` that reaches the gate is
   already narrowed to the agent's own limits
   (`auth/delegation.py::delegated_operator`: at most `operator`, no
   `approver`, self-approval or `platform_admin` flag), so the role checks of
@@ -284,19 +226,16 @@ claim for audit parent-linkage (#3446), is never matched against this table).
    | `destructive` | `needs-approval` (#3980) |
    | unknown | `deny` (fail-closed) |
 
-   The switch `AGENT_GRANT_REQUIRED` (#6189) changes this step for an
-   agent login. Other logins never reach this table.
+   An agent login never gets the table above (#6189). When no row matches
+   its call, the verdict is `deny` on every risk level, also `safe`. The
+   reason starts with `agent_no_grant:`, names the agent and the op, and
+   says how an admin adds a grant. `result_denied` returns
+   `error_code="agent_no_grant"`, and the audit row of the refusal has
+   `reason_code="agent_no_grant"`. Steps 4 and 5 are skipped: nothing can
+   loosen a `deny`. This holds on every install; there is no setting for
+   it. A matching row works as described in steps 3 to 5.
 
-   | `AGENT_GRANT_REQUIRED` | No matching row |
-   |---|---|
-   | `off` (default) | the table above, as before |
-   | `observe` | the table above, and MEHO logs `agent_no_grant_would_deny` (agent, op id, target, risk level) once for each call that `on` would refuse. A call that checks the grant twice (a destructive call checks its preview hash again; a preview with a check before the wait for approval runs the gate twice) still logs one line (`agent_no_grant_log_scope`). |
-   | `on` | `deny` on every risk level, also `safe`. The reason starts with `agent_no_grant:`, names the agent and the op, and says how an admin adds a grant. `result_denied` returns `error_code="agent_no_grant"`, and the audit row of the refusal has `reason_code="agent_no_grant"`. Steps 4 and 5 are skipped: nothing can loosen a `deny`. |
-
-   A matching row works as before, also with the switch on. Any other
-   value of the switch stops MEHO at start.
-
-   A multi-step operation with the switch `on`: before the call waits for
+   A multi-step operation called by an agent: before the call waits for
    approval or runs a step, the dispatcher checks every listed write step
    of the operation for the agent (`agent_step_refusal` in
    `operations/_preview_steps.py`, the same list the preview checks). When
@@ -306,10 +245,7 @@ claim for audit parent-linkage (#3446), is never matched against this table).
    own reason and the code `agent_grant_denied` (#6285). So the call never
    stops half-way at a step the agent's grants refuse. The preview runs the same
    check, also when the operation itself would wait for approval, so it
-   says `deny` with the same reason. With `observe` the dispatcher runs
-   the check too: each uncovered write step logs one
-   `agent_no_grant_would_deny` line, and the call runs or waits as before.
-   A step with a `deny` grant is left to the step gate, as before.
+   says `deny` with the same reason.
 
    The check reads the step list of the operation
    (`operations/governed_subops.py`). A CI check
@@ -323,14 +259,12 @@ claim for audit parent-linkage (#3446), is never matched against this table).
 
    - **No step list.** The CI check sees only the operations of this
      repo. A connector package can bring a multi-step operation that
-     changes something and declares nothing. With the switch `on`, an
-     agent's call of such an operation is refused before it starts, with
-     the code `agent_steps_not_declared` (`error_code` and `reason_code`).
-     The text names the agent and the operation. No approval request is
-     stored and no step runs; the audit row has the code. With `observe`
-     MEHO logs one `agent_steps_not_declared_would_deny` line (agent,
-     tenant, op id) and the call goes on. People and service logins are
-     not touched. The preview gives the same answer.
+     changes something and declares nothing. An agent's call of such an
+     operation is refused before it starts, with the code
+     `agent_steps_not_declared` (`error_code` and `reason_code`). The text
+     names the agent and the operation. No approval request is stored and
+     no step runs; the audit row has the code. People and service logins
+     are not touched. The preview gives the same answer.
    - **The text of a denied step** names the agent (`agent:<name>`), the
      operation, the step and the grant pattern, and says how an admin
      changes the grant (`meho agent grant list --principal <agent>` and
@@ -338,7 +272,7 @@ claim for audit parent-linkage (#3446), is never matched against this table).
      the call's arguments.
    - **A resumed call is checked again.** A call that waited for approval
      can run much later, and an admin may have changed a grant in
-     between. With the switch `on`, the dispatcher runs the same step
+     between. The dispatcher runs the same step
      check again before the first step, for the agent that asked, on
      every path that runs the approved call (#6314,
      `operations/approved_step_check.py`):
@@ -355,8 +289,7 @@ claim for audit parent-linkage (#3446), is never matched against this table).
      To rebuild the agent there, the park stores a requester record on
      the approval card whenever an agent asks (sub, kind, client id,
      role, actor), under an internal key. The REST and MCP approval
-     tools leave it out. While the
-     switch is not `off`, the card also shows it as
+     tools leave it out. The card also shows it as
      `permission_preflight.requester`. An agent's request whose card has
      no readable record of the agent is refused when a person runs it
      from an approvals surface. The agent must ask again. A refusal
@@ -364,11 +297,7 @@ claim for audit parent-linkage (#3446), is never matched against this table).
      run with the reason, and the person who runs it sees the reason in
      the answer. This step check is for agents; the risk level is checked
      for every requester (see "An approved request is checked again when
-     it runs" below). With `observe`
-     nothing is refused again: the "would deny" lines were logged when
-     the call was made. At resume the dispatcher only marks them as
-     written (`agent_no_grant_already_logged`), so the step gate of the
-     resumed call does not log them a second time, whoever runs it.
+     it runs" below).
 
    A composite that checks a step that is not on its declared list
    (`enforce_subop_policy`) logs one `composite_step_not_declared`
@@ -442,28 +371,75 @@ rule holds for every kind of login with the Reader role: a person in the
 web console, a person's token (MCP, the command line, REST), a service
 login, an agent login, and a hosted agent run that a Reader started.
 
+The role is the one of the role helper,
+`Operator.effective_tenant_role`. A Platform Admin counts as an Admin in
+every tenant, also when their group in the tenant is Readers. So the rule
+does not refuse a Platform Admin who asks for a change themselves, in a
+new call and in a re-run of their own approved request. A machine login
+with the platform admin claim keeps its own role.
+
 "A change" is every call that would not run at once as a plain read
 (`asks_for_change`):
 
 - a call at any risk level above `safe`: a write, a delete, a multi-step
-  operation;
+  operation. An operation that declares the effect `read` is the one
+  exception: above `safe` it is no change, unless it changes rights, it
+  stores or makes a credential, or its params write a credential (see the
+  stored facts below), so a Reader's call of it gets the answer of
+  its level (for example a Reader's `vault.kv.read` waits for a person);
 - an operation that always waits for approval (`requires_approval`, or a
   classification that makes it always wait);
+- an operation that declares an `effect` other than `read`, also at level
+  `safe`. A read-only MCP profile uses the same rule
+  ([mcp.md](mcp.md));
+- for a step of a multi-step operation: the stored row of the step's
+  operation decides (its level, its approval marks and its facts; the row
+  a direct call of that operation finds for the tenant, with the tenant's
+  copy of the connector, its on/off setting and an installed package; a
+  step whose operation has a row the tenant may not use is never sent,
+  also when that operation is imported and not switched on), and the
+  level its handler gives counts only when it is stricter. A step whose
+  operation has no stored row is a change, also when the handler names it a
+  read (`step_as_stored` in `operations/call_level.py`);
 - a write, also at level `safe`: an operation of class `write`
   (`resolve_op_class`), or one that its connector marks as a safe write
-  (`declare_safe_writes`, `is_safe_write`);
+  (`declare_safe_writes`, `is_safe_write`). A safe write is a change at
+  every level, also when it declares the effect `read` (`targets.probe`,
+  raised by an admin), and it is never a declared read step;
 - a credential write or mint;
 - a change of rights;
+- an operation whose stored facts say it changes rights
+  (`changes_rights`), or that it stores or makes a credential (`write` or
+  `mint`). These facts count at every risk level, also at `safe`, and also
+  when the operation declares the effect `read`. The check reads them the
+  way the level code does (`facts_of` in `operations/attribute_rules.py`):
+  a typed or multi-step operation has the credential kind in its
+  `credential` column, and an imported operation has it in its op class
+  (`class_credential`). The `credential` column of an imported operation
+  does not count;
 - a multi-step operation that registers a step list
-  (`register_governed_subops`, read with `governed_subops_for`). This
-  holds for a list with a write step, a credential step or only read
-  steps. MEHO takes no class of a step from its op id. A multi-step
+  (`register_governed_subops`, read with `governed_subops_for`), unless
+  the operation's own stored facts say no change and every step on its
+  list is a declared read. Both use the same three facts (`says_no_change`):
+  the effect `read`, `changes_rights=False` and a `credential` that is
+  declared and is not `write` or `mint`. For a step they come from the
+  stored row a call of the step would use, found as the dispatcher finds it:
+  the tenant's own row first, then the built-in row (`is_declared_read`). So
+  a confirmed read of an imported API counts as a read step, and a tenant's
+  own row that declares a change counts for that tenant only. A step with its own list is checked the same way,
+  at every level, and each operation once. A step with no row or no
+  declared effect counts as a change, and so does a step list registered
+  under another connector than the operation's own. An operation that is
+  left out at registration, or whose registration was rolled back, has no
+  stored row and so is no declared read. MEHO takes no class of a step from its op id. A multi-step
   operation with no step list counts by its own class, as a single call
-  does.
+  does. The migration inventories of `connectors/inventory/` declare
+  their read steps, so a Reader runs them.
 
 A `safe` read is not a change. A credential read is at least `caution` and
-waits for a person's approval (`operations/credential_read.py`), so it
-counts as a change: a Reader's credential read is refused. A credential
+waits for a person's approval (`operations/credential_read.py`). It counts
+as a change, and a Reader's call of it is refused, unless the operation
+declares the effect `read` (then it waits, as above). A credential
 read that its connector marks as one whose answer holds no secret value
 (`declare_no_secret_value`) stays `safe`, so it is not a change. A preview
 is not a change: who may preview stays as it is.
@@ -481,9 +457,7 @@ Where MEHO checks it:
   first, before every other rule except a revoked agent login
   (`reader_change_denial`). So a new call, the preview verdict and
   `meho policy explain` give the same answer. The audit row says `denied`,
-  and its `reason_code` is `insufficient_role`. The policy evaluator has
-  the same rule (`policy/floors.py`, `reader_change_floor`, with the mark
-  `asks_for_change`).
+  and its `reason_code` is `insufficient_role`.
 - **The steps of a run after an approval.** A multi-step operation that
   lists no steps has no known steps before it runs, so an agent of a
   Reader waits for approval as for a read. After a person approves the
@@ -510,24 +484,28 @@ Where MEHO checks it:
     `insufficient_role: <the sentence>`. A read tool keeps
     `forbidden: '<tool>' requires a higher role`.
   - The general call route `POST /api/v1/operations/call`
-    (`require_operator_for_call`) and the MCP tool `call_operation` look the
-    operation up first, the same way `dispatch` does
-    (`operations/reader_call.py`). An operation that asks for a change gets
-    the code and the sentence. A `safe` read that needs no approval, and an
-    operation that cannot be found, get the plain answer of the door:
-    `403 {"detail": "insufficient_role"}` on REST, and
-    `forbidden: 'call_operation' requires a higher role` on MCP.
+    (`require_call_role`) and the MCP tool `call_operation` take every
+    role. For a Reader they look the operation up first, the same way
+    `dispatch` does (`operations/reader_call.py`). An operation that asks
+    for a change gets the code and the sentence before the policy gate:
+    MEHO stores nothing and runs nothing. A read, and an operation that
+    cannot be found, go on to the call, and the policy gate decides: a
+    `safe` read runs, a read above `safe` waits for a person.
+  - The preview doors (REST `POST /api/v1/operations/preview`, MCP
+    `preview_operation`, console `POST /ui/operations/preview`) and
+    `POST /api/v1/policy/explain` with `me` take every role. The policy
+    gate decides; it refuses a Reader's change with the code and the
+    sentence (rule `gate:reader_change`).
   - The console `require_ui_operator`: on a route that does not only read,
     the answer is `403` with the same body as REST. A `POST` form that only
     reads (the preview, the knowledge search and the editor preview, the
     retrieval pages, the docs search and a docs text read) uses
     `require_ui_operator_read` and keeps `403 operator_required`.
   - The console call form `POST /ui/operations/call`
-    (`require_ui_operator_for_call`) looks the operation up first, the same
-    way the REST call route does. An operation that asks for a change gets
-    the code and the sentence. A `safe` read that needs no approval, an
-    operation that cannot be found and a form that names no operation get
-    `403 operator_required`.
+    (`require_ui_call_role`) looks the operation up first, the same way the
+    REST call route does. An operation that asks for a change gets the code
+    and the sentence. A read, an operation that cannot be found and a form
+    that names no operation go on to the call, and the policy gate decides.
   - A Reader who asks for a change gets the Reader sentence only when MEHO
     can read that it is a change; a body it cannot read gets the plain
     refusal of the door. The three call doors count a call as a change
@@ -578,7 +556,13 @@ module registers the floor at import (`register_role_floor`). The
 non-agent branch of `policy_gate` checks it first for a person
 (`is_human_principal`): a role below the floor is `deny`, so the call is
 refused on every path (`call_operation`, the REST dispatch route, the
-CLI, `preview_operation`) and the audit row says `denied`. Agents and
+CLI, `preview_operation`) and the audit row says `denied`. The role is
+the one of the role helper, `Operator.effective_tenant_role`
+(`asker_floor_denial`): a Platform Admin counts as an Admin in every
+tenant, whatever their role group there is, so no floor refuses a
+Platform Admin who asks. It is one rule for every operation with a
+floor. A machine login with the platform admin claim keeps its own
+role. Agents and
 service logins are not checked here; they park or run under a grant, and
 a person decides. The approval queue (`approve_request`,
 `_check_approver_role_floor`) checks that person against the same floor
@@ -599,7 +583,7 @@ again. On the first run (an approvals surface, or the agent's own wait in
 `agent/approval_wait.py`) MEHO checks:
 
 - the grants of an agent that asked, and of the acting agent of a hosted
-  agent run: a `deny` grant, or no grant with the switch `on`, refuses the
+  agent run: a `deny` grant, or no matching grant, refuses the
   run (`policy_gate` with `decide_only=True`, so no grant use is recorded);
 - a revoked agent login (`DELETE /api/v1/agent-principals/{name}/revoke`),
   as the caller or as the acting agent of a hosted agent run: a new call
@@ -609,9 +593,9 @@ again. On the first run (an approvals surface, or the agent's own wait in
   the card (`proposed_effect.safety_level`) with the operation's level
   now. A raise to `destructive` refuses the run. A raise to `dangerous`
   refuses it when the person who approved may not approve that level
-  (the decision audit row records `approver_may_approve_high_risk`; when
-  the key is there, its value decides). A card with no stamped level is
-  refused when the operation is `destructive` now.
+  (the decision audit row records `approver_may_approve_high_risk`; a row
+  without the key counts as no). A card without its stamped levels
+  covers no call (`card_has_no_level`).
 
 A re-run of a failed approved call (`POST /api/v1/approvals/{id}/rerun`,
 `operations/approval_rerun.py`) checks these and also the caller's role
@@ -649,19 +633,17 @@ a `result_status="pending"` filter, so a waiting call is not counted as `ok`.
 
 ### Shadow mode of the policy evaluator
 
-With the `POLICY_ENGINE_SHADOW` switch on (off by default), the policy
-evaluator (`policy/evaluate.py`) works out its own verdict after
-`policy_gate` and logs `policy_shadow_mismatch` when it differs. The
-verdict of `policy_gate` is still the one that counts. For an agent the
-evaluator reads the matching grant through `matched_grant` (the same row
-match as `resolve_verdict`, before any ceiling) and applies the ceilings
-itself. See [policy-evaluator.md](policy-evaluator.md).
+The old policy evaluator and its shadow never run: `policy_gate` decides
+with `decide_call`, and no product code calls the shadow. In its code, for
+an agent the evaluator reads the matching grant through `matched_grant`
+(the same row match as `resolve_verdict`, before any ceiling) and applies
+the ceilings itself. See [policy-evaluator.md](policy-evaluator.md).
 
 ## The kind of caller (`auth/caller_kind.py`)
 
 `caller_kind(operator, actor_sub)` names who is calling. It reads no
-database and no settings. No check decides on it yet; with `CUSTOM_POLICY`
-on, the audit row records it (see "The kind of caller on the audit row"
+database and no settings. `decide_call` reads it to pick the caller's
+column of the policy model, and every audit row records it (see "The kind of caller on the audit row"
 below). The guide page
 `docs-site/guides/who-is-calling.md` says what each kind may do today.
 
@@ -718,26 +700,20 @@ Two fields of `Operator` feed it:
 
 The audit row has a column for the kind: `audit_log.caller_kind`
 (migration `0191`). A database CHECK allows only the five kinds, or
-empty. Only the code below writes it, and only with `CUSTOM_POLICY` on. The
+empty. Only the code below writes it, with no switch (since release 0.50). The
 five kinds are listed once in the code, as `CALLER_KINDS` in
 `meho_backplane/caller_kinds.py`. That module imports nothing from MEHO,
-so `db/models.py` builds its CHECK from it, and `auth/caller_kind.py`
+so `db/models/` builds its CHECK from it, and `auth/caller_kind.py`
 gives the same tuple. Migration `0191` writes the five kinds out, because
 a migration never imports the code.
 `tests/migrations/test_migration_0191_add_audit_log_caller_kind.py` fails
 when the migration and the model differ, or differ from `CALLER_KINDS`.
 
-The evaluator's `AskerKind` (`policy/evaluate.py`) is not the same: there
-`person` is any human login, by web or by token, and `Asker.via` tells
-them apart. `tests/test_caller_kind.py` pins how the two line up.
-
 ### The kind of caller on the audit row (`auth/caller_record.py`)
 
-With `CUSTOM_POLICY` on (`custom_policy_on`), every audit row of a call
-gets `caller_kind`. With it off, nothing changes: the column stays empty,
-no row gets the `caller` block, and a waiting request stores no kind. The
-kind only records who called. No check reads it, so nothing waits more or
-less.
+Since release 0.50, every audit row of a call gets `caller_kind`, with no
+switch (`caller_record_on` is always true). The kind on the row only
+records who called.
 
 - **Writers with the login at hand** call `caller_columns(operator)` and
   `apply_caller_block(payload, operator)`: the operation row
@@ -761,11 +737,11 @@ less.
   with a Core insert, which would skip the listener.
 - **The `caller` block** is on a `personal_agent` row only:
   `{"azp": <login client>, "tool": <MCP client name or null>}`. It is
-  written whenever `CUSTOM_POLICY` is on, also with
+  always written, also with
   `AUDIT_CLIENT_IDENTITY` off; that setting keeps its own `client` block
   and this code does not change it. The tool name comes from
   `clientInfo.name` of the MCP `initialize`, cleaned by
-  `clean_client_text`. With `CUSTOM_POLICY` on, the `initialize` writes the
+  `clean_client_text`. The `initialize` always writes the
   `mcp.session_open` row (also with `AUDIT_CLIENT_IDENTITY` off; then the
   row keeps only `client_name`, and the client version, the `User-Agent`
   and the e-mail stay with `AUDIT_CLIENT_IDENTITY`), and each
@@ -773,6 +749,34 @@ less.
   its session, same tenant and same login
   (`mcp/caller_tool.py::bind_tool_name`). MEHO never decides anything on
   the tool name.
+- **The row of an audit query has no `caller` block.** Its `caller_kind`
+  is still written. An audit query is a read of MEHO's own records of
+  past calls: the audit log (query, counts, session replay, loose rows),
+  the policy shadow results, the retrieval usage and picks, the reflex
+  counts, and the topology timeline, history and diff. Its row keeps only
+  aggregate keys. Every other row of a personal agent keeps its block:
+  also an approval row about an audit-query operation, a settings change,
+  and the reveal of a secret.
+- **The writer of each row says whether it is an audit query**, and
+  nothing else decides it. No code guesses it from a payload field, a
+  class or a path:
+  - every `AuditLog(...)` passes `audit_query=` (an attribute, not a
+    column);
+  - `apply_caller_block` takes `audit_query`. An operation row and the row
+    of a call MEHO stopped at shutdown say it with `is_audit_query_op`
+    (`operations/op_class_of.py`). Only the op id gives the audit-query
+    class, and no connector may store it. An approval row always says
+    `False`;
+  - a REST route binds `row_is_audit_query=` next to its `audit_op_id`;
+    the request row (`audit.py::_build_audit_row`) reads it with
+    `bound_audit_query`. A route that binds no op id is never an audit
+    query;
+  - an MCP tool says it in its registration (`ToolDefinition.audit_query`):
+    `query_audit` and `meho_audit_replay`. Also a refused call of such a
+    tool has no block.
+
+  `tests/cross/test_audit_query_statement.py` fails when an `AuditLog(...)`
+  or a REST `audit_op_id` binding does not say it.
 - **A call that runs after an approval** writes the kind of the login that
   runs it, the same login as the row's `operator_sub`: the approver when a
   person approves on a console, CLI or REST surface, the agent when MEHO's
@@ -786,6 +790,11 @@ less.
 - **A waiting request** stores the requester's kind in
   `proposed_effect["caller_kind"]` (`_with_caller_kind`). A re-park for an
   earlier requester keeps that requester's kind (`ResumeRequester.caller_kind`).
+  A hosted agent run that a person started is a `service_agent`; the
+  request also keeps the person's own kind of session (`person` or
+  `personal_agent`) in `proposed_effect["starter_caller_kind"]`
+  (`ResumeRequester.starter_kind`), so the run after the approval asks the
+  person's rule and the agent's rule again.
   The approval card shows it (`ui/routes/approvals/render.py::caller_line`):
   "Your personal agent asked." only for the person behind it, "The
   personal agent of <person> asked." for another approver, and "The
@@ -811,7 +820,7 @@ knows nobody behind the agent, only an admin may approve. See
 - `meho_backplane/auth/caller_record.py` — the kind of caller on the audit row
 - `meho_backplane/caller_kinds.py` — `CALLER_KINDS`, the one list of kinds
 - `meho_backplane/db/engine.py` — `get_sessionmaker`
-- `meho_backplane/db/models.py` — `AgentPermission`, `PermissionVerdict`
+- `meho_backplane/db/models/grants.py` — `AgentPermission`, `PermissionVerdict`
 - `meho_backplane/operations/_errors.py` — `result_denied`,
   `result_awaiting_approval`, `status_code_for_result` (202 for
   `awaiting_approval`, 403 for denied)
@@ -848,7 +857,7 @@ knows nobody behind the agent, only an admin may approve. See
   create-time principal check (#2489)
 - `backend/src/meho_backplane/agents/identity_ref.py` — the sibling
   write-boundary validator this check mirrors
-- `backend/src/meho_backplane/db/models.py` — `AgentPermission`, `PermissionVerdict`
+- `backend/src/meho_backplane/db/models/grants.py` — `AgentPermission`, `PermissionVerdict`
 - `backend/alembic/versions/0022_create_agent_permission.py`
 - `backend/tests/test_permission_resolver.py`,
   `backend/tests/test_operations_dispatcher.py`

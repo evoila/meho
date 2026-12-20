@@ -155,6 +155,7 @@ All types are Pydantic v2 frozen models, defined in
 | `SecretFinder` | `patterns.py` | A named pattern written as code: `secret_spans(text)` returns the spans to replace. `patterns.secret_spans(pattern, text)` gives the spans of any named pattern, regex or finder |
 | `BindKeySecretFinder` | `bind_secret.py` | The `bind_key_secret` finder: reads BIND comments and quoted strings the way BIND does |
 | `UrlSecretFinder` | `url_secret.py` | The `url_secret` finder: reports the user part and the secret query values of each URL in a text |
+| `hide_address_secrets`, `holds_address_secret`, `address_texts` | `address_secret.py` | Find and replace the secret parts of an address in the inputs of a call, in values and keys at any depth: what `UrlSecretFinder` reports, a user name and a password before the host of an address with two slashes or with no scheme, a user part alone after two slashes, also for each address of a list, and a secret query value after `;`. A map keeps every entry when two keys read the same after the replacement. The approval queue uses them for the stored request and its card (see [approvals.md](approvals.md)) |
 | `COMMAND_SECRET` | `command_secret.py` | The `command_line_secret` finder: reports a password that stands as one plain word on a command line (see "A password on a command line" below) |
 | `SHELL_TOKEN` / `takes_password_after_p` | `shell_words.py` | The one shell word reader, and the list of programs that take a password after `-p`. `command_line.py` and `command_secret.py` both use it |
 | `read_programs` | `command_program.py` | The one answer to "which word is the program of this command?", for a shell command string and for a container command list. The command preview and the Kubernetes command line use it for the SNMP community after `-c` |
@@ -497,6 +498,14 @@ an error body, where a quote sits between the name and the `:`.
   name rule does this: this one, its text step (below), the default view of
   an answer (`scrub_secret_named_values`) and the params echo of a waiting
   approval.
+- A validation error of a FastAPI or pydantic API repeats the refused
+  value: `{"loc": ["body", "password"], "msg": "...", "input": "..."}`.
+  When the `loc` list holds a secret name, the `input` is replaced. This
+  walk and its text step do this (JSON, Python text and escaped JSON, with
+  `loc` before or after `input`); a number stays, as for any secret field.
+  The text step reads a `loc` list only when it closes within 4096
+  characters and parses; any other `loc` is no secret path, and the scrub
+  goes on.
 - `scrub_secret_fields_in_text(text)` replaces the value of each quoted
   name-value pair whose name is a secret name. The name and the value may
   each use `"` or `'` (JSON `"name": "value"`, Python `'name': 'value'`,
@@ -651,7 +660,7 @@ under a secret name is hidden too, as in the normal answer. A value an earlier s
 | Error free text (`operations/_errors.py::_sanitize_free_text`) | the text step, then Tier-1, then the length cap |
 | Every error result (`dispatcher._audit_error_and_return` → `operations/_vendor_text.py::redact_error_result`) | the walk, then Tier-1 (default policy, pinned), over every string and field of `error`, `extras` and `result`; this covers the fields copied straight from the vendor (`validation_errors` of an HTTP 422, `permission_headers` of an HTTP 403), any field a connector adds, and the vendor's answer in `result` of an error a handler returns or of a multi-step operation's error envelope. If redaction fails, the result keeps only `error_code` and a fixed text: `result` and the result handle are dropped and `delivery` is `unavailable`. The audit row and the stored approval result get the cleaned copy. |
 | Multi-step error envelope (`dispatcher._reduce_and_audit_composite_error` → `redact_error_payload`) | the walk, then Tier-1 (default policy, pinned), **before** the reducer stores the full envelope behind a result handle, so the stored rows, the handle's sample rows and the inline summary are all clean. The envelope went through the operator's own policy first, and a shadow-mode policy leaves every secret in place; the cleanup of the inline result runs later and cannot reach the stored copy. The audit row's `raw_payload` gets a fingerprint for every value this cleanup hid (`_protect_secret_values`). If this cleanup fails, the envelope is withheld like a reducer failure (`delivery` is `unavailable`), nothing is stored, and `raw_payload` is one fingerprint of the whole envelope. |
-| Trace bodies and header values (`flight_recorder/_content.py::scrub_content`) | the walk (numbers under a secret name hidden too), then the trace's credential-shape policy, for every recorded request and answer body. That policy has the same patterns, in the same order, as the default policy of the normal answer (PEM private keys, password hashes, Ceph keys and BIND key secrets included), so a trace hides at least what the answer hides; `test_flight_recorder_trace_scrub_matches_answer.py` keeps the two lists equal |
+| Trace bodies and header values (`flight_recorder/_content.py::scrub_content`) | the walk (numbers under a secret name hidden too), then `hide_secret_text_leaves` over every string (a secret-named field in a YAML or XML text, as in the normal answer), then `redaction/secret_assignments.py` over every string (the value of a secret-named `key = value` line of an INI or `.env` text, commented-out lines and indented lines that go on with the value included; the key is one or more words split by spaces, each starting with a letter, a digit or `_`, so `API Key = ...` counts and a command-line option such as `--password=...` is left to the command-line steps; `PWD` or `OLDPWD` with a value that starts with `/` is the shell's working folder and stays; the whole rest of the line is hidden, because an INI value may hold spaces, `#` and `;`), then the trace's credential-shape policy, for every recorded request and answer body. That policy has the same patterns, in the same order, as the default policy of the normal answer (PEM private keys, password hashes, Ceph keys and BIND key secrets included), so a trace hides at least what the answer hides; `test_flight_recorder_trace_scrub_matches_answer.py` keeps the two lists equal |
 | Params of a waiting approval request (`approval_queue.claim_resume` / `end_run_input`) | the name rule (`scrub_secret_named_values`) over `approval_request.params`, as soon as the run claim is won or the request ends without a run; the row keeps the secret fields only while MEHO still needs them to run the approved call. See [approvals.md](approvals.md#the-params-hash-on-requests-and-audit-rows). |
 
 **The normal result path.** A secret-named field in a normal answer is
@@ -661,7 +670,9 @@ below). The audit row's `raw_payload` keeps the answer for replay, with a
 keyed fingerprint in place of each hidden value. The row of a multi-step error
 envelope is stored the same way: the handler returned the envelope like a
 normal answer. A connector's own trace mask
-(`HttpConnector.trace_response_body`) still runs first.
+(`HttpConnector.trace_response_body`) still runs first. A hook that returns
+`capture.MehoOwnText` (only for its own fixed sentence, never vendor text)
+has it stored as a JSON string, whatever content type the vendor sent.
 
 **The shared test.** `backend/tests/test_redaction_planted_secrets.py`
 plants a token, a password field and an encrypted password field. For
@@ -837,8 +848,15 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   person or a service principal asked for the values:
   - `vault.kv.read` keeps the key names under `data` and hides every value
     (`[REDACTED:secret_value]`), whatever the key name is (`ssh_key`,
-    `value`, `pin`, a number). `version` stays. An answer of another shape
-    is hidden whole.
+    `value`, `pin`, a number). `version` stays when it is a whole number
+    or `null`; any other `version` is hidden like a value under `data`,
+    and on the value page it never counts as a field with a value
+    (`shown_field_names`). An answer of another shape
+    is hidden whole. A deleted version answers with `data: null` and its
+    version number: it has no value, so this answer stays as it is. MEHO
+    keeps it only in its exact shape: the two fields `data` and `version`
+    and no other, `data` is `null`, and `version` is a whole number or
+    `null` (`true` and `false` are not whole numbers here).
   - `vmware.composite.vm.guest.env.read` keeps each variable name and hides
     the value (`NAME=[REDACTED:secret_value]`).
   - Every other operation, a secret read (a `credential_read` op, a class
@@ -903,13 +921,17 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     `<<: [*name]`) becomes an empty map `{}` when it names a hidden value
     or a value inside one. A map an alias names in an SNMP place is
     checked with the SNMP rule there. A text nested deeper than the
-    levels the pass reads, or too deep to parse, is hidden whole when it
+    levels the pass reads, too deep to parse, or with a character the
+    reader cannot encode (a lone surrogate), is hidden whole when it
     may hold a secret name. The dispatcher builds this view in a
     worker thread, like the redaction pass of a script, so a large text
     value does not hold up other requests. The audit copy
     then holds a fingerprint of the whole text. The
     reducer runs on this view, so the rows stored behind a result handle
-    and its sample rows are clean too.
+    and its sample rows are clean too. The approval card of a waiting call
+    runs the same text step, and a waiting call whose text param this step
+    changes keeps its params only in the encrypted one-time store
+    (`docs/codebase/approvals.md`).
 - **Plain fields** (`register_plain_fields(op_id, names)`, exported by
   `meho_backplane.operations`). Some names look like a secret but hold
   none: `password_expires_at` is a date, `secret_id_ttl` a number of
@@ -939,7 +961,9 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   `console_value_page=True`, comes through a signed-in console session
   (`Operator.web_session`), from a person, and no agent acts for that
   person. Only the three value pages set the argument: the Operations page,
-  the Vault page and the value page of an approved request. The dispatcher
+  the Vault page and the value page of an approved request. The Operations
+  page sets it also on its preview of such a call
+  (`preview_operation`), which returns no value. The dispatcher
   asks the function in two places: before the policy gate, where a refused
   call stops, and in `_secret_view`, the one place that picks the
   `"revealed"` view. Every other call with the flag (a person's token, an
@@ -961,10 +985,17 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
   params send the flag is refused the same way, before the claim, and
   nothing runs. A call that is rate-limited, or has wrong params, gets that
   answer first. A call from a value page keeps the verdict of the gate.
+  A preview of a call with the flag (`preview_operation`) gives the answer
+  of the call: it runs the call's checks before the policy gate with the
+  call's own function, so it gets the same refusal with the same reason
+  code and text, at the same place in the order of checks. It writes no
+  audit row
+  ([dispatch-request-preview.md](dispatch-request-preview.md), "A preview
+  with `reveal_secret`").
   On a credential read that hides its values by
   default (`vault.kv.read`) the flag also raises the call to at least
   `caution` with approval (`operations/credential_read.py`), so a
-  person's reveal waits for a second person too. The people's call
+  person's reveal waits for approval too. The people's call
   sites are the three console value pages (`ui/routes/operations/routes.py`,
   `ui/routes/vault/routes.py`, `ui/routes/secret_values/routes.py`).
   A call that waits for approval keeps the choice: `create_pending_request`
@@ -995,50 +1026,77 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     call with `reveal_secret: true` outside the web console is refused: it
     does not run and returns no value." and the sentence). The Operations
     page of the web console shows this description too, so it also says
-    that a signed-in person can ask there, and that after a second person
-    approves, the person who asked presses "Show value" on the value page
-    and sees the values once. The person who approved cannot: the value
+    that a signed-in person can ask there, and that after the request is
+    approved, the person who asked presses "Show value" on the value page
+    and sees the values once. It names no second person: the approve rule
+    gives the same answer for a person's own request, so a person whose
+    role may approve the level can approve their own request. Another
+    person who approved cannot see the values: the value
     page answers 404 to anyone but the person who asked. The other texts
     of the operation say that the values are hidden by default;
   - the short `params` text of `call_operation` under
     `MCP_SHORT_TOOL_TEXTS` (`REVEAL_FLAG_SHORT_TEXT`, a shorter form,
     because that text has a size limit);
   - the answer to a call with the flag and `async: true`
-    (`_secret_values.REVEAL_NOT_IN_BACKGROUND`), and the text of the
-    `approval_request_id` input while `MCP_REVEAL_FETCH` is on;
-  - the texts of `POST /api/v1/operations/call` and of `POST
-    /api/v1/approvals/{id}/reveal` in the OpenAPI file. Both are built
-    from the constant: the part of the call route is added to its
-    docstring (`_with_reveal_text` in `api/v1/operations.py`), and the
-    fetch route has a `description` that says the route gives no value
-    and that a fetch uses up nothing. The route refuses before it checks
-    the approval, so the text does not say whether the approval was used
-    or is too old: it names the value page, which shows whether the value
-    can still be seen. The refusal of `run_approved_request` on such a
-    request says the same ("this call used up nothing");
+    (`_secret_values.REVEAL_NOT_IN_BACKGROUND`);
+  - the text of `POST /api/v1/operations/call` in the OpenAPI file. It is
+    built from the constant: the part of the call route is added to its
+    docstring (`_with_reveal_text` in `api/v1/operations.py`). It names
+    both answers of a refused call to an operation that takes the flag:
+    `denied`, and `error` with `audit_commit_failed` and `retry: true`
+    when MEHO cannot save the audit record of the refusal. No REST
+    route fetches an approved value. The refusal of `run_approved_request`
+    on a request stored with `reveal_secret` comes before the check of
+    the status and of the approval, so its text does not say whether the
+    request is approved, or whether the approval was used or is too old:
+    it says "this call used up nothing" and the sentence. It names the
+    value page and says that the page shows the state of the request. It
+    says that the person who asked presses "Show value" in the web
+    console if the page shows it, and that the page then says whether
+    the value can still be seen. The page of a request that is not
+    approved has no "Show value". The value page shows the button of an
+    approved request also after the time limit; only a press gives the
+    answer;
   - the note of a run approval that lists `vault.kv.read`
     (`operations/run_approval_notes.py`).
 
   The forms say "refused" and "does not run", and nothing about reading,
   so they are true for every operation, also for one that changes
   something. The texts of an approved request (the answer to the approver,
-  the refusal of `run_approved_request`, the status answer on MCP and the
-  text of `meho_approvals_get`) name only the value page of the web
-  console, and the button on it: the operation runs when the person who
-  asked presses "Show value" there, not when the page is opened
-  (`approved_reveal.SHOW_VALUE_STEP`). The text an agent gets for a
+  the refusal of `run_approved_request` and the text of
+  `meho_approvals_get`) say the sentence and name only the value page of
+  the web console, and the button on it: the operation runs when the
+  person who asked presses "Show value" there, not when the page is opened
+  (`approved_reveal.SHOW_VALUE_STEP`). The status read on MCP of such a
+  request is refused with the refusal text above. The final confirmation
+  of the approval window in the web console uses the same words as its
+  banner: approving runs nothing. The text an agent gets for a
   refused call stays the one of release v0.49.0.
   `tests/cross/test_reveal_secret_texts.py` reads every text in the source
-  outside the console pages, every tool text under each mix of the four
+  outside the console pages, every tool text under each mix of the three
   switches that change it, and every text of the published API
   description (`cli/api/openapi.json`). It fails when a text says that a
   value is returned, shown, seen, read or fetched outside the web
   console, also when the sentence names the web console next to the
-  command line, REST or MCP. It also fails when the sentence is written a
+  command line, REST or MCP. A "no" word takes back such a promise only
+  when it is about the giving itself ("returns no value", "is never
+  shown"). A "no" word that widens the promise does not ("not only to
+  admins but also to operators", "not just", "no less than"). It also fails when the sentence is written a
   second time: in a text or a docstring of the source, or in a published
   text that is not the one the route has now. And it fails when a text
   names another person than the one who asked at "Show value", or when
   one of these refusals says that the approval is still usable.
+- **Whole-path test.** `tests/integration/test_secret_value_whole_path_pg.py`
+  proves the rule through the running backplane. It starts the app under
+  uvicorn, a dev Vault and PostgreSQL, and puts one made-up value into
+  Vault. It sends real requests with signed logins: `vault.kv.read` over
+  REST and MCP by a person, an agent and a service login, with and without
+  `reveal_secret`; `meho operation call` with the CLI built from the
+  checkout; the removed REST fetch route; and the console value page with
+  an old and a fresh second sign-in, and from a person of a second tenant.
+  After each test the value must be in no answer body or header, no CLI
+  output, no log line and no row of any table. Only the one value page
+  answer of the person who asked may hold it.
 - **Audit stamp.** `reveal_secret_var` (bound with the same token/finally
   discipline as `policy_decision_var`) lands as `payload['reveal_secret']`
   on the audit row of every secret read (`True` = values asked for,
@@ -1875,10 +1933,11 @@ delegation — not the shape/pattern net — is what keeps their vendor-call
 bodies from ever being recorded (`net.show` is not pinned: it sends no
 in-guest login). On top of that, a **broadening net** covers generic
 (`METHOD:/path`) ops and hand-authored tags the typed classifier does not
-see: case-sensitive `fnmatchcase` globs (`SECRET_FAMILY_PATTERNS`, e.g.
-`*token*`, `*secret*`, `*login*`, `*.auth.*`, `*:*/key`), case-insensitive
-words (`SECRET_FAMILY_WORDS`: `licen`, the stem of license and licence,
-because a vendor path keeps the vendor's spelling such as `/License-Keys`)
+see: `fnmatchcase` globs matched in any case (`SECRET_FAMILY_PATTERNS`, e.g.
+`*token*`, `*secret*`, `*login*`, `*.auth.*`, `*:*/key`; op id and glob are
+lower-cased first, because a vendor path keeps the vendor's spelling such
+as `/Session` or `/License-Keys`), words matched in any case
+(`SECRET_FAMILY_WORDS`: `licen`, the stem of license and licence)
 plus token-split descriptor tags (`SECRET_FAMILY_TAGS`, so hyphenated
 compounds like `secret-read` / `credential-mint` match). Over-exclusion
 is deliberate — declining to record a benign body only loses debugging
@@ -1888,7 +1947,7 @@ exhaust; under-exclusion leaks.
 | --- | --- | --- |
 | secret-bearing (credential-read / -mint / -write) | **single-sourced** with `broadcast.events.classify_op` (`_CREDENTIAL_*_OPS`) | never |
 | secret-bearing (generic / tag-declared) | broadening `SECRET_FAMILY_PATTERNS` globs + case-insensitive `SECRET_FAMILY_WORDS` + token-split `SECRET_FAMILY_TAGS` | never |
-| destructive / delete-shaped | **single-sourced** with the grant guard's `Settings.service_grant_delete_shaped_patterns` + HTTP `DELETE` + `destructive` tag + a vendor delete action name (`Destroy`, `Delete`, `Remove`, `Unregister`, also after a vSAN prefix, or an `action=delete` query; the ingest parser's word list in `meho_backplane/delete_names.py`, #4632) | never |
+| destructive / delete-shaped | **single-sourced** with the grant guard's built-in list of delete names (`DELETE_SHAPED_OP_ID_PATTERNS` in `meho_backplane/delete_names.py`) + HTTP `DELETE` + `destructive` tag + a vendor delete action name (`Destroy`, `Delete`, `Remove`, `Unregister`, also after a vSAN prefix, or an `action=delete` query; the ingest parser's word list in `meho_backplane/delete_names.py`) | never |
 | everything else | — | yes (subject to F2.2) |
 
 The destructive family is **single-sourced** with the delete-shaped
@@ -2086,4 +2145,4 @@ be made (a body nested too deep), the agent gets no trace. Tests:
   Initiative [#3207](https://github.com/evoila/meho/issues/3207); library
   `backend/src/meho_backplane/redaction/flight_recorder/`; single-sourced
   destructive classifier `operations/service_grants.py`
-  (`Settings.service_grant_delete_shaped_patterns`).
+  (`DELETE_SHAPED_OP_ID_PATTERNS` in `delete_names.py`).

@@ -259,6 +259,10 @@ one transaction):
   operator-authorized cancellation path. Requires at least
   `TenantRole.OPERATOR` (cancelling in-flight work is a control action,
   not a read); a `read_only` operator gets `UnauthorizedCancellationError`.
+  The role is the one of the role helper,
+  `Operator.effective_tenant_role`, so a Platform Admin whose group in
+  the tenant is Readers passes this check. The stop of a background
+  operation run (`operations/operation_run.py`) reads the same role.
   Only the run's owner (`identity_sub`) or a person who is an admin in the
   tenant (the `tenant_admin` role or a platform admin)
   may stop it (`auth.operator.may_stop_run`); anyone else gets
@@ -422,7 +426,7 @@ Settings (all in `Settings`, all opt-out via env):
   run.
 - Migration `0017_create_agent_run.py` (T6 — table) +
   `0026_add_agent_run_lease_reaper.py` (T4 — lease columns); model
-  `AgentRun` in `backend/src/meho_backplane/db/models.py`; service
+  `AgentRun` in `backend/src/meho_backplane/db/models/agents.py`; service
   `backend/src/meho_backplane/operations/agent_run.py`; reaper
   `backend/src/meho_backplane/agent/reaper.py`.
 - Lineage-key sibling: `audit_log.agent_session_id` (migration `0014`,

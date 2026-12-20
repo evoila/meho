@@ -82,8 +82,8 @@ References
 from __future__ import annotations
 
 import asyncio
-import json
 import time
+from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final
@@ -97,8 +97,17 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
-from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
+from meho_backplane.connectors._shared.fingerprint import (
+    failure_reason,
+    unreachable_fingerprint,
+)
 from meho_backplane.connectors._shared.login_mark import login_request
+from meho_backplane.connectors._shared.secret_echo import (
+    mentions_secret,
+    sent_nothing,
+    type_only,
+)
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
@@ -108,9 +117,12 @@ from meho_backplane.connectors._shared.vault_creds import (
 from meho_backplane.connectors._shared.vcf_auth import is_acceptable_auth_model
 from meho_backplane.connectors.adapters.http import (
     HttpConnector,
+    ResponseTooLargeError,
+    _read_capped_json_response,
     _retryable,
     follow_no_redirect,
 )
+from meho_backplane.connectors.keycloak._paging import read_all_pages
 from meho_backplane.connectors.keycloak._paths import (
     _ADMIN_REALM_PATH,
     _CLIENTS_PATH,
@@ -146,6 +158,7 @@ from meho_backplane.connectors.schemas import (
     ProbeResult,
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
+from meho_backplane.flight_recorder.capture import MehoOwnText
 from meho_backplane.targets.keycloak_realm_warnings import REALM_NAME_DIFFERS
 
 __all__ = ["KeycloakAdminTokenError", "KeycloakConnector", "KeycloakWriteResult"]
@@ -173,8 +186,11 @@ _MUTATING_METHODS: frozenset[str] = frozenset({"POST", "PUT", "DELETE"})
 #: What the flight recorder stores in place of an Admin REST answer that is
 #: not JSON, or that the mask could not walk. Keycloak answers JSON on every
 #: recorded call; anything else is left out of the trace rather than stored
-#: unread.
-_TRACE_BODY_WITHHELD: Final[str] = "<response body left out: MEHO could not mask it>"
+#: unread. Marked as MEHO's own text, so the trace stores it as a JSON string
+#: also when Keycloak (or a proxy before it) answered with an HTML page.
+_TRACE_BODY_WITHHELD: Final[MehoOwnText] = MehoOwnText(
+    "<response body left out: MEHO could not mask it>"
+)
 
 
 @dataclass(frozen=True)
@@ -218,10 +234,14 @@ class KeycloakAdminTokenError(RuntimeError):
     non-secret keys that name the failure class -- bad secret vs.
     client-not-allowed-the-grant vs. wrong realm) via
     :func:`_upstream_token_error_detail`, so the operator can tell those
-    apart without backplane logs. Chains the underlying
-    :exc:`httpx.HTTPStatusError` when one is available so the operator
-    can see the upstream status code.
+    apart without backplane logs. ``status_code`` is Keycloak's HTTP status
+    for a non-2xx answer, else ``None``. The :exc:`httpx.HTTPStatusError`
+    is not chained: its body can repeat the secret the request sent.
     """
+
+    def __init__(self, message: str, *, status_code: int | None = None) -> None:
+        super().__init__(message)
+        self.status_code = status_code
 
 
 def _token_request_body(creds: KeycloakAdminCredentials) -> dict[str, str]:
@@ -291,7 +311,14 @@ _OAUTH2_TOKEN_ERROR_CODES: frozenset[str] = frozenset(
 )
 
 
-def _upstream_token_error_detail(response: httpx.Response) -> str:
+def _sent_secrets(creds: KeycloakAdminCredentials) -> tuple[str, ...]:
+    """The secret values the token request sends: the client secret or the password."""
+    if isinstance(creds, KeycloakClientCredentials):
+        return (creds.client_secret,)
+    return (creds.password,)
+
+
+def _upstream_token_error_detail(response: httpx.Response, secrets: Iterable[str]) -> str:
     """Render Keycloak's ``{error, error_description}`` as an operator hint.
 
     Keycloak's token endpoint returns an OAuth2 error body (RFC 6749 §5.2)
@@ -309,7 +336,9 @@ def _upstream_token_error_detail(response: httpx.Response) -> str:
     be non-secret) from injecting noise or leaking a value -- the
     no-secret-in-logs invariant. The ``error_description`` is length-capped; no
     other body field is ever echoed, keeping the surface to OAuth2's two
-    well-known non-secret keys.
+    well-known non-secret keys. An ``error_description`` that repeats one of
+    *secrets* (the client secret or password the request sent), in any
+    encoding :func:`.mentions_secret` knows, is left out entirely.
     """
     if "application/json" not in response.headers.get("content-type", "").lower():
         return ""
@@ -324,7 +353,11 @@ def _upstream_token_error_detail(response: httpx.Response) -> str:
         return ""
     parts = [f"error={error!r}"]
     description = body.get("error_description")
-    if isinstance(description, str) and description:
+    if (
+        isinstance(description, str)
+        and description
+        and not any(mentions_secret([description], secret) for secret in secrets)
+    ):
         truncated = description[:_MAX_ERROR_DESCRIPTION_CHARS]
         if len(description) > _MAX_ERROR_DESCRIPTION_CHARS:
             truncated += "…"
@@ -536,7 +569,9 @@ class KeycloakConnector(HttpConnector):
         token_path = fill_path(_TOKEN_PATH, {"realm": realms.admin_realm})
         try:
             with login_request():
-                resp = await client.post(
+                resp = await _read_capped_json_response(
+                    client,
+                    "POST",
                     token_path,
                     data=_token_request_body(creds),
                     headers={
@@ -551,13 +586,27 @@ class KeycloakConnector(HttpConnector):
             raise KeycloakAdminTokenError(
                 f"admin token request for target {target.name!r} against admin realm "
                 f"{realms.admin_realm!r} returned HTTP {exc.response.status_code}"
-                f"{_upstream_token_error_detail(exc.response)}"
-            ) from exc
-        except (httpx.HTTPError, ValueError) as exc:
+                f"{_upstream_token_error_detail(exc.response, _sent_secrets(creds))}",
+                status_code=exc.response.status_code,
+            ) from None
+        except httpx.RequestError as exc:
+            failed = (
+                f"admin token request for target {target.name!r} against admin realm "
+                f"{realms.admin_realm!r} failed: {type(exc).__name__}"
+            )
+            if sent_nothing(exc):
+                # Nothing was sent: keep the text and the chain, so the probe
+                # reason and the "certificate not trusted" answer still work.
+                raise KeycloakAdminTokenError(f"{failed}: {exc}") from exc
+            # A later transport error can quote bytes the server sent back.
+            # Only its type is kept, so the probe still reads a timeout.
+            raise KeycloakAdminTokenError(failed) from type_only(exc)
+        except (httpx.HTTPError, ValueError, ResponseTooLargeError) as exc:
+            # Named by type only and not chained: the text can quote the body.
             raise KeycloakAdminTokenError(
                 f"admin token request for target {target.name!r} against admin realm "
-                f"{realms.admin_realm!r} failed: {type(exc).__name__}: {exc}"
-            ) from exc
+                f"{realms.admin_realm!r} failed: {type(exc).__name__}"
+            ) from None
 
         try:
             token, ttl = _parse_token_response(payload)
@@ -650,6 +699,11 @@ class KeycloakConnector(HttpConnector):
                 product="keycloak",
                 probe_method=probe_method,
                 probed_at=probed_at,
+                reason=failure_reason(
+                    exc,
+                    login_refused=isinstance(exc, KeycloakAdminTokenError)
+                    and exc.status_code in (401, 403),
+                ),
                 extras=_realm_names(realms),
             )
 
@@ -740,8 +794,7 @@ class KeycloakConnector(HttpConnector):
         if not response.content:
             return None
         if realm_answer_unchecked():
-            # JSON text: the trace engine reads it back as the marker string.
-            return json.dumps(_TRACE_BODY_WITHHELD)
+            return _TRACE_BODY_WITHHELD
         try:
             body = response.json()
         except ValueError:
@@ -822,7 +875,7 @@ class KeycloakConnector(HttpConnector):
         """The retried request of :meth:`_get_admin_list`."""
         client = await self._http_client(target)
         headers = await self.auth_headers(target, operator)
-        resp = await client.request("GET", path, params=params, headers=headers)
+        resp = await _read_capped_json_response(client, "GET", path, params=params, headers=headers)
         resp.raise_for_status()
         payload = resp.json()
         if isinstance(payload, list):
@@ -992,6 +1045,12 @@ class KeycloakConnector(HttpConnector):
         GroupRepresentation (carrying ``id`` + ``path``) or ``None`` when no
         group at that level carries the name — the id-resolution primitive
         the create / update / membership handlers share.
+
+        Every page of the level is read (:func:`._paging.read_all_pages`): a
+        parent's children come 10 to a page by default, and a search can match
+        more groups than one page holds. A level too long to read to the end
+        raises :exc:`ValueError`; ``None`` is returned only when the whole
+        level was read.
         """
         if parent_id:
             path = fill_path(
@@ -1000,12 +1059,19 @@ class KeycloakConnector(HttpConnector):
             )
         else:
             path = fill_path(_GROUPS_PATH, {"realm": managed_realm})
-        rows = await self._get_admin_list(target, path, operator=operator, params={"search": name})
+        rows, complete = await read_all_pages(
+            self, target, path, operator=operator, params={"search": name}
+        )
         for row in rows:
             if isinstance(row, dict) and row.get("name") == name:
                 group_id = row.get("id")
                 if isinstance(group_id, str) and group_id:
                     return row
+        if not complete:
+            raise ValueError(
+                "too many groups match the name to read them all; "
+                "whether the group exists is not known"
+            )
         return None
 
     async def _user_in_group(
@@ -1668,45 +1734,15 @@ class KeycloakConnector(HttpConnector):
         op_id: str,
         params: dict[str, Any],
     ) -> OperationResult:
-        """Dispatcher shim -- delegates to the G0.6 operator-aware dispatch path.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        Mirrors :meth:`VcfLogsConnector.execute`. The connector ships no
-        ops in T1, so any ``op_id`` resolves to ``unknown_op`` at the
-        dispatcher; the shim exists for ABC compatibility and so T2's ops
-        are reachable without touching this method. Synthesises a minimal
-        system :class:`~meho_backplane.auth.operator.Operator`; the
-        connector's natural key is encoded as the dispatcher's
-        ``connector_id`` per ``parse_connector_id``
-        (``"keycloak-admin-26.x"`` -> ("keycloak", "26.x",
-        "keycloak-admin")).
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import Operator as _Operator
-        from meho_backplane.auth.operator import TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = _Operator(
-            sub="system:keycloak-admin-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        connector_id = f"{self.impl_id}-{self.version}"
         # The inner call is a run of its own: its approval card and the check
         # before an approved run read the realm, and use no check that an outer
         # run passed.
         with self._realm_checks.run():
-            return await dispatch(
-                operator=operator,
-                connector_id=connector_id,
-                op_id=op_id,
-                target=target,
-                params=params,
-            )
+            return await dispatch_as_shim(self, target, op_id, params)
 
     async def invalidate_credentials(self, target: KeycloakTargetLike) -> None:
         """Drop the kept admin token for *target* (#2396, #3879).

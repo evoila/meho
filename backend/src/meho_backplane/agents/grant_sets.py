@@ -9,24 +9,35 @@ or creates an agent definition
 (:meth:`~meho_backplane.agents.service.AgentDefinitionService.create`),
 they pick one of three sets (#6191):
 
-* ``none`` -- no row. With ``AGENT_GRANT_REQUIRED=on`` the agent then runs
-  nothing until an admin adds a grant; with ``off`` or ``observe`` it can
-  still run safe operations at once.
+* ``none`` -- no row. An agent with no grant runs nothing until an admin
+  adds one.
 * ``read-everything`` -- one row: ``op_pattern="*"``, ``target_scope="*"``,
   ``auto-execute``.
 * ``read-targets`` -- one row per named target: ``op_pattern="*"``,
-  ``target_scope=<target id>``, ``auto-execute``. Only with ``on`` does
-  this keep the agent off other targets.
+  ``target_scope=<target id>``, ``auto-execute``. The rows cover only
+  those targets.
 
-The risk-level ceiling (``auth/permissions.py``) keeps every operation
-above ``safe`` waiting for a person's approval, so ``auto-execute`` here
-means "``safe`` operations run at once". The rows are ordinary
+A pick only adds rows. It never takes a grant away: an agent that already
+has a wider grant keeps it, also after a pick of ``read-targets`` or
+``none``. To narrow such an agent, an admin revokes the wider grant
+(``meho agent grant revoke``).
+
+A row alone never makes a call run or wait. The policy decides that
+(:func:`meho_backplane.policy.model.decide`): ``safe`` calls run at once
+by default; ``caution`` and ``dangerous`` calls wait for a person with the
+default policy, and an admin's policy can let agents run them at once;
+``destructive`` calls always wait. The rows are ordinary
 ``agent_permission`` rows: they show in ``meho agent grant list`` and an
 admin removes them like any other grant.
 
-The pick is required while ``AGENT_GRANT_REQUIRED`` is not ``off``. For a
-definition it is required only when its agent has no live grant yet: at
+The pick is required. For a definition it is required only when its agent
+has no live grant yet: at
 create, and when an edit points ``identity_ref`` at another agent.
+
+With ``APPROVAL_PRESENCE_TOUCH=required`` a pick that adds rows is
+refused before anything is made (:func:`refuse_rows_without_touch`): a
+standing grant then needs a passkey touch, which only the Permission
+grants page makes. ``none`` still works.
 """
 
 from __future__ import annotations
@@ -42,7 +53,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import AgentPermission
-from meho_backplane.settings import get_settings
+from meho_backplane.operations.grant_touch import GRANT_TOUCH_URL, grant_touch_required
 from meho_backplane.targets.resolver import (
     AmbiguousTargetError,
     TargetNotFoundError,
@@ -50,6 +61,7 @@ from meho_backplane.targets.resolver import (
 )
 
 __all__ = [
+    "AGENT_SETUP_PERSON_ONLY",
     "MAX_STARTING_TARGETS",
     "NOT_CHOSEN",
     "PERSON_ONLY_REMEDIATION",
@@ -60,6 +72,7 @@ __all__ = [
     "StartingGrantsError",
     "audit_fields",
     "has_live_grant",
+    "refuse_rows_without_touch",
     "require_pick",
     "resolve_scopes",
     "write_starting_grants",
@@ -68,8 +81,8 @@ __all__ = [
 
 _log = structlog.get_logger(__name__)
 
-#: The audit value when no set was picked (the switch is ``off``, or the
-#: definition's agent already has a grant).
+#: The audit value when no set was picked (the definition's agent already
+#: has a grant).
 NOT_CHOSEN: Final[str] = "not-chosen"
 
 #: Upper bound on the target names of one ``read-targets`` pick.
@@ -87,15 +100,18 @@ class StartingGrantSet(StrEnum):
     READ_TARGETS = "read-targets"
 
 
-#: What each set does. True in every state of ``AGENT_GRANT_REQUIRED``.
+#: What each set does.
 STARTING_GRANT_SETS_TEXT: Final[str] = (
-    "'none': MEHO writes no grant. With AGENT_GRANT_REQUIRED='on' the agent then "
-    "runs nothing until an admin adds a grant; with 'off' or 'observe' it can "
-    "still run safe operations at once. "
-    "'read-everything': safe operations run at once on every target; "
-    "everything else waits for a person's approval. "
-    "'read-targets': one grant for each target in 'targets'; safe operations "
-    "run at once there. Only with 'on' does this keep the agent off other targets."
+    "'none': MEHO writes no grant. An agent with no grant runs nothing until "
+    "an admin adds one. "
+    "'read-everything': one grant for every operation on every target. Safe "
+    "calls run at once by default. The policy decides if caution and "
+    "dangerous calls wait; with the default policy they wait for a person. "
+    "Destructive calls always wait. "
+    "'read-targets': one such grant for each target in 'targets'; it covers "
+    "only that target. "
+    "A pick adds grants and never takes one away: to narrow an agent that "
+    "already has a wider grant, revoke that grant (meho agent grant revoke)."
 )
 
 
@@ -129,8 +145,8 @@ class StartingGrants(BaseModel):
 STARTING_GRANTS_JSON_SCHEMA: Final[dict[str, object]] = {
     "type": "object",
     "description": (
-        "The agent's first grants. Required while AGENT_GRANT_REQUIRED is not "
-        "'off' (for an agent definition: only when its agent has no grant yet). "
+        "The agent's first grants. Required (for an agent definition: only "
+        "when its agent has no grant yet). "
         "The values of 'set': " + STARTING_GRANT_SETS_TEXT
     ),
     "properties": {
@@ -157,6 +173,18 @@ PERSON_ONLY_REMEDIATION: Final[str] = (
 )
 
 
+#: Why a machine login may not create, change or delete an agent
+#: definition or a scheduled trigger. A definition names the agent login
+#: a run uses (``identity_ref``) and a trigger says when it runs, so a
+#: machine login could otherwise start runs as a sibling agent with that
+#: agent's grants. The REST routes and the MCP tools both send this text.
+AGENT_SETUP_PERSON_ONLY: Final[str] = (
+    "Only a person may create, change or delete agent definitions and "
+    "scheduled triggers, because they decide which agent login runs and "
+    "when. Ask a person to do it in the operator console or with the meho CLI."
+)
+
+
 def writes_rows(starting: StartingGrants | None) -> bool:
     """Return whether the pick adds grant rows (any set but ``none``)."""
     return starting is not None and starting.set is not StartingGrantSet.NONE
@@ -175,37 +203,41 @@ class StartingGrantsError(ValueError):
 
 
 _READ_EVERYTHING_TEXT: Final[str] = (
-    "'read-everything' (safe operations run at once on every target; "
-    "everything else waits for a person's approval)"
+    "'read-everything' (one grant for every operation on every target: safe "
+    "calls run at once by default; the policy decides if caution and "
+    "dangerous calls wait, and with the default policy they wait for a "
+    "person; destructive calls always wait)"
 )
 
 
-def require_pick(starting: StartingGrants | None) -> None:
-    """Raise ``starting_grants_required`` when no set was picked and the switch is not off.
+def refuse_rows_without_touch(
+    starting: StartingGrants | None, *, outcome: str = "Nothing was created."
+) -> None:
+    """Raise ``touch_required`` for a pick that adds rows while the touch is required.
 
-    The text is true for the current switch value: with ``observe``, no
-    call is refused yet, so ``none`` and ``read-targets`` do not limit
-    safe operations until the switch is ``on``.
+    With ``APPROVAL_PRESENCE_TOUCH=required`` every new standing grant
+    needs a passkey touch, and a starting grant pick carries none. So only
+    ``none`` (or no pick) goes through. Callers run this before they make
+    anything: no Keycloak client, no definition row, no grant row.
     """
-    mode = get_settings().agent_grant_required
-    if starting is not None or mode == "off":
+    if writes_rows(starting) and grant_touch_required():
+        raise StartingGrantsError(
+            "touch_required",
+            "with the passkey touch required, a new agent starts with "
+            "set='none'. Then add its grants on the Permission grants page "
+            f"({GRANT_TOUCH_URL}) with your passkey. {outcome}",
+        )
+
+
+def require_pick(starting: StartingGrants | None) -> None:
+    """Raise ``starting_grants_required`` when no set was picked."""
+    if starting is not None:
         return
-    if mode == "on":
-        choices = (
-            "Choose 'none' (the agent runs nothing until an admin adds a grant), "
-            f"{_READ_EVERYTHING_TEXT}, or 'read-targets' with a list of target "
-            "names (the same, only on those targets)."
-        )
-    else:
-        choices = (
-            "AGENT_GRANT_REQUIRED is 'observe': MEHO refuses no call of the "
-            "agent yet, and logs each call that 'on' would refuse. Choose "
-            "'none' (no grant; the agent can still run safe operations at once, "
-            "and runs nothing once the switch is 'on'), "
-            f"{_READ_EVERYTHING_TEXT}, or 'read-targets' with a list of target "
-            "names (safe operations run at once on those targets; once the "
-            "switch is 'on', only there)."
-        )
+    choices = (
+        "Choose 'none' (the agent runs nothing until an admin adds a grant), "
+        f"{_READ_EVERYTHING_TEXT}, or 'read-targets' with a list of target "
+        "names (the same, only on those targets)."
+    )
     raise StartingGrantsError(
         "starting_grants_required",
         f"pick the agent's starting grants in 'starting_grants'. {choices}",

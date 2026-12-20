@@ -115,12 +115,12 @@ callers:
   # The login that a standing grant covers. MEHO reads standing grants only
   # for a service login, so this must be a login with kind: service. The
   # runner counts a check only after MEHO itself shows principal_kind:
-  # service on a request of this login. For a destructive operation MEHO
-  # reads only a delete grant. The case counts only with an active delete
-  # grant for this login, the destructive operation under levels, its
-  # target, and the connector that MEHO picks for the call (connector_id of
-  # the preview). The runner reads the grants first, and again for each
-  # check: for a real call right before it sends the call.
+  # service on a request of this login. For a destructive operation the case
+  # counts with any active standing grant for this login, the destructive
+  # operation under levels, its target, and the connector that MEHO picks for
+  # the call (connector_id of the preview); the call must still wait. The
+  # runner reads the grants first, and again for each check: for a real call
+  # right before it sends the call.
   service_agent_with_grant: demo-service
 
 # Who approves: the login of each role. Each reads the requests of the run.
@@ -191,4 +191,64 @@ rules:
   cannot_be_undone:
     connector: demo-rest-1.0
     op_id: demo.item.wipe
+    target: demo-lab-a
+
+# One operation for each row of the plan's table of an operation that
+# leaves out a fact (missing_attribute). Name only a row that the install
+# has an operation for; a row with no operation is "not covered".
+# - package_caution_marked: an operation of a connector package that is
+#   registered at caution with the approval mark and leaves out a fact.
+# - package_caution: the same with no approval mark.
+# - package_safe: a read of a connector package, registered at safe, that
+#   leaves out a fact.
+# - import_with_preview, import_no_preview: an imported operation, stored
+#   below destructive, whose facts nobody confirmed, with and without a
+#   preview that shows what else is affected.
+# Use operations with no params, so `meho policy explain` can ask the same
+# call. With may_run: true the runner sends the call: the safe read runs,
+# and every waiting call is rejected at the end of the run.
+missing_attribute:
+  package_caution_marked:
+    connector: demo-pack-1.0
+    op_id: demopack.item.rename
+    target: demo-lab-a
+    may_run: true
+  package_caution:
+    connector: demo-pack-1.0
+    op_id: demopack.item.label
+    target: demo-lab-a
+    may_run: true
+  package_safe:
+    connector: demo-pack-1.0
+    op_id: demopack.item.list
+    target: demo-lab-a
+    may_run: true
+  import_no_preview:
+    connector: demo-rest-1.0
+    op_id: "POST:/items/{id}/tune"
+    target: demo-lab-a
+
+# One operation for each rule of the plan's high-risk raise (high_risk).
+# Each one changes rights, or writes or makes a credential, and is stored
+# below destructive. high_risk_target runs on a target with the mark "high
+# risk"; inside_meho is an operation of MEHO itself. Only a preview is sent.
+high_risk:
+  high_risk_target:
+    connector: demo-rest-1.0
+    op_id: demo.role.grant
+    target: demo-lab-marked
+
+# One imported operation for each cell of the plan's table of the level of
+# an imported operation (imported_level), keyed <stored>:<facts>: stored at
+# <stored>, with confirmed facts that give <facts>. Use a target without the
+# mark "high risk". Name only a cell that the install has an operation for.
+# Only a preview is sent.
+imported_level:
+  "safe:dangerous":
+    connector: demo-rest-1.0
+    op_id: "POST:/items/{id}/restart"
+    target: demo-lab-a
+  "dangerous:safe":
+    connector: demo-rest-1.0
+    op_id: "PUT:/items/{id}/quota"
     target: demo-lab-a

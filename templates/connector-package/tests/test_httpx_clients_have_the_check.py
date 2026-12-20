@@ -34,6 +34,15 @@ It reports each use of a name that builds an ``httpx`` client:
 - a transport that retries by itself (``httpx.AsyncHTTPTransport(retries=3)``):
   its retries go out without the check.
 
+It also reports each write to an attribute named ``event_hooks`` after a
+client is built: httpx then replaces both hook lists, so the check can be
+gone. That is an assignment, an item assignment, ``+=``, ``del``, and a call
+of ``update``, ``clear``, ``pop``, ``popitem`` or ``setdefault`` on it (or of
+``clear``, ``pop`` or ``remove`` on one of its lists). The one write it does
+not report is an assignment of a dict literal, or ``dict(...)``, whose one
+``"request"`` key holds a list or tuple that names ``kit.check_before_send``.
+A write through ``setattr`` or through ``vars()`` is not seen.
+
 A file that must use a blocking client goes into ``EXCEPTIONS``. The test
 cannot see clients that are not ``httpx`` (a vendor library, a database
 driver, an SSH connection): those call ``await kit.check_before_send()``
@@ -330,12 +339,104 @@ def _findings(node: ast.AST, package: _Package, module: str, skip: set[int]) -> 
     }
 
 
+#: Methods that change the ``event_hooks`` dict, or one of its hook lists, so
+#: that the check can be gone.
+_HOOK_CHANGES = {"update", "clear", "pop", "popitem", "setdefault", "remove"}
+_CHECK = ["meho_connector_kit", "check_before_send"]
+
+
+def _on_event_hooks(node: ast.AST) -> bool:
+    """True when *node* is ``x.event_hooks``, or a part of it (``x.event_hooks["request"]``)."""
+    while isinstance(node, ast.Attribute | ast.Subscript):
+        if isinstance(node, ast.Attribute) and node.attr == "event_hooks":
+            return True
+        node = node.value
+    return False
+
+
+def _leaves(target: ast.AST) -> list[ast.AST]:
+    """Each name a target writes, through ``a, b = ...``, ``[a, b] = ...`` and ``*a``."""
+    if isinstance(target, ast.Tuple | ast.List):
+        return [leaf for element in target.elts for leaf in _leaves(element)]
+    if isinstance(target, ast.Starred):
+        return _leaves(target.value)
+    return [target]
+
+
+def _writes_event_hooks(targets: list[ast.AST]) -> bool:
+    """True when one of *targets*, or a part of one, is ``x.event_hooks``."""
+    return any(_on_event_hooks(leaf) for target in targets for leaf in _leaves(target))
+
+
+def _names_the_check(value: ast.AST, package: _Package, module: str) -> bool:
+    """True when *value* is a list or tuple literal that holds ``kit.check_before_send``."""
+    return isinstance(value, ast.List | ast.Tuple) and any(
+        _CHECK in package.full_name(element, module) for element in value.elts
+    )
+
+
+def _keeps_the_check(value: ast.AST, package: _Package, module: str) -> bool:
+    """True for a dict literal or ``dict(...)`` whose one ``"request"`` key names the check."""
+    if isinstance(value, ast.Dict):
+        keys = [key for key in value.keys if key is not None]
+        if len(keys) != len(value.keys):
+            return False
+        pairs = [(_fixed_text(key), item) for key, item in zip(keys, value.values, strict=True)]
+        if any(name is None for name, _ in pairs):
+            return False
+    elif (
+        isinstance(value, ast.Call)
+        and isinstance(value.func, ast.Name)
+        and value.func.id == "dict"
+        and not value.args
+        and all(keyword.arg is not None for keyword in value.keywords)
+    ):
+        pairs = [(keyword.arg, keyword.value) for keyword in value.keywords]
+    else:
+        return False
+    requests = [item for key, item in pairs if key == "request"]
+    return len(requests) == 1 and _names_the_check(requests[0], package, module)
+
+
+def _hook_writes(tree: ast.Module, package: _Package, module: str) -> set[int]:
+    """The line of each write to ``event_hooks`` that can drop the check."""
+    lines: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign | ast.AnnAssign) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            whole = [t for t in targets if isinstance(t, ast.Attribute) and t.attr == "event_hooks"]
+            kept = whole == targets and _keeps_the_check(node.value, package, module)
+            if not kept and _writes_event_hooks(targets):
+                lines.add(node.lineno)
+        elif isinstance(node, ast.AugAssign | ast.For | ast.AsyncFor):
+            if _writes_event_hooks([node.target]):
+                lines.add(node.lineno)
+        elif isinstance(node, ast.comprehension):
+            if _writes_event_hooks([node.target]):
+                lines.add(node.target.lineno)
+        elif isinstance(node, ast.Delete):
+            if _writes_event_hooks(node.targets):
+                lines.add(node.lineno)
+        elif isinstance(node, ast.withitem):
+            if node.optional_vars is not None and _writes_event_hooks([node.optional_vars]):
+                lines.add(node.optional_vars.lineno)
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in _HOOK_CHANGES
+            and _on_event_hooks(node.func.value)
+        ):
+            lines.add(node.lineno)
+    return lines
+
+
 def _lines(package: _Package, module: str, *, blocking_client_allowed: bool) -> list[int]:
     tree = package.trees[module]
     skip = _annotations(tree)
     allowed = {_BLOCKING_CLIENT} if blocking_client_allowed else set()
     return sorted(
         {node.lineno for node in ast.walk(tree) if _findings(node, package, module, skip) - allowed}
+        | _hook_writes(tree, package, module)
     )
 
 
@@ -403,7 +504,9 @@ def test_every_httpx_client_of_the_package_comes_from_the_kit() -> None:
         "These files build an httpx client another way than kit.build_http_client "
         f"(file: lines): {found}. Use kit.build_http_client(...). A file that must use "
         "the blocking httpx.Client goes into EXCEPTIONS, with one line that says where "
-        "it calls await kit.check_before_send()."
+        "it calls await kit.check_before_send(). A line that writes to a client's "
+        'event_hooks can drop the check: set it only to a dict whose one "request" '
+        "key holds a list with kit.check_before_send."
     )
 
 
@@ -710,3 +813,94 @@ def test_a_long_chain_of_star_imports_is_followed(tmp_path: Path) -> None:
         files[f"a{number:02d}.py"] = f"from .a{number + 1:02d} import *\n"
     files["a12.py"] = "from httpx import AsyncClient\n"
     assert _package_findings(tmp_path, files) == {"a01.py": [2]}
+
+
+def test_a_write_to_event_hooks_is_found() -> None:
+    """Each write to a client's ``event_hooks`` that can drop the check is found."""
+    cases = {
+        "only a response hook": 'c.event_hooks = {"response": [log]}\n',
+        "hooks by name": "c.event_hooks = hooks\n",
+        "empty request list": 'c.event_hooks = {"request": []}\n',
+        "check outside a list": 'c.event_hooks = {"request": kit.check_before_send}\n',
+        "spread after the check": 'c.event_hooks = {"request": [kit.check_before_send], **d}\n',
+        "second request key": (
+            'c.event_hooks = {"request": [kit.check_before_send], "request": []}\n'
+        ),
+        "dict with a spread": "c.event_hooks = dict(request=[kit.check_before_send], **d)\n",
+        "dict from a value": "c.event_hooks = dict(d)\n",
+        "two targets": 'c.event_hooks = other = {"request": [kit.check_before_send]}\n',
+        "annotated": "c.event_hooks: dict = {}\n",
+        "item": 'c.event_hooks["request"] = []\n',
+        "item of a list": 'c.event_hooks["request"][0] = log\n',
+        "slice of a list": 'c.event_hooks["request"][:] = []\n',
+        "augmented": 'c.event_hooks |= {"request": []}\n',
+        "del": "del c.event_hooks\n",
+        "del item": 'del c.event_hooks["request"]\n',
+        "update": 'c.event_hooks.update({"request": []})\n',
+        "clear": "c.event_hooks.clear()\n",
+        "pop": 'c.event_hooks.pop("request")\n',
+        "popitem": "c.event_hooks.popitem()\n",
+        "setdefault": 'c.event_hooks.setdefault("request", [])\n',
+        "clear a list": 'c.event_hooks["request"].clear()\n',
+        "remove from a list": 'c.event_hooks["request"].remove(kit.check_before_send)\n',
+        "on a longer name": 'self.client.event_hooks = {"response": [log]}\n',
+        "for loop": "for c.event_hooks in options: ...\n",
+        "key from a name": 'c.event_hooks = {"request": [kit.check_before_send], k: []}\n',
+        "key worked out": 'c.event_hooks = {"request": [kit.check_before_send], "re" + s: []}\n',
+        "unpacking": "a, c.event_hooks = 1, {}\n",
+        "unpacking a list": "[a, c.event_hooks] = 1, {}\n",
+        "starred": "a, *c.event_hooks = 1, {}\n",
+        "nested unpacking": "a, (b, c.event_hooks) = 1, (2, {})\n",
+        "kept dict in unpacking": 'c.event_hooks, a = {"request": [kit.check_before_send]}, 1\n',
+        "annotated item": 'c.event_hooks["request"]: list = []\n',
+        "del in a tuple": "del (a, c.event_hooks)\n",
+        "for unpacking": "for a, c.event_hooks in options: ...\n",
+        "with unpacking": "with ctx() as (a, c.event_hooks): ...\n",
+        "list comprehension": "[None for c.event_hooks in [{}]]\n",
+        "set comprehension": "{a for a, c.event_hooks in options}\n",
+        "generator": "any(1 for c.event_hooks in options)\n",
+        "sub-attribute": 'c.event_hooks.x = {"request": [kit.check_before_send]}\n',
+    }
+    for case, line in cases.items():
+        source = _IMPORTS + line
+        assert clients_found(source) == [source.count("\n")], case
+
+
+def test_a_write_that_keeps_the_check_passes() -> None:
+    """A dict literal or ``dict(...)`` whose one ``"request"`` key names the check passes."""
+    cases = [
+        'c.event_hooks = {"request": [kit.check_before_send], "response": [log]}\n',
+        'c.event_hooks = {"request": (kit.check_before_send,)}\n',
+        'c.event_hooks = {"request": [log, kit.check_before_send]}\n',
+        "c.event_hooks = dict(request=[kit.check_before_send], response=[log])\n",
+        'self.client.event_hooks = {"request": [kit.check_before_send]}\n',
+        'hooks = c.event_hooks\nfirst = c.event_hooks["request"][0]\n',
+        'c.event_hooks["response"].append(log)\n',
+    ]
+    for line in cases:
+        assert clients_found(_IMPORTS + line) == [], line
+    by_name = (
+        "from meho_connector_kit import check_before_send as check\n"
+        'c.event_hooks = {"request": [check]}\n'
+    )
+    assert clients_found(by_name) == []
+
+
+def test_a_check_of_another_module_does_not_keep_the_hook() -> None:
+    """Only the kit's ``check_before_send`` counts, not a name that looks the same."""
+    source = (
+        "from mylib import check_before_send\nc.event_hooks = {'request': [check_before_send]}\n"
+    )
+    assert clients_found(source) == [2]
+
+
+def test_a_listed_file_still_reports_a_write_to_event_hooks(tmp_path: Path) -> None:
+    """``EXCEPTIONS`` leaves out only ``httpx.Client``, not a write to ``event_hooks``."""
+    files = {
+        "fetch.py": (
+            "import httpx\nsync_client = httpx.Client()\n"
+            'sync_client.event_hooks = {"response": []}\n'
+        ),
+    }
+    listed = {"fetch.py": "fetch() calls the check right before asyncio.to_thread"}
+    assert _package_findings(tmp_path, files, listed) == {"fetch.py": [3]}

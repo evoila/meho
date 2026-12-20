@@ -44,7 +44,10 @@ What is true after the Job ran:
   `https://<host>/auth/admin/master/console/#/meho` (with
   `coreKeycloak.ingress.exposeAdmin: true`), pick realm `meho` and manage
   people and user directories (LDAP user federation). MEHO
-  refuses its token: it does not come from realm `meho`.
+  refuses its token: it does not come from realm `meho`. On install form
+  2, `sudo meho-host keycloak-console on` sets `exposeAdmin` and copies
+  this Secret to a file for root only
+  ([linux-server-meho-host.md](linux-server-meho-host.md#keycloak-console-on-and-keycloak-console-off)).
 - A second run with the same values changes nothing.
 - The Job's output names objects and says `created`, `kept` or `removed`. It
   never holds a password or a secret.
@@ -85,7 +88,11 @@ app for each account with a secret it makes up, makes the code from it,
 and checks that a login without the code or with a wrong one fails.
 
 The Secret `<release>-core-first-login` holds `admin_username` and
-`admin_password`. An older install keeps its
+`admin_password`. The person may make it before the install, with a
+password they choose (#7759). Before it makes the user, the Job refuses a
+password shorter than 16 characters or with a space or a line break at an
+end, and never says the value. It does not check once the user exists, so
+an upgrade never fails on a password that was changed already. An older install keeps its
 `approver_username` and `approver_password` keys; the Job ignores them.
 The values key `coreKeycloak.firstLogin.approverUsername` is accepted and
 ignored, and the install notes say so when it is set. The install

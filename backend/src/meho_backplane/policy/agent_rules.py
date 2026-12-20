@@ -14,9 +14,8 @@ admin writes the rules in the tenant's file::
         roles: [Admin]                    # Reader, Operator, Admin
         up_to: dangerous                  # safe, caution or dangerous
         connectors: [vmware-rest-9.0]     # optional
-        rights_changes: allow             # optional, only with connectors
 
-The part is accepted with any state of the ``CUSTOM_POLICY`` switch.
+The part is accepted on every install.
 
 * The install's file never holds ``agents``: it sets only the outer limits
   (:mod:`meho_backplane.policy.limits`).
@@ -25,22 +24,20 @@ The part is accepted with any state of the ``CUSTOM_POLICY`` switch.
   waits for a person.
 * A rule whose ``up_to`` is above the outer limit of its caller
   (:func:`~meho_backplane.policy.limits.agent_limit`) is refused.
-* ``rights_changes: allow`` lets a rule allow changes of rights in the
-  target systems of its ``connectors``. A rule without ``connectors``
-  never allows them.
+* ``rights_changes`` is refused on validate and import: in release 0.50+
+  an agent rule never lets an agent run a change of rights without a
+  person (risk levels decide instead). Legacy stored files that still
+  carry the key remain readable, with ``rights_changes`` ignored.
 
-The new policy model reads the rules as cells
-(:func:`~meho_backplane.policy.model.cells_of`). The import plan of the old
-personal agent rules reads only the ``personal_agent`` rules
-(:func:`rule_for`, :func:`runs_at_once_by_role`): a rule that names the
-connector wins over a rule without ``connectors``. Between rules that match
-equally, the stricter one wins: the lower ``up_to``; with the same
-``up_to``, the rule that does not allow changes of rights. What counts is
-the lowest of the rule, the outer limit and the role's own limit
-(:data:`ROLE_LIMITS`): a person's agent never gets more than the person.
+The policy model evaluates the matching rule per call
+(:func:`~meho_backplane.policy.model.cells_for_call`), and the policy gate
+decides each call with it. Both the gate and the import card
+(:mod:`meho_backplane.policy.agent_rules_plan`) pick the rule of a role
+and caller with :func:`rule_for`: a rule that names the connector wins
+over a rule without ``connectors``, and between rules that match equally
+the stricter one wins (the lower ``up_to``).
 
-No call decision reads the rules in this version of MEHO. A stored part
-that MEHO cannot read gives no rule.
+A stored part that MEHO cannot read gives no rule.
 
 Pure functions; no database, no settings.
 """
@@ -49,7 +46,7 @@ from __future__ import annotations
 
 import json
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Annotated, Any, Final
 
@@ -57,7 +54,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from meho_backplane.instance_settings.schema import format_validation_errors
-from meho_backplane.policy.classification import RISK_LEVELS, Scope
+from meho_backplane.policy.classification import Scope
 from meho_backplane.policy.limits import LIMIT_LEVELS
 
 __all__ = [
@@ -66,16 +63,14 @@ __all__ = [
     "RULE_CALLERS",
     "RULE_ROLES",
     "AgentRule",
-    "RuleOp",
     "agent_rules_mistakes",
     "agents_diff",
-    "allowed_level",
+    "read_rules_from_document",
     "rule_for",
-    "rule_lets_run",
     "rule_ref",
     "rules_above_limit",
+    "rules_above_limits",
     "rules_from_document",
-    "runs_at_once_by_role",
     "stored_agents",
 ]
 
@@ -262,13 +257,24 @@ def agent_rules_mistakes(
         return []
     if scope == "install":
         return [AGENTS_IN_INSTALL_FILE]
-    rules, mistakes = _parse(document["agents"])
+    raw_agents = document["agents"]
+    if isinstance(raw_agents, list):
+        rc_mistakes = [
+            f"`agents[{index}].rights_changes` is no longer allowed: an agent rule "
+            "never lets an agent run a change of rights without a person. Remove the "
+            "key; risk levels decide instead."
+            for index, item in enumerate(raw_agents)
+            if isinstance(item, Mapping) and item.get("rights_changes") is not None
+        ]
+        if rc_mistakes:
+            return rc_mistakes
+    rules, mistakes = _parse(raw_agents)
     if mistakes:
         return mistakes
     return [
-        f"`agents[{index}].up_to` is above the outer limit for {_KIND_NAMES[rule.caller]}: the "
-        f"rule `{rule.name}` allows {rule.up_to}, the limit is {limits[rule.caller]}. Only a "
-        "platform admin raises the limit, in the install's policy file."
+        f"`agents[{index}].up_to` is above the outer limit for {_KIND_NAMES[rule.caller]}: "
+        f"the rule `{rule.name}` allows {rule.up_to}, the limit is {limits[rule.caller]}. "
+        "Only a platform admin raises the limit, in the install's policy file."
         for index, rule in enumerate(rules)
         if LIMIT_LEVELS.index(rule.up_to) > LIMIT_LEVELS.index(limits[rule.caller])
     ]
@@ -287,18 +293,35 @@ def _readable(rule: PolicyAgentRule) -> AgentRule:
         roles=frozenset(rule.roles),
         up_to=rule.up_to,
         connectors=frozenset(rule.connectors or ()),
-        rights_changes=rule.rights_changes == "allow",
+        rights_changes=False,
         caller=rule.caller,
     )
 
 
-def rules_from_document(document: Any, *, place: str = "tenant:agents") -> list[AgentRule]:
-    """The rules of a stored tenant *document*. A part MEHO cannot read gives no rule.
+def read_rules_from_document(
+    document: Any, *, place: str = "tenant:agents"
+) -> tuple[list[AgentRule], list[str]]:
+    """Return ``(rules, mistakes)`` for a stored tenant *document*.
 
-    Such a part gets one warning that names *place*. The outer limit is
-    not applied here: :func:`allowed_level` applies it.
+    When the stored ``agents`` part (or the document itself) cannot be read,
+    returns ``([], mistakes)`` and logs one warning naming *place* so callers
+    can fail closed and surface an explicit error instead of treating corrupt
+    data as "no rules configured".
     """
-    raw = document.get("agents") if isinstance(document, Mapping) else None
+    if document is None:
+        return [], []
+    if not isinstance(document, Mapping):
+        mistakes = ["Stored tenant policy document is not a mapping."]
+        _log.warning(
+            "policy_agent_rules_not_readable",
+            place=place,
+            message=(
+                f"MEHO cannot read the stored rules at {place}, so no rule counts. "
+                "Import the tenant's policy file again."
+            ),
+        )
+        return [], mistakes
+    raw = document.get("agents")
     rules, mistakes = _parse(raw)
     if mistakes:
         _log.warning(
@@ -309,125 +332,64 @@ def rules_from_document(document: Any, *, place: str = "tenant:agents") -> list[
                 "Import the tenant's policy file again."
             ),
         )
-        return []
-    return [_readable(rule) for rule in rules]
+        return [], mistakes
+    return [_readable(rule) for rule in rules], []
+
+
+def rules_from_document(document: Any, *, place: str = "tenant:agents") -> list[AgentRule]:
+    """The rules of a stored tenant *document*. A part MEHO cannot read gives no rule.
+
+    Such a part gets one warning that names *place*. The outer limit is
+    not applied here: :func:`allowed_level` applies it.
+    """
+    rules, _mistakes = read_rules_from_document(document, place=place)
+    return rules
 
 
 def _strictness(rule: AgentRule) -> tuple[int, bool]:
     return LIMIT_LEVELS.index(rule.up_to), rule.rights_changes
 
 
-def rule_for(rules: Iterable[AgentRule], role: str, connector_id: str) -> AgentRule | None:
-    """The rule that counts for a personal agent of *role* calling *connector_id*.
+def rule_for(
+    rules: Iterable[AgentRule],
+    role: str,
+    connector_id: str,
+    *,
+    caller: str = "personal_agent",
+) -> AgentRule | None:
+    """The rule that counts for *caller* of *role* calling *connector_id*.
 
-    A rule that names the connector wins over a rule without
-    ``connectors``. Between rules that match equally, the stricter one
-    wins: the lower ``up_to``; with the same ``up_to``, the rule that does
-    not allow changes of rights. Only the ``personal_agent`` rules count.
+    A Platform Admin counts as ``Admin``. Fails closed (returns ``None``)
+    when *connector_id* is missing or blank so an unknown connector never
+    bypasses a stricter connector-scoped rule. Otherwise a rule that names
+    the connector wins over a rule without ``connectors``, and between
+    rules that match equally the stricter one wins (lower ``up_to``).
     """
-    of_role = [rule for rule in rules if role in rule.roles and rule.caller == "personal_agent"]
-    named = [rule for rule in of_role if connector_id in rule.connectors]
+    conn = connector_id.strip() if isinstance(connector_id, str) else ""
+    if not conn:
+        return None
+    effective_role = "Admin" if role == "Platform Admin" else role
+    of_role = [rule for rule in rules if effective_role in rule.roles and rule.caller == caller]
+    named = [rule for rule in of_role if conn in rule.connectors]
     candidates = named or [rule for rule in of_role if not rule.connectors]
     return min(candidates, key=_strictness, default=None)
 
 
-def allowed_level(rule: AgentRule, role: str, limit: str) -> str:
-    """The highest level *rule* lets run at once: the lowest of the rule, *limit* and the role."""
-    levels = (rule.up_to, limit, ROLE_LIMITS[role])
-    return min(levels, key=LIMIT_LEVELS.index)
+def rules_above_limit(
+    document: Any, limit: str, *, place: str, caller: str = "personal_agent"
+) -> list[str]:
+    """One sentence for each stored rule of *caller* in *document* whose ``up_to`` is above *limit*.
 
-
-@dataclass(frozen=True)
-class RuleOp:
-    """What the rule check needs to know about one operation.
-
-    ``level`` is the level the rule compares with: the operation's risk
-    level, raised by the policy, and ``dangerous`` for an operation with
-    the plain "always ask" mark. ``keeps_waiting`` is true when a check
-    that no rule lowers makes every call wait (a fixed rule, a per-call
-    approval, "always wait", a root shell, an operation that is hard to
-    undo, a multi-step operation). ``lowest_role`` is the lowest role
-    (of :data:`RULE_ROLES`) that may call the operation at all.
+    A stored part MEHO cannot read gets one sentence that says no rule counts.
     """
-
-    connector_id: str
-    op_id: str
-    level: str
-    changes_rights: bool
-    keeps_waiting: bool
-    lowest_role: str = RULE_ROLES[0]
+    return rules_above_limits(document, {caller: limit}, place=place)
 
 
-def rule_lets_run(rule: AgentRule, role: str, limit: str, op: RuleOp) -> bool:
-    """True when *rule* lets a personal agent of *role* run *op* at once."""
-    if op.keeps_waiting or op.level not in LIMIT_LEVELS:
-        return False
-    if RULE_ROLES.index(role) < RULE_ROLES.index(op.lowest_role):
-        return False
-    if op.changes_rights and not (rule.rights_changes and op.connector_id in rule.connectors):
-        return False
-    return LIMIT_LEVELS.index(op.level) <= LIMIT_LEVELS.index(allowed_level(rule, role, limit))
+def rules_above_limits(document: Any, limits: Mapping[str, str], *, place: str) -> list[str]:
+    """One sentence per stored rule in *document* whose ``up_to`` exceeds ``limits[rule.caller]``.
 
-
-def runs_at_once_by_role(
-    rules: Sequence[AgentRule],
-    *,
-    limit: str,
-    ops: Iterable[RuleOp],
-    before: Sequence[AgentRule] = (),
-    before_ops: Iterable[RuleOp] | None = None,
-) -> dict[str, list[dict[str, str]]]:
-    """For each role, the operations that start to run at once under *rules*.
-
-    *ops* are the operations as the file classifies them, and *before_ops*
-    the same operations as the stored policy classifies them (*ops* when
-    ``None``). An operation that already runs at once under the stored
-    rules (*before*) and the stored classifications is not listed, so an
-    edit that changes neither the rules nor what waits lists none. Without
-    a rule, a personal agent runs only ``safe`` operations at once, so a
-    ``safe`` operation is never in the list. Each item names the
-    connector, the operation, its level and the rule (:func:`rule_ref`).
-    """
-
-    def _runs(of: Sequence[AgentRule], role: str, op: RuleOp) -> AgentRule | None:
-        rule = rule_for(of, role, op.connector_id)
-        return rule if rule is not None and rule_lets_run(rule, role, limit, op) else None
-
-    def _ran(role: str, op: RuleOp) -> bool:
-        if op.level == RISK_LEVELS[0]:
-            return not op.keeps_waiting
-        return _runs(before, role, op) is not None
-
-    new_ops = list(ops)
-    old_of = (
-        {(op.connector_id, op.op_id): op for op in before_ops} if before_ops is not None else None
-    )
-    out: dict[str, list[dict[str, str]]] = {role: [] for role in RULE_ROLES}
-    for op in new_ops:
-        if op.level == RISK_LEVELS[0]:
-            continue
-        old = op if old_of is None else old_of.get((op.connector_id, op.op_id))
-        for role in RULE_ROLES:
-            rule = _runs(rules, role, op)
-            if rule is not None and (old is None or not _ran(role, old)):
-                out[role].append(
-                    {
-                        "connector_id": op.connector_id,
-                        "op_id": op.op_id,
-                        "risk": op.level,
-                        "rule": rule_ref(rule),
-                    }
-                )
-    for items in out.values():
-        items.sort(key=lambda item: (item["connector_id"], item["op_id"]))
-    return out
-
-
-def rules_above_limit(document: Any, limit: str, *, place: str) -> list[str]:
-    """One sentence for each stored rule of *document* whose ``up_to`` is above *limit*.
-
-    Only the ``personal_agent`` rules count. A stored part MEHO cannot read
-    gets one sentence that says no rule counts.
+    Checks every caller present in *limits* in one pass so an unreadable stored
+    part emits only one warning sentence.
     """
     raw = document.get("agents") if isinstance(document, Mapping) else None
     rules, mistakes = _parse(raw)
@@ -435,10 +397,10 @@ def rules_above_limit(document: Any, limit: str, *, place: str) -> list[str]:
         return [f"The stored rules at {place} are not valid, so no rule counts."]
     return [
         f"`agents[{index}]` (`{rule.name}`) allows {rule.up_to}, above the new limit "
-        f"{limit}. The rule counts only up to the new limit."
+        f"{limits[rule.caller]}. The rule counts only up to the new limit."
         for index, rule in enumerate(rules)
-        if rule.caller == "personal_agent"
-        and LIMIT_LEVELS.index(rule.up_to) > LIMIT_LEVELS.index(limit)
+        if rule.caller in limits
+        and LIMIT_LEVELS.index(rule.up_to) > LIMIT_LEVELS.index(limits[rule.caller])
     ]
 
 

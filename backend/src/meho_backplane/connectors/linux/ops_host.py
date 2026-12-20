@@ -67,14 +67,19 @@ __all__ = [
 #: ``getty@tty1.service`` (``@`` instance, ``.`` type suffix, ``-`` / ``:``
 #: / ``_`` in template names). No shell metacharacters are admitted, so a
 #: name passing this can carry no injection payload -- ``shlex.quote`` is
-#: still applied defensively.
-UNIT_NAME_PATTERN: str = r"^[A-Za-z0-9:._@-]+$"
+#: still applied defensively. The name may not start with ``-``: systemctl
+#: and journalctl would read it as an option (``-H<host>`` makes systemctl
+#: open SSH to another host), and quoting does not stop that.
+UNIT_NAME_PATTERN: str = r"^[A-Za-z0-9:._@][A-Za-z0-9:._@-]*$"
 _UNIT_NAME_RE: re.Pattern[str] = re.compile(UNIT_NAME_PATTERN)
 
 #: sysctl key charset. Covers dotted (``net.ipv4.ip_forward``) and slashed
 #: (``net/ipv4/ip_forward``) spellings; no shell metacharacters.
 SYSCTL_KEY_PATTERN: str = r"^[A-Za-z0-9._/-]+$"
 _SYSCTL_KEY_RE: re.Pattern[str] = re.compile(SYSCTL_KEY_PATTERN)
+
+#: ``sysctl`` reads ``.`` and ``/`` both as separators of the parts of a key.
+_SYSCTL_KEY_SEPARATORS: re.Pattern[str] = re.compile(r"[./]")
 
 #: Exit code the service-status command uses when the host has no
 #: ``systemctl``. Any non-zero exit is an infrastructure failure, not a
@@ -135,12 +140,20 @@ def validate_sysctl_key(key: Any) -> str:
     """Return *key* if it matches the sysctl-key charset, else raise.
 
     A key that starts with ``-`` is refused too: ``sysctl`` reads it as an
-    option, not as a parameter name.
+    option, not as a parameter name. So is a key with an empty part (a
+    ``..`` step, a repeated separator, a separator at the start or end):
+    ``sysctl`` turns the key into a path under ``/proc/sys``, and such a key
+    can name a file outside it (``../../etc/shadow``).
     """
     if not isinstance(key, str) or not _SYSCTL_KEY_RE.fullmatch(key):
         raise ValueError(f"key {key!r} is not a valid sysctl key")
     if key.startswith("-"):
         raise ValueError(f"key {key!r} starts with '-', so it is not a sysctl parameter name")
+    if "" in _SYSCTL_KEY_SEPARATORS.split(key):
+        raise ValueError(
+            f"key {key!r} has an empty part (a '..' step, a repeated separator, or a "
+            "separator at the start or end), so it is not a sysctl parameter name"
+        )
     return key
 
 

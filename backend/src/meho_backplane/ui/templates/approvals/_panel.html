@@ -6,8 +6,8 @@
 
   The modal body the app-shell bell opens (``hx-get /ui/approvals`` swapped
   into ``#meho-approvals-modal``). Lists this tenant's pending requests
-  newest-first -- or oldest-first when a change ticket (``work_ref``) has two
-  or more pending requests, so a chain reads in the order it was sent; each
+  newest-first, so a new request shows at the top. When a change ticket
+  (``work_ref``) has two or more pending requests, each
   such row shows "Step k of N" for its change ticket (#3596). Each row's
   "Review" button swaps the same modal container
   with the request-detail + approve/deny fragment (``hx-get
@@ -25,7 +25,6 @@
                 chain_blocked_headline is the short badge for them (it
                 says "check" rather than "did not run" when one of them
                 may already have changed something), None when empty
-                who_can_approve is the approver-routing line or None
 
   Phone layout (#6000): below the ``sm`` width the dialog opens as a sheet
   from the bottom of the screen, each row stacks, its text wraps instead
@@ -89,11 +88,6 @@
               {% if req.people_behind_line %}
                 <p class="text-xs text-subtle [overflow-wrap:anywhere]" data-approval-people-behind-line>
                   {{ req.people_behind_line }}
-                </p>
-              {% endif %}
-              {% if req.who_can_approve %}
-                <p class="text-xs text-subtle [overflow-wrap:anywhere]" data-approval-who-can-approve>
-                  Who can approve: {{ req.who_can_approve }}
                 </p>
               {% endif %}
             </div>

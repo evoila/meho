@@ -28,7 +28,11 @@ differs and the touch is refused.
 
 Nothing calls these functions while the ``APPROVAL_PRESENCE_TOUCH`` switch
 is off. A daily clean-up (:func:`start_presence_challenge_cleanup`) deletes
-rows that were never used and are older than 14 days.
+rows that were never used and are older than 14 days. While the switch is
+not ``off``, the same clean-up deletes the kept failed starts
+(:class:`~meho_backplane.db.models.ApprovalPresenceFailedStart`) of every
+request that no longer waits. With the switch off it does not touch that
+table.
 """
 
 from __future__ import annotations
@@ -40,12 +44,12 @@ import hmac
 import json
 import secrets
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final, Literal, NoReturn
 
 import structlog
-from sqlalchemy import CursorResult, delete, select, update
+from sqlalchemy import CursorResult, delete, not_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.approval_sign_in import TouchBinding
@@ -54,16 +58,21 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     APPROVAL_PRESENCE_CHANNELS,
     ApprovalPresenceChallenge,
+    ApprovalPresenceFailedStart,
     ApprovalRequest,
     ApprovalRequestStatus,
 )
 from meho_backplane.loop_schedule import FIRST_RUN_DELAY_SECONDS
 from meho_backplane.metrics import note_loop_tick
 from meho_backplane.operations.approval_queue import (
+    TOUCH_RISK_LEVELS,
     ApprovalNotFoundError,
     ApprovalRequestAlreadyDecidedError,
+    _deadline_passed_clause,
+    _resolve_default_ttl,
     approval_risk_level,
     take_approval_lock,
+    touch_needed,
 )
 from meho_backplane.settings import get_settings
 
@@ -87,6 +96,8 @@ __all__ = [
     "stop_presence_challenge_cleanup",
     "touch_applies",
     "touch_binding",
+    "touch_link_page",
+    "use_challenge",
     "use_touch",
 ]
 
@@ -112,10 +123,9 @@ _SERVER_RANDOM_BYTES: Final[int] = 32
 #: (:func:`~meho_backplane.operations.approval_queue.take_approval_lock`).
 _LOCK_SCOPE: Final[str] = "approval-presence-touch"
 
-#: The risk levels whose approval can need a passkey touch.
-TOUCH_RISK_LEVELS: Final[frozenset[str]] = frozenset({"dangerous", "destructive"})
-
-TouchRefusal = Literal["not_found", "used", "expired", "nonce_mismatch", "request_changed"]
+TouchRefusal = Literal[
+    "not_found", "used", "expired", "nonce_mismatch", "request_changed", "grant_changed"
+]
 
 _REFUSAL_MESSAGES: Final[dict[str, str]] = {
     "not_found": "This passkey touch is not known. Click Approve again to start a new one.",
@@ -127,6 +137,9 @@ _REFUSAL_MESSAGES: Final[dict[str, str]] = {
     "request_changed": (
         "The request changed after you started the passkey touch. "
         "Click Approve again to see it as it is now."
+    ),
+    "grant_changed": (
+        "The grant change is not the one you started the passkey touch for. Start the change again."
     ),
 }
 
@@ -246,6 +259,16 @@ def touch_binding(challenge: ApprovalPresenceChallenge) -> TouchBinding:
     )
 
 
+def touch_link_page(request_id: uuid.UUID, challenge_id: uuid.UUID) -> str:
+    """The console path that shows the touch card of *challenge_id* (#6217).
+
+    ``POST /api/v1/approvals/{id}/touch-link`` gives it to the command
+    line. The page shows the card only to the person who made the link,
+    while the challenge can still be used.
+    """
+    return f"/ui/approvals/{request_id}/touch?challenge={challenge_id}"
+
+
 def touch_applies(request: ApprovalRequest) -> bool:
     """Whether an approve of *request* runs a passkey touch now (#6215).
 
@@ -253,12 +276,16 @@ def touch_applies(request: ApprovalRequest) -> bool:
     still ``pending``, and its risk level is ``dangerous`` or
     ``destructive``. A request with no risk level, or with one MEHO does
     not know, counts as ``destructive``, as it does for the approve rules.
+    With ``required`` a change of rights at any risk level runs the touch
+    too (:func:`~meho_backplane.operations.approval_queue.touch_needed`,
+    #6220); with ``observe`` it does not.
     """
-    return (
-        get_settings().approval_presence_touch != "off"
-        and request.status == ApprovalRequestStatus.PENDING.value
-        and approval_risk_level(request) in TOUCH_RISK_LEVELS
-    )
+    mode = get_settings().approval_presence_touch
+    if mode == "off" or request.status != ApprovalRequestStatus.PENDING.value:
+        return False
+    if mode == "required":
+        return touch_needed(request)
+    return approval_risk_level(request) in TOUCH_RISK_LEVELS
 
 
 async def open_touch(
@@ -366,8 +393,15 @@ async def start_touch(
 
 
 async def _binding_still_holds(session: AsyncSession, challenge: ApprovalPresenceChallenge) -> bool:
-    """Whether the requests still give the binding hash of *challenge*."""
-    request_ids = [uuid.UUID(value) for value in challenge.request_ids]
+    """Whether the requests still give the binding hash of *challenge*.
+
+    A challenge of a run approval (:mod:`.run_approval_touch`) names no
+    approval request, so it never holds here.
+    """
+    try:
+        request_ids = [uuid.UUID(value) for value in challenge.request_ids]
+    except ValueError:
+        return False
     loaded = await _load_requests(session, challenge.tenant_id, request_ids)
     requests = [request for request in loaded if request is not None]
     if len(requests) != len(request_ids):
@@ -416,6 +450,31 @@ async def use_touch(
     IS NULL`` as well, so exactly one approve wins also without the lock.
     The caller commits; a rollback leaves the row unused.
     """
+    return await use_challenge(
+        session,
+        challenge_id,
+        operator=operator,
+        nonce=nonce,
+        still_holds=_binding_still_holds,
+        now=now,
+    )
+
+
+async def use_challenge(
+    session: AsyncSession,
+    challenge_id: uuid.UUID,
+    *,
+    operator: Operator,
+    nonce: str,
+    still_holds: Callable[[AsyncSession, ApprovalPresenceChallenge], Awaitable[bool]],
+    now: datetime | None = None,
+) -> ApprovalPresenceChallenge:
+    """The checks and the mark of :func:`use_touch`, with the binding check *still_holds*.
+
+    :func:`use_touch` passes the check of approval requests; the passkey
+    touch of a run approval passes the check of its entry list
+    (:func:`~meho_backplane.operations.run_approval_touch.use_run_touch`).
+    """
     await take_approval_lock(session, _LOCK_SCOPE, str(challenge_id))
     found = await session.execute(
         select(ApprovalPresenceChallenge)
@@ -436,7 +495,7 @@ async def use_touch(
         _refuse(challenge_id, operator, "expired")
     if not hmac.compare_digest(nonce.encode(), challenge.binding_hash.encode()):
         _refuse(challenge_id, operator, "nonce_mismatch")
-    if not await _binding_still_holds(session, challenge):
+    if not await still_holds(session, challenge):
         _refuse(challenge_id, operator, "request_changed")
 
     marked = await session.execute(
@@ -461,8 +520,16 @@ async def use_touch(
 
 
 async def delete_unused_challenges(*, now: datetime | None = None) -> int:
-    """Delete rows never used and older than 14 days; return how many went."""
-    cutoff = (now or datetime.now(UTC)) - timedelta(days=UNUSED_CHALLENGE_RETENTION_DAYS)
+    """Delete rows never used and older than 14 days; return how many went.
+
+    While the ``APPROVAL_PRESENCE_TOUCH`` switch is not ``off``, the same
+    run deletes the kept failed starts of every request that no longer
+    waits (:func:`_delete_failed_starts_of_ended_requests`). With the
+    switch off, the run does not touch the table of the failed starts.
+    """
+    now = now or datetime.now(UTC)
+    cutoff = now - timedelta(days=UNUSED_CHALLENGE_RETENTION_DAYS)
+    dropped_failed_starts = 0
     async with get_sessionmaker()() as session:
         result = await session.execute(
             delete(ApprovalPresenceChallenge).where(
@@ -470,10 +537,38 @@ async def delete_unused_challenges(*, now: datetime | None = None) -> int:
                 ApprovalPresenceChallenge.created_at < cutoff,
             )
         )
+        if get_settings().approval_presence_touch != "off":
+            dropped_failed_starts = await _delete_failed_starts_of_ended_requests(session, now)
         await session.commit()
     dropped = result.rowcount if isinstance(result, CursorResult) else 0
-    _log().info("approval_touch_cleanup_done", dropped_rows=dropped)
+    _log().info(
+        "approval_touch_cleanup_done",
+        dropped_rows=dropped,
+        dropped_failed_starts=dropped_failed_starts,
+    )
     return dropped
+
+
+async def _delete_failed_starts_of_ended_requests(session: AsyncSession, now: datetime) -> int:
+    """Delete the kept failed starts of every request that no longer waits.
+
+    A request waits while its status is ``pending`` and its deadline has
+    not passed. This is the rule of the approve path: it refuses a request
+    past its deadline also while the status still says ``pending`` (the
+    expiry run is late, or ``APPROVAL_EXPIRY_ENABLED`` is off). Every
+    other request was approved, rejected or withdrawn, it ended, or it is
+    gone. Returns how many rows went.
+    """
+    still_waits = select(ApprovalRequest.id).where(
+        ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+        not_(_deadline_passed_clause(now, _resolve_default_ttl())),
+    )
+    result = await session.execute(
+        delete(ApprovalPresenceFailedStart).where(
+            ApprovalPresenceFailedStart.request_id.not_in(still_waits)
+        )
+    )
+    return result.rowcount if isinstance(result, CursorResult) else 0
 
 
 async def _cleanup_loop() -> None:

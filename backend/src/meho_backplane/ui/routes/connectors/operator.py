@@ -51,7 +51,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import structlog
-from fastapi import HTTPException, Request, status
+from fastapi import Depends, HTTPException, Request, status
 
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.settings import get_settings
@@ -68,8 +68,10 @@ from meho_backplane.ui.auth.tenant import TenantChangedError, TenantRemovedError
 __all__ = [
     "OperatorRoleProbe",
     "lift_operator_from_session",
+    "lift_person_admin",
     "resolve_human_admin_or_403",
     "resolve_operator_or_403",
+    "resolve_person_admin_or_403",
     "resolve_role_probe",
 ]
 
@@ -96,8 +98,9 @@ class OperatorRoleProbe:
 def _probe_from_operator(operator: Operator) -> OperatorRoleProbe:
     """Project a full :class:`Operator` into the booleans the template reads."""
     return OperatorRoleProbe(
-        is_tenant_admin=operator.tenant_role == TenantRole.TENANT_ADMIN,
-        is_operator=operator.tenant_role in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN),
+        is_tenant_admin=operator.effective_tenant_role == TenantRole.TENANT_ADMIN,
+        is_operator=operator.effective_tenant_role
+        in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN),
     )
 
 
@@ -238,7 +241,7 @@ async def resolve_operator_or_403(
     if session_ctx is None:
         session_ctx = await require_ui_session(request)
     operator = await _lift_operator(session_ctx)
-    if operator.tenant_role != TenantRole.TENANT_ADMIN:
+    if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="re-probe requires tenant_admin",
@@ -259,3 +262,37 @@ async def resolve_human_admin_or_403(
     operator = await resolve_operator_or_403(request, session_ctx)
     ensure_ui_human(operator)
     return operator
+
+
+async def lift_person_admin(session_ctx: UISessionContext) -> Operator:
+    """Lift the operator; 403 unless it is a person, then unless it is a tenant admin.
+
+    The person check comes first, so an agent login (MEHO caps its role
+    below ``tenant_admin``) also learns the real reason: 403
+    ``human_principal_required``.
+    """
+    operator = await _lift_operator(session_ctx)
+    ensure_ui_human(operator)
+    if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="re-probe requires tenant_admin",
+        )
+    return operator
+
+
+_session_dep = Depends(require_ui_session)
+
+
+async def resolve_person_admin_or_403(
+    session_ctx: UISessionContext = _session_dep,
+) -> Operator:
+    """FastAPI dependency: a person, then a tenant admin (:func:`lift_person_admin`).
+
+    Used by the event-source and broadcast-override console writes. They
+    call REST handlers as plain functions, so the person check of the REST
+    routes does not run there; this gate runs it, before the form or the
+    path is read. The session comes from a dependency, so a form posted to
+    a route with no form fields is never read as this gate's input.
+    """
+    return await lift_person_admin(session_ctx)

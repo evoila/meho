@@ -68,7 +68,8 @@ the composite still returns the PR + reviews + ``checks: null`` cleanly
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+import re
+from typing import TYPE_CHECKING, Any, TypeIs
 
 import httpx
 import structlog
@@ -92,11 +93,22 @@ _CHECK_RUNS_PATH = "/repos/{owner}/{repo}/commits/{ref}/check-runs"
 _REVIEWS_PATH = "/repos/{owner}/{repo}/pulls/{pull_number}/reviews"
 
 
+#: Rows per page and the most pages read for the check runs and the reviews.
+#: GitHub's default page holds 30 rows; a status built from that page alone
+#: missed a failed check or a newer review on a later page.
+_PAGE_SIZE = 100
+_MAX_PAGES = 10
+# A commit SHA is hex only (40 for SHA-1, 64 for SHA-256; GitHub also takes
+# a short one). Nothing else may go into the check-runs path.
+_HEAD_SHA = re.compile(r"[0-9a-fA-F]{4,64}")
+
+
 async def _optional_get(
     connector: GitHubRestConnector,
     target: Any,
     path: str,
     operator: Operator,
+    params: dict[str, Any] | None = None,
 ) -> Any:
     """Return the GET payload for *path*, or ``None`` when the call fails.
 
@@ -106,17 +118,108 @@ async def _optional_get(
     ``checks_status`` / ``review_status`` of ``"unknown"`` rather than
     aborting the whole envelope. The primary PR sub-call does NOT go
     through this helper: its failure propagates to the dispatcher's
-    ``connector_error`` branch (the head SHA is load-bearing).
+    ``connector_error`` branch (the head SHA is load-bearing). The log
+    names only the error class: the error text can hold a full URL.
     """
     try:
-        return await connector._get_json(target, path, operator=operator)
+        return await connector._get_json(target, path, operator=operator, params=params)
     except (httpx.HTTPError, OSError) as exc:
         _log.info(
             "pr_status_summary_secondary_subcall_failed",
             path=path,
-            error=f"{type(exc).__name__}: {exc}",
+            error=type(exc).__name__,
         )
         return None
+
+
+async def _read_check_runs(
+    connector: GitHubRestConnector, target: Any, path: str, operator: Operator
+) -> Any:
+    """Read every page of the check runs into one ``{total_count, check_runs}``.
+
+    Stops when the rows reach ``total_count`` or a page is short. A failed
+    page gives ``None``; a page in the wrong shape is passed on as it is, so
+    the summary says ``unknown``. A page sent twice, a check run seen twice,
+    or a ``total_count`` that changes between pages also gives ``None``: the
+    rows would count toward the total without being new. After
+    :data:`_MAX_PAGES` pages the rows stay fewer than ``total_count``, which
+    the summary also reads as ``unknown``.
+    """
+    runs: list[Any] = []
+    seen: set[Any] = set()
+    previous: list[Any] | None = None
+    first_total: Any = None
+    payload: Any = None
+    for page in range(1, _MAX_PAGES + 1):
+        payload = await _optional_get(
+            connector, target, path, operator, {"per_page": _PAGE_SIZE, "page": page}
+        )
+        if not isinstance(payload, dict) or not isinstance(payload.get("check_runs"), list):
+            return payload
+        rows = payload["check_runs"]
+        total = payload.get("total_count")
+        if page == 1:
+            first_total = total
+        elif total != first_total or _repeats(rows, previous, seen):
+            return None
+        _remember_ids(rows, seen)
+        runs.extend(rows)
+        if len(rows) < _PAGE_SIZE or (_is_count(total) and len(runs) >= total):
+            break
+        previous = rows
+    return {**payload, "check_runs": runs}
+
+
+async def _read_reviews(
+    connector: GitHubRestConnector, target: Any, path: str, operator: Operator
+) -> tuple[Any, bool]:
+    """Read every page of the reviews. Returns (reviews, read to the end).
+
+    A failed page gives ``(None, False)``. A page in the wrong shape is
+    passed on as it is, so the summary says ``unknown``. A page sent twice
+    or a review seen twice stops the read at once and gives ``unknown``.
+    """
+    reviews: list[Any] = []
+    seen: set[Any] = set()
+    previous: list[Any] | None = None
+    for page in range(1, _MAX_PAGES + 1):
+        payload = await _optional_get(
+            connector, target, path, operator, {"per_page": _PAGE_SIZE, "page": page}
+        )
+        if not isinstance(payload, list):
+            return payload, False
+        if _repeats(payload, previous, seen):
+            return reviews, False
+        _remember_ids(payload, seen)
+        reviews.extend(payload)
+        if len(payload) < _PAGE_SIZE:
+            return reviews, True
+        previous = payload
+    return reviews, False
+
+
+def _row_id(row: Any) -> Any:
+    """The row's GitHub ``id``, or ``None`` when it has no usable one."""
+    if not isinstance(row, dict):
+        return None
+    row_id = row.get("id")
+    return row_id if isinstance(row_id, int | str) and not isinstance(row_id, bool) else None
+
+
+def _remember_ids(rows: list[Any], seen: set[Any]) -> None:
+    seen.update(row_id for row_id in map(_row_id, rows) if row_id is not None)
+
+
+def _repeats(rows: list[Any], previous: list[Any] | None, seen: set[Any]) -> bool:
+    """``True`` when *rows* is the page before again, or holds a row already read."""
+    if rows and rows == previous:
+        return True
+    return any(row_id is not None and row_id in seen for row_id in map(_row_id, rows))
+
+
+def _is_count(value: Any) -> TypeIs[int]:
+    """``True`` for a whole number of zero or more (``bool`` is not one)."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _summarize_checks(checks_payload: Any) -> str:
@@ -144,13 +247,15 @@ def _summarize_checks(checks_payload: Any) -> str:
         none ran for this commit).
     ``"unknown"``
         Payload shape was unexpected (e.g. not a dict, or
-        ``check_runs`` missing). Caller treats this as
+        ``check_runs`` missing), or ``total_count`` is missing or larger
+        than the number of runs read. Caller treats this as
         "could not determine".
     """
     if not isinstance(checks_payload, dict):
         return "unknown"
     runs = checks_payload.get("check_runs")
-    if not isinstance(runs, list):
+    total = checks_payload.get("total_count")
+    if not isinstance(runs, list) or not _is_count(total) or len(runs) < total:
         return "unknown"
     if not runs:
         return "no_checks"
@@ -259,6 +364,9 @@ def _review_login(review: dict[str, Any]) -> str | None:
 def _extract_head_sha(pr_payload: Any) -> str | None:
     """Return ``pr.head.sha`` or ``None`` when the shape is unexpected.
 
+    The SHA goes into the check-runs path, so only hex is accepted: a
+    value like ``../x`` or ``a?b`` never reaches the URL.
+
     The PR sub-call's response shape is the GitHub PR object; the head
     SHA lives at ``head.sha``. Defensive shape checks let the composite
     surface a typed error if the upstream returns a malformed payload
@@ -270,20 +378,23 @@ def _extract_head_sha(pr_payload: Any) -> str | None:
     if not isinstance(head, dict):
         return None
     sha = head.get("sha")
-    return sha if isinstance(sha, str) and sha else None
+    return sha if isinstance(sha, str) and _HEAD_SHA.fullmatch(sha) else None
 
 
 def _assemble_envelope(
     pr_payload: Any,
     checks_payload: Any,
     reviews_payload: Any,
+    *,
+    reviews_complete: bool = True,
 ) -> dict[str, Any]:
     """Build the seven-key PR-status envelope from the three sub-call payloads.
 
     ``mergeable`` / ``mergeable_state`` pass through from the PR payload
     verbatim (GitHub's tri-state); the two ``*_status`` summaries collapse
     the checks / reviews arrays into agent-actionable enums, degrading to
-    ``"unknown"`` when the corresponding secondary read failed (``None``).
+    ``"unknown"`` when the corresponding secondary read failed (``None``)
+    or, for the reviews, was not read to the end.
     """
     pr_dict = pr_payload if isinstance(pr_payload, dict) else {}
     return {
@@ -296,7 +407,9 @@ def _assemble_envelope(
             _summarize_checks(checks_payload) if checks_payload is not None else "unknown"
         ),
         "review_status": (
-            _summarize_reviews(reviews_payload) if reviews_payload is not None else "unknown"
+            _summarize_reviews(reviews_payload)
+            if reviews_payload is not None and reviews_complete
+            else "unknown"
         ),
     }
 
@@ -338,6 +451,10 @@ async def pr_status_summary_composite(
     3. ``GET /repos/{owner}/{repo}/pulls/{pull_number}/reviews`` --
        reviews list. Optional; failure surfaces as ``reviews=None`` +
        ``review_status="unknown"``.
+
+    Steps 2 and 3 read every page (100 rows each, at most
+    :data:`_MAX_PAGES` pages). A list that could not be read to the end
+    gives ``"unknown"``, never a status built from the first page.
 
     Steps 2 and 3 fire in parallel via :func:`asyncio.gather` -- they
     are independent (neither depends on the other's output) and run
@@ -403,11 +520,13 @@ async def pr_status_summary_composite(
         _REVIEWS_PATH.format(owner=owner, repo=repo, pull_number=pull_number),
         operator,
     )
-    checks_payload, reviews_payload = await asyncio.gather(
-        _optional_get(connector, target, checks_path, operator),
-        _optional_get(connector, target, reviews_path, operator),
+    checks_payload, (reviews_payload, reviews_complete) = await asyncio.gather(
+        _read_check_runs(connector, target, checks_path, operator),
+        _read_reviews(connector, target, reviews_path, operator),
     )
-    return _assemble_envelope(pr_payload, checks_payload, reviews_payload)
+    return _assemble_envelope(
+        pr_payload, checks_payload, reviews_payload, reviews_complete=reviews_complete
+    )
 
 
 _REPO_PATH = "/repos/{owner}/{repo}"

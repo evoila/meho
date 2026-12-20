@@ -127,7 +127,7 @@ class _StandInCluster:
 
 @pytest.fixture(autouse=True)
 def _switch_off(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.delenv(_SWITCH, raising=False)
+    monkeypatch.setenv(_SWITCH, "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()
@@ -371,6 +371,36 @@ def test_a_failed_cluster_login_says_the_dry_run_did_not_work(
     assert "the cluster login was refused" in answer["plan_note"]
     assert "RuntimeError" not in answer["plan_note"]
     assert "proposed_effect" not in answer
+    assert cluster.requests == []
+
+
+def test_an_api_error_answer_shows_its_message_and_no_headers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kubernetes_asyncio.client.exceptions import ApiException
+
+    header_secret = "made" + "UpCookieValue" + "42"
+    answer = MagicMock(
+        status=401,
+        reason="Unauthorized",
+        data=b'{"kind": "Status", "message": "the token has expired", "code": 401}',
+    )
+    answer.getheaders.return_value = {"Set-Cookie": f"session={header_secret}"}
+    _switch_on(monkeypatch)
+    cluster = _StandInCluster()
+    _setup(monkeypatch, cluster)
+    monkeypatch.setattr(
+        KubernetesConnector,
+        "_get_api_client",
+        AsyncMock(side_effect=ApiException(http_resp=answer)),
+    )
+
+    answer_doc = _preview(_THREE_OBJECTS)
+
+    assert answer_doc["plan_shown"] is False
+    assert "HTTP 401 Unauthorized: the token has expired" in answer_doc["plan_note"]
+    assert "HTTP response headers" not in json.dumps(answer_doc)
+    assert header_secret not in json.dumps(answer_doc)
     assert cluster.requests == []
 
 

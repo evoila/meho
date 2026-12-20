@@ -73,6 +73,7 @@ from meho_backplane.connectors._shared.log_host import (
     REDIRECT_TEXT_WITHHELD,
     redirect_text_withheld,
 )
+from meho_backplane.delete_names import STANDING_GRANT_DELETE_PATTERNS
 from meho_backplane.flight_recorder._capture_util import (
     FilledPath,
     approx_bytes,
@@ -102,6 +103,7 @@ __all__ = [
     "FIRST_REQUEST_URL_EXTENSION",
     "CaptureHandle",
     "FilledPath",
+    "MehoOwnText",
     "SpanStart",
     "begin_dispatch_capture",
     "end_dispatch_capture",
@@ -137,6 +139,18 @@ class SpanStart:
 
     started_at: datetime
     monotonic: float
+
+
+class MehoOwnText(str):
+    """A trace body that is MEHO's own fixed text, not the vendor's answer.
+
+    A connector's :meth:`HttpConnector.trace_response_body` returns it when
+    it leaves the vendor's answer out of the trace. The span then records
+    the text as a JSON string, whatever content type the vendor sent. Only
+    for a fixed sentence the connector wrote itself: never wrap vendor text.
+    """
+
+    __slots__ = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -501,6 +515,12 @@ def _redact_vendor_call(
     response_content_type = header_value(response, "content-type")
     req_body, req_truncated = cap_body(request_body)
     raw_response_body = response_content(response) if response_body is None else response_body
+    if isinstance(raw_response_body, MehoOwnText):
+        # The hook replaced the vendor's answer with MEHO's own fixed text.
+        # It goes in as a JSON string whatever type the vendor sent (an HTML
+        # error page, for example), so the span records it as proven safe.
+        raw_response_body = json.dumps(str(raw_response_body))
+        response_content_type = "application/json"
     if redirect_text_withheld(getattr(response, "status_code", None)):
         # A 3xx other than a 304 in the trace is one MEHO did not follow: its
         # text is not kept. A 304 asks for no redirect; its body stays as sent.
@@ -686,14 +706,7 @@ def _op_context_from(descriptor: Any, connector_id: str, params: Any = None) -> 
     """Build the per-dispatch op context for redaction."""
     tags_raw = getattr(descriptor, "tags", None) or ()
     tags = tuple(str(tag) for tag in tags_raw)
-    try:
-        from meho_backplane.settings import get_settings
-
-        delete_shaped: tuple[str, ...] | None = tuple(
-            get_settings().service_grant_delete_shaped_patterns
-        )
-    except Exception:
-        delete_shaped = None
+    delete_shaped: tuple[str, ...] | None = STANDING_GRANT_DELETE_PATTERNS
     return _OpContext(
         op_id=getattr(descriptor, "op_id", None),
         connector_id=connector_id,

@@ -85,6 +85,7 @@ from meho_backplane.operations.ingest import (
     LlmClient,
     LlmOutputInvalid,
     OpIdCollision,
+    ReviewService,
     UncoveredVersionLabel,
     UnsupportedSpecError,
     build_invalid_schema_detail,
@@ -289,7 +290,7 @@ def stub_embedding_service() -> AsyncMock:
     """
     service = AsyncMock()
     service.encode_one.return_value = [0.25] * 384
-    service.encode.return_value = [[0.25] * 384]
+    service.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     service.dimension = 384
     return service
 
@@ -2014,10 +2015,10 @@ async def test_edit_group_cross_tenant_returns_404(
 
 
 @pytest.mark.asyncio
-async def test_edit_op_updates_safety_level_and_writes_audit_row(
+async def test_edit_op_turns_an_op_off_and_writes_audit_row(
     client: TestClient,
 ) -> None:
-    """PATCH on an op updates safety_level + writes one audit row.
+    """PATCH on an op turns it off + writes one audit row.
 
     Exercises the ``:path`` converter on the ``op_id`` segment so a
     colon-prefixed natural key (``"GET:/api/v1/group-0/0"``) survives
@@ -2032,13 +2033,40 @@ async def test_edit_op_updates_safety_level_and_writes_audit_row(
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
         response = client.patch(
             "/api/v1/connectors/vmware-rest-9.0/operations/GET:/api/v1/group-0/0",
-            json={"safety_level": "dangerous", "requires_approval": True},
+            json={"is_enabled": False},
             headers=_authed(token),
         )
     assert response.status_code == 200
     assert response.json() == {"warnings": []}
     audit_count = await _audit_row_count(op_id="meho_connector_edit_op")
     assert audit_count == 1
+
+
+@pytest.mark.asyncio
+async def test_edit_op_with_a_risk_level_runs_nothing_at_once(
+    client: TestClient,
+) -> None:
+    """PATCH with ``safety_level`` asks through ``policy.op_edit``; it never writes at once.
+
+    The policy operations are not registered in this test, so the ask has
+    no operation to call: the answer is an error, and no override is stored.
+    The waiting path with the operations registered is in
+    ``tests/test_policy_op_edit.py``.
+    """
+    tenant_a = uuid.uuid4()
+    await _seed_connector(tenant_id=tenant_a)
+    key, token = _admin_token(tenant_id=tenant_a)
+    with respx.mock as mock_router:
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        response = client.patch(
+            "/api/v1/connectors/vmware-rest-9.0/operations/GET:/api/v1/group-0/0",
+            json={"safety_level": "dangerous", "requires_approval": True},
+            headers=_authed(token),
+        )
+    assert response.status_code == 400, response.text
+    assert response.json()["changed_operations"] == 0
+    async with get_sessionmaker()() as session:
+        assert (await session.execute(select(OperationPolicyOverride))).scalars().all() == []
 
 
 @pytest.mark.asyncio
@@ -2049,7 +2077,7 @@ async def test_edit_op_omitted_custom_description_preserves_existing_value(
 
     The service now reads an explicit ``None`` as a clear-to-NULL; the
     REST route forwards ``custom_description`` only when the body supplied
-    a value, so an unrelated edit (here ``safety_level`` only) must not
+    a value, so an unrelated edit (here ``is_enabled`` only) must not
     clobber a previously-set description. Guards the route's conditional
     forwarding against the sentinel default.
     """
@@ -2067,7 +2095,7 @@ async def test_edit_op_omitted_custom_description_preserves_existing_value(
         assert first.status_code == 200
         second = client.patch(
             f"/api/v1/connectors/vmware-rest-9.0/operations/{op_path}",
-            json={"safety_level": "caution"},
+            json={"is_enabled": False},
             headers=_authed(token),
         )
     assert second.status_code == 200
@@ -2080,9 +2108,7 @@ async def test_edit_op_omitted_custom_description_preserves_existing_value(
         )
         op_row = (await session.execute(stmt)).scalar_one()
         assert op_row.custom_description == "Operator-authored summary."
-        # #4711: the risk level is stored as an override, not on the row.
-        override = (await session.execute(select(OperationPolicyOverride))).scalar_one()
-        assert override.safety_level == "caution"
+        assert op_row.is_enabled is False
 
 
 @pytest.mark.asyncio
@@ -2429,8 +2455,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -2499,8 +2525,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -2720,8 +2746,8 @@ def dry_run_harness(client: TestClient, tmp_path: Path) -> Iterator[_DryRunHarne
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -2986,7 +3012,7 @@ def test_ingest_happy_path_runs_full_pipeline(
     The LLM client is stubbed via :func:`set_llm_client_factory` so
     the grouping pass doesn't need a real Anthropic key; the
     embedding pipeline is patched at the leaf
-    :func:`encode_endpoint_text` site so the test doesn't pull
+    :func:`encode_endpoint_texts` site so the test doesn't pull
     fastembed from the network.
     """
     spec_path = tmp_path / "spec.yaml"
@@ -3032,8 +3058,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3069,8 +3095,8 @@ def test_reingest_surfaces_safety_changes_in_response(
 ) -> None:
     """A re-ingest keeps an operator's safety edit, so it reports no change (#2702, #4711).
 
-    End-to-end over the REST surface: ingest → operator PATCHes an op to
-    ``dangerous`` at review → re-ingest. Before #4711 the re-ingest wrote
+    Ingest over REST → an operator's edit of an op to ``dangerous`` is
+    stored → re-ingest over REST. Before #4711 the re-ingest wrote
     ``safe`` over the edit and ``ingestion.safety_changes`` named that
     diff. Now the edit is an override kept apart from the row, so the
     stored classification does not change, ``safety_changes`` stays the
@@ -3116,8 +3142,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3132,12 +3158,18 @@ paths:
         assert first.status_code == 200, first.text
         assert first.json()["ingestion"]["safety_changes"] == []
 
-        edit = client.patch(
-            "/api/v1/connectors/reingest-impl-1.0/operations/GET:/items",
-            json={"safety_level": "dangerous"},
-            headers=_authed(token),
+        asyncio.run(
+            ReviewService(
+                Operator(
+                    sub="op-admin",
+                    raw_jwt="fixture-jwt-not-real",
+                    tenant_id=tenant_id,
+                    tenant_role=TenantRole.TENANT_ADMIN,
+                )
+            ).edit_op(
+                "reingest-impl-1.0", "GET:/items", tenant_id=tenant_id, safety_level="dangerous"
+            )
         )
-        assert edit.status_code == 200, edit.text
 
         second = client.post(
             "/api/v1/connectors/ingest",
@@ -3231,8 +3263,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3330,8 +3362,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3388,8 +3420,8 @@ async def test_ingest_yaml_timestamp_examples_persist_as_strings(
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -3946,8 +3978,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -4098,8 +4130,8 @@ def test_ingest_manual_spec_info_versions_compatible_accepts_self_versioned_spec
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -4954,8 +4986,8 @@ def test_ingest_catalog_entry_shipped_spec_reingest_is_idempotent(
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -5870,8 +5902,8 @@ async def test_ingest_async_default_returns_202_with_job_handle(
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
@@ -6015,8 +6047,8 @@ paths:
     with (
         respx.mock as mock_router,
         patch(
-            "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-            AsyncMock(return_value=[0.25] * 384),
+            "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+            AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
         ),
     ):
         # Both keys in one JWKS so the chassis JWT validator can

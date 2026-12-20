@@ -46,21 +46,25 @@ from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown_after,
     run_started_at,
 )
+from meho_backplane.operations.approval_parent_check import is_step
 from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
     ApprovalResultState,
     approval_result_state,
     get_request,
+    refuse_resume_if_asker_blocked,
 )
 from meho_backplane.operations.approved_reveal import (
     WAITING_FOR_REQUESTER,
+    result_waiting_for_requester,
     runs_when_called_again,
     waits_for_requester,
 )
 from meho_backplane.operations.op_class_of import request_op_class
 from meho_backplane.operations.operation_run import TERMINAL_STATUSES
 from meho_backplane.operations.operation_run_service import get_operation_run_service
-from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
+from meho_backplane.ui.auth.middleware import UISessionContext
+from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
     STATUS_PILL_CLASS,
@@ -85,7 +89,7 @@ __all__ = [
 
 log = structlog.get_logger(__name__)
 
-_require_session = Depends(require_ui_session)
+_require_session = Depends(require_ui_approvals_access)
 
 #: How long the approve waits for the run before it answers. A quick run
 #: shows its result at once; a longer one shows "running".
@@ -109,10 +113,17 @@ def _state(result_state: str, run: OperationRun | None, *, polling: bool) -> dic
 
 
 def _waiting_for_requester(row: ApprovalRequest) -> dict[str, Any]:
-    """The approve ran nothing; ``calls_again``: the one who asked sends the call once more."""
+    """The approve ran nothing; ``calls_again``: the one who asked sends the call once more.
+
+    ``next_step`` is the next step of the approve answer
+    (:func:`~meho_backplane.operations.approved_reveal.result_waiting_for_requester`).
+    For a request that shows secret values it names the button and the
+    value page of the request, and the card prints it.
+    """
     return {
         **_state(WAITING_FOR_REQUESTER, None, polling=False),
         "calls_again": (runs_when_called_again(row)),
+        "next_step": result_waiting_for_requester(row).extras["next_step"],
     }
 
 
@@ -141,7 +152,7 @@ def live_run(row: ApprovalRequest, run: OperationRun | None) -> dict[str, Any] |
     if state == ApprovalResultState.NOT_STARTED and waits_for_requester(row):
         return _waiting_for_requester(row)
     if state in _FINAL_ROW_STATES:
-        outcome = project_outcome(resume_outcome(row))
+        outcome = project_outcome(resume_outcome(row), step=is_step(row))
         live = _state(console_result_state(state.value, outcome) or state.value, run, polling=False)
         live["outcome"] = outcome
         return live
@@ -189,6 +200,7 @@ def _from_own_run(row: ApprovalRequest, run: OperationRun) -> dict[str, Any] | N
             envelope,
             parked_op_id=row.op_id,
             parked_op_class=request_op_class(row.op_id, row.proposed_effect),
+            step=is_step(row),
         )
         live = _state(projected["result_state"], run, polling=False)
         live["outcome"] = projected["outcome"]
@@ -263,7 +275,12 @@ async def start_approved_run(operator: Operator, approval: ApprovalRequest) -> d
     # gets, runs only for the person who asked (``approved_reveal``), so the
     # approve starts no run.
     if waits_for_requester(approval):
-        return _waiting_for_requester(approval)
+        # A block of the asker that came after the approve refuses the
+        # request, and the refusal is its result.
+        if await refuse_resume_if_asker_blocked(operator, approval, fresh=True) is None:
+            return _waiting_for_requester(approval)
+        refused = live_run(await _load(operator.tenant_id, approval.id), None)
+        return refused or _state(ApprovalResultState.FAILED.value, None, polling=False)
     service = get_operation_run_service()
     run_id = await service.submit_approval_resume(operator, approval, params=None)
     run_row = await service.poll(operator, run_id)

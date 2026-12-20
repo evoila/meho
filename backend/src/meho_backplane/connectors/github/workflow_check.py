@@ -117,6 +117,16 @@ def _warning(found: list[dict[str, Any]]) -> str | None:
     )
 
 
+def _error_label(exc: BaseException) -> str:
+    """The error class, and the HTTP status when there is one.
+
+    Never ``str(exc)``: it can hold the request URL or text from the server.
+    """
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{type(exc).__name__} (HTTP {exc.response.status_code})"
+    return type(exc).__name__
+
+
 def _unknown(reason: str) -> dict[str, Any]:
     return {
         "workflow_check": "unknown",
@@ -165,7 +175,7 @@ async def ticket_event_workflow_check(
     try:
         files = await _list_workflow_files(connector, target, operator, repo_path)
     except (httpx.HTTPError, OSError, RuntimeError) as exc:
-        return _unknown(f"reading {_WORKFLOWS_DIR} failed: {type(exc).__name__}: {exc}")
+        return _unknown(f"reading {_WORKFLOWS_DIR} failed: {_error_label(exc)}")
     if files is None:
         return _unknown(f"GitHub's answer for {_WORKFLOWS_DIR} is not a folder listing")
 

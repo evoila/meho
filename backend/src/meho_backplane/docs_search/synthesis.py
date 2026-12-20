@@ -27,8 +27,9 @@ Three load-bearing invariants, each an acceptance criterion:
   because the model is never asked.
 
 * **Synthesis model unconfigured / unreachable → fail-closed.** The
-  synthesis client is the same Anthropic Messages adapter the spec-
-  ingestion grouping pass uses (#1386): no ``ANTHROPIC_API_KEY`` raises
+  synthesis client follows ``AGENT_MODEL_BACKEND``
+  (:func:`~meho_backplane.docs_search.answer_model.build_docs_answer_llm_client`):
+  a model server that is not set up (for example no ``ANTHROPIC_API_KEY``) raises
   :class:`~meho_backplane.operations.ingest.LlmClientUnavailable`, which
   the MCP dispatcher surfaces as JSON-RPC ``-32603`` (the analogue of the
   route's 503). We never degrade to an ungrounded answer when the model
@@ -52,11 +53,12 @@ new method.
 from __future__ import annotations
 
 import json
-from typing import Final, cast
+from typing import Final
 
 import structlog
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from meho_backplane.docs_search.answer_model import build_docs_answer_llm_client
 from meho_backplane.docs_search.call_log import ask_log_fields
 from meho_backplane.docs_search.service import (
     DocsChunk,
@@ -65,7 +67,6 @@ from meho_backplane.docs_search.service import (
 )
 from meho_backplane.operations.ingest import (
     StructuredJsonLlmClient,
-    build_anthropic_ingest_llm_client,
     extract_json_object,
 )
 from meho_backplane.untrusted_text import wrap_untrusted_text
@@ -438,10 +439,9 @@ async def synthesize_docs_answer(
             never logged here — the dispatcher hashes it for the audit row).
         retrieval: The cited chunks from
             :func:`meho_backplane.docs_search.search_docs`.
-        llm_client: Synthesis client; defaults to the same fail-closed
-            Anthropic Messages adapter the spec-ingestion grouping pass
-            uses (#1386), which forces structured JSON output and reports
-            the model's ``stop_reason``. Injectable so tests pin a
+        llm_client: Synthesis client; defaults to the fail-closed client
+            ``AGENT_MODEL_BACKEND`` picks, which forces structured JSON
+            output and reports the model's ``stop_reason``. Injectable so tests pin a
             deterministic stub.
 
     Returns:
@@ -475,15 +475,7 @@ async def synthesize_docs_answer(
         )
         return DocsAnswer(answer=NO_GROUNDED_ANSWER, citations=[])
 
-    # The factory is typed ``-> LlmClient`` (its grouping contract), but the
-    # production client it returns is the ``AnthropicMessagesLlmClient`` that
-    # also satisfies ``StructuredJsonLlmClient``; narrow it so the
-    # forced-JSON call below type-checks.
-    client = (
-        llm_client
-        if llm_client is not None
-        else cast(StructuredJsonLlmClient, build_anthropic_ingest_llm_client())
-    )
+    client = llm_client if llm_client is not None else build_docs_answer_llm_client()
 
     user_prompt = (
         f"Question:\n{query}\n\n"

@@ -69,7 +69,6 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.dispatcher import dispatch
 from meho_backplane.operations.meta_tools import call_operation, preview_operation
 from meho_backplane.policy.level import LevelInForce, level_in_force
-from meho_backplane.policy.switches import custom_policy_on
 from meho_backplane.settings import get_settings
 from tests._people_behind_helpers import give_known_person
 
@@ -323,12 +322,13 @@ async def test_preview_emits_stable_param_sensitive_hash(embedding: list[float])
     identical args and differs when the resolved request differs."""
     _register_recording_connector()
     await _insert_destructive_descriptor(embedding=embedding)
+    target = _FakeTarget()
 
     env1 = await preview_dispatch(
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
         op_id=_OP_ID,
-        target=_FakeTarget(),
+        target=target,
         params={"vm": "vm-42"},
     )
     assert env1["status"] == "ok"
@@ -339,7 +339,7 @@ async def test_preview_emits_stable_param_sensitive_hash(embedding: list[float])
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
         op_id=_OP_ID,
-        target=_FakeTarget(),
+        target=target,
         params={"vm": "vm-42"},
     )
     assert env2["preview_hash"] == env1["preview_hash"]  # stable across identical args
@@ -348,7 +348,7 @@ async def test_preview_emits_stable_param_sensitive_hash(embedding: list[float])
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
         op_id=_OP_ID,
-        target=_FakeTarget(),
+        target=target,
         params={"vm": "vm-99"},
     )
     assert env3["preview_hash"] != env1["preview_hash"]  # a different delete → different hash
@@ -480,21 +480,17 @@ async def test_an_imported_delete_stored_as_destructive_with_no_preview_is_refus
     ("stored", "status", "approval_rows"),
     [("destructive", "denied", 0), ("dangerous", "awaiting_approval", 1)],
 )
-async def test_with_the_switch_off_both_imported_rows_get_the_answer_of_main(
+async def test_both_imported_rows_get_the_answer_of_main(
     embedding: list[float],
-    monkeypatch: pytest.MonkeyPatch,
     stored: str,
     status: str,
     approval_rows: int,
 ) -> None:
-    """``CUSTOM_POLICY`` off, no preview: the call path answers as on main.
+    """No preview: the call path answers as on main.
 
     Stored ``destructive``: refused. Stored ``dangerous`` (its facts give
     ``destructive``): waits for a person.
     """
-    monkeypatch.setenv("CUSTOM_POLICY", "false")
-    get_settings.cache_clear()
-    assert not custom_policy_on(get_settings())
     connector = _register_recording_connector()
     await _insert_destructive_descriptor(embedding=embedding, safety_level=stored)
 
@@ -578,19 +574,20 @@ async def test_dispatch_refuses_park_without_blast_radius(embedding: list[float]
     """
     connector = _register_recording_connector()
     await _insert_destructive_descriptor(embedding=embedding)
+    target = _FakeTarget()
 
     env = await preview_dispatch(
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
         op_id=_OP_ID,
-        target=_FakeTarget(),
+        target=target,
         params=_PARAMS,
     )
     result = await dispatch(
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
         op_id=_OP_ID,
-        target=_FakeTarget(),
+        target=target,
         params=_PARAMS,
         preview_hash=env["preview_hash"],
     )
@@ -628,6 +625,7 @@ async def test_refused_destructive_park_writes_one_denied_audit_row(
     if case != "no_blast_radius":
         register_preview_builder(_OP_ID, _blast_radius_builder)
     await _insert_destructive_descriptor(embedding=embedding)
+    target = _FakeTarget()
     preview_hash: str | None = None
     if case == "wrong_hash":
         preview_hash = "deadbeef" * 8
@@ -636,7 +634,7 @@ async def test_refused_destructive_park_writes_one_denied_audit_row(
             operator=_operator(),
             connector_id=_CONNECTOR_ID,
             op_id=_OP_ID,
-            target=_FakeTarget(),
+            target=target,
             params=_PARAMS,
         )
         preview_hash = env["preview_hash"]
@@ -645,7 +643,7 @@ async def test_refused_destructive_park_writes_one_denied_audit_row(
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
         op_id=_OP_ID,
-        target=_FakeTarget(),
+        target=target,
         params=_PARAMS,
         preview_hash=preview_hash,
     )
@@ -711,7 +709,9 @@ async def test_full_park_approve_resume_honours_bound_hash(embedding: list[float
 
     # 4) A different operator approves (four-eyes) — the binding re-verifies.
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
-    approver = _operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         approved = await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -751,7 +751,11 @@ async def test_approve_refuses_destructive_row_without_binding(embedding: list[f
             target=None,
             params=_PARAMS,
             params_hash="abc123",
-            proposed_effect={"op_id": _OP_ID, "safety_level": "destructive"},
+            proposed_effect={
+                "op_id": _OP_ID,
+                "safety_level": "destructive",
+                "registered_level": "destructive",
+            },
             preview_hash=None,
         )
         await s.commit()
@@ -759,7 +763,9 @@ async def test_approve_refuses_destructive_row_without_binding(embedding: list[f
 
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
 
-    approver = _operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         with pytest.raises(PreviewBindingMissingError):
             await approve_request(s, request_id, operator=approver, params=None)
@@ -777,7 +783,11 @@ async def test_approve_allows_non_destructive_row_without_binding(embedding: lis
             target=None,
             params=_PARAMS,
             params_hash="abc123",
-            proposed_effect={"op_id": "POST:/vms", "safety_level": "dangerous"},
+            proposed_effect={
+                "op_id": "POST:/vms",
+                "safety_level": "dangerous",
+                "registered_level": "dangerous",
+            },
             preview_hash=None,
         )
         await s.commit()
@@ -785,7 +795,9 @@ async def test_approve_allows_non_destructive_row_without_binding(embedding: lis
 
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
 
-    approver = _operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         approved = await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -804,9 +816,11 @@ async def test_agent_destructive_without_preview_hash_is_refused(embedding: list
     connector = _register_recording_connector()
     register_preview_builder(_OP_ID, _blast_radius_builder)
     await _insert_destructive_descriptor(embedding=embedding)
+    agent = _operator(sub="agent:deleter", principal_kind=PrincipalKind.AGENT)
+    await give_known_person(agent)
 
     result = await dispatch(
-        operator=_operator(sub="agent:deleter", principal_kind=PrincipalKind.AGENT),
+        operator=agent,
         connector_id=_CONNECTOR_ID,
         op_id=_OP_ID,
         target=_FakeTarget(),
@@ -835,14 +849,14 @@ async def _agent_parks_destructive(embedding: list[float]) -> tuple[_RecordingHt
 
 
 @pytest.mark.asyncio
-async def test_agent_destructive_waits_and_sa_operator_web_click_runs_it(
+async def test_agent_destructive_waits_and_an_admins_web_click_runs_it(
     embedding: list[float],
 ) -> None:
-    """An agent's ``destructive`` request waits; a MEHO-SA-Operator's web click runs it."""
+    """An agent's ``destructive`` request waits; an Admin's web click runs it."""
     connector, request_id = await _agent_parks_destructive(embedding)
 
     approver = _operator(sub="op-sa").model_copy(
-        update={"self_approver": True, "web_session": True}
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "web_session": True}
     )
     async with get_sessionmaker()() as s:
         approved = await approve_request(s, request_id, operator=approver, params=None)

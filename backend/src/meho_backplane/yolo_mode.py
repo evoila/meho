@@ -4,8 +4,10 @@
 """Test mode (``YOLO_MODE``): one switch for a whole test install.
 
 When ``YOLO_MODE`` is on, one robot login, named by ``YOLO_MODE_ROBOT_SUB``,
-approves and rejects waiting requests in the web console without the
-approval sign-in. The robot login is a person-like Keycloak user that a
+approves and rejects waiting requests in the web console with its session.
+No fresh sign-in is asked from it at an approve, also not for its own
+change of rights, and the approval row marks its decisions. The robot
+login is a person-like Keycloak user that a
 robot uses in the console, by the robot's own rules. It keeps its role:
 it can do only what its role allows. Every other login keeps every
 sign-in rule.
@@ -153,6 +155,7 @@ async def _write_start_audit_row(settings: Settings, host: str) -> uuid.UUID:
                 operator_sub=TEST_MODE_SYSTEM_SUB,
                 tenant_id=None,
                 event_class=AuditEventClass.SECURITY_EVENT,
+                audit_query=False,
                 method="INTERNAL",
                 path=TEST_MODE_AUDIT_PATH,
                 status_code=200,

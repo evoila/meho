@@ -152,7 +152,7 @@ from meho_backplane.db.models import (
     GraphEdgeKind,
     GraphNode,
 )
-from meho_backplane.operations.deny_reasons import READ_SCOPE_DENIED
+from meho_backplane.operations.live_read_gate import LiveReadDeniedError
 from meho_backplane.targets.resolver import resolve_target
 from meho_backplane.topology.annotate import (
     AutoEdgeDeletionError,
@@ -185,7 +185,6 @@ from meho_backplane.topology.query import (
     released_edge_properties,
 )
 from meho_backplane.topology.refresh import RefreshResult, refresh_target_topology
-from meho_backplane.topology.refresh_read_scope import RefreshReadScopeDeniedError
 from meho_backplane.topology.resolvers import NodeNotFoundError, resolve_node
 from meho_backplane.topology.schemas import (
     TopologyDiffResult,
@@ -585,6 +584,7 @@ async def dependents(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_DEPENDENTS,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     try:
         nodes = await find_dependents(
@@ -633,6 +633,7 @@ async def dependencies(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_DEPENDENCIES,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     try:
         nodes = await find_dependencies(
@@ -689,6 +690,7 @@ async def path(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_PATH,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     try:
         return await find_path(
@@ -747,12 +749,17 @@ async def refresh(
     changes (both fields null).
 
     A service login with a read scope refreshes only targets inside that
-    scope. For any other target it gets 403 ``read_scope_denied``, and
-    MEHO does not call the connector.
+    scope. For any other target it gets 403 ``read_scope_denied``. An agent
+    needs a grant that lets it run ``topology.refresh`` on the target at
+    once; else it gets 403 ``agent_no_grant`` or ``agent_grant_denied``.
+    In a hosted agent run, the run's agent needs that grant. A revoked
+    agent login gets 403 ``policy_denied``. In each case MEHO does not
+    call the connector.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_REFRESH,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     target = await resolve_target(session, operator.tenant_id, target_name)
     try:
@@ -761,10 +768,10 @@ async def refresh(
         raise _no_matching_connector_http(target.product, exc) from exc
     except AmbiguousConnectorResolution as exc:
         raise _ambiguous_connector_http(target.product, exc) from exc
-    except RefreshReadScopeDeniedError as exc:
+    except LiveReadDeniedError as exc:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail={"error": READ_SCOPE_DENIED, "message": exc.reason},
+            detail={"error": exc.code, "message": exc.reason},
         ) from exc
     _log.info(
         "topology_refresh_route_completed",
@@ -995,6 +1002,7 @@ async def annotate_edge_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_ANNOTATE,
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     try:
         edge = await annotate_edge(
@@ -1066,6 +1074,7 @@ async def unannotate_edge_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_UNANNOTATE,
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     try:
         await unannotate_edge(session, operator, edge_id=edge_id)
@@ -1155,6 +1164,7 @@ async def delete_node_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_DELETE_NODE,
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     try:
         await delete_node(session, operator, node_id=node_id)
@@ -1240,6 +1250,7 @@ async def list_edges_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_LIST_EDGES,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
     try:
         edges = await list_edges(
@@ -1436,6 +1447,7 @@ async def bulk_import_edges_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_BULK_IMPORT,
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     if body.dry_run:
         # A dry run changes nothing, so the request needs no audit row (#3757).
@@ -1641,6 +1653,7 @@ async def timeline_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_TIMELINE,
         audit_op_class="audit_query",
+        row_is_audit_query=True,
     )
     target_id: uuid.UUID | None = None
     if target is not None:
@@ -1802,6 +1815,7 @@ async def history_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_HISTORY,
         audit_op_class="audit_query",
+        row_is_audit_query=True,
     )
     try:
         result = await query_history(
@@ -1910,6 +1924,7 @@ async def diff_route(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_OP_DIFF,
         audit_op_class="audit_query",
+        row_is_audit_query=True,
     )
     try:
         result = await query_diff(

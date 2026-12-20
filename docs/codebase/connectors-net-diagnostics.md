@@ -144,12 +144,11 @@ if an operator needs one (#1177: one closed-set config, no DSL).
 #### Per-tenant bound — `MEHO_NETDIAG_PROBE_ALLOWLIST_TENANTS` (#3498)
 
 Every `net.*` op is **targetless** (the destination is a param,
-`target=None`) and `safety_level="safe"` + `requires_approval=False`, so
-for an **agent** principal it auto-executes with no grant while
-`AGENT_GRANT_REQUIRED` is `off` (the default) or `observe`. With `on`, an
-agent needs a grant whose `target_scope` is `*` or empty (a grant for
-named targets never matches a call with no target); with no such grant the call is
-refused (`agent_no_grant`). When it runs, it **bypasses
+`target=None`) and `safety_level="safe"` + `requires_approval=False`. An
+**agent** principal needs a grant whose `target_scope` is `*` or empty (a
+grant for named targets never matches a call with no target); with no such
+grant the call is refused (`agent_no_grant`). With such a grant it
+auto-executes. When it runs, it **bypasses
 the per-target tenant boundary entirely** — it is the one op family that
 can reach an address no target in the caller's tenant resolves to. The
 instance-wide `MEHO_NETDIAG_PROBE_ALLOWLIST` is a **single** knob: on a
@@ -339,7 +338,13 @@ reachability/identity surface — `status`, response `headers`, the
 `redirect_chain`, a `tls` summary, `timing_ms`, `final_url`, and the
 body's `body_size` / `body_sha256` — but **never the response body**. It
 is a reachability/identity probe, not a fetch/exfil path (the anti-exfil
-floor). Lives in `connectors/net/http_probe.py` with its own registrar
+floor). The body is read under the same response-body cap as every
+connector call (`MEHO_CONNECTOR_MAX_RESPONSE_BYTES`, 100 MiB by default):
+the bytes on the wire and the decoded bytes each stay under it, and an
+answer that names more than one content coding is refused before its body
+is read. Then the result has `reason="body_too_large"`, `reachable=true`,
+the status and headers, and `body_size` / `body_sha256` null — never a
+size or hash of a part of the body. Lives in `connectors/net/http_probe.py` with its own registrar
 (`register_net_http_probe_operations`), queued alongside
 `net.tcp_check`'s registrar in the package `__init__`.
 

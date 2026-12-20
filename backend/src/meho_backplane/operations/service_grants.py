@@ -15,12 +15,14 @@ table:
   (:mod:`meho_backplane.api.v1.service_grants`) dispatches through. Create
   IS the review (``reason`` required, deny-by-default absent a match, no
   wildcards, delete-shaped ops refused), list, and revoke (soft-delete).
-  Every read flags **orphaned** grants (#3430): a concrete ``target_id``
-  that no longer points at a live target (:func:`classify_orphaned_grants`).
+  A create request names an explicit list of targets and stores one grant
+  per target; no wildcard and no pattern names a target. Every read flags
+  **orphaned** grants (#3430): a ``target_id`` that no longer points at a
+  live target (:func:`classify_orphaned_grants`).
 
 * **Enforcement** — :func:`consult_and_record_grant`, called by the
-  non-agent policy gate
-  (:func:`meho_backplane.operations._validate._non_agent_verdict`) for a
+  policy gate's decision
+  (:func:`meho_backplane.operations.decide_call.decide_call`) for a
   **service** principal whose op would otherwise park. It looks up a live
   matching grant and, when one exists, records the use in the **approvals
   audit ledger** ("auto-granted by standing grant ``<id>``") with the same
@@ -41,38 +43,21 @@ A grant is the *floor* of what runs unattended, never a bypass of a
 modeled destructive gate, so :meth:`ServicePrincipalGrantService.create`
 refuses delete-shaped ops. Three signs on the op id or its stored row:
 
-* a configured pattern (``Settings.service_grant_delete_shaped_patterns``
-  — at minimum ``DELETE:*`` raw ops plus ``*.delete`` / ``*.destroy`` /
+* a name pattern of the built-in list
+  (:data:`~meho_backplane.delete_names.STANDING_GRANT_DELETE_PATTERNS`:
+  ``DELETE:*`` raw ops plus ``*.delete`` / ``*.destroy`` /
   ``*.remove`` / ``*.purge`` typed ops);
 * a vendor action name that means delete (``Destroy``, ``Delete``,
   ``Remove``, ``Unregister`` — the word list the ingest parser uses, in
   :mod:`meho_backplane.delete_names`). VI-JSON exposes a VM destroy as
   ``POST:/VirtualMachine/{moId}/Destroy_Task``, so neither the HTTP method
-  nor a pattern sees it. This sign does not depend on the pattern setting
-  (#4632);
+  nor a pattern sees it (#4632);
 * best-effort when a descriptor resolves, the ``destructive`` safety tier,
   ``method='DELETE'`` or a ``destructive`` tag.
 
 The action-name sign and the descriptor signs are checked again when a
 grant is consulted at dispatch (:func:`consult_and_record_grant`), so a
 grant row that already exists for such an op never lets it run.
-
-Sandbox mode (#4622)
---------------------
-
-On an instance in sandbox mode (:mod:`meho_backplane.sandbox_mode`,
-``docs/decisions/sandbox-mode.md``) a tenant admin may create a **delete
-grant**: a standing grant for an operation with a delete sign, or for a
-delete step of a multi-step operation. Such a grant is stored in its own
-table (:class:`~meho_backplane.db.models.SandboxDeleteGrant`), which an
-older build and an instance with the mode off never read. It is made in
-the web console (``from_console``), or, with the boot setting
-``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` on (#5251), through REST by a
-tenant admin. It expires within
-:data:`~meho_backplane.sandbox_mode.SANDBOX_DELETE_GRANT_MAX_DAYS` days.
-At dispatch, a ``destructive`` call under a delete grant still needs its
-preview hash and a valid blast radius; both are checked before the
-grant-use row is written, and the row stores them.
 """
 
 from __future__ import annotations
@@ -80,11 +65,10 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Sequence
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from decimal import Decimal
 from fnmatch import fnmatchcase
-from glob import escape as glob_escape
-from typing import Any, Final, Literal, cast
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
 from sqlalchemy import func, or_, select, update
@@ -100,34 +84,36 @@ from meho_backplane.db.models import (
     AuditEventClass,
     AuditLog,
     EndpointDescriptor,
-    SandboxDeleteGrant,
     ServicePrincipalGrant,
     Target,
 )
-from meho_backplane.delete_names import destructive_action_name_in_op_id
+from meho_backplane.delete_names import (
+    STANDING_GRANT_DELETE_PATTERNS,
+    destructive_action_name_in_op_id,
+)
 from meho_backplane.op_classes import (
     CREDENTIAL_OP_CLASSES,
     is_credential_capable,
     needs_per_call_approval,
-    params_make_credential_call,
-    sandbox_delete_grant_allowed,
 )
 from meho_backplane.operations._target_connector_limit import target_picks_other_connector
+from meho_backplane.operations.attribute_rules import leaves_out_a_fact
 from meho_backplane.operations.caller_address import has_caller_address
+from meho_backplane.operations.card_reads import card_reads_open, remembered
 from meho_backplane.operations.credential_read import has_credential_read_floor
 from meho_backplane.operations.role_floors import role_floor_denial
 from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate, ServiceGrantRead
+from meho_backplane.policy.approve_rule import may_approve, roles_in_words, roles_that_may_approve
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB, WHAT_IF_SUB_REFUSAL
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.sandbox_mode import SANDBOX_DELETE_GRANT_MAX_DAYS, sandbox_mode_active
+
+if TYPE_CHECKING:
+    from meho_backplane.policy.approvals_part import Role
 
 __all__ = [
     "CREDENTIAL_CARD_LINE",
     "CREDENTIAL_CLASSES",
     "CREDENTIAL_USE_CARD_LINE",
-    "DeleteGrantConsoleOnlyError",
-    "DeleteGrantNeedsTenantAdminError",
-    "GrantModel",
+    "GrantApproveRuleError",
     "GrantValidationError",
     "ServicePrincipalGrantService",
     "always_wait_grant_reason",
@@ -135,6 +121,7 @@ __all__ = [
     "classify_orphaned_grants",
     "consult_and_record_grant",
     "count_live_grants_for_principal",
+    "cover_refusal_by_level",
     "credential_call_waits",
     "credential_grant_reason",
     "credential_refusal",
@@ -149,11 +136,6 @@ __all__ = [
     "only_uses_credential",
     "per_call_approval_grant_reason",
 ]
-
-#: Either standing-grant table. The lookup, list and revoke code takes one.
-GrantModel = type[ServicePrincipalGrant] | type[SandboxDeleteGrant]
-#: A row of either table.
-GrantRow = ServicePrincipalGrant | SandboxDeleteGrant
 
 _log = structlog.get_logger(__name__)
 
@@ -196,33 +178,18 @@ class GrantRoleFloorError(GrantValidationError):
     """
 
 
-class DeleteGrantConsoleOnlyError(Exception):
-    """A delete grant was requested from outside the web console (#4622).
+class GrantApproveRuleError(GrantValidationError):
+    """The person who makes the grant may not approve the calls it covers.
 
-    Raised by :meth:`ServicePrincipalGrantService.create` in sandbox mode
-    when the op has a delete sign, the call did not come from the console
-    route, and ``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` is off (#5251). The
-    REST route maps this to HTTP 403 ``delete_grant_console_only``.
+    A standing grant approves the service principal's calls ahead of time,
+    so its maker must be a person the one approve rule
+    (:func:`~meho_backplane.policy.approve_rule.may_approve`) lets approve
+    such a call: the same role table and the same stricter entries of the
+    stored policy files (``approvals.levels``, ``approvals.operations``).
+    The REST route maps this to HTTP 403 ``approval_group_required``. It
+    subclasses :class:`GrantValidationError`, so a caller that catches that
+    one still refuses the grant.
     """
-
-    def __init__(self, message: str) -> None:
-        self.message = message
-        super().__init__(message)
-
-
-class DeleteGrantNeedsTenantAdminError(Exception):
-    """A delete grant was requested through REST by a caller who is no tenant admin (#5251).
-
-    Raised by :meth:`ServicePrincipalGrantService.create` in sandbox mode
-    with ``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` on, when the op has a
-    delete sign and the caller has only the ``operator`` role. The REST
-    route maps this to HTTP 403 ``grants_require_tenant_admin``, the
-    console's answer.
-    """
-
-    def __init__(self, message: str) -> None:
-        self.message = message
-        super().__init__(message)
 
 
 # ---------------------------------------------------------------------------
@@ -303,23 +270,6 @@ def _validate_expires_at(expires_at: datetime | None) -> None:
         )
 
 
-def _validate_delete_grant_expires_at(expires_at: datetime | None) -> None:
-    """A delete grant must expire, within the sandbox limit (#4622)."""
-    if expires_at is None:
-        raise GrantValidationError(
-            "a delete grant needs an expiry: set expires_at to a time within "
-            f"{SANDBOX_DELETE_GRANT_MAX_DAYS} days. MEHO never renews a delete "
-            "grant by itself; a person reviews and renews it."
-        )
-    latest = datetime.now(UTC) + timedelta(days=SANDBOX_DELETE_GRANT_MAX_DAYS)
-    if expires_at > latest:
-        raise GrantValidationError(
-            f"a delete grant must expire within {SANDBOX_DELETE_GRANT_MAX_DAYS} days "
-            f"(expires_at {expires_at.isoformat()} is later than "
-            f"{latest.isoformat()})"
-        )
-
-
 def delete_grant_reason(
     op_id: str,
     patterns: tuple[str, ...],
@@ -327,12 +277,10 @@ def delete_grant_reason(
 ) -> str | None:
     """Return why *op_id* (and its row, when known) carries a delete sign.
 
-    One rule for every reader: a configured name pattern, a vendor delete
+    One rule for every reader: a name pattern of *patterns*, a vendor delete
     action name (#4632), and, when a descriptor is given, the ``destructive``
-    safety level, the HTTP verb ``DELETE``, the ``destructive`` tag or, with
-    the switch ``CUSTOM_POLICY`` on, ``hard_to_undo``. ``None`` when the
-    op has no delete sign. In sandbox mode (#4622) an op with a delete sign
-    needs a delete grant; elsewhere it can never be granted.
+    safety level or the HTTP verb ``DELETE``.
+    ``None`` when the op has no delete sign.
     """
     reason = delete_shaped_refusal_reason(op_id, patterns)
     if reason is None and descriptor is not None:
@@ -347,9 +295,13 @@ CREDENTIAL_CLASSES: Final[frozenset[str]] = CREDENTIAL_OP_CLASSES
 def credential_grant_reason(op_id: str, stored_op_class: str | None = None) -> str | None:
     """Return why no grant and no run approval covers *op_id*, or ``None`` when one can.
 
-    An operation that reads, writes, makes or uses a credential (the classes
-    in :data:`CREDENTIAL_CLASSES`) waits for a person on each call. No standing
-    grant, no agent grant and no run approval covers it. The class comes
+    For an operation that leaves out a fact, a call that reads, writes, makes
+    or uses a credential (the classes in :data:`CREDENTIAL_CLASSES`) waits
+    for a person on each call: no standing grant, no agent grant and no run
+    approval covers it (:func:`never_covered_reason`). Grant create and run
+    approval create use this reason for such an operation, and for an
+    operation with no stored row. An operation that declares all nine facts
+    is covered by its level (:func:`consult_and_record_grant`). The class comes
     from *stored_op_class* (the class a connector's safety floor stored on
     the row of an ingested operation) and from the op id
     (:func:`resolve_op_class`). A step of a multi-step operation has only
@@ -393,7 +345,11 @@ def credential_refusal(op_id: str, stored_op_class: str | None = None) -> str | 
 
 
 def credential_call_waits(op_id: str, stored_op_class: str | None = None) -> bool:
-    """Return whether a call of *op_id* waits for a person because of its credential class.
+    """Return whether the credential class of *op_id* asks for a person's approval of a call.
+
+    For an operation that declares all nine facts, the gate decides by the
+    level in force, and a standing grant or a run approval can cover a
+    ``dangerous`` call (:func:`consult_and_record_grant`).
 
     True for every ``credential_mint``, ``credential_write`` and
     ``credential_use`` operation.
@@ -478,9 +434,11 @@ def caller_address_grant_reason(descriptor: EndpointDescriptor | None) -> str | 
 
     An operation with a parameter marked ``x-meho-caller-address: true``
     connects to an address the caller gives. A grant covers an operation,
-    a connector and a target, never the address in the call. So a person
-    approves each call of such an operation: grant create refuses it, and
-    :func:`consult_and_record_grant` never lets a grant row clear it.
+    a connector and a target, never the address in the call. So for an
+    operation that leaves out a fact a person approves each call: grant
+    create refuses it, and :func:`consult_and_record_grant` never lets a
+    grant row clear it. An operation that declares all nine facts is
+    covered by its level: up to ``dangerous``.
     """
     if descriptor is None or not has_caller_address(descriptor.parameter_schema):
         return None
@@ -493,7 +451,7 @@ def caller_address_grant_reason(descriptor: EndpointDescriptor | None) -> str | 
 def always_wait_grant_reason(descriptor: EndpointDescriptor | None) -> str | None:
     """Return why a grant cannot cover *descriptor*, or ``None`` when it can.
 
-    A classification entry can make an operation always wait
+    A call can carry the "always wait" mark
     (:attr:`~meho_backplane.db.models.EndpointDescriptor.policy_always_wait`,
     set when the row is looked up). Then a person approves each call:
     grant create refuses it, and :func:`consult_and_record_grant` never
@@ -517,19 +475,18 @@ NeverCoveredKind = Literal[
 def never_covered_reason(descriptor: EndpointDescriptor) -> tuple[NeverCoveredKind, str] | None:
     """Return why no standing grant and no run approval covers *descriptor*.
 
+    MEHO asks it only for an operation that leaves out a fact
+    (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`).
     One rule for both call-time checks: :func:`consult_and_record_grant` and
     the run approval gate
     (:func:`meho_backplane.operations.run_approval_gate.consult_and_record_run_approval`).
     The answer is the first of: a call that reads, writes or makes a
     credential (:func:`credential_grant_reason`, by stored class or op id),
     per-call approval, a caller-address field, always wait, and a delete
-    sign. ``None`` when none holds. In sandbox mode a delete grant can still
-    cover a ``delete_shaped`` op; nothing covers the other kinds.
+    sign. ``None`` when none holds.
     """
-    from meho_backplane.settings import get_settings
-
     op_id = descriptor.op_id
-    patterns = get_settings().service_grant_delete_shaped_patterns
+    patterns = STANDING_GRANT_DELETE_PATTERNS
     checks: tuple[tuple[NeverCoveredKind, str | None], ...] = (
         ("credential", descriptor_credential_reason(descriptor)),
         ("per_call_approval", per_call_approval_grant_reason(op_id, descriptor)),
@@ -543,50 +500,10 @@ def never_covered_reason(descriptor: EndpointDescriptor) -> tuple[NeverCoveredKi
     return None
 
 
-def _sandbox_delete_exception(
-    op_id: str,
-    stored_op_class: str | None,
-    descriptor: EndpointDescriptor | None,
-    params: dict[str, Any] | None = None,
-) -> bool:
-    """True when a sandbox delete grant may cover *op_id*, although it always waits.
-
-    All of these must hold: the instance is in sandbox mode; the connector
-    marked the op with
-    :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`; the op
-    has no credential class; the params (when known) do not make the call a
-    credential call; no other rule of :func:`never_covered_reason`
-    holds; and the op has a delete sign other than ``hard_to_undo``: a
-    configured name pattern, a vendor delete action name, the
-    ``destructive`` level, the HTTP verb ``DELETE`` or the ``destructive``
-    tag. ``hard_to_undo`` never opens the exception, with the switch
-    ``CUSTOM_POLICY`` on or off. Only a delete grant may then cover the
-    call: no standing grant, no agent grant and no run approval does.
-    """
-    from meho_backplane.settings import get_settings
-
-    if not sandbox_mode_active() or not sandbox_delete_grant_allowed(op_id):
-        return False
-    if resolve_op_class(op_id, stored_op_class) in CREDENTIAL_CLASSES:
-        return False
-    if params is not None and params_make_credential_call(op_id, params):
-        return False
-    if (
-        per_call_approval_grant_reason(op_id, descriptor)
-        or caller_address_grant_reason(descriptor)
-        or always_wait_grant_reason(descriptor)
-    ):
-        return False
-    patterns = get_settings().service_grant_delete_shaped_patterns
-    if delete_shaped_refusal_reason(op_id, patterns) is not None:
-        return True
-    return descriptor is not None and _delete_reason_by_descriptor_fields(descriptor) is not None
-
-
 def delete_shaped_refusal_reason(op_id: str, patterns: tuple[str, ...]) -> str | None:
     """Return why *op_id* is delete-shaped by its id alone, or ``None`` (#3349).
 
-    Two signs need no stored row: a configured pattern and a vendor action
+    Two signs need no stored row: a name pattern and a vendor action
     name that means delete (#4632). The governed-subop discovery surface
     (:func:`meho_backplane.operations.governed_subops.classify_subop_grantability`)
     flags a child op un-grantable through this single-sourced rule — the same
@@ -606,8 +523,7 @@ def _delete_shaped_reason_by_action_name(op_id: str) -> str | None:
     ``POST:/VirtualMachine/{moId}/Destroy_Task`` is a delete even though its
     method is ``POST`` and no pattern names it. The rule and the word list
     are the ingest parser's (:mod:`meho_backplane.delete_names`), so the
-    grant checks and the parser cannot drift. Independent of
-    ``Settings.service_grant_delete_shaped_patterns``.
+    grant checks and the parser cannot drift.
     """
     action_name = destructive_action_name_in_op_id(op_id)
     if action_name is None:
@@ -620,7 +536,7 @@ def _delete_shaped_reason_by_action_name(op_id: str) -> str | None:
 
 
 def _delete_shaped_reason_by_pattern(op_id: str, patterns: tuple[str, ...]) -> str | None:
-    """Return a refusal reason if *op_id* matches a configured delete-shaped glob.
+    """Return a refusal reason if *op_id* matches a delete-shaped glob of *patterns*.
 
     Case-sensitive ``fnmatchcase`` over the exact op id — raw HTTP ops are
     upper-cased (``DELETE:/path``) and typed ops are dotted lower-case
@@ -644,44 +560,8 @@ def _delete_shaped_reason_by_descriptor(descriptor: EndpointDescriptor) -> str |
     Best-effort second check (only when a descriptor resolves): the
     ``destructive`` safety tier (#3183) on the row or in the code
     (``code_safety_level``, so a lowered level is still a delete), the HTTP
-    ``DELETE`` verb, or a hand-authored ``destructive`` tag on a typed op. The three inputs
-    single-source the delete-shaped classification — ``DELETE:`` verbs and
-    ``destructive``-tagged typed ops are the shapes an operator resolves
-    into the ``destructive`` tier, so once the tier is set it is itself the
-    authoritative signal.
-
-    With the switch ``CUSTOM_POLICY`` on, a fourth sign counts: the
-    operation's own definition says a call is hard to undo
-    (:attr:`~meho_backplane.db.models.EndpointDescriptor.hard_to_undo`).
-    With the switch off, the field changes no answer.
-
-    With the switch on, the row of one call can also carry the sign of the
-    call itself: its params delete something
-    (:attr:`~meho_backplane.db.models.EndpointDescriptor.delete_call_reason`,
-    set by
-    :func:`~meho_backplane.operations.wait_when_set.raise_descriptor_for_params`).
-    """
-    reason = _delete_reason_by_descriptor_fields(descriptor)
-    if reason is None:
-        reason = _hard_to_undo_reason(descriptor)
-    if reason is None:
-        reason = _delete_call_reason(descriptor)
-    return reason
-
-
-def _delete_call_reason(descriptor: EndpointDescriptor) -> str | None:
-    """Return a refusal reason when the params of this call delete something."""
-    sentence = getattr(descriptor, "delete_call_reason", None)
-    if sentence is None:
-        return None
-    return (
-        f"this call of op {descriptor.op_id!r} deletes something ({sentence}); "
-        "a standing grant and a run approval never cover such a call, a person approves it"
-    )
-
-
-def _delete_reason_by_descriptor_fields(descriptor: EndpointDescriptor) -> str | None:
-    """Return a refusal reason for the level, the HTTP verb or the tag, without ``hard_to_undo``.
+    ``DELETE`` verb. The free-form ``tags`` of an op are for grouping and
+    display only: no tag counts here.
 
     The level counts on the row and in the code: an admin's edit that lowers
     the row's level keeps the delete sign of a ``destructive`` operation.
@@ -698,26 +578,178 @@ def _delete_reason_by_descriptor_fields(descriptor: EndpointDescriptor) -> str |
             f"op {descriptor.op_id!r} is a DELETE operation; delete-shaped "
             "operations are never grantable"
         )
-    tags = descriptor.tags or []
-    if "destructive" in tags:
+    return None
+
+
+def _check_creator_role(payload: ServiceGrantCreate, creator_role: TenantRole) -> None:
+    """Refuse a grant whose maker lacks the role the operation needs."""
+    floor_denial = role_floor_denial(payload.op_id, creator_role)
+    if floor_denial is not None:
+        raise GrantRoleFloorError(
+            f"a standing grant for {payload.op_id!r} lets the service principal run it "
+            f"with no approval, so the person who makes it needs the op's role: "
+            f"{floor_denial}"
+        )
+
+
+def _target_list(payload: ServiceGrantCreate) -> list[uuid.UUID | None]:
+    """The targets of the grants *payload* makes: ``[None]`` for an op that has no target."""
+    return list(payload.target_ids) or [None]
+
+
+async def _named_target(tenant_id: uuid.UUID, target_id: uuid.UUID | None) -> Any:
+    """The live target a grant names, or ``None`` for a grant that names none.
+
+    Raises :class:`GrantValidationError` when *tenant_id* has no live
+    target with that id.
+    """
+    if target_id is None:
+        return None
+    from meho_backplane.targets.resolver import resolve_target_by_id
+
+    async with get_sessionmaker()() as session:
+        target = await resolve_target_by_id(session, tenant_id, target_id)
+    if target is None:
+        raise GrantValidationError(
+            f"target {target_id} was not found in this tenant, so a grant cannot name it"
+        )
+    return target
+
+
+def _marked_refusal(op_id: str, descriptor: EndpointDescriptor) -> str | None:
+    """Why a mark of its connector keeps every cover from *op_id*, or ``None``."""
+    per_call_reason = per_call_approval_grant_reason(op_id, descriptor)
+    if per_call_reason is not None:
+        return per_call_reason
+    if is_credential_capable(op_id):
+        return credential_refusal(op_id) or ""
+    return None
+
+
+def _level_refusal(op_id: str, level: Any, target: Any, cover: str) -> str | None:
+    """Why the level in force *level* keeps a *cover* from *op_id* on *target*, or ``None``."""
+    if level.level == "destructive":
+        where = " on this target" if target is not None else ""
         return (
-            f"op {descriptor.op_id!r} carries the 'destructive' tag; "
-            "delete-shaped operations are never grantable"
+            f"op {op_id!r} is destructive{where} ({', '.join(level.reasons)}); a "
+            f"destructive call always waits for a person, so no {cover} covers it"
+        )
+    if level.always_waits:
+        return (
+            f"every call of op {op_id!r} waits for a person "
+            f"({', '.join(level.reasons)}), so no {cover} covers it"
         )
     return None
 
 
-def _hard_to_undo_reason(descriptor: EndpointDescriptor) -> str | None:
-    """Return a refusal reason when the switch is on and the op is hard to undo."""
-    from meho_backplane.settings import get_settings
+async def cover_refusal_by_level(
+    tenant_id: uuid.UUID,
+    op_id: str,
+    descriptor: EndpointDescriptor,
+    target: Any = None,
+    *,
+    cover: str = "standing grant",
+) -> str | None:
+    """Why no *cover* can cover a call of *op_id*, or ``None``; for a fully declared operation.
 
-    kind = getattr(descriptor, "hard_to_undo", None)
-    if kind is None or not custom_policy_on(get_settings()):
-        return None
-    return (
-        f"op {descriptor.op_id!r} is hard to undo (hard_to_undo={kind!r}); "
-        "it counts as a delete, so no standing grant and no run approval covers it"
+    The one check for making a standing grant and for asking for a run
+    approval. A cover is refused when the level in force is
+    ``destructive``, when every call of the operation waits for a person
+    (:attr:`~meho_backplane.policy.level.LevelInForce.always_waits`), and
+    when its connector marked it "a person approves each call"
+    (:func:`per_call_approval_grant_reason`) or as credential capable. A
+    ``dangerous`` operation, also one with a credential or an address the
+    caller gives, may get a cover. *target* is the one target the cover
+    names, so its high-risk mark counts.
+    """
+    from meho_backplane.operations.call_level import call_level
+
+    marked = _marked_refusal(op_id, descriptor)
+    if marked is not None:
+        return marked
+    level = await call_level(tenant_id, descriptor, target)
+    return _level_refusal(op_id, level, target, cover)
+
+
+#: The levels a standing grant can cover: a ``destructive`` call always waits.
+_COVERABLE_LEVELS: Final[tuple[str, ...]] = ("safe", "caution", "dangerous")
+
+
+async def _check_approve_rule(
+    tenant_id: uuid.UUID, payload: ServiceGrantCreate, levels: tuple[str, ...], creator: Role
+) -> None:
+    """Refuse a grant whose maker may not approve the calls it covers.
+
+    The one approve rule decides, as for a person who approves a waiting
+    call: the maker's role (*creator*), each level in *levels* a call the
+    grant covers may have, and the stricter entries of the stored policy
+    files of the install and the tenant. *levels* is the level in force of a
+    call of the operation on the grant's one target (or on no target); for
+    an operation MEHO cannot find yet it is every level a grant can cover,
+    since a stricter entry may name any of them. The maker must be allowed
+    for every level. The relation is ``own_agent``: the maker becomes one of
+    the people behind the service login's calls the grant covers. A refusal
+    puts its rule on the audit row of the attempt (``approval_rule``).
+    """
+    from meho_backplane.operations.approval_queue import load_approve_policy
+
+    stricter = (await load_approve_policy(tenant_id)).stricter(payload.op_id)
+    refused: list[tuple[tuple[Role, ...], str, str]] = []
+    for level in levels:
+        answer = may_approve(creator, level, relation="own_agent", stricter=stricter)
+        if not answer.yes:
+            who = roles_that_may_approve(level, relation="own_agent", stricter=stricter)
+            refused.append((who, level, answer.rule))
+    if not refused:
+        return
+    # The strictest level is the one the fewest roles may approve.
+    who, level, rule = min(refused, key=lambda entry: len(entry[0]))
+    structlog.contextvars.bind_contextvars(audit_approval_rule=rule)
+    what = f"approves its {level} calls ahead of time, so only a person who may approve them"
+    if len(levels) > 1:
+        what = (
+            "approves its calls ahead of time. MEHO cannot find the operation yet, so its "
+            f"calls may be {', '.join(levels[:-1])} or {levels[-1]}, and only a person who may "
+            "approve each of them"
+        )
+    why = ""
+    if stricter.not_readable_in:
+        why = f" The stored policy of {stricter.not_readable_in} cannot be read."
+    raise GrantApproveRuleError(
+        f"a standing grant for {payload.op_id!r} {what} may make it: "
+        f"{roles_in_words(who)} (rule {rule}).{why}"
     )
+
+
+async def _review_by_level(
+    tenant_id: uuid.UUID,
+    payload: ServiceGrantCreate,
+    descriptor: EndpointDescriptor,
+    creator_role: TenantRole,
+    creator: Role,
+    target_id: uuid.UUID | None,
+) -> None:
+    """The create check of one target for an operation that declares all nine facts.
+
+    Refused when the maker lacks the operation's role, when no grant can
+    cover a call of the operation (:func:`cover_refusal_by_level`), and
+    when the maker may not approve such a call (:func:`_check_approve_rule`).
+    The grant's target *target_id* is checked by itself, so its high-risk
+    mark counts; a target the maker's tenant does not have is refused.
+    """
+    from meho_backplane.operations.call_level import call_level
+
+    marked = _marked_refusal(payload.op_id, descriptor)
+    if marked is not None:
+        raise GrantValidationError(marked)
+    _check_creator_role(payload, creator_role)
+    _validate_expires_at(payload.expires_at)
+    target = await _named_target(tenant_id, target_id)
+    level = await call_level(tenant_id, descriptor, target)
+    refusal = _level_refusal(payload.op_id, level, target, "standing grant")
+    if refusal is not None:
+        raise GrantValidationError(refusal)
+    await _check_approve_rule(tenant_id, payload, (level.level,), creator)
 
 
 async def _resolve_descriptor_for_classification(
@@ -749,25 +781,38 @@ async def _resolve_descriptor_for_classification(
 # ---------------------------------------------------------------------------
 
 
-def _orphan_remediation(target_id: uuid.UUID, old_name: str | None) -> str:
-    """Plain-language fix for a grant whose concrete target is gone.
-
-    ``target_name_pattern`` is an ``fnmatchcase`` glob, and target names may
-    hold ``*``, ``?`` or ``[``. The suggested pattern escapes them so it
-    matches the old name literally, not a different target.
-    """
-    example = (
-        f"target_name_pattern={glob_escape(old_name)!r}"
-        if old_name
-        else "target_name_pattern or target_product"
-    )
+def _orphan_remediation(target_id: uuid.UUID) -> str:
+    """Plain-language fix for a grant whose target is gone."""
     return (
         f"Target {target_id} no longer exists: it was deleted, or registered "
-        "again under a new id. This grant can never match, so the op waits for "
-        "approval. To fix it, create a new grant with a target selector (for "
-        f"example {example}), which matches by name or product and survives a "
-        "new registration. Then revoke this grant."
+        "again under a new id. This grant covers nothing, so the op waits for "
+        "approval. To fix it, make a new grant that names the target's new id. "
+        "Then revoke this grant."
     )
+
+
+_SELECTOR_REMEDIATION: Final[str] = (
+    "This grant names its targets by a product or a name pattern. MEHO no longer "
+    "reads these, so the grant covers nothing and the op waits for approval. To fix "
+    "it, make a grant that names each target by its id. Then revoke this grant."
+)
+
+
+def _grant_read(row: ServicePrincipalGrant) -> ServiceGrantRead:
+    """The read shape of *row*; a live row with a target selector reads as orphaned.
+
+    MEHO writes no target selector and matches no call with one
+    (:func:`find_live_grant`); migration ``0214`` ended every live one. A
+    row an older build writes after it still shows that it covers nothing.
+    """
+    entry = ServiceGrantRead.model_validate(row)
+    if row.revoked_at is None and (
+        row.target_product is not None or row.target_name_pattern is not None
+    ):
+        entry = entry.model_copy(
+            update={"orphaned": True, "orphan_remediation": _SELECTOR_REMEDIATION}
+        )
+    return entry
 
 
 async def classify_orphaned_grants(
@@ -785,10 +830,8 @@ async def classify_orphaned_grants(
     exactly).
 
     This is a read-time check only. It never revokes or changes a grant;
-    cleanup stays an operator decision. Selector and targetless grants are
-    never orphaned (they do not point at one target id). One query finds the
-    live targets; a second, only when something is orphaned, reads the old
-    target names (soft-deleted rows keep them) for the remediation hint.
+    cleanup stays an operator decision. A grant with no target is never
+    orphaned. One query finds the live targets.
     """
     candidate_ids = {
         entry.target_id
@@ -815,49 +858,17 @@ async def classify_orphaned_grants(
     if not missing_ids:
         return list(entries)
 
-    old_names: dict[uuid.UUID, str] = {
-        row.id: row.name
-        for row in (
-            await session.execute(
-                select(Target.id, Target.name).where(
-                    Target.tenant_id == tenant_id,
-                    Target.id.in_(missing_ids),
-                )
-            )
-        ).all()
-    }
     classified: list[ServiceGrantRead] = []
     for entry in entries:
         if entry.target_id in missing_ids and entry.revoked_at is None:
             entry = entry.model_copy(
                 update={
                     "orphaned": True,
-                    "orphan_remediation": _orphan_remediation(
-                        entry.target_id, old_names.get(entry.target_id)
-                    ),
+                    "orphan_remediation": _orphan_remediation(entry.target_id),
                 }
             )
         classified.append(entry)
     return classified
-
-
-def _grant_models() -> tuple[GrantModel, ...]:
-    """The grant tables this instance reads: the delete-grant table only in sandbox mode.
-
-    With the mode off the delete-grant table is never queried, so this
-    build behaves like an older build that does not know it (#4622).
-    """
-    if sandbox_mode_active():
-        return (ServicePrincipalGrant, SandboxDeleteGrant)
-    return (ServicePrincipalGrant,)
-
-
-def _read_entry(row: ServicePrincipalGrant | SandboxDeleteGrant) -> ServiceGrantRead:
-    """Build the read shape and mark which table the row came from."""
-    entry = ServiceGrantRead.model_validate(row)
-    if isinstance(row, SandboxDeleteGrant):
-        entry = entry.model_copy(update={"delete_grant": True})
-    return entry
 
 
 # ---------------------------------------------------------------------------
@@ -885,57 +896,57 @@ class ServicePrincipalGrantService:
         *,
         from_console: bool = False,
         creator_role: TenantRole = TenantRole.OPERATOR,
-    ) -> ServiceGrantRead:
-        """Create one standing grant row after the full create-time review.
+        creator_platform_admin: bool = False,
+    ) -> list[ServiceGrantRead]:
+        """Create one standing grant per named target after the full create-time review.
+
+        Each target in ``payload.target_ids`` is reviewed by itself; an
+        empty list makes one grant with no target. All rows are written in
+        one transaction: when one target is refused, or already has an
+        active grant with the same key, no grant is made.
 
         Refuses wildcards, delete-shaped ops, ops that connect to an address
         the caller gives, and past/naive expiries;
         raises :exc:`GrantValidationError` (→ 422) on any of those or on a
-        duplicate active grant for the same fully-scoped key (a duplicate
-        target selector included, #3349).
-
-        In sandbox mode (#4622) an op with a delete sign becomes a **delete
-        grant** instead of a refusal: it is stored in
-        :class:`~meho_backplane.db.models.SandboxDeleteGrant`, it must come
-        from the web console (``from_console`` is set only by the console
-        route, in server code; no request field, header or token claim can
-        set it; otherwise :exc:`DeleteGrantConsoleOnlyError`), and it must
-        expire within :data:`~meho_backplane.sandbox_mode.SANDBOX_DELETE_GRANT_MAX_DAYS`
-        days. With ``MEHO_SANDBOX_DELETE_GRANTS_FROM_API`` on (#5251) a
-        caller outside the console may create one too, but only when
-        ``creator_role`` is ``tenant_admin`` (otherwise
-        :exc:`DeleteGrantNeedsTenantAdminError`). Ordinary grants keep
-        today's rules in every mode.
+        duplicate active grant for the same fully-scoped key.
 
         ``creator_role`` is the role of the person who makes the grant. An
         op with a role floor needs at least that role
         (:exc:`GrantRoleFloorError`). The default is the lowest role that
         makes grants, so a caller that does not pass it is held to the floor.
+        ``creator_platform_admin`` says the maker is a platform admin. The
+        maker must also be a person the one approve rule lets approve the
+        calls the grant covers (:exc:`GrantApproveRuleError`).
         """
-        model = await self._review(
-            tenant_id, payload, from_console=from_console, creator_role=creator_role
+        await self._review(
+            tenant_id,
+            payload,
+            from_console=from_console,
+            creator_role=creator_role,
+            creator_platform_admin=creator_platform_admin,
         )
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
-            entry = await self._insert(session, tenant_id, created_by_sub, payload, model)
+            entries = [
+                await self._insert(session, tenant_id, created_by_sub, payload, target_id)
+                for target_id in _target_list(payload)
+            ]
             await session.commit()
-            (entry,) = await classify_orphaned_grants(session, tenant_id, [entry])
+            entries = await classify_orphaned_grants(session, tenant_id, entries)
 
-        self._log.info(
-            "service_grant_created",
-            tenant_id=str(tenant_id),
-            grant_id=str(entry.id),
-            delete_grant=entry.delete_grant,
-            principal_sub=payload.principal_sub,
-            op_id=payload.op_id,
-            connector_id=payload.connector_id,
-            target_id=str(payload.target_id) if payload.target_id else None,
-            target_product=payload.target_product,
-            target_name_pattern=payload.target_name_pattern,
-            created_by_sub=created_by_sub,
-            expires_at=payload.expires_at.isoformat() if payload.expires_at else None,
-        )
-        return entry
+        for entry in entries:
+            self._log.info(
+                "service_grant_created",
+                tenant_id=str(tenant_id),
+                grant_id=str(entry.id),
+                principal_sub=payload.principal_sub,
+                op_id=payload.op_id,
+                connector_id=payload.connector_id,
+                target_id=str(entry.target_id) if entry.target_id else None,
+                created_by_sub=created_by_sub,
+                expires_at=payload.expires_at.isoformat() if payload.expires_at else None,
+            )
+        return entries
 
     @staticmethod
     async def _review(
@@ -944,78 +955,77 @@ class ServicePrincipalGrantService:
         *,
         from_console: bool,
         creator_role: TenantRole,
-    ) -> GrantModel:
+        creator_platform_admin: bool = False,
+    ) -> type[ServicePrincipalGrant]:
         """Run the full create-time review; return the table the grant goes in.
 
-        Every grant, new or renewed, passes here (#4622: a renewal is
-        checked like a new grant). Opens no session of its own except the
-        descriptor lookup, so a caller may run it before it writes. The
-        role floor of the op is checked against *creator_role* here, so
-        every path that makes a grant checks it.
-        """
-        from meho_backplane.settings import get_settings
+        Raises when the grant is refused. *from_console* says whether the
+        web console asked. The review is the same for both ways. Each named
+        target is reviewed by itself; the first refusal ends the review.
 
+        Opens no session of its own except the descriptor lookup, so a
+        caller may run it before it writes. The role floor of the op is
+        checked against *creator_role* here, and the one approve rule
+        against the maker's role, so every path that makes a grant checks
+        both.
+        """
+        from meho_backplane.operations.approval_queue import approver_role_of
+        from meho_backplane.operations.call_level import call_level
+
+        creator = approver_role_of(
+            creator_role,
+            platform_admin=creator_platform_admin and creator_role == TenantRole.TENANT_ADMIN,
+        )
         if payload.principal_sub == WHAT_IF_SUB:
             raise GrantValidationError(WHAT_IF_SUB_REFUSAL)
         _reject_wildcards(payload)
-        credential_reason = credential_refusal(payload.op_id)
-        if credential_reason is not None and not _sandbox_delete_exception(
-            payload.op_id, None, None
-        ):
-            raise GrantValidationError(credential_reason)
         descriptor = await _resolve_descriptor_for_classification(
             tenant_id, payload.connector_id, payload.op_id
         )
+        if descriptor is not None and not leaves_out_a_fact(descriptor):
+            for target_id in _target_list(payload):
+                await _review_by_level(
+                    tenant_id, payload, descriptor, creator_role, creator, target_id
+                )
+            return ServicePrincipalGrant
+        credential_reason = credential_refusal(payload.op_id)
+        if credential_reason is not None:
+            raise GrantValidationError(credential_reason)
         per_call_reason = per_call_approval_grant_reason(payload.op_id, descriptor)
         if per_call_reason is not None:
             raise GrantValidationError(per_call_reason)
-        floor_denial = role_floor_denial(payload.op_id, creator_role)
-        if floor_denial is not None:
-            raise GrantRoleFloorError(
-                f"a standing grant for {payload.op_id!r} lets the service principal run it "
-                f"with no approval, so the person who makes it needs the op's role: "
-                f"{floor_denial}"
-            )
+        _check_creator_role(payload, creator_role)
         _validate_expires_at(payload.expires_at)
 
         stored_op_class = getattr(descriptor, "op_class", None)
-        sandbox_delete = _sandbox_delete_exception(payload.op_id, stored_op_class, descriptor)
         address_reason = (
-            (None if sandbox_delete else credential_refusal(payload.op_id, stored_op_class))
+            credential_refusal(payload.op_id, stored_op_class)
             or caller_address_grant_reason(descriptor)
             or always_wait_grant_reason(descriptor)
         )
         if address_reason is not None:
             raise GrantValidationError(address_reason)
         delete_reason = delete_grant_reason(
-            payload.op_id, get_settings().service_grant_delete_shaped_patterns, descriptor
+            payload.op_id, STANDING_GRANT_DELETE_PATTERNS, descriptor
         )
-        if delete_reason is None:
-            if sandbox_delete:
-                # Not reached: the exception holds only for an op with a
-                # delete sign. Refuse rather than make an ordinary grant.
-                raise GrantValidationError(
-                    f"op {payload.op_id!r} waits for a person on every call; "
-                    "only a delete grant in sandbox mode can cover it"
-                )
-            return ServicePrincipalGrant
-        if not sandbox_mode_active():
+        if delete_reason is not None:
             raise GrantValidationError(delete_reason)
-        if not from_console:
-            if not get_settings().sandbox_delete_grants_from_api:
-                raise DeleteGrantConsoleOnlyError(
-                    f"op {payload.op_id!r} has a delete sign, so this is a delete grant. "
-                    "A delete grant is made in the web console, by a tenant admin, "
-                    "and only on an instance in sandbox mode. REST and the CLI refuse it "
-                    "unless MEHO_SANDBOX_DELETE_GRANTS_FROM_API is on."
-                )
-            if creator_role is not TenantRole.TENANT_ADMIN:
-                raise DeleteGrantNeedsTenantAdminError(
-                    f"op {payload.op_id!r} has a delete sign, so this is a delete grant. "
-                    "Only a tenant admin creates a delete grant."
-                )
-        _validate_delete_grant_expires_at(payload.expires_at)
-        return SandboxDeleteGrant
+        if descriptor is None:
+            # An operation MEHO cannot find yet may load at any level a grant
+            # covers, so the maker must be allowed for each of them. The
+            # targets must still be in the maker's tenant.
+            for target_id in _target_list(payload):
+                await _named_target(tenant_id, target_id)
+            await _check_approve_rule(tenant_id, payload, _COVERABLE_LEVELS, creator)
+            return ServicePrincipalGrant
+        for target_id in _target_list(payload):
+            target = await _named_target(tenant_id, target_id)
+            level_in_force = await call_level(tenant_id, descriptor, target)
+            refusal = _level_refusal(payload.op_id, level_in_force, target, "standing grant")
+            if refusal is not None:
+                raise GrantValidationError(refusal)
+            await _check_approve_rule(tenant_id, payload, (level_in_force.level,), creator)
+        return ServicePrincipalGrant
 
     async def _insert(
         self,
@@ -1023,9 +1033,9 @@ class ServicePrincipalGrantService:
         tenant_id: uuid.UUID,
         created_by_sub: str,
         payload: ServiceGrantCreate,
-        model: GrantModel,
+        target_id: uuid.UUID | None,
     ) -> ServiceGrantRead:
-        """Add one reviewed grant row to *session* and flush it; the caller commits.
+        """Add the reviewed grant row of *target_id* to *session* and flush it; the caller commits.
 
         A grant with the same key that has ended (``expires_at`` in the
         past) but was never revoked does not count as a duplicate (#5424):
@@ -1034,32 +1044,17 @@ class ServicePrincipalGrantService:
         raises :exc:`GrantValidationError` after the session is rolled
         back, so a multi-row caller writes nothing.
         """
-        is_selector = payload.target_product is not None or payload.target_name_pattern is not None
-        row = model(
+        row = ServicePrincipalGrant(
             tenant_id=tenant_id,
             principal_sub=payload.principal_sub,
             op_id=payload.op_id,
             connector_id=payload.connector_id,
-            target_id=payload.target_id,
-            target_product=payload.target_product,
-            target_name_pattern=payload.target_name_pattern,
+            target_id=target_id,
             reason=payload.reason,
             created_by_sub=created_by_sub,
             expires_at=payload.expires_at,
         )
-        await self._mark_ended_grants_replaced(session, tenant_id, payload, model)
-        # Selector grants are not covered by a DB partial unique index
-        # (the nullable selector columns make a portable NULL-safe unique
-        # index awkward), so enforce "at most one active selector per
-        # (key, product, pattern)" in the CRUD layer to preserve the
-        # same duplicate-refusal contract the targeted / targetless
-        # indexes give.
-        if is_selector:
-            try:
-                await self._reject_duplicate_selector(session, tenant_id, payload, model)
-            except GrantValidationError:
-                await session.rollback()
-                raise
+        await self._mark_ended_grants_replaced(session, tenant_id, payload, target_id)
         session.add(row)
         try:
             await session.flush()
@@ -1068,139 +1063,17 @@ class ServicePrincipalGrantService:
             raise GrantValidationError(
                 f"an active grant for principal {payload.principal_sub!r} on "
                 f"op {payload.op_id!r} / connector {payload.connector_id!r} / "
-                f"target {payload.target_id} already exists; revoke it first"
+                f"target {target_id} already exists; revoke it first"
             ) from exc
         await session.refresh(row)
-        return _read_entry(row)
-
-    async def renew_delete_grants(
-        self,
-        tenant_id: uuid.UUID,
-        principal_sub: str,
-        renewed_by_sub: str,
-        *,
-        expires_at: datetime | None,
-        reason: str | None = None,
-        from_console: bool = False,
-        creator_role: TenantRole = TenantRole.OPERATOR,
-    ) -> list[ServiceGrantRead]:
-        """Renew the delete grants of one service principal as one set (#4622).
-
-        The set is every live delete grant of *principal_sub*: not revoked
-        and not expired. Each one is checked like a new grant with the new
-        expiry (:meth:`_review`): the mode is on, the call comes from the
-        console, the op still has a delete sign, and the expiry is within
-        :data:`~meho_backplane.sandbox_mode.SANDBOX_DELETE_GRANT_MAX_DAYS`
-        days. One failed check renews nothing. Then, in one transaction,
-        each old row is revoked with the reason ``renewed`` and a new row
-        with the new expiry takes its place. ``reason`` replaces the
-        recorded reason of every grant; ``None`` keeps each one. Returns
-        the new entries. MEHO never calls this by itself. ``creator_role``
-        is the role of the person who renews; each grant is checked against
-        the op's role floor like a new one.
-        """
-        if not sandbox_mode_active():
-            raise GrantValidationError(
-                "this instance is not in sandbox mode, so it has no delete grants to renew"
-            )
-        if not from_console:
-            raise DeleteGrantConsoleOnlyError(
-                "delete grants are renewed only in the web console, by a tenant admin"
-            )
-        now = datetime.now(UTC)
-        sessionmaker = get_sessionmaker()
-        async with sessionmaker() as session:
-            result = await session.execute(
-                select(SandboxDeleteGrant)
-                .where(
-                    SandboxDeleteGrant.tenant_id == tenant_id,
-                    SandboxDeleteGrant.principal_sub == principal_sub,
-                    SandboxDeleteGrant.revoked_at.is_(None),
-                    or_(
-                        SandboxDeleteGrant.expires_at.is_(None),
-                        SandboxDeleteGrant.expires_at > now,
-                    ),
-                )
-                .order_by(SandboxDeleteGrant.created_at)
-            )
-            old_rows = list(result.scalars().all())
-        if not old_rows:
-            raise GrantValidationError(
-                f"service principal {principal_sub!r} has no live delete grant to renew"
-            )
-
-        # Every check first, every write after: one refusal renews nothing.
-        reviewed: list[tuple[uuid.UUID, ServiceGrantCreate]] = []
-        for old in old_rows:
-            payload = ServiceGrantCreate(
-                principal_sub=old.principal_sub,
-                op_id=old.op_id,
-                connector_id=old.connector_id,
-                target_id=old.target_id,
-                target_product=old.target_product,
-                target_name_pattern=old.target_name_pattern,
-                reason=reason or old.reason,
-                expires_at=expires_at,
-            )
-            model = await self._review(
-                tenant_id, payload, from_console=True, creator_role=creator_role
-            )
-            if model is not SandboxDeleteGrant:
-                raise GrantValidationError(
-                    f"op {old.op_id!r} on connector {old.connector_id!r} no longer has a "
-                    "delete sign, so its grant is not a delete grant any more. Revoke it "
-                    "and make an ordinary grant instead."
-                )
-            reviewed.append((old.id, payload))
-
-        async with sessionmaker() as session:
-            renewed: list[ServiceGrantRead] = []
-            for old_id, payload in reviewed:
-                gone = await session.execute(
-                    update(SandboxDeleteGrant)
-                    .where(
-                        SandboxDeleteGrant.tenant_id == tenant_id,
-                        SandboxDeleteGrant.id == old_id,
-                        SandboxDeleteGrant.revoked_at.is_(None),
-                    )
-                    .values(
-                        revoked_at=now,
-                        revoked_by_sub=renewed_by_sub,
-                        revoked_reason="renewed",
-                    )
-                    .returning(SandboxDeleteGrant.id)
-                )
-                if gone.scalar_one_or_none() is None:
-                    await session.rollback()
-                    raise GrantValidationError(
-                        f"delete grant {old_id} was revoked while the set was reviewed; "
-                        "review the set again"
-                    )
-                renewed.append(
-                    await self._insert(
-                        session, tenant_id, renewed_by_sub, payload, SandboxDeleteGrant
-                    )
-                )
-            await session.commit()
-            renewed = await classify_orphaned_grants(session, tenant_id, renewed)
-
-        self._log.info(
-            "service_delete_grants_renewed",
-            tenant_id=str(tenant_id),
-            principal_sub=principal_sub,
-            renewed_by_sub=renewed_by_sub,
-            count=len(renewed),
-            grant_ids=[str(entry.id) for entry in renewed],
-            expires_at=expires_at.isoformat() if expires_at else None,
-        )
-        return renewed
+        return ServiceGrantRead.model_validate(row)
 
     @staticmethod
     async def _mark_ended_grants_replaced(
         session: AsyncSession,
         tenant_id: uuid.UUID,
         payload: ServiceGrantCreate,
-        model: GrantModel,
+        target_id: uuid.UUID | None,
     ) -> None:
         """Mark the ended, never revoked grants with this exact key as replaced (#5424).
 
@@ -1208,10 +1081,11 @@ class ServicePrincipalGrantService:
         would still hold its key in ``uq_<table>_*``. Setting
         ``replaced_at`` frees the key for the new row. The ended row keeps
         its ``expires_at`` and ``revoked_at`` and stays in the list. The
-        key is matched NULL-safe on the target id and both selector
-        columns, so each grant shape only frees its own key.
+        key is matched NULL-safe on *target_id*; a row of an older release
+        with a target selector never has this key.
         """
         now = datetime.now(UTC)
+        model = ServicePrincipalGrant
         await session.execute(
             update(model)
             .where(
@@ -1219,9 +1093,9 @@ class ServicePrincipalGrantService:
                 model.principal_sub == payload.principal_sub,
                 model.op_id == payload.op_id,
                 model.connector_id == payload.connector_id,
-                model.target_id.is_not_distinct_from(payload.target_id),
-                model.target_product.is_not_distinct_from(payload.target_product),
-                model.target_name_pattern.is_not_distinct_from(payload.target_name_pattern),
+                model.target_id.is_not_distinct_from(target_id),
+                model.target_product.is_(None),
+                model.target_name_pattern.is_(None),
                 model.revoked_at.is_(None),
                 model.replaced_at.is_(None),
                 model.expires_at.is_not(None),
@@ -1229,50 +1103,6 @@ class ServicePrincipalGrantService:
             )
             .values(replaced_at=now)
         )
-
-    @staticmethod
-    async def _reject_duplicate_selector(
-        session: AsyncSession,
-        tenant_id: uuid.UUID,
-        payload: ServiceGrantCreate,
-        model: GrantModel = ServicePrincipalGrant,
-    ) -> None:
-        """Raise if a live selector grant with the identical scope exists (#3349).
-
-        The CRUD-layer twin of the ``uq_<table>_*`` partial indexes for
-        selector grants (which those indexes deliberately do not cover).
-        Matches an active (``revoked_at IS NULL`` and ``replaced_at IS
-        NULL``) selector row on the full key plus the exact
-        ``(target_product, target_name_pattern)`` pair. Run it after
-        :meth:`_mark_ended_grants_replaced`, so an ended grant does not count.
-        """
-        existing = await session.execute(
-            select(model.id)
-            .where(
-                model.tenant_id == tenant_id,
-                model.principal_sub == payload.principal_sub,
-                model.op_id == payload.op_id,
-                model.connector_id == payload.connector_id,
-                model.target_id.is_(None),
-                # NULL-safe equality (``IS NOT DISTINCT FROM`` on Postgres,
-                # ``IS`` on SQLite) so a NULL selector column compares equal
-                # to NULL — a selector with only a product set collides with
-                # another product-only selector for the same product.
-                model.target_product.is_not_distinct_from(payload.target_product),
-                model.target_name_pattern.is_not_distinct_from(payload.target_name_pattern),
-                model.revoked_at.is_(None),
-                model.replaced_at.is_(None),
-            )
-            .limit(1)
-        )
-        if existing.first() is not None:
-            raise GrantValidationError(
-                f"an active selector grant for principal {payload.principal_sub!r} on "
-                f"op {payload.op_id!r} / connector {payload.connector_id!r} / "
-                f"target_product={payload.target_product!r} / "
-                f"target_name_pattern={payload.target_name_pattern!r} already exists; "
-                "revoke it first"
-            )
 
     async def revoke(
         self,
@@ -1294,25 +1124,21 @@ class ServicePrincipalGrantService:
         now = datetime.now(UTC)
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
-            revoked = False
-            for model in _grant_models():
-                result = await session.execute(
-                    update(model)
-                    .where(
-                        model.tenant_id == tenant_id,
-                        model.id == grant_id,
-                        model.revoked_at.is_(None),
-                    )
-                    .values(
-                        revoked_at=now,
-                        revoked_by_sub=revoked_by_sub,
-                        revoked_reason=reason,
-                    )
-                    .returning(model.id)
+            result = await session.execute(
+                update(ServicePrincipalGrant)
+                .where(
+                    ServicePrincipalGrant.tenant_id == tenant_id,
+                    ServicePrincipalGrant.id == grant_id,
+                    ServicePrincipalGrant.revoked_at.is_(None),
                 )
-                if result.scalar_one_or_none() is not None:
-                    revoked = True
-                    break
+                .values(
+                    revoked_at=now,
+                    revoked_by_sub=revoked_by_sub,
+                    revoked_reason=reason,
+                )
+                .returning(ServicePrincipalGrant.id)
+            )
+            revoked = result.scalar_one_or_none() is not None
             await session.commit()
 
         self._log.info(
@@ -1332,17 +1158,16 @@ class ServicePrincipalGrantService:
         """Fetch one grant by ``(tenant_id, grant_id)``; ``None`` if absent."""
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
-            row: GrantRow | None = None
-            for model in _grant_models():
-                result = await session.execute(
-                    select(model).where(model.tenant_id == tenant_id, model.id == grant_id)
+            result = await session.execute(
+                select(ServicePrincipalGrant).where(
+                    ServicePrincipalGrant.tenant_id == tenant_id,
+                    ServicePrincipalGrant.id == grant_id,
                 )
-                row = cast("GrantRow | None", result.scalar_one_or_none())
-                if row is not None:
-                    break
+            )
+            row = result.scalar_one_or_none()
             if row is None:
                 return None
-            (entry,) = await classify_orphaned_grants(session, tenant_id, [_read_entry(row)])
+            (entry,) = await classify_orphaned_grants(session, tenant_id, [_grant_read(row)])
         return entry
 
     async def list_(
@@ -1362,10 +1187,7 @@ class ServicePrincipalGrantService:
         ``include_expired=True`` preserves the historic list behavior;
         ``False`` returns only rows that have not reached their expiry.
         Each entry carries the read-time ``orphaned`` flag (#3430, see
-        :func:`classify_orphaned_grants`). In sandbox mode the list also
-        holds the delete grants (``delete_grant=True``), merged newest-first
-        with the ordinary grants; with the mode off the delete-grant table
-        is never read.
+        :func:`classify_orphaned_grants`).
         """
         if limit < 0:
             raise ValueError(f"limit must be >= 0; got {limit}")
@@ -1376,23 +1198,22 @@ class ServicePrincipalGrantService:
 
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
-            entries: list[ServiceGrantRead] = []
-            for model in _grant_models():
-                stmt = (
-                    select(model)
-                    .where(model.tenant_id == tenant_id)
-                    .order_by(model.created_at.desc())
-                    .limit(limit + offset)
-                )
-                if principal_sub is not None:
-                    stmt = stmt.where(model.principal_sub == principal_sub)
-                if not include_revoked:
-                    stmt = stmt.where(model.revoked_at.is_(None))
-                if not include_expired:
-                    now = datetime.now(UTC)
-                    stmt = stmt.where(or_(model.expires_at.is_(None), model.expires_at > now))
-                result = await session.execute(stmt)
-                entries.extend(_read_entry(cast("GrantRow", row)) for row in result.scalars().all())
+            model = ServicePrincipalGrant
+            stmt = (
+                select(model)
+                .where(model.tenant_id == tenant_id)
+                .order_by(model.created_at.desc())
+                .limit(limit + offset)
+            )
+            if principal_sub is not None:
+                stmt = stmt.where(model.principal_sub == principal_sub)
+            if not include_revoked:
+                stmt = stmt.where(model.revoked_at.is_(None))
+            if not include_expired:
+                now = datetime.now(UTC)
+                stmt = stmt.where(or_(model.expires_at.is_(None), model.expires_at > now))
+            result = await session.execute(stmt)
+            entries = [_grant_read(row) for row in result.scalars().all()]
             entries.sort(key=lambda entry: entry.created_at, reverse=True)
             page = entries[offset : offset + limit]
             return await classify_orphaned_grants(session, tenant_id, page)
@@ -1416,15 +1237,15 @@ def _live_grant_scope_predicates(
     op_id: str,
     connector_id: str,
     cutoff: datetime,
-    model: GrantModel = ServicePrincipalGrant,
 ) -> tuple[Any, ...]:
     """The scope + liveness predicates shared by every grant lookup.
 
     Exact on ``(tenant, principal_sub, op_id, connector_id)`` with
     revocation and expiry honoured at dispatch time (``revoked_at IS NULL``
     and (``expires_at IS NULL`` or ``expires_at > now``)). The target
-    dimension (exact id / selector / targetless) is applied by the caller.
+    dimension (exact id / no target) is applied by the caller.
     """
+    model = ServicePrincipalGrant
     return (
         model.tenant_id == tenant_id,
         model.principal_sub == principal_sub,
@@ -1438,25 +1259,15 @@ def _live_grant_scope_predicates(
     )
 
 
-def _selector_matches(
-    grant: ServicePrincipalGrant | SandboxDeleteGrant,
-    *,
-    target_product: str | None,
-    target_name: str | None,
-) -> bool:
-    """Whether a selector grant's fingerprint predicate covers this target.
-
-    ``target_product`` (when set) is matched exactly; ``target_name_pattern``
-    (when set) is an ``fnmatchcase`` glob over the target name. A dimension
-    left NULL on the grant is a "don't care" — but at least one is non-NULL
-    (the caller only passes selector grants), so the grant is never a blanket
-    any-target match by accident.
-    """
-    product_ok = grant.target_product is None or grant.target_product == target_product
-    name_ok = grant.target_name_pattern is None or (
-        target_name is not None and fnmatchcase(target_name, grant.target_name_pattern)
+async def _has_grant_rows(session: AsyncSession, tenant_id: uuid.UUID, principal_sub: str) -> bool:
+    """True when the login has any grant row in the tenant, live or not."""
+    model = ServicePrincipalGrant
+    found = await session.execute(
+        select(model.id)
+        .where(model.tenant_id == tenant_id, model.principal_sub == principal_sub)
+        .limit(1)
     )
-    return product_ok and name_ok
+    return found.first() is not None
 
 
 async def find_live_grant(
@@ -1467,32 +1278,25 @@ async def find_live_grant(
     op_id: str,
     connector_id: str,
     target_id: uuid.UUID | None,
-    target_product: str | None = None,
-    target_name: str | None = None,
     now: datetime | None = None,
-    model: GrantModel = ServicePrincipalGrant,
-) -> GrantRow | None:
+) -> ServicePrincipalGrant | None:
     """Return the live grant covering this dispatch, or ``None``.
 
-    Exact match on ``(tenant, principal_sub, op_id, connector_id)`` with
-    revocation and expiry both honoured **at dispatch time**. The target
-    dimension resolves in this order:
-
-    * **targetless dispatch** (``target_id is None``) — matches a *pure*
-      targetless grant only (``target_id`` and both selector columns NULL).
-      A selector needs a target fingerprint to match, so it never covers a
-      targetless dispatch; and a null ``target_id`` is still **not** a
-      wildcard (the #3349 loud-hint case).
-    * **target-scoped dispatch** — a concrete-``target_id`` grant is tried
-      first (the exact, pre-#3349 match). Absent that, a **selector** grant
-      (#3349) matches when the dispatch's ``target_product`` / ``target_name``
-      satisfy its predicate (``product`` exact + ``name`` ``fnmatch`` glob).
-      The concrete match is preferred so a specific grant always wins over a
-      broad selector.
-
-    ``model`` picks the table: the ordinary grants by default, the delete
-    grants (sandbox mode, #4622) when the caller asks for them.
+    Exact match on ``(tenant, principal_sub, op_id, connector_id,
+    target_id)`` with revocation and expiry both honoured **at dispatch
+    time**. A call on a target matches only a grant that names that target.
+    A call with no target matches only a grant with no target; a null
+    ``target_id`` is never a wildcard. A row of an older release with a
+    target selector (``target_product`` / ``target_name_pattern``) matches
+    no call.
     """
+    model = ServicePrincipalGrant
+    if card_reads_open() and not await remembered(
+        ("grant_rows", tenant_id, principal_sub),
+        lambda: _has_grant_rows(session, tenant_id, principal_sub),
+    ):
+        # The import card asks for each operation: a login with no grant row has no grant.
+        return None
     cutoff = now or datetime.now(UTC)
     scope = _live_grant_scope_predicates(
         tenant_id=tenant_id,
@@ -1500,42 +1304,21 @@ async def find_live_grant(
         op_id=op_id,
         connector_id=connector_id,
         cutoff=cutoff,
-        model=model,
     )
-
+    target_match = model.target_id == target_id
     if target_id is None:
-        stmt = (
-            select(model)
-            .where(
-                *scope,
-                model.target_id.is_(None),
-                model.target_product.is_(None),
-                model.target_name_pattern.is_(None),
-            )
-            .limit(1)
+        target_match = model.target_id.is_(None)
+    stmt = (
+        select(model)
+        .where(
+            *scope,
+            target_match,
+            model.target_product.is_(None),
+            model.target_name_pattern.is_(None),
         )
-        return cast("GrantRow | None", (await session.execute(stmt)).scalar_one_or_none())
-
-    # Target-scoped dispatch: prefer a concrete-target grant, then selectors.
-    exact_stmt = select(model).where(*scope, model.target_id == target_id).limit(1)
-    exact = cast("GrantRow | None", (await session.execute(exact_stmt)).scalar_one_or_none())
-    if exact is not None:
-        return exact
-
-    selector_stmt = select(model).where(
-        *scope,
-        model.target_id.is_(None),
-        or_(
-            model.target_product.isnot(None),
-            model.target_name_pattern.isnot(None),
-        ),
+        .limit(1)
     )
-    candidates = (await session.execute(selector_stmt)).scalars().all()
-    for candidate in candidates:
-        grant = cast("GrantRow", candidate)
-        if _selector_matches(grant, target_product=target_product, target_name=target_name):
-            return grant
-    return None
+    return (await session.execute(stmt)).scalar_one_or_none()
 
 
 async def null_target_only_park_hint(
@@ -1585,10 +1368,9 @@ async def null_target_only_park_hint(
     if (await session.execute(stmt)).first() is None:
         return None
     return (
-        "a null-target standing grant does not match a target-scoped dispatch "
-        "— null is matched literally, not as an any-target wildcard. Scope the "
-        "grant to this target, or use a target selector (target_product / "
-        "target_name_pattern) to authorise targets that do not exist yet (#3349)"
+        "this service login has a standing grant with no target, and such a grant "
+        "covers only calls with no target, not a call on any target. Make a grant "
+        "that names this target"
     )
 
 
@@ -1604,11 +1386,9 @@ async def count_live_grants_for_principal(
     Liveness matches :func:`find_live_grant` (``revoked_at IS NULL`` and
     (``expires_at IS NULL`` or ``expires_at > now``)) but ignores the
     op/connector/target scope — it answers only "does this ``sub`` hold any
-    grant that *should* be evaluated". Used solely by the misclassification
-    WARN in :func:`~meho_backplane.operations._validate._non_agent_verdict`
-    (#3178): a non-service principal holding a live grant is almost
-    certainly a service account whose token missed the service-account
-    marker. Never on the auto-execute hot path.
+    grant that *should* be evaluated" (#3178): a non-service principal
+    holding a live grant is almost certainly a service account whose token
+    missed the service-account marker. Never on the auto-execute hot path.
     """
     cutoff = now or datetime.now(UTC)
     stmt = (
@@ -1634,8 +1414,6 @@ async def consult_and_record_grant(
     descriptor: EndpointDescriptor,
     target: Any,
     connector_id: str,
-    preview_hash: str | None = None,
-    params: dict[str, Any] | None = None,
     record: bool = True,
 ) -> uuid.UUID | None:
     """Look up a live standing grant and, on a hit, record its use.
@@ -1647,67 +1425,46 @@ async def consult_and_record_grant(
     transaction before returning. The audit row is the record; no
     Broadcast event is published (#3758).
 
-    An op with any delete sign is refused here **before** any grant
-    lookup, with the same rule grant create uses (:func:`delete_grant_reason`):
-    a configured name pattern, a vendor delete action name, the
-    ``destructive`` tier, the HTTP verb ``DELETE`` or the
-    ``destructive`` tag. So a grant row that is older than the sign (a
-    pattern added to the setting later, an op promoted into the tier, a
-    row written for a VI-JSON delete) can never auto-approve the op. A
-    composite's inner step arrives as an in-memory record with its
-    declared level only — no method, no tags — so for it the op id is the
-    only sign, and both id signs are checked.
-
     A grant names one connector. When the target picks another connector
     (:func:`~meho_backplane.operations._target_connector_limit.target_picks_other_connector`),
     no grant is looked up and the call waits for a person.
 
-    The refusals before any lookup come from :func:`never_covered_reason`,
-    the same rule the run approval gate uses.
+    An operation that declares all nine facts is covered by its level. The
+    policy gate asks for a cover only when the level in force is below
+    ``destructive``, so a ``destructive`` call is never covered. Up to
+    ``dangerous`` a grant covers the call, also an operation that declares
+    a credential, an address from the caller or a delete that can be
+    undone. The gate asks for no cover for a call that always waits
+    (``model:always_waits``). The one mark that refuses the lookup here is
+    :func:`~meho_backplane.op_classes.declare_per_call_approval`
+    (:func:`per_call_approval_grant_reason`): a person approves each call.
 
-    An op that reads, writes or makes a credential is refused first, before
-    any lookup (:func:`credential_grant_reason`): a grant row never clears
-    it, so a person approves each call. The one exception is in sandbox
-    mode, for an op a connector marked with
-    :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`: only a
-    live delete grant is looked up for it, never an ordinary grant
-    (:func:`_sandbox_delete_exception`).
+    An operation that leaves out a fact
+    (:func:`~meho_backplane.operations.attribute_rules.leaves_out_a_fact`)
+    is checked by :func:`never_covered_reason` before any lookup, the same
+    rule the run approval gate uses. No grant covers it, and a person
+    approves each call, when one of these holds:
 
-    An op a connector marked with
-    :func:`~meho_backplane.op_classes.declare_per_call_approval` is refused
-    before any lookup too (:func:`per_call_approval_grant_reason`): a person
-    approves each call.
+    * it reads, writes or makes a credential (:func:`credential_grant_reason`);
+    * a connector marked it with
+      :func:`~meho_backplane.op_classes.declare_per_call_approval`;
+    * a parameter is marked ``x-meho-caller-address: true``
+      (:func:`caller_address_grant_reason`);
+    * it has the "always wait" mark (:func:`always_wait_grant_reason`);
+    * it has a delete sign, by the rule grant create uses
+      (:func:`delete_grant_reason`): a name pattern of the built-in list, a
+      vendor delete action name, the ``destructive`` tier, the HTTP verb
+      ``DELETE`` or the ``destructive`` tag. A composite's inner step
+      arrives as an in-memory record with its declared level only (no
+      method, no tags), so for it the op id is the only sign, and both id
+      signs are checked.
 
-    An op with a parameter marked ``x-meho-caller-address: true`` is refused
-    before any lookup too (:func:`caller_address_grant_reason`), also before
-    a delete grant. A grant row stored before the marker never auto-approves
-    the op: a person approves each call. The same holds for an op that a
-    classification entry makes always wait (:func:`always_wait_grant_reason`).
-
-    **Sandbox mode (#4622).** When the instance runs in sandbox mode and
-    the op has any delete sign, a live **delete grant** from
-    :class:`~meho_backplane.db.models.SandboxDeleteGrant` is consulted
-    first. A delete grant covers a call that always waits only for an op
-    marked with :func:`~meho_backplane.op_classes.declare_sandbox_delete_grant`.
-    For a ``destructive`` op the caller's ``preview_hash`` and
-    ``params`` are needed: the preview hash is re-computed and compared and
-    the blast radius is built and checked (the same checks the park path
-    runs) **before** the grant-use row is written, so a refused call leaves
-    no row. A step gate or a child call presents no preview hash, so a
-    ``destructive`` step or child stays refused. A delete below
-    ``destructive`` needs no hash; its grant-use row stores the proposed
-    effect. With no delete grant the call falls through to today's rules,
-    so an ordinary grant never changes its verdict. With the mode off the
-    delete-grant table is never read.
+    For such an operation, a grant row stored ahead of the mark or the sign
+    never covers the call.
 
     ``record=False`` (#4923) only looks the grant up and writes nothing:
     the preview asks "would a grant clear this call?" without using the
-    grant. A delete grant is then consulted without building its evidence,
-    because that evidence may read the target and the preview never
-    contacts the target. A live delete grant is reported also for a
-    ``destructive`` delete (#5492): the preview makes the hash that the
-    real call sends, and the real call checks the hash and the blast
-    radius before it uses the grant.
+    grant.
     """
     other_connector = await target_picks_other_connector(descriptor, target, connector_id)
     if other_connector is not None:
@@ -1721,37 +1478,21 @@ async def consult_and_record_grant(
         )
         return None
 
-    never = never_covered_reason(descriptor)
-    if (
-        never is not None
-        and never[0] == "credential"
-        and _sandbox_delete_exception(
-            descriptor.op_id, getattr(descriptor, "op_class", None), descriptor, params
-        )
-    ):
-        # Only a delete grant may cover this call; the ordinary grant
-        # table is never read for it.
-        grant_id = await _consult_delete_grant(
+    if not leaves_out_a_fact(descriptor):
+        # The policy model decided the level: the gate asks for a cover only
+        # below ``destructive``, so no class refuses the lookup here. A mark
+        # "a person approves each call" still does.
+        if per_call_approval_grant_reason(descriptor.op_id, descriptor) is not None:
+            return None
+        return await _consult_live_grant(
             operator=operator,
             descriptor=descriptor,
             target=target,
             connector_id=connector_id,
-            preview_hash=preview_hash,
-            params=params,
             record=record,
         )
-        if grant_id is None:
-            _log.info(
-                "service_grant_refused_credential",
-                op_id=descriptor.op_id,
-                connector_id=connector_id,
-                safety_level=descriptor.safety_level,
-                principal_sub=operator.sub,
-                tenant_id=str(operator.tenant_id),
-                reason=never[1],
-            )
-        return grant_id
-    if never is not None and never[0] != "delete_shaped":
+    never = never_covered_reason(descriptor)
+    if never is not None:
         kind, reason = never
         _log.info(
             f"service_grant_refused_{kind}",
@@ -1764,32 +1505,25 @@ async def consult_and_record_grant(
         )
         return None
 
-    if sandbox_mode_active():
-        grant_id = await _consult_delete_grant(
-            operator=operator,
-            descriptor=descriptor,
-            target=target,
-            connector_id=connector_id,
-            preview_hash=preview_hash,
-            params=params,
-            record=record,
-        )
-        if grant_id is not None:
-            return grant_id
+    return await _consult_live_grant(
+        operator=operator,
+        descriptor=descriptor,
+        target=target,
+        connector_id=connector_id,
+        record=record,
+    )
 
-    if never is not None:
-        _log.info(
-            "service_grant_refused_delete_shaped",
-            op_id=descriptor.op_id,
-            connector_id=connector_id,
-            safety_level=descriptor.safety_level,
-            principal_sub=operator.sub,
-            tenant_id=str(operator.tenant_id),
-            reason=never[1],
-        )
-        return None
 
-    target_id, target_product, target_name = _target_fields(target)
+async def _consult_live_grant(
+    *,
+    operator: Operator,
+    descriptor: EndpointDescriptor,
+    target: Any,
+    connector_id: str,
+    record: bool,
+) -> uuid.UUID | None:
+    """A live standing grant for the call. On a hit its use is recorded, unless *record* is off."""
+    target_id = _target_uuid(target)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         grant = await find_live_grant(
@@ -1799,15 +1533,10 @@ async def consult_and_record_grant(
             op_id=descriptor.op_id,
             connector_id=connector_id,
             target_id=target_id,
-            target_product=target_product,
-            target_name=target_name,
         )
     if grant is None:
         return None
 
-    matched_by_selector = grant.target_id is None and (
-        grant.target_product is not None or grant.target_name_pattern is not None
-    )
     if not record:
         return grant.id
     await _record_grant_use(
@@ -1815,7 +1544,6 @@ async def consult_and_record_grant(
         grant=grant,
         connector_id=connector_id,
         target_id=target_id,
-        matched_by_selector=matched_by_selector,
     )
     _log.info(
         "service_grant_auto_approved",
@@ -1824,162 +1552,17 @@ async def consult_and_record_grant(
         connector_id=connector_id,
         principal_sub=operator.sub,
         tenant_id=str(operator.tenant_id),
-        matched_by_selector=matched_by_selector,
+        target_id=str(target_id) if target_id else None,
     )
     return grant.id
-
-
-def _target_fields(target: Any) -> tuple[uuid.UUID | None, str | None, str | None]:
-    """``(target_id, target_product, target_name)`` of a dispatch target."""
-    target_product = getattr(target, "product", None) if target is not None else None
-    target_name = getattr(target, "name", None) if target is not None else None
-    return (
-        _target_uuid(target),
-        target_product if isinstance(target_product, str) else None,
-        target_name if isinstance(target_name, str) else None,
-    )
-
-
-async def _consult_delete_grant(
-    *,
-    operator: Operator,
-    descriptor: EndpointDescriptor,
-    target: Any,
-    connector_id: str,
-    preview_hash: str | None,
-    params: dict[str, Any] | None,
-    record: bool = True,
-) -> uuid.UUID | None:
-    """Sandbox mode only: clear a delete under a live delete grant (#4622).
-
-    Returns the grant id when a delete grant covers the dispatch and its
-    evidence checks pass, else ``None`` (the caller falls through to
-    today's rules, which park or refuse the delete). With ``record=False``
-    the evidence is neither built nor stored (see
-    :func:`consult_and_record_grant`).
-    """
-    from meho_backplane.settings import get_settings
-
-    delete_reason = delete_grant_reason(
-        descriptor.op_id, get_settings().service_grant_delete_shaped_patterns, descriptor
-    )
-    if delete_reason is None:
-        return None
-    target_id, target_product, target_name = _target_fields(target)
-    async with get_sessionmaker()() as session:
-        grant = await find_live_grant(
-            session,
-            tenant_id=operator.tenant_id,
-            principal_sub=operator.sub,
-            op_id=descriptor.op_id,
-            connector_id=connector_id,
-            target_id=target_id,
-            target_product=target_product,
-            target_name=target_name,
-            model=SandboxDeleteGrant,
-        )
-    if grant is None:
-        return None
-    if not record:
-        return grant.id
-    evidence = await _delete_grant_evidence(
-        operator=operator,
-        descriptor=descriptor,
-        target=target,
-        connector_id=connector_id,
-        preview_hash=preview_hash,
-        params=params,
-    )
-    if evidence is None:
-        _log.info(
-            "sandbox_delete_grant_evidence_refused",
-            grant_id=str(grant.id),
-            op_id=descriptor.op_id,
-            connector_id=connector_id,
-            safety_level=descriptor.safety_level,
-            principal_sub=operator.sub,
-            tenant_id=str(operator.tenant_id),
-        )
-        return None
-    matched_by_selector = grant.target_id is None and (
-        grant.target_product is not None or grant.target_name_pattern is not None
-    )
-    await _record_grant_use(
-        operator=operator,
-        grant=grant,
-        connector_id=connector_id,
-        target_id=target_id,
-        matched_by_selector=matched_by_selector,
-        evidence=evidence,
-    )
-    _log.info(
-        "sandbox_delete_grant_auto_approved",
-        grant_id=str(grant.id),
-        op_id=descriptor.op_id,
-        connector_id=connector_id,
-        safety_level=descriptor.safety_level,
-        principal_sub=operator.sub,
-        tenant_id=str(operator.tenant_id),
-        matched_by_selector=matched_by_selector,
-    )
-    return grant.id
-
-
-async def _delete_grant_evidence(
-    *,
-    operator: Operator,
-    descriptor: EndpointDescriptor,
-    target: Any,
-    connector_id: str,
-    preview_hash: str | None,
-    params: dict[str, Any] | None,
-) -> dict[str, Any] | None:
-    """The evidence a delete-grant use stores, or ``None`` when the call is refused.
-
-    A ``destructive`` op needs the caller's preview hash and a valid blast
-    radius, checked by the dispatcher's own binding check
-    (:func:`~meho_backplane.operations.dispatcher.destructive_binding_evidence`).
-    No hash (a step gate, a child call) or a failed check refuses the
-    grant; the park path then returns the exact refusal. A delete below
-    ``destructive`` stores the proposed effect an approval request would
-    show a person.
-    """
-    from meho_backplane.operations.dispatcher import (
-        _build_proposed_effect,
-        destructive_binding_evidence,
-    )
-
-    if descriptor.safety_level == "destructive":
-        if preview_hash is None or params is None:
-            return None
-        return await destructive_binding_evidence(
-            op_id=descriptor.op_id,
-            connector_id=connector_id,
-            operator=operator,
-            descriptor=descriptor,
-            target=target,
-            params=params,
-            preview_hash=preview_hash,
-        )
-    proposed_effect = await _build_proposed_effect(
-        op_id=descriptor.op_id,
-        connector_id=connector_id,
-        descriptor=descriptor,
-        operator=operator,
-        target=target,
-        params=params or {},
-    )
-    return {"proposed_effect": proposed_effect}
 
 
 async def _record_grant_use(
     *,
     operator: Operator,
-    grant: ServicePrincipalGrant | SandboxDeleteGrant,
+    grant: ServicePrincipalGrant,
     connector_id: str,
     target_id: uuid.UUID | None,
-    matched_by_selector: bool = False,
-    evidence: dict[str, Any] | None = None,
 ) -> uuid.UUID:
     """Write one ``approval.decision`` audit row for a standing-grant use.
 
@@ -1991,11 +1574,8 @@ async def _record_grant_use(
     committed transaction so the authorisation is durable before the op
     runs (the synchronous-audit invariant).
 
-    When the grant matched via a target **selector** (#3349) the payload
-    records ``matched_by='selector'`` plus the grant's selector predicate,
-    so the auto-approval is visibly distinct on the ledger from a
-    concrete-target / targetless match (the operator can see the op ran on a
-    runtime-created target the selector authorised, not a pre-existing one).
+    The row's ``target_id`` and the payload's ``target_id`` name the target
+    that matched (null for a call with no target).
 
     Lineage (#3695): the row carries the same ids the parked path stamps, so
     an auto-approval links to the call it cleared. ``request_id`` is the
@@ -2004,11 +1584,6 @@ async def _record_grant_use(
     for a plain REST call), and ``parent_audit_id`` is the composite parent's
     audit id when a composite child is the call being cleared (NULL for a
     top-level call).
-
-    A delete-grant use (sandbox mode, #4622) carries ``delete_grant=True``
-    and its ``evidence``: ``preview_hash`` and ``blast_radius`` for a
-    ``destructive`` call, ``proposed_effect`` for a delete below it. The
-    evidence sits in ``payload``, which MEHO keeps, not in ``raw_payload``.
     """
     from meho_backplane.operations._audit import (
         parent_audit_id_var,
@@ -2028,22 +1603,16 @@ async def _record_grant_use(
         "principal_sub": operator.sub,
         "reason": reason,
         "result_status": "decision",
-        "matched_by": "selector" if matched_by_selector else "target",
+        "matched_by": "target",
+        "target_id": str(target_id) if target_id else None,
     }
-    if matched_by_selector:
-        payload["target_selector"] = {
-            "target_product": grant.target_product,
-            "target_name_pattern": grant.target_name_pattern,
-        }
-    if isinstance(grant, SandboxDeleteGrant):
-        payload["delete_grant"] = True
-        payload.update(evidence or {})
     payload.update(tenant_role_source_payload(operator))
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         row = AuditLog(
             id=audit_id,
             event_class=AuditEventClass.APPROVAL_DECISION,
+            audit_query=False,
             occurred_at=datetime.now(UTC),
             operator_sub=operator.sub,
             tenant_id=operator.tenant_id,

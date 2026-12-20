@@ -1413,9 +1413,11 @@ async def test_reembed_kb_entry_skips_secret_check_for_existing_stored_doc(
     assert outcome == "done"
 
 
+@pytest.mark.parametrize("prefix", ["backup_", "_", "__", "backup__"])
 @pytest.mark.parametrize("nested_secret", [False, True])
 async def test_metadata_key_with_underscore_prefixed_token_is_refused_without_echo(
     kb_db: Path,
+    prefix: str,
     nested_secret: bool,
 ) -> None:
     """Underscore-prefixed token in a metadata key is caught before safe_key can echo it."""
@@ -1423,7 +1425,7 @@ async def test_metadata_key_with_underscore_prefixed_token_is_refused_without_ec
     from meho_backplane.kb.secret_check import KbSecretDetectedError
 
     token = "ghp_" + "A" * 36
-    bad_key = f"backup_{token}"
+    bad_key = f"{prefix}{token}"
     nested_val: Any = {"password": "SuperSecretValue1234!"} if nested_secret else "ok"
 
     with pytest.raises(KbSecretDetectedError) as exc_info:

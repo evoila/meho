@@ -95,10 +95,10 @@ _LABELLED_SECRET_RE: Final[re.Pattern[str]] = re.compile(
 _NON_SECRET_LITERAL_VALUES: Final[frozenset[str]] = frozenset(
     {"null", "none", "true", "false", "nil", "empty", "unset", "n/a", "na"}
 )
-#: Underscore-joined token prefixes in filenames/slugs (e.g. ``backup_ghp_...``)
-#: where ``_`` is a word char that would otherwise defeat ``\b`` token boundaries.
+#: Underscore-prefixed or underscore-joined token prefixes in identifiers (e.g.
+#: ``_ghp_...``, ``backup__ghp_...``) where ``_`` is a word char defeating ``\b``.
 _UNDERSCORE_TOKEN_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?<=[A-Za-z0-9])_(?=(?:gh[pousr]_|glpat-|AKIA|ASIA|sk-|xox[baprs]-|hvs\.))"
+    r"_+(?=(?:gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|sk-|xox[baprs]-|hvs\.))"
 )
 
 #: A value that is one placeholder, with at most quotes around it and

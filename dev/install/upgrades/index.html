@@ -5525,6 +5525,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Credential-class operations (<code>credential_read</code>, <code>credential_mint</code>, <code>credential_write</code>, <code>credential_use</code>) without a dedicated preview builder can now mark specific non-secret scalar inputs with <code>x-meho-approval-detail: true</code> in <code>parameter_schema</code> so approval cards and agent previews show those allowlisted fields through MEHO's full redaction pipeline while keeping all unmarked inputs hidden. Marks on secret-named inputs, object containers, non-booleans, or positions outside <code>properties</code> are rejected at registration and fail closed at call time.</td>
+<td>No action needed. Unmarked credential-class operations keep their existing redacted behavior.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Agent callers (agent tokens and hosted agent runs) no longer see a target's credential store path (<code>secret_ref</code>) in REST target responses (<code>GET /api/v1/targets</code>, <code>GET /api/v1/targets/{name}</code>, <code>PATCH /api/v1/targets/{name}</code>), resolver near-miss/ambiguity errors, target probe secret errors, or operation dispatch secret/auth errors (<code>target_secret_not_found</code>, <code>connector_vault_forbidden</code>, <code>vault_write_identity_forbidden</code>, <code>vault_credentials_read_error</code>, <code>connector_auth_failed</code>). <code>secret_ref_derived</code> stays present (<code>true</code> or <code>false</code>). People still see <code>secret_ref</code> as before.</td>
 <td>No setting is needed; this behavior is always on. Update any agent automation that parsed <code>secret_ref</code> from target responses or secret-store error extras to ask an operator to check or restage the target's credential instead.</td>
 </tr>

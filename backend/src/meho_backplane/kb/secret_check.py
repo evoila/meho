@@ -50,7 +50,7 @@ from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.secret_fields import scrub_secret_fields_in_text
 from meho_backplane.redaction.secret_markup import hide_secret_lines, hide_secret_xml
 from meho_backplane.redaction.secret_shapes import listed_patterns
-from meho_backplane.redaction.secret_text import _MAY_HOLD_SECRET_NAME, _hide_yaml_body
+from meho_backplane.redaction.secret_text import _MAY_HOLD_SECRET_NAME
 
 __all__ = [
     "SECRET_PATTERNS",
@@ -233,77 +233,11 @@ def _find_secret_in_text(text: str) -> str | None:
 
 
 _PLACEHOLDER_TOKEN: Final[str] = "[REDACTED:placeholder]"
-
-
-def _next_nonblank_is_more_indented(text: str, after_newline_idx: int, base_indent: int) -> bool:
-    """Return True if the next non-blank line after *after_newline_idx* is indented deeper."""
-    n = len(text)
-    pos = after_newline_idx
-    while pos < n:
-        nl = text.find("\n", pos)
-        line_end = n if nl == -1 else nl
-        line = text[pos:line_end].rstrip("\r")
-        if line.strip():
-            indent = len(line) - len(line.lstrip(" \t"))
-            return indent > base_indent
-        if nl == -1:
-            return False
-        pos = nl + 1
-    return False
-
-
-def _quote_bare_placeholders(text: str) -> str:
-    """Quote bare ``[REDACTED:placeholder]`` scalars after ``:`` or ``=`` in O(n) time."""
-    if _PLACEHOLDER_TOKEN not in text:
-        return text
-    token_len = len(_PLACEHOLDER_TOKEN)
-    out: list[str] = []
-    pos = 0
-    length = len(text)
-    while True:
-        idx = text.find(_PLACEHOLDER_TOKEN, pos)
-        if idx == -1:
-            out.append(text[pos:])
-            break
-        # Walk back over whitespace immediately preceding the token.
-        ws_start = idx
-        while ws_start > 0 and text[ws_start - 1] in " \t\r\n":
-            ws_start -= 1
-        after_idx = idx + token_len
-        while after_idx < length and text[after_idx] in " \t":
-            after_idx += 1
-        preceded_by_yaml_dash = (
-            ws_start > 0
-            and text[ws_start - 1] == "-"
-            and ws_start < idx
-            and (ws_start == 1 or text[ws_start - 2] in " \t\r\n")
-        )
-        preceded_by_sep = (ws_start > 0 and text[ws_start - 1] in ":=") or preceded_by_yaml_dash
-        followed_by_end = after_idx == length or text[after_idx] in "\r\n,}]"
-        # Do not quote when followed by a more-indented YAML plain-scalar continuation
-        # (measured from the key/dash line) so YAML keeps and redacts the mixed scalar.
-        has_multiline_continuation = False
-        if preceded_by_sep and followed_by_end and after_idx < length and text[after_idx] in "\r\n":
-            nl_pos = text.find("\n", after_idx)
-            if nl_pos != -1:
-                line_start = text.rfind("\n", 0, ws_start) + 1
-                key_line = text[line_start:ws_start]
-                base_indent = len(key_line) - len(key_line.lstrip(" \t"))
-                has_multiline_continuation = _next_nonblank_is_more_indented(
-                    text, nl_pos + 1, base_indent
-                )
-        out.append(text[pos:idx])
-        if preceded_by_sep and followed_by_end and not has_multiline_continuation:
-            out.append(f'"{_PLACEHOLDER_TOKEN}"')
-        elif has_multiline_continuation:
-            # Bare placeholder followed by a more-indented YAML continuation line is a
-            # mixed scalar value, not a standalone placeholder; emit a plain word (no
-            # leading ``[``) so YAML parses the full scalar cleanly and redacts the secret.
-            out.append("placeholder")
-        else:
-            out.append(_PLACEHOLDER_TOKEN)
-        pos = idx + token_len
-    return "".join(out)
+_YAML_KEPT_TAGS: Final[frozenset[str]] = frozenset(
+    {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:null"}
+)
+_MAX_YAML_AST_DEPTH: Final[int] = 24
+_MAX_EMBEDDED_TEXT_DEPTH: Final[int] = 3
 
 
 def _iter_fenced_blocks(text: str) -> list[tuple[int, str]]:
@@ -526,86 +460,13 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
     return None
 
 
-def _split_yaml_block_header(raw: str) -> str | None:
-    """Return the ``key: `` prefix if *raw* opens a YAML block scalar in O(n), else ``None``."""
-    colon = raw.find(":")
-    if colon == -1:
-        return None
-    key_part = raw[:colon].strip()
-    if not key_part or key_part.startswith("#"):
-        return None
-    after = raw[colon + 1 :].lstrip(" \t")
-    if not after or after[0] not in "|>":
-        return None
-    indicator = after.split(" #", 1)[0].strip()
-    if _YAML_BLOCK_SCALAR_INDICATOR_RE.fullmatch(indicator) is None:
-        return None
-    ws_after_colon = len(raw[colon + 1 :]) - len(after)
-    return raw[: colon + 1 + ws_after_colon]
-
-
-def _collapse_placeholder_yaml_blocks(text: str) -> str:
-    """Collapse placeholder-only YAML block scalars to single-line quoted placeholders.
-
-    Preserves 1-based line numbers by leaving blank lines where block body lines stood.
-    Any block scalar containing a non-placeholder line is left untouched so YAML
-    redaction detects and refuses it.
-    """
-    if _PLACEHOLDER_TOKEN not in text or (":" not in text):
-        return text
-    lines = text.splitlines(keepends=True)
-    n = len(lines)
-    out = list(lines)
-    i = 0
-    while i < n:
-        raw = lines[i].rstrip("\r\n")
-        header_prefix = _split_yaml_block_header(raw)
-        if header_prefix is None:
-            i += 1
-            continue
-        base_indent = len(raw) - len(raw.lstrip(" \t"))
-        j = i + 1
-        last_content = -1
-        all_placeholders = True
-        while j < n:
-            body_raw = lines[j].rstrip("\r\n")
-            stripped = body_raw.strip()
-            if not stripped:
-                j += 1
-                continue
-            indent = len(body_raw) - len(body_raw.lstrip(" \t"))
-            if indent <= base_indent:
-                break
-            if stripped != _PLACEHOLDER_TOKEN:
-                all_placeholders = False
-                break
-            last_content = j
-            j += 1
-        if all_placeholders and last_content != -1:
-            eol = lines[i][len(raw) :]
-            out[i] = f'{header_prefix}"{_PLACEHOLDER_TOKEN}"{eol}'
-            for k in range(i + 1, last_content + 1):
-                k_raw = lines[k].rstrip("\r\n")
-                out[k] = lines[k][len(k_raw) :]
-            i = last_content + 1
-        else:
-            i += 1
-    return "".join(out)
-
-
-def _mask_placeholders_for_structured_scan(text: str) -> str:
-    """Replace standalone placeholders with tokens that structured redactors leave untouched."""
+def _mask_placeholders_for_non_yaml_scan(text: str) -> str:
+    """Replace standalone placeholders for JSON/XML/line redactors (never fed to PyYAML)."""
     masked = _STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
     masked = masked.replace(f"`{_PLACEHOLDER_TOKEN}`", f'"{_PLACEHOLDER_TOKEN}"')
     # Collapse placeholder-only arrays (e.g. ``["[REDACTED:placeholder]"]``) to ``null``
     # because ``scrub_secret_fields_in_text`` redacts non-empty secret arrays as a whole.
-    masked = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
-    # Collapse placeholder-only YAML block scalars (``password: |\n  [REDACTED:placeholder]``)
-    # so trailing newlines from ``|`` do not defeat placeholder detection in ``_hide_yaml_body``.
-    masked = _collapse_placeholder_yaml_blocks(masked)
-    # Quote bare ``[REDACTED:placeholder]`` after ``:`` so YAML parses it as a scalar string
-    # rather than a 1-element flow sequence ``["REDACTED:placeholder"]``.
-    return _quote_bare_placeholders(masked)
+    return _PLACEHOLDER_ARRAY_RE.sub("null", masked)
 
 
 def _first_diff_line(original: str, scrubbed: str) -> int:
@@ -622,13 +483,208 @@ _BACKTICK_PLACEHOLDER_SPAN_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 
-def _scan_yaml_block(block: str) -> int | None:
+def _yaml_node_is_exempt(node: Any, *, depth: int, visited: set[int]) -> bool:
+    """Return True when a YAML value under a secret key holds no real secret.
+
+    Allows YAML booleans, nulls, empty values, standalone placeholders (including
+    block scalars whose stripped content is a single placeholder), and empty or
+    placeholder-only lists/maps. Fails closed on cycles or excessive nesting.
+    """
+    import yaml
+
+    if depth > _MAX_YAML_AST_DEPTH or id(node) in visited:
+        return False
+    if isinstance(node, yaml.ScalarNode):
+        if node.tag in _YAML_KEPT_TAGS:
+            return True
+        val = node.value
+        return isinstance(val, str) and (not val.strip() or _is_placeholder_value(val))
+    next_visited = visited | {id(node)}
+    if isinstance(node, yaml.SequenceNode):
+        return all(
+            _yaml_node_is_exempt(item, depth=depth + 1, visited=next_visited) for item in node.value
+        )
+    if isinstance(node, yaml.MappingNode):
+        return all(
+            _yaml_node_is_exempt(val_node, depth=depth + 1, visited=next_visited)
+            for _, val_node in node.value
+        )
+    return False
+
+
+def _yaml_mapping_entries(node: Any) -> dict[str, Any]:
+    """Return flat ``{key: scalar_or_node}`` entries for *node*, expanding YAML ``<<`` merges."""
+    import yaml
+
+    entries: dict[str, Any] = {}
+    for key_node, val_node in node.value:
+        if not isinstance(key_node, yaml.ScalarNode):
+            continue
+        k = key_node.value
+        if k == "<<":
+            merge_maps = (
+                [val_node]
+                if isinstance(val_node, yaml.MappingNode)
+                else [m for m in val_node.value if isinstance(m, yaml.MappingNode)]
+                if isinstance(val_node, yaml.SequenceNode)
+                else []
+            )
+            for merged in merge_maps:
+                for mk, mv in merged.value:
+                    if isinstance(mk, yaml.ScalarNode) and mk.value not in entries:
+                        entries[mk.value] = mv.value if isinstance(mv, yaml.ScalarNode) else mv
+        else:
+            entries[k] = val_node.value if isinstance(val_node, yaml.ScalarNode) else val_node
+    return entries
+
+
+def _mapping_is_secret_pair(entries: Mapping[str, Any], *, in_snmp: bool) -> bool:
+    """Return True if *entries* is a secret ``name``/``key`` + ``value`` pair."""
+    if is_secret_name_value_pair(entries):
+        return True
+    if "value" not in entries:
+        return False
+    for label_key in ("name", "key"):
+        raw = entries.get(label_key)
+        if not isinstance(raw, str):
+            continue
+        if is_secret_param_name(raw):
+            return True
+        if raw.lower() == "community" and is_snmp_community_key(entries, raw, in_snmp=in_snmp):
+            return True
+    return False
+
+
+def _find_secret_in_yaml_node(
+    node: Any,
+    *,
+    source_block: str,
+    in_snmp: bool,
+    ast_depth: int,
+    text_depth: int,
+    seen: set[tuple[int, bool]],
+) -> int | None:
+    """Walk a raw PyYAML AST node and return the 1-based line of any unexempt secret."""
+    import yaml
+
+    line = getattr(getattr(node, "start_mark", None), "line", 0) + 1
+    if ast_depth > _MAX_YAML_AST_DEPTH:
+        return line
+    visit_key = (id(node), in_snmp)
+    if visit_key in seen:
+        return None
+    seen.add(visit_key)
+
+    if isinstance(node, yaml.MappingNode):
+        entries = _yaml_mapping_entries(node)
+        pair = _mapping_is_secret_pair(entries, in_snmp=in_snmp)
+        community: bool | None = None
+        for key_node, val_node in node.value:
+            name = key_node.value if isinstance(key_node, yaml.ScalarNode) else None
+            key_line = getattr(getattr(key_node, "start_mark", None), "line", 0) + 1
+            if name == "<<":
+                hit = _find_secret_in_yaml_node(
+                    val_node,
+                    source_block=source_block,
+                    in_snmp=in_snmp,
+                    ast_depth=ast_depth + 1,
+                    text_depth=text_depth,
+                    seen=seen,
+                )
+                if hit is not None:
+                    return hit
+                continue
+            is_community = False
+            if name is not None and name.lower() == "community":
+                if community is None:
+                    community = is_snmp_community_key(entries, name, in_snmp=in_snmp)
+                is_community = community
+            if name is not None and (
+                is_secret_param_name(name) or is_community or (pair and name == "value")
+            ):
+                if not _yaml_node_is_exempt(val_node, depth=0, visited=set()):
+                    return key_line
+            else:
+                child_snmp = in_snmp or (name is not None and has_snmp_word(name))
+                hit = _find_secret_in_yaml_node(
+                    val_node,
+                    source_block=source_block,
+                    in_snmp=child_snmp,
+                    ast_depth=ast_depth + 1,
+                    text_depth=text_depth,
+                    seen=seen,
+                )
+                if hit is not None:
+                    return hit
+        return None
+
+    if isinstance(node, yaml.SequenceNode):
+        for item in node.value:
+            hit = _find_secret_in_yaml_node(
+                item,
+                source_block=source_block,
+                in_snmp=in_snmp,
+                ast_depth=ast_depth + 1,
+                text_depth=text_depth,
+                seen=seen,
+            )
+            if hit is not None:
+                return hit
+        return None
+
+    if (
+        isinstance(node, yaml.ScalarNode)
+        and node.tag == "tag:yaml.org,2002:str"
+        and isinstance(node.value, str)
+        and node.value.strip() != source_block.strip()
+        and (_MAY_HOLD_SECRET_NAME.search(node.value) or "&#" in node.value)
+    ):
+        if text_depth >= _MAX_EMBEDDED_TEXT_DEPTH:
+            return line
+        inner_masked = _mask_placeholders_for_non_yaml_scan(node.value)
+        if scrub_secret_fields_in_text(inner_masked) != inner_masked:
+            return line
+        if hide_secret_xml(inner_masked) != inner_masked:
+            return line
+        if _scan_yaml_block(node.value, text_depth=text_depth + 1) is not None:
+            return line
+    return None
+
+
+def _scan_non_yaml_lines(block: str) -> int | None:
+    """Line-level and YAML name/value fallback for non-YAML or prose blocks."""
+    masked = _mask_placeholders_for_non_yaml_scan(block)
+    cleaned = _BACKTICK_PLACEHOLDER_SPAN_RE.sub("", masked)
+    line_scrubbed = hide_secret_lines(cleaned, comments_only=False)
+    if line_scrubbed != cleaned:
+        return _first_diff_line(cleaned, line_scrubbed)
+    return _find_yaml_name_value_pair_line(cleaned)
+
+
+def _is_prose_sentence_mapping(doc: Any) -> bool:
+    """Return True when PyYAML parsed an English prose sentence as a 1-key mapping.
+
+    For example, ``Set `password: <password>` in config.yaml.`` or
+    ``The line password: <from-openbao> is fine.`` parse as a single-entry
+    mapping whose unquoted key contains whitespace. Real YAML config keys are
+    single tokens (or quoted when they contain spaces).
+    """
+    import yaml
+
+    if not isinstance(doc, yaml.MappingNode) or len(doc.value) != 1:
+        return False
+    key_node, val_node = doc.value[0]
+    if not isinstance(key_node, yaml.ScalarNode) or not isinstance(val_node, yaml.ScalarNode):
+        return False
+    return not key_node.style and isinstance(key_node.value, str) and (" " in key_node.value)
+
+
+def _scan_yaml_block(block: str, *, text_depth: int = 0) -> int | None:
     """Return 1-based line of a structured YAML or line-level secret inside *block*, or ``None``.
 
-    Fails closed on ``RecursionError`` / ``UnicodeError`` and falls back to
-    :func:`hide_secret_lines` on ``yaml.YAMLError`` (mirroring ``hide_secret_text``)
-    so secret-named keys like ``DB_PASSWORD: ...`` inside Markdown prose are never
-    missed.
+    Parses raw unmutated YAML directly so placeholders never break YAML syntax and
+    mixed scalar values (e.g. ``community: <community> realpass99``) are evaluated
+    as a single YAML scalar node. Fails closed on ``RecursionError`` / ``UnicodeError``.
     """
     import yaml
 
@@ -640,20 +696,33 @@ def _scan_yaml_block(block: str) -> int | None:
     except (RecursionError, UnicodeError):
         return 1
     except yaml.YAMLError:
-        cleaned = _BACKTICK_PLACEHOLDER_SPAN_RE.sub("", block)
-        line_scrubbed = hide_secret_lines(cleaned, comments_only=False)
-        if line_scrubbed != cleaned:
-            return _first_diff_line(cleaned, line_scrubbed)
-        return _find_yaml_name_value_pair_line(cleaned)
-    if not any(isinstance(doc, (yaml.MappingNode, yaml.SequenceNode)) for doc in docs if doc):
-        cleaned = _BACKTICK_PLACEHOLDER_SPAN_RE.sub("", block)
-        line_scrubbed = hide_secret_lines(cleaned, comments_only=False)
-        if line_scrubbed != cleaned:
-            return _first_diff_line(cleaned, line_scrubbed)
-        return _find_yaml_name_value_pair_line(cleaned)
-    scrubbed = _hide_yaml_body(block, 0)
-    if scrubbed != block:
-        return _first_diff_line(block, scrubbed)
+        return _scan_non_yaml_lines(block)
+    structured_docs = [
+        doc
+        for doc in docs
+        if isinstance(doc, (yaml.MappingNode, yaml.SequenceNode))
+        and not _is_prose_sentence_mapping(doc)
+    ]
+    if not structured_docs:
+        return _scan_non_yaml_lines(block)
+    seen: set[tuple[int, bool]] = set()
+    for doc in structured_docs:
+        hit = _find_secret_in_yaml_node(
+            doc,
+            source_block=block,
+            in_snmp=False,
+            ast_depth=0,
+            text_depth=text_depth,
+            seen=seen,
+        )
+        if hit is not None:
+            return hit
+    # Still scan YAML comment lines (``# password: ...``) inside valid YAML blocks.
+    if "#" in block:
+        masked = _mask_placeholders_for_non_yaml_scan(block)
+        comment_scrubbed = hide_secret_lines(masked, comments_only=True)
+        if comment_scrubbed != masked:
+            return _first_diff_line(masked, comment_scrubbed)
     return None
 
 
@@ -668,23 +737,24 @@ def _find_secret_in_structured_text(text: str) -> str | None:
     """
     if not (_MAY_HOLD_SECRET_NAME.search(text) or "&#" in text):
         return None
-    placeholder_safe = _mask_placeholders_for_structured_scan(text)
+    placeholder_safe = _mask_placeholders_for_non_yaml_scan(text)
 
     # 1. Quoted JSON / Python pairs, name/value pairs, and secret-keyed arrays/objects.
     json_scrubbed = scrub_secret_fields_in_text(placeholder_safe)
     if json_scrubbed != placeholder_safe:
         return f"secret_param_name on line {_first_diff_line(placeholder_safe, json_scrubbed)}"
 
-    # 2. Whole-text YAML document (e.g. raw YAML or JSON document).
-    yaml_line = _scan_yaml_block(placeholder_safe)
+    # 2. Whole-text raw YAML document (no pre-parse placeholder mutation).
+    yaml_line = _scan_yaml_block(text)
     if yaml_line is not None:
         return f"secret_param_name on line {yaml_line}"
 
-    # 3. Fenced, indented, blockquoted, and paragraph-level YAML blocks inside markdown prose.
+    # 3. Fenced, indented, blockquoted, and paragraph-level YAML blocks from raw text
+    #    (blockquote prefixes and fences stripped before YAML parsing).
     for start_line, block in (
-        *_iter_fenced_blocks(placeholder_safe),
-        *_iter_indented_and_quoted_blocks(placeholder_safe),
-        *_iter_paragraph_blocks(placeholder_safe),
+        *_iter_fenced_blocks(text),
+        *_iter_indented_and_quoted_blocks(text),
+        *_iter_paragraph_blocks(text),
     ):
         block_line = _scan_yaml_block(block)
         if block_line is not None:

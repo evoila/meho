@@ -1547,13 +1547,19 @@ def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
     assert find_secret("env:\n  - name: DB_PASSWORD\n    value: |\n      <password>\n") is None
     assert find_secret("password: |\n  realpass99\n") is not None
     assert find_secret("password: |\n  <password>\n  realpass99\n") is not None
-    # Mixed placeholder + multiline YAML scalar continuations must be refused.
+    # Mixed placeholder + same-line/multiline/blockquoted YAML scalar continuations refused.
     assert find_secret("- name: DB_PASSWORD\n  value: <password>\n    realpass99\n") is not None
+    assert find_secret("snmp:\n  community: <community> realpass99\n") is not None
     assert find_secret("snmp:\n  community: <community>\n    realpass99\n") is not None
     assert find_secret("snmp:\n  community:\n    <community>\n    realpass99\n") is not None
+    assert find_secret("> snmp:\n>   community: <community>\n>     realpass99\n") is not None
     assert find_secret("passwords:\n  - <password>\n    realpass99\n") is not None
+    assert find_secret("passwords:\n  - <password>\n  - realpass99\n") is not None
+    # Standalone placeholder scalars and placeholder-only YAML lists stay allowed.
     assert find_secret("snmp:\n  community: <community>\n") is None
     assert find_secret("snmp:\n  community:\n    <community>\n") is None
+    assert find_secret("passwords:\n  - <password>\n") is None
+    assert find_secret('passwords: ["<password>"]\n') is None
     # Prose-adjacent SNMP credentials (even after colon-bearing prose or in blockquotes) refused.
     assert find_secret("Use this config.\nsnmp:\n  community: realpass99\n") is not None
     assert find_secret("Use this config.\nsnmp:\n  community: realpass99\nDone.\n") is not None

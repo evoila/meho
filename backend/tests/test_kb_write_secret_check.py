@@ -1486,3 +1486,42 @@ async def test_tilde_and_unclosed_fenced_yaml_secrets_refused_before_embed_or_st
     async with get_sessionmaker()() as db:
         docs = (await db.execute(select(Document))).scalars().all()
     assert docs == []
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "Notes\n\n    env:\n      - name: DB_PASSWORD\n        value: testpw7\n\nDone.",
+        "Notes\n\n> env:\n>   - name: DB_PASSWORD\n>     value: testpw7\n",
+        "Notes\n\n- name: DB_PASSWORD\n  value: testpw7\n",
+    ],
+)
+async def test_indented_blockquoted_and_inline_yaml_name_value_secrets_refused(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    body: str,
+) -> None:
+    """Indented, blockquoted, and bare YAML name/value secrets are refused before embed/store."""
+    from unittest.mock import AsyncMock
+
+    from sqlalchemy import select
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import Document
+    from meho_backplane.kb.secret_check import KbSecretDetectedError
+    from meho_backplane.kb.service import KbService
+
+    embed_mock = AsyncMock()
+    monkeypatch.setattr(
+        "meho_backplane.retrieval.indexer.get_embedding_service", lambda: embed_mock
+    )
+    svc = KbService()
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        await svc.create_entry(_TENANT_A, "indented-yaml-secret", body)
+
+    assert "testpw7" not in str(exc_info.value)
+    assert embed_mock.embed.await_count == 0
+    assert embed_mock.embed_batch.await_count == 0
+    async with get_sessionmaker()() as db:
+        docs = (await db.execute(select(Document))).scalars().all()
+    assert docs == []

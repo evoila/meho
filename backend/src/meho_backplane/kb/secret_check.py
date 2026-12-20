@@ -248,6 +248,97 @@ def _iter_fenced_blocks(text: str) -> list[tuple[int, str]]:
     return blocks
 
 
+def _iter_indented_and_quoted_blocks(text: str) -> list[tuple[int, str]]:
+    """Return ``(1-based start line, dedented block)`` for indented/blockquoted blocks."""
+    import textwrap
+
+    blocks: list[tuple[int, str]] = []
+    lines = text.splitlines()
+
+    # Indented code blocks (>= 4 spaces or leading tab), preserving internal blank lines.
+    i = 0
+    n = len(lines)
+    while i < n:
+        line = lines[i]
+        if line.startswith(("    ", "\t")) and line.strip():
+            start = i + 1
+            buf: list[str] = [line]
+            i += 1
+            while i < n and (lines[i].startswith(("    ", "\t")) or not lines[i].strip()):
+                buf.append(lines[i])
+                i += 1
+            while buf and not buf[-1].strip():
+                buf.pop()
+            blocks.append((start, textwrap.dedent("\n".join(buf))))
+        else:
+            i += 1
+
+    # Blockquoted Markdown sections (lines starting with ">").
+    i = 0
+    while i < n:
+        stripped = lines[i].lstrip(" \t")
+        if stripped.startswith(">"):
+            start = i + 1
+            qbuf: list[str] = []
+            while i < n and lines[i].lstrip(" \t").startswith(">"):
+                q = lines[i].lstrip(" \t")[1:]
+                if q.startswith(" "):
+                    q = q[1:]
+                qbuf.append(q)
+                i += 1
+            qtext = "\n".join(qbuf)
+            blocks.append((start, qtext))
+            for f_start, f_block in _iter_fenced_blocks(qtext):
+                blocks.append((start + f_start - 1, f_block))
+        else:
+            i += 1
+    return blocks
+
+
+_YAML_NAME_LINE_RE: Final[re.Pattern[str]] = re.compile(
+    r"""^[ \t]*(?:-[ \t]+)?(?:name|key)[ \t]*:[ \t]*"""
+    r"""["']?([A-Za-z0-9_.-]{1,128})["']?[ \t]*(?:#.*)?$""",
+    re.IGNORECASE,
+)
+_YAML_VALUE_LINE_RE: Final[re.Pattern[str]] = re.compile(
+    r"""^[ \t]*(?:-[ \t]+)?value[ \t]*:[ \t]*(.+?)[ \t]*$""",
+    re.IGNORECASE,
+)
+
+
+def _find_yaml_name_value_pair_line(block: str) -> int | None:
+    """Linear fallback for multi-line YAML ``name``/``value`` secret pairs inside prose."""
+    lines = block.splitlines()
+    pending_secret_line: int | None = None
+    distance = 0
+    for lineno, raw in enumerate(lines, start=1):
+        name_m = _YAML_NAME_LINE_RE.match(raw)
+        if name_m is not None:
+            if is_secret_param_name(name_m.group(1)):
+                pending_secret_line = lineno
+                distance = 0
+            else:
+                pending_secret_line = None
+            continue
+        if pending_secret_line is not None:
+            distance += 1
+            val_m = _YAML_VALUE_LINE_RE.match(raw)
+            if val_m is not None:
+                val = val_m.group(1).strip()
+                unquoted = val.strip("\"'`").strip()
+                if (
+                    unquoted
+                    and unquoted.lower() not in {"null", "~", "none", "true", "false"}
+                    and unquoted != _PLACEHOLDER_TOKEN
+                    and not _is_placeholder_value(val)
+                ):
+                    return lineno
+                pending_secret_line = None
+            elif distance >= 3 or not raw.strip():
+                pending_secret_line = None
+    return None
+
+
 def _mask_placeholders_for_structured_scan(text: str) -> str:
     """Replace standalone placeholders with tokens that structured redactors leave untouched."""
     masked = _STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
@@ -296,13 +387,13 @@ def _scan_yaml_block(block: str) -> int | None:
         line_scrubbed = hide_secret_lines(cleaned, comments_only=False)
         if line_scrubbed != cleaned:
             return _first_diff_line(cleaned, line_scrubbed)
-        return None
+        return _find_yaml_name_value_pair_line(cleaned)
     if not any(isinstance(doc, (yaml.MappingNode, yaml.SequenceNode)) for doc in docs if doc):
         cleaned = _BACKTICK_PLACEHOLDER_SPAN_RE.sub("", block)
         line_scrubbed = hide_secret_lines(cleaned, comments_only=False)
         if line_scrubbed != cleaned:
             return _first_diff_line(cleaned, line_scrubbed)
-        return None
+        return _find_yaml_name_value_pair_line(cleaned)
     scrubbed = _hide_yaml_body(block, 0)
     if scrubbed != block:
         return _first_diff_line(block, scrubbed)
@@ -332,8 +423,11 @@ def _find_secret_in_structured_text(text: str) -> str | None:
     if yaml_line is not None:
         return f"secret_param_name on line {yaml_line}"
 
-    # 3. Fenced code blocks inside markdown prose (e.g. ```yaml ... ```).
-    for start_line, block in _iter_fenced_blocks(placeholder_safe):
+    # 3. Fenced, indented, and blockquoted code blocks inside markdown prose.
+    for start_line, block in (
+        *_iter_fenced_blocks(placeholder_safe),
+        *_iter_indented_and_quoted_blocks(placeholder_safe),
+    ):
         block_line = _scan_yaml_block(block)
         if block_line is not None:
             return f"secret_param_name on line {start_line + block_line - 1}"

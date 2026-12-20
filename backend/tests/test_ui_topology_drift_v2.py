@@ -1191,3 +1191,432 @@ def test_http_drift_empty_live_graph_htmx_polling_and_estate_switch(
         assert 'data-drift-window="24h"' in frag.text
         assert "drift=24h" in frag.text
         assert "kind=vm" in frag.text
+
+
+def test_http_target_labels_and_drift_scope_badge_across_cap_and_filters(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Target labels survive GRAPH_NODE_CAP & filters, and capped drift shows scope badge."""
+    allow_ui_operator_role(monkeypatch)
+    monkeypatch.setattr(graph_mod, "GRAPH_NODE_CAP", 3)
+    now = datetime.now(UTC)
+    target_a_id = uuid.uuid4()
+    target_z_id = uuid.uuid4()
+    target_other_tenant_id = uuid.uuid4()
+    aa_vm_id = uuid.uuid4()
+
+    async def _seed() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add_all(
+                [
+                    Tenant(id=_TENANT_A, slug="cap-a", name="Cap Tenant A"),
+                    Tenant(id=_TENANT_B, slug="cap-b", name="Cap Tenant B"),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    Target(
+                        id=target_a_id,
+                        tenant_id=_TENANT_A,
+                        name="aaa-vcenter",
+                        product="vmware",
+                        host="aaa-vc.example.test",
+                        port=443,
+                        secret_ref="vault:secret/data/aaa-vc",
+                        auth_model="shared_service_account",
+                    ),
+                    Target(
+                        id=target_z_id,
+                        tenant_id=_TENANT_A,
+                        name="zzz-vcenter",
+                        product="vmware",
+                        host="zzz-vc.example.test",
+                        port=443,
+                        secret_ref="vault:secret/data/zzz-vc",
+                        auth_model="shared_service_account",
+                    ),
+                    Target(
+                        id=target_other_tenant_id,
+                        tenant_id=_TENANT_B,
+                        name="other-tenant-target",
+                        product="vmware",
+                        host="other-vc.example.test",
+                        port=443,
+                        secret_ref="vault:secret/data/other-vc",
+                        auth_model="shared_service_account",
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    GraphNode(
+                        id=aa_vm_id,
+                        tenant_id=_TENANT_A,
+                        target_id=target_z_id,
+                        kind="vm",
+                        name="aa-vm",
+                        source="auto",
+                        properties={},
+                        discovered_by="vmware",
+                        first_seen=now - timedelta(days=1),
+                        last_seen=now,
+                    ),
+                    GraphNode(
+                        id=uuid.uuid4(),
+                        tenant_id=_TENANT_A,
+                        target_id=target_a_id,
+                        kind="vm",
+                        name="bb-vm",
+                        source="auto",
+                        properties={},
+                        discovered_by="vmware",
+                        first_seen=now - timedelta(days=1),
+                        last_seen=now,
+                    ),
+                    GraphNode(
+                        id=uuid.uuid4(),
+                        tenant_id=_TENANT_A,
+                        target_id=target_a_id,
+                        kind="vm",
+                        name="cc-vm",
+                        source="auto",
+                        properties={},
+                        discovered_by="vmware",
+                        first_seen=now - timedelta(days=1),
+                        last_seen=now,
+                    ),
+                    # Sorts after GRAPH_NODE_CAP=3 so it is omitted from the 3-node slice
+                    GraphNode(
+                        id=uuid.uuid4(),
+                        tenant_id=_TENANT_A,
+                        target_id=target_z_id,
+                        kind="target",
+                        name="zzz-vcenter",
+                        source="auto",
+                        properties={},
+                        discovered_by="vmware",
+                        first_seen=now - timedelta(days=1),
+                        last_seen=now,
+                    ),
+                ]
+            )
+            session.add(
+                GraphNodeHistory(
+                    tenant_id=_TENANT_A,
+                    node_id=aa_vm_id,
+                    change_kind=GraphHistoryChangeKind.CREATED.value,
+                    valid_from=now - timedelta(hours=1),
+                    snapshot={
+                        "before": None,
+                        "after": {"id": str(aa_vm_id), "name": "aa-vm", "kind": "vm"},
+                    },
+                )
+            )
+
+    asyncio.run(_seed())
+    session_a = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_a)
+
+        # 1. Capped estate (>3 nodes): aa-vm keeps zzz-vcenter label & drift shows scope badge
+        capped = client.get("/ui/topology?view=graph&drift=24h")
+        assert capped.status_code == 200, capped.text
+        assert 'data-test="drift-scope-capped"' in capped.text
+        assert "(shown 3 nodes only)" in capped.text
+        assert "other-tenant-target" not in capped.text
+        elements = _extract_data_island(capped.text, "topology-graph-data")
+        aa_el = next(e for e in elements if e["data"]["id"] == str(aa_vm_id))
+        assert aa_el["data"].get("group_label") == "zzz-vcenter"
+
+        # 2. Filtered view (?kind=vm&q=aa-vm) excludes kind="target" rows but preserves label
+        filtered = client.get("/ui/topology?view=graph&kind=vm&q=aa-vm&drift=24h")
+        assert filtered.status_code == 200, filtered.text
+        assert 'data-test="drift-scope-capped"' not in filtered.text
+        f_elements = _extract_data_island(filtered.text, "topology-graph-data")
+        assert len(f_elements) == 1
+        assert f_elements[0]["data"].get("group_label") == "zzz-vcenter"
+
+
+@pytest.mark.asyncio
+async def test_compute_graph_drift_resurrection_exact_under_high_churn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resurrected nodes/edges are never missed as ghosts even when churn exceeds scan cap."""
+    monkeypatch.setattr(drift_mod, "_MAX_HISTORY_SCAN", 2)
+    now = datetime.now(UTC)
+    nid_later = uuid.uuid4()
+    nid_same_ts = uuid.uuid4()
+    nid_still_gone = uuid.uuid4()
+    ep_a = uuid.uuid4()
+    ep_b = uuid.uuid4()
+    eid_resurrected = uuid.uuid4()
+    same_ts = now - timedelta(hours=2)
+
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=_TENANT_A, slug="res-a", name="Resurrection Tenant"))
+        await session.flush()
+        session.add_all(
+            [
+                GraphNode(
+                    id=ep_a,
+                    tenant_id=_TENANT_A,
+                    kind="vm",
+                    name="ep-a",
+                    source="auto",
+                    properties={},
+                    discovered_by="vmware",
+                    first_seen=now - timedelta(days=1),
+                    last_seen=now,
+                ),
+                GraphNode(
+                    id=ep_b,
+                    tenant_id=_TENANT_A,
+                    kind="vm",
+                    name="ep-b",
+                    source="auto",
+                    properties={},
+                    discovered_by="vmware",
+                    first_seen=now - timedelta(days=1),
+                    last_seen=now,
+                ),
+            ]
+        )
+        await session.flush()
+        # Removed rows
+        session.add(
+            GraphNodeHistory(
+                tenant_id=_TENANT_A,
+                node_id=nid_later,
+                change_kind=GraphHistoryChangeKind.REMOVED.value,
+                valid_from=now - timedelta(hours=4),
+                snapshot={
+                    "before": {"id": str(nid_later), "name": "vm-later", "kind": "vm"},
+                    "after": None,
+                },
+            )
+        )
+        session.add(
+            GraphNodeHistory(
+                tenant_id=_TENANT_A,
+                node_id=nid_same_ts,
+                change_kind=GraphHistoryChangeKind.REMOVED.value,
+                valid_from=same_ts,
+                snapshot={
+                    "before": {"id": str(nid_same_ts), "name": "vm-same-ts", "kind": "vm"},
+                    "after": None,
+                },
+            )
+        )
+        session.add(
+            GraphNodeHistory(
+                tenant_id=_TENANT_A,
+                node_id=nid_still_gone,
+                change_kind=GraphHistoryChangeKind.REMOVED.value,
+                valid_from=now - timedelta(hours=3),
+                snapshot={
+                    "before": {"id": str(nid_still_gone), "name": "vm-gone", "kind": "vm"},
+                    "after": None,
+                },
+            )
+        )
+        session.add(
+            GraphEdgeHistory(
+                tenant_id=_TENANT_A,
+                edge_id=eid_resurrected,
+                change_kind=GraphHistoryChangeKind.REMOVED.value,
+                valid_from=same_ts,
+                snapshot={
+                    "before": {
+                        "id": str(eid_resurrected),
+                        "from_node_id": str(ep_a),
+                        "to_node_id": str(ep_b),
+                        "kind": "depends-on",
+                    },
+                    "after": None,
+                },
+            )
+        )
+        await session.flush()
+
+        # High churn (> _MAX_HISTORY_SCAN=2) on nid_later plus exact same-ts higher history_id
+        for idx in range(5):
+            session.add(
+                GraphNodeHistory(
+                    tenant_id=_TENANT_A,
+                    node_id=nid_later,
+                    change_kind=GraphHistoryChangeKind.UPDATED.value,
+                    valid_from=now - timedelta(minutes=30 - idx),
+                    snapshot={
+                        "before": {"id": str(nid_later), "name": "vm-later", "kind": "vm"},
+                        "after": {"id": str(nid_later), "name": "vm-later", "kind": "vm"},
+                    },
+                )
+            )
+        session.add(
+            GraphNodeHistory(
+                tenant_id=_TENANT_A,
+                node_id=nid_same_ts,
+                change_kind=GraphHistoryChangeKind.CREATED.value,
+                valid_from=same_ts,
+                snapshot={
+                    "before": None,
+                    "after": {"id": str(nid_same_ts), "name": "vm-same-ts", "kind": "vm"},
+                },
+            )
+        )
+        for idx in range(4):
+            session.add(
+                GraphEdgeHistory(
+                    tenant_id=_TENANT_A,
+                    edge_id=eid_resurrected,
+                    change_kind=GraphHistoryChangeKind.CREATED.value,
+                    valid_from=same_ts if idx == 0 else now - timedelta(minutes=20 - idx),
+                    snapshot={"before": None, "after": {"id": str(eid_resurrected)}},
+                )
+            )
+
+    async with get_sessionmaker()() as session:
+        overlay = await compute_graph_drift(
+            session,
+            tenant_id=_TENANT_A,
+            live_node_ids={ep_a, ep_b},
+            live_edge_ids=set(),
+            window="24h",
+            since=now - timedelta(hours=24),
+            target_group_by_id={},
+        )
+
+    ghost_ids = {str(el["data"]["id"]) for el in overlay.removed_nodes}
+    assert str(nid_still_gone) in ghost_ids
+    assert str(nid_later) not in ghost_ids
+    assert str(nid_same_ts) not in ghost_ids
+    assert overlay.removed_edges == []
+
+
+def test_http_drift_malformed_snapshots_and_secret_canary_non_leakage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Malformed snapshots never crash drift, and secret canaries never appear in HTML/JSON."""
+    allow_ui_operator_role(monkeypatch)
+    now = datetime.now(UTC)
+    live_id = uuid.uuid4()
+    valid_ghost_id = uuid.uuid4()
+    canary_live = "".join(("canary", "-live-", "secret-9991"))
+    canary_ghost = "".join(("canary", "-ghost-", "secret-8882"))
+
+    async def _seed() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(Tenant(id=_TENANT_A, slug="mal-a", name="Malformed & Canary Tenant"))
+            await session.flush()
+            session.add(
+                GraphNode(
+                    id=live_id,
+                    tenant_id=_TENANT_A,
+                    kind="vm",
+                    name="vm-canary-live",
+                    source="auto",
+                    properties={"api_token": canary_live, "status": "running"},
+                    discovered_by="vmware",
+                    first_seen=now - timedelta(days=1),
+                    last_seen=now,
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    # Live modified node carrying a secret canary in properties
+                    GraphNodeHistory(
+                        tenant_id=_TENANT_A,
+                        node_id=live_id,
+                        change_kind=GraphHistoryChangeKind.UPDATED.value,
+                        valid_from=now - timedelta(hours=2),
+                        snapshot={
+                            "before": {
+                                "id": str(live_id),
+                                "name": "vm-canary-live",
+                                "kind": "vm",
+                                "properties": {"api_token": "old", "status": "stopped"},
+                            },
+                            "after": {
+                                "id": str(live_id),
+                                "name": "vm-canary-live",
+                                "kind": "vm",
+                                "properties": {"api_token": canary_live, "status": "running"},
+                            },
+                        },
+                    ),
+                    # Valid removed ghost carrying a secret canary + malformed target_id UUID
+                    GraphNodeHistory(
+                        tenant_id=_TENANT_A,
+                        node_id=valid_ghost_id,
+                        change_kind=GraphHistoryChangeKind.REMOVED.value,
+                        valid_from=now - timedelta(hours=1),
+                        snapshot={
+                            "before": {
+                                "id": str(valid_ghost_id),
+                                "name": "vm-canary-ghost",
+                                "kind": "vm",
+                                "target_id": "not-a-valid-uuid",
+                                "properties": {"password": canary_ghost},
+                            },
+                            "after": None,
+                        },
+                    ),
+                    # Malformed snapshots: non-dict before/after/properties, bad IDs
+                    GraphNodeHistory(
+                        tenant_id=_TENANT_A,
+                        node_id=None,
+                        change_kind=GraphHistoryChangeKind.REMOVED.value,
+                        valid_from=now - timedelta(hours=1),
+                        snapshot={"before": "not-a-dict", "after": ["bad"]},
+                    ),
+                    GraphNodeHistory(
+                        tenant_id=_TENANT_A,
+                        node_id=None,
+                        change_kind=GraphHistoryChangeKind.UPDATED.value,
+                        valid_from=now - timedelta(hours=1),
+                        snapshot={
+                            "before": {
+                                "id": "bad-uuid",
+                                "name": "broken",
+                                "properties": "not-a-dict",
+                            },
+                            "after": {"id": "bad-uuid", "properties": 123},
+                        },
+                    ),
+                    GraphEdgeHistory(
+                        tenant_id=_TENANT_A,
+                        edge_id=None,
+                        change_kind=GraphHistoryChangeKind.REMOVED.value,
+                        valid_from=now - timedelta(hours=1),
+                        snapshot={
+                            "before": {
+                                "id": "not-a-uuid",
+                                "from_node_id": "bad-from",
+                                "to_node_id": "bad-to",
+                                "kind": "depends-on",
+                            },
+                            "after": None,
+                        },
+                    ),
+                ]
+            )
+
+    asyncio.run(_seed())
+    session_a = _seed_session_sync(tenant_id=_TENANT_A)
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_a)
+        resp = client.get("/ui/topology?view=graph&drift=24h")
+        assert resp.status_code == 200, resp.text
+        assert canary_live not in resp.text
+        assert canary_ghost not in resp.text
+        elements = _extract_data_island(resp.text, "topology-graph-data")
+        by_id = {e["data"]["id"]: e["data"] for e in elements}
+        assert by_id[str(live_id)]["drift"] == "modified"
+        assert by_id[str(valid_ghost_id)]["drift"] == "removed"
+        assert "properties" not in by_id[str(valid_ghost_id)]
+        assert "group_label" not in by_id[str(valid_ghost_id)]

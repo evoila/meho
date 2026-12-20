@@ -66,7 +66,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS, GraphEdge, GraphNode
+from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS, GraphEdge, GraphNode, Target
 from meho_backplane.topology.health import (
     NodeHealth,
     compute_propagated_health,
@@ -291,12 +291,14 @@ def _build_elements(
     *,
     health_map: dict[uuid.UUID, NodeHealth] | None = None,
     drift_overlay: DriftOverlay | None = None,
+    target_group_by_id: dict[uuid.UUID, str] | None = None,
 ) -> list[dict[str, object]]:
     """Build the Cytoscape elements bag from nodes + edges + live health + optional drift."""
     hmap = health_map or {}
-    target_group_by_id: dict[uuid.UUID, str] = {
-        n.target_id: n.name for n in nodes if n.kind == "target" and n.target_id is not None
-    }
+    if target_group_by_id is None:
+        target_group_by_id = {
+            n.target_id: n.name for n in nodes if n.kind == "target" and n.target_id is not None
+        }
     node_drift = drift_overlay.node_status if drift_overlay is not None else {}
     edge_drift = drift_overlay.edge_status if drift_overlay is not None else {}
     elements: list[dict[str, object]] = [
@@ -651,6 +653,7 @@ def _build_overlay_template_context(
             "total": 0,
         },
         "drift_truncated": False,
+        "drift_scope_capped": False,
         "drift_presets": DRIFT_PRESET_LABELS,
         # The polling-refresh target URL the HTMX wrapper hits every
         # 30s (G10.5-T3 (#882) work-item #3).
@@ -682,6 +685,7 @@ def _build_full_template_context(
     drift_window: str = "",
     drift_summary: dict[str, int] | None = None,
     drift_truncated: bool = False,
+    drift_scope_capped: bool = False,
 ) -> dict[str, object]:
     """Wrap :func:`_build_template_context` with the full-view overlay
     bindings set to their inactive defaults.
@@ -726,6 +730,7 @@ def _build_full_template_context(
                 "total": 0,
             },
             "drift_truncated": drift_truncated,
+            "drift_scope_capped": drift_scope_capped,
             "drift_presets": DRIFT_PRESET_LABELS,
             # Polling-refresh URL: on the full inventory branch the
             # refresh re-fetches the inventory with the same kind +
@@ -831,6 +836,27 @@ async def _load_tenant_health_map(
     return health_map
 
 
+async def _load_tenant_target_labels(
+    db_session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    nodes: list[TopologyNodeListEntry],
+) -> dict[uuid.UUID, str]:
+    """Resolve target display names across the tenant (even past GRAPH_NODE_CAP or filters)."""
+    labels: dict[uuid.UUID, str] = {
+        n.target_id: n.name for n in nodes if n.kind == "target" and n.target_id is not None
+    }
+    rows = (
+        await db_session.execute(
+            select(Target.id, Target.name).where(Target.tenant_id == tenant_id)
+        )
+    ).all()
+    for target_id, target_name in rows:
+        if target_id is not None and target_name:
+            labels[target_id] = str(target_name)
+    return labels
+
+
 async def _render_full_inventory(
     request: Request,
     *,
@@ -869,13 +895,13 @@ async def _render_full_inventory(
     health_map = (
         await _load_tenant_health_map(db_session, session_ctx.tenant_id) if node_ids else {}
     )
+    target_group_by_id = await _load_tenant_target_labels(
+        db_session, tenant_id=session_ctx.tenant_id, nodes=nodes
+    )
 
     drift_window, drift_since = parse_drift_window(drift)
     drift_overlay: DriftOverlay | None = None
     if drift_since is not None:
-        target_group_by_id: dict[uuid.UUID, str] = {
-            n.target_id: n.name for n in nodes if n.kind == "target" and n.target_id is not None
-        }
         drift_overlay = await compute_graph_drift(
             db_session,
             tenant_id=session_ctx.tenant_id,
@@ -888,7 +914,13 @@ async def _render_full_inventory(
             name_contains=name_contains,
         )
 
-    elements = _build_elements(nodes, edges, health_map=health_map, drift_overlay=drift_overlay)
+    elements = _build_elements(
+        nodes,
+        edges,
+        health_map=health_map,
+        drift_overlay=drift_overlay,
+        target_group_by_id=target_group_by_id,
+    )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context = _build_full_template_context(
         elements=elements,
@@ -902,6 +934,7 @@ async def _render_full_inventory(
         drift_window=drift_window,
         drift_summary=drift_overlay.summary if drift_overlay is not None else None,
         drift_truncated=drift_overlay.truncated if drift_overlay is not None else False,
+        drift_scope_capped=truncated,
     )
     context["health_summary"] = _summarize_health(node_ids, edges, health_map)
     template_name = "topology/_graph_data_island.html" if htmx_fragment else "topology/graph.html"

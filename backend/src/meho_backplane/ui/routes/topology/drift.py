@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
-from sqlalchemy import select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import (
@@ -259,15 +259,15 @@ async def _find_resurrected_node_ids(
     if not candidates:
         return set()
     resurrected: set[uuid.UUID] = set()
-    id_list = list(candidates.keys())
+    id_list = sorted(candidates.keys())
     for offset in range(0, len(id_list), _LIVE_CHECK_BATCH):
         batch = id_list[offset : offset + _LIVE_CHECK_BATCH]
+        # Bounded to <= len(batch) rows via GROUP BY — cannot silently truncate under high churn.
         rows = (
             await db_session.execute(
                 select(
                     GraphNodeHistory.node_id,
-                    GraphNodeHistory.valid_from,
-                    GraphNodeHistory.history_id,
+                    func.max(GraphNodeHistory.valid_from).label("max_vf"),
                 )
                 .where(
                     GraphNodeHistory.tenant_id == tenant_id,
@@ -275,17 +275,49 @@ async def _find_resurrected_node_ids(
                     GraphNodeHistory.change_kind != GraphHistoryChangeKind.REMOVED.value,
                     GraphNodeHistory.valid_from >= since,
                 )
-                .order_by(GraphNodeHistory.valid_from.desc(), GraphNodeHistory.history_id.desc())
-                .limit(_MAX_HISTORY_SCAN + 1)
+                .group_by(GraphNodeHistory.node_id)
             )
         ).all()
+        tied: list[tuple[uuid.UUID, datetime, int]] = []
         for row in rows:
             nid = row.node_id
-            if nid is None or nid in resurrected or nid not in candidates:
+            if nid is None or row.max_vf is None or nid not in candidates:
                 continue
             _, rem_vf, rem_hid = candidates[nid]
-            if (_as_utc(row.valid_from), row.history_id) > (_as_utc(rem_vf), rem_hid):
+            max_vf_utc = _as_utc(row.max_vf)
+            rem_vf_utc = _as_utc(rem_vf)
+            if max_vf_utc > rem_vf_utc:
                 resurrected.add(nid)
+            elif max_vf_utc == rem_vf_utc:
+                tied.append((nid, row.max_vf, rem_hid))
+        if tied:
+            tie_predicates = [
+                and_(GraphNodeHistory.node_id == nid, GraphNodeHistory.valid_from == max_vf)
+                for nid, max_vf, _ in tied
+            ]
+            tie_rows = (
+                await db_session.execute(
+                    select(
+                        GraphNodeHistory.node_id,
+                        func.max(GraphNodeHistory.history_id).label("max_hid"),
+                    )
+                    .where(
+                        GraphNodeHistory.tenant_id == tenant_id,
+                        GraphNodeHistory.change_kind != GraphHistoryChangeKind.REMOVED.value,
+                        or_(*tie_predicates),
+                    )
+                    .group_by(GraphNodeHistory.node_id)
+                )
+            ).all()
+            rem_hid_by_id = {nid: rem_hid for nid, _, rem_hid in tied}
+            for tie_row in tie_rows:
+                nid = tie_row.node_id
+                if (
+                    nid is not None
+                    and tie_row.max_hid is not None
+                    and tie_row.max_hid > rem_hid_by_id[nid]
+                ):
+                    resurrected.add(nid)
     return resurrected
 
 
@@ -299,7 +331,7 @@ async def _fetch_non_removed_edge_history(
     if not live_edge_ids:
         return [], False
     rows: list[GraphEdgeHistory] = []
-    id_list = list(live_edge_ids)
+    id_list = sorted(live_edge_ids)
     for offset in range(0, len(id_list), _LIVE_CHECK_BATCH):
         remaining = (_MAX_HISTORY_SCAN + 1) - len(rows)
         if remaining <= 0:
@@ -363,15 +395,15 @@ async def _find_resurrected_edge_ids(
     if not candidates:
         return set()
     resurrected: set[uuid.UUID] = set()
-    id_list = list(candidates.keys())
+    id_list = sorted(candidates.keys())
     for offset in range(0, len(id_list), _LIVE_CHECK_BATCH):
         batch = id_list[offset : offset + _LIVE_CHECK_BATCH]
+        # Bounded to <= len(batch) rows via GROUP BY — cannot silently truncate under high churn.
         rows = (
             await db_session.execute(
                 select(
                     GraphEdgeHistory.edge_id,
-                    GraphEdgeHistory.valid_from,
-                    GraphEdgeHistory.history_id,
+                    func.max(GraphEdgeHistory.valid_from).label("max_vf"),
                 )
                 .where(
                     GraphEdgeHistory.tenant_id == tenant_id,
@@ -379,17 +411,49 @@ async def _find_resurrected_edge_ids(
                     GraphEdgeHistory.change_kind != GraphHistoryChangeKind.REMOVED.value,
                     GraphEdgeHistory.valid_from >= since,
                 )
-                .order_by(GraphEdgeHistory.valid_from.desc(), GraphEdgeHistory.history_id.desc())
-                .limit(_MAX_HISTORY_SCAN + 1)
+                .group_by(GraphEdgeHistory.edge_id)
             )
         ).all()
+        tied: list[tuple[uuid.UUID, datetime, int]] = []
         for row in rows:
             eid = row.edge_id
-            if eid is None or eid in resurrected or eid not in candidates:
+            if eid is None or row.max_vf is None or eid not in candidates:
                 continue
             _, rem_vf, rem_hid = candidates[eid]
-            if (_as_utc(row.valid_from), row.history_id) > (_as_utc(rem_vf), rem_hid):
+            max_vf_utc = _as_utc(row.max_vf)
+            rem_vf_utc = _as_utc(rem_vf)
+            if max_vf_utc > rem_vf_utc:
                 resurrected.add(eid)
+            elif max_vf_utc == rem_vf_utc:
+                tied.append((eid, row.max_vf, rem_hid))
+        if tied:
+            tie_predicates = [
+                and_(GraphEdgeHistory.edge_id == eid, GraphEdgeHistory.valid_from == max_vf)
+                for eid, max_vf, _ in tied
+            ]
+            tie_rows = (
+                await db_session.execute(
+                    select(
+                        GraphEdgeHistory.edge_id,
+                        func.max(GraphEdgeHistory.history_id).label("max_hid"),
+                    )
+                    .where(
+                        GraphEdgeHistory.tenant_id == tenant_id,
+                        GraphEdgeHistory.change_kind != GraphHistoryChangeKind.REMOVED.value,
+                        or_(*tie_predicates),
+                    )
+                    .group_by(GraphEdgeHistory.edge_id)
+                )
+            ).all()
+            rem_hid_by_id = {eid: rem_hid for eid, _, rem_hid in tied}
+            for tie_row in tie_rows:
+                eid = tie_row.edge_id
+                if (
+                    eid is not None
+                    and tie_row.max_hid is not None
+                    and tie_row.max_hid > rem_hid_by_id[eid]
+                ):
+                    resurrected.add(eid)
     return resurrected
 
 

@@ -171,6 +171,11 @@
           (window capped)
         </span>
       {% endif %}
+      {% if drift_scope_capped | default(false) %}
+        <span class="badge badge-ghost badge-xs font-mono" data-test="drift-scope-capped">
+          (shown {{ graph_node_cap }} nodes only)
+        </span>
+      {% endif %}
       <a
         href="/ui/topology?view=graph{% if kind_filter %}&kind={{ kind_filter | urlencode }}{% endif %}{% if name_filter %}&q={{ name_filter | urlencode }}{% endif %}"
         class="btn btn-ghost btn-xs ml-auto"

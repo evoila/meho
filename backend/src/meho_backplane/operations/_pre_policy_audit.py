@@ -30,8 +30,9 @@ from __future__ import annotations
 import hashlib
 import re
 import uuid
-from collections.abc import Mapping
-from contextlib import ExitStack
+from collections.abc import Iterator, Mapping
+from contextlib import ExitStack, contextmanager
+from contextvars import ContextVar
 from typing import Any, Final
 
 import structlog
@@ -72,9 +73,31 @@ __all__ = [
     "audit_pre_policy_refusal",
     "bound_refusal_text",
     "is_db_safe_identifier",
+    "suppress_pre_policy_refusal_audit",
 ]
 
 _log = structlog.get_logger(__name__)
+
+_suppress_pre_policy_refusal_var: ContextVar[bool] = ContextVar(
+    "meho_suppress_pre_policy_refusal", default=False
+)
+
+
+@contextmanager
+def suppress_pre_policy_refusal_audit() -> Iterator[None]:
+    """Skip pre-policy refusal auditing for internal readiness probes.
+
+    Used only by internal probes (such as the Vault federation probe inside
+    ``GET /api/v1/health`` and ``meho_status``) so a missing connector does
+    not emit a spurious ``denied`` audit row or suppress the outer request's
+    own audit row.
+    """
+    token = _suppress_pre_policy_refusal_var.set(True)
+    try:
+        yield
+    finally:
+        _suppress_pre_policy_refusal_var.reset(token)
+
 
 #: Maximum length of caller-supplied text stored on a pre-policy refusal row.
 MAX_REFUSAL_TEXT_LENGTH: Final[int] = 160
@@ -272,6 +295,8 @@ async def audit_pre_policy_refusal(
     parameter values and never emits a duplicate REST/MCP wrapper row when
     ``AUDIT_WRAPPER_ROWS_RETIRED`` is off.
     """
+    if _suppress_pre_policy_refusal_var.get():
+        return result
     if not rate_limit_checked and await _rate_limited_flood(operator, approved=approved):
         from meho_backplane.audit_cutover import suppress_wrapper_write
 

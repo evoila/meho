@@ -1132,7 +1132,12 @@ async def test_the_audit_row_of_the_next_call_does_not_name_the_target() -> None
 
     assert _code(missing) == "no_target"
     audits = [r for r in await _audit_rows() if (r.payload or {}).get("op_id") == _MARK]
-    assert sorted(str(a.target_id) for a in audits) == sorted([str(first.id), str(second.id)])
+    assert sorted(str(a.target_id) for a in audits if a.target_id is not None) == sorted(
+        [str(first.id), str(second.id)]
+    )
+    (missing_audit,) = [a for a in audits if a.target_id is None]
+    assert missing_audit.event_class == "policy_decision"
+    assert missing_audit.payload["error"]["error_code"] == "no_target"
 
 
 # ---------------------------------------------------------------------------

@@ -426,6 +426,19 @@ def test_memory_metadata_rejects_numeric_and_container_secret_values() -> None:
         },
     )
 
+    # Deeply nested secret-bearing map key under a secret-named field never echoes in error.
+    deep: Any = {"leaf": "<password>"}
+    for _ in range(18):
+        deep = {"child": deep}
+    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+        check_free_text_fields(
+            surface_label="Memory entry",
+            fields={"body": "Clean memory text."},
+            metadata={"password": {_GITHUB_TOKEN: deep}},
+        )
+    assert _GITHUB_TOKEN not in str(exc_info.value)
+    assert _GITHUB_TOKEN not in exc_info.value.field
+
 
 async def test_broadcast_publish_sink_enforces_secret_check_directly(mem_bcast_db: None) -> None:
     bad_event = AgentAnnouncementEvent(

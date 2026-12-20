@@ -138,10 +138,10 @@ def _is_allowed_secret_field_value(
                 mv,
                 key_name=key_name,
                 surface_label=surface_label,
-                field_path=f"{field_path}.{mk}",
+                field_path=f"{field_path}.<key {i}>",
                 depth=depth + 1,
             )
-            for mk, mv in value.items()
+            for i, mv in enumerate(value.values())
         )
     return False
 

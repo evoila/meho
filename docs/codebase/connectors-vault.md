@@ -607,8 +607,10 @@ target registration) is documented in
   before Vault is asked and before it can wait for approval, and the
   handler refuses too. The refusal names `vault.token.create_and_store`
   (an orphan token, written to a Vault KV path or a Kubernetes Secret,
-  answered with the place). The op classifies `credential_mint`. `revoke_accessor` is
-  **surgical** — it revokes exactly one token by accessor; there is
+  answered with the place). The op classifies `credential_mint`. `revoke_accessor`
+  revokes the token that the accessor points to and every child token made under
+  it (Vault `POST /v1/auth/token/revoke-accessor`; orphan tokens have no parent
+  so they stay valid); there is
   intentionally **no bulk-revoke op** (the vault skill's loudest
   Don't-rule). Token accessors are non-secret reference handles, so they
   are not redacted (`revoke_accessor` / `lookup_accessor` param /

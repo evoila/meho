@@ -78,6 +78,7 @@ __all__ = [
     "PLATFORM_EXEMPT_PATHS",
     "REASON_OUTSIDE_TENANT",
     "REASON_PATH_COULD_MOVE",
+    "REASON_SHARED_PLATFORM_PATH",
     "VaultTenantScopeError",
     "count_tenants_with_own_vault_role",
     "effective_tenant_scope_template",
@@ -125,10 +126,11 @@ _REFUSED_SEGMENTS: frozenset[str] = frozenset({".", ".."})
 #: backslash can act as a path separator. A KV path never needs either.
 _REFUSED_CHARACTERS: frozenset[str] = frozenset({"%", "\\"})
 
-#: The two reasons :class:`VaultTenantScopeError` carries. Neither names
+#: The reasons :class:`VaultTenantScopeError` carries. None names
 #: the path, so a caller that must not echo the path can still say why.
 REASON_PATH_COULD_MOVE = "the path has a '.' or '..' segment, a '%' or a backslash"
 REASON_OUTSIDE_TENANT = "the path is outside the caller's tenant"
+REASON_SHARED_PLATFORM_PATH = "the path is a shared platform secret that parameters may not name"
 
 
 class VaultTenantScopeError(Exception):
@@ -252,27 +254,35 @@ def is_plain_kv_path(candidate: str) -> bool:
 
 
 def outside_tenant_folder_reason(
-    tenant_id: UUID, *, mount: str, path: str, read_only: bool = True
+    tenant_id: UUID,
+    *,
+    mount: str,
+    path: str,
+    read_only: bool = True,
+    allow_platform_exempt: bool = True,
 ) -> str | None:
     """Say why a store path is outside the tenant's folder, or ``None`` when it is not.
 
     Never raises. It uses the same rules as :func:`enforce_tenant_scope`: the
-    same path joining, the same segment border and, for reads, the same
-    :data:`PLATFORM_EXEMPT_PATHS`. When the folder check is off for the
-    tenant (:func:`effective_tenant_scope_template_for_tenant` is empty) or
-    the tenant is the system shim, the answer is ``None``: nothing is
-    outside a folder that is not checked.
+    same path joining, the same segment border and, for reads when
+    *allow_platform_exempt* is true, the same :data:`PLATFORM_EXEMPT_PATHS`.
+    When the folder check is off for the tenant
+    (:func:`effective_tenant_scope_template_for_tenant` is empty) or
+    the tenant is the system shim, the answer is ``None`` unless
+    *allow_platform_exempt* is false and the path is a shared platform path.
 
-    The answer is :data:`REASON_PATH_COULD_MOVE` or
-    :data:`REASON_OUTSIDE_TENANT`.
+    The answer is :data:`REASON_PATH_COULD_MOVE`,
+    :data:`REASON_SHARED_PLATFORM_PATH`, or :data:`REASON_OUTSIDE_TENANT`.
     """
-    template = effective_tenant_scope_template_for_tenant(tenant_id)
-    if not template or tenant_id == _SYSTEM_TENANT_ID:
-        return None
     candidate = _normalised_logical_path(mount, path)
     if not is_plain_kv_path(candidate):
         return REASON_PATH_COULD_MOVE
-    if read_only and candidate in PLATFORM_EXEMPT_PATHS:
+    if not allow_platform_exempt and candidate in PLATFORM_EXEMPT_PATHS:
+        return REASON_SHARED_PLATFORM_PATH
+    template = effective_tenant_scope_template_for_tenant(tenant_id)
+    if not template or tenant_id == _SYSTEM_TENANT_ID:
+        return None
+    if read_only and allow_platform_exempt and candidate in PLATFORM_EXEMPT_PATHS:
         return None
     normalised_prefix = template.format(tenant_id=tenant_id).strip().strip("/")
     if candidate == normalised_prefix or candidate.startswith(normalised_prefix + "/"):
@@ -280,7 +290,14 @@ def outside_tenant_folder_reason(
     return REASON_OUTSIDE_TENANT
 
 
-def enforce_tenant_scope(operator: Operator, *, mount: str, path: str, read_only: bool) -> None:
+def enforce_tenant_scope(
+    operator: Operator,
+    *,
+    mount: str,
+    path: str,
+    read_only: bool,
+    allow_platform_exempt: bool = True,
+) -> None:
     """Deny a ``vault.kv.*`` call whose path escapes the operator's tenant namespace.
 
     Two rules, in this order:
@@ -340,16 +357,23 @@ def enforce_tenant_scope(operator: Operator, *, mount: str, path: str, read_only
             reason=REASON_PATH_COULD_MOVE,
         )
 
+    if not allow_platform_exempt and candidate in PLATFORM_EXEMPT_PATHS:
+        raise VaultTenantScopeError(
+            "vault.kv request refused: parameter secret reference cannot name shared "
+            f"platform path {candidate!r} (tenant_id={operator.tenant_id})",
+            reason=REASON_SHARED_PLATFORM_PATH,
+        )
+
     template = effective_tenant_scope_template(operator)
     if not template:
-        # No folder check for this caller; only the plain-path rule above applies.
+        # No folder check for this caller; only the plain-path and shared-platform rules apply.
         return
     if operator.tenant_id == _SYSTEM_TENANT_ID:
         # System/shim operator: no real tenant to bind against; its only
         # callers run the unauthenticated sys.health op.
         return
 
-    if read_only and candidate in PLATFORM_EXEMPT_PATHS:
+    if read_only and allow_platform_exempt and candidate in PLATFORM_EXEMPT_PATHS:
         # A fixed, shared, non-tenant platform secret (e.g. the
         # federation-proof health read) — exempt by closed allow-list so
         # default-on enforcement does not deny the platform's own probes.

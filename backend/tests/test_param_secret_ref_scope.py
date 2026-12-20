@@ -237,6 +237,33 @@ def test_shared_check_refuses_dot_segments_for_kv_ops_too() -> None:
     enforce_tenant_scope(_operator(), mount="secret", path=f"{_OWN}/x", read_only=True)
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "meho/test/federation",
+        "vault:meho/test/federation",
+        "/meho/test/federation/",
+    ],
+)
+@pytest.mark.parametrize("prefix_on", [True, False])
+def test_param_secret_ref_refuses_shared_platform_paths(
+    monkeypatch: pytest.MonkeyPatch, ref: str, prefix_on: bool
+) -> None:
+    """A parameter secret ref may never name a shared platform path, even with prefix off."""
+    if not prefix_on:
+        _set_env(monkeypatch, VAULT_KV_TENANT_SCOPE_PREFIX="")
+    with pytest.raises(SecretRefScopeError) as exc:
+        check_param_secret_ref(_operator(), ref, param="password_secret_ref")
+    assert exc.value.param == "password_secret_ref"
+    assert "shared platform secret" in str(exc.value)
+    assert "federation" not in str(exc.value)
+
+
+def test_vault_kv_read_still_allows_shared_platform_exempt_path() -> None:
+    """Direct vault.kv read operations keep the shared platform read exception."""
+    enforce_tenant_scope(_operator(), mount="secret", path="meho/test/federation", read_only=True)
+
+
 # ---------------------------------------------------------------------------
 # check_param_secret_ref: Google Secret Manager and other stores
 # ---------------------------------------------------------------------------

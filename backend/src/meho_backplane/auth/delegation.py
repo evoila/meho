@@ -124,16 +124,26 @@ def delegated_operator(operator: Operator) -> Operator:
     has no ``role_from_platform_admin`` either: the audit rows of the
     agent's tool calls carry no ``tenant_role_source`` note.
 
+    The token stays the caller's own, and Vault reads the role from the
+    token. So a narrowed ``tenant_admin`` copy is marked
+    :attr:`~meho_backplane.auth.operator.Operator.agent_role_capped`, and
+    :func:`~meho_backplane.auth.vault.vault_client_for_operator` refuses
+    its Vault login: a hosted run that an Admin starts never uses Vault
+    with the Admin's rights.
+
     The policy gate does the same for grants (the stricter of the caller's
     and the agent's verdict wins), so a direct run may do only what both
     the caller and the agent may do.
     """
     role = operator.tenant_role
+    capped = operator.agent_role_capped
     if role is TenantRole.TENANT_ADMIN:
         role = TenantRole.OPERATOR
+        capped = True
     return operator.model_copy(
         update={
             "tenant_role": role,
+            "agent_role_capped": capped,
             "approver": False,
             "self_approver": False,
             "old_group": None,

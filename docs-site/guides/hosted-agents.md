@@ -605,7 +605,10 @@ definition in their tenant.
 
     The agent also acts with the `operator` role at most, like its own
     login. So a run that a `tenant_admin` starts cannot do tenant-admin
-    work.
+    work. It cannot use Vault either: Vault reads the role from your own
+    token, and that token says `tenant_admin`. MEHO refuses such a run's
+    secret reads before it contacts Vault. To run an agent that reads
+    secrets, start it with a login that has the `operator` role.
 
 ```bash
 meho agent run pod-reader \

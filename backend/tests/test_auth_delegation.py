@@ -125,6 +125,24 @@ def test_delegated_operator_keeps_a_lower_role(role: TenantRole) -> None:
     assert delegated_operator(_caller(role)).tenant_role is role
 
 
+def test_delegated_operator_marks_a_narrowed_admin_as_capped() -> None:
+    """The token still says Admin, so Vault must not get it (see ``auth.vault``)."""
+    assert delegated_operator(_caller(TenantRole.TENANT_ADMIN)).agent_role_capped is True
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+def test_delegated_operator_does_not_cap_a_lower_role(role: TenantRole) -> None:
+    assert delegated_operator(_caller(role)).agent_role_capped is False
+
+
+def test_delegated_operator_keeps_a_capped_caller_capped() -> None:
+    """An agent token already capped by the token check stays capped."""
+    caller = _caller(TenantRole.OPERATOR, principal_kind=PrincipalKind.AGENT).model_copy(
+        update={"agent_role_capped": True}
+    )
+    assert delegated_operator(caller).agent_role_capped is True
+
+
 def test_delegated_operator_clears_the_approval_and_platform_flags() -> None:
     narrowed = delegated_operator(_caller(TenantRole.TENANT_ADMIN))
     assert (narrowed.approver, narrowed.self_approver, narrowed.platform_admin) == (

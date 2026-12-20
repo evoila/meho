@@ -1315,3 +1315,76 @@ async def test_park_custodies_secret_env_mapping_only_never_value(
     # (non-secret) reference mapping so the reviewer sees the credential source.
     assert row.proposed_effect is not None
     assert row.proposed_effect["preview"]["secret_env"] == {"APP_DB_CRED": _SECRET_ENV_REF}
+
+
+@pytest.mark.asyncio
+async def test_file_write_timed_out_check_reports_error_in_dispatch_and_audit(
+    linux_write_registered: None,
+) -> None:
+    """A validate_command timeout raises after rollback so dispatch and audit record an error."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from meho_backplane.connectors.linux.ops_write import _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import AuditLog
+    from meho_backplane.operations import dispatch
+    from meho_backplane.targets.resolver import resolve_target
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+
+    proc = SimpleNamespace(
+        stdout="===MEHO_WRITE_CHECK_TIMED_OUT===\n===MEHO_WRITE_VALIDATE_FAILED===\n",
+        stderr="",
+        exit_status=3,
+    )
+    with (
+        patch(
+            "meho_backplane.connectors.linux.ops_write._resolve_sudo_password",
+            AsyncMock(return_value="made-up-sudo-password"),
+        ),
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=proc),
+        ),
+    ):
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="linux.file.write",
+            target=target,
+            params={
+                "path": "/etc/app/conf.yaml",
+                "content": "port: 8443\n",
+                "validate_command": "sleep 300",
+            },
+            _approved=True,
+        )
+
+    dumped = result.model_dump(mode="json")
+    assert dumped["status"] == "error", dumped
+    assert dumped["extras"]["exception_class"] == "LinuxWriteOwnMessageError"
+    assert dumped["extras"]["exception_message"] == _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    assert "/etc/app/conf.yaml" not in dumped["extras"]["exception_message"]
+    assert "made-up-sudo-password" not in str(dumped)
+
+    async with sessionmaker() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.path == "linux.file.write")
+                    .order_by(AuditLog.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert rows, "expected a committed audit row for timed-out linux.file.write"
+    assert rows[0].payload.get("result_status") == "error", rows[0].payload
+    assert rows[0].status_code >= 400
+    assert "made-up-sudo-password" not in str(rows[0].payload)

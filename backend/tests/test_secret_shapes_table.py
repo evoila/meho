@@ -1182,6 +1182,15 @@ def test_the_value_of_any_secret_flag_is_hidden_after_a_dash_or_a_redirect(templ
         assert HIDDEN in left
 
 
+def test_two_dashes_alone_after_a_secret_flag_stay_with_the_program_after_them() -> None:
+    items = ["nsenter", "-t", "1", "-m", "-p", "--", "uptime"]
+    assert hide_command_secrets(items) == items
+    text = "deploy --api-token -- uptime"
+    assert hide_command_secrets(["deploy", "--api-token", "--", "uptime"])[2:] == ["--", "uptime"]
+    assert _command(text) == text
+    assert _container_script(CommandRow("", "", True), text) == text
+
+
 def test_a_dash_item_after_a_secret_flag_in_a_container_list_is_its_value() -> None:
     value = _word(12, string.ascii_letters)
     shown = hide_command_secrets(["deploy", "--api-token", f"-{value}", "--verbose"])

@@ -283,7 +283,8 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     (``snmpwalk`` in ``env LC_ALL=C snmpwalk`` and after the ``--`` of
     ``kubectl exec``). A flag and its value may be
     two list items or two words of one string; the item after a secret flag
-    is its value also when it starts with a dash (``--password -x``). An argument YAML reads as a
+    is its value also when it starts with a dash (``--password -x``), but
+    ``--`` alone ends the options and stays. An argument YAML reads as a
     number, a yes/no value or a date is read as its text, so
     ``--password 123456`` is hidden too; an argument with nothing hidden
     keeps its type.
@@ -316,7 +317,7 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
             hidden.append(part)
             previous = ""
             continue
-        if pending is not None:
+        if pending is not None and part != "--":
             shown = hide_flag_value(pending, text)
             pending = None
         elif text.startswith("-c") and index in snmp:

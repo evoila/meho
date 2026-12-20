@@ -287,7 +287,8 @@ def hide_command_text(
     * An unquoted shell operator (``;``, ``&&``, ``|``) ends the command
       before it: a flag that still waits for its value gets none, and the
       next word is a new command, shown.
-    * After a secret flag, the whole word is the value: hidden.
+    * After a secret flag, the whole word is the value: hidden. Only
+      ``--`` alone is not a value: it ends the options and stays.
     * A word that is one quoted part and starts with a secret-named
       assignment (``"PGPASSWORD=a b"``) is that assignment: hidden whole.
       Not after ``-c``: there it is a shell string.
@@ -463,7 +464,7 @@ def _hide_word(
     def value() -> str:
         return word if shell else "".join(words[index:])
 
-    if pending is not None:
+    if pending is not None and word != "--":
         return hide_flag_value(pending, value()), None
     assignment = _secret_assignment(word)
     after_c = reads_shell_script(prior)

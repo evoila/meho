@@ -31,7 +31,7 @@ from datetime import datetime
 
 from fastapi import HTTPException, Request
 from fastapi.responses import HTMLResponse
-from sqlalchemy import select
+from sqlalchemy import and_, select
 
 from meho_backplane.api.v1.connectors_group_attributes import (
     ConfirmGroupAttributesBody,
@@ -43,13 +43,13 @@ from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts
 from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
-from meho_backplane.operations.ingest.bulk_confirm import group_check
+from meho_backplane.operations.ingest.bulk_confirm import group_check, row_tenant_clause
 from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.group_attributes import (
-    hidden_row_count,
     not_confirmable_reason,
     unknown_delete_op_ids,
 )
+from meho_backplane.operations.ingest.imported_groups import listed_imported_row_clauses
 from meho_backplane.operations.ingest.payload import ConnectorReviewPayload
 from meho_backplane.ui.routes.approvals.sign_in import console_run_auth, fresh_sign_in_url
 from meho_backplane.ui.routes.connectors.review_copy import (
@@ -128,18 +128,25 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
         group = (await session.execute(stmt)).scalar_one_or_none()
         if group is None:
             return GroupAttributes()
-        rows = (
-            (
-                await session.execute(
-                    select(EndpointDescriptor).where(
-                        EndpointDescriptor.group_id == group.id,
-                        EndpointDescriptor.source_kind == "ingested",
+        # One statement reads the rows the drawer shows and marks the rows
+        # the check value covers, so an import that runs while the page is
+        # built cannot add an operation to the check that the page left out.
+        read = await session.execute(
+            select(EndpointDescriptor, and_(*listed_imported_row_clauses())).where(
+                EndpointDescriptor.group_id == group.id,
+                EndpointDescriptor.source_kind == "ingested",
+                row_tenant_clause(
+                    ConnectorScope(
+                        product=payload.product,
+                        version=payload.version,
+                        impl_id=payload.impl_id,
+                        tenant_id=payload.tenant_id,
                     )
-                )
+                ),
             )
-            .scalars()
-            .all()
         )
+        marked = [(row, bool(listed)) for row, listed in read.all()]
+        rows = [row for row, _listed in marked]
         suggested = [(row.op_id, suggestion_for(row)) for row in rows]
         return GroupAttributes(
             confirmed_by=group.attributes_confirmed_by,
@@ -149,19 +156,11 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
                 row.op_id for row in rows if row.deletes_at_import is True and row.deletes is False
             ),
             not_confirmable=not_confirmable_reason(
-                await hidden_row_count(session, group), len(unknown_delete_op_ids(suggested))
+                sum(1 for _row, listed in marked if not listed),
+                len(unknown_delete_op_ids(suggested)),
             ),
             imported_op_count=len(rows),
-            check=await group_check(
-                session,
-                ConnectorScope(
-                    product=payload.product,
-                    version=payload.version,
-                    impl_id=payload.impl_id,
-                    tenant_id=payload.tenant_id,
-                ),
-                group,
-            ),
+            check=group_check(group, [row for row, listed in marked if listed]),
         )
 
 

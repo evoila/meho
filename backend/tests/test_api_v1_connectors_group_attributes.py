@@ -47,9 +47,10 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest._internals import ConnectorScope
-from meho_backplane.operations.ingest.bulk_confirm import group_check
+from meho_backplane.operations.ingest.bulk_confirm import group_check, row_tenant_clause
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.group_attributes import confirm_group, imported_rows
+from meho_backplane.operations.ingest.imported_groups import listed_imported_row_clauses
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
@@ -344,8 +345,18 @@ def _admin_of(tenant: uuid.UUID) -> Operator:
 async def _shown_check(tenant: uuid.UUID) -> str:
     """The check value the console drawer puts on the button of the group."""
     scope = ConnectorScope(product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=tenant)
+    group = await _group()
     async with get_sessionmaker()() as session:
-        return await group_check(session, scope, await _group())
+        rows = (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.group_id == group.id,
+                    row_tenant_clause(scope),
+                    *listed_imported_row_clauses(),
+                )
+            )
+        ).scalars()
+        return group_check(group, list(rows))
 
 
 async def _add_operation(tenant: uuid.UUID, method: str, path: str) -> None:

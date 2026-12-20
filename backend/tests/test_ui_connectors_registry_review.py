@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 import uuid
 import warnings
@@ -1609,6 +1610,38 @@ def test_confirm_click_from_a_page_before_a_new_operation_stores_nothing(
 
     assert "data-attributes-confirmed" in again.text
     assert _read_attributes() == ("read", _OP_ADMIN)
+
+
+def test_an_operation_added_while_the_page_is_built_is_not_in_the_shown_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An import adds a delete while the group body is built: the page and its check skip it."""
+    import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    real_suggestion_for = attrs_mod.suggestion_for
+    added: list[bool] = []
+
+    def _suggestion_then_import(row: EndpointDescriptor) -> Any:
+        if not added:
+            added.append(True)
+            # The page's event loop runs this call; the import runs in its own.
+            worker = threading.Thread(target=_add_delete_to_the_group)
+            worker.start()
+            worker.join()
+        return real_suggestion_for(row)
+
+    monkeypatch.setattr(attrs_mod, "suggestion_for", _suggestion_then_import)
+    shown = _group_check_shown()
+    monkeypatch.setattr(attrs_mod, "suggestion_for", real_suggestion_for)
+    assert added == [True]
+
+    response = _confirm_click(monkeypatch, fresh=True, check=shown)
+
+    assert "Not confirmed" in response.text
+    assert "load it again" in response.text
+    assert _read_attributes() == (None, None)
 
 
 @pytest.mark.parametrize("check", ["", "0" * 64], ids=["none", "made-up"])

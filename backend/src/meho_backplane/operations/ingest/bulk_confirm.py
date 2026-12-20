@@ -170,25 +170,15 @@ def _check_value(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> s
     return hashlib.sha256(text.encode()).hexdigest()
 
 
-async def group_check(session: AsyncSession, scope: ConnectorScope, group: OperationGroup) -> str:
-    """The check value of one *group*, from the rows the table shows.
+def group_check(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> str:
+    """The check value of one *group* from *rows*, the rows the table shows.
 
-    The console review drawer puts it on the "Confirm as suggested" button
-    of the group, so the confirm stores only what the drawer showed.
+    *rows* are the imported rows of the group under the clauses of the list
+    read (:func:`listed_imported_row_clauses`). The console review drawer
+    reads them in the same statement as the operations it shows, and puts
+    the value on the "Confirm as suggested" button of the group, so the
+    confirm stores only what the drawer showed.
     """
-    rows = (
-        (
-            await session.execute(
-                select(EndpointDescriptor).where(
-                    EndpointDescriptor.group_id == group.id,
-                    row_tenant_clause(scope),
-                    *listed_imported_row_clauses(),
-                )
-            )
-        )
-        .scalars()
-        .all()
-    )
     return _check_value(group, rows)
 
 

@@ -102,6 +102,7 @@ from meho_backplane.broadcast import (
     read_announcement_history,
     watch_announcements,
 )
+from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
 from meho_backplane.broadcast.announcement_claims import Phase
 from meho_backplane.mcp.registry import (
     READ_ONLY,
@@ -117,6 +118,10 @@ from meho_backplane.mcp.tools._short_tool_texts import (
     BROADCAST_WATCH_SHORT,
 )
 from meho_backplane.mcp.tools._work_ref_argument import work_ref_argument
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 from meho_backplane.work_ref import WorkRefError, normalize_work_ref
 
 __all__: list[str] = []
@@ -511,6 +516,25 @@ async def _publish_agent_announcement_impl(
             ts=datetime.now(UTC),
         )
         result = await publish_agent_announcement(event, idempotency_key=claims.idempotency_key)
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="meho_broadcast_announce",
+            policy_rule="secret_check:broadcast",
+            surface="mcp",
+            error=exc,
+            method="MCP",
+        )
+        raise McpInvalidParamsError(
+            str(exc),
+            data={
+                "code": "secret_detected",
+                "reason": "secret_detected",
+                "field": exc.field,
+                "secret_kind": exc.secret_kind,
+            },
+        ) from exc
     except AnnouncementClaimError as exc:
         raise McpInvalidParamsError(str(exc), data={"code": exc.code}) from exc
     stored = result.event
@@ -638,6 +662,33 @@ async def _handler_announce(
     # ``-32602`` rather than being masked by the rate-limit gate below.
     claims = _parse_announce_claims(arguments)
     _check_announce_text(activity, target, claims.targets, scope)
+    try:
+        check_announcement_for_secrets(
+            activity=activity,
+            target=target,
+            targets=claims.targets,
+            scope=scope,
+            work_ref=claims.work_ref,
+        )
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="meho_broadcast_announce",
+            policy_rule="secret_check:broadcast",
+            surface="mcp",
+            error=exc,
+            method="MCP",
+        )
+        raise McpInvalidParamsError(
+            str(exc),
+            data={
+                "code": "secret_detected",
+                "reason": "secret_detected",
+                "field": exc.field,
+                "secret_kind": exc.secret_kind,
+            },
+        ) from exc
     # Per-principal flood control BEFORE the publish (G6.5-T6 #2546): the
     # tenant stream is count-trimmed (``BROADCAST_MAXLEN`` = 10000), so a
     # looping principal could otherwise evict the whole tenant's
@@ -682,7 +733,8 @@ register_mcp_tool(
             "with error.data.code='agent_identity_required'.\n\n"
             "As an agent, call it on your own before any operation that "
             "changes infrastructure (see `safety_level` / "
-            "`requires_approval`), and again when you finish.\n\n"
+            "`requires_approval`), and again when you finish. Announcements "
+            "that hold a secret (password, token, private key) are refused.\n\n"
             "CLAIM STEPS: 'phase'='start' (the default) opens a claim and "
             "returns a 'claim_id'. 'update' and 'completion' need that "
             "'claim_id' and an 'idempotency_key'. Only the claim's owner can "

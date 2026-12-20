@@ -127,6 +127,10 @@ from meho_backplane.memory import (
 )
 from meho_backplane.memory.schemas import SLUG_PATTERN
 from meho_backplane.memory.ttl import resolve_default_expires_at
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 
 __all__ = [
     "MemoryListResponse",
@@ -448,6 +452,21 @@ async def remember(
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail=f"permission_denied: {exc.reason}",
+        ) from exc
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id=_MEMORY_OP_IDS["remember"],
+            policy_rule="secret_check:memory",
+            surface="rest",
+            error=exc,
+            identifier=body.slug,
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
         ) from exc
     except ValueError as exc:
         raise HTTPException(
@@ -833,6 +852,21 @@ async def promote(
         raise HTTPException(
             status_code=http_status.HTTP_501_NOT_IMPLEMENTED,
             detail=f"not_implemented: {exc}",
+        ) from exc
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id=_MEMORY_OP_IDS["promote"],
+            policy_rule="secret_check:memory",
+            surface="rest",
+            error=exc,
+            identifier=slug,
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
         ) from exc
     except ValueError as exc:
         raise _promote_value_error_to_http(exc) from exc

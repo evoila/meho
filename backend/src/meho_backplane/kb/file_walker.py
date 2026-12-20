@@ -117,7 +117,7 @@ from meho_backplane.kb.schemas import validate_slug
 from meho_backplane.kb.secret_check import (
     KbSecretDetectedError,
     check_entry_for_secrets,
-    find_secret,
+    find_secret_in_identifier,
     safe_kb_refusal_label,
 )
 from meho_backplane.lesson_header import normalise_lesson_header
@@ -514,7 +514,7 @@ def _build_record(path: Path, rel: str) -> KbFileRecord:
     and a non-empty string) wins over the filename stem. Either way
     the resulting value is validated against the slug regex.
     """
-    path_hit = find_secret(rel)
+    path_hit = find_secret_in_identifier(rel)
     if path_hit is not None:
         raise KbSecretDetectedError(field="slug", location=path_hit)
     try:

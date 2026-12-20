@@ -75,6 +75,7 @@ from meho_backplane.kb.secret_check import (
     audit_kb_write_execution,
     check_entry_for_secrets,
     find_secret,
+    find_secret_in_identifier,
     safe_kb_refusal_label,
 )
 from meho_backplane.kb.shared import check_may_share, refuse_shared_slug, shared_owner_tenants
@@ -267,7 +268,7 @@ async def import_pages(
 
 def _read_page(item: KbImportPage, tenant_id: uuid.UUID, include_candidates: bool) -> _Page:
     """Check one page and return it ready to write, or raise :class:`_PageSkippedError`."""
-    path_secret = find_secret(item.path)
+    path_secret = find_secret_in_identifier(item.path)
     if path_secret is not None:
         raise KbSecretDetectedError(field="slug", location=path_secret)
     _check_path(item.path)

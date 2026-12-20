@@ -59,6 +59,7 @@ __all__ = [
     "audit_kb_write_execution",
     "check_entry_for_secrets",
     "find_secret",
+    "find_secret_in_identifier",
     "safe_kb_refusal_label",
 ]
 
@@ -66,6 +67,7 @@ __all__ = [
 #: without the shapes named here.
 SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
     {
+        "command_line_secret": "product pages show example commands with flags",
         "kubeconfig": "product pages show config shapes all the time",
     }
 )
@@ -333,6 +335,11 @@ def find_secret(text: str) -> str | None:
     The answer names the pattern and the line, for example
     ``"api_key on line 12"``. It never holds the secret itself.
     """
+    return _find_secret_in_text(text)
+
+
+def find_secret_in_identifier(text: str) -> str | None:
+    """Scan a slug, filename, or path, also splitting underscore-joined vendor token prefixes."""
     hit = _find_secret_in_text(text)
     if hit is not None:
         return hit
@@ -496,6 +503,13 @@ def _scan_metadata_value(
                         location="secret_param_name",
                     )
                 child_in_snmp = in_snmp or has_snmp_word(k)
+                if k in ("source_filename", "relative_path", "filename") and isinstance(v, str):
+                    id_hit = find_secret_in_identifier(v)
+                    if id_hit is not None:
+                        raise KbSecretDetectedError(
+                            field=f"{field_path}.{safe_key}",
+                            location=id_hit,
+                        )
             else:
                 safe_key = f"<key {idx}>"
                 child_in_snmp = in_snmp
@@ -527,7 +541,7 @@ def check_entry_for_secrets(
     Uses the single shared secret-shape scanner (:func:`find_secret`). Never
     includes any part of the matched secret in the raised error.
     """
-    slug_hit = find_secret(slug)
+    slug_hit = find_secret_in_identifier(slug)
     if slug_hit is not None:
         raise KbSecretDetectedError(field="slug", location=slug_hit)
     body_hit = find_secret(body)
@@ -539,7 +553,7 @@ def check_entry_for_secrets(
 
 def safe_kb_refusal_label(text: str, *, force_redact: bool = False) -> str:
     """Return a secret-free, PostgreSQL-safe label (slug/filename/path) for refusal outputs."""
-    if force_redact or find_secret(text) is not None:
+    if force_redact or find_secret_in_identifier(text) is not None:
         return "[REDACTED:secret_detected]"
     cleaned = text.replace("\x00", "")
     return cleaned[:256]

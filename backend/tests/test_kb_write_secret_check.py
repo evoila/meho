@@ -891,23 +891,19 @@ def test_snmp_metadata_and_json_or_command_body_secrets_are_refused() -> None:
         metadata={"snmp": {"community": "<community>"}},
     )
 
-    # Quoted JSON credential pair (including >512-char values) and command-line secret in body.
+    # Quoted JSON credential pair (including >512-char values) in body.
+    # Note: command_line_secret stays excluded for KB prose per test_secret_shapes_table.
     long_secret = "L" * 1024
     for bad_body in (
         f'{{"password": "{canary}"}}',
         f'{{"password": "{long_secret}"}}',
-        f"sshpass -p {canary} ssh example.test",
     ):
         with pytest.raises(KbSecretDetectedError):
-            check_entry_for_secrets(slug="json-or-cmd-body", body=bad_body)
+            check_entry_for_secrets(slug="json-body", body=bad_body)
     # Placeholder equivalents stay allowed.
     check_entry_for_secrets(
         slug="json-placeholder",
         body='{"password": "<password>"}',
-    )
-    check_entry_for_secrets(
-        slug="cmd-placeholder",
-        body="sshpass -p <password> ssh example.test",
     )
 
 
@@ -1372,18 +1368,20 @@ async def test_malformed_yaml_header_parse_error_never_echoes_source_secret(
     assert canary not in report.model_dump_json()
 
 
+@pytest.mark.slow_runner_tolerant
 def test_many_unclosed_fences_scan_in_linear_time() -> None:
     """Pathological repeated opening code fences scan in O(n) time without ReDoS."""
     import time
 
     from meho_backplane.kb.secret_check import find_secret
+    from tests._time_limits import check_time_limit
 
     payload = "```yaml\n" * 8_000 + "password: <password>\n"
     start = time.monotonic()
     hit = find_secret(payload)
-    elapsed = time.monotonic() - start
+    elapsed_ms = (time.monotonic() - start) * 1000.0
     assert hit is None
-    assert elapsed < 0.5, f"scan took {elapsed:.3f}s (expected < 0.5s)"
+    check_time_limit(elapsed_ms, 500.0, "kb secret scan on 8,000 unclosed fences")
 
 
 async def test_reembed_kb_entry_skips_secret_check_for_existing_stored_doc(

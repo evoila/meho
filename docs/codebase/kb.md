@@ -578,8 +578,9 @@ one is skipped (`action: "skip"`), and `reason` says why:
    console `POST /ui/kb/new`, console `POST /ui/kb/upload` and `/ui/kb/upload/bulk`,
    directory ingest `POST /api/v1/kb/ingest` (including `dry_run`), and page import
    `POST /api/v1/kb/import` — runs this same check before any embedding or DB write
-   (and `kb/revisions.py::write_entry` enforces it unconditionally as the single
-   write sink). It checks `slug`, `body`, and all keys/values in `metadata`
+   (and `kb/revisions.py::write_entry` enforces it as the single write sink for all
+   incoming writes, with `skip_secret_check=True` reserved for internal re-embedding
+   of already-stored rows in `retrieval/reembed.py`). It checks `slug`, `body`, and all keys/values in `metadata`
    (including secret-named metadata keys) against the shared secret-shape list
    (`redaction.md`): login headers, bearer tokens, JWTs, labelled passwords and keys
    (`api_key`), vendor access tokens (`ghp_...`, `AKIA...`), private key blocks,

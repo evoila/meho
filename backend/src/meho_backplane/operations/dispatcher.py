@@ -308,6 +308,7 @@ import hvac.exceptions
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import (
@@ -2060,6 +2061,7 @@ async def _run_branch_with_error_handling(
                 # point at a retarget before a policy edit.
                 target_name=getattr(target, "name", None),
                 vault_role=resolve_vault_target_auth(target).role,
+                hide_secret_ref=is_agent_caller(operator),
             )
         else:
             expected_secret_ref: str | None = None
@@ -2088,6 +2090,7 @@ async def _run_branch_with_error_handling(
                 target,
                 duration_ms,
                 expected_secret_ref=expected_secret_ref,
+                hide_secret_ref=is_agent_caller(operator),
             )
         return await _audit_error_and_return(
             vault_result,
@@ -2126,6 +2129,7 @@ async def _run_branch_with_error_handling(
                 target,
                 duration_ms,
                 changes_target=changes_target(descriptor.safety_level),
+                hide_secret_ref=is_agent_caller(operator),
             ),
             audit_id=audit_id,
             operator=operator,
@@ -2140,7 +2144,12 @@ async def _run_branch_with_error_handling(
         # read. The write did not run; say so with its own code.
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
-            result_vault_credentials_read_error(op_id, ref_exc, duration_ms),
+            result_vault_credentials_read_error(
+                op_id,
+                ref_exc,
+                duration_ms,
+                hide_secret_ref=is_agent_caller(operator),
+            ),
             audit_id=audit_id,
             operator=operator,
             descriptor=descriptor,
@@ -2155,7 +2164,11 @@ async def _run_branch_with_error_handling(
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_target_secret_not_found(
-                op_id, missing_exc, tenant_id=operator.tenant_id, duration_ms=duration_ms
+                op_id,
+                missing_exc,
+                tenant_id=operator.tenant_id,
+                duration_ms=duration_ms,
+                hide_secret_ref=is_agent_caller(operator),
             ),
             audit_id=audit_id,
             operator=operator,
@@ -2540,6 +2553,7 @@ def _classify_http_status_error(
     relogin: Literal["not_available", "reestablished"] = "not_available",
     changes_target: bool = False,
     op_sends_secret: bool = False,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """Map an upstream ``HTTPStatusError`` to its structured ``OperationResult``.
 
@@ -2593,7 +2607,13 @@ def _classify_http_status_error(
         return result_connector_http_422(op_id, http_exc, duration_ms)
     if is_auth_failed_status(status_code, _profile_expiry_statuses(connector_instance)):
         return result_connector_auth_failed(
-            op_id, http_exc, target, duration_ms, relogin=relogin, changes_target=changes_target
+            op_id,
+            http_exc,
+            target,
+            duration_ms,
+            relogin=relogin,
+            changes_target=changes_target,
+            hide_secret_ref=hide_secret_ref,
         )
     return result_connector_error(op_id, http_exc, duration_ms)
 
@@ -2751,6 +2771,7 @@ async def _handle_http_status_error(
             duration_ms=duration_ms,
             changes_target=changes_target(descriptor.safety_level),
             op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
+            hide_secret_ref=is_agent_caller(operator),
         ),
         audit_id=audit_id,
         operator=operator,
@@ -2795,6 +2816,7 @@ async def _session_ended_not_resent(
             target,
             duration_ms,
             changes_target=changes_target(descriptor.safety_level),
+            hide_secret_ref=is_agent_caller(operator),
         ),
         audit_id=audit_id,
         operator=operator,
@@ -2928,6 +2950,7 @@ async def _retry_after_expired_session_answer(
                 target,
                 duration_ms,
                 relogin="reestablished",
+                hide_secret_ref=is_agent_caller(operator),
             )
         else:
             may_have_run = _change_may_have_run(retry_exc, descriptor)
@@ -2940,6 +2963,7 @@ async def _retry_after_expired_session_answer(
                 relogin="reestablished",
                 changes_target=changes_target(descriptor.safety_level),
                 op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
+                hide_secret_ref=is_agent_caller(operator),
             )
     except ConnectorAuthError as retry_exc:
         # The fresh sign-in was refused. Drop the kept credential too, so a
@@ -2951,6 +2975,7 @@ async def _retry_after_expired_session_answer(
             target,
             _elapsed_ms(started),
             relogin="attempted_failed",
+            hide_secret_ref=is_agent_caller(operator),
         )
     except httpx.ConnectError as retry_exc:
         result = await _connect_error_result(
@@ -3063,6 +3088,7 @@ async def _retry_after_session_invalidation(
                 relogin="reestablished",
                 changes_target=changes_target(descriptor.safety_level),
                 op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
+                hide_secret_ref=is_agent_caller(operator),
             ),
             audit_id=audit_id,
             operator=operator,
@@ -3093,7 +3119,12 @@ async def _retry_after_session_invalidation(
         # to the "re-login after a mid-session expiry" sub-case in the summary.
         return await _audit_error_and_return(
             result_connector_auth_failed(
-                op_id, retry_exc, target, duration_ms, relogin="attempted_failed"
+                op_id,
+                retry_exc,
+                target,
+                duration_ms,
+                relogin="attempted_failed",
+                hide_secret_ref=is_agent_caller(operator),
             ),
             audit_id=audit_id,
             operator=operator,

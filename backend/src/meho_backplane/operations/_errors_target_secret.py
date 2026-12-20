@@ -34,12 +34,14 @@ __all__ = [
 
 
 def target_secret_not_found_parts(
-    exc: TargetSecretNotFoundError, *, tenant_id: UUID
+    exc: TargetSecretNotFoundError, *, tenant_id: UUID, hide_secret_ref: bool = False
 ) -> tuple[bool, str, str]:
     """Return ``(derived, message, remediation)`` for a target with no secret.
 
     Shared by the dispatch result and the probe route, so both say the same
     thing. *derived* is true when MEHO built the ref from the target name.
+    When *hide_secret_ref* is true (agent callers), the returned text omits
+    the credential store path and refers to "the target's secret".
     """
     # Call-time import: ``tenant_paths`` pulls in the Vault ops module, and
     # the dispatcher that imports this module stays light to import.
@@ -54,6 +56,17 @@ def target_secret_not_found_parts(
         if derived
         else "This is the secret_ref set on the target."
     )
+    if hide_secret_ref:
+        remediation = (
+            f"Ask an operator to store the credential for target {exc.target_name!r} "
+            f"in Vault, or update the target's secret_ref. Then run the operation again."
+        )
+        message = (
+            f"target_secret_not_found: Vault has no secret for target "
+            f"{exc.target_name!r} (the target's secret). {origin} "
+            f"The operation did not run. {remediation}"
+        )
+        return derived, message, remediation
     remediation = (
         f"Store the credential in Vault at {exc.secret_ref!r}, or point the "
         f"target at the path where the credential is: "
@@ -74,27 +87,35 @@ def result_target_secret_not_found(
     *,
     tenant_id: UUID,
     duration_ms: float,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """Build the result for a target whose ``secret_ref`` has no secret in Vault."""
-    derived, message, remediation = target_secret_not_found_parts(exc, tenant_id=tenant_id)
+    derived, message, remediation = target_secret_not_found_parts(
+        exc, tenant_id=tenant_id, hide_secret_ref=hide_secret_ref
+    )
     log_store_error(exc, op_id=op_id)
+    extras: dict[str, Any] = {
+        "error_code": "target_secret_not_found",
+        "target": exc.target_name,
+        "secret_ref_derived": derived,
+        "remediation": remediation,
+    }
+    if not hide_secret_ref:
+        extras["secret_ref"] = exc.secret_ref
     return OperationResult(
         status="error",
         op_id=op_id,
         error=message,
         duration_ms=duration_ms,
-        extras={
-            "error_code": "target_secret_not_found",
-            "target": exc.target_name,
-            "secret_ref": exc.secret_ref,
-            "secret_ref_derived": derived,
-            "remediation": remediation,
-        },
+        extras=extras,
     )
 
 
 def target_secret_error_detail(
-    exc: TargetSecretNotFoundError | TargetSecretForbiddenError, *, tenant_id: UUID
+    exc: TargetSecretNotFoundError | TargetSecretForbiddenError,
+    *,
+    tenant_id: UUID,
+    hide_secret_ref: bool = False,
 ) -> dict[str, Any]:
     """Return the probe answer for a target secret MEHO cannot read.
 
@@ -102,11 +123,16 @@ def target_secret_error_detail(
     and a call say the same thing: ``error`` (``target_secret_not_found`` or
     ``connector_vault_forbidden``), ``message``, and the result's extras
     (``target`` or ``secret_ref``, ``secret_ref_derived``, ...). It has no
-    Vault text and no Vault address.
+    Vault text and no Vault address. When *hide_secret_ref* is true, store
+    paths are omitted from both text and extras.
     """
     if isinstance(exc, TargetSecretNotFoundError):
         result = result_target_secret_not_found(
-            "targets.probe", exc, tenant_id=tenant_id, duration_ms=0.0
+            "targets.probe",
+            exc,
+            tenant_id=tenant_id,
+            duration_ms=0.0,
+            hide_secret_ref=hide_secret_ref,
         )
     else:
         # Call-time import, as in target_secret_not_found_parts.
@@ -117,7 +143,12 @@ def target_secret_error_detail(
         except ValueError:
             expected = None
         result = result_connector_vault_forbidden(
-            "targets.probe", exc, None, 0.0, expected_secret_ref=expected
+            "targets.probe",
+            exc,
+            None,
+            0.0,
+            expected_secret_ref=expected,
+            hide_secret_ref=hide_secret_ref,
         )
     extras = dict(result.extras or {})
     detail: dict[str, Any] = {"error": extras.pop("error_code"), "message": result.error}

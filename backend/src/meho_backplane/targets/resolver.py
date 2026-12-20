@@ -150,8 +150,9 @@ class AmbiguousTargetError(HTTPException):
 
 async def _not_found(session: AsyncSession, tenant_id: UUID, query: str) -> TargetNotFoundError:
     """The ``no_target`` error for *query*, with the near-misses inside the view."""
+    hide_secret_ref = current_view().hide_secret_ref
     near = await _near_misses(session, tenant_id, query)
-    summaries = [project_target_to_summary(t) for t in near]
+    summaries = [project_target_to_summary(t, hide_secret_ref=hide_secret_ref) for t in near]
     _log.info(
         "target_not_found",
         tenant_id=str(tenant_id),
@@ -178,7 +179,8 @@ async def _pick_one(
         return None
     if len(visible) == 1:
         return visible[0]
-    summaries = [project_target_to_summary(t) for t in visible]
+    hide_secret_ref = current_view().hide_secret_ref
+    summaries = [project_target_to_summary(t, hide_secret_ref=hide_secret_ref) for t in visible]
     _log.warning(
         event,
         tenant_id=str(tenant_id),

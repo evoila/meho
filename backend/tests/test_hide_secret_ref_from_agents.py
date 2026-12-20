@@ -1,0 +1,526 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Tests that agent callers never see target secret store paths (``secret_ref``).
+
+Covers REST target list/detail/probe/404-near-miss, resolver near-miss and
+ambiguity errors, and every secret/auth error builder across agent tokens,
+hosted agent runs, human callers, and two-tenant isolation.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import hvac
+import pytest
+import respx
+from fastapi.testclient import TestClient
+
+from meho_backplane.agent.invoke import current_agent_run_id_var
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.connectors._shared.vault_creds import (
+    SecretRefReadError,
+    TargetSecretForbiddenError,
+    TargetSecretNotFoundError,
+)
+from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.operations._errors.connector import result_vault_credentials_read_error
+from meho_backplane.operations._errors.connector_auth import result_connector_auth_failed
+from meho_backplane.operations._errors.vault_access import (
+    result_connector_vault_forbidden,
+    result_connector_vault_write_forbidden,
+)
+from meho_backplane.operations._errors_target_secret import (
+    result_target_secret_not_found,
+    target_secret_error_detail,
+)
+from meho_backplane.targets.caller_view import caller_view
+from meho_backplane.targets.resolver import (
+    AmbiguousTargetError,
+    TargetNotFoundError,
+    resolve_target,
+)
+from meho_backplane.targets.schemas import project_target_to_summary
+
+from ._oidc_jwt_helpers import (
+    DEFAULT_TENANT_ID,
+    make_rsa_keypair,
+    mint_token,
+    mock_discovery_and_jwks,
+    public_jwks,
+)
+from ._targets_helpers import (
+    _admin_token,
+    _build_app,
+    _empty_connector_registry,  # noqa: F401
+    _insert_target,
+    _isolated_jwks_cache,  # noqa: F401
+    _operator_token,
+    _settings_env,  # noqa: F401
+)
+
+_CANARY_PATH_A = "tenants/canary-tenant-a/secret-store-alpha-991"
+_CANARY_PATH_B = "tenants/canary-tenant-b/secret-store-beta-772"
+_CANARY_REFUSED_URL = (
+    "https://vault.internal:8200/v1/secret/data/tenants/canary-tenant-a/second-path-443"
+)
+_CANARY_REFUSED_PATH = "secret/data/tenants/canary-tenant-a/second-path-443"
+_CANARY_WRITE_PATH = "secret/data/tenants/canary-tenant-a/write-path-554"
+
+
+@pytest.fixture
+def client() -> Iterator[TestClient]:
+    yield TestClient(_build_app())
+
+
+def _walk_strings(value: Any) -> list[str]:
+    """Collect every string key and value inside a nested JSON-like structure."""
+    found: list[str] = []
+    if isinstance(value, str):
+        found.append(value)
+    elif isinstance(value, dict):
+        for k, v in value.items():
+            found.append(str(k))
+            found.extend(_walk_strings(v))
+    elif isinstance(value, (list, tuple, set)):
+        for item in value:
+            found.extend(_walk_strings(item))
+    return found
+
+
+def _assert_no_canary(payload: Any, *needles: str) -> None:
+    joined = "\n".join(_walk_strings(payload))
+    for needle in needles:
+        assert needle not in joined, f"unexpected store path {needle!r} leaked in {payload!r}"
+
+
+def _person_operator(tenant_id: uuid.UUID) -> Operator:
+    return Operator(
+        sub="human-op",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.TENANT_ADMIN,
+        raw_jwt="human-jwt",
+    )
+
+
+def _agent_token_operator(tenant_id: uuid.UUID) -> Operator:
+    return Operator(
+        sub="agent:ops-bot",
+        tenant_id=tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.AGENT,
+        raw_jwt="agent-jwt",
+    )
+
+
+def _agent_jwt(key: Any, tenant_id: str = DEFAULT_TENANT_ID) -> str:
+    return mint_token(
+        key,
+        sub="agent:ops-bot",
+        tenant_role=TenantRole.OPERATOR.value,
+        tenant_id=tenant_id,
+        principal_kind=PrincipalKind.AGENT.value,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 1. Error builders: agent hides store paths, person keeps them
+# ---------------------------------------------------------------------------
+
+
+def test_target_secret_not_found_hides_path_for_agents() -> None:
+    tenant_id = uuid.uuid4()
+    derived_ref = tenant_secret_ref(tenant_id, "vc-01")
+    for ref, expected_derived in ((derived_ref, True), (_CANARY_PATH_A, False)):
+        exc = TargetSecretNotFoundError(target_name="vc-01", secret_ref=ref)
+        agent_res = result_target_secret_not_found(
+            "vmware.vm.list", exc, tenant_id=tenant_id, duration_ms=1.0, hide_secret_ref=True
+        )
+        assert "secret_ref" not in (agent_res.extras or {})
+        assert (agent_res.extras or {})["secret_ref_derived"] is expected_derived
+        assert "the target's secret" in (agent_res.error or "")
+        _assert_no_canary({"error": agent_res.error, "extras": agent_res.extras}, ref)
+
+        person_res = result_target_secret_not_found(
+            "vmware.vm.list", exc, tenant_id=tenant_id, duration_ms=1.0, hide_secret_ref=False
+        )
+        assert (person_res.extras or {})["secret_ref"] == ref
+        assert ref in (person_res.error or "")
+
+        probe_agent = target_secret_error_detail(exc, tenant_id=tenant_id, hide_secret_ref=True)
+        assert "secret_ref" not in probe_agent
+        assert probe_agent["secret_ref_derived"] is expected_derived
+        _assert_no_canary(probe_agent, ref)
+
+        probe_person = target_secret_error_detail(exc, tenant_id=tenant_id, hide_secret_ref=False)
+        assert probe_person["secret_ref"] == ref
+
+
+def test_connector_vault_forbidden_hides_paths_across_all_branches() -> None:
+    tenant_id = uuid.uuid4()
+    derived_ref = tenant_secret_ref(tenant_id, "vc-01")
+    target = SimpleNamespace(name="vc-01", secret_ref=_CANARY_PATH_A)
+
+    # Branch 1 & 2: TargetSecretForbiddenError (derived and custom)
+    for ref, is_derived in ((derived_ref, True), (_CANARY_PATH_A, False)):
+        exc = TargetSecretForbiddenError(target_name="vc-01", secret_ref=ref)
+        agent_res = result_connector_vault_forbidden(
+            "vmware.vm.list",
+            exc,
+            target,
+            1.0,
+            expected_secret_ref=derived_ref,
+            hide_secret_ref=True,
+        )
+        extras = agent_res.extras or {}
+        assert "secret_ref" not in extras
+        assert "expected_secret_ref" not in extras
+        assert "refused_path" not in extras
+        assert extras["secret_ref_derived"] is is_derived
+        _assert_no_canary({"error": agent_res.error, "extras": extras}, ref, derived_ref)
+
+        person_res = result_connector_vault_forbidden(
+            "vmware.vm.list",
+            exc,
+            target,
+            1.0,
+            expected_secret_ref=derived_ref,
+            hide_secret_ref=False,
+        )
+        assert (person_res.extras or {})["secret_ref"] == ref
+        assert (person_res.extras or {})["expected_secret_ref"] == derived_ref
+
+        probe_agent = target_secret_error_detail(exc, tenant_id=tenant_id, hide_secret_ref=True)
+        assert "secret_ref" not in probe_agent
+        assert "expected_secret_ref" not in probe_agent
+        _assert_no_canary(probe_agent, ref, derived_ref)
+
+    # Branch 3: second Vault path on a target with secret_ref
+    hvac_exc = hvac.exceptions.Forbidden(
+        message="permission denied", method="GET", url=_CANARY_REFUSED_URL
+    )
+    agent_other = result_connector_vault_forbidden(
+        "keycloak.user.create",
+        hvac_exc,
+        target,
+        1.0,
+        expected_secret_ref=derived_ref,
+        hide_secret_ref=True,
+    )
+    assert "secret_ref" not in (agent_other.extras or {})
+    assert "expected_secret_ref" not in (agent_other.extras or {})
+    assert "refused_path" not in (agent_other.extras or {})
+    _assert_no_canary(
+        {"error": agent_other.error, "extras": agent_other.extras},
+        _CANARY_PATH_A,
+        derived_ref,
+        _CANARY_REFUSED_PATH,
+    )
+
+    person_other = result_connector_vault_forbidden(
+        "keycloak.user.create",
+        hvac_exc,
+        target,
+        1.0,
+        expected_secret_ref=derived_ref,
+        hide_secret_ref=False,
+    )
+    assert (person_other.extras or {})["refused_path"] == _CANARY_REFUSED_PATH
+
+    # Branch 4: target-less Vault denial
+    agent_targetless = result_connector_vault_forbidden(
+        "vault.kv.list",
+        hvac_exc,
+        None,
+        1.0,
+        expected_secret_ref=None,
+        hide_secret_ref=True,
+    )
+    assert "secret_ref" not in (agent_targetless.extras or {})
+    assert "expected_secret_ref" not in (agent_targetless.extras or {})
+    _assert_no_canary(
+        {"error": agent_targetless.error, "extras": agent_targetless.extras},
+        _CANARY_REFUSED_PATH,
+    )
+
+
+def test_vault_write_forbidden_hides_path_for_agents() -> None:
+    hvac_exc = hvac.exceptions.Forbidden(message="permission denied")
+    agent_res = result_connector_vault_write_forbidden(
+        "vault.kv.put",
+        hvac_exc,
+        1.0,
+        write_path=_CANARY_WRITE_PATH,
+        identity_hint="agent-sub",
+        target_name="vault-01",
+        vault_role="meho-role",
+        hide_secret_ref=True,
+    )
+    assert "path" not in (agent_res.extras or {})
+    _assert_no_canary({"error": agent_res.error, "extras": agent_res.extras}, _CANARY_WRITE_PATH)
+
+    person_res = result_connector_vault_write_forbidden(
+        "vault.kv.put",
+        hvac_exc,
+        1.0,
+        write_path=_CANARY_WRITE_PATH,
+        identity_hint="human-sub",
+        target_name="vault-01",
+        vault_role="meho-role",
+        hide_secret_ref=False,
+    )
+    assert (person_res.extras or {})["path"] == _CANARY_WRITE_PATH
+    assert _CANARY_WRITE_PATH in (person_res.error or "")
+
+
+def test_vault_credentials_read_error_hides_prefix_for_agents() -> None:
+    exc = SecretRefReadError(
+        param="password_secret_ref",
+        secret_ref="tenants/canary-prefix-888/app-secret",
+        cause=hvac.exceptions.Forbidden("permission denied"),
+    )
+    agent_res = result_vault_credentials_read_error(
+        "keycloak.user.create", exc, 1.0, hide_secret_ref=True
+    )
+    assert "secret_ref_prefix" not in (agent_res.extras or {})
+    assert "the target's secret" in (agent_res.error or "")
+    _assert_no_canary(
+        {"error": agent_res.error, "extras": agent_res.extras},
+        "canary-prefix-888",
+        "tenants/",
+    )
+
+    person_res = result_vault_credentials_read_error(
+        "keycloak.user.create", exc, 1.0, hide_secret_ref=False
+    )
+    assert (person_res.extras or {})["secret_ref_prefix"] == exc.ref_prefix
+    assert exc.ref_prefix in (person_res.error or "")
+
+
+def test_connector_auth_failed_hides_secret_ref_for_agents() -> None:
+    target = SimpleNamespace(name="vc-01", host="vc01.example.test", secret_ref=_CANARY_PATH_A)
+
+    auth_exc = ConnectorAuthError(
+        f"login failed using {_CANARY_PATH_A}",
+        status_code=401,
+        cause="session_establish_401",
+        target_name="vc-01",
+        host="vc01.example.test",
+        secret_ref=_CANARY_PATH_A,
+        remediation=f"Restage {_CANARY_PATH_A} and retry.",
+    )
+    agent_res = result_connector_auth_failed(
+        "vmware.vm.list", auth_exc, target, 1.0, hide_secret_ref=True
+    )
+    assert "secret_ref" not in (agent_res.extras or {})
+    _assert_no_canary({"error": agent_res.error, "extras": agent_res.extras}, _CANARY_PATH_A)
+
+    person_res = result_connector_auth_failed(
+        "vmware.vm.list", auth_exc, target, 1.0, hide_secret_ref=False
+    )
+    assert (person_res.extras or {})["secret_ref"] == _CANARY_PATH_A
+
+    req = httpx.Request("GET", "https://vc01.example.test/api/vcenter/vm")
+    resp = httpx.Response(401, request=req)
+    http_exc = httpx.HTTPStatusError("401 Unauthorized", request=req, response=resp)
+    agent_http = result_connector_auth_failed(
+        "vmware.vm.list", http_exc, target, 1.0, hide_secret_ref=True
+    )
+    assert "secret_ref" not in (agent_http.extras or {})
+    assert "the target's secret" in (agent_http.error or "")
+    _assert_no_canary({"error": agent_http.error, "extras": agent_http.extras}, _CANARY_PATH_A)
+
+
+# ---------------------------------------------------------------------------
+# 2. Target projection & resolver near-miss / ambiguity + two-tenant isolation
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_resolver_near_miss_and_ambiguous_hide_secret_ref_for_agents() -> None:
+    tenant_a = uuid.UUID(DEFAULT_TENANT_ID)
+    tenant_b = uuid.uuid4()
+    derived_a2 = tenant_secret_ref(tenant_a, "prod-vcenter-02")
+
+    await _insert_target(
+        tenant_id=tenant_a,
+        name="prod-vcenter-01",
+        aliases=["shared-alias"],
+        product="vsphere",
+        host="vc1.example.test",
+        secret_ref=_CANARY_PATH_A,
+    )
+    t2 = await _insert_target(
+        tenant_id=tenant_a,
+        name="prod-vcenter-02",
+        aliases=["shared-alias"],
+        product="vsphere",
+        host="vc2.example.test",
+        secret_ref=derived_a2,
+    )
+    await _insert_target(
+        tenant_id=tenant_b,
+        name="other-vcenter-01",
+        aliases=["shared-alias"],
+        product="vsphere",
+        host="vc-other.example.test",
+        secret_ref=_CANARY_PATH_B,
+    )
+
+    hidden_summary = project_target_to_summary(t2, hide_secret_ref=True)
+    assert hidden_summary.secret_ref is None
+    assert hidden_summary.secret_ref_derived is True
+
+    shown_summary = project_target_to_summary(t2, hide_secret_ref=False)
+    assert shown_summary.secret_ref == derived_a2
+    assert shown_summary.secret_ref_derived is True
+
+    async with get_sessionmaker()() as session:
+        # Agent token caller
+        with caller_view(_agent_token_operator(tenant_a)):
+            with pytest.raises(TargetNotFoundError) as nf:
+                await resolve_target(session, tenant_a, "prod-vcenter")
+            assert len(nf.value.detail["matches"]) == 2
+            _assert_no_canary(nf.value.detail, _CANARY_PATH_A, derived_a2, _CANARY_PATH_B)
+            assert all(m["secret_ref"] is None for m in nf.value.detail["matches"])
+
+            with pytest.raises(AmbiguousTargetError) as amb:
+                await resolve_target(session, tenant_a, "shared-alias")
+            assert len(amb.value.detail["matches"]) == 2
+            _assert_no_canary(amb.value.detail, _CANARY_PATH_A, derived_a2, _CANARY_PATH_B)
+            assert all(m["secret_ref"] is None for m in amb.value.detail["matches"])
+
+            with pytest.raises(TargetNotFoundError) as cross_nf:
+                await resolve_target(session, tenant_a, "other-vcenter-01")
+            assert cross_nf.value.detail["matches"] == []
+            _assert_no_canary(cross_nf.value.detail, _CANARY_PATH_B)
+
+        # Hosted agent run (human operator inside an active agent run contextvar)
+        run_tok = current_agent_run_id_var.set(uuid.uuid4())
+        try:
+            with caller_view(_person_operator(tenant_a)):
+                with pytest.raises(AmbiguousTargetError) as amb_hosted:
+                    await resolve_target(session, tenant_a, "shared-alias")
+                _assert_no_canary(amb_hosted.value.detail, _CANARY_PATH_A, derived_a2)
+                assert all(m["secret_ref"] is None for m in amb_hosted.value.detail["matches"])
+        finally:
+            current_agent_run_id_var.reset(run_tok)
+
+        # Human caller outside hosted run still sees secret_ref
+        with caller_view(_person_operator(tenant_a)):
+            with pytest.raises(AmbiguousTargetError) as amb_person:
+                await resolve_target(session, tenant_a, "shared-alias")
+            refs = {m["secret_ref"] for m in amb_person.value.detail["matches"]}
+            assert _CANARY_PATH_A in refs
+
+
+# ---------------------------------------------------------------------------
+# 3. REST /api/v1/targets list, detail, 404 near-miss, and hosted run via HTTP
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_rest_targets_hides_secret_ref_for_agents_and_shows_for_people(
+    client: TestClient,
+    respx_mock: respx.MockRouter,
+) -> None:
+    key = make_rsa_keypair("k1")
+    mock_discovery_and_jwks(respx_mock, public_jwks(key))
+
+    tenant_a = uuid.UUID(DEFAULT_TENANT_ID)
+    tenant_b = uuid.uuid4()
+    derived_a = tenant_secret_ref(tenant_a, "linux-app-01")
+
+    await _insert_target(
+        tenant_id=tenant_a,
+        name="linux-app-01",
+        aliases=["app01"],
+        product="linux",
+        host="10.0.0.10",
+        secret_ref=derived_a,
+    )
+    await _insert_target(
+        tenant_id=tenant_b,
+        name="linux-app-02",
+        aliases=[],
+        product="linux",
+        host="10.0.0.20",
+        secret_ref=_CANARY_PATH_B,
+    )
+
+    agent_token = _agent_jwt(key, DEFAULT_TENANT_ID)
+    person_token = _admin_token(key, DEFAULT_TENANT_ID)
+    op_token = _operator_token(key, DEFAULT_TENANT_ID)
+
+    # Agent list: secret_ref is None, secret_ref_derived is True, no tenant B leak
+    r_list = client.get("/api/v1/targets", headers={"Authorization": f"Bearer {agent_token}"})
+    assert r_list.status_code == 200
+    items = r_list.json()["items"]
+    assert len(items) == 1
+    assert items[0]["name"] == "linux-app-01"
+    assert items[0]["secret_ref"] is None
+    assert items[0]["secret_ref_derived"] is True
+    _assert_no_canary(r_list.json(), derived_a, _CANARY_PATH_B)
+
+    # Agent detail: secret_ref is None, secret_ref_derived is True
+    r_get = client.get(
+        "/api/v1/targets/linux-app-01", headers={"Authorization": f"Bearer {agent_token}"}
+    )
+    assert r_get.status_code == 200
+    body = r_get.json()
+    assert body["secret_ref"] is None
+    assert body["secret_ref_derived"] is True
+    _assert_no_canary(body, derived_a, _CANARY_PATH_B)
+
+    # Agent 404 near-miss: secret_ref is None in non-empty matches
+    r_nf = client.get(
+        "/api/v1/targets/linux-app", headers={"Authorization": f"Bearer {agent_token}"}
+    )
+    assert r_nf.status_code == 404
+    assert len(r_nf.json()["detail"]["matches"]) == 1
+    assert r_nf.json()["detail"]["matches"][0]["secret_ref"] is None
+    _assert_no_canary(r_nf.json(), derived_a, _CANARY_PATH_B)
+
+    # Agent cross-tenant lookup: 404, no tenant B leak
+    r_cross = client.get(
+        "/api/v1/targets/linux-app-02", headers={"Authorization": f"Bearer {agent_token}"}
+    )
+    assert r_cross.status_code == 404
+    assert r_cross.json()["detail"]["matches"] == []
+    _assert_no_canary(r_cross.json(), _CANARY_PATH_B)
+
+    # Hosted agent run contextvar hides secret_ref even with a human token
+    run_tok = current_agent_run_id_var.set(uuid.uuid4())
+    try:
+        h_list = client.get("/api/v1/targets", headers={"Authorization": f"Bearer {op_token}"})
+        assert h_list.status_code == 200
+        assert h_list.json()["items"][0]["secret_ref"] is None
+        assert h_list.json()["items"][0]["secret_ref_derived"] is True
+        _assert_no_canary(h_list.json(), derived_a)
+
+        h_get = client.get(
+            "/api/v1/targets/linux-app-01", headers={"Authorization": f"Bearer {op_token}"}
+        )
+        assert h_get.status_code == 200
+        assert h_get.json()["secret_ref"] is None
+        _assert_no_canary(h_get.json(), derived_a)
+    finally:
+        current_agent_run_id_var.reset(run_tok)
+
+    # Person list, detail, and PATCH still show secret_ref
+    p_list = client.get("/api/v1/targets", headers={"Authorization": f"Bearer {person_token}"})
+    assert p_list.status_code == 200
+    assert p_list.json()["items"][0]["secret_ref"] == derived_a
+
+    p_get = client.get(
+        "/api/v1/targets/linux-app-01", headers={"Authorization": f"Bearer {person_token}"}
+    )
+    assert p_get.status_code == 200
+    assert p_get.json()["secret_ref"] == derived_a

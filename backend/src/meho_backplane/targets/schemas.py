@@ -204,7 +204,13 @@ class TargetSummary(BaseModel):
     host: str
     port: int | None
     fqdn: str | None
-    secret_ref: str | None
+    secret_ref: str | None = Field(
+        default=None,
+        description=(
+            "Credential store path for the target's secret. Shown to people; "
+            "omitted (null) for agent callers (agent tokens and hosted agent runs)."
+        ),
+    )
     secret_ref_derived: bool = Field(
         default=False,
         description=(
@@ -329,7 +335,13 @@ class Target(BaseModel):
     host: str
     port: int | None
     fqdn: str | None
-    secret_ref: str | None
+    secret_ref: str | None = Field(
+        default=None,
+        description=(
+            "Credential store path for the target's secret. Shown to people; "
+            "omitted (null) for agent callers (agent tokens and hosted agent runs)."
+        ),
+    )
     secret_ref_derived: bool = Field(
         default=False,
         description=(
@@ -800,7 +812,7 @@ class TargetUpdate(BaseModel):
         return self
 
 
-def project_target_to_summary(t: TargetORM) -> TargetSummary:
+def project_target_to_summary(t: TargetORM, *, hide_secret_ref: bool = False) -> TargetSummary:
     """Project a :class:`TargetORM` row to the wire :class:`TargetSummary` shape.
 
     G0.16-T6 review-iter-1 m1 (#1312). Single canonical projection
@@ -814,6 +826,9 @@ def project_target_to_summary(t: TargetORM) -> TargetSummary:
     (list silently masking ``version`` / ``secret_ref`` /
     ``preferred_impl_id`` while detail returned them). One helper,
     one place to change, no drift.
+
+    When *hide_secret_ref* is true (agent callers), ``secret_ref`` is
+    emitted as ``None`` while ``secret_ref_derived`` remains populated.
 
     Coerces ``aliases`` from the ORM column's mutable ``list[str]``
     JSON shape to the wire schema's ``tuple[str, ...]`` so the
@@ -839,7 +854,7 @@ def project_target_to_summary(t: TargetORM) -> TargetSummary:
         host=t.host,
         port=t.port,
         fqdn=t.fqdn,
-        secret_ref=t.secret_ref,
+        secret_ref=None if hide_secret_ref else t.secret_ref,
         secret_ref_derived=is_derived_secret_ref(
             t.secret_ref, tenant_id=t.tenant_id, target_name=t.name
         ),

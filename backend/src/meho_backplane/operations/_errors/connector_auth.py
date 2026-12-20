@@ -276,7 +276,9 @@ def _restage_default_store() -> str:
         return DEFAULT_CREDENTIAL_BACKEND
 
 
-def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -> str:
+def _auth_restage_remediation(
+    target_name: str | None, secret_ref: str | None, *, hide_secret_ref: bool = False
+) -> str:
     """The restage-the-stale-credential remediation clause (#2329).
 
     Names the target and its ``secret_ref`` when known, mirroring the #2091
@@ -298,6 +300,14 @@ def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -
     hint names how to read and set one, and the steps for each store. A
     stored value goes into a command only through :func:`_shell_arg`.
     """
+    if hide_secret_ref:
+        who = f"target {target_name!r}" if target_name else "this target"
+        return (
+            f"the credential for {who} (the target's secret) appears stale or wrong -- "
+            f"most likely the upstream service-account password was rotated while the "
+            f"stored copy lagged. Ask an operator to check and restage the target's "
+            f"secret, then retry."
+        )
     ref = (secret_ref or "").strip()
     who = f"target {target_name!r}" if target_name else "this target"
     ref_clause = f" (secret_ref {ref!r})" if ref else ""
@@ -499,6 +509,7 @@ def result_connector_auth_failed(
     *,
     relogin: Literal["not_available", "attempted_failed", "reestablished"] = "not_available",
     changes_target: bool = False,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """Connector raised an upstream **auth/session failure** on dispatch.
 
@@ -638,12 +649,18 @@ def result_connector_auth_failed(
         # The connector named a more specific fix than the stage default
         # (#3865, #3566).
         remediation = exc.remediation
+        if hide_secret_ref and isinstance(secret_ref, str) and secret_ref:
+            remediation = remediation.replace(secret_ref, "the target's secret")
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
     elif missing_right:
         remediation = _auth_missing_right_remediation(target_name)
     else:
-        remediation = _auth_restage_remediation(target_name, secret_ref)
+        remediation = _auth_restage_remediation(
+            target_name, None if hide_secret_ref else secret_ref, hide_secret_ref=hide_secret_ref
+        )
+    if hide_secret_ref and raw_message is not None and isinstance(secret_ref, str) and secret_ref:
+        raw_message = raw_message.replace(secret_ref, "the target's secret")
     uncertain = changes_target and stage != "establish"
     if uncertain:
         remediation = _without_retry_advice(remediation)
@@ -671,11 +688,12 @@ def result_connector_auth_failed(
         "http_status": status_code,
         "target": target_name,
         "host": host,
-        "secret_ref": secret_ref,
         "remediation": remediation,
         "raw_message": raw_message,
         "upstream_message": upstream_message,
     }
+    if not hide_secret_ref:
+        extras["secret_ref"] = secret_ref
     if upstream_response is not None:
         _add_upstream_fault(extras, upstream_response)
     _add_attached_upstream_fault(extras, exc)

@@ -71,12 +71,15 @@ class TargetView:
     or ``system``. *profile* is the MCP profile whose connector list
     counts; ``None`` is no profile. *sees_nothing* is true when MEHO cannot
     tell whose view counts (a request with no readable record of who
-    asked): then no row is in the view.
+    asked): then no row is in the view. *hide_secret_ref* is true when the
+    caller is an agent, so target projections and resolver near-miss rows
+    omit ``secret_ref``.
     """
 
     entrance: str
     profile: str | None = None
     sees_nothing: bool = False
+    hide_secret_ref: bool = False
 
 
 #: The view of a signed-in console page and of a signed-in REST call.
@@ -107,13 +110,23 @@ def bound_target_view(view: TargetView) -> Iterator[None]:
         _bound_view.reset(token)
 
 
-def bind_signed_in_rest_view() -> None:
+def bind_signed_in_rest_view(operator: Operator | None = None) -> None:
     """Bind :data:`WHOLE_TENANT` for the rest of a signed-in REST request.
 
     The REST sign-in step calls it once it knows the caller and the
-    tenant. The request runs in its own task, so the view ends with it.
+    tenant. When *operator* is an agent caller, the bound view hides
+    target ``secret_ref`` paths on resolver near-miss and ambiguity rows.
+    The request runs in its own task, so the view ends with it.
     """
-    _bound_view.set(WHOLE_TENANT)
+    if operator is None:
+        _bound_view.set(WHOLE_TENANT)
+        return
+    from meho_backplane.auth.agent_admission import is_agent_caller
+
+    if is_agent_caller(operator):
+        _bound_view.set(TargetView("tenant", hide_secret_ref=True))
+    else:
+        _bound_view.set(WHOLE_TENANT)
 
 
 def current_view() -> TargetView:
@@ -133,12 +146,17 @@ def caller_view_of(operator: Operator) -> TargetView:
     readable record of who asked.
     """
     # Imported here: the operations package imports the target resolver.
+    from meho_backplane.auth.agent_admission import is_agent_caller
     from meho_backplane.operations.secondary_target_policy import target_viewer
 
     viewer = target_viewer(operator)
     if viewer is None:
-        return TargetView("caller", sees_nothing=True)
-    return TargetView("caller", profile=viewer.mcp_tool_profile)
+        return TargetView("caller", sees_nothing=True, hide_secret_ref=is_agent_caller(operator))
+    return TargetView(
+        "caller",
+        profile=viewer.mcp_tool_profile,
+        hide_secret_ref=is_agent_caller(operator) or is_agent_caller(viewer),
+    )
 
 
 @contextmanager
@@ -172,14 +190,19 @@ def asker_view(request: ApprovalRequest) -> Iterator[None]:
     the request has no readable record of who asked.
     """
     # Imported here: the operations package imports the target resolver.
+    from meho_backplane.auth.agent_admission import is_agent_caller
     from meho_backplane.operations._target_connector_limit import restored_connector_limit
     from meho_backplane.operations.secondary_target_policy import request_asker
 
     asker = request_asker(request)
     view = (
-        TargetView("asker", sees_nothing=True)
+        TargetView("asker", sees_nothing=True, hide_secret_ref=True)
         if asker is None
-        else TargetView("asker", profile=asker.mcp_tool_profile)
+        else TargetView(
+            "asker",
+            profile=asker.mcp_tool_profile,
+            hide_secret_ref=is_agent_caller(asker),
+        )
     )
     with bound_target_view(view), restored_connector_limit(request.allowed_connectors):
         yield

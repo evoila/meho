@@ -28,12 +28,27 @@ part of the value. A private key block is never a placeholder.
 from __future__ import annotations
 
 import re
-from typing import Final
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any, Final
 
+import structlog
+
+from meho_backplane.broadcast.events import is_secret_name_value_pair, is_secret_param_name
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.secret_shapes import listed_patterns
 
-__all__ = ["SECRET_PATTERNS", "find_secret"]
+__all__ = [
+    "SECRET_PATTERNS",
+    "KbSecretDetectedError",
+    "audit_kb_secret_refusal",
+    "check_entry_for_secrets",
+    "find_secret",
+]
 
 #: The patterns the check runs: the one list of secret shapes, in its order,
 #: without the shapes named here.
@@ -45,9 +60,10 @@ SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
 )
 
 #: A value that is one placeholder, with at most quotes around it and
-#: punctuation after it.
+#: punctuation after it: ``<password>``, ``${TOKEN}``, ``********``, or
+#: ``[REDACTED:...]``.
 _PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
-    r"""['"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\})['"]?[.,;:!?)\]}]*"""
+    r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
 )
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
@@ -99,3 +115,164 @@ def _is_placeholder(name: str, found: str) -> bool:
             return False
         found = found[label.end() :]
     return _PLACEHOLDER_VALUE.fullmatch(found.rstrip(" \t")) is not None
+
+
+class KbSecretDetectedError(ValueError):
+    """A knowledge entry holds text matching the shared secret-shape scanner.
+
+    Carries only the field name, pattern kind, and line location — never the
+    secret value itself. Subclasses :class:`ValueError` so callers treating
+    validation errors uniformly can catch it cleanly.
+    """
+
+    def __init__(self, *, field: str, location: str) -> None:
+        self.field = field
+        self.location = location
+        self.secret_kind = location.split(" ", 1)[0]
+        super().__init__(
+            f"Knowledge entry refused: {field} looks like a secret ({location}). "
+            "Remove the secret or replace it with a placeholder such as <password>."
+        )
+
+
+_SAFE_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
+
+
+def _is_placeholder_value(value: str) -> bool:
+    """Return True when *value* is purely a placeholder such as ``<password>``."""
+    stripped = value.strip()
+    return bool(stripped) and _PLACEHOLDER_VALUE.fullmatch(stripped) is not None
+
+
+def _scan_metadata_value(value: Any, *, field_path: str, depth: int = 0) -> None:
+    """Recursively scan every string key and string value inside *value*."""
+    if depth > 16:
+        raise KbSecretDetectedError(field=field_path, location="nesting_depth_exceeded")
+    if isinstance(value, str):
+        hit = find_secret(value)
+        if hit is not None:
+            raise KbSecretDetectedError(field=field_path, location=hit)
+        return
+    if isinstance(value, Mapping):
+        if is_secret_name_value_pair(value):
+            pair_val = value.get("value")
+            if (
+                isinstance(pair_val, str)
+                and pair_val.strip()
+                and not _is_placeholder_value(pair_val)
+            ):
+                raise KbSecretDetectedError(
+                    field=f"{field_path}.value",
+                    location="secret_param_name",
+                )
+        for idx, (k, v) in enumerate(value.items()):
+            if isinstance(k, str):
+                key_hit = find_secret(k)
+                if key_hit is not None:
+                    raise KbSecretDetectedError(
+                        field=f"{field_path}.<key {idx}>",
+                        location=key_hit,
+                    )
+                safe_key = k if _SAFE_KEY_RE.fullmatch(k) else f"<key {idx}>"
+                if (
+                    is_secret_param_name(k)
+                    and isinstance(v, str)
+                    and v.strip()
+                    and not _is_placeholder_value(v)
+                ):
+                    raise KbSecretDetectedError(
+                        field=f"{field_path}.{safe_key}",
+                        location="secret_param_name",
+                    )
+            else:
+                safe_key = f"<key {idx}>"
+            _scan_metadata_value(v, field_path=f"{field_path}.{safe_key}", depth=depth + 1)
+        return
+    if isinstance(value, list | tuple):
+        for idx, item in enumerate(value):
+            _scan_metadata_value(item, field_path=f"{field_path}[{idx}]", depth=depth + 1)
+
+
+def check_entry_for_secrets(
+    *,
+    slug: str,
+    body: str,
+    metadata: Mapping[str, Any] | None = None,
+) -> None:
+    """Raise :class:`KbSecretDetectedError` if *slug*, *body*, or *metadata* holds a secret.
+
+    Uses the single shared secret-shape scanner (:func:`find_secret`). Never
+    includes any part of the matched secret in the raised error.
+    """
+    slug_hit = find_secret(slug)
+    if slug_hit is not None:
+        raise KbSecretDetectedError(field="slug", location=slug_hit)
+    body_hit = find_secret(body)
+    if body_hit is not None:
+        raise KbSecretDetectedError(field="body", location=body_hit)
+    if metadata is not None:
+        _scan_metadata_value(metadata, field_path="metadata")
+
+
+def _safe_audit_slug(slug: str, error: KbSecretDetectedError) -> str:
+    """Return a secret-free, PostgreSQL-safe slug string for refusal audit rows."""
+    if error.field == "slug" or find_secret(slug) is not None:
+        return "[REDACTED:secret_detected]"
+    cleaned = slug.replace("\x00", "")
+    return cleaned[:256]
+
+
+async def audit_kb_secret_refusal(
+    *,
+    tenant_id: uuid.UUID,
+    actor_sub: str | None,
+    op_id: str,
+    slug: str,
+    error: KbSecretDetectedError,
+    surface: str,
+    method: str = "POST",
+) -> uuid.UUID:
+    """Commit one synchronous ``policy_decision`` audit row for a secret-refused KB write.
+
+    Never stores the entry body, metadata values, or any matched secret text.
+    """
+    audit_id = uuid.uuid4()
+    safe_slug = _safe_audit_slug(slug, error)
+    async with get_sessionmaker()() as session:
+        row = AuditLog(
+            id=audit_id,
+            occurred_at=datetime.now(UTC),
+            operator_sub=(actor_sub or "unknown").replace("\x00", "")[:256],
+            tenant_id=tenant_id,
+            event_class=AuditEventClass.POLICY_DECISION,
+            audit_query=False,
+            method=method,
+            path=op_id,
+            status_code=422,
+            policy_decision="deny",
+            policy_rule="secret_check:kb",
+            duration_ms=Decimal("0.0"),
+            payload={
+                "op_id": op_id,
+                "op_class": "write",
+                "result_status": "denied",
+                "reason": "secret_detected",
+                "surface": surface,
+                "field": error.field,
+                "secret_kind": error.secret_kind,
+                "slug": safe_slug,
+            },
+        )
+        session.add(row)
+        await session.commit()
+    structlog.get_logger(__name__).warning(
+        "kb_write_secret_refused",
+        op_id=op_id,
+        surface=surface,
+        field=error.field,
+        secret_kind=error.secret_kind,
+        slug=safe_slug,
+        tenant_id=str(tenant_id),
+        audit_id=str(audit_id),
+    )
+    return audit_id

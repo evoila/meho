@@ -152,6 +152,7 @@ from fastapi.responses import HTMLResponse, Response
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.kb import KbEntry, KbEntrySearchHit, KbService
 from meho_backplane.kb.schemas import InvalidKbSlugError, KbSharedSlugError
+from meho_backplane.kb.secret_check import KbSecretDetectedError, audit_kb_secret_refusal
 from meho_backplane.kb.similar import KbSimilarEntry, check_new_entry
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
 from meho_backplane.lesson_header import header_rows
@@ -695,6 +696,14 @@ def build_kb_router() -> APIRouter:
         """
         await _require_tenant_admin(session)
 
+        clean_slug = slug.strip()
+        structlog.contextvars.bind_contextvars(
+            audit_op_id="kb.create",
+            audit_op_class="write",
+            row_is_audit_query=False,
+            audit_slug=clean_slug,
+        )
+
         # Normalise tags: split on comma, strip whitespace, drop blanks.
         tag_list = [t.strip() for t in tags.split(",") if t.strip()]
 
@@ -709,7 +718,7 @@ def build_kb_router() -> APIRouter:
         try:
             check = await check_new_entry(
                 session.tenant_id,
-                slug.strip(),
+                clean_slug,
                 body,
                 metadata or None,
                 actor_sub=session.operator_sub,
@@ -720,13 +729,27 @@ def build_kb_router() -> APIRouter:
                 similar = check.similar
                 error_message = _SIMILAR_EDITOR_MESSAGE
             else:
-                entry, _created = await kb.create_entry(
+                entry, created = await kb.create_entry(
                     tenant_id=session.tenant_id,
-                    slug=slug.strip(),
+                    slug=clean_slug,
                     body=body,
                     metadata=metadata if metadata else None,
                     actor_sub=session.operator_sub,
                 )
+                structlog.contextvars.bind_contextvars(audit_created=created)
+        except KbSecretDetectedError as exc:
+            if exc.field == "slug":
+                structlog.contextvars.bind_contextvars(audit_slug="[REDACTED:secret_detected]")
+            await audit_kb_secret_refusal(
+                tenant_id=session.tenant_id,
+                actor_sub=session.operator_sub,
+                op_id="kb.create",
+                slug=clean_slug,
+                error=exc,
+                surface="console",
+                method="POST",
+            )
+            error_message = str(exc)
         except (InvalidKbSlugError, KbSharedSlugError) as exc:
             error_message = str(exc)
         except KbStaleRevisionError as exc:
@@ -931,11 +954,12 @@ def build_kb_router() -> APIRouter:
                 continue
 
             # Bind audit contextvars so AuditMiddleware writes a row with
-            # the correct op_id / op_class for this write operation.
+            # the correct op_id / op_class / slug for this write operation.
             structlog.contextvars.bind_contextvars(
                 audit_op_id="kb.ui_upload",
                 audit_op_class="write",
                 row_is_audit_query=False,
+                audit_slug=effective_slug,
             )
             try:
                 check = await check_new_entry(
@@ -950,13 +974,36 @@ def build_kb_router() -> APIRouter:
                 if check is not None:
                     rows.append(_similar_upload_row(filename, effective_slug, check.similar))
                     continue
-                entry, _created = await kb.create_entry(
+                entry, created = await kb.create_entry(
                     tenant_id,  # type: ignore[arg-type]
                     effective_slug,
                     body,
                     metadata={"source_filename": filename},
                     actor_sub=actor_sub,
                 )
+                structlog.contextvars.bind_contextvars(audit_created=created)
+            except KbSecretDetectedError as exc:
+                if exc.field == "slug":
+                    structlog.contextvars.bind_contextvars(audit_slug="[REDACTED:secret_detected]")
+                await audit_kb_secret_refusal(
+                    tenant_id=tenant_id,  # type: ignore[arg-type]
+                    actor_sub=actor_sub,
+                    op_id="kb.ui_upload",
+                    slug=effective_slug,
+                    error=exc,
+                    surface="console_upload",
+                    method="POST",
+                )
+                rows.append(
+                    {
+                        "filename": filename,
+                        "slug": effective_slug,
+                        "status": "error",
+                        "message": str(exc),
+                        "entry": None,
+                    }
+                )
+                continue
             except (InvalidKbSlugError, KbSharedSlugError) as exc:
                 rows.append(
                     {

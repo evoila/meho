@@ -41,6 +41,11 @@ from meho_backplane.kb.schemas import (
     KbIngestConflict,
     KbIngestionResult,
 )
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    audit_kb_secret_refusal,
+    check_entry_for_secrets,
+)
 from meho_backplane.kb.shared import check_may_share, refuse_shared_slug
 from meho_backplane.lesson_header import add_candidate_expiry
 from meho_backplane.retrieval.indexer import compute_body_hash
@@ -123,6 +128,7 @@ async def ingest_directory(
     tenant_id: uuid.UUID,
     *,
     dry_run: bool = False,
+    actor_sub: str | None = None,
 ) -> KbIngestionResult:
     """Walk *directory*, ingest every ``.md`` file under it.
 
@@ -185,6 +191,19 @@ async def ingest_directory(
                 ingested_at=ingested_at,
                 dry_run=dry_run,
             )
+        except KbSecretDetectedError as exc:
+            if not dry_run:
+                await audit_kb_secret_refusal(
+                    tenant_id=tenant_id,
+                    actor_sub=actor_sub,
+                    op_id="kb.ingest",
+                    slug=record.slug,
+                    error=exc,
+                    surface="ingest",
+                    method="POST" if actor_sub else "INTERNAL",
+                )
+            errors.append(f"{record.relative_path}: {exc}")
+            continue
         except Exception as exc:
             # Database / embedding failures in the index path. The
             # walker already collected read / parse / slug errors;
@@ -269,6 +288,7 @@ async def _ingest_one(
     # also in a dry run, so the preview shows the same errors a real run would.
     check_may_share(tenant_id, record.metadata)
     await refuse_shared_slug(tenant_id, slug)
+    check_entry_for_secrets(slug=slug, body=record.body, metadata=record.metadata)
     if dry_run:
         return action
 

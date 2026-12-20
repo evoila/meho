@@ -69,7 +69,12 @@ from meho_backplane.kb.schemas import (
     KbSharedSlugError,
     validate_slug,
 )
-from meho_backplane.kb.secret_check import find_secret
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    audit_kb_secret_refusal,
+    check_entry_for_secrets,
+    find_secret,
+)
 from meho_backplane.kb.shared import check_may_share, refuse_shared_slug, shared_owner_tenants
 from meho_backplane.lesson_header import (
     LessonHeaderError,
@@ -200,6 +205,24 @@ async def import_pages(
     for item in sorted(request.pages, key=lambda page: page.path):
         try:
             pages.append(_read_page(item, tenant_id, request.include_candidates))
+        except KbSecretDetectedError as exc:
+            if not request.dry_run:
+                await audit_kb_secret_refusal(
+                    tenant_id=tenant_id,
+                    actor_sub=actor_sub,
+                    op_id="kb.import",
+                    slug=item.path,
+                    error=exc,
+                    surface="import",
+                    method="POST",
+                )
+            results.append(
+                _skipped(
+                    item.path,
+                    None,
+                    f"the page holds what looks like a secret ({exc.location}); remove it",
+                )
+            )
         except _PageSkippedError as exc:
             results.append(_skipped(item.path, exc.slug, str(exc)))
 
@@ -242,8 +265,9 @@ def _read_page(item: KbImportPage, tenant_id: uuid.UUID, include_candidates: boo
     _check_path(item.path)
     secret = find_secret(item.content)
     if secret is not None:
-        raise _PageSkippedError(f"the page holds what looks like a secret ({secret}); remove it")
+        raise KbSecretDetectedError(field="body", location=secret)
     metadata, body = _read_header(item)
+    check_entry_for_secrets(slug=item.path, body=body, metadata=metadata)
     if metadata["status"] == "candidate" and not include_candidates:
         raise _PageSkippedError("status is candidate; send include_candidates to import candidates")
     if metadata["applies_to"] == "customer" and (

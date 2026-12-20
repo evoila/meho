@@ -167,6 +167,7 @@ from meho_backplane.kb.schemas import (
     KbSharedNotAllowedError,
     KbSharedSlugError,
 )
+from meho_backplane.kb.secret_check import KbSecretDetectedError, audit_kb_secret_refusal
 from meho_backplane.kb.service import KbListOrder
 from meho_backplane.kb.similar import KbSimilarCheck, check_new_entry
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
@@ -590,6 +591,22 @@ async def create_kb(
             actor_sub=operator.sub,
             expected_revision=body.expected_revision,
         )
+    except KbSecretDetectedError as exc:
+        if exc.field == "slug":
+            structlog.contextvars.bind_contextvars(audit_slug="[REDACTED:secret_detected]")
+        await audit_kb_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id=_KB_OP_IDS["create"],
+            slug=body.slug,
+            error=exc,
+            surface="rest",
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=str(exc),
+        ) from exc
     except (InvalidKbSlugError, LessonHeaderError) as exc:
         raise HTTPException(
             status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
@@ -733,6 +750,7 @@ async def ingest_kb(
             directory=Path(body.directory),
             tenant_id=operator.tenant_id,
             dry_run=body.dry_run,
+            actor_sub=operator.sub,
         )
     except KbIngestRootError as exc:
         # Path-traversal / LFI guard (#101): directory resolved outside

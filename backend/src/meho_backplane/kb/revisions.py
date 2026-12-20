@@ -89,6 +89,7 @@ from meho_backplane.kb.schemas import (
     META_PROVENANCE,
     KbEntryRevision,
 )
+from meho_backplane.kb.secret_check import check_entry_for_secrets
 from meho_backplane.kb.shared import visible_to
 from meho_backplane.kb.stale_revision import (
     KbStaleRevisionError,
@@ -218,6 +219,7 @@ async def write_entry(
         try:
             snapshot = await _read_snapshot(tenant_id, slug)
             metadata = metadata_for(snapshot.metadata)
+            check_entry_for_secrets(slug=slug, body=body, metadata=metadata)
             await _check_expected(tenant_id, slug, snapshot, expected)
             plan = await _prepare(tenant_id, slug, body, metadata, snapshot)
             doc, revision_id = await _publish(

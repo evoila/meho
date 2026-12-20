@@ -82,6 +82,7 @@ from meho_backplane.kb.schemas import (
     KbSharedNotAllowedError,
     KbSharedSlugError,
 )
+from meho_backplane.kb.secret_check import KbSecretDetectedError, audit_kb_secret_refusal
 from meho_backplane.kb.service import KbSearchScope, KbService
 from meho_backplane.kb.similar import KbSimilarCheck, check_new_entry
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
@@ -471,6 +472,24 @@ async def _add_to_knowledge_handler(
             may_confirm=may_confirm(operator),
             expected_revision=expected_revision,
         )
+    except KbSecretDetectedError as exc:
+        await audit_kb_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="add_to_knowledge",
+            slug=slug,
+            error=exc,
+            surface="mcp",
+            method="MCP",
+        )
+        raise McpInvalidParamsError(
+            f"add_to_knowledge: {exc}",
+            data={
+                "reason": "secret_detected",
+                "field": exc.field,
+                "secret_kind": exc.secret_kind,
+            },
+        ) from exc
     except (InvalidKbSlugError, LessonHeaderError) as exc:
         raise McpInvalidParamsError(f"add_to_knowledge: {exc}") from exc
     except KbStaleRevisionError as exc:
@@ -629,6 +648,8 @@ register_mcp_tool(
             + "`wiki` says if the lesson also goes to the tenant's own wiki for review. "
             "Do NOT use this for ephemeral session notes — those belong "
             "in `add_to_memory`. The kb is durable team knowledge. "
+            "Entries that hold a secret (password, token, private key) are refused; "
+            "use placeholders like `<password>` instead. "
             "Every update must pass `expected_revision`: the "
             "`revision_id` a read of the entry returned. Leave it out "
             "only to create a new slug. If it is missing or not the "

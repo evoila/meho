@@ -1,0 +1,590 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Tests for universal KB write secret-shape check and console KB audit fields."""
+
+from __future__ import annotations
+
+import ast
+import json
+import uuid
+from collections.abc import AsyncIterator
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+import structlog
+from cryptography.fernet import Fernet
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+import meho_backplane
+from meho_backplane.api.v1.kb import router as kb_api_router
+from meho_backplane.audit import AuditMiddleware
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
+from meho_backplane.db.models import AuditEventClass, AuditLog, Document, Tenant
+from meho_backplane.kb.revisions import write_entry
+from meho_backplane.kb.secret_check import KbSecretDetectedError, check_entry_for_secrets
+from meho_backplane.kb.service import KbService
+from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.server import router as mcp_router
+from meho_backplane.mcp.session_binding import issue_session_id
+from meho_backplane.middleware import RequestContextMiddleware, verify_jwt_and_bind
+from meho_backplane.settings import get_settings
+from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
+from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
+from meho_backplane.ui.csrf import (
+    CSRF_COOKIE_NAME,
+    CSRF_HEADER_NAME,
+    CSRFMiddleware,
+    mint_csrf_token,
+)
+from meho_backplane.ui.routes.kb import build_kb_router
+from meho_backplane.ui.templating import reset_templating_for_testing
+from tests._kb_embedding_stub import fake_embedding_service
+from tests._ui_role_helpers import allow_ui_operator_role
+from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
+
+_TENANT_A = uuid.UUID("11111111-1111-1111-1111-111111111111")
+_TENANT_B = uuid.UUID("22222222-2222-2222-2222-222222222222")
+
+# Synthetic test-only secret shapes — constructed at runtime so no scanner flags literals.
+_GITHUB_TOKEN = "ghp_" + "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8"
+_PEM_KEY = (
+    "-----BEGIN RSA "
+    + "PRIVATE KEY-----\nMIIEpAIBAAKCAQEA7fakeKeyMaterialForSecretCheckTestOnly123456\n"
+    + "-----END RSA "
+    + "PRIVATE KEY-----"
+)
+_JWT_TOKEN = (
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+    + "eyJzdWIiOiJ0ZXN0LXVzZXIiLCJyb2xlIjoiYWRtaW4ifQ."
+    + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+)
+_BEARER_SECRET = "Bearer " + "tok_live_secret_value_998877665544332211"
+_PASSWORD_SECRET = "CANARY_KB_SECRET_PASSWORD_774411"
+_LABELLED_PASSWORD = f"password: {_PASSWORD_SECRET}"
+
+_SECRET_SAMPLES: list[tuple[str, str, str]] = [
+    ("vendor_token", f"Run curl with {_GITHUB_TOKEN}", _GITHUB_TOKEN),
+    ("pem_private_key", f"Key:\n{_PEM_KEY}\n", "MIIEpAIBAAKCAQEA7fakeKeyMaterial"),
+    ("jwt", f"Token is {_JWT_TOKEN}", _JWT_TOKEN),
+    ("bearer", f"Header:\n{_BEARER_SECRET}", "tok_live_secret_value_998877665544332211"),
+    ("labelled_password", f"Config:\n{_LABELLED_PASSWORD}", _PASSWORD_SECRET),
+]
+
+_PLACEHOLDER_BODIES: list[str] = [
+    "Set `password: <password>` in config.yaml.",
+    "Export `api_key=${TOKEN}` before starting.",
+    "Use `Authorization: Bearer <token>` on requests.",
+    "Redacted sample: `password: ********`.",
+    "Audit sample: `password: [REDACTED:param_name]`.",
+]
+
+
+def _make_operator(
+    *,
+    tenant_id: uuid.UUID = _TENANT_A,
+    sub: str = "admin-kb-test",
+    role: TenantRole = TenantRole.TENANT_ADMIN,
+) -> Operator:
+    return Operator(
+        sub=sub,
+        email=f"{sub}@example.test",
+        name=sub,
+        tenant_id=tenant_id,
+        tenant_role=role,
+        scopes=frozenset(),
+        groups=frozenset(),
+        raw_jwt="test-jwt",
+    )
+
+
+@pytest.fixture
+async def kb_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Path]:
+    db_path = tmp_path / "kb_secret_check.sqlite"
+    ingest_root = tmp_path / "ingest-root"
+    ingest_root.mkdir()
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", DEFAULT_ISSUER)
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", DEFAULT_AUDIENCE)
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
+    monkeypatch.setenv("UI_SESSION_ENCRYPTION_KEY", Fernet.generate_key().decode())
+    monkeypatch.setenv("UI_KEYCLOAK_CLIENT_ID", "meho-web")
+    monkeypatch.setenv("UI_KEYCLOAK_CLIENT_SECRET", "test-ui-secret")
+    monkeypatch.setenv("KB_INGEST_ROOT", str(ingest_root))
+    monkeypatch.setenv("KB_SIMILAR_CHECK", "true")
+    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "7")
+    get_settings.cache_clear()
+    reset_engine_for_testing()
+    reset_fernet_cache_for_testing()
+    reset_templating_for_testing()
+
+    from meho_backplane.db.engine import get_engine
+    from meho_backplane.db.models import Base
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with get_sessionmaker()() as session:
+        session.add(Tenant(id=_TENANT_A, name="tenant-a", slug="tenant-a"))
+        session.add(Tenant(id=_TENANT_B, name="tenant-b", slug="tenant-b"))
+        await session.commit()
+
+    with patch(
+        "meho_backplane.retrieval.indexer.get_embedding_service",
+        return_value=fake_embedding_service(),
+    ):
+        yield ingest_root
+
+    reset_engine_for_testing()
+    get_settings.cache_clear()
+
+
+async def _audit_rows() -> list[AuditLog]:
+    async with get_sessionmaker()() as session:
+        res = await session.execute(select(AuditLog).order_by(AuditLog.occurred_at.asc()))
+        return list(res.scalars().all())
+
+
+async def _kb_docs(tenant_id: uuid.UUID) -> list[Document]:
+    async with get_sessionmaker()() as session:
+        res = await session.execute(
+            select(Document).where(Document.tenant_id == tenant_id, Document.source == "kb")
+        )
+        return list(res.scalars().all())
+
+
+def _build_api_app(operator: Operator) -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(kb_api_router)
+    app.include_router(mcp_router)
+    app.dependency_overrides[verify_jwt_and_bind] = lambda: operator
+    app.dependency_overrides[verify_mcp_jwt_and_bind] = lambda: operator
+    return app
+
+
+def _build_ui_app() -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(AuditMiddleware)
+    app.add_middleware(CSRFMiddleware)
+    app.add_middleware(UISessionMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(build_kb_router())
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Unit tests for check_entry_for_secrets
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("label", "body", "canary"), _SECRET_SAMPLES)
+def test_check_entry_refuses_all_secret_kinds_without_echoing(
+    label: str, body: str, canary: str
+) -> None:
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(slug="clean-slug", body=body, metadata=None)
+    assert exc_info.value.field == "body"
+    assert canary not in str(exc_info.value)
+
+
+def test_check_entry_refuses_metadata_secrets_and_deep_nesting() -> None:
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(
+            slug="clean-slug",
+            body="Clean body.",
+            metadata={"password": _PASSWORD_SECRET},
+        )
+    assert exc_info.value.field == "metadata.password"
+    assert _PASSWORD_SECRET not in str(exc_info.value)
+
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(
+            slug="clean-slug",
+            body="Clean body.",
+            metadata={"items": [{"name": "API_TOKEN", "value": _PASSWORD_SECRET}]},
+        )
+    assert _PASSWORD_SECRET not in str(exc_info.value)
+
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(
+            slug="clean-slug",
+            body="Clean body.",
+            metadata={"notes": f"Found token {_GITHUB_TOKEN}"},
+        )
+    assert _GITHUB_TOKEN not in str(exc_info.value)
+
+    nested: dict[str, Any] = {"leaf": "ok"}
+    for _ in range(20):
+        nested = {"child": nested}
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(slug="clean-slug", body="Clean body.", metadata=nested)
+    assert exc_info.value.secret_kind == "nesting_depth_exceeded"
+
+
+@pytest.mark.parametrize("body", _PLACEHOLDER_BODIES)
+def test_check_entry_accepts_placeholders(body: str) -> None:
+    check_entry_for_secrets(
+        slug="clean-placeholder-guide",
+        body=body,
+        metadata={"password": "<password>", "token": "${TOKEN}", "secret": "********"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# All KB write paths: REST, MCP, directory ingest, page import, console UI
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cutover", ["false", "true"], ids=["cutover-off", "cutover-on"])
+async def test_rest_create_and_update_refuse_secrets_and_write_audit_row(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cutover: str,
+) -> None:
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", cutover)
+    get_settings.cache_clear()
+    op = _make_operator()
+    app = _build_api_app(op)
+
+    with TestClient(app) as client:
+        # Clean create succeeds
+        ok = client.post(
+            "/api/v1/kb",
+            json={"slug": "rest-clean-entry", "body": "Safe operational guide."},
+        )
+        assert ok.status_code == 201, ok.text
+        rev_id = ok.json()["revision_id"]
+
+        # Secret create refused (422) + nothing stored
+        bad = client.post(
+            "/api/v1/kb",
+            json={"slug": "rest-secret-entry", "body": f"Do not store: {_GITHUB_TOKEN}"},
+        )
+        assert bad.status_code == 422
+        assert _GITHUB_TOKEN not in bad.text
+
+        # Secret update refused (422) + existing entry unchanged
+        bad_upd = client.post(
+            "/api/v1/kb",
+            json={
+                "slug": "rest-clean-entry",
+                "body": f"Updated with {_LABELLED_PASSWORD}",
+                "expected_revision": rev_id,
+            },
+        )
+        assert bad_upd.status_code == 422
+        assert _PASSWORD_SECRET not in bad_upd.text
+
+    docs = await _kb_docs(_TENANT_A)
+    assert [d.source_id for d in docs] == ["rest-clean-entry"]
+    assert docs[0].body == "Safe operational guide."
+
+    rows = await _audit_rows()
+    refusal_rows = [
+        r
+        for r in rows
+        if r.event_class == AuditEventClass.POLICY_DECISION and r.policy_rule == "secret_check:kb"
+    ]
+    assert len(refusal_rows) == 2
+    for r in refusal_rows:
+        assert r.policy_decision == "deny"
+        assert r.status_code == 422
+        assert r.tenant_id == _TENANT_A
+        assert r.payload["reason"] == "secret_detected"
+        assert _GITHUB_TOKEN not in str(r.payload)
+        assert _PASSWORD_SECRET not in str(r.payload)
+
+
+@pytest.mark.parametrize("cutover", ["false", "true"], ids=["cutover-off", "cutover-on"])
+async def test_mcp_add_to_knowledge_create_and_update_refuse_secrets(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    cutover: str,
+) -> None:
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", cutover)
+    get_settings.cache_clear()
+    op = _make_operator(role=TenantRole.OPERATOR, sub="mcp-op-1")
+    app = _build_api_app(op)
+
+    with TestClient(app) as client:
+        session_id = issue_session_id(op)
+        mcp_headers = {"Mcp-Session-Id": str(session_id)}
+        # Clean create
+        ok_resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_to_knowledge",
+                    "arguments": {"slug": "mcp-clean-entry", "body": "Safe note."},
+                },
+            },
+            headers=mcp_headers,
+        ).json()
+        assert "error" not in ok_resp, ok_resp
+        rev_id = json.loads(ok_resp["result"]["content"][0]["text"])["revision_id"]
+
+        # Secret create refused with -32602 and reason=secret_detected
+        bad_create = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 2,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_to_knowledge",
+                    "arguments": {
+                        "slug": "mcp-secret-entry",
+                        "body": f"Secret key:\n{_PEM_KEY}",
+                    },
+                },
+            },
+            headers=mcp_headers,
+        ).json()
+        assert bad_create["error"]["code"] == -32602
+        assert bad_create["error"]["data"]["reason"] == "secret_detected"
+        assert "MIIEpAIBAAKCAQEA7fakeKeyMaterial" not in str(bad_create)
+
+        # Secret update refused and original entry untouched
+        bad_update = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 3,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_to_knowledge",
+                    "arguments": {
+                        "slug": "mcp-clean-entry",
+                        "body": "Clean text",
+                        "metadata": {"password": _PASSWORD_SECRET},
+                        "expected_revision": rev_id,
+                    },
+                },
+            },
+            headers=mcp_headers,
+        ).json()
+        assert bad_update["error"]["code"] == -32602
+        assert bad_update["error"]["data"]["reason"] == "secret_detected"
+        assert _PASSWORD_SECRET not in str(bad_update)
+
+    docs = await _kb_docs(_TENANT_A)
+    assert [d.source_id for d in docs] == ["mcp-clean-entry"]
+    assert docs[0].body == "Safe note."
+
+    rows = await _audit_rows()
+    refusal_rows = [
+        r
+        for r in rows
+        if r.event_class == AuditEventClass.POLICY_DECISION and r.policy_rule == "secret_check:kb"
+    ]
+    assert len(refusal_rows) == 2
+    for r in refusal_rows:
+        assert r.method == "MCP"
+        assert _PASSWORD_SECRET not in str(r.payload)
+
+
+async def test_directory_ingest_dry_run_and_real_refuse_secrets(kb_db: Path) -> None:
+    tenant_dir = kb_db / str(_TENANT_A)
+    tenant_dir.mkdir(parents=True, exist_ok=True)
+    (tenant_dir / "clean-guide.md").write_text("# Clean\nSafe runbook.\n", encoding="utf-8")
+    (tenant_dir / "leaky-guide.md").write_text(
+        f"# Leaky\nHeader: {_BEARER_SECRET}\n", encoding="utf-8"
+    )
+
+    svc = KbService()
+    dry = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=True, actor_sub="ingest-admin")
+    assert dry.inserted_count == 1
+    assert dry.error_count == 1
+    assert "tok_live_secret_value_998877665544332211" not in " ".join(dry.errors)
+    assert await _kb_docs(_TENANT_A) == []
+
+    real = await svc.ingest_directory(
+        tenant_dir, _TENANT_A, dry_run=False, actor_sub="ingest-admin"
+    )
+    assert real.inserted_count == 1
+    assert real.error_count == 1
+    assert "tok_live_secret_value_998877665544332211" not in " ".join(real.errors)
+
+    docs = await _kb_docs(_TENANT_A)
+    assert [d.source_id for d in docs] == ["clean-guide"]
+    rows = await _audit_rows()
+    refusal_rows = [r for r in rows if r.policy_rule == "secret_check:kb"]
+    assert len(refusal_rows) == 1
+    assert refusal_rows[0].payload["surface"] == "ingest"
+
+
+async def test_console_new_and_upload_refuse_secrets_and_bind_audit_fields(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "false")
+    get_settings.cache_clear()
+    allow_ui_operator_role(monkeypatch)
+    op = _make_operator(tenant_id=_TENANT_A, sub="console-admin-1")
+    async with get_sessionmaker()() as db_sess:
+        session_obj = await create_session(
+            db_sess,
+            operator_sub=op.sub,
+            tenant_id=op.tenant_id,
+            access_token="access-token-plaintext",
+            refresh_token="refresh-token-plaintext",
+            lifetime=timedelta(hours=1),
+        )
+        await db_sess.commit()
+    session_id_str = str(session_obj.id)
+    csrf = mint_csrf_token(session_id_str)
+    app = _build_ui_app()
+    captured_ctx: list[dict[str, Any]] = []
+    orig_bind = structlog.contextvars.bind_contextvars
+
+    def _spy_bind(**kw: Any) -> Any:
+        captured_ctx.append(dict(kw))
+        return orig_bind(**kw)
+
+    with (
+        patch(
+            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        patch(
+            "meho_backplane.ui.auth.refresh.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        patch("structlog.contextvars.bind_contextvars", side_effect=_spy_bind),
+        TestClient(app) as client,
+    ):
+        cookies = {
+            SESSION_COOKIE_NAME: session_id_str,
+            CSRF_COOKIE_NAME: csrf,
+        }
+        headers = {CSRF_HEADER_NAME: csrf}
+
+        # 1. Clean POST /ui/kb/new succeeds and binds audit_op_id/op_class/slug/created
+        r_ok = client.post(
+            "/ui/kb/new",
+            data={"slug": "console-clean-entry", "body": "Safe console guide.", "tags": "ops"},
+            cookies=cookies,
+            headers=headers,
+        )
+        assert r_ok.status_code == 204
+        assert any(
+            c.get("audit_op_id") == "kb.create"
+            and c.get("audit_op_class") == "write"
+            and c.get("audit_slug") == "console-clean-entry"
+            for c in captured_ctx
+        )
+        assert any(c.get("audit_created") is True for c in captured_ctx)
+
+        # 2. Secret POST /ui/kb/new is refused and writes policy_decision audit row
+        csrf2 = mint_csrf_token(session_id_str)
+        cookies[CSRF_COOKIE_NAME] = csrf2
+        headers[CSRF_HEADER_NAME] = csrf2
+        r_bad = client.post(
+            "/ui/kb/new",
+            data={"slug": "console-secret-entry", "body": f"Secret: {_JWT_TOKEN}", "tags": ""},
+            cookies=cookies,
+            headers=headers,
+        )
+        assert r_bad.status_code == 200
+        assert "looks like a secret" in r_bad.text
+
+        # 3. Console single upload with secret refused (error row, secret not in response)
+        csrf3 = mint_csrf_token(session_id_str)
+        cookies[CSRF_COOKIE_NAME] = csrf3
+        headers[CSRF_HEADER_NAME] = csrf3
+        r_up = client.post(
+            "/ui/kb/upload",
+            files={"file": ("secret-upload.md", f"Bad: {_GITHUB_TOKEN}".encode(), "text/markdown")},
+            cookies=cookies,
+            headers=headers,
+        )
+        assert r_up.status_code == 200
+        assert "looks like a secret" in r_up.text
+        assert _GITHUB_TOKEN not in r_up.text
+
+        # 4. Console bulk upload: clean file succeeds, secret file fails
+        csrf4 = mint_csrf_token(session_id_str)
+        cookies[CSRF_COOKIE_NAME] = csrf4
+        headers[CSRF_HEADER_NAME] = csrf4
+        r_bulk = client.post(
+            "/ui/kb/upload/bulk",
+            files=[
+                ("file", ("bulk-good.md", b"Safe bulk file.", "text/markdown")),
+                (
+                    "file",
+                    ("bulk-bad.md", f"Bad: {_LABELLED_PASSWORD}".encode(), "text/markdown"),
+                ),
+            ],
+            cookies=cookies,
+            headers=headers,
+        )
+        assert r_bulk.status_code == 200
+        assert "bulk-good" in r_bulk.text
+        assert "looks like a secret" in r_bulk.text
+        assert _PASSWORD_SECRET not in r_bulk.text
+
+    docs = await _kb_docs(_TENANT_A)
+    assert sorted(d.source_id for d in docs) == ["bulk-good", "console-clean-entry"]
+    assert await _kb_docs(_TENANT_B) == []
+
+    rows = await _audit_rows()
+    refusal_rows = [r for r in rows if r.policy_rule == "secret_check:kb"]
+    assert len(refusal_rows) == 3
+    for r in refusal_rows:
+        assert r.tenant_id == _TENANT_A
+        assert _GITHUB_TOKEN not in str(r.payload)
+        assert _JWT_TOKEN not in str(r.payload)
+        assert _PASSWORD_SECRET not in str(r.payload)
+
+
+async def test_write_entry_sink_enforces_secret_check_directly_and_isolates_tenants(
+    kb_db: Path,
+) -> None:
+    """Direct calls to write_entry cannot bypass secret scanning; tenant B stays isolated."""
+    svc = KbService()
+    await svc.create_entry(_TENANT_B, "tenant-b-clean", "Tenant B safe entry.")
+
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        await write_entry(
+            tenant_id=_TENANT_A,
+            slug="direct-bypass-attempt",
+            body=f"Direct write with {_GITHUB_TOKEN}",
+            metadata_for=lambda _existing: {},
+        )
+    assert _GITHUB_TOKEN not in str(exc_info.value)
+    assert await _kb_docs(_TENANT_A) == []
+    assert [d.source_id for d in await _kb_docs(_TENANT_B)] == ["tenant-b-clean"]
+
+
+def test_structural_guard_every_kb_write_routes_through_write_entry() -> None:
+    """Every Document(...) write in kb/ must live inside revisions.py (which runs secret check)."""
+    kb_root = Path(meho_backplane.__file__).resolve().parent / "kb"
+    doc_writers: set[str] = set()
+    for py_file in sorted(kb_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = (
+                    fn.id
+                    if isinstance(fn, ast.Name)
+                    else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                )
+                if name in {"Document", "prepare_index_batch"}:
+                    doc_writers.add(py_file.name)
+    assert doc_writers == {"revisions.py"}, (
+        f"Unexpected KB Document write outside revisions.py: {sorted(doc_writers)}"
+    )

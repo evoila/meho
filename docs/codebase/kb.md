@@ -573,22 +573,28 @@ one is skipped (`action: "skip"`), and `reason` says why:
 
 1. **Path.** A relative path that ends in `.md`, with no `..`, no
    leading `/` and no `\`.
-2. **Secret check** (`kb/secret_check.py::find_secret`). The generic
-   secret shapes of the redaction engine (`redaction.md`): login
-   headers, bearer tokens, JWTs, labelled passwords and keys
-   (`api_key`), vendor access tokens (`ghp_...`, `AKIA...`), private key blocks, password hashes, Ceph keys, BIND key
-   secrets and secrets in links. A placeholder such as `<password>` or
-   `${TOKEN}` is not a secret, but only when the whole value is one
-   placeholder, with at most quotes around it and punctuation after it:
-   `password: "<password>",` passes, `password=made-up-value:${TOKEN}`,
-   `password: made-up-value:${TOKEN}` and `password=Q7<k9Tz2LmN>p4` are
-   still secrets, and a private key block is never a placeholder. Only
-   the credential label or the header name in front of the value comes
-   off before the check, never a part of the value. The reason names the pattern and
-   the line, never the value. MEHO holds no list of customer names, host
-   names or addresses: the wiki's CI job checks its own
-   identifier list before it sends the pages, and refuses and reports a
-   page with a listed identifier there.
+2. **Secret check** (`kb/secret_check.py::check_entry_for_secrets`, `find_secret`).
+   **Every** knowledge write path — REST `POST /api/v1/kb`, MCP `add_to_knowledge`,
+   console `POST /ui/kb/new`, console `POST /ui/kb/upload` and `/ui/kb/upload/bulk`,
+   directory ingest `POST /api/v1/kb/ingest` (including `dry_run`), and page import
+   `POST /api/v1/kb/import` — runs this same check before any embedding or DB write
+   (and `kb/revisions.py::write_entry` enforces it unconditionally as the single
+   write sink). It checks `slug`, `body`, and all keys/values in `metadata`
+   (including secret-named metadata keys) against the shared secret-shape list
+   (`redaction.md`): login headers, bearer tokens, JWTs, labelled passwords and keys
+   (`api_key`), vendor access tokens (`ghp_...`, `AKIA...`), private key blocks,
+   password hashes, Ceph keys, BIND key secrets, and secrets in links. Placeholders
+   such as `<password>`, `${TOKEN}`, `********`, or `[REDACTED:...]` are accepted
+   only when the whole value is one placeholder (with at most quotes and trailing
+   punctuation); private key blocks are never placeholders. A refused write stores
+   nothing, echoes no secret value, and commits one synchronous `policy_decision`
+   audit row (`policy_rule="secret_check:kb"`, `status_code=422`, `reason="secret_detected"`).
+   Console writes (`POST /ui/kb/new`, `/ui/kb/upload`, `/ui/kb/upload/bulk`) also
+   bind `audit_op_id`, `audit_op_class="write"`, `audit_slug`, and `audit_created`
+   so console audit rows match the REST contract. MEHO holds no list of customer
+   names, host names or addresses: the wiki's CI job checks its own identifier list
+   before it sends the pages, and refuses and reports a page with a listed identifier
+   there.
 3. **Lesson header.** The page starts with a YAML header that has
    `type`, `applies_to` and `status`. The header is read with
    `frontmatter.parse`, not `frontmatter.loads`, so a field named

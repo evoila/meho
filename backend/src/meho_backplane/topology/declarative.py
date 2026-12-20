@@ -162,8 +162,15 @@ def _render_template_many(
     item: Mapping[str, Any],
     target_name: str,
     root_payload: Any = None,
+    *,
+    fallback_path: str | None = None,
 ) -> list[str]:
-    """Render *template*, expanding any ``[*]`` wildcard token across scalar values."""
+    """Render *template*, expanding any ``[*]`` wildcard token across scalar values.
+
+    When *fallback_path* shares the same ``[*].`` list prefix as the wildcard token
+    (e.g. ``{data_disks[*].id}`` with fallback ``data_disks[*].name``), each element
+    is resolved independently so mixed lists never drop elements lacking the primary field.
+    """
     wildcard_tokens = [
         m.group(1).strip() for m in _TEMPLATE_TOKEN_RE.finditer(template) if "[*]" in m.group(1)
     ]
@@ -173,6 +180,28 @@ def _render_template_many(
     wild = wildcard_tokens[0]
     src = root_payload if wild.startswith("$root.") else item
     path = wild[len("$root.") :] if wild.startswith("$root.") else wild
+    if fallback_path and "[*]." in path and "[*]." in fallback_path:
+        list_prefix, sub_path = path.split("[*].", 1)
+        fb_prefix, fb_sub_path = fallback_path.split("[*].", 1)
+        if list_prefix == fb_prefix and not wild.startswith("$root."):
+            containers = extract_values(item, list_prefix)
+            expanded_fb: list[str] = []
+            for container in containers:
+                elems = container if isinstance(container, list) else [container]
+                for elem in elems:
+                    if not isinstance(elem, Mapping):
+                        continue
+                    primary = _as_scalar_text(extract_path(elem, sub_path))
+                    if primary is not None:
+                        sub_template = template.replace(f"{{{wild}}}", primary)
+                        rendered = _render_template(sub_template, item, target_name, root_payload)
+                        if rendered:
+                            expanded_fb.append(rendered)
+                        continue
+                    fallback = _as_scalar_text(extract_path(elem, fb_sub_path))
+                    if fallback is not None:
+                        expanded_fb.append(fallback)
+            return expanded_fb
     raw_vals = extract_values(src, path)
     expanded: list[str] = []
     for raw in raw_vals:
@@ -440,7 +469,13 @@ def project_payload_with_rule(
                 peer_kind = "target"
             else:
                 peer_names = (
-                    _render_template_many(edge_spec.to_name_template, item, target_name, payload)
+                    _render_template_many(
+                        edge_spec.to_name_template,
+                        item,
+                        target_name,
+                        payload,
+                        fallback_path=edge_spec.to_name_path,
+                    )
                     if edge_spec.to_name_template
                     else []
                 )

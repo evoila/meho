@@ -14,7 +14,7 @@ import ipaddress
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
-from meho_backplane.connectors.phpipam._errors import HOSTNAME_CAP
+from meho_backplane.connectors.phpipam._errors import HOSTNAME_CAP, PhpipamApiError
 from meho_backplane.connectors.phpipam._paths import _SUBNET_ADDRESS_PATH, _SUBNET_PATH
 
 if TYPE_CHECKING:
@@ -30,6 +30,8 @@ __all__ = [
     "as_text",
     "first_row",
     "host_of",
+    "is_strict_false",
+    "is_strict_true",
     "normalize_ip",
     "read_address",
     "read_subnet",
@@ -70,6 +72,28 @@ def as_bool(value: object) -> bool:
     if isinstance(value, str):
         return value.strip().lower() in {"1", "true", "yes"}
     return bool(value)
+
+
+def is_strict_true(value: object) -> bool:
+    """Return ``True`` only for explicit phpIPAM truthy flags (never lists/dicts/other strings)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int):
+        return value == 1
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes"}
+    return False
+
+
+def is_strict_false(value: object) -> bool:
+    """Return ``True`` only for explicit phpIPAM falsy flags (never lists/dicts/other strings)."""
+    if isinstance(value, bool):
+        return not value
+    if isinstance(value, int):
+        return value == 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"0", "false", "no"}
+    return False
 
 
 def as_text(value: object, cap: int = TEXT_CAP) -> str | None:
@@ -210,8 +234,30 @@ async def read_subnet(
     conn: PhpipamConnector, operator: Operator, target: PhpipamTargetLike, subnet_id: int
 ) -> Subnet:
     """Read one subnet; refuse a folder or a subnet without a network address."""
-    body = await conn.api_call(target, operator, "GET", _SUBNET_PATH, {"subnet_id": subnet_id})
-    row = first_row((body or {}).get("data"))
+    body = await conn.api_call(
+        target, operator, "GET", _SUBNET_PATH, {"subnet_id": subnet_id}, strict_envelope=True
+    )
+    if not isinstance(body, dict) or not body:
+        raise PhpipamApiError(
+            f"phpIPAM returned a malformed response envelope for GET {_SUBNET_PATH}",
+            http_status=502,
+            upstream_message=None,
+        )
+    if "code" in body:
+        code_val = as_int(body["code"])
+        if code_val is None or not 200 <= code_val < 300:
+            raise PhpipamApiError(
+                f"phpIPAM returned non-2xx envelope code {body['code']!r} for GET {_SUBNET_PATH}",
+                http_status=code_val if code_val is not None and 400 <= code_val < 600 else 502,
+                upstream_message=None,
+            )
+    if "success" in body and not is_strict_true(body["success"]):
+        raise PhpipamApiError(
+            f"phpIPAM returned non-success envelope for GET {_SUBNET_PATH}",
+            http_status=502,
+            upstream_message=None,
+        )
+    row = first_row(body.get("data"))
     subnet = Subnet.from_row(row) if row is not None else None
     if subnet is None:
         raise PhpipamRefusedError(f"phpIPAM has no subnet with id {subnet_id}")

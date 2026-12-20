@@ -58,7 +58,7 @@ from meho_backplane.connectors.adapters.http import (
     _read_capped_json_response,
     change_sent_once_before,
 )
-from meho_backplane.connectors.phpipam._common import as_bool, as_int
+from meho_backplane.connectors.phpipam._common import as_int, is_strict_false
 from meho_backplane.connectors.phpipam._errors import (
     AUTH_REMEDIATION,
     PhpipamApiError,
@@ -400,7 +400,8 @@ class PhpipamConnector(HttpConnector):
                     if (
                         isinstance(err_body, dict)
                         and as_int(err_body.get("code")) == 404
-                        and ("success" not in err_body or not as_bool(err_body.get("success")))
+                        and ("success" not in err_body or is_strict_false(err_body.get("success")))
+                        and ("data" not in err_body or err_body["data"] in (None, [], {}))
                         and isinstance(err_body.get("message"), str)
                         and err_body["message"].strip().lower() in not_found_messages
                     ):

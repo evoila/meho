@@ -22,8 +22,8 @@ from typing import TYPE_CHECKING, Any, Final
 from meho_backplane.connectors.phpipam._common import (
     PhpipamRefusedError,
     Subnet,
-    as_bool,
     as_int,
+    is_strict_true,
     normalize_ip,
     read_subnet,
 )
@@ -185,8 +185,16 @@ async def _refuse_parent_subnet(
         strict_envelope=True,
     )
     slave_rows = _extract_strict_rows(body, template=_SUBNET_SLAVES_PATH, allow_none=True)
-    children = [as_int(row.get("id")) for row in slave_rows]
-    children = [child for child in children if child is not None]
+    children: list[int] = []
+    for row in slave_rows:
+        child_id = as_int(row.get("id"))
+        if child_id is None:
+            raise PhpipamApiError(
+                f"phpIPAM subnet {subnet.id} returned a malformed child subnet row",
+                http_status=502,
+                upstream_message=None,
+            )
+        children.append(child_id)
     if children:
         raise PhpipamRefusedError(
             f"phpIPAM subnet {subnet.cidr} (id {subnet.id}) holds child subnets; its addresses "
@@ -226,7 +234,7 @@ def _extract_strict_rows(body: Any, *, template: str, allow_none: bool) -> list[
                 http_status=code_val if code_val is not None and 400 <= code_val < 600 else 502,
                 upstream_message=msg,
             )
-    if "success" in body and not as_bool(body["success"]):
+    if "success" in body and not is_strict_true(body["success"]):
         raw_msg = body.get("message")
         msg = raw_msg.strip()[:200] if isinstance(raw_msg, str) and raw_msg.strip() else None
         raise PhpipamApiError(

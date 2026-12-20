@@ -492,6 +492,30 @@ def test_azure_topology_rules() -> None:
     assert ("vm", "rg-app/vm-web-02", "mounts", "volume", data_disk_id_b) in _edge_set(vm_show_b)
     assert os_disk_id_a != os_disk_id_b
 
+    # Mixed data disks (one with ARM id, one name-only) preserve BOTH volume edges
+    vm_mixed = project_payload_with_rule(
+        _rule(AZURE_RULES, "azure.vm.show"),
+        target,
+        {
+            "name": "vm-mixed",
+            "id": (
+                "/subscriptions/sub1/resourceGroups/rg-app"
+                "/providers/Microsoft.Compute/virtualMachines/vm-mixed"
+            ),
+            "resource_group": "rg-app",
+            "os_disk": {"name": "os-only"},
+            "data_disks": [
+                {"name": "d0", "id": data_disk_id_a},
+                {"name": "d1-unmanaged"},
+            ],
+        },
+        discovered_at=_NOW,
+    )
+    assert vm_mixed is not None
+    assert ("vm", "rg-app/vm-mixed", "mounts", "volume", "os-only") in _edge_set(vm_mixed)
+    assert ("vm", "rg-app/vm-mixed", "mounts", "volume", data_disk_id_a) in _edge_set(vm_mixed)
+    assert ("vm", "rg-app/vm-mixed", "mounts", "volume", "d1-unmanaged") in _edge_set(vm_mixed)
+
     aks_arm_id = (
         "/subscriptions/sub1/resourceGroups/rg-k8s"
         "/providers/Microsoft.ContainerService/managedClusters/aks-prod"
@@ -1689,7 +1713,15 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
         tenant_role=TenantRole.OPERATOR,
         in_code_kind="person",
     )
-    for case in ("bad_addresses_404", "bad_slaves_404", "malformed_address_row"):
+    for case in (
+        "bad_addresses_404",
+        "bad_slaves_404",
+        "malformed_address_row",
+        "malformed_slave_row",
+        "contradictory_addresses_404_data",
+        "bad_success_list",
+        "bad_subnet_code_500",
+    ):
         fa_conn = PhpipamConnector()
 
         async def _fa_get_json(
@@ -1698,6 +1730,8 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
             del operator
             req = httpx.Request("GET", f"https://ipam.example.test{path}")
             if path.endswith("/slaves/"):
+                if _case == "malformed_slave_row":
+                    return {"code": 200, "success": True, "data": [{}]}
                 msg = "Invalid controller" if _case == "bad_slaves_404" else "No slaves"
                 resp = httpx.Response(
                     404, json={"code": 404, "success": False, "message": msg}, request=req
@@ -1706,12 +1740,32 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
             if path.endswith("/addresses/"):
                 if _case == "malformed_address_row":
                     return {"code": 200, "success": True, "data": [{}]}
+                if _case == "bad_success_list":
+                    return {"code": 200, "success": [False], "data": []}
+                if _case == "contradictory_addresses_404_data":
+                    resp = httpx.Response(
+                        404,
+                        json={
+                            "code": 404,
+                            "success": False,
+                            "message": "No addresses found",
+                            "data": [{"ip": "10.80.10.1"}],
+                        },
+                        request=req,
+                    )
+                    raise httpx.HTTPStatusError("404", request=req, response=resp)
                 resp = httpx.Response(
                     404,
                     json={"code": 404, "success": False, "message": "Invalid controller"},
                     request=req,
                 )
                 raise httpx.HTTPStatusError("404", request=req, response=resp)
+            if _case == "bad_subnet_code_500":
+                return {
+                    "code": 500,
+                    "success": False,
+                    "data": {"id": 10, "subnet": "10.80.10.0", "mask": "24"},
+                }
             return {
                 "code": 200,
                 "success": True,

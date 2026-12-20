@@ -26,6 +26,7 @@ API share one check and one audit row.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 
@@ -69,6 +70,9 @@ __all__ = [
 #: Where a person goes back to after signing in again.
 _RETURN_TO = "/ui/connectors/registry"
 
+#: The drawer's line when the group changed between its two reads.
+_CHANGED_WHILE_BUILT = "This group changed while the page was built. Load it again to confirm."
+
 
 @dataclass(frozen=True)
 class GroupAttributes:
@@ -111,8 +115,17 @@ def describe_facts(facts: OperationFacts) -> str:
     return ", ".join(parts)
 
 
-async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str) -> GroupAttributes:
-    """Read the mark of *group_key* and the suggestion for each imported operation of it."""
+async def load_group_attributes(
+    payload: ConnectorReviewPayload, group_key: str, *, shown: Mapping[str, bool]
+) -> GroupAttributes:
+    """Read the mark of *group_key* and the suggestion for each imported operation of it.
+
+    *shown* maps each operation the page shows to whether it is on, from
+    the read of *payload*. When a row of the check value is not in it, or
+    is on or off in another way, an import ran between the two reads: the
+    check value stays empty and *not_confirmable* asks the person to load
+    the group again, so the button cannot confirm what the page left out.
+    """
     async with get_sessionmaker()() as session:
         stmt = select(OperationGroup).where(
             OperationGroup.product == payload.product,
@@ -148,6 +161,8 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
         marked = [(row, bool(listed)) for row, listed in read.all()]
         rows = [row for row, _listed in marked]
         suggested = [(row.op_id, suggestion_for(row)) for row in rows]
+        listed_rows = [row for row, listed in marked if listed]
+        same_as_shown = all(shown.get(row.op_id) is bool(row.is_enabled) for row in listed_rows)
         return GroupAttributes(
             confirmed_by=group.attributes_confirmed_by,
             confirmed_at=group.attributes_confirmed_at,
@@ -158,9 +173,11 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
             not_confirmable=not_confirmable_reason(
                 sum(1 for _row, listed in marked if not listed),
                 len(unknown_delete_op_ids(suggested)),
-            ),
+            )
+            if same_as_shown
+            else _CHANGED_WHILE_BUILT,
             imported_op_count=len(rows),
-            check=group_check(group, [row for row, listed in marked if listed]),
+            check=group_check(group, listed_rows) if same_as_shown else "",
         )
 
 

@@ -1644,6 +1644,63 @@ def test_an_operation_added_while_the_page_is_built_is_not_in_the_shown_check(
     assert _read_attributes() == (None, None)
 
 
+def _turn_the_operation_around() -> None:
+    """An import turns the shown operation on or off."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP_ID)
+                )
+            ).scalar_one()
+            row.is_enabled = not row.is_enabled
+
+    asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_add_delete_to_the_group, _turn_the_operation_around],
+    ids=["added-delete", "turned-around"],
+)
+def test_a_change_between_the_two_reads_of_the_page_gives_no_check(
+    monkeypatch: pytest.MonkeyPatch, change: Any
+) -> None:
+    """An import runs after the page read its operations: no check value, "load it again"."""
+    import meho_backplane.ui.routes.connectors.review_drawer as drawer_mod
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    real_load = drawer_mod.load_group_attributes
+
+    async def _import_then_load(*args: Any, **kwargs: Any) -> Any:
+        # The page's event loop runs this call; the import runs in its own.
+        worker = threading.Thread(target=change)
+        worker.start()
+        worker.join()
+        return await real_load(*args, **kwargs)
+
+    monkeypatch.setattr(drawer_mod, "load_group_attributes", _import_then_load)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        body = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        ).text
+    finally:
+        mock.stop()
+    monkeypatch.setattr(drawer_mod, "load_group_attributes", real_load)
+
+    assert "Load it again to confirm" in body
+    assert _SHOWN_CHECK.search(body) is None
+    response = _confirm_click(monkeypatch, fresh=True, check="")
+    assert "Not confirmed" in response.text
+    assert _read_attributes() == (None, None)
+
+
 @pytest.mark.parametrize("check", ["", "0" * 64], ids=["none", "made-up"])
 def test_confirm_click_without_the_shown_check_stores_nothing(
     monkeypatch: pytest.MonkeyPatch, check: str

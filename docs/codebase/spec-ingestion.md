@@ -1806,9 +1806,10 @@ the operation.
   person's token gets the same `401` once that sign-in is old. The
   console's "Confirm as suggested" sends the check value of the group it
   showed (`group_check` in `ingest/bulk_confirm.py`, the value of the
-  bulk step). The drawer reads the operations it shows and the rows of
-  that value in one statement, so an import that runs while the page is
-  built cannot add an operation the page left out. The service builds it
+  bulk step). The drawer builds that value only from rows that match the
+  operations it shows, and whether each is on. When an import changed the
+  group between the drawer's reads, the drawer shows no button and asks
+  the person to load the group again. The service builds it
   again under the lock of the group and its operations; when an import
   added an operation or changed a suggestion since, nothing is stored
   and the drawer asks the person to load it again.

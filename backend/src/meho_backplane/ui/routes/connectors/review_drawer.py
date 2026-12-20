@@ -519,7 +519,9 @@ async def render_group_body(
             status_code=404,
         )
 
-    attributes = await load_group_attributes(payload, group_key)
+    attributes = await load_group_attributes(
+        payload, group_key, shown={op.op_id: op.is_enabled for op in group.ops}
+    )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     loaded = picked_copy(prefer, connector_id, payload.tenant_id, payload.product)
     writable = loaded != "legacy"
@@ -791,8 +793,11 @@ async def _render_edited_row(
         )
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     shared = await op_policy_shared(connector_id, operator)
-    group_key = next(group.group_key for group in payload.groups if edited in group.ops)
-    attributes = await load_group_attributes(payload, group_key)
+    group = next(group for group in payload.groups if edited in group.ops)
+    group_key = group.group_key
+    attributes = await load_group_attributes(
+        payload, group_key, shown={op.op_id: op.is_enabled for op in group.ops}
+    )
     response = render_op_row(
         request,
         connector_id=connector_id,

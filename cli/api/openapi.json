@@ -43654,6 +43654,12 @@
             "title": "Params Hash",
             "description": "Keyed audit hash of the call parameters (secret-named values scrubbed). Matches `payload.params_hash` on the dispatch audit row."
           },
+          "approval_params_hash": {
+            "type": "string",
+            "nullable": true,
+            "title": "Approval Params Hash",
+            "description": "SHA-256 hash of the canonical call parameters matching `params_hash` on a waiting approval request."
+          },
           "safety_level": {
             "type": "string",
             "nullable": true,

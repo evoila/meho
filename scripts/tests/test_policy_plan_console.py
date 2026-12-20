@@ -1000,6 +1000,143 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             )
             self.assertEqual(tampered_req["status"], "pending")
 
+    def test_unmatched_console_done_never_echoes_untrusted_login_text(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+            leaked_secret = "CANARY_UNTRUSTED_LOGIN_SECRET_9944"
+            unmatched_ref = f"{plan['run_ref']}:console:999"
+            done["done"].append(
+                {
+                    "work_ref": unmatched_ref,
+                    "login": leaked_secret,
+                    "connector": "demo-1.0",
+                    "op_id": LEVEL_OPS["dangerous"],
+                    "target": "demo-a",
+                    "params": {"name": "x"},
+                }
+            )
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 1)
+            self.assertIn("[left]", out)
+            self.assertIn(unmatched_ref, out)
+            combined = out + err + out_path.read_text(encoding="utf-8")
+            self.assertNotIn(leaked_secret, combined)
+
+    def test_secret_named_params_pass_waiting_and_run_with_real_backend_hashes(self) -> None:
+        from unittest.mock import patch
+
+        from meho_backplane.operations._validate import (
+            compute_audit_params_hash,
+            compute_params_hash,
+        )
+
+        secret_params = {"name": "x", "password": "CANARY_PARAM_PASSWORD_7788"}
+        with patch(
+            "meho_backplane.operations._validate._params_hash_key",
+            return_value=b"test-params-hash-key-32-bytes-ok",
+        ):
+            real_audit_hash = compute_audit_params_hash(secret_params)
+            real_approval_hash = compute_params_hash(secret_params)
+        self.assertNotEqual(real_audit_hash, real_approval_hash)
+
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+
+            def add_secret_param(data: dict[str, Any]) -> None:
+                data["levels"]["caution"]["params"] = dict(secret_params)
+                data["levels"]["dangerous"]["params"] = dict(secret_params)
+
+            stand_in_path = _make_stand_in_file(folder, fake.url, edit=add_secret_param)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+
+            # Stamp the real backend hash functions onto preview, audit row, and approval request.
+            orig_preview = fake.preview
+
+            def preview_with_real_hashes(body: dict[str, Any], login: str) -> dict[str, Any]:
+                reply = orig_preview(body, login)
+                if body.get("params") == secret_params:
+                    reply["params_hash"] = real_audit_hash
+                    reply["approval_params_hash"] = real_approval_hash
+                return reply
+
+            fake.preview = preview_with_real_hashes  # type: ignore[method-assign]
+            for row in fake.rows.values():
+                if row["op_id"] == LEVEL_OPS["caution"]:
+                    row["payload"]["params_hash"] = real_audit_hash
+            for req in fake.requests.values():
+                if req["op_id"] == LEVEL_OPS["dangerous"]:
+                    req["params_hash"] = real_approval_hash
+
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, f"stdout:\n{out}\nstderr:\n{err}")
+            combined = out + err + out_path.read_text(encoding="utf-8")
+            self.assertNotIn("CANARY_PARAM_PASSWORD_7788", combined)
+
 
 if __name__ == "__main__":
     unittest.main()

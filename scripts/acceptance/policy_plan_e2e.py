@@ -700,7 +700,7 @@ class Runner:
         self.install = install
         self.console_done = console_done
         self._console_records: dict[str, Call] = {}
-        self._params_hashes: dict[tuple[str, str, str | None, str], str | None] = {}
+        self._params_hashes: dict[tuple[str, str, str | None, str], tuple[str | None, str | None]] = {}
         self.lines: list[Line] = []
         #: request id -> login name: only requests that this run may reject.
         self.requests: dict[str, str] = {}
@@ -793,9 +793,18 @@ class Runner:
                     f"{shape(got, self.levels)} here"
                 )
             if problem is None and isinstance(reply.body, dict):
-                raw_hash = reply.body.get("params_hash")
-                if isinstance(raw_hash, str) and raw_hash:
-                    self._params_hashes[_op_params_key(op)] = raw_hash
+                raw_audit_hash = reply.body.get("params_hash")
+                raw_approval_hash = reply.body.get("approval_params_hash")
+                audit_hash = (
+                    raw_audit_hash if isinstance(raw_audit_hash, str) and raw_audit_hash else None
+                )
+                approval_hash = (
+                    raw_approval_hash
+                    if isinstance(raw_approval_hash, str) and raw_approval_hash
+                    else None
+                )
+                if audit_hash or approval_hash:
+                    self._params_hashes[_op_params_key(op)] = (audit_hash, approval_hash)
 
     def run(self) -> int:
         self.check_reach()
@@ -1457,7 +1466,9 @@ class Runner:
         for entry in self.console_done.entries.values():
             if entry.work_ref in self._console_records:
                 continue
-            record = Call(entry.work_ref, entry.login, way="console")
+            # Never echo untrusted done-file login text into [left] output;
+            # identify unmatched entries by their validated work_ref only.
+            record = Call(entry.work_ref, "unmatched-console-entry", way="console")
             record.fail(
                 "check",
                 "completed console entry was skipped or unmatched (for example may_run became false), "
@@ -1466,15 +1477,22 @@ class Runner:
             self.calls.append(record)
             self._console_records[entry.work_ref] = record
 
-    def _expected_params_hash(self, op: Operation) -> str | None:
-        """Fetch and cache the server-computed ``params_hash`` for *op* via ``/operations/preview``."""
+    def _expected_params_hashes(self, op: Operation) -> tuple[str | None, str | None]:
+        """Fetch and cache server-computed audit & approval param hashes via ``/operations/preview``."""
         key = _op_params_key(op)
         if key in self._params_hashes:
             return self._params_hashes[key]
         reply = self.install.rest("POST", "/api/v1/operations/preview", self.s.admin.key, op.body())
         problem = _preview_problem(reply, self.unavailable_ok)
-        raw_hash = reply.body.get("params_hash") if problem is None and isinstance(reply.body, dict) else None
-        resolved = raw_hash if isinstance(raw_hash, str) and raw_hash else None
+        if problem is None and isinstance(reply.body, dict):
+            raw_audit = reply.body.get("params_hash")
+            raw_approval = reply.body.get("approval_params_hash")
+            resolved = (
+                raw_audit if isinstance(raw_audit, str) and raw_audit else None,
+                raw_approval if isinstance(raw_approval, str) and raw_approval else None,
+            )
+        else:
+            resolved = (None, None)
         self._params_hashes[key] = resolved
         return resolved
 
@@ -1513,11 +1531,11 @@ class Runner:
                 "so the submitted console call cannot be verified",
             )
             return record
-        expected_params_hash = self._expected_params_hash(op)
-        if expected_params_hash is None:
+        expected_audit_hash, expected_approval_hash = self._expected_params_hashes(op)
+        if expected_audit_hash is None or expected_approval_hash is None:
             record.fail(
                 "check",
-                f"the preview of {op.op_id} gave no params_hash, "
+                f"the preview of {op.op_id} gave incomplete parameter hashes, "
                 "so the submitted console parameters cannot be verified",
             )
             return record
@@ -1628,7 +1646,7 @@ class Runner:
                     f"result_status={shape(result_status, ('ok', 'request', 'pending', 'awaiting_approval', 'denied', 'error', 'withdrawn'))})",
                 )
                 return record
-            if payload.get("params_hash") != expected_params_hash:
+            if payload.get("params_hash") != expected_audit_hash:
                 record.fail(
                     "audit",
                     "console audit row params_hash does not match the stand-in parameters",
@@ -1669,7 +1687,7 @@ class Runner:
                     f"result_status={shape(result_status, ('denied', 'ok', 'request', 'pending', 'awaiting_approval', 'error', 'withdrawn'))})",
                 )
                 return record
-            if payload.get("params_hash") != expected_params_hash:
+            if payload.get("params_hash") != expected_audit_hash:
                 record.fail(
                     "audit",
                     "console audit row params_hash does not match the stand-in parameters",
@@ -1686,7 +1704,7 @@ class Runner:
             expected_sub=expected_sub,
             row=row,
             expected_request_id=expected_request_id,
-            expected_params_hash=expected_params_hash,
+            expected_approval_params_hash=expected_approval_hash,
         )
         return record
 
@@ -1699,7 +1717,7 @@ class Runner:
         expected_sub: str,
         row: Mapping[str, Any],
         expected_request_id: str | None,
-        expected_params_hash: str,
+        expected_approval_params_hash: str,
     ) -> None:
         """Look up and verify the approval request for a console call's ``work_ref``."""
         self._own.add("request")
@@ -1764,7 +1782,7 @@ class Runner:
                 "the console approval request connector_id does not match the stand-in connector",
             )
             return
-        if req.get("params_hash") != expected_params_hash:
+        if req.get("params_hash") != expected_approval_params_hash:
             record.fail(
                 "request",
                 "the console approval request params_hash does not match the stand-in parameters",

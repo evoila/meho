@@ -307,6 +307,21 @@ def _fake_target_id(name: str | None) -> str | None:
 
 
 def _fake_params_hash(params: Any) -> str:
+    """Simulated keyed audit params hash (scrubs secret-named keys like backend)."""
+    cleaned = (
+        {
+            k: "[REDACTED]" if any(w in k.lower() for w in ("secret", "password", "token")) else v
+            for k, v in params.items()
+        }
+        if isinstance(params, dict)
+        else {}
+    )
+    canonical = json.dumps(cleaned, sort_keys=True, separators=(",", ":"), default=str)
+    return hashlib.sha256(("audit:" + canonical).encode("utf-8")).hexdigest()
+
+
+def _fake_approval_params_hash(params: Any) -> str:
+    """Simulated approval-request params hash (raw canonical JSON SHA-256 like backend)."""
     canonical = json.dumps(
         params if isinstance(params, dict) else {},
         sort_keys=True,
@@ -722,6 +737,7 @@ class FakeInstall:
             "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
             "policy_reason": self._missing_reason(row, facts, column),
             "params_hash": _fake_params_hash(body.get("params")),
+            "approval_params_hash": _fake_approval_params_hash(body.get("params")),
         }
         return {**reply, **self.override.get("preview", {})}
 
@@ -753,7 +769,7 @@ class FakeInstall:
                 "connector_id": connector_id,
                 "op_id": body["op_id"],
                 "target_id": target_id,
-                "params_hash": _fake_params_hash(body.get("params")),
+                "params_hash": _fake_approval_params_hash(body.get("params")),
                 "status": "pending",
                 "level": facts["level"],
                 "login": login,
@@ -832,6 +848,7 @@ class FakeInstall:
                 else None
             ),
             "params_hash": _fake_params_hash(params),
+            "approval_params_hash": _fake_approval_params_hash(params),
         }
         return {**reply, **self.raised.get(op_id, {})}
 
@@ -862,6 +879,7 @@ class FakeInstall:
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
             "params_hash": _fake_params_hash(body.get("params")),
+            "approval_params_hash": _fake_approval_params_hash(body.get("params")),
         }
         return {**reply, **self.override.get("preview", {})}
 
@@ -896,7 +914,7 @@ class FakeInstall:
                 "connector_id": connector_id,
                 "op_id": body["op_id"],
                 "target_id": target_id,
-                "params_hash": _fake_params_hash(body.get("params")),
+                "params_hash": _fake_approval_params_hash(body.get("params")),
                 "status": "pending",
                 "level": level,
                 "login": login,

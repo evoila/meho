@@ -9742,6 +9742,9 @@ type PreviewOperationBody_Target struct {
 // target-resolution or rate-limit envelope adds (“duration_ms“,
 // “retry_after_seconds“, ...) on the wire unchanged.
 type PreviewOperationResponse struct {
+	// ApprovalParamsHash SHA-256 hash of the canonical call parameters matching `params_hash` on a waiting approval request.
+	ApprovalParamsHash *string `json:"approval_params_hash"`
+
 	// Approvers Always null: the preview does not list who may approve. `meho policy explain` shows the roles that may approve a call.
 	Approvers *[]string `json:"approvers"`
 
@@ -16746,6 +16749,14 @@ func (a *PreviewOperationResponse) UnmarshalJSON(b []byte) error {
 		return err
 	}
 
+	if raw, found := object["approval_params_hash"]; found {
+		err = json.Unmarshal(raw, &a.ApprovalParamsHash)
+		if err != nil {
+			return fmt.Errorf("error reading 'approval_params_hash': %w", err)
+		}
+		delete(object, "approval_params_hash")
+	}
+
 	if raw, found := object["approvers"]; found {
 		err = json.Unmarshal(raw, &a.Approvers)
 		if err != nil {
@@ -16940,6 +16951,13 @@ func (a *PreviewOperationResponse) UnmarshalJSON(b []byte) error {
 func (a PreviewOperationResponse) MarshalJSON() ([]byte, error) {
 	var err error
 	object := make(map[string]json.RawMessage)
+
+	if a.ApprovalParamsHash != nil {
+		object["approval_params_hash"], err = json.Marshal(a.ApprovalParamsHash)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'approval_params_hash': %w", err)
+		}
+	}
 
 	if a.Approvers != nil {
 		object["approvers"], err = json.Marshal(a.Approvers)

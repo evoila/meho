@@ -142,7 +142,6 @@ def client() -> Iterator[TestClient]:
 def cutover_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Turn request usage on and retire the wrapper rows."""
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

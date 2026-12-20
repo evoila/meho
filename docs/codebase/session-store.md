@@ -32,8 +32,7 @@ for example MinIO. The customer brings its own.
   See "Laptop uploader" below.
 
 - An audit row of a call that is part of a stored session links to that
-  session, with the switch `AUDIT_SESSION_LINKS` on (off by default). See
-  "Links from audit rows" below.
+  session. See "Links from audit rows" below.
 
 Not in this part: a review page.
 
@@ -448,20 +447,11 @@ console follows them live through `GET /ui/agents/runs/{handle}/events`
 An operator who looks at an audit row can open the session the call came
 from. The code is in `session_store/audit_links.py`.
 
-**The switch.** All of it is behind `AUDIT_SESSION_LINKS` (a `Settings`
-field marked agent-facing, off by default). It stays off until model tests
-show that it helps. With it off:
-
-- an upload stores no new link, and its audit row has no
-  `linked_mcp_sessions` or `linked_cli_rows` key;
-- `GET /api/v1/audit/show/{audit_id}` has no `stored_session_id` field, so
-  `meho audit show` prints no `stored_session:` line;
-- `GET /api/v1/sessions/{session_id}` has no `mcp_sessions` field;
-- the console's audit drawer has no "Stored session" part.
-
-So every answer is the same as before the switch existed. With it on, the
-two new answer fields are left out when they are empty (`exclude_if`), so
-an agent login and a row with no stored session still get the old answer.
+**Always on.** The links have no switch (`AUDIT_SESSION_LINKS` was
+removed). The two answer fields are left out when they are empty
+(`exclude_if`), so an agent login and a row with no stored session get no
+`stored_session_id`. An upload's audit row always has the
+`linked_mcp_sessions` and `linked_cli_rows` counts.
 
 **Which rows link.** A row links when its `agent_session_id` belongs to a
 stored session:
@@ -509,7 +499,7 @@ stored session:
   link it.
 
   Two known gaps. Matching needs the MCP tool call row (`method = 'MCP'`).
-  With `AUDIT_WRAPPER_ROWS_RETIRED=true` (off by default) MEHO writes no
+  With request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) MEHO writes no
   such row for most tools, so most uploads find no MCP session. And a tool
   that writes its own `op_id` (for example `search_docs` writes
   `meho.docs.search`) never matches its transcript name. Other calls of
@@ -531,8 +521,7 @@ stored session:
   - its `op_id` is a word of the command (`meho call k8s pods.list`);
   - its command path is a path of the command. The CLI sends the path of
     the running command in the `Meho-Command` header (`vmware vm list`,
-    no arguments or flags). With the switch on, the audit middleware
-    stores it on the rows of a CLI login session (`payload.cli_command`,
+    no arguments or flags). The audit middleware stores it on the rows of a CLI login session (`payload.cli_command`,
     in `_mark_client_session` of `audit_cutover.py`). The worker takes
     the paths of a command line from the words after each `meho` word
     that are not flags (`CliCall.paths`). A global flag that takes a value
@@ -544,6 +533,13 @@ stored session:
   audit row counts the new ones (`linked_cli_rows`). A row that two stored
   sessions claim (two conversations of one login ran the same operation
   at the same time) links to neither.
+
+Each lookup reads at most 5,000 audit rows (`_MAX_MATCHING_ROWS` in
+`audit_links.py`). When more rows match, the upload links nothing of that
+kind (MCP sessions or CLI rows), logs
+`session_store_links_skipped_too_many_rows`, and still succeeds. A cut
+list could name the wrong session, and an unbounded read would hold the
+upload open.
 
 **Who sees the link.** Only a person with the `read` right of the store
 (`may_read_sessions`: `operator` and up, not an agent, service or runner

@@ -57,7 +57,7 @@ REST route. The apply owns its transaction:
 request's one audit row to the same transaction as the settings and the
 revision, and commits all of them together. The row is the one the audit
 middleware would write (``legacy_request``, or ``operation_execution``
-with ``AUDIT_WRAPPER_ROWS_RETIRED=true``), with the target, the login
+when request counting is on), with the target, the login
 details and the duration; the middleware then writes no row of its own.
 When any step of the apply fails (a read, a write, the revision or the
 commit), MEHO rolls everything back, keeps only the audit keys that name the

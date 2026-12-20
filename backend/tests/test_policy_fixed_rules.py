@@ -457,9 +457,7 @@ async def test_each_approval_table_row_with_a_fixed_rule_gets_one(
     for descriptor in descriptors:
         row = by_op[(descriptor.op_id, connector_id_of(descriptor))]
         rule = fixed_rule_for(descriptor, agent)
-        expected = (
-            bool(row["never_covered"]) and descriptor.op_id not in _PER_CALL_ONLY
-        ) or (
+        expected = (bool(row["never_covered"]) and descriptor.op_id not in _PER_CALL_ONLY) or (
             row["risk_level"] == "destructive"
             or grant_approval.is_rights_change_op(descriptor.op_id)
         )

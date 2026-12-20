@@ -218,6 +218,25 @@ async def _poll_parked_approval(
         ):
             req_id = _parse_parked_request_id(answer)
             continue
+        if len(seen) > 1 and answer.get("status") == "denied":
+            err_code = (
+                answer_extras.get("error_code")
+                if isinstance(answer_extras, dict)
+                and isinstance(answer_extras.get("error_code"), str)
+                else "approval_request_denied"
+            )
+            safe_answer = {
+                **answer,
+                "error": (
+                    f"{err_code}: A later approval step did not run, but earlier approved "
+                    "steps of this operation may have already made changes. Do not send "
+                    "this call again; inspect the run and audit log in the console first."
+                ),
+            }
+            return _stored_result_with_run_details(
+                safe_answer,
+                {**extras, "retry": False, "run_status": _approval_run_status(safe_answer)},
+            )
         return _stored_result_with_run_details(
             answer, {**extras, "run_status": _approval_run_status(answer)}
         )

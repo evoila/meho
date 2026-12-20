@@ -737,22 +737,31 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
     assert done["extras"]["run_status"] == OperationRunStatus.SUCCEEDED
     assert done["extras"]["approval_request_id"] == str(req_b_id)
 
-    # 3. B rejected: poll returns denied (never stuck at awaiting_approval)
-    async with get_sessionmaker()() as session:
-        row_b = await session.get(ApprovalRequest, req_b_id)
-        assert row_b is not None
-        row_b.status = ApprovalRequestStatus.REJECTED.value
-        row_b.resumed_at = None
-        row_b.resume_result = None
-        await session.commit()
+    # 3. B rejected / expired / withdrawn after A ran: must not say "Nothing ran" or invite retry
+    for terminal_status, expected_code in (
+        (ApprovalRequestStatus.REJECTED, "approval_request_rejected"),
+        (ApprovalRequestStatus.EXPIRED, "approval_request_expired"),
+        (ApprovalRequestStatus.WITHDRAWN, "approval_request_withdrawn"),
+    ):
+        async with get_sessionmaker()() as session:
+            row_b = await session.get(ApprovalRequest, req_b_id)
+            assert row_b is not None
+            row_b.status = terminal_status.value
+            row_b.resumed_at = None
+            row_b.resume_result = None
+            await session.commit()
 
-    rejected = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
-        is_error=True,
-    )
-    assert rejected["status"] == "denied"
-    assert rejected["extras"]["run_status"] == "denied"
-    assert rejected["extras"]["error_code"] == "approval_request_rejected"
+        denied_later = _structured(
+            _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+            is_error=True,
+        )
+        assert denied_later["status"] == "denied"
+        assert denied_later["extras"]["run_status"] == "denied"
+        assert denied_later["extras"]["error_code"] == expected_code
+        assert denied_later["extras"]["retry"] is False
+        assert "Nothing ran." not in denied_later["error"]
+        assert "Ask again" not in denied_later["error"]
+        assert "earlier approved steps" in denied_later["error"]
 
     # 4. Cycle (A -> B -> A): fails closed as approval_result_unreadable / uncertain
     async with get_sessionmaker()() as session:

@@ -72,9 +72,12 @@ def track_operation_send() -> Iterator[list[bool]]:
 
 
 def mark_operation_sent() -> None:
-    """Note that a non-login operation request went out."""
-    if in_login_request():
-        return
+    """Note that a non-login operation request went out.
+
+    Callers distinguish operation requests from login requests before calling
+    this helper so an explicit operation request nested inside a
+    :func:`login_request` block is still recorded.
+    """
     flag = _operation_send_flag.get()
     if flag is not None:
         flag[0] = True

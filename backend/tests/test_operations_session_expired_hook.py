@@ -1152,6 +1152,8 @@ class _RealHttpRetryConnector(HttpConnector):
                 if self.hook_403:
                     return httpx.Response(403, json=_EXPIRED_BODY, request=request)
                 return httpx.Response(401, json={"error": "expired"}, request=request)
+            if self.second_send_outcome == "local_protocol_error":
+                raise httpx.LocalProtocolError("illegal header value", request=request)
             if self.second_send_outcome == "pool_timeout":
                 raise httpx.PoolTimeout("connection pool exhausted", request=request)
             if self.second_send_outcome == "connect_timeout":
@@ -1194,6 +1196,7 @@ class _RealHttpRetryConnector(HttpConnector):
     ("login_err", "second_outcome", "expect_resent", "expect_transport_calls"),
     [
         (RuntimeError("login boom before send"), "ok", False, 1),
+        (None, "local_protocol_error", False, 2),
         (None, "pool_timeout", False, 2),
         (None, "connect_timeout", False, 2),
         (None, "connect_error", False, 2),
@@ -1202,6 +1205,7 @@ class _RealHttpRetryConnector(HttpConnector):
     ],
     ids=[
         "pre_send_login_error",
+        "pre_send_local_protocol_error",
         "pre_send_pool_timeout",
         "pre_send_connect_timeout",
         "pre_send_connect_error",
@@ -1457,4 +1461,55 @@ async def test_session_resent_respects_request_hook_principal_block_on_retry(
     assert row is not None
     assert row.payload["session_relogin"] is True
     assert row.payload["session_resent"] is expect_resent
+    assert row.payload["result_unknown"] is False
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+async def test_session_resent_stays_true_for_operation_nested_in_login_request(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+) -> None:
+    """An operation sent inside login_request() still marks session_resent=True after sending."""
+    from meho_backplane.connectors._shared.login_mark import login_request
+
+    class _NestedLoginOpConnector(_RealHttpRetryConnector):
+        impl_id = f"vcfops-nested-login-op-{hook_403}"
+
+    _NestedLoginOpConnector.hook_403 = hook_403
+    _NestedLoginOpConnector.second_send_outcome = "invalid_json"
+
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_NestedLoginOpConnector.impl_id,
+        cls=_NestedLoginOpConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _NestedLoginOpConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+    )
+    with login_request():
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=f"{_NestedLoginOpConnector.impl_id}-9",
+            op_id=_OP_ID,
+            target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+            params={},
+            _approved=False,
+        )
+    connector = get_or_create_connector_instance(_NestedLoginOpConnector)
+    assert isinstance(connector, _NestedLoginOpConnector)
+    assert result.status == "error"
+    assert connector.op_requests == 2
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is True
     assert row.payload["result_unknown"] is False

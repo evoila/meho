@@ -636,6 +636,7 @@ _PRE_SEND_TRANSPORT_ERRORS = (
     httpx.ProxyError,
     httpx.UnsupportedProtocol,
     httpx.InvalidURL,
+    httpx.LocalProtocolError,
 )
 
 

@@ -1580,6 +1580,61 @@ def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
     assert time.monotonic() - started < 1.5
 
 
+def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> None:
+    """YAML merges enforce receiving context, alias DAGs run in O(V+E), flow maps match block."""
+    import time
+
+    from meho_backplane.kb.secret_check import find_secret
+
+    # 1. YAML merge keys inherit into receiving mapping's credential context.
+    assert (
+        find_secret("defaults: &d {value: realpass99}\nenv: {<<: *d, name: DB_PASSWORD}\n")
+        is not None
+    )
+    assert (
+        find_secret("a: &a {name: DB_PASSWORD}\nb: &b {value: realpass99}\nenv: {<<: [*a, *b]}\n")
+        is not None
+    )
+    assert (
+        find_secret("a: &a {value: realpass99}\nb: &b {<<: *a}\nenv: {<<: *b, name: DB_PASSWORD}\n")
+        is not None
+    )
+    assert find_secret("defaults: &d {community: realpass99}\nsnmp: {<<: *d}\n") is not None
+    assert (
+        find_secret('defaults: &d {value: "<password>"}\nenv: {<<: *d, name: DB_PASSWORD}\n')
+        is None
+    )
+
+    # 2. Repeated YAML alias DAG (5^10 = 9.7M expanded paths) finishes in milliseconds.
+    # Use ``db_password`` so the YAML AST walker (not _LABELLED_SECRET_RE) evaluates the DAG.
+    alias_lines = ['a0: &a0 ["<password>", "<password>", "<password>", "<password>", "<password>"]']
+    for lvl in range(1, 10):
+        prev = f"*a{lvl - 1}"
+        alias_lines.append(f"a{lvl}: &a{lvl} [{prev}, {prev}, {prev}, {prev}, {prev}]")
+    alias_lines.append("db_password: *a9")
+    alias_doc = "\n".join(alias_lines) + "\n"
+    started = time.monotonic()
+    assert find_secret(alias_doc) is None
+    assert time.monotonic() - started < 0.5
+
+    bad_alias_doc = alias_doc.replace('"<password>"', '"realpass99"', 1)
+    started = time.monotonic()
+    assert find_secret(bad_alias_doc) is not None
+    assert time.monotonic() - started < 0.5
+
+    # 3. Safe flow YAML/JSON mappings match block mappings; real/malformed flow values fail closed.
+    assert find_secret("password: {}\n") is None
+    assert find_secret('password: {value: "<password>"}\n') is None
+    assert find_secret("password: {value: <password>}\n") is None
+    assert find_secret('{"password": {}}\n') is None
+    assert find_secret('{"password": {"value": "<password>"}}\n') is None
+    assert find_secret("password: {value: realpass99}\n") is not None
+    assert find_secret("password: {mysecret}\n") is not None
+    assert find_secret("password: {} realpass99\n") is not None
+    assert find_secret("password: {unclosed\n") is not None
+    assert find_secret('{"password": {"value": "realpass99"}}\n') is not None
+
+
 def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:
     """Long underscore runs scan in linear time; wrapped/prefixed tokens are refused safely."""
     import time

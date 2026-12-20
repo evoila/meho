@@ -137,6 +137,13 @@ _STANDALONE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
 _PLACEHOLDER_ARRAY_RE: Final[re.Pattern[str]] = re.compile(
     r"""\[\s*(?:["']?\[REDACTED:placeholder\]["']?\s*(?:,\s*["']?\[REDACTED:placeholder\]["']?\s*)*)\]"""
 )
+#: A flat JSON/YAML flow mapping whose values are only placeholders/empty/bool/null.
+_PLACEHOLDER_OBJECT_RE: Final[re.Pattern[str]] = re.compile(
+    r"""\{\s*(?:["']?[A-Za-z0-9_.-]{1,64}["']?\s*:\s*"""
+    r"""(?:["']?\[REDACTED:placeholder\]["']?|null|true|false|\{\}|\[\])\s*"""
+    r"""(?:,\s*["']?[A-Za-z0-9_.-]{1,64}["']?\s*:\s*"""
+    r"""(?:["']?\[REDACTED:placeholder\]["']?|null|true|false|\{\}|\[\])\s*)*)\}"""
+)
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
 #: its match with exactly this, so only the label comes off, never a
@@ -227,6 +234,12 @@ def _find_secret_in_text(text: str) -> str | None:
             and _is_placeholder_only_yaml_block(text, match.start(), match.end())
         ):
             continue
+        if (
+            quoted_val is None
+            and stripped.startswith("{")
+            and _is_placeholder_only_flow_mapping(text, match.start(5))
+        ):
+            continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
     return _find_secret_in_structured_text(text)
@@ -237,6 +250,7 @@ _YAML_KEPT_TAGS: Final[frozenset[str]] = frozenset(
     {"tag:yaml.org,2002:bool", "tag:yaml.org,2002:null"}
 )
 _MAX_YAML_AST_DEPTH: Final[int] = 24
+_MAX_YAML_NODE_VISITS: Final[int] = 20_000
 _MAX_EMBEDDED_TEXT_DEPTH: Final[int] = 3
 
 
@@ -464,9 +478,10 @@ def _mask_placeholders_for_non_yaml_scan(text: str) -> str:
     """Replace standalone placeholders for JSON/XML/line redactors (never fed to PyYAML)."""
     masked = _STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
     masked = masked.replace(f"`{_PLACEHOLDER_TOKEN}`", f'"{_PLACEHOLDER_TOKEN}"')
-    # Collapse placeholder-only arrays (e.g. ``["[REDACTED:placeholder]"]``) to ``null``
-    # because ``scrub_secret_fields_in_text`` redacts non-empty secret arrays as a whole.
-    return _PLACEHOLDER_ARRAY_RE.sub("null", masked)
+    # Collapse placeholder-only arrays and flat objects because
+    # ``scrub_secret_fields_in_text`` redacts non-empty secret containers as a whole.
+    masked = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
+    return _PLACEHOLDER_OBJECT_RE.sub("{}", masked)
 
 
 def _first_diff_line(original: str, scrubbed: str) -> int:
@@ -483,59 +498,254 @@ _BACKTICK_PLACEHOLDER_SPAN_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 
-def _yaml_node_is_exempt(node: Any, *, depth: int, visited: set[int]) -> bool:
-    """Return True when a YAML value under a secret key holds no real secret.
+def _is_placeholder_only_flow_mapping(text: str, brace_start: int) -> bool:
+    """Return True if a YAML/JSON flow mapping starting at *brace_start* holds no real secret."""
+    import yaml
 
-    Allows YAML booleans, nulls, empty values, standalone placeholders (including
-    block scalars whose stripped content is a single placeholder), and empty or
-    placeholder-only lists/maps. Fails closed on cycles or excessive nesting.
+    if brace_start < 0 or brace_start >= len(text) or text[brace_start] != "{":
+        return False
+    limit = min(len(text), brace_start + 4096)
+    depth = 0
+    quote: str | None = None
+    escaped = False
+    brace_end = -1
+    for i in range(brace_start, limit):
+        ch = text[i]
+        if quote is not None:
+            if escaped:
+                escaped = False
+            elif ch == "\\" and quote == '"':
+                escaped = True
+            elif ch == quote:
+                quote = None
+            continue
+        if ch in ('"', "'"):
+            quote = ch
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                brace_end = i
+                break
+    if brace_end == -1:
+        return False
+    eol = text.find("\n", brace_end + 1)
+    trailing = (text[brace_end + 1 :] if eol == -1 else text[brace_end + 1 : eol]).strip()
+    if trailing and not trailing.startswith(("#", ",", "]", "}")):
+        return False
+    loader = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
+    try:
+        node = yaml.compose(text[brace_start : brace_end + 1], Loader=loader)
+    except (yaml.YAMLError, RecursionError, UnicodeError):
+        return False
+    if not isinstance(node, yaml.MappingNode):
+        return False
+    return _yaml_node_is_exempt(node, memo={}, budget=[_MAX_YAML_NODE_VISITS])
+
+
+def _yaml_node_exempt_height(
+    node: Any,
+    *,
+    depth: int,
+    in_progress: set[int],
+    memo: dict[int, int | None],
+    budget: list[int],
+) -> int | None:
+    """Return max subtree height (>= 0) when *node* holds no real secret, else ``None``.
+
+    Memoizes by ``id(node)`` so repeated YAML aliases (DAGs) run in O(V + E) time while
+    enforcing cycle rejection, ``_MAX_YAML_AST_DEPTH``, and a hard node-visit budget.
     """
     import yaml
 
-    if depth > _MAX_YAML_AST_DEPTH or id(node) in visited:
-        return False
+    node_id = id(node)
+    if depth > _MAX_YAML_AST_DEPTH or node_id in in_progress:
+        return None
+    if node_id in memo:
+        cached = memo[node_id]
+        if cached is None or depth + cached > _MAX_YAML_AST_DEPTH:
+            return None
+        return cached
+    budget[0] -= 1
+    if budget[0] < 0:
+        return None
     if isinstance(node, yaml.ScalarNode):
         if node.tag in _YAML_KEPT_TAGS:
-            return True
+            memo[node_id] = 0
+            return 0
         val = node.value
-        return isinstance(val, str) and (not val.strip() or _is_placeholder_value(val))
-    next_visited = visited | {id(node)}
-    if isinstance(node, yaml.SequenceNode):
-        return all(
-            _yaml_node_is_exempt(item, depth=depth + 1, visited=next_visited) for item in node.value
-        )
-    if isinstance(node, yaml.MappingNode):
-        return all(
-            _yaml_node_is_exempt(val_node, depth=depth + 1, visited=next_visited)
-            for _, val_node in node.value
-        )
-    return False
+        if isinstance(val, str) and (not val.strip() or _is_placeholder_value(val)):
+            memo[node_id] = 0
+            return 0
+        memo[node_id] = None
+        return None
+    in_progress.add(node_id)
+    try:
+        max_child_height = -1
+        if isinstance(node, yaml.SequenceNode):
+            for item in node.value:
+                ch = _yaml_node_exempt_height(
+                    item,
+                    depth=depth + 1,
+                    in_progress=in_progress,
+                    memo=memo,
+                    budget=budget,
+                )
+                if ch is None:
+                    memo[node_id] = None
+                    return None
+                if ch > max_child_height:
+                    max_child_height = ch
+        elif isinstance(node, yaml.MappingNode):
+            for key_node, val_node in node.value:
+                # Reject implicit YAML flow-set entries like ``{mysecret}`` (no colon / value).
+                if (
+                    isinstance(val_node, yaml.ScalarNode)
+                    and val_node.value == ""
+                    and not val_node.style
+                    and getattr(key_node, "end_mark", None) == getattr(val_node, "start_mark", None)
+                ):
+                    memo[node_id] = None
+                    return None
+                ch = _yaml_node_exempt_height(
+                    val_node,
+                    depth=depth + 1,
+                    in_progress=in_progress,
+                    memo=memo,
+                    budget=budget,
+                )
+                if ch is None:
+                    memo[node_id] = None
+                    return None
+                if ch > max_child_height:
+                    max_child_height = ch
+        else:
+            memo[node_id] = None
+            return None
+        height = max_child_height + 1 if max_child_height >= 0 else 0
+        if depth + height > _MAX_YAML_AST_DEPTH:
+            return None
+        memo[node_id] = height
+        return height
+    finally:
+        in_progress.discard(node_id)
 
 
-def _yaml_mapping_entries(node: Any) -> dict[str, Any]:
-    """Return flat ``{key: scalar_or_node}`` entries for *node*, expanding YAML ``<<`` merges."""
+def _yaml_node_is_exempt(
+    node: Any,
+    *,
+    memo: dict[int, int | None],
+    budget: list[int],
+) -> bool:
+    """Return True when a YAML value under a secret key holds no real secret."""
+    return (
+        _yaml_node_exempt_height(
+            node,
+            depth=0,
+            in_progress=set(),
+            memo=memo,
+            budget=budget,
+        )
+        is not None
+    )
+
+
+def _is_yaml_merge_key(key_node: Any) -> bool:
+    """Return True if *key_node* is an unquoted YAML ``<<`` merge key."""
     import yaml
 
-    entries: dict[str, Any] = {}
-    for key_node, val_node in node.value:
-        if not isinstance(key_node, yaml.ScalarNode):
-            continue
-        k = key_node.value
-        if k == "<<":
-            merge_maps = (
-                [val_node]
-                if isinstance(val_node, yaml.MappingNode)
-                else [m for m in val_node.value if isinstance(m, yaml.MappingNode)]
-                if isinstance(val_node, yaml.SequenceNode)
-                else []
-            )
-            for merged in merge_maps:
-                for mk, mv in merged.value:
-                    if isinstance(mk, yaml.ScalarNode) and mk.value not in entries:
-                        entries[mk.value] = mv.value if isinstance(mv, yaml.ScalarNode) else mv
-        else:
-            entries[k] = val_node.value if isinstance(val_node, yaml.ScalarNode) else val_node
-    return entries
+    if not isinstance(key_node, yaml.ScalarNode):
+        return False
+    return key_node.tag == "tag:yaml.org,2002:merge" or (
+        not key_node.style and key_node.value == "<<"
+    )
+
+
+def _yaml_effective_mapping_items(
+    node: Any,
+    *,
+    budget: list[int],
+    active_merges: set[int],
+    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any]]],
+) -> tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any], int | None]:
+    """Return ``(entries, effective_items, extra_nodes, fail_line)`` expanding YAML ``<<`` merges.
+
+    Explicit keys win over merged keys, and earlier merged mappings in ``<<: [*a, *b]`` win
+    over later ones. Memoizes by ``id(node)`` and enforces cycle + budget fail-closed guards.
+    """
+    import yaml
+
+    node_id = id(node)
+    node_line = getattr(getattr(node, "start_mark", None), "line", 0) + 1
+    if node_id in active_merges:
+        return {}, [], [], node_line
+    if node_id in merge_memo:
+        cached_entries, cached_items, cached_extra = merge_memo[node_id]
+        return cached_entries, cached_items, cached_extra, None
+    budget[0] -= 1
+    if budget[0] < 0:
+        return {}, [], [], node_line
+
+    active_merges.add(node_id)
+    try:
+        entries: dict[str, Any] = {}
+        effective_items: list[tuple[str | None, Any, int]] = []
+        extra_nodes: list[Any] = []
+        explicit_keys: set[str] = set()
+        merge_pairs: list[tuple[Any, int]] = []
+
+        for key_node, val_node in node.value:
+            key_line = getattr(getattr(key_node, "start_mark", None), "line", 0) + 1
+            if _is_yaml_merge_key(key_node):
+                merge_pairs.append((val_node, key_line))
+                continue
+            name = key_node.value if isinstance(key_node, yaml.ScalarNode) else None
+            effective_items.append((name, val_node, key_line))
+            if name is not None:
+                explicit_keys.add(name)
+                entries[name] = (
+                    val_node.value if isinstance(val_node, yaml.ScalarNode) else val_node
+                )
+
+        merged_keys: set[str] = set()
+        for val_node, merge_line in merge_pairs:
+            merge_maps: list[Any] = []
+            if isinstance(val_node, yaml.MappingNode):
+                merge_maps = [val_node]
+            elif isinstance(val_node, yaml.SequenceNode):
+                for item in val_node.value:
+                    if isinstance(item, yaml.MappingNode):
+                        merge_maps.append(item)
+                    else:
+                        extra_nodes.append(item)
+            else:
+                extra_nodes.append(val_node)
+            for merged_map in merge_maps:
+                _m_entries, m_items, m_extra, fail_line = _yaml_effective_mapping_items(
+                    merged_map,
+                    budget=budget,
+                    active_merges=active_merges,
+                    merge_memo=merge_memo,
+                )
+                if fail_line is not None:
+                    return {}, [], [], merge_line
+                extra_nodes.extend(m_extra)
+                for mk, mv, _mline in m_items:
+                    budget[0] -= 1
+                    if budget[0] < 0:
+                        return {}, [], [], merge_line
+                    if mk is None:
+                        effective_items.append((None, mv, merge_line))
+                    elif mk not in explicit_keys and mk not in merged_keys:
+                        merged_keys.add(mk)
+                        entries[mk] = mv.value if isinstance(mv, yaml.ScalarNode) else mv
+                        effective_items.append((mk, mv, merge_line))
+
+        merge_memo[node_id] = (entries, effective_items, extra_nodes)
+        return entries, effective_items, extra_nodes, None
+    finally:
+        active_merges.discard(node_id)
 
 
 def _mapping_is_secret_pair(entries: Mapping[str, Any], *, in_snmp: bool) -> bool:
@@ -563,6 +773,9 @@ def _find_secret_in_yaml_node(
     ast_depth: int,
     text_depth: int,
     seen: set[tuple[int, bool]],
+    exempt_memo: dict[int, int | None],
+    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any]]],
+    budget: list[int],
 ) -> int | None:
     """Walk a raw PyYAML AST node and return the 1-based line of any unexempt secret."""
     import yaml
@@ -574,26 +787,22 @@ def _find_secret_in_yaml_node(
     if visit_key in seen:
         return None
     seen.add(visit_key)
+    budget[0] -= 1
+    if budget[0] < 0:
+        return line
 
     if isinstance(node, yaml.MappingNode):
-        entries = _yaml_mapping_entries(node)
+        entries, effective_items, extra_nodes, fail_line = _yaml_effective_mapping_items(
+            node,
+            budget=budget,
+            active_merges=set(),
+            merge_memo=merge_memo,
+        )
+        if fail_line is not None:
+            return fail_line
         pair = _mapping_is_secret_pair(entries, in_snmp=in_snmp)
         community: bool | None = None
-        for key_node, val_node in node.value:
-            name = key_node.value if isinstance(key_node, yaml.ScalarNode) else None
-            key_line = getattr(getattr(key_node, "start_mark", None), "line", 0) + 1
-            if name == "<<":
-                hit = _find_secret_in_yaml_node(
-                    val_node,
-                    source_block=source_block,
-                    in_snmp=in_snmp,
-                    ast_depth=ast_depth + 1,
-                    text_depth=text_depth,
-                    seen=seen,
-                )
-                if hit is not None:
-                    return hit
-                continue
+        for name, val_node, key_line in effective_items:
             is_community = False
             if name is not None and name.lower() == "community":
                 if community is None:
@@ -602,7 +811,7 @@ def _find_secret_in_yaml_node(
             if name is not None and (
                 is_secret_param_name(name) or is_community or (pair and name == "value")
             ):
-                if not _yaml_node_is_exempt(val_node, depth=0, visited=set()):
+                if not _yaml_node_is_exempt(val_node, memo=exempt_memo, budget=budget):
                     return key_line
             else:
                 child_snmp = in_snmp or (name is not None and has_snmp_word(name))
@@ -613,9 +822,26 @@ def _find_secret_in_yaml_node(
                     ast_depth=ast_depth + 1,
                     text_depth=text_depth,
                     seen=seen,
+                    exempt_memo=exempt_memo,
+                    merge_memo=merge_memo,
+                    budget=budget,
                 )
                 if hit is not None:
                     return hit
+        for extra in extra_nodes:
+            hit = _find_secret_in_yaml_node(
+                extra,
+                source_block=source_block,
+                in_snmp=in_snmp,
+                ast_depth=ast_depth + 1,
+                text_depth=text_depth,
+                seen=seen,
+                exempt_memo=exempt_memo,
+                merge_memo=merge_memo,
+                budget=budget,
+            )
+            if hit is not None:
+                return hit
         return None
 
     if isinstance(node, yaml.SequenceNode):
@@ -627,6 +853,9 @@ def _find_secret_in_yaml_node(
                 ast_depth=ast_depth + 1,
                 text_depth=text_depth,
                 seen=seen,
+                exempt_memo=exempt_memo,
+                merge_memo=merge_memo,
+                budget=budget,
             )
             if hit is not None:
                 return hit
@@ -706,6 +935,9 @@ def _scan_yaml_block(block: str, *, text_depth: int = 0) -> int | None:
     if not structured_docs:
         return _scan_non_yaml_lines(block)
     seen: set[tuple[int, bool]] = set()
+    exempt_memo: dict[int, int | None] = {}
+    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any]]] = {}
+    budget = [_MAX_YAML_NODE_VISITS]
     for doc in structured_docs:
         hit = _find_secret_in_yaml_node(
             doc,
@@ -714,6 +946,9 @@ def _scan_yaml_block(block: str, *, text_depth: int = 0) -> int | None:
             ast_depth=0,
             text_depth=text_depth,
             seen=seen,
+            exempt_memo=exempt_memo,
+            merge_memo=merge_memo,
+            budget=budget,
         )
         if hit is not None:
             return hit

@@ -161,6 +161,20 @@ class LinuxWriteOwnMessageError(ConnectorOwnMessage, LinuxWriteError):
         self.remediation = remediation
 
 
+#: Fixed messages when ``linux.script.run`` ends without an exit code (no
+#: host output, script text, or secret can enter these sentences).
+_SCRIPT_ENDED_BY_SIGNAL_SENTENCE: Final[str] = (
+    "linux.script.run ended by a signal before returning an exit code."
+)
+_SCRIPT_NO_EXIT_CODE_SENTENCE: Final[str] = (
+    "linux.script.run lost the SSH connection before returning an exit code."
+)
+_SCRIPT_INTERRUPTED_REMEDIATION: Final[str] = (
+    "Check the host to see whether the script is still running or made "
+    "partial changes before running it again."
+)
+
+
 class LinuxWriteSafetyError(ValueError):
     """An operator-supplied write value failed a fail-closed safety re-check.
 
@@ -1471,12 +1485,28 @@ async def linux_script_run(
             stdin=wrapper,
         )
 
+    exit_code = getattr(proc, "exit_status", None)
+    exit_signal = getattr(proc, "exit_signal", None)
+    ended_by_signal = bool(exit_signal) and (
+        isinstance(exit_signal, str) or (isinstance(exit_signal, tuple) and bool(exit_signal[0]))
+    )
+    if (
+        ended_by_signal
+        or not isinstance(exit_code, int)
+        or isinstance(exit_code, bool)
+        or exit_code < 0
+    ):
+        raise LinuxWriteOwnMessageError(
+            _SCRIPT_ENDED_BY_SIGNAL_SENTENCE if ended_by_signal else _SCRIPT_NO_EXIT_CODE_SENTENCE,
+            remediation=_SCRIPT_INTERRUPTED_REMEDIATION,
+        ) from ConnectionError("SSH channel ended without an exit status")
+
     stdout_lines, stderr = _script_run_output(proc, resolved_secret_env.values())
     return {
         "stdout": stdout_lines,
         "total": len(stdout_lines),
         "stderr": stderr,
-        "exit_code": getattr(proc, "exit_status", None),
+        "exit_code": exit_code,
         "interpreter": interpreter,
         "used_sudo": use_sudo,
     }

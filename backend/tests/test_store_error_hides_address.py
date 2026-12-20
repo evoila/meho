@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import contextlib
+import http.client
 import json
 import re
 import secrets
@@ -22,6 +23,7 @@ import jsonschema
 import pytest
 import requests
 import structlog
+import urllib3.exceptions
 from pydantic import ValidationError, create_model
 from structlog.testing import capture_logs
 
@@ -827,22 +829,33 @@ class _FailingCapabilities:
         raise self._exc
 
 
+_STORE_VALUE = "made-up-store-value-4721"
+
+
+def _transport_error() -> requests.exceptions.ConnectionError:
+    """A dropped connection whose text holds what the store sent back."""
+    return requests.exceptions.ConnectionError(
+        urllib3.exceptions.ProtocolError(
+            "Connection aborted.", http.client.BadStatusLine(_STORE_VALUE)
+        )
+    )
+
+
 @pytest.mark.parametrize(
-    ("exc", "has_traceback"),
+    "exc",
     [
-        (KeyError("made-up-key"), True),
-        (
-            hvac.exceptions.Forbidden(
-                "permission denied",
-                method="POST",
-                url=f"{_ADDR}/v1/sys/capabilities-self",
-            ),
-            False,
+        KeyError(_STORE_VALUE),
+        hvac.exceptions.Forbidden(
+            f"permission denied {_STORE_VALUE}",
+            method="POST",
+            url=f"{_ADDR}/v1/sys/capabilities-self",
         ),
+        _transport_error(),
     ],
+    ids=["no-store-detail", "store-refusal", "transport-error"],
 )
-async def test_the_preflight_log_has_a_traceback_only_without_store_detail(
-    monkeypatch: pytest.MonkeyPatch, exc: Exception, has_traceback: bool
+async def test_the_preflight_log_has_no_traceback_and_no_store_text(
+    monkeypatch: pytest.MonkeyPatch, exc: Exception
 ) -> None:
     @contextlib.asynccontextmanager
     async def _client(*_: Any, **__: Any) -> AsyncIterator[_FailingCapabilities]:
@@ -856,15 +869,14 @@ async def test_the_preflight_log_has_a_traceback_only_without_store_detail(
 
     assert result is None
     (event,) = [e for e in logs if e["event"] == "vault_capability_preflight_failed"]
-    if has_traceback:
-        assert event["exc_info"] is exc
-    else:
-        assert event.get("exc_info") is None
-        assert _HOST not in json.dumps(event, default=str)
     # The class, the status and the request id; never the text of the error.
+    assert event.get("exc_info") is None
     assert "store_text" not in event
-    assert "permission denied" not in json.dumps(event, default=str)
-    assert "made-up-key" not in json.dumps({k: v for k, v in event.items() if k != "exc_info"})
+    assert event["error_class"] == type(exc).__name__
+    rendered = _rendered(event)
+    assert _STORE_VALUE not in rendered
+    assert _HOST not in rendered
+    assert "permission denied" not in rendered
 
 
 def _header_error(token: str) -> requests.exceptions.InvalidHeader:

@@ -1536,11 +1536,13 @@ async def test_indented_blockquoted_and_inline_yaml_name_value_secrets_refused(
     assert docs == []
 
 
+@pytest.mark.slow_runner_tolerant
 def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
     """Block placeholders pass; real/mixed secrets and prose-adjacent SNMP fail."""
     import time
 
     from meho_backplane.kb.secret_check import find_secret
+    from tests._time_limits import check_time_limit
 
     assert find_secret("password: |\n  <password>\n") is None
     assert find_secret("password: >-\n  ${DB_PASSWORD}\n") is None
@@ -1574,21 +1576,34 @@ def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
     # Long leading-space lines and repeated block placeholders must scan in O(n) linear time.
     started = time.monotonic()
     assert find_secret(" " * 32_000 + "x\npassword: <password>\n") is None
-    assert time.monotonic() - started < 0.5
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0, 500.0, "kb secret scan on long leading-space line"
+    )
     started = time.monotonic()
     assert find_secret("password: |\n  <password>\n" * 16_000) is None
-    assert time.monotonic() - started < 1.5
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0, 1500.0, "kb secret scan on 16k block placeholders"
+    )
 
 
+@pytest.mark.slow_runner_tolerant
 def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> None:
     """YAML merges enforce receiving context, alias DAGs run in O(V+E), flow maps match block."""
     import time
 
     from meho_backplane.kb.secret_check import find_secret
+    from tests._time_limits import check_time_limit
 
-    # 1. YAML merge keys inherit into receiving mapping's credential context.
+    # 1. YAML merge keys inherit into receiving mapping's credential context (including duplicates).
     assert (
         find_secret("defaults: &d {value: realpass99}\nenv: {<<: *d, name: DB_PASSWORD}\n")
+        is not None
+    )
+    assert (
+        find_secret(
+            'defaults: &d {value: "<password>", value: realpass99}\n'
+            "env: {<<: *d, name: DB_PASSWORD}\n"
+        )
         is not None
     )
     assert (
@@ -1604,6 +1619,12 @@ def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> N
         find_secret('defaults: &d {value: "<password>"}\nenv: {<<: *d, name: DB_PASSWORD}\n')
         is None
     )
+    # Deeply nested merge chain fails closed cleanly instead of raising RecursionError.
+    deep_merge_lines = ['m0: &m0 {value: "<password>"}']
+    for lvl in range(1, 1_100):
+        deep_merge_lines.append(f"m{lvl}: &m{lvl} {{<<: *m{lvl - 1}}}")
+    deep_merge_lines.append("env: {<<: *m1099, name: DB_PASSWORD}")
+    assert find_secret("\n".join(deep_merge_lines) + "\n") is not None
 
     # 2. Repeated YAML alias DAG (5^10 = 9.7M expanded paths) finishes in milliseconds.
     # Use ``db_password`` so the YAML AST walker (not _LABELLED_SECRET_RE) evaluates the DAG.
@@ -1615,26 +1636,37 @@ def test_yaml_merges_aliases_and_flow_mappings_fail_closed_in_linear_time() -> N
     alias_doc = "\n".join(alias_lines) + "\n"
     started = time.monotonic()
     assert find_secret(alias_doc) is None
-    assert time.monotonic() - started < 0.5
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0, 500.0, "kb secret scan on YAML alias DAG"
+    )
 
     bad_alias_doc = alias_doc.replace('"<password>"', '"realpass99"', 1)
     started = time.monotonic()
     assert find_secret(bad_alias_doc) is not None
-    assert time.monotonic() - started < 0.5
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0, 500.0, "kb secret scan on bad YAML alias DAG"
+    )
 
-    # 3. Safe flow YAML/JSON mappings match block mappings; real/malformed flow values fail closed.
+    # 3. Safe flow YAML/JSON mappings (incl. nested & empty strings) pass; flow-sets fail closed.
     assert find_secret("password: {}\n") is None
     assert find_secret('password: {value: "<password>"}\n') is None
     assert find_secret("password: {value: <password>}\n") is None
     assert find_secret('{"password": {}}\n') is None
     assert find_secret('{"password": {"value": "<password>"}}\n') is None
+    assert find_secret('{"password": {"nested": {"value": "<password>"}}}\n') is None
+    assert find_secret('{"password": {"value": ""}}\n') is None
     assert find_secret("password: {value: realpass99}\n") is not None
     assert find_secret("password: {mysecret}\n") is not None
+    assert find_secret("password: {abc}\n") is not None
+    assert find_secret("password: {abc }\n") is not None
+    assert find_secret('password: {"hunter2"}\n') is not None
     assert find_secret("password: {} realpass99\n") is not None
     assert find_secret("password: {unclosed\n") is not None
     assert find_secret('{"password": {"value": "realpass99"}}\n') is not None
+    assert find_secret('{"password": {"nested": {"value": "realpass99"}}}\n') is not None
 
 
+@pytest.mark.slow_runner_tolerant
 def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:
     """Long underscore runs scan in linear time; wrapped/prefixed tokens are refused safely."""
     import time
@@ -1644,10 +1676,13 @@ def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:
         check_entry_for_secrets,
         find_secret_in_identifier,
     )
+    from tests._time_limits import check_time_limit
 
     started = time.monotonic()
     assert find_secret_in_identifier("_" * 32_000) is None
-    assert time.monotonic() - started < 0.5
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0, 500.0, "kb identifier scan on 32k underscores"
+    )
 
     wrapped_ghp = "_" + "ghp_" + "A" * 36 + "_"
     tokens = [

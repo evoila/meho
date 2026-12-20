@@ -133,16 +133,17 @@ _INNER_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
 _STANDALONE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
     r"""(?<=[\s:"'`\[={,])(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,})(?=[\s"'`\,\]});.,!?]|$)"""
 )
-#: A JSON/YAML bracketed array containing only placeholder strings/values.
+#: A JSON/YAML bracketed array containing only placeholders/empty/bool/null/empty containers.
 _PLACEHOLDER_ARRAY_RE: Final[re.Pattern[str]] = re.compile(
-    r"""\[\s*(?:["']?\[REDACTED:placeholder\]["']?\s*(?:,\s*["']?\[REDACTED:placeholder\]["']?\s*)*)\]"""
+    r"""\[\s*(?:(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*"""
+    r"""(?:,\s*(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*)*)\]"""
 )
-#: A flat JSON/YAML flow mapping whose values are only placeholders/empty/bool/null.
+#: A JSON/YAML flow mapping whose values are only placeholders/empty/bool/null/empty containers.
 _PLACEHOLDER_OBJECT_RE: Final[re.Pattern[str]] = re.compile(
     r"""\{\s*(?:["']?[A-Za-z0-9_.-]{1,64}["']?\s*:\s*"""
-    r"""(?:["']?\[REDACTED:placeholder\]["']?|null|true|false|\{\}|\[\])\s*"""
+    r"""(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*"""
     r"""(?:,\s*["']?[A-Za-z0-9_.-]{1,64}["']?\s*:\s*"""
-    r"""(?:["']?\[REDACTED:placeholder\]["']?|null|true|false|\{\}|\[\])\s*)*)\}"""
+    r"""(?:["']?\[REDACTED:placeholder\]["']?|""|''|null|true|false|\{\}|\[\])\s*)*)\}"""
 )
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
@@ -478,10 +479,15 @@ def _mask_placeholders_for_non_yaml_scan(text: str) -> str:
     """Replace standalone placeholders for JSON/XML/line redactors (never fed to PyYAML)."""
     masked = _STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
     masked = masked.replace(f"`{_PLACEHOLDER_TOKEN}`", f'"{_PLACEHOLDER_TOKEN}"')
-    # Collapse placeholder-only arrays and flat objects because
-    # ``scrub_secret_fields_in_text`` redacts non-empty secret containers as a whole.
-    masked = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
-    return _PLACEHOLDER_OBJECT_RE.sub("{}", masked)
+    # Iteratively collapse nested placeholder-only arrays/objects (up to AST depth)
+    # because ``scrub_secret_fields_in_text`` redacts non-empty secret containers as a whole.
+    for _ in range(_MAX_YAML_AST_DEPTH):
+        collapsed = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
+        collapsed = _PLACEHOLDER_OBJECT_RE.sub("{}", collapsed)
+        if collapsed == masked:
+            break
+        masked = collapsed
+    return masked
 
 
 def _first_diff_line(original: str, scrubbed: str) -> int:
@@ -598,13 +604,15 @@ def _yaml_node_exempt_height(
                 if ch > max_child_height:
                     max_child_height = ch
         elif isinstance(node, yaml.MappingNode):
-            for key_node, val_node in node.value:
-                # Reject implicit YAML flow-set entries like ``{mysecret}`` (no colon / value).
+            for _key_node, val_node in node.value:
+                # Reject implicit empty unquoted values (e.g. YAML flow sets like
+                # ``{abc}``, ``{abc }``, or ``{"hunter2"}`` which PyYAML parses as
+                # ``{key: null}`` with empty unstyled ScalarNode values). Explicit
+                # ``null`` / ``~`` / ``""`` / ``''`` / ``<placeholder>`` stay allowed.
                 if (
                     isinstance(val_node, yaml.ScalarNode)
                     and val_node.value == ""
                     and not val_node.style
-                    and getattr(key_node, "end_mark", None) == getattr(val_node, "start_mark", None)
                 ):
                     memo[node_id] = None
                     return None
@@ -665,27 +673,33 @@ def _is_yaml_merge_key(key_node: Any) -> bool:
 def _yaml_effective_mapping_items(
     node: Any,
     *,
+    depth: int,
     budget: list[int],
     active_merges: set[int],
-    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any]]],
-) -> tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any], int | None]:
-    """Return ``(entries, effective_items, extra_nodes, fail_line)`` expanding YAML ``<<`` merges.
+    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any], int]],
+) -> tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any], int, int | None]:
+    """Return ``(entries, effective_items, extra_nodes, chain_depth, fail_line)``.
 
     Explicit keys win over merged keys, and earlier merged mappings in ``<<: [*a, *b]`` win
-    over later ones. Memoizes by ``id(node)`` and enforces cycle + budget fail-closed guards.
+    over later ones. Duplicate keys inside the same mapping are all preserved so a later
+    duplicate (which PyYAML resolves as effective) can never bypass secret detection.
+    Memoizes by ``id(node)`` (including ``chain_depth``) and enforces depth, cycle, and
+    visit-budget fail-closed guards regardless of anchor definition order.
     """
     import yaml
 
     node_id = id(node)
     node_line = getattr(getattr(node, "start_mark", None), "line", 0) + 1
-    if node_id in active_merges:
-        return {}, [], [], node_line
+    if depth > _MAX_YAML_AST_DEPTH or node_id in active_merges:
+        return {}, [], [], 0, node_line
     if node_id in merge_memo:
-        cached_entries, cached_items, cached_extra = merge_memo[node_id]
-        return cached_entries, cached_items, cached_extra, None
+        cached_entries, cached_items, cached_extra, cached_depth = merge_memo[node_id]
+        if depth + cached_depth > _MAX_YAML_AST_DEPTH:
+            return {}, [], [], cached_depth, node_line
+        return cached_entries, cached_items, cached_extra, cached_depth, None
     budget[0] -= 1
     if budget[0] < 0:
-        return {}, [], [], node_line
+        return {}, [], [], 0, node_line
 
     active_merges.add(node_id)
     try:
@@ -708,7 +722,8 @@ def _yaml_effective_mapping_items(
                     val_node.value if isinstance(val_node, yaml.ScalarNode) else val_node
                 )
 
-        merged_keys: set[str] = set()
+        earlier_merged_keys: set[str] = set()
+        max_chain_depth = 0
         for val_node, merge_line in merge_pairs:
             merge_maps: list[Any] = []
             if isinstance(val_node, yaml.MappingNode):
@@ -722,28 +737,35 @@ def _yaml_effective_mapping_items(
             else:
                 extra_nodes.append(val_node)
             for merged_map in merge_maps:
-                _m_entries, m_items, m_extra, fail_line = _yaml_effective_mapping_items(
+                _m_entries, m_items, m_extra, m_depth, fail_line = _yaml_effective_mapping_items(
                     merged_map,
+                    depth=depth + 1,
                     budget=budget,
                     active_merges=active_merges,
                     merge_memo=merge_memo,
                 )
                 if fail_line is not None:
-                    return {}, [], [], merge_line
+                    return {}, [], [], 0, merge_line
+                if m_depth + 1 > max_chain_depth:
+                    max_chain_depth = m_depth + 1
+                if depth + max_chain_depth > _MAX_YAML_AST_DEPTH:
+                    return {}, [], [], max_chain_depth, merge_line
                 extra_nodes.extend(m_extra)
+                this_map_keys: set[str] = set()
                 for mk, mv, _mline in m_items:
                     budget[0] -= 1
                     if budget[0] < 0:
-                        return {}, [], [], merge_line
+                        return {}, [], [], 0, merge_line
                     if mk is None:
                         effective_items.append((None, mv, merge_line))
-                    elif mk not in explicit_keys and mk not in merged_keys:
-                        merged_keys.add(mk)
+                    elif mk not in explicit_keys and mk not in earlier_merged_keys:
+                        this_map_keys.add(mk)
                         entries[mk] = mv.value if isinstance(mv, yaml.ScalarNode) else mv
                         effective_items.append((mk, mv, merge_line))
+                earlier_merged_keys.update(this_map_keys)
 
-        merge_memo[node_id] = (entries, effective_items, extra_nodes)
-        return entries, effective_items, extra_nodes, None
+        merge_memo[node_id] = (entries, effective_items, extra_nodes, max_chain_depth)
+        return entries, effective_items, extra_nodes, max_chain_depth, None
     finally:
         active_merges.discard(node_id)
 
@@ -774,7 +796,7 @@ def _find_secret_in_yaml_node(
     text_depth: int,
     seen: set[tuple[int, bool]],
     exempt_memo: dict[int, int | None],
-    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any]]],
+    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any], int]],
     budget: list[int],
 ) -> int | None:
     """Walk a raw PyYAML AST node and return the 1-based line of any unexempt secret."""
@@ -792,11 +814,14 @@ def _find_secret_in_yaml_node(
         return line
 
     if isinstance(node, yaml.MappingNode):
-        entries, effective_items, extra_nodes, fail_line = _yaml_effective_mapping_items(
-            node,
-            budget=budget,
-            active_merges=set(),
-            merge_memo=merge_memo,
+        entries, effective_items, extra_nodes, _chain_depth, fail_line = (
+            _yaml_effective_mapping_items(
+                node,
+                depth=0,
+                budget=budget,
+                active_merges=set(),
+                merge_memo=merge_memo,
+            )
         )
         if fail_line is not None:
             return fail_line
@@ -936,20 +961,25 @@ def _scan_yaml_block(block: str, *, text_depth: int = 0) -> int | None:
         return _scan_non_yaml_lines(block)
     seen: set[tuple[int, bool]] = set()
     exempt_memo: dict[int, int | None] = {}
-    merge_memo: dict[int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any]]] = {}
+    merge_memo: dict[
+        int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any], int]
+    ] = {}
     budget = [_MAX_YAML_NODE_VISITS]
     for doc in structured_docs:
-        hit = _find_secret_in_yaml_node(
-            doc,
-            source_block=block,
-            in_snmp=False,
-            ast_depth=0,
-            text_depth=text_depth,
-            seen=seen,
-            exempt_memo=exempt_memo,
-            merge_memo=merge_memo,
-            budget=budget,
-        )
+        try:
+            hit = _find_secret_in_yaml_node(
+                doc,
+                source_block=block,
+                in_snmp=False,
+                ast_depth=0,
+                text_depth=text_depth,
+                seen=seen,
+                exempt_memo=exempt_memo,
+                merge_memo=merge_memo,
+                budget=budget,
+            )
+        except RecursionError:
+            return 1
         if hit is not None:
             return hit
     # Still scan YAML comment lines (``# password: ...``) inside valid YAML blocks.

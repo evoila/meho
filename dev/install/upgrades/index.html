@@ -5520,6 +5520,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Agent callers (agent tokens and hosted agent runs) no longer see a target's credential store path (<code>secret_ref</code>) in REST target responses (<code>GET /api/v1/targets</code>, <code>GET /api/v1/targets/{name}</code>, <code>PATCH /api/v1/targets/{name}</code>), resolver near-miss/ambiguity errors, target probe secret errors, or operation dispatch secret/auth errors (<code>target_secret_not_found</code>, <code>connector_vault_forbidden</code>, <code>vault_write_identity_forbidden</code>, <code>vault_credentials_read_error</code>, <code>connector_auth_failed</code>). <code>secret_ref_derived</code> stays present (<code>true</code> or <code>false</code>). People still see <code>secret_ref</code> as before.</td>
+<td>No setting is needed; this behavior is always on. Update any agent automation that parsed <code>secret_ref</code> from target responses or secret-store error extras to ask an operator to check or restage the target's credential instead.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A session that may use only some connectors gets no <code>query_topology</code> answer: an MCP session whose profile has a connector list, and a hosted agent with a <code>connectors</code> list. The topology links the objects of every connector. A hosted agent with a <code>connectors</code> list no longer gets <code>query_topology</code> at all, and MEHO no longer reads <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code>.</td>
 <td>Remove <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code> from your settings if you set it. An agent or profile that needs the topology must have no connector list.</td>
 </tr>

@@ -1613,6 +1613,7 @@ _WRITE_OP_IDS: frozenset[str] = frozenset(
         "linux.file.write",
         "linux.service.control",
         "linux.script.run",
+        "linux.script.run_as_root",
         "linux.sysctl.write",
         "linux.firewall.load",
         "linux.firewall.confirm",
@@ -1630,7 +1631,7 @@ _EXPECTED_OP_IDS: frozenset[str] = (
 
 
 def test_linux_ops_count_matches_expected() -> None:
-    # about + sixteen read verbs + http.head + six write verbs + two patching writes.
+    # about + sixteen read verbs + http.head + seven write verbs + two patching writes.
     assert len(LINUX_OPS) == len(_EXPECTED_OP_IDS)
 
 
@@ -1658,24 +1659,29 @@ def test_linux_read_ops_all_safe_read_only_no_approval() -> None:
 
 
 def test_linux_write_ops_carry_the_correct_tier() -> None:
-    """AC: every write is dangerous and requires approval.
+    """AC: every write requires approval; only the root script run is destructive.
 
-    No write op is registered ``destructive`` (so the destructive-tier
-    blast-radius builder gate does not apply here), and none carries the
-    ``read-only`` tag.
+    ``linux.script.run_as_root`` is ``destructive`` (#3551); every other
+    write is ``dangerous``. None carries the ``read-only`` tag.
     """
     by_id = {op.op_id: op for op in LINUX_OPS}
     for op_id in _WRITE_OP_IDS:
         op = by_id[op_id]
-        assert op.safety_level != "destructive", f"{op.op_id!r} must not be destructive"
         assert "read-only" not in op.tags, f"{op.op_id!r} must not be tagged read-only"
+
+    assert by_id["linux.script.run_as_root"].safety_level == "destructive"
+    assert by_id["linux.script.run_as_root"].requires_approval is True
 
     assert by_id["linux.service.control"].safety_level == "dangerous"
     assert by_id["linux.service.control"].requires_approval is True
     assert by_id["linux.firewall.confirm"].safety_level == "dangerous"
     assert by_id["linux.firewall.confirm"].requires_approval is True
 
-    for op_id in _WRITE_OP_IDS - {"linux.service.control", "linux.firewall.confirm"}:
+    for op_id in _WRITE_OP_IDS - {
+        "linux.service.control",
+        "linux.firewall.confirm",
+        "linux.script.run_as_root",
+    }:
         op = by_id[op_id]
         assert op.safety_level == "dangerous", f"{op.op_id!r} must be dangerous"
         assert op.requires_approval is True, f"{op.op_id!r} must require approval"

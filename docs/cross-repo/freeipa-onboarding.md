@@ -267,7 +267,7 @@ Ask an agent, or run through the CLI:
 A new machine joins the IPA domain without a join account, and nobody sees
 its password. MEHO adds the host first, with a one-time password, and
 writes the password straight to Vault. The new machine reads it from Vault
-once, through one approved `linux.script.run`, and joins. After the join,
+once, through one approved `linux.script.run_as_root`, and joins. After the join,
 the password is useless.
 
 Before you start:
@@ -340,12 +340,11 @@ jq -n \
   '{
     "script": $script,
     "script_ref": "backend/src/meho_backplane/connectors/freeipa/scripts/join-client.sh",
-    "expected_sha256": "ecbc035e907d05f0263f6bd338c7fb2a313fd2c9c0c4d9dc57c1a797366b4d7e",
+    "expected_sha256": "12b4a618ab8c97661d47e927506739215dc17f8f3db39cc82aaad021f00b4490",
     "env": {"IPA_SERVER": "ipa01.example.test", "IPA_DOMAIN": "example.test", "IPA_REALM": "EXAMPLE.TEST", "IPA_HOSTNAME": "web01.example.test"},
-    "secret_env": {"IPA_OTP": $otp_ref},
-    "use_sudo": true
+    "secret_env": {"IPA_OTP": $otp_ref}
   }' > join-params.json
-meho operation call linux-ssh-1.x linux.script.run --target web01 --params @join-params.json
+meho operation call linux-ssh-1.x linux.script.run_as_root --target web01 --params @join-params.json
 ```
 
 - `env` holds the IPA server, the domain, the realm, and the new machine's

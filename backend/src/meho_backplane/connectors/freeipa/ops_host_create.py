@@ -129,10 +129,11 @@ HOST_CREATE_OPS: tuple[FreeipaTypedOp, ...] = (
                 "vault_error names the kind of error, and next_step says what to do."
             ),
             "next_step": (
-                "To join the machine: make it a linux-ssh target, then call linux.script.run "
+                "To join the machine: make it a linux-ssh target, then call "
+                "linux.script.run_as_root "
                 "with the reviewed script backend/src/meho_backplane/connectors/freeipa/scripts/"
                 'join-client.sh, secret_env {"IPA_OTP": <otp_ref>}, env IPA_SERVER, '
-                "IPA_DOMAIN, IPA_REALM and IPA_HOSTNAME (the approver sees them), use_sudo true "
+                "IPA_DOMAIN, IPA_REALM and IPA_HOSTNAME (the approver sees them), "
                 "and the script's expected_sha256 (docs/cross-repo/freeipa-onboarding.md). Then "
                 "check with freeipa.host.show and delete the Vault secret with vault.kv.delete. "
                 "A DuplicateEntry error means the host exists already: check it with "

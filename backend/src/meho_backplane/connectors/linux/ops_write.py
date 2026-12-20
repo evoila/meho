@@ -69,7 +69,7 @@ import base64
 import re
 import shlex
 from collections.abc import Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.auth.vault import VaultClientError
@@ -96,6 +96,7 @@ from meho_backplane.connectors.linux.ops_host import (
 from meho_backplane.connectors.linux.script_preview import (
     ARGUMENTS_MAX_BYTES,
     SCRIPT_MAX_BYTES,
+    SCRIPT_OP_IDS,
     argument_preview_fields,
     arguments_have_secret_shape,
     has_secret_shape,
@@ -103,6 +104,7 @@ from meho_backplane.connectors.linux.script_preview import (
     script_preview_fields,
     script_too_large_message,
 )
+from meho_backplane.operations._preview import BLAST_RADIUS_KEY
 from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.redaction.command_line import is_secret_shaped_name
 
@@ -128,6 +130,7 @@ __all__ = [
     "linux_file_write",
     "linux_firewall_load",
     "linux_script_run",
+    "linux_script_run_as_root",
     "linux_service_control",
     "linux_sysctl_write",
     "register_linux_write_previews",
@@ -1386,11 +1389,49 @@ async def linux_script_run(
     params: dict[str, Any],
     operator: Operator | None = None,
 ) -> dict[str, Any]:
-    """Handler for ``linux.script.run`` (approved-resume path only).
+    """Handler for ``linux.script.run``: the script runs as the SSH login, never as root.
+
+    Running as root is its own operation, ``linux.script.run_as_root``
+    (:func:`linux_script_run_as_root`), so its level and the grants for it
+    never depend on a parameter. A request that waited from before the split
+    with ``use_sudo`` set is refused, so a root run the approver saw never
+    goes ahead as a plain run.
+    """
+    if params.get("use_sudo"):
+        raise LinuxWriteSafetyError(_USE_SUDO_MOVED)
+    return await _run_script(connector, target, params, operator, as_root=False)
+
+
+async def linux_script_run_as_root(
+    connector: LinuxSshConnector,
+    target: Target,
+    params: dict[str, Any],
+    operator: Operator | None = None,
+) -> dict[str, Any]:
+    """Handler for ``linux.script.run_as_root``: the script runs as root through ``sudo``."""
+    return await _run_script(connector, target, params, operator, as_root=True)
+
+
+#: Why a ``use_sudo`` parameter is refused: the choice is now the operation.
+_USE_SUDO_MOVED: Final[str] = (
+    "use_sudo is no longer a parameter. Call linux.script.run to run the script "
+    "as the SSH login, or linux.script.run_as_root to run it as root."
+)
+
+
+async def _run_script(
+    connector: LinuxSshConnector,
+    target: Target,
+    params: dict[str, Any],
+    operator: Operator | None,
+    *,
+    as_root: bool,
+) -> dict[str, Any]:
+    """Run a script for ``linux.script.run`` or ``linux.script.run_as_root`` (approved resume only).
 
     Uploads the operator-declared ``script`` to a ``umask 077`` temp file and
-    runs it under ``interpreter`` (default ``/bin/bash``), optionally under
-    sudo, with the declared ``arguments`` / ``working_directory`` / ``env`` /
+    runs it under ``interpreter`` (default ``/bin/bash``), under sudo when
+    *as_root*, with the declared ``arguments`` / ``working_directory`` / ``env`` /
     ``timeout_seconds``. Returns ``{stdout, stderr, exit_code, ...}`` where
     ``stdout`` is a list of lines that spills to a ``result_query`` handle when
     large. The intentional arbitrary-code surface -- a typed verb governed by
@@ -1424,7 +1465,6 @@ async def linux_script_run(
     env = _validate_env(params.get("env"))
     secret_env_refs = _validate_secret_env(params.get("secret_env"), env_names=set(env))
     timeout = _bounded_timeout(params.get("timeout_seconds"))
-    use_sudo = bool(params.get("use_sudo", False))
 
     # Resolve secret_env at EXECUTION time only. This handler runs on the
     # ``_approved=True`` resume path (or a non-parking dispatch), never at park
@@ -1446,7 +1486,7 @@ async def linux_script_run(
         env=combined_env,
     )
 
-    if use_sudo:
+    if as_root:
         sudo_password = await _resolve_sudo_password(connector, target, operator)
         proc = await run_remote_bash_with_sudo(
             connector,
@@ -1476,7 +1516,7 @@ async def linux_script_run(
         "stderr": stderr,
         "exit_code": getattr(proc, "exit_status", None),
         "interpreter": interpreter,
-        "used_sudo": use_sudo,
+        "used_sudo": as_root,
     }
 
 
@@ -1683,7 +1723,32 @@ async def _linux_file_write_preview(ctx: PreviewContext) -> dict[str, Any] | Non
 
 
 async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | None:
-    """Preview builder for ``linux.script.run`` -- the script and the ``env`` values.
+    """Preview builder for ``linux.script.run``: :func:`_script_preview` with ``use_sudo`` false."""
+    return await _script_preview(ctx, as_root=False)
+
+
+async def _linux_script_run_as_root_preview(ctx: PreviewContext) -> dict[str, Any] | None:
+    """Preview builder for ``linux.script.run_as_root``: the script preview and its blast radius.
+
+    ``linux.script.run_as_root`` is ``destructive``, and MEHO refuses a
+    ``destructive`` call whose card has no ``blast_radius`` block. A script
+    run as root can change or delete anything on the host, so the block
+    names the whole host as the object, lists no child objects, and says
+    the change is ``permanent``: MEHO cannot undo it.
+    """
+    preview = await _script_preview(ctx, as_root=True)
+    if preview is None:
+        return None
+    preview[BLAST_RADIUS_KEY] = {
+        "object": {"target": preview["target"], "runs_as": "root"},
+        "children": [],
+        "irreversibility": "permanent",
+    }
+    return preview
+
+
+async def _script_preview(ctx: PreviewContext, *, as_root: bool) -> dict[str, Any] | None:
+    """The preview of a script run -- the script and the ``env`` values.
 
     ``linux.script.run`` classifies ``credential_write`` (its ``arguments`` /
     ``env`` may carry secrets). ``preview_operation`` returns
@@ -1713,7 +1778,7 @@ async def _linux_script_run_preview(ctx: PreviewContext) -> dict[str, Any] | Non
         "target": _target_label(ctx.target),
         "interpreter": interpreter,
         **await asyncio.to_thread(script_preview_fields, ctx.params),
-        "use_sudo": bool(ctx.params.get("use_sudo", False)),
+        "use_sudo": as_root,
     }
     arguments = ctx.params.get("arguments")
     if isinstance(arguments, str) and arguments:
@@ -1917,11 +1982,15 @@ def register_linux_write_previews() -> None:
 
     register_preview_builder("linux.file.write", _linux_file_write_preview)
     register_preview_builder("linux.script.run", _linux_script_run_preview)
-    register_params_check("linux.script.run", _check_script_size)
-    register_park_check("linux.script.run", _refuse_before_wait)
-    register_person_only_preview_keys(
-        "linux.script.run", _person_only_keys_shown_to_agents, _PERSON_ONLY_SCRIPT_RUN_KEYS
+    register_preview_builder(
+        "linux.script.run_as_root", _linux_script_run_as_root_preview, blast_radius=True
     )
+    for op_id in SCRIPT_OP_IDS:
+        register_params_check(op_id, _check_script_size)
+        register_park_check(op_id, _refuse_before_wait)
+        register_person_only_preview_keys(
+            op_id, _person_only_keys_shown_to_agents, _PERSON_ONLY_SCRIPT_RUN_KEYS
+        )
 
 
 # ===========================================================================
@@ -2127,11 +2196,11 @@ _SERVICE_CONTROL_OP = LinuxOp(
 _SCRIPT_RUN_OP = LinuxOp(
     op_id="linux.script.run",
     handler_attr="script_run",
-    summary="Upload and run an operator-declared script under an interpreter (optionally sudo).",
+    summary="Upload and run an operator-declared script as the SSH login (never as root).",
     description=(
         "Uploads an operator-declared script to a umask 077 temp path and runs "
-        "it under interpreter (default /bin/bash), optionally under sudo, with "
-        "an argument string, working directory, env map, and a wall-clock "
+        "it under interpreter (default /bin/bash) as the SSH login, never as "
+        "root, with an argument string, working directory, env map, and a wall-clock "
         "timeout; the temp file is removed afterwards. A credential the script "
         "needs is passed by reference via secret_env (ENV_NAME -> "
         "'<vault-path>#<field>'), resolved server-side from Vault at run time "
@@ -2139,8 +2208,9 @@ _SCRIPT_RUN_OP = LinuxOp(
         "approval row, in audit params, or the result. This is the intentional "
         "arbitrary-code surface -- a typed verb governed by approval, NOT an "
         "interactive shell. safety_level=dangerous, requires_approval=true: it "
-        "parks for a human. Returns {stdout, stderr, exit_code, ...}; stdout is "
-        "a line list that spills to a result handle when large."
+        "parks for a human. To run the script as root, call "
+        "linux.script.run_as_root. Returns {stdout, stderr, exit_code, ...}; "
+        "stdout is a line list that spills to a result handle when large."
     ),
     parameter_schema={
         "type": "object",
@@ -2231,10 +2301,6 @@ _SCRIPT_RUN_OP = LinuxOp(
                 "maximum": _MAX_TIMEOUT_S,
                 "description": "Wall-clock timeout (default 120).",
             },
-            "use_sudo": {
-                "type": "boolean",
-                "description": "Run the script as root via sudo (default false).",
-            },
         },
         "required": ["script"],
         "additionalProperties": False,
@@ -2261,7 +2327,8 @@ _SCRIPT_RUN_OP = LinuxOp(
     llm_instructions={
         "when_to_use": (
             "Call to run an operator-declared remediation script on a Linux host "
-            "-- re-run the aborted first-boot script, apply a multi-step fix. "
+            "as the SSH login -- re-run the aborted first-boot script, apply a "
+            "multi-step fix. For root, call linux.script.run_as_root. "
             "Approval-gated arbitrary code: it parks for a human. NEVER put bare "
             "secrets in arguments/env -- they are stored verbatim for the approval "
             "re-dispatch. When the script needs a credential, pass it via "
@@ -2282,7 +2349,6 @@ _SCRIPT_RUN_OP = LinuxOp(
                 "Optional; ENV_NAME -> '<vault-path>#<field>' resolved from Vault "
                 "at run time (never persisted). Use for credentials."
             ),
-            "use_sudo": "Optional; run as root.",
         },
         "output_shape": (
             "{stdout, total, stderr, exit_code, interpreter, used_sudo}. stdout "
@@ -2302,6 +2368,37 @@ _SCRIPT_RUN_OP = LinuxOp(
     interrupts_service=True,
     credential="write",
     caller_address=False,
+)
+
+
+# The same script run as root through sudo, as its own operation, so its
+# level, a grant and a run approval never depend on a parameter (#3551). It
+# has the same nine facts; "cannot be undone" makes it destructive, and its
+# card names the whole host as the object of the run.
+_SCRIPT_RUN_AS_ROOT_OP = replace(
+    _SCRIPT_RUN_OP,
+    op_id="linux.script.run_as_root",
+    handler_attr="script_run_as_root",
+    summary="Upload and run an operator-declared script as root through sudo.",
+    description=(
+        "Runs a script exactly like linux.script.run, but as root through sudo, "
+        "with the sudo password from the target's Vault secret. It takes the "
+        "same parameters. safety_level=destructive: a person approves each call, "
+        "and no standing grant or run approval covers it. The approval card "
+        "names the whole host as what the script can change. Returns {stdout, "
+        "stderr, exit_code, ...}; stdout is a line list that spills to a result "
+        "handle when large."
+    ),
+    safety_level="destructive",
+    llm_instructions={
+        **(_SCRIPT_RUN_OP.llm_instructions or {}),
+        "when_to_use": (
+            "Call only when the script must run as root (a package install, a "
+            "system file, a service unit). Otherwise call linux.script.run. A "
+            "person approves each call. NEVER put bare secrets in arguments/env; "
+            "pass credentials via secret_env. " + SSH_TRANSPORT_NOTE
+        ),
+    },
 )
 
 
@@ -2480,6 +2577,7 @@ WRITE_OPS: tuple[LinuxOp, ...] = (
     _FILE_WRITE_OP,
     _SERVICE_CONTROL_OP,
     _SCRIPT_RUN_OP,
+    _SCRIPT_RUN_AS_ROOT_OP,
     _SYSCTL_WRITE_OP,
     _FIREWALL_LOAD_OP,
 )

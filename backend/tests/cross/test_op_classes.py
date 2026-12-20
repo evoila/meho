@@ -167,7 +167,7 @@ def test_ssh_connectors_mark_their_root_writes_at_import() -> None:
     for op_id in (
         "linux.file.write",
         "linux.service.control",
-        "linux.script.run",
+        "linux.script.run_as_root",
         "linux.sysctl.write",
         "linux.firewall.load",
         "linux.firewall.confirm",
@@ -198,6 +198,8 @@ def test_ssh_connectors_mark_their_root_writes_at_import() -> None:
     # A read with a fixed command never waits for approval, so it has no mark.
     assert not op_classes.is_root_shell("linux.firewall.show")
     assert not op_classes.is_root_shell("linux.file.read")
+    # #3551 -- a script run as the SSH login is not a root shell; its root twin is.
+    assert not op_classes.is_root_shell("linux.script.run")
     assert not op_classes.is_root_shell("pfsense.config.show")
     assert not op_classes.is_root_shell("pfsense.diag.ping")
 

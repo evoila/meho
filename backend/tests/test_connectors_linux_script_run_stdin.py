@@ -26,7 +26,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from meho_backplane.connectors.linux import LinuxSshConnector
-from meho_backplane.connectors.linux.ops_write import SECRET_ENV_HIDDEN, linux_script_run
+from meho_backplane.connectors.linux.ops_write import (
+    SECRET_ENV_HIDDEN,
+    linux_script_run,
+    linux_script_run_as_root,
+)
 from meho_backplane.settings import get_settings
 
 # Synthetic values. Shaped to stay clear of the suite's secret-pattern list.
@@ -88,13 +92,12 @@ def _connector() -> LinuxSshConnector:
     return connector
 
 
-def _params(*, use_sudo: bool, script: str = f"echo {_SCRIPT_VALUE}") -> dict[str, Any]:
+def _params(*, script: str = f"echo {_SCRIPT_VALUE}") -> dict[str, Any]:
     return {
         "script": script,
         "arguments": _ARG_VALUE,
         "env": {"APP_PLAIN": _ENV_VALUE},
         "secret_env": {"APP_CRED": f"{_SECRET_ENV_PATH}#{_SECRET_ENV_FIELD}"},
-        "use_sudo": use_sudo,
     }
 
 
@@ -111,7 +114,7 @@ async def test_without_sudo_the_command_line_is_fixed_and_holds_no_value() -> No
     run_command = AsyncMock(return_value=_proc(stdout="ok\n"))
     connector._run_command = run_command  # type: ignore[method-assign]
 
-    await linux_script_run(connector, _TARGET, _params(use_sudo=False))
+    await linux_script_run(connector, _TARGET, _params())
 
     run_command.assert_awaited_once()
     cmd = run_command.await_args.args[1]
@@ -129,8 +132,8 @@ async def test_two_calls_without_sudo_send_the_same_command_line() -> None:
     run_command = AsyncMock(return_value=_proc())
     connector._run_command = run_command  # type: ignore[method-assign]
 
-    await linux_script_run(connector, _TARGET, _params(use_sudo=False))
-    await linux_script_run(connector, _TARGET, {"script": "true", "use_sudo": False})
+    await linux_script_run(connector, _TARGET, _params())
+    await linux_script_run(connector, _TARGET, {"script": "true"})
 
     first, second = (call.args[1] for call in run_command.await_args_list)
     assert first == second == "bash -s"
@@ -143,7 +146,7 @@ async def test_with_sudo_the_command_line_holds_no_value() -> None:
     run_capped = AsyncMock(return_value=_proc(stdout="ok\n"))
 
     with patch("meho_backplane.connectors.linux._sudo.run_capped", run_capped):
-        await linux_script_run(connector, _TARGET, _params(use_sudo=True))
+        await linux_script_run_as_root(connector, _TARGET, _params())
 
     run_capped.assert_awaited_once()
     cmd = run_capped.await_args.args[1]
@@ -174,7 +177,7 @@ async def test_the_script_still_sees_every_value() -> None:
     script = 'printf "%s|%s|%s\\n" "$APP_PLAIN" "$APP_CRED" "$*"'
 
     result = await linux_script_run(
-        connector, _TARGET, _params(use_sudo=False, script=script) | {"interpreter": "/bin/bash"}
+        connector, _TARGET, _params(script=script) | {"interpreter": "/bin/bash"}
     )
 
     assert result["exit_code"] == 0, sent.get("stderr")

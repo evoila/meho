@@ -660,3 +660,138 @@ async def test_blocked_caller_flood_suppresses_wrapper_policy_decision_rows(
     assert rows[0].event_class == AuditEventClass.POLICY_DECISION
     assert rows[0].policy_decision == "deny"
     assert rows[0].policy_rule == "pre_policy:principal_blocked"
+
+
+@pytest.mark.usefixtures("stub_ops")
+@pytest.mark.parametrize(
+    "bad_work_ref",
+    ["ticket-\x00-bad", "w" * 3000],
+    ids=["nul-work-ref", "oversized-work-ref"],
+)
+async def test_real_invalid_work_ref_stores_sanitized_refusal_and_preserves_caller_context(
+    seeded_target: Target,
+    bad_work_ref: str,
+) -> None:
+    """Real invalid work_ref triggers audit_row_invalid, commits a storable row, keeps context."""
+    from meho_backplane.operations._audit import work_ref_var
+    from meho_backplane.operations.audit_row_precheck import INDEX_TEXT_MAX_BYTES
+
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+    token = work_ref_var.set(bad_work_ref)
+    try:
+        res = await dispatch(
+            operator=op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_WITH_PARAM,
+            target=seeded_target,
+            params={"count": 1},
+        )
+        assert res.status == "error"
+        assert res.extras["error_code"] == "audit_row_invalid"
+        assert res.audit_id is not None
+        # Caller ambient context must remain unmodified.
+        assert work_ref_var.get() == bad_work_ref
+    finally:
+        work_ref_var.reset(token)
+
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    row = rows[0]
+    assert row.policy_decision == "deny"
+    assert row.policy_rule == "pre_policy:audit_row_invalid"
+    assert row.work_ref is not None
+    assert "\x00" not in row.work_ref
+    assert len(row.work_ref.encode("utf-8")) <= INDEX_TEXT_MAX_BYTES
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_approval_storage_failure_with_rate_limit_one_still_commits_refusal_row(
+    seeded_target: Target,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Approval storage failure does not double-consume DISPATCH_RATE_LIMIT_PER_MINUTE=1."""
+    monkeypatch.setenv("DISPATCH_RATE_LIMIT_PER_MINUTE", "1")
+    get_settings.cache_clear()
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+
+    calls = 0
+
+    async def _strict_limit(tenant_id: uuid.UUID, principal_sub: str, limit: int) -> int | None:
+        nonlocal calls
+        calls += 1
+        return None if calls <= limit else 60
+
+    with (
+        patch(
+            "meho_backplane.operations.dispatch_limits.check_dispatch_rate_limit",
+            side_effect=_strict_limit,
+        ),
+        patch(
+            "meho_backplane.operations.dispatcher.check_dispatch_rate_limit",
+            side_effect=_strict_limit,
+        ),
+        patch(
+            "meho_backplane.operations._pre_policy_audit.check_dispatch_rate_limit",
+            side_effect=_strict_limit,
+        ),
+        patch(
+            "meho_backplane.operations.approval_queue.create_pending_request",
+            new=AsyncMock(side_effect=RuntimeError("db down")),
+        ),
+    ):
+        res = await dispatch(
+            operator=op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_APPROVAL,
+            target=seeded_target,
+            params={},
+        )
+
+    assert res.status == "denied"
+    assert res.extras["reason_code"] == "approval_queue_unavailable"
+    assert res.audit_id is not None
+    assert calls == 1
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].policy_rule == "pre_policy:approval_queue_unavailable"
+
+
+@pytest.mark.usefixtures("stub_ops")
+@pytest.mark.parametrize(
+    ("conn_id", "op_id", "expected_code"),
+    [
+        (_CONNECTOR, "stub.bad\x00op", "unknown_op"),
+        ("stub\x00conn-1.x", _OP_WITH_PARAM, "unknown_connector"),
+    ],
+    ids=["nul-op-id", "nul-connector-id"],
+)
+async def test_nul_identifiers_rejected_before_sql_lookup_and_audited(
+    seeded_target: Target,
+    conn_id: str,
+    op_id: str,
+    expected_code: str,
+) -> None:
+    """NUL-containing op_id/connector_id never reaches SQL descriptor lookup."""
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+
+    with patch(
+        "meho_backplane.operations.dispatcher.lookup_descriptor",
+        new=AsyncMock(side_effect=AssertionError("SQL lookup must not run for NUL identifier")),
+    ):
+        res = await dispatch(
+            operator=op,
+            connector_id=conn_id,
+            op_id=op_id,
+            target=seeded_target,
+            params={},
+        )
+
+    assert res.status == "error"
+    assert res.extras["error_code"] == expected_code
+    assert res.audit_id is not None
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].policy_decision == "deny"
+    assert rows[0].policy_rule == f"pre_policy:{expected_code}"
+    assert "\x00" not in rows[0].path
+    assert "\x00" not in str(rows[0].payload)

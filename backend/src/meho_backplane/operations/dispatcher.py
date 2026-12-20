@@ -433,6 +433,8 @@ from meho_backplane.operations._errors import (
     result_probe_pool_busy,
     result_rate_limited,
     result_target_required,
+    result_unknown_connector,
+    result_unknown_op,
     result_vault_credentials_read_error,
     result_write_capability_denied,
     wrap_ok_result,
@@ -462,7 +464,11 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations._op_miss import op_miss_result
 from meho_backplane.operations._park_check import park_check_refusal
-from meho_backplane.operations._pre_policy_audit import audit_pre_policy_refusal
+from meho_backplane.operations._pre_policy_audit import (
+    audit_pre_policy_refusal,
+    bound_refusal_text,
+    is_db_safe_identifier,
+)
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
     PreviewContext,
@@ -4241,6 +4247,7 @@ async def _handle_needs_approval(
             descriptor=descriptor,
             params_hash=params_hash,
             refusal_code="approval_queue_unavailable",
+            rate_limit_checked=True,
         )
     # The request is saved. The note is read last, outside the ``try`` above,
     # so it can never turn a stored request into a "denied" answer.
@@ -4636,6 +4643,32 @@ async def _dispatch_now(
     # secret-named values left out. A parked approval stores the full
     # approval hash instead (``_handle_needs_approval``).
     params_hash = compute_audit_params_hash(params)
+    # Reject NUL-containing or non-UTF-8 identifiers before querying PostgreSQL
+    # so malformed caller text never crashes descriptor lookup before refusal auditing.
+    if not is_db_safe_identifier(connector_id) or not is_db_safe_identifier(op_id):
+        safe_conn = bound_refusal_text(connector_id) or "unknown"
+        safe_op = bound_refusal_text(op_id) or "unknown"
+        if not is_db_safe_identifier(connector_id):
+            miss = result_unknown_connector(safe_conn, safe_op, _elapsed_ms(started))
+            code = "unknown_connector"
+        else:
+            miss = result_unknown_op(
+                safe_op,
+                0,
+                _elapsed_ms(started),
+                connector_id=safe_conn,
+            )
+            code = "unknown_op"
+        return await audit_pre_policy_refusal(
+            miss,
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            target=target,
+            params_hash=params_hash,
+            approved=_approved,
+            refusal_code=code,
+        )
     product, version, impl_id = parse_connector_id(connector_id)
 
     # --- Step 2: descriptor lookup ----------------------------------------

@@ -30,21 +30,29 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import Mapping
+from contextlib import ExitStack
+from dataclasses import replace as dataclass_replace
 from typing import Any, Final
 
 import structlog
 
+from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors import OperationResult
 from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._audit import (
     policy_decision_var,
     policy_rule_var,
+    step_id_var,
     with_audit_receipt,
+    work_ref_var,
     write_audit_row,
 )
 from meho_backplane.operations._lookup import parse_connector_id
-from meho_backplane.operations.audit_row_precheck import audit_row_problem
+from meho_backplane.operations.audit_row_precheck import (
+    INDEX_TEXT_MAX_BYTES,
+    audit_row_problem,
+)
 from meho_backplane.operations.composite import (
     COMPOSITE_DEPTH_TOP_LEVEL,
     composite_depth_var,
@@ -53,12 +61,15 @@ from meho_backplane.operations.dispatch_limits import (
     check_dispatch_rate_limit,
     resolve_dispatch_rate_limit,
 )
+from meho_backplane.operations.secondary_target_policy import act_binding
 from meho_backplane.policy.stamp import RuleStamp
 from meho_backplane.settings import get_settings
 
 __all__ = [
     "MAX_REFUSAL_TEXT_LENGTH",
     "audit_pre_policy_refusal",
+    "bound_refusal_text",
+    "is_db_safe_identifier",
 ]
 
 _log = structlog.get_logger(__name__)
@@ -71,12 +82,39 @@ _MAX_CODE_LENGTH: Final[int] = 80
 _CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
 
 
-def _bound_text(value: Any, limit: int = MAX_REFUSAL_TEXT_LENGTH) -> str:
-    """Convert caller text to a bounded, control-char-free string."""
+def is_db_safe_identifier(value: Any) -> bool:
+    """Return True when *value* is a string safe to pass as a PostgreSQL text parameter."""
+    if not isinstance(value, str) or "\x00" in value:
+        return False
+    try:
+        value.encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def _sanitize_db_text(value: str, *, max_bytes: int | None = None) -> str:
+    """Make *value* storable in a PostgreSQL text (or btree-indexed) column."""
+    safe = value.encode("utf-8", errors="replace").decode("utf-8")
+    safe = _CONTROL_RE.sub("", safe)
+    if max_bytes is None:
+        return safe
+    encoded = safe.encode("utf-8")
+    if len(encoded) <= max_bytes:
+        return safe
+    return encoded[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def bound_refusal_text(value: Any, limit: int = MAX_REFUSAL_TEXT_LENGTH) -> str:
+    """Convert caller text to a bounded, UTF-8-safe, control-char-free string."""
     if not isinstance(value, str):
         return ""
-    cleaned = _CONTROL_RE.sub("", value).strip()
+    safe = value.encode("utf-8", errors="replace").decode("utf-8")
+    cleaned = _CONTROL_RE.sub("", safe).strip()
     return cleaned[:limit]
+
+
+_bound_text = bound_refusal_text
 
 
 def _extract_requested_target_name(target_raw: Any) -> str:
@@ -190,6 +228,7 @@ async def audit_pre_policy_refusal(
     params_hash: str = "",
     approved: bool = False,
     refusal_code: str | None = None,
+    rate_limit_checked: bool = False,
 ) -> OperationResult:
     """Commit one synchronous ``policy_decision`` audit row for a pre-policy refusal.
 
@@ -197,7 +236,7 @@ async def audit_pre_policy_refusal(
     parameter values and never emits a duplicate REST/MCP wrapper row when
     ``AUDIT_WRAPPER_ROWS_RETIRED`` is off.
     """
-    if await _rate_limited_flood(operator, approved=approved):
+    if not rate_limit_checked and await _rate_limited_flood(operator, approved=approved):
         from meho_backplane.audit_cutover import suppress_wrapper_write
 
         suppress_wrapper_write()
@@ -212,13 +251,14 @@ async def audit_pre_policy_refusal(
         return result
 
     safe_hash = _safe_params_hash(params_hash)
-    audit_descriptor = descriptor
-    if (
-        audit_descriptor is None
-        or audit_row_problem(operator=operator, descriptor=audit_descriptor, params_hash=safe_hash)
-        is not None
+    audit_operator = operator
+    if not is_db_safe_identifier(operator.sub) or (
+        len(operator.sub.encode("utf-8")) > INDEX_TEXT_MAX_BYTES
     ):
-        audit_descriptor = _stand_in_descriptor(connector_id=connector_id, op_id=op_id)
+        audit_operator = dataclass_replace(
+            operator,
+            sub=_sanitize_db_text(operator.sub, max_bytes=INDEX_TEXT_MAX_BYTES) or "unknown",
+        )
 
     error_extras = _build_refusal_extras(
         result,
@@ -239,27 +279,69 @@ async def audit_pre_policy_refusal(
     )
     decision_token = policy_decision_var.set(PermissionVerdict.DENY.value)
     rule_token = policy_rule_var.set(stamp)
+    work_ref_token = None
+    step_id_token = None
     try:
-        await write_audit_row(
-            audit_id=audit_id,
-            event_class=AuditEventClass.POLICY_DECISION,
-            operator=operator,
-            descriptor=audit_descriptor,
-            target=target,
-            params_hash=safe_hash,
-            result_status="denied",
-            duration_ms=result.duration_ms,
-            error_extras=error_extras,
-        )
+        current_work_ref = work_ref_var.get()
+        if current_work_ref is not None and (
+            not is_db_safe_identifier(current_work_ref)
+            or len(current_work_ref.encode("utf-8")) > INDEX_TEXT_MAX_BYTES
+        ):
+            work_ref_token = work_ref_var.set(
+                _sanitize_db_text(current_work_ref, max_bytes=INDEX_TEXT_MAX_BYTES) or None
+            )
+        current_step_id = step_id_var.get()
+        if current_step_id is not None and not is_db_safe_identifier(current_step_id):
+            step_id_token = step_id_var.set(_sanitize_db_text(current_step_id) or None)
+
+        with ExitStack() as stack:
+            current_actor = resolve_actor_sub()
+            if current_actor is not None and (
+                not is_db_safe_identifier(current_actor)
+                or len(current_actor.encode("utf-8")) > INDEX_TEXT_MAX_BYTES
+            ):
+                stack.enter_context(
+                    act_binding(
+                        _sanitize_db_text(current_actor, max_bytes=INDEX_TEXT_MAX_BYTES) or None
+                    )
+                )
+
+            audit_descriptor = descriptor
+            if (
+                audit_descriptor is None
+                or audit_row_problem(
+                    operator=audit_operator,
+                    descriptor=audit_descriptor,
+                    params_hash=safe_hash,
+                )
+                is not None
+            ):
+                audit_descriptor = _stand_in_descriptor(connector_id=connector_id, op_id=op_id)
+
+            await write_audit_row(
+                audit_id=audit_id,
+                event_class=AuditEventClass.POLICY_DECISION,
+                operator=audit_operator,
+                descriptor=audit_descriptor,
+                target=target,
+                params_hash=safe_hash,
+                result_status="denied",
+                duration_ms=result.duration_ms,
+                error_extras=error_extras,
+            )
     except Exception:
         _log.exception(
             "pre_policy_refusal_audit_failed",
-            op_id=audit_descriptor.op_id,
-            operator_sub=operator.sub,
+            op_id=bound_refusal_text(op_id) or "unknown",
+            operator_sub=audit_operator.sub,
             error_code=code,
         )
         return result
     finally:
+        if work_ref_token is not None:
+            work_ref_var.reset(work_ref_token)
+        if step_id_token is not None:
+            step_id_var.reset(step_id_token)
         policy_decision_var.reset(decision_token)
         policy_rule_var.reset(rule_token)
     from meho_backplane.audit_cutover import note_request_record

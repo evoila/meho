@@ -60,7 +60,9 @@ minimalism -- no unreliable heuristic sniffing.
 from __future__ import annotations
 
 import base64
+import json
 import time
+import urllib.parse
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any, Protocol, runtime_checkable
@@ -70,7 +72,13 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import VaultClientError
-from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
+from meho_backplane.connectors._shared.fingerprint import (
+    failure_reason,
+    redact_fingerprint_error,
+    unreachable_fingerprint,
+)
+from meho_backplane.connectors._shared.path_segments import cleaned_path, has_dot_segment
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors._shared.vault_creds import (
     CredentialsReadError,
@@ -79,6 +87,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     strip_credential_value,
 )
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.prometheus.answer import PrometheusAnswerError, success_envelope
 from meho_backplane.connectors.prometheus.ops import PROMETHEUS_OPS
 from meho_backplane.connectors.prometheus.ops_read import PrometheusReadOps
 from meho_backplane.connectors.schemas import (
@@ -89,6 +98,7 @@ from meho_backplane.connectors.schemas import (
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
 
 __all__ = [
+    "PrometheusAnswerError",
     "PrometheusConnector",
     "PrometheusReadOnlyError",
     "PrometheusSecretLoader",
@@ -158,19 +168,43 @@ class PrometheusReadOnlyError(ValueError):
     """
 
 
+def _split_query(wire_path: str) -> tuple[str, dict[str, Any]]:
+    """Split *wire_path* into the path and its query params.
+
+    A key given more than once (``match[]``) becomes a list of its values,
+    in order. A blank value is kept.
+    """
+    path_part, _, raw_qs = wire_path.partition("?")
+    query: dict[str, Any] = {}
+    for key, value in urllib.parse.parse_qsl(raw_qs, keep_blank_values=True):
+        if key not in query:
+            query[key] = value
+        elif isinstance(query[key], list):
+            query[key].append(value)
+        else:
+            query[key] = [query[key], value]
+    return path_part, query
+
+
 def _enforce_read_only(method: str, logical_path: str) -> None:
     """Assert *method*/*logical_path* stay on the read-only surface.
 
     The gate is deliberately structural: GET-only **and** a
     ``/api/v1/`` path-allowlist. ``logical_path`` is the API-relative
     path (before any per-target prefix is applied), compared against the
-    allowlist minus its query string. A leading traversal segment
-    (``..``) is rejected too, so a crafted ``/api/v1/../-/reload`` cannot
-    escape the prefix check.
+    allowlist minus its query string. A ``.`` or ``..`` segment is
+    rejected too, also percent-encoded (``%2e%2e``), so a crafted
+    ``/api/v1/../-/reload`` cannot escape the prefix check.
     """
     if method.upper() != "GET":
         raise PrometheusReadOnlyError(
             f"prometheus connector is read-only: method {method!r} is not permitted (GET only)"
+        )
+    if "#" in logical_path:
+        # httpx drops a fragment before the request leaves, so
+        # ``/api/v1/..#x`` reaches the server as ``/api/v1/..`` -> ``/api/``.
+        raise PrometheusReadOnlyError(
+            f"prometheus connector rejects a '#' in the request path {logical_path!r}"
         )
     path_only = logical_path.split("?", 1)[0]
     if not path_only.startswith(_ALLOWED_PATH_PREFIX):
@@ -178,14 +212,23 @@ def _enforce_read_only(method: str, logical_path: str) -> None:
             f"prometheus connector is read-only: path {logical_path!r} is outside the "
             f"{_ALLOWED_PATH_PREFIX!r} allowlist"
         )
-    if any(path_only.startswith(blocked) for blocked in _BLOCKED_PATH_PREFIXES):
+    if has_dot_segment(path_only):
+        raise PrometheusReadOnlyError(
+            f"prometheus connector rejects path traversal in {logical_path!r}"
+        )
+    # The server decodes the path and collapses ``//`` before it routes it,
+    # so ``%61dmin``, ``/%2fadmin``, ``%5cadmin`` and ``admin;x`` are all
+    # ``admin`` there. The blocklist checks that cleaned path, and the bare
+    # ``/api/v1/admin`` too. ``has_dot_segment`` above already refused a
+    # path whose decoding never settles, so ``cleaned`` is not ``None``.
+    cleaned = cleaned_path(path_only) or path_only
+    if any(
+        cleaned == blocked.rstrip("/") or cleaned.startswith(blocked)
+        for blocked in _BLOCKED_PATH_PREFIXES
+    ):
         raise PrometheusReadOnlyError(
             f"prometheus connector is read-only: path {logical_path!r} is on the admin "
             f"blocklist (admin / TSDB-delete endpoints are unreachable by construction)"
-        )
-    if ".." in path_only.split("/"):
-        raise PrometheusReadOnlyError(
-            f"prometheus connector rejects path traversal in {logical_path!r}"
         )
 
 
@@ -368,10 +411,32 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
         and the per-target prefix is applied only afterwards. Delegates to
         the base :meth:`HttpConnector._request_json` (idempotent-GET retry
         + ``auth_headers``).
+
+        A query string in the path (``/api/v1/query?query=up``) is split
+        off and sent as params, because httpx drops it when params are
+        given. Caller params win over the same key in the path.
+
+        Every read sends ``partial_response=false`` unless the caller set
+        it. Thanos Query then answers an error when a store is down, not a
+        ``success`` that holds only part of the data. Prometheus and Mimir
+        ignore the parameter.
+
+        A 200 answer must be a Prometheus success envelope
+        (:func:`success_envelope`); a body that is not JSON, not an object,
+        or not ``"status": "success"`` raises :class:`PrometheusAnswerError`.
         """
         _enforce_read_only("GET", logical_path)
         wire_path = self._wire_path(target, logical_path)
-        return await self._get_json(target, wire_path, operator=operator, params=params)
+        path_part, merged = _split_query(wire_path)
+        merged.update(params or {})
+        merged.setdefault("partial_response", "false")
+        try:
+            payload = await self._get_json(target, path_part, operator=operator, params=merged)
+        except json.JSONDecodeError as exc:
+            raise PrometheusAnswerError(
+                "prometheus answered with a body that is not JSON; the answer is not used"
+            ) from exc
+        return success_envelope(payload)
 
     async def _ready(self, target: Target, operator: Operator) -> bool | None:
         """Best-effort ``GET /-/ready`` -- ``True``/``False`` or ``None`` on error.
@@ -448,6 +513,7 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
             VaultClientError,
             CredentialsReadError,
             PrometheusReadOnlyError,
+            PrometheusAnswerError,
         ) as exc:
             result = unreachable_fingerprint(
                 exc,
@@ -513,7 +579,8 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
 
         Returns ``ok=True`` when buildinfo is fetched. Any transport,
         status, auth, or gate failure maps to ``ok=False`` with the
-        exception class + message as ``reason`` -- the probe never raises
+        exception class and the failure reason (never the error text, which
+        can hold the URL or the server's answer) as ``reason`` -- the probe never raises
         (#986). Runs under the synthesised system operator; an
         unauthenticated target needs no credential.
         """
@@ -528,10 +595,11 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
             VaultClientError,
             CredentialsReadError,
             PrometheusReadOnlyError,
+            PrometheusAnswerError,
         ) as exc:
             return ProbeResult(
                 ok=False,
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=redact_fingerprint_error(exc, failure_reason(exc)),
                 latency_ms=(time.monotonic() - start) * 1000.0,
                 probed_at=probed_at,
             )
@@ -622,35 +690,8 @@ class PrometheusConnector(PrometheusReadOps, HttpConnector):
         op_id: str,
         params: dict[str, Any],
     ) -> OperationResult:
-        """Legacy shim -- delegates to the G0.6 dispatcher.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        Mirrors :meth:`HetznerRobotConnector.execute`. Post-G0.6 callers
-        (``/api/v1/operations/call``, MCP ``call_operation``) construct a
-        real :class:`Operator` and call
-        :func:`meho_backplane.operations.dispatch` directly -- they do not
-        reach this method. The connector's natural key is encoded as the
-        dispatcher's ``connector_id``: ``"prometheus-api-2.x"``.
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import Operator as _Operator
-        from meho_backplane.auth.operator import TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = _Operator(
-            sub="system:prometheus-api-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        connector_id = f"{self.impl_id}-{self.version}"
-        return await dispatch(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        return await dispatch_as_shim(self, target, op_id, params)

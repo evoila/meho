@@ -144,7 +144,7 @@ jobs:
           # rebuild signal).
           # Bumped from 1.25 → 1.26 because Go 1.25 gets no more
           # security fixes. Read the current version from `cli/go.mod`.
-          go-version: '1.26.11'
+          go-version: '1.26.12'
           # Same reason as ci.yml's go-lint-test lane: do not use an
           # older 1.26.x that the runner image has cached.
           check-latest: true
@@ -155,7 +155,7 @@ jobs:
           cache-dependency-path: cli/go.sum
 
       - name: Set up Node (Claude Desktop .mcpb bundle)
-        # Node provides `npx` for the pinned `@anthropic-ai/mcpb` CLI that
+        # Node provides `npm` for the pinned `@anthropic-ai/mcpb` CLI that
         # packs the Claude Desktop bundle (see the build/attach step after
         # GoReleaser). Same pin as dependency-license-check.yml so one
         # supply-chain audit covers both Node setups.
@@ -177,7 +177,7 @@ jobs:
         # (image, chart, CLI release). v4.x dropped pre-2.0 cosign
         # support; v3.x of cosign has keyless-by-default semantics —
         # no COSIGN_EXPERIMENTAL=1 needed.
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532  # v4.1.3
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab  # v4.1.4
 
       - name: Extract release notes from CHANGELOG.md
         # CHANGELOG.md is the human-curated narrative (Keep a Changelog

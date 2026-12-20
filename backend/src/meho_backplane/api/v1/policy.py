@@ -14,15 +14,10 @@ see ``docs/codebase/policy.md``. The work is in
 * ``POST /api/v1/policy/import`` -- makes a request that waits until an
   admin approves it in the web console (the ``policy.apply`` operation).
   Nothing changes yet. 202 with the request id; 200 "No change." when the file changes
-  nothing; 422 with the mistakes; 409 while the ``POLICY_CLASSIFICATION``
-  switch is off.
-* ``GET /api/v1/policy/export`` -- the stored policy as a file. 409 with
-  ``CUSTOM_POLICY`` on when the file would be too large to import again.
+  nothing; 422 with the mistakes.
+* ``GET /api/v1/policy/export`` -- the stored policy as a file. 409 when
+  the file would be too large to import again.
 * ``GET /api/v1/policy/history`` -- the imported files, newest first.
-* ``GET /api/v1/policy/carry-over/dry-run`` -- every saved "always wait"
-  and what changes for each one if MEHO reads it as ``destructive``
-  (:mod:`meho_backplane.policy.carry_over`). Writes only its audit row.
-  An agent login gets 403; every other caller gets the export's answer.
 * ``POST /api/v1/policy/explain`` -- why a call runs, waits or is denied,
   and who may approve it (:mod:`meho_backplane.policy.explain`). Runs
   nothing and writes nothing. Asking for yourself (``me``) needs the
@@ -54,18 +49,18 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole, is_human_principal
+from meho_backplane.auth.addon_routes import CLOSED_CODE, CLOSED_MESSAGE, is_paired_addon
+from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_approvals_access
-from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID, SWITCH_OFF_IMPORT
+from meho_backplane.auth.role_refusal import RoleRefusedError
+from meho_backplane.connectors.policy.apply import POLICY_APPLY_OP_ID
 from meho_backplane.connectors.policy.apply_card import diff_as_read
 from meho_backplane.db.engine import get_session
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations.approval_queue import ApprovalNotFoundError
 from meho_backplane.operations.dispatcher import dispatch
-from meho_backplane.policy.carry_over import CarryOverDryRun, carry_over_dry_run
 from meho_backplane.policy.document import MAX_POLICY_BYTES
 from meho_backplane.policy.explain import (
-    FILE_NEEDS_CLASSIFICATION,
     CallQuestion,
     explain_call,
     explain_request,
@@ -82,9 +77,7 @@ from meho_backplane.policy.service import (
     export_policy,
     list_history,
 )
-from meho_backplane.policy.store import InvalidStoredPolicyError, classification_enabled
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.settings import get_settings
+from meho_backplane.policy.store import InvalidStoredPolicyError
 
 __all__ = ["router"]
 
@@ -96,7 +89,7 @@ PolicyScope = Literal["tenant", "install"]
 
 
 def _is_policy_admin(operator: Operator) -> bool:
-    return operator.platform_admin or operator.tenant_role == TenantRole.TENANT_ADMIN
+    return operator.effective_tenant_role == TenantRole.TENANT_ADMIN
 
 
 def _require_policy_admin(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
@@ -216,19 +209,26 @@ def _plan_response(
 
 
 async def _plan(
-    session: AsyncSession, operator: Operator, scope: PolicyScope, content: bytes
+    session: AsyncSession,
+    operator: Operator,
+    scope: PolicyScope,
+    content: bytes,
+    *,
+    runs_at_once: bool = True,
 ) -> PolicyPlan:
     return await build_plan(
         session,
         scope=scope,
         tenant_id=operator.tenant_id,
         content=content,
-        custom_policy=custom_policy_on(get_settings()),
+        runs_at_once=runs_at_once,
     )
 
 
 def _bind_audit(op_id: str, op_class: str) -> None:
-    structlog.contextvars.bind_contextvars(audit_op_id=op_id, audit_op_class=op_class)
+    structlog.contextvars.bind_contextvars(
+        audit_op_id=op_id, audit_op_class=op_class, row_is_audit_query=False
+    )
 
 
 @router.post("/validate", response_model=PolicyValidateResponse, openapi_extra=_FILE_BODY)
@@ -241,7 +241,8 @@ async def validate(
     """Check the file: its shape, its categories and levels, and the floors. Writes nothing."""
     _bind_audit("policy.file.validate", "read")
     _check_scope(operator, scope)
-    plan = await _plan(session, operator, scope, await _read_file(request))
+    # The answer has no diff, so the run lists of the card are not worked out.
+    plan = await _plan(session, operator, scope, await _read_file(request), runs_at_once=False)
     return PolicyValidateResponse(
         ok=not plan.mistakes, scope=scope, mistakes=plan.mistakes, warnings=plan.warnings
     )
@@ -301,8 +302,6 @@ async def import_policy(
         return _plan_response(plan, preview=True, message=NO_CHANGE if plan.no_change else None)
 
     _bind_audit("policy.file.import", "write")
-    if not classification_enabled():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=SWITCH_OFF_IMPORT)
     plan = await _plan(session, operator, scope, content)
     if plan.mistakes:
         return JSONResponse(
@@ -338,7 +337,6 @@ async def export(
             session,
             scope=scope,
             tenant_id=operator.tenant_id,
-            custom_policy=custom_policy_on(get_settings()),
         )
     except PolicyExportError as exc:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
@@ -370,31 +368,6 @@ async def history(
         PolicyRevisionView.model_validate({**row, "diff": diff_as_read(row["diff"], whole=whole)})
         for row in rows
     ]
-
-
-@router.get("/carry-over/dry-run", response_model=CarryOverDryRun)
-async def carry_over(
-    operator: Annotated[Operator, _policy_admin],
-    session: Annotated[AsyncSession, Depends(get_session)],
-    scope: Annotated[PolicyScope, Query()] = "tenant",
-) -> CarryOverDryRun:
-    """Every saved "always wait" of *scope*, and what changes if MEHO reads it as ``destructive``.
-
-    An agent login gets 403, also one with the platform admin mark. Every
-    other caller gets the export's answer. Writes only its audit row and
-    reads no switch.
-    """
-    _bind_audit("policy.carry_over.dry_run", "read")
-    if operator.principal_kind is PrincipalKind.AGENT:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="An agent login cannot run the dry run.",
-        )
-    _check_scope(operator, scope)
-    try:
-        return await carry_over_dry_run(session, scope=scope, tenant_id=operator.tenant_id)
-    except InvalidStoredPolicyError as exc:
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(exc)) from exc
 
 
 # ---------------------------------------------------------------------------
@@ -466,9 +439,6 @@ def _asker(operator: Operator, body: PolicyExplainBody) -> Operator:
         )
     if body.principal != "person":
         raise _unprocessable("principal works only with groups.")
-    if operator.tenant_role == TenantRole.READ_ONLY:
-        # The same role the preview and the call need.
-        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="insufficient_role")
     if body.via is None:
         return operator
     if not is_human_principal(operator):
@@ -483,9 +453,8 @@ async def _file_document(
         return None
     _require_policy_admin(operator)
     _check_scope(operator, body.scope)
-    if not classification_enabled():
-        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=FILE_NEEDS_CLASSIFICATION)
-    plan = await _plan(session, operator, body.scope, body.file.encode("utf-8"))
+    # Explain needs only the mistakes and the document, not the run lists of the card.
+    plan = await _plan(session, operator, body.scope, body.file.encode("utf-8"), runs_at_once=False)
     # The plan only read; end that transaction before explain opens its own.
     await session.rollback()
     if plan.mistakes:
@@ -498,21 +467,24 @@ async def _file_document(
 
 @router.post("/explain", response_model=PolicyExplainResponse)
 async def explain(
+    request: Request,
     body: PolicyExplainBody,
     operator: Annotated[Operator, Depends(verify_jwt_and_bind)],
     session: Annotated[AsyncSession, Depends(get_session)],
 ) -> PolicyExplainResponse:
     """Why a call runs, waits or is denied, and who may approve it. Runs nothing.
 
-    The answer is today's answer (the policy gate, decide-only), the policy
-    evaluator's answer with every rule it matched (with ``CUSTOM_POLICY``
-    or ``POLICY_ENGINE_SHADOW`` on), the classification entries that match, and
-    the groups that may approve. No audit row for a call, no approval
-    request, no call to an outside system. A caller who is not a tenant
-    admin or a platform admin gets the answer without the policy's entries
-    (:func:`~meho_backplane.policy.explain.without_policy`).
+    The answer is today's answer (the policy gate, decide-only), the risk
+    level of the operation, and the roles that may approve. No
+    audit row for a call, no approval request, no call to an outside system.
+    A caller who is not a tenant admin or a platform admin gets the answer
+    without the policy's entries
+    (:func:`~meho_backplane.policy.explain.without_policy`). A paired
+    add-on asks only for itself (``me``).
     """
     _bind_audit("policy.explain", "read")
+    if is_paired_addon(request) and not body.me:
+        raise RoleRefusedError(CLOSED_CODE, CLOSED_MESSAGE)
     answer = await _explain(operator, body, session)
     return answer if _is_policy_admin(operator) else without_policy(answer)
 

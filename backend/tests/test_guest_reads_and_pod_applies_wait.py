@@ -42,7 +42,10 @@ from meho_backplane.connectors.kubernetes.ingested_paths import ingested_op_is_c
 from meho_backplane.connectors.kubernetes.op_classes import manifest_holds_credential
 from meho_backplane.connectors.kubernetes.ops_write_dangerous import ApplyRejectedError
 from meho_backplane.connectors.kubernetes.ops_write_preview import RUN_COMMANDS_KEY
-from meho_backplane.connectors.proxmox.op_classes import path_reads_guest_or_secret
+from meho_backplane.connectors.proxmox.op_classes import (
+    path_reads_guest_or_secret,
+    path_waits_for_a_person,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.op_classes import call_always_waits, is_credential_capable
@@ -58,6 +61,8 @@ from meho_backplane.operations.service_grants import credential_grant_reason
 from meho_backplane.operations.wait_when_set import raise_descriptor_for_params
 from meho_backplane.policy.store import connector_id_of
 from meho_backplane.settings import get_settings
+from tests._agent_grants import give_read_everything
+from tests._confirmed_facts import confirmed_facts
 from tests.test_credential_calls_always_wait import (
     _TENANT,
     _agent,
@@ -153,16 +158,34 @@ _SERVICE_ACCOUNT = _manifest("ServiceAccount")
         "nodes/pve1/qemu/100/./agent/file-read",
         "nodes//qemu/100/agent/file-read",
         "",
+        "nodes/pve1/scan/nfs",
+        "nodes/pve1/scan/cifs",
+        "nodes/pve1/scan/pbs",
+        "nodes/pve1/scan/iscsi",
+        "nodes/pve1/scan/nvmeof",
+        "nodes/pve1/scan/glusterfs",
+        "nodes/pve1/scan/future-remote",
+        "nodes/pve1/scan/lvm/extra",
+        "nodes/pve1/query-url-metadata",
+        "nodes/pve1/query-oci-repo-tags",
+        "cluster/acme/meta",
+        "cluster/acme/tos",
+        "NODES/pve1/SCAN/NFS",
+        "nodes/pve1/scan/nfs/",
+        "nodes/pve1/./query-url-metadata",
+        "nodes/pve1/../scan/nfs",
+        "cluster//acme/tos",
     ],
 )
 def test_a_read_inside_a_guest_or_of_a_secret_waits(path: str) -> None:
-    assert path_reads_guest_or_secret({"path": path}) is True
+    assert path_waits_for_a_person({"path": path}) is True
     assert call_always_waits("proxmox.api.get", {"path": path}) is True
 
 
 @pytest.mark.parametrize("path", [None, 42, ["nodes"]])
 def test_a_path_meho_cannot_read_waits(path: Any) -> None:
     assert path_reads_guest_or_secret({"path": path}) is True
+    assert path_waits_for_a_person({"path": path}) is True
 
 
 @pytest.mark.parametrize(
@@ -184,11 +207,17 @@ def test_a_path_meho_cannot_read_waits(path: Any) -> None:
         "nodes/pve1/tasks/UPID:pve1:0001:task:100:root@pam:/status",
         "access/domains",
         "cluster/acme/account",
+        "cluster/acme/directories",
+        "nodes/pve1/scan",
+        "nodes/pve1/scan/lvm",
+        "nodes/pve1/scan/lvmthin",
+        "nodes/pve1/scan/usb",
+        "nodes/pve1/scan/zfs",
         "storage",
     ],
 )
 def test_a_plain_read_runs_at_once(path: str) -> None:
-    assert path_reads_guest_or_secret({"path": path}) is False
+    assert path_waits_for_a_person({"path": path}) is False
     assert call_always_waits("proxmox.api.get", {"path": path}) is False
 
 
@@ -337,6 +366,10 @@ async def _verdict(
     )
     assert descriptor is not None, row.op_id
     raise_descriptor_for_params(descriptor, params)
+    # An agent needs a grant to ask at all. The "read everything" grant lets
+    # none of the calls that must wait run at once.
+    if operator.principal_kind is PrincipalKind.AGENT:
+        await give_read_everything(_TENANT, operator.sub)
     token = work_ref_var.set(_RUN)
     try:
         verdict, reason = await policy_gate(
@@ -377,8 +410,22 @@ def _row(rows: list[EndpointDescriptor], op_id: str) -> EndpointDescriptor:
         "nodes/pve1/qemu/100/agent/file-read",
         "nodes/pve1/qemu/100/agent/exec-status",
         "nodes/pve1/qemu/100/cloudinit/dump",
+        "nodes/pve1/scan/nfs",
+        "nodes/pve1/scan/glusterfs",
+        "nodes/pve1/query-url-metadata",
+        "nodes/pve1/query-oci-repo-tags",
+        "cluster/acme/meta",
     ],
-    ids=["file-read", "exec-status", "cloudinit-dump"],
+    ids=[
+        "file-read",
+        "exec-status",
+        "cloudinit-dump",
+        "scan-nfs",
+        "scan-glusterfs",
+        "url-metadata",
+        "oci-repo-tags",
+        "acme-meta",
+    ],
 )
 async def test_a_proxmox_read_inside_a_guest_waits_for_every_login(path: str) -> None:
     rows = await _register_all()
@@ -417,18 +464,25 @@ async def test_a_k8s_apply_of_every_kind_waits_for_every_login(
 
 
 def _ingested(op_id: str) -> EndpointDescriptor:
-    """An ingested row that asks for no approval, as a plain spec ingest makes it."""
+    """An ingested row that asks for no approval, as a plain spec ingest makes it.
+
+    A person confirmed its facts (a read for ``GET``, a change otherwise).
+    So a call of it waits only when the rule of this test makes it wait:
+    an unconfirmed row would wait on every call for another reason.
+    """
+    method = op_id.split(":", 1)[0]
     return EndpointDescriptor(
         product="kubeapi",
         version="1.30",
         impl_id="kubeapi-rest",
         op_id=op_id,
-        method=op_id.split(":", 1)[0],
+        method=method,
         source_kind="ingested",
         safety_level="safe",
         requires_approval=False,
         parameter_schema={},
         tenant_id=None,
+        **confirmed_facts(method),
     )
 
 
@@ -713,7 +767,7 @@ def test_a_sensor_of_a_read_inside_a_guest_is_refused() -> None:
         op_id="proxmox.api.get",
         params={"path": "nodes/pve1/qemu/100/agent/file-read"},
     )
-    descriptor = SimpleNamespace(safety_level="safe")
+    descriptor = SimpleNamespace(safety_level="safe", op_id="proxmox.api.get")
     with pytest.raises(SensorRequiresNoPersonError) as refused:
         _require_read(payload, descriptor)  # type: ignore[arg-type]
     assert refused.value.error_code == "sensor_requires_safe_operation"
@@ -727,7 +781,7 @@ async def test_a_sensor_of_a_read_inside_a_guest_reads_unknown_and_runs_nothing(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def _lookup(**_kwargs: Any) -> Any:
-        return SimpleNamespace(safety_level="safe")
+        return SimpleNamespace(safety_level="safe", op_id="proxmox.api.get")
 
     monkeypatch.setattr(sensor_runner, "lookup_descriptor", _lookup)
     guest = SimpleNamespace(

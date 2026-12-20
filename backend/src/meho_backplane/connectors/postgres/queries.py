@@ -26,8 +26,16 @@ from typing import Any
 
 import asyncpg
 
+from meho_backplane.connectors.postgres.query_guard import (
+    COMMAND_TEXT_SETTINGS,
+    CONNECTION_TEXT_SECRET_KEYWORDS,
+    SECRET_TEXT_SETTINGS,
+)
+from meho_backplane.redaction.secret_shapes import secret_shape
+
 __all__ = [
     "CURATED_SETTINGS",
+    "connection_text_mark",
     "fetch_activity",
     "fetch_databases",
     "fetch_fingerprint",
@@ -38,6 +46,60 @@ __all__ = [
     "fetch_tables",
     "run_select",
 ]
+
+_SETTING_VALUE_COLUMNS: tuple[str, ...] = ("setting", "boot_val", "reset_val")
+_PG_URI_PREFIXES: tuple[str, ...] = ("postgresql://", "postgres://")
+_STRICT_SETTING_CHARS: tuple[str, ...] = ("@", "%", "\\", "'", '"')
+
+
+def connection_text_mark(setting_name: str) -> str:
+    """Return the fixed redaction mark naming *setting_name*."""
+    return f"[REDACTED:postgres_setting:{setting_name}]"
+
+
+def _connection_text_needs_mark(value: str) -> bool:
+    """True when a connection-string setting value may hold a secret (strict fail-closed rule)."""
+    if not value:
+        return False
+    if any(ch in value for ch in _STRICT_SETTING_CHARS):
+        return True
+    lower = value.lower()
+    if any(keyword in lower for keyword in CONNECTION_TEXT_SECRET_KEYWORDS):
+        return True
+    for prefix in _PG_URI_PREFIXES:
+        idx = lower.find(prefix)
+        if idx != -1 and ":" in lower[idx + len(prefix) :]:
+            return True
+    return secret_shape(value) is not None
+
+
+def _hide_secret_setting_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Replace connection/command setting values whole with one fixed mark when needed.
+
+    Every non-empty value of a server command setting (``COMMAND_TEXT_SETTINGS``)
+    is hidden unconditionally because shell commands can pass secrets through
+    stdin pipes, environment variables, or command arguments. Connection-string
+    settings hide values matching secret keywords, URIs, strict characters, or
+    secret shapes.
+    """
+    raw_name = row.get("name")
+    if not isinstance(raw_name, str):
+        return row
+    name = raw_name.lower()
+    is_custom_setting = "." in name
+    if name not in SECRET_TEXT_SETTINGS and not is_custom_setting:
+        return row
+    always_hide = name in COMMAND_TEXT_SETTINGS or is_custom_setting
+    mark = connection_text_mark(name)
+    updated = dict(row)
+    for col in _SETTING_VALUE_COLUMNS:
+        val = updated.get(col)
+        if val is None or val == "":
+            continue
+        if always_hide or not isinstance(val, str) or _connection_text_needs_mark(val):
+            updated[col] = mark
+    return updated
+
 
 #: The curated runtime settings ``postgres.settings`` returns when the caller
 #: passes no explicit ``names`` filter — the parameters an operator reaches for
@@ -178,6 +240,9 @@ ORDER BY size_bytes DESC
 # carry literal credential values from an in-flight statement, and this
 # connector must never surface a secret. State + wait + timing columns give
 # the operator what they need to triage blocking / idle-in-transaction.
+# ``details_hidden`` is true for a session whose details the login may not
+# see: PostgreSQL then answers the query text ``<insufficient privilege>`` and
+# leaves state, wait and timing NULL. Only the boolean leaves the server.
 _ACTIVITY_SQL = """
 SELECT pid,
        datname AS database,
@@ -191,7 +256,8 @@ SELECT pid,
        backend_start,
        xact_start,
        query_start,
-       state_change
+       state_change,
+       COALESCE(query = '<insufficient privilege>', false) AS details_hidden
 FROM pg_catalog.pg_stat_activity
 ORDER BY backend_start NULLS LAST
 """
@@ -306,16 +372,31 @@ async def fetch_indexes(conn: asyncpg.Connection, schema: str | None) -> dict[st
 
 
 async def fetch_activity(conn: asyncpg.Connection) -> dict[str, Any]:
-    """Snapshot ``pg_stat_activity`` (sessions), without the query text."""
-    records = await conn.fetch(_ACTIVITY_SQL)
-    return {"sessions": _rows(records)}
+    """Snapshot ``pg_stat_activity`` (sessions), without the query text.
+
+    A login without ``pg_read_all_stats`` sees other roles' sessions with no
+    state, wait or timing. Counting those as "not idle" would hide a problem,
+    so ``hidden_sessions`` counts them and ``complete`` is false when any exist.
+    """
+    sessions = _rows(await conn.fetch(_ACTIVITY_SQL))
+    hidden = sum(1 for row in sessions if row.get("details_hidden") is True)
+    return {"sessions": sessions, "hidden_sessions": hidden, "complete": hidden == 0}
 
 
 async def fetch_settings(conn: asyncpg.Connection, names: list[str] | None) -> dict[str, Any]:
-    """Return curated (or caller-named) runtime settings from ``pg_settings``."""
-    wanted = list(names) if names else list(CURATED_SETTINGS)
-    records = await conn.fetch(_SETTINGS_SQL, wanted)
-    return {"settings": _rows(records)}
+    """Return curated (or caller-named) runtime settings from ``pg_settings``.
+
+    ``pg_settings`` leaves out a name it does not know and a setting the login
+    may not read. Each asked name with no row is listed in ``missing``, and
+    ``complete`` is false then, so a left-out setting is never read as absent.
+    """
+    wanted = list(dict.fromkeys(names)) if names else list(CURATED_SETTINGS)
+    settings = [
+        _hide_secret_setting_row(row) for row in _rows(await conn.fetch(_SETTINGS_SQL, wanted))
+    ]
+    found = {row.get("name") for row in settings}
+    missing = [name for name in wanted if name not in found]
+    return {"settings": settings, "missing": missing, "complete": not missing}
 
 
 async def run_select(conn: asyncpg.Connection, sql: str, max_rows: int) -> dict[str, Any]:
@@ -340,8 +421,13 @@ async def run_select(conn: asyncpg.Connection, sql: str, max_rows: int) -> dict[
 async def fetch_fingerprint(conn: asyncpg.Connection) -> dict[str, Any]:
     """Return the canonical fingerprint fields plus per-database sizes."""
     row = await conn.fetchrow(_FINGERPRINT_SQL)
+    if row is None:
+        # The statement has no FROM, so a working server always answers one
+        # row. No row means the answer is broken: never report a reachable
+        # server with no version.
+        raise ValueError("postgres fingerprint read returned no row")
     sizes = await conn.fetch(_DB_SIZES_SQL)
-    identity = {key: _jsonable(val) for key, val in row.items()} if row else {}
+    identity = {key: _jsonable(val) for key, val in row.items()}
     identity["database_sizes"] = _rows(sizes)
     return identity
 

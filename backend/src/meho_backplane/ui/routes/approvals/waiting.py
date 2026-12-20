@@ -6,8 +6,9 @@
 On the Pending tab the console lists the requests the signed-in person may
 approve ("waiting for you") before the rest, so on a phone the requests
 that need this person sit at the top. The check is
-:func:`~meho_backplane.operations.approval_rights.approve_right`, the same
-one the detail modal and the approve itself use. The order inside each
+:func:`~meho_backplane.operations.approval_rights.approve_right_on_list`:
+the check the detail modal and the approve itself use, and no approve for a
+request that cannot run any more (a policy import that is out of date). The order inside each
 group stays as the database returned it, so a change ticket's steps keep
 their oldest-first order. The route reads every pending request in
 batches and feeds each batch to a :class:`WaitingFirstPager` before it cuts
@@ -22,8 +23,8 @@ from collections.abc import Sequence
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import ApprovalRequest
-from meho_backplane.operations.approval_rights import approve_right
-from meho_backplane.policy.routing_floor import InstallFloor
+from meho_backplane.operations.approval_queue import ApprovePolicy
+from meho_backplane.operations.approval_rights import approve_right_on_list
 
 __all__ = ["WaitingFirstPager"]
 
@@ -36,9 +37,7 @@ class WaitingFirstPager:
     ``offset + size + 1`` rows of each group, which is all a page at
     *offset* can need. So memory stays small for a long queue, and a
     request waiting for this person is still on page one when hundreds of
-    newer requests are not. With *only_waiting* (the "For you" tab) the
-    other group stays empty, so the page holds only the requests waiting
-    for this person.
+    newer requests are not.
     """
 
     def __init__(
@@ -47,12 +46,10 @@ class WaitingFirstPager:
         *,
         offset: int,
         size: int,
-        only_waiting: bool = False,
-        floor: InstallFloor | None = None,
+        policy: ApprovePolicy,
     ) -> None:
         self._operator = operator
-        self._floor = floor
-        self._only_waiting = only_waiting
+        self._policy = policy
         self._offset = offset
         self._size = size
         self._keep = offset + size + 1
@@ -62,9 +59,7 @@ class WaitingFirstPager:
     def add(self, rows: Sequence[ApprovalRequest]) -> None:
         """Split one batch of *rows* into the two groups."""
         for row in rows:
-            waiting = approve_right(self._operator, row, floor=self._floor).may_approve
-            if not waiting and self._only_waiting:
-                continue
+            waiting = approve_right_on_list(self._operator, row, policy=self._policy).may_approve
             group = self._waiting if waiting else self._others
             if len(group) < self._keep:
                 group.append(row)

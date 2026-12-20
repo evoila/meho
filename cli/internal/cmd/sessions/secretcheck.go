@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"regexp"
+	"sort"
 	"strings"
 	"unicode/utf8"
 )
@@ -248,25 +249,102 @@ func (c *lineCheck) text(value string) string {
 	return cleaned
 }
 
-func (c *lineCheck) walk(node any) any {
+func isAValue(s string) bool {
+	return len(s) >= 6 && !notAValue.MatchString(s)
+}
+
+func holdsAValue(node any) bool {
+	switch v := node.(type) {
+	case string:
+		return isAValue(v)
+	case []any:
+		for _, item := range v {
+			if holdsAValue(item) {
+				return true
+			}
+		}
+		return false
+	case map[string]any:
+		for _, item := range v {
+			if holdsAValue(item) {
+				return true
+			}
+		}
+		return false
+	default:
+		return false
+	}
+}
+
+func hasSNMPWord(name string) bool {
+	split, _ := nameForms(name)
+	for _, token := range nameTokens(split) {
+		if strings.HasPrefix(token, "snmp") {
+			return true
+		}
+	}
+	return false
+}
+
+func isSNMPCommunityKey(node map[string]any, key string, inSNMP bool) bool {
+	if !strings.EqualFold(key, "community") {
+		return false
+	}
+	if inSNMP {
+		return true
+	}
+	for other := range node {
+		if hasSNMPWord(other) {
+			return true
+		}
+	}
+	return false
+}
+
+func isSecretNameValuePair(node map[string]any) bool {
+	if _, hasVal := node["value"]; !hasVal {
+		return false
+	}
+	name, ok := node["name"].(string)
+	if !ok {
+		return false
+	}
+	return isSecretParamName(name) || strings.EqualFold(name, "community")
+}
+
+func (c *lineCheck) walk(node any, inSNMP bool) any {
 	switch v := node.(type) {
 	case string:
 		return c.text(v)
 	case []any:
 		for i := range v {
-			v[i] = c.walk(v[i])
+			v[i] = c.walk(v[i], inSNMP)
 		}
 		return v
 	case map[string]any:
-		for key, value := range v {
-			checked := c.walk(value)
-			if s, ok := checked.(string); ok && isSecretKeyName(key) &&
-				len(s) >= 6 && !notAValue.MatchString(s) {
+		keys := make([]string, 0, len(v))
+		for key := range v {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		out := make(map[string]any, len(v))
+		secretPair := isSecretNameValuePair(v)
+		for _, key := range keys {
+			value := v[key]
+			checkedKey := c.text(key)
+			if _, exists := out[checkedKey]; exists {
 				c.unsure = true
 			}
-			v[key] = checked
+			checked := c.walk(value, inSNMP || hasSNMPWord(key))
+			secretName := isSecretKeyName(key) ||
+				isSNMPCommunityKey(v, key, inSNMP) ||
+				(secretPair && key == "value")
+			if secretName && holdsAValue(checked) {
+				c.unsure = true
+			}
+			out[checkedKey] = checked
 		}
-		return v
+		return out
 	default:
 		return node
 	}
@@ -314,7 +392,7 @@ func (c *lineCheck) checkLine(line string) (string, bool) {
 	ending := line[len(body):]
 	if parsed := jsonValue(body); parsed != nil {
 		before := c.redactions
-		checked := c.walk(parsed)
+		checked := c.walk(parsed, false)
 		if c.redactions == before {
 			return line, true
 		}

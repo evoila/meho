@@ -85,29 +85,30 @@ the reviewing operator sees the actual execution outcome.
 from __future__ import annotations
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from typing import Annotated, Any
 
 import structlog
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from fastapi import status as http_status
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 
+from meho_backplane.api.v1._approval_step_limit import CountedFirstRoute, limit_touch_link
 from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.approval_sign_in import (
     ApprovalAuth,
-    check_fresh_approval_sign_in,
+    approval_sign_in_auth,
     fresh_sign_in_required,
+    touch_required,
 )
-from meho_backplane.auth.approval_sign_in_flow import sign_in_level_in_force
 from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.auth.rbac import (
     HUMAN_ONLY_REST_REMEDIATION,
     ensure_human_principal,
+    require_approval_sign_in,
     require_approvals_access,
-    require_fresh_approval_sign_in,
 )
 from meho_backplane.auth.role_refusal import RoleRefusedError
 from meho_backplane.connectors.linux.script_preview import ScriptPageOutOfRangeError
@@ -115,11 +116,14 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations._preview import (
+    BLAST_RADIUS_KEY,
+    blast_radius_hidden_for_agent,
     proposed_effect_for_agent,
     without_internal_effect_keys,
     without_person_only_effect_keys,
     without_switched_object_field,
 )
+from meho_backplane.operations._principal_block_gate import UNAVAILABLE_ERROR_CODE
 from meho_backplane.operations.approval_context import (
     ReviewerContext,
     resolve_reviewer_context,
@@ -137,9 +141,12 @@ from meho_backplane.operations.approval_outcome_check import (
 from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown as outcome_unknown_of,
 )
+from meho_backplane.operations.approval_presence import start_touch, touch_link_page
 from meho_backplane.operations.approval_queue import (
     EXPIRED_REASON_MESSAGES,
     MAX_REASON_LENGTH,
+    TOUCH_RISK_LEVELS,
+    ApprovalAskerBlockedError,
     ApprovalExpiredReason,
     ApprovalGroupForbiddenError,
     ApprovalListOrder,
@@ -148,8 +155,8 @@ from meho_backplane.operations.approval_queue import (
     ApprovalRequestExpiredError,
     ApprovalResultState,
     ApprovalRoleFloorError,
-    ApprovalSignInReusedError,
     ApprovalSignInTooOldError,
+    ApprovalTouchRequiredError,
     DelegatedDecisionForbiddenError,
     DelegatedReasonInvalidError,
     Delegation,
@@ -161,13 +168,17 @@ from meho_backplane.operations.approval_queue import (
     SelfApprovalForbiddenError,
     UnauthorizedApprovalError,
     WithdrawForbiddenError,
+    _is_overdue_pending,
     approval_expired_reason,
     approval_result_state,
+    approval_risk_level,
     approve_request,
     get_decision_delegation,
     get_request,
     is_self_approval,
+    load_approve_policy,
     read_approval_result,
+    reader_refusal_rule,
     record_approval_step_event,
     reject_request,
     resume_dispatch_after_approval,
@@ -201,7 +212,6 @@ from meho_backplane.operations.people_behind import entries_of, people_behind_li
 from meho_backplane.operations.platform_admin_card import card_for_reader
 from meho_backplane.operations.role_floors import READER_CHANGE_CODE, reader_change_refusal
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_OUTCOME, envelope_is_uncertain
-from meho_backplane.policy.routing_floor import current_install_floor, load_install_floor
 from meho_backplane.settings import get_settings
 from meho_backplane.work_ref import (
     WORK_REF_FILTER_DESCRIPTION,
@@ -227,8 +237,14 @@ router = APIRouter(prefix="/api/v1/approvals", tags=["approvals"])
 _require_approvals_access = Depends(require_approvals_access)
 
 
-def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
-    """Refuse a machine login on a decision route; the answer names the fixed rule."""
+async def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -> Operator:
+    """Refuse a machine login on a decision route; the answer names the fixed rule.
+
+    The audit row of the refused attempt names that rule as ``approval_rule``.
+    An ``async def``, so the key reaches the audit row.
+    """
+    if not is_human_principal(operator):
+        structlog.contextvars.bind_contextvars(audit_approval_rule=NonHumanApprovalError.rule)
     ensure_human_principal(
         operator,
         remediation=f"{HUMAN_ONLY_REST_REMEDIATION} Rule: {NonHumanApprovalError.rule}.",
@@ -245,24 +261,57 @@ def _require_human_approver(operator: Operator = Depends(verify_jwt_and_bind)) -
 #: service principal's approval bridge can still list the queue.
 _require_human = Depends(_require_human_approver)
 
-#: Approve-only proof that a person is present (#3979, #5515): the token must
-#: come from a fresh approval sign-in, else ``401`` with the RFC 9470
-#: challenge. Reject keeps the human gate alone.
-_require_fresh_sign_in = Depends(require_fresh_approval_sign_in)
+
+async def _note_reader_rule(operator: Operator = Depends(verify_jwt_and_bind)) -> None:
+    """Name the approve rule on the audit row when a Reader tries to decide.
+
+    The route check refuses a Reader before the approve rule runs
+    (:func:`~meho_backplane.auth.rbac.require_approvals_access`). The audit
+    row of the attempt still names the rule that refuses a Reader, as
+    ``approval_rule``. An ``async def``, so the key reaches the audit row.
+    """
+    rule = reader_refusal_rule(operator)
+    if rule is not None:
+        structlog.contextvars.bind_contextvars(audit_approval_rule=rule)
+
+
+#: The dependencies of the three decision routes (approve, reject, decide).
+_DECISION_ROUTE_CHECKS = [_require_human, Depends(_note_reader_rule)]
+
+
+class _DecisionRoute(CountedFirstRoute):
+    """A decision route: these checks and the count of the call run before the body is read."""
+
+    checks_before_count = _DECISION_ROUTE_CHECKS
+
+
+def _decision_route[E: Callable[..., Any]](path: str, **route: Any) -> Callable[[E], E]:
+    """``@router.post`` for a decision route (:class:`_DecisionRoute`).
+
+    A person over ``APPROVAL_DECIDE_LIMIT`` gets 429 whatever the body holds.
+    """
+
+    def add(endpoint: E) -> E:
+        router.add_api_route(
+            path,
+            endpoint,
+            methods=["POST"],
+            dependencies=_DECISION_ROUTE_CHECKS,
+            route_class_override=_DecisionRoute,
+            **route,
+        )
+        return endpoint
+
+    return add
+
+
+#: Approve only: the token must be a person's token of the approval client,
+#: else ``401`` ``approval_sign_in_required`` with the RFC 9470 challenge.
+#: Nothing else about the sign-in is asked. Reject keeps the human gate alone.
+_require_approval_sign_in = Depends(require_approval_sign_in)
 
 #: Decision ``reason`` length bound, the same value the console form uses.
 _MAX_REASON_LENGTH = MAX_REASON_LENGTH
-
-
-def _per_action_sign_in_required(reason: str) -> HTTPException:
-    """The ``401`` for a ``destructive`` approve whose sign-in was already used (#5515).
-
-    Its ``max_age`` is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS``, not the
-    approval window: such an approve needs a sign-in of its own.
-    """
-    return fresh_sign_in_required(
-        reason=reason, max_age_seconds=get_settings().per_action_sign_in_max_age_seconds
-    )
 
 
 # ---------------------------------------------------------------------------
@@ -565,8 +614,8 @@ class ApprovalRequestView(BaseModel):
     #: Why the caller may or may not approve (#3329): ``ok``,
     #: ``own_change``, ``wrong_group``, ``role_too_low``, ``rights_change``,
     #: ``no_approval_access``, ``not_a_person``, ``not_pending`` or
-    #: ``not_routed`` (approver routing sends the request to other login
-    #: groups). With
+    #: ``policy_not_readable`` (a stored part of the policy cannot be read;
+    #: only a Platform Admin may approve). With
     #: ``may_approve`` true, ``own_change`` means a self-approval is
     #: allowed. ``None`` when ``may_approve`` is ``None``.
     may_approve_reason: str | None = None
@@ -811,7 +860,9 @@ def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, 
     so the ``env`` values of ``linux.script.run`` and the ``run_commands``
     of ``k8s.apply`` stay out. Every other card
     is the stored one, without the person-only keys for a caller that is not
-    a person (:func:`without_person_only_effect_keys`). No caller reads the
+    a person (:func:`without_person_only_effect_keys`), and without its
+    ``blast_radius`` block while that caller may not read it
+    (:func:`blast_radius_hidden_for_agent`). No caller reads the
     internal keys (:func:`without_internal_effect_keys`). The view of the op
     and the parts that only a platform admin reads shape the card for its
     reader in one step
@@ -823,12 +874,24 @@ def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, 
     return shown
 
 
+def _without_blast_radius(effect: dict[str, Any]) -> dict[str, Any]:
+    """*effect* without its ``blast_radius`` block, at the top and in the preview."""
+    shown = {key: value for key, value in effect.items() if key != BLAST_RADIUS_KEY}
+    preview = shown.get("preview")
+    if isinstance(preview, dict) and BLAST_RADIUS_KEY in preview:
+        shown["preview"] = {key: value for key, value in preview.items() if key != BLAST_RADIUS_KEY}
+    return shown
+
+
 def _effect_for_kind(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
     """The ``proposed_effect`` of *row* for the kind of login *operator* is."""
     if _reads_whole_card(operator):
         return without_internal_effect_keys(row.proposed_effect)
     if row.op_id not in _PERSON_ONLY_REST_CARD_OPS and not has_effect_sentence(row.op_id):
-        return without_person_only_effect_keys(row.proposed_effect)
+        stored = without_person_only_effect_keys(row.proposed_effect)
+        if blast_radius_hidden_for_agent(row.op_id):
+            return _without_blast_radius(stored)
+        return stored
     shown = proposed_effect_for_agent(
         row.op_id,
         row.proposed_effect,
@@ -918,6 +981,25 @@ def _delegated_reason_http_error(exc: DelegatedReasonInvalidError) -> HTTPExcept
     )
 
 
+def _asker_blocked_http_error(exc: ApprovalAskerBlockedError) -> HTTPException:
+    """Map the approve of a blocked asker's request to 409 ``principal_blocked``.
+
+    Nothing was stored: the request waits for a person's approve after the
+    block is lifted, or a reject. When the block list cannot be read, the
+    answer is 503 ``principal_block_check_unavailable``, the same as the
+    approve of a run approval: it does not say that the login is blocked.
+    """
+    if exc.unavailable:
+        return HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=UNAVAILABLE_ERROR_CODE,
+        )
+    return HTTPException(
+        status_code=http_status.HTTP_409_CONFLICT,
+        detail=f"principal_blocked: {exc}",
+    )
+
+
 def _approval_group_http_error(exc: ApprovalGroupForbiddenError) -> HTTPException:
     """Map another person's high-risk change, wrong group, to 403 (#3328).
 
@@ -966,7 +1048,7 @@ async def _resume_dispatch_after_approval(
     Thin REST-side wrapper over
     :func:`~meho_backplane.operations.approval_queue.resume_dispatch_after_approval`,
     the single execute-after-approve entry point shared with ``/decide``
-    and the MCP by-id approve tool (#1503). The ``/approve`` route passes
+    (#1503). The ``/approve`` route passes
     the caller-supplied *params* (already hash-verified); ``/decide``
     passes ``params=None`` and the service helper falls back to the
     params stored on the row at park time. Target re-hydration + the
@@ -1060,12 +1142,19 @@ async def _capture_operator_decision(
             status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="preview_binding_missing",
         ) from exc
-    except ApprovalSignInReusedError as exc:
-        raise _per_action_sign_in_required("fresh_sign_in_already_used") from exc
+    except ApprovalAskerBlockedError as exc:
+        raise _asker_blocked_http_error(exc) from exc
     except ApprovalSignInTooOldError as exc:
+        # The service asks a fresh sign-in only for the approve of the caller's
+        # own change of rights. Such a change is approved in the web console
+        # (403 here before this check), so this mapping is a safety net.
         raise fresh_sign_in_required(
             reason="fresh_sign_in_required", max_age_seconds=exc.max_age_seconds
         ) from exc
+    except ApprovalTouchRequiredError as exc:
+        # APPROVAL_PRESENCE_TOUCH=required (#6216): a dangerous or destructive
+        # approve needs a passkey touch, which only the web console makes.
+        raise touch_required(message=str(exc), touch_url=exc.touch_url) from exc
     except DelegatedReasonInvalidError as exc:
         raise _delegated_reason_http_error(exc) from exc
     except DelegatedDecisionForbiddenError as exc:
@@ -1077,9 +1166,35 @@ async def _capture_operator_decision(
 # Routes
 # ---------------------------------------------------------------------------
 
+#: The most requests one list call returns, and the page size when the caller
+#: sends no ``limit``, so a single call can never read a tenant's whole
+#: approval history into memory.
+LIST_MAX_LIMIT = 500
 
-@router.get("", response_model=list[ApprovalRequestView])
+#: Response header set to ``true`` when more requests match than this page
+#: holds; the caller reads the next page with ``offset``.
+MORE_RESULTS_HEADER = "X-Meho-More-Results"
+
+
+@router.get(
+    "",
+    response_model=list[ApprovalRequestView],
+    responses={
+        200: {
+            "headers": {
+                MORE_RESULTS_HEADER: {
+                    "description": (
+                        "'true' when more requests match than this page holds; "
+                        "read the next page with offset. Absent on the last page."
+                    ),
+                    "schema": {"type": "string"},
+                }
+            }
+        }
+    },
+)
 async def list_approvals(
+    response: Response,
     status: str = Query(
         default="pending",
         description=(
@@ -1102,8 +1217,11 @@ async def list_approvals(
     limit: int | None = Query(
         default=None,
         ge=1,
-        le=500,
-        description="Return at most this many requests (1..500). Omit for no limit.",
+        le=LIST_MAX_LIMIT,
+        description=(
+            "Return at most this many requests (1..500). Omitted means 500. "
+            "When more match, the X-Meho-More-Results header is 'true'."
+        ),
     ),
     offset: int = Query(
         default=0,
@@ -1142,27 +1260,33 @@ async def list_approvals(
     oldest-first (``created_at ASC``, ties broken on ``id``) so a chain of
     requests under one change ticket reads in the order it was sent
     (#3596). ``limit`` / ``offset`` page through the result; no ``limit``
-    returns every match. ``?outcome_unknown=true`` lists the approved
+    returns the first 500 matches (the cap), and the
+    ``X-Meho-More-Results: true`` header says more requests match than the
+    page holds. ``?outcome_unknown=true`` lists the approved
     requests whose outcome MEHO does not know (#5026), the same list the
     console, the CLI and MCP show; ``status`` is then ignored.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.list",
         audit_op_class="read",
+        row_is_audit_query=False,
     )
+    # No limit means the cap, never every match.
+    page_limit = LIST_MAX_LIMIT if limit is None else limit
     if outcome_unknown:
         async with get_sessionmaker()() as session:
             unknown_rows = await list_outcome_unknown(
                 session,
                 tenant_id=operator.tenant_id,
                 work_ref=work_ref,
-                limit=limit,
+                limit=page_limit + 1,
                 offset=offset,
                 order=order,
             )
-            floor = await load_install_floor(session)
+            policy = await load_approve_policy(operator.tenant_id, session)
+        unknown_rows = _cut_page(unknown_rows, page_limit, response)
         return [
-            _view(r, right=approve_right(operator, r, floor=floor), operator=operator)
+            _view(r, right=approve_right(operator, r, policy=policy), operator=operator)
             for r in unknown_rows
         ]
     # Validate status value against the closed enum; "all" means no filter.
@@ -1189,17 +1313,23 @@ async def list_approvals(
         if order == "oldest":
             stmt = stmt.order_by(ApprovalRequest.created_at.asc(), ApprovalRequest.id.asc())
         else:
-            stmt = stmt.order_by(ApprovalRequest.created_at.desc())
-        stmt = stmt.offset(offset)
-        if limit is not None:
-            stmt = stmt.limit(limit)
+            stmt = stmt.order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
+        # One row past the page tells whether more requests match.
+        stmt = stmt.offset(offset).limit(page_limit + 1)
         result = await session.execute(stmt)
-        rows = list(result.scalars().all())
-        floor = await load_install_floor(session)
+        rows = _cut_page(list(result.scalars().all()), page_limit, response)
+        policy = await load_approve_policy(operator.tenant_id, session)
 
     return [
-        _view(r, right=approve_right(operator, r, floor=floor), operator=operator) for r in rows
+        _view(r, right=approve_right(operator, r, policy=policy), operator=operator) for r in rows
     ]
+
+
+def _cut_page(rows: list[ApprovalRequest], limit: int, response: Response) -> list[ApprovalRequest]:
+    """Return the first *limit* rows; flag the answer when more matched."""
+    if len(rows) > limit:
+        response.headers[MORE_RESULTS_HEADER] = "true"
+    return rows[:limit]
 
 
 @router.get("/{request_id}", response_model=ApprovalRequestView)
@@ -1234,15 +1364,19 @@ async def get_approval_request(
         # resolver never raises, so a resolution miss just omits the block.
         reviewer_context = _reviewer_context_view(await resolve_reviewer_context(session, row))
         if not _reads_whole_card(operator):
-            shown = without_switched_object_field(row.op_id, reviewer_context.blast_radius)
+            shown = (
+                None
+                if blast_radius_hidden_for_agent(row.op_id)
+                else without_switched_object_field(row.op_id, reviewer_context.blast_radius)
+            )
             reviewer_context = reviewer_context.model_copy(update={"blast_radius": shown})
         delegation = await get_decision_delegation(session, row)
-        floor = await load_install_floor(session)
+        policy = await load_approve_policy(operator.tenant_id, session)
     return _view(
         row,
         reviewer_context,
         delegation,
-        approve_right(operator, row, floor=floor),
+        approve_right(operator, row, policy=policy),
         operator=operator,
     )
 
@@ -1330,6 +1464,7 @@ async def get_approval_result(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.result",
         audit_op_class="read",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     sessionmaker = get_sessionmaker()
@@ -1441,12 +1576,19 @@ async def _record_approval_decision(
             status_code=http_status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail="preview_binding_missing",
         ) from exc
-    except ApprovalSignInReusedError as exc:
-        raise _per_action_sign_in_required("fresh_sign_in_already_used") from exc
+    except ApprovalAskerBlockedError as exc:
+        raise _asker_blocked_http_error(exc) from exc
     except ApprovalSignInTooOldError as exc:
+        # The service asks a fresh sign-in only for the approve of the caller's
+        # own change of rights. Such a change is approved in the web console
+        # (403 here before this check), so this mapping is a safety net.
         raise fresh_sign_in_required(
             reason="fresh_sign_in_required", max_age_seconds=exc.max_age_seconds
         ) from exc
+    except ApprovalTouchRequiredError as exc:
+        # APPROVAL_PRESENCE_TOUCH=required (#6216): a dangerous or destructive
+        # approve needs a passkey touch, which only the web console makes.
+        raise touch_required(message=str(exc), touch_url=exc.touch_url) from exc
     except DelegatedReasonInvalidError as exc:
         raise _delegated_reason_http_error(exc) from exc
     except DelegatedDecisionForbiddenError as exc:
@@ -1454,17 +1596,13 @@ async def _record_approval_decision(
     return request
 
 
-@router.post(
-    "/{request_id}/approve",
-    response_model=ApproveResponseBody,
-    dependencies=[_require_human],
-)
+@_decision_route("/{request_id}/approve", response_model=ApproveResponseBody)
 async def approve_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
     body: ApproveRequestBody,
     http_request: Request,
     operator: Operator = _require_approvals_access,
-    approval_auth: ApprovalAuth = _require_fresh_sign_in,
+    approval_auth: ApprovalAuth = _require_approval_sign_in,
 ) -> ApproveResponseBody | JSONResponse:
     """Approve a pending request and re-dispatch the original operation.
 
@@ -1485,27 +1623,37 @@ async def approve_approval_request(
 
     * 200 — approved + re-dispatched successfully (sync).
     * 202 — approved; resume launched in the background (``async: true``).
-    * 401 — the token is not a fresh approval sign-in (#3979, #5515): it
-      does not come from the approval client (``azp``), or its
-      ``auth_time`` is missing or older than
-      ``FRESH_SIGN_IN_MAX_AGE_SECONDS``. For a ``destructive`` request the
-      limit is ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS`` instead, and the
-      sign-in must not have approved anything else. The answer carries
+    * 401 — ``approval_sign_in_required``: the token is not a person's
+      token of the approval client (``azp``). ``meho approvals approve``
+      opens the browser sign-in that gives such a token; a stored
+      ``meho login`` token, an MCP token, an API token or an agent token
+      never approves. Nothing else about the sign-in is asked: one sign-in
+      approves any number of requests, also ``destructive`` ones. The
+      answer carries
       ``WWW-Authenticate: Bearer error="insufficient_user_authentication"``
-      with ``max_age`` (RFC 9470). Approve in the web interface, or sign in
-      again. The request stays pending.
+      with ``max_age`` (RFC 9470). The request stays pending.
+    * 401 — ``touch_required`` (``APPROVAL_PRESENCE_TOUCH=required``,
+      #6216): the request is ``dangerous`` or ``destructive`` and needs a
+      passkey touch, which only the web console makes. The body's
+      ``detail.touch_url`` is the console page of the touch; the challenge
+      has ``acr_values`` of the touch level and ``max_age=0``. The request
+      stays pending.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
-      nor the ``approver`` capability, #3243), **or** the approver is the
-      requester and self-approval break-glass is disabled (G11.7-T1 #1401).
+      nor the ``approver`` capability, #3243), **or** the one approve rule
+      does not let the approver's role approve the request at its level.
     * 404 — request not found (or belongs to another tenant).
     * 409 — request is already decided.
     * 422 — params hash mismatch, a reason over 2000 characters, or a
       delegated reason (``Instructed-by:``) missing ``Instruction:`` /
       ``Refs:`` (#3692).
+    * 429 — the person sent too many decision calls in a short time
+      (``APPROVAL_DECIDE_LIMIT``). ``Retry-After`` says how many seconds
+      to wait. The body is not read, and the request stays pending.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.approve",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     request = await _record_approval_decision(
@@ -1562,11 +1710,7 @@ async def approve_approval_request(
     )
 
 
-@router.post(
-    "/{request_id}/reject",
-    response_model=RejectResponseBody,
-    dependencies=[_require_human],
-)
+@_decision_route("/{request_id}/reject", response_model=RejectResponseBody)
 async def reject_approval_request(
     request_id: Annotated[uuid.UUID, Path()],
     body: RejectRequestBody,
@@ -1579,14 +1723,25 @@ async def reject_approval_request(
     * 200 — rejected successfully.
     * 403 — caller lacks approvals-plane access (neither ``operator`` role
       nor the ``approver`` capability, #3243).
+    * 403 — the caller may not approve the request, so they may not reject
+      it: the reject asks every check of the approve. The detail starts
+      with the code of the check that refused and gives its reason:
+      ``approval_group_required`` or ``self_approval_forbidden`` (the one
+      approve rule, with the roles that may decide), ``role_floor_required``
+      (the role the operation needs) or ``rights_change_required`` (a
+      change of rights). The request stays pending.
     * 404 — request not found (or belongs to another tenant).
     * 409 — request is already decided.
     * 422 — a reason over 2000 characters, or a delegated reason
       (``Instructed-by:``) missing ``Instruction:`` / ``Refs:`` (#3692).
+    * 429 — the person sent too many decision calls in a short time
+      (``APPROVAL_DECIDE_LIMIT``). ``Retry-After`` says how many seconds
+      to wait. The body is not read, and the request stays pending.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.reject",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     sessionmaker = get_sessionmaker()
@@ -1610,10 +1765,19 @@ async def reject_approval_request(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="approval_request_not_found",
         ) from exc
+    except ApprovalGroupForbiddenError as exc:
+        raise _approval_group_http_error(exc) from exc
+    except ApprovalRoleFloorError as exc:
+        raise _approval_role_floor_http_error(exc) from exc
     except UnauthorizedApprovalError as exc:
         raise HTTPException(
             status_code=http_status.HTTP_403_FORBIDDEN,
             detail="insufficient_role",
+        ) from exc
+    except SelfApprovalForbiddenError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_403_FORBIDDEN,
+            detail=f"self_approval_forbidden: {exc}",
         ) from exc
     except ApprovalRequestAlreadyDecidedError as exc:
         raise HTTPException(
@@ -1659,6 +1823,7 @@ async def withdraw_approval_request(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.withdraw",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     sessionmaker = get_sessionmaker()
@@ -1724,6 +1889,7 @@ async def mark_approval_outcome_checked(
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.outcome_check",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     try:
@@ -1754,8 +1920,127 @@ async def mark_approval_outcome_checked(
         ) from exc
     return _view(
         request,
-        right=approve_right(operator, request, floor=await current_install_floor()),
+        right=approve_right(
+            operator, request, policy=await load_approve_policy(operator.tenant_id)
+        ),
         operator=operator,
+    )
+
+
+class TouchLinkView(BaseModel):
+    """Response for ``…/touch-link`` (#6217): where and how the person makes the passkey touch."""
+
+    model_config = ConfigDict(frozen=True)
+
+    touch_url: str = Field(
+        description=(
+            "The path of the console page of the touch, on the same server. "
+            "The person opens it in a browser with a console session."
+        ),
+    )
+    match_code: str = Field(
+        description="The 6 characters the console page shows next to the touch button.",
+    )
+    expires_in_seconds: int = Field(
+        description="How long the link can be used (APPROVAL_PRESENCE_TOUCH_VALID_SECONDS).",
+    )
+
+
+@router.post(
+    "/{request_id}/touch-link",
+    response_model=TouchLinkView,
+    dependencies=[_require_human],
+)
+async def make_approval_touch_link(
+    request_id: Annotated[uuid.UUID, Path()],
+    operator: Operator = _require_approvals_access,
+) -> TouchLinkView:
+    """The console link of the passkey touch of one request (#6217).
+
+    With ``APPROVAL_PRESENCE_TOUCH=required`` a ``dangerous`` or
+    ``destructive`` request is approved only with a passkey touch in the
+    web console (#6216). The command line calls this route and shows the
+    link, its match code and a QR code, so the person can make the touch on
+    any device, a phone for example. The touch link approves nothing: the
+    person opens it, checks that the match code is the same, and touches.
+
+    MEHO makes the touch challenge row here (channel ``cli_link``), so the
+    match code on the command line is the code the console page shows. No
+    passkey prompt starts until the person opens the link and clicks
+    "Touch to approve". Only that person can use the row, in this tenant,
+    until it ends.
+
+    HTTP status codes:
+
+    * 200 — the link, the match code and how long the link can be used.
+    * 403 — not a person (an agent or a service login), a role that may
+      not decide approvals, or the approve rule does not let this person
+      approve the request (``detail`` is ``may_not_approve``).
+    * 404 — request not found (or belongs to another tenant).
+    * 409 — ``touch_not_required`` when the setting is not ``required`` or
+      the request is ``safe`` or ``caution``: approve it as before. Or
+      ``approval_request_already_<status>`` when it no longer waits, or
+      ``approval_request_expired`` when its deadline has passed.
+    * 429 — the person made too many touch links and started touches in a
+      short time (``APPROVAL_TOUCH_START_LIMIT``, counted per person and
+      tenant). ``Retry-After`` says how many seconds to wait. No link is
+      made.
+    * 503 — MEHO could not count the link, so it made none.
+    """
+    structlog.contextvars.bind_contextvars(
+        audit_op_id="approval.touch_link",
+        audit_op_class="write",
+        row_is_audit_query=False,
+        audit_approval_request_id=str(request_id),
+    )
+    settings = get_settings()
+    async with get_sessionmaker()() as session:
+        try:
+            row = await get_request(session, tenant_id=operator.tenant_id, request_id=request_id)
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_404_NOT_FOUND, detail="approval_request_not_found"
+            ) from exc
+        if row.status != ApprovalRequestStatus.PENDING.value:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail=f"approval_request_already_{row.status}",
+            )
+        if _is_overdue_pending(row):
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT, detail="approval_request_expired"
+            )
+        if (
+            settings.approval_presence_touch != "required"
+            or approval_risk_level(row) not in TOUCH_RISK_LEVELS
+        ):
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT, detail="touch_not_required"
+            )
+        policy = await load_approve_policy(operator.tenant_id, session)
+        if not approve_right(operator, row, policy=policy).may_approve:
+            raise HTTPException(
+                status_code=http_status.HTTP_403_FORBIDDEN, detail="may_not_approve"
+            )
+        await limit_touch_link(operator)
+        try:
+            challenge = await start_touch(
+                session,
+                operator=operator,
+                request_ids=[request_id],
+                channel="cli_link",
+                session_kind="cli",
+            )
+        except ApprovalRequestAlreadyDecidedError as exc:
+            raise HTTPException(
+                status_code=http_status.HTTP_409_CONFLICT,
+                detail=f"approval_request_already_{exc.status}",
+            ) from exc
+        await session.commit()
+    return TouchLinkView(
+        touch_url=touch_link_page(request_id, challenge.id),
+        match_code=challenge.match_code,
+        expires_in_seconds=settings.approval_presence_touch_valid_seconds,
     )
 
 
@@ -1824,10 +2109,14 @@ async def rerun_approval_request(
     * 409 — the last run did not fail, another re-run is running, or
       something changed and a new approval is needed.
     * 422 — MEHO does not keep this request's params; send them again.
+    * 503 — a check of the re-run finds the block list unreadable
+      (``principal_block_check_unavailable``). The re-run does not start,
+      and the request stays failed, so it can run again later.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.rerun",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     try:
@@ -1855,7 +2144,7 @@ async def rerun_approval_request(
             detail=f"approval_rerun_needs_new_approval: {exc}",
         ) from exc
     except RerunRoleTooLowError as exc:
-        sentence = reader_change_refusal(operator.tenant_role, is_change=True)
+        sentence = reader_change_refusal(operator.effective_tenant_role, is_change=True)
         if sentence is not None:
             raise RoleRefusedError(READER_CHANGE_CODE, sentence) from exc
         raise HTTPException(
@@ -1993,9 +2282,9 @@ class DecideResponseBody(BaseModel):
 
     ``self_approved`` and ``approval_rule`` (#3329) are the same values the
     ``approval.decision`` audit row records: whether the person approved
-    their own change, and the rule that allowed the approval
-    (``sa_operator_self_approval``, ``break_glass_self_approval``,
-    ``sa_operator_or_admin`` or ``reviewer``). The command line prints a
+    their own change, and the rule of the one approve rule that allowed the
+    approval (for example ``approve:operator_up_to_dangerous`` or
+    ``approve:admin_all``). The command line prints a
     self-approval line from them. Both are ``None`` on a rejection.
 
     ``dispatch_execution_outcome`` (#5025) is ``uncertain`` when the run
@@ -2027,10 +2316,9 @@ class DecideResponseBody(BaseModel):
     approval_rule: str | None = None
 
 
-@router.post(
+@_decision_route(
     "/{request_id}/decide",
     response_model=DecideResponseBody,
-    dependencies=[_require_human],
     responses={
         http_status.HTTP_202_ACCEPTED: {
             "model": DecideAcceptedBody,
@@ -2066,20 +2354,29 @@ async def decide_approval_request(
     coexist: the already-decided 409 prevents a second *decision*, and the
     claim prevents a second *dispatch* of one decision.
 
-    An approval needs a fresh approval sign-in (#3979, #5515), the same
-    check as ``/approve``: otherwise the route answers 401 with
+    An approval needs a person's token of the approval client, the same
+    check as ``/approve``: otherwise the route answers 401
+    ``approval_sign_in_required`` with
     ``WWW-Authenticate: Bearer error="insufficient_user_authentication"``
     and ``max_age`` (RFC 9470), and the request stays pending. A rejection
-    needs no fresh sign-in.
+    needs no approval sign-in. With ``APPROVAL_PRESENCE_TOUCH=required`` an
+    approval of a ``dangerous`` or ``destructive`` request answers 401
+    ``touch_required`` with the console link of the passkey touch, as
+    ``/approve`` does (#6216).
 
     With ``async: true`` an approval answers at once (#5110): the decision
     is saved and audited as above, the operation starts in the background
     through the same resume path (same run claim, same audit), and the
     answer is HTTP 202 with the run id (:class:`DecideAcceptedBody`).
+
+    A person who sends too many decision calls in a short time gets 429
+    with ``Retry-After`` (``APPROVAL_DECIDE_LIMIT``). The body is not read,
+    and the request stays pending.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id="approval.decide",
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_approval_request_id=str(request_id),
     )
     decision = body.decision.strip().lower()
@@ -2089,17 +2386,10 @@ async def decide_approval_request(
             detail=f"decision must be 'approved' or 'rejected', got {body.decision!r}",
         )
 
-    # Approve needs a fresh approval sign-in (#3979, #5515); reject does not.
+    # Approve needs a person's token of the approval client; reject does not.
     approval_auth = None
     if decision == "approved":
-        settings = get_settings()
-        level = await sign_in_level_in_force(settings)
-        approval_auth = check_fresh_approval_sign_in(
-            operator,
-            settings,
-            level_in_force=level.in_force,
-            level_check_failed=level.check_failed,
-        )
+        approval_auth = approval_sign_in_auth(operator, get_settings())
     request = await _capture_operator_decision(
         request_id=request_id,
         decision=decision,

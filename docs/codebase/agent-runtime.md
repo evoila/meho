@@ -204,11 +204,12 @@ JSON-shaped (so it can grow without a migration):
     inventory load of an assessment operation find only a result stored
     under a list inside the reader's own. Any other result, for example
     one the person who started the run stored, is "not found".
-  - The fetch of an approved secret reveal
-    (`mcp/tools/_call_operation_reveal.py`) is refused with
+  - A read of the state of an approval request with `approval_request_id`
+    (`mcp/tools/_call_operation_status.py`), also of an approved secret
+    reveal, is refused with
     `connector_not_allowed` when the request's connector, or the connector
     of its stored target, is not in the list, or MEHO finds no target with
-    the stored id. One `approval.reveal` audit row, nothing runs. A hosted run
+    the stored id. One `approval.status` audit row, nothing runs. A hosted run
     does not offer this input today; the check holds wherever the list is
     bound.
   - `list_targets` shows only the targets whose connector is in the list
@@ -237,11 +238,9 @@ JSON-shaped (so it can grow without a migration):
   - The list does not limit Memory, knowledge or the broadcast
     (`search_memory`, `search_knowledge`, `read_context_resource`,
     `broadcast_recent`, `broadcast_watch`). These are shared on purpose.
-  - With `AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST=true`
-    (`Settings.agent_topology_off_with_connector_list`, off by default),
-    `query_topology` is not registered for a spec with a list (disabled
+  - `query_topology` is not registered for a spec with a list (disabled
     reason `outside_connector_list`): the topology links objects of every
-    connector. With the setting off, the spec gets it when it names it.
+    connector. A call under a bound list is refused too.
   This keeps the "connector-ops ∩ identity permissions" intersection honest
   without putting vendor identifiers in tool names (postulate 5). Per-op RBAC
   + tenant scoping + audit + sanitization still fire unchanged inside
@@ -414,6 +413,10 @@ tenant text, so they are **opt-in**: they register only when the spec's
   response size limits are the same code as on MCP. For the two search
   tools the hosted description is the MCP description plus one sentence:
   there is no `resources/read` here, use `read_context_resource`.
+  With `KB_WIKI_INTERLEAVE` or `KB_SEARCH_WORD_HINT` on, `search_knowledge`
+  is built for each run (`build_search_knowledge_meta_tool`), so its text
+  names the order of the hits and the `query` hint, as the full MCP text
+  does.
 - `read_context_resource(uri)` — hosted only (there is no MCP tool of this
   name; MCP clients use `resources/read`). Lives in `agent/hosted_context.py`.
   It accepts only these MCP resource templates (`READABLE_URI_TEMPLATES`):
@@ -545,7 +548,7 @@ hosted tool also needs its role floor, and the docs tools need the tenant's
 | `meho_broadcast_announce` | yes | Default, named `broadcast_announce`. |
 | `meho_broadcast_recent` | yes | Default, named `broadcast_recent`. |
 | `meho_broadcast_watch` | yes | Default, named `broadcast_watch`. |
-| `query_topology` | yes | Opt-in. Not for a spec with a `connectors` list when `AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST` is on. |
+| `query_topology` | yes | Opt-in. Not for a spec with a `connectors` list. |
 | `search_memory` | yes | Opt-in. |
 | `search_knowledge` | yes | Opt-in. |
 | `add_to_memory` | yes | Opt-in. Writes with the agent's limits: only a `tenant_admin` writes `tenant` scope, and a direct run narrows a `tenant_admin` caller to `operator`. |
@@ -744,14 +747,22 @@ persisted definition (T2 `AgentDefinitionService`), and the durable run row
   it: a direct run (and each child run under it) acts for the person who
   started it, so only that person reads them; other people in the tenant
   see the state and token usage. A scheduled or event run (and each child
-  run under it) acts as the agent's own login, so the whole tenant reads
-  it. For a child run, `poll` follows `parent_run_id` up to the first run
+  run under it) acts as the agent's own login. The people in the tenant
+  and that login itself read it. Another agent or service login, and
+  every hosted agent run that acts for a person (even one of the same
+  agent: its agent ID is not the same kind of ID as the login ID), see
+  only the state and token usage: the run can hold rights the reader
+  lacks. A run of another tenant is never visible. For a child run,
+  `poll` follows `parent_run_id` up to the first run
   to find which case applies. The REST poll, the MCP
   `meho_agents_run_status` tool and the console run page all use `poll`.
 - **`stream_events(operator, name, inputs)`** — drives the seam's
   `stream_events` inline (one connection = one run's lifetime), yielding
   `(run_id, AgentRunEvent)` and recording the terminal outcome on the run
-  row so a streamed run is still poll-able afterward.
+  row so a streamed run is still poll-able afterward. An error that ends the
+  loop and is not an event of the run (for example a runtime that fails at
+  the start of its stream) is stored as the run's error: the run ends as
+  failed, and the error goes on to the caller.
 
 ### Whose identity a direct run uses (#4237)
 
@@ -769,12 +780,23 @@ starts it, through `run_scheduled`). The two use identity like this:
 | Grants that limit each call | the person's **and** the agent's (stricter wins) | the agent's |
 | Role and flags of each tool call | the person's role, but at most `operator`; no `approver`, self-approval or `platform_admin` flag | the agent's (`operator`) |
 
-An agent login can also start a direct run, but only of its own definition:
-the one whose `identity_ref` is the agent's client id (the `azp` claim of its
-token). The check sits in the invoker's definition loader, so the run route,
-the event stream and the scheduled path all refuse the same case. REST
-answers 403 `agent_not_owned`, MCP a permission refusal with the same
-message. A person may start any definition of the tenant.
+A machine login (an agent, or a service account such as an agent client
+whose token has no `principal_kind` claim) can also start a direct run, but
+only of its own definition: the one whose `identity_ref` is the login's
+client id (the `azp` claim of its token). The check sits in the invoker's
+definition loader, so the run route, the event stream and the scheduled path
+all refuse the same case. REST answers 403 `agent_not_owned`, MCP a
+permission refusal with the same message. A person may start any definition
+of the tenant. `invoke_agent` uses the same owner rule for a child.
+
+Revoking an agent principal is its kill switch for hosted runs too. The
+definition loader refuses a definition whose agent login (`identity_ref`) is
+revoked in the tenant, also when a person starts the run, before a run row
+exists (`AgentRevokedError`, a kind of `AgentDisabledError`: REST 409
+`agent_disabled`, MCP the same message; the console shows that the agent
+login is revoked). `invoke_agent` does not resolve such a definition as a
+child. Each operation call checks the same switch at dispatch, for an agent
+token and for a service-account token of that client alike.
 
 A direct run works "on behalf of" the person: the person stays the subject
 and the agent is the actor (RFC 8693 `sub` + `act`). `run` and
@@ -794,6 +816,25 @@ agent never approves. A tenant-admin-only operation (for example
 started it. The run row, the budget check and `poll` / `cancel` still use the
 person's own `Operator`. A child run (`invoke_agent`) inherits the narrowed
 identity of its parent.
+
+The narrowed copy also has no `role_from_platform_admin`, and the run starts
+without the role note of the person's request
+(`auth/current_tenant.py::without_tenant_role_source`, used where
+`_launch_run` starts the loop task and around each step of the loop of
+`stream_events`). So the audit rows of the run's tool calls carry no
+`tenant_role_source: platform_admin`: the agent acts as `operator` at most,
+whatever role the person has. The audit row of the person's own request
+keeps the note.
+
+A streamed run runs in the caller's own context. Only inside a step of the
+run (getting the next event and saving it) is the agent bound as the actor
+and the note cleared. The close of the stream (the heartbeat stop and the
+final run state) binds the agent as the actor, but the caller's note stays
+bound there. At every event the caller gets, and after the stream, the
+caller has its own actor and its own note. So the audit row of the person's
+request names the person and keeps the note, also when the client goes away
+while an event is sent. The tool calls run inside a step, so their rows
+name the agent as the actor.
 
 The policy gate (`operations/_validate.py::policy_gate`) also reads the
 binding. It works out the agent's verdict from its `agent:<name>` grants
@@ -832,6 +873,18 @@ The `final` event also carries the run's usage (`usage` and
 `request_usages`, with the requests of child runs), outside `data`. The
 invoker passes it to `_finalize_run`, so a streamed run gets its cost and
 is charged to the person's spend cap like a run that is not streamed.
+
+A stream that stops before its `final` or `error` event (the client went
+away, so the server cancelled or closed the stream) ends the run
+`cancelled`, never `succeeded`. The run's error says the stream closed
+before the run ended, the calls it made are charged, and its session record
+ends `unfinished` with the outcome `cancelled`. The invoker closes
+the seam's stream in its own task; the seam then ends the loop as a cancel
+and yields no further event. The REST events route does the same for the
+invoker's stream: Starlette stops reading a stream when the client goes away
+while an event is sent, but does not close it, so the route's response
+(`_ClosingStreamingResponse`) closes it in the request's task. The run is
+ended before the request returns, not later by the garbage collector.
 
 ### Fronts
 
@@ -1059,7 +1112,16 @@ whichever it hits first:
   the parent's `RunUsage` accumulator is shared with the child. The shared
   `UsageLimits(request_limit=...)` is enforced against the running total, so a
   deep-but-narrow cascade and a shallow-but-wide one both trip the same budget.
-  The framework raises `UsageLimitExceeded`, surfaced as `AgentRunError`.
+  The child's own limit is capped at its parent's, so a child with a larger
+  `turn_budget` cannot spend past the parent's. The framework raises
+  `UsageLimitExceeded`, surfaced as `AgentRunError`. The child's tokens are in
+  the parent's total, so the parent run pays for them.
+
+A child loop runs in its own task, and its lease heartbeat cancels that task
+when the lease is lost (a person cancelled the child run, or the reaper took
+it). The child makes no more model or tool calls, its row keeps the
+`cancelled` (or reaped) state, and the parent model gets a `ModelRetry` that
+says the child was cancelled.
 
 An over-depth invocation (and an unresolvable agent name, and a failed child
 run) surfaces to the model as a `ModelRetry` — a structured, agent-reasonable
@@ -1137,8 +1199,8 @@ The agent runtime closes that gap with a wrapped `call_operation`. On
    original in-memory `params` (passed through `call_operation_with_approval`
    in `operations/meta_tools.py`). The dispatcher does not ask for the
    approval again, but it checks the agent's rights as for a new call made
-   now (`operations/approved_run_rights.py`): a `deny` grant, or no grant
-   with the switch `on`, refuses the run.
+   now (`operations/approved_run_rights.py`): a `deny` grant, or no
+   matching grant, refuses the run.
    If the waiting row is a composite sub-op (`resume_parent` set), the waiter
    runs the parent composite again with the approved sub-op cleared, through
    the same helper the operator surface uses. That re-run uses the target the
@@ -1282,7 +1344,19 @@ event-triggered runs, agents started by an agent, and the investigator.
 | `bedrock` | AWS Bedrock | `BEDROCK_DEFAULT_MODEL` |
 | `vcf-paif` | VCF Private AI Foundation | `VCF_PAIF_MODEL` |
 
-An unknown value stops the start. How a run gets its model:
+An unknown value stops the start.
+
+**Other features that follow the setting.** The two model steps of
+`ask_docs` (question expansion and answer writing) use the same setting,
+through `build_docs_answer_llm_client()` (`docs_search/answer_model.py`):
+
+| Feature | Follows `AGENT_MODEL_BACKEND` |
+|---|---|
+| Agent runs (all kinds above) | Yes |
+| `ask_docs` question expansion and answer writing | `anthropic` and `openai` only. `openai` needs `OPENAI_BASE_URL` and `OPENAI_API_KEY`, or `ask_docs` answers `model_unavailable` (`expand_failed` on the first step) with a sentence that names the setting. `bedrock` and `vcf-paif` stop `ask_docs` the same way; nothing falls back to Anthropic. |
+| Group summaries at connector ingest | No. They keep the Anthropic client (`build_anthropic_ingest_llm_client`). |
+
+How a run gets its model:
 
 1. **Risk level to tier.** A stored agent has a model tier: `fast`,
    `standard` or `deep`. `AgentInvoker._to_agent_definition` maps it

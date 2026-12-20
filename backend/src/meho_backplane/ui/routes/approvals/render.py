@@ -23,6 +23,10 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from meho_backplane.auth.caller_record import CALLER_KIND_KEY, caller_record_on
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest
+from meho_backplane.operations._errors.approval import (
+    PARAMS_UNAVAILABLE_REASON,
+    STEP_PARAMS_UNAVAILABLE_REASON,
+)
 from meho_backplane.operations._preview import stored_requester_record
 from meho_backplane.operations.approval_chain_blocks import (
     ChainBlock,
@@ -30,6 +34,7 @@ from meho_backplane.operations.approval_chain_blocks import (
     chain_block_message,
     pending_chain_blocks,
 )
+from meho_backplane.operations.approval_deciders import Deciders
 from meho_backplane.operations.approval_outcome import (
     AWAITING_APPROVAL,
     ResumeOutcome,
@@ -42,6 +47,7 @@ from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown,
     run_started_at,
 )
+from meho_backplane.operations.approval_parent_check import is_step
 from meho_backplane.operations.approval_queue import (
     EXPIRED_REASON_MESSAGES,
     ApprovalNotFoundError,
@@ -53,10 +59,10 @@ from meho_backplane.operations.approval_queue import (
     pending_chain_positions,
     result_state_of_envelope,
 )
+from meho_backplane.operations.approved_reveal import runs_when_called_again
 from meho_backplane.operations.grant_approval import is_rights_change, platform_admin_reason
 from meho_backplane.operations.people_behind import entries_of, people_behind_line
 from meho_backplane.operations.platform_admin_card import card_for_reader
-from meho_backplane.policy.routing import routing_enabled, who_can_approve
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME
 from meho_backplane.ui.references import (
     OperationRef,
@@ -64,6 +70,7 @@ from meho_backplane.ui.references import (
     subject_ref,
     work_ref_of,
 )
+from meho_backplane.ui.routes.approvals.raised_level import raised_line, read_recorded_reasons
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -153,11 +160,7 @@ RESUME_REFUSAL_MESSAGES: dict[str, str] = {
         "after the request was made. The operation did not run. The requester "
         "must ask again."
     ),
-    "approval_resume_params_unavailable": (
-        "The request was approved, but MEHO does not have the settings it needs "
-        "to run it. The operation did not run. The requester can run it again "
-        "and send the settings with it, or ask again."
-    ),
+    "approval_resume_params_unavailable": PARAMS_UNAVAILABLE_REASON,
     "preview_changed_since_approval": (
         "The preview of this request is not the one that was approved, so the "
         "approval does not cover the run. The operation did not run. The "
@@ -166,14 +169,25 @@ RESUME_REFUSAL_MESSAGES: dict[str, str] = {
 }
 
 
-def project_outcome(outcome: ResumeOutcome | None) -> dict[str, Any] | None:
+#: The message for the same refusals of a step of a multi-step operation, where
+#: earlier steps may have run. Codes not listed here use :data:`RESUME_REFUSAL_MESSAGES`.
+STEP_REFUSAL_MESSAGES: dict[str, str] = {
+    "approval_resume_params_unavailable": STEP_PARAMS_UNAVAILABLE_REASON,
+}
+
+
+def project_outcome(outcome: ResumeOutcome | None, *, step: bool = False) -> dict[str, Any] | None:
     """Project a run summary (#3543) into a template dict, with an audit link.
 
     ``refused_message`` is set for a run MEHO refused before it ran
     (:data:`RESUME_REFUSAL_MESSAGES`), and ``None`` for a run that happened.
+    *step* is true for a request of a step of a multi-step operation
+    (:data:`STEP_REFUSAL_MESSAGES`).
     """
     if outcome is None:
         return None
+    code = outcome.error_code or ""
+    refused = (STEP_REFUSAL_MESSAGES if step else {}).get(code) or RESUME_REFUSAL_MESSAGES.get(code)
     audit_id = str(outcome.audit_id) if outcome.audit_id else None
     waiting_id = str(outcome.waiting_request_id) if outcome.waiting_request_id else None
     return {
@@ -185,26 +199,32 @@ def project_outcome(outcome: ResumeOutcome | None) -> dict[str, Any] | None:
         "guidance": outcome.guidance,
         "execution_outcome": outcome.execution_outcome,
         "exit_code": outcome.exit_code,
-        "refused_message": RESUME_REFUSAL_MESSAGES.get(outcome.error_code or ""),
+        "refused_message": refused,
         "waiting_request_id": waiting_id,
         "waiting_request_href": f"/ui/approvals/{waiting_id}" if waiting_id else None,
     }
 
 
 def project_run_envelope(
-    envelope: dict[str, Any], *, parked_op_id: str, parked_op_class: str | None = None
+    envelope: dict[str, Any],
+    *,
+    parked_op_id: str,
+    parked_op_class: str | None = None,
+    step: bool = False,
 ) -> dict[str, Any]:
     """Project the result of an approved run into ``result_state`` + ``outcome`` (#3543).
 
     *envelope* is the run's result in its JSON form: the stored result of
-    the background run the console started (#5110).
+    the background run the console started (#5110). *step*: see
+    :func:`project_outcome`.
     """
     outcome = project_outcome(
         resume_outcome_from_envelope(
             with_approval_guidance(
                 envelope, parked_op_id=parked_op_id, parked_op_class=parked_op_class
             )
-        )
+        ),
+        step=step,
     )
     return {
         "result_state": console_result_state(result_state_of_envelope(envelope).value, outcome),
@@ -221,6 +241,7 @@ def project_request_to_view(
     *,
     chain_blocks: Sequence[ChainBlock] = (),
     reader: Operator | None = None,
+    deciders: Deciders | None = None,
 ) -> dict[str, Any]:
     """Project an :class:`ApprovalRequest` ORM row into a template dict.
 
@@ -254,6 +275,10 @@ def project_request_to_view(
     values of the answer. Approving runs nothing: the operation runs once,
     when the requester gets the values.
 
+    ``calls_again`` is ``True`` when the answer of the operation has a field
+    only the caller gets (:func:`runs_when_called_again`). Approving runs
+    nothing here too: the person who asked sends the call again.
+
     ``withdrawn_at`` / ``withdraw_reason``: when and why the sender
     withdrew the request. ``result_state`` and ``outcome``: whether
     an approved request ran and how it ended (``None`` before that).
@@ -271,9 +296,9 @@ def project_request_to_view(
     ``policy_rule`` and ``policy_version`` (#6044): see
     :func:`_project_policy_rule`. The approver keys: :func:`_project_rights`.
 
-    ``who_can_approve`` names the login groups that may approve the
-    request, when approver routing stored them
-    (:func:`~meho_backplane.policy.routing.who_can_approve`); else ``None``.
+    ``who_can_approve`` and ``rights_change_line`` say who may decide the
+    request, from *deciders*: see :func:`_project_rights`. Only the request
+    window passes *deciders*.
 
     ``target_id``, ``target_name`` and ``run_started_at`` (#5026): see
     :func:`_project_target_and_run_start`. ``outcome_unknown`` and
@@ -296,6 +321,7 @@ def project_request_to_view(
             row.op_id, row.proposed_effect, reader=reader, whole=True
         ),
         "reveal_secret": bool(row.reveal_secret),
+        "calls_again": runs_when_called_again(row),
         "status": row.status,
         "reviewed_by": row.reviewed_by,
         **_project_times(row),
@@ -304,7 +330,7 @@ def project_request_to_view(
         **_project_run(row),
         **_project_chain_keys(chain, chain_blocks),
         **_project_expiry(row),
-        **_project_rights(row),
+        **_project_rights(row, deciders),
         **_project_policy_rule(row),
         **_project_target_and_run_start(row, target_name),
         **_project_outcome_check(row),
@@ -316,8 +342,7 @@ def caller_line(row: ApprovalRequest, reader: Operator | None) -> str | None:
     """The line that names the kind of caller who asked, or ``None``.
 
     Read from ``proposed_effect["caller_kind"]``, stored when the call
-    started to wait with ``CUSTOM_POLICY`` on. ``None`` with the switch off
-    and for a request with no kind. "Your personal agent asked" only for
+    started to wait. ``None`` for a request with no kind. "Your personal agent asked" only for
     the person behind it (*reader*); another reader sees that person named.
     """
     if not caller_record_on():
@@ -334,6 +359,20 @@ def caller_line(row: ApprovalRequest, reader: Operator | None) -> str | None:
         "system": "MEHO itself asked.",
     }
     return lines.get(kind) if isinstance(kind, str) else None
+
+
+def asked_by_name(row: ApprovalRequest) -> str:
+    """Who asked, as one short name for the touch card.
+
+    The person's name; ``agent:<name>`` for an agent; the login id only
+    when MEHO has no name for it.
+    """
+    name = row.principal_name
+    if row.principal_kind == "agent":
+        if not name:
+            return _service_agent_name(row)
+        return name if name.startswith("agent:") else f"agent:{name}"
+    return name or row.principal_sub
 
 
 def _service_agent_name(row: ApprovalRequest) -> str:
@@ -362,18 +401,53 @@ def _project_expiry(row: ApprovalRequest) -> dict[str, Any]:
     }
 
 
-def _project_rights(row: ApprovalRequest) -> dict[str, Any]:
-    """Who may approve: a change of rights, why only a platform admin may, the routed groups.
+def _project_rights(row: ApprovalRequest, deciders: Deciders | None) -> dict[str, Any]:
+    """Who may approve: the texts of the request window.
 
-    ``platform_admin_reason`` is ``None`` unless the request is a change in
-    MEHO's own login realm that can give platform admin rights
-    (:func:`~meho_backplane.operations.grant_approval.platform_admin_reason`).
+    *deciders* is the one list of who may decide the request
+    (:func:`~meho_backplane.operations.approval_deciders.who_may_decide`),
+    the list ``meho policy explain`` shows. ``None`` where the surface does
+    not show it; every text below is then ``None``.
+
+    * ``who_can_approve``: the roles that may approve a waiting request,
+      for example "An Operator, an Admin or a Platform Admin.". When no
+      role may, "Nobody." and the refusal the approve gives every person.
+      ``None`` for a request that does not wait any more.
+    * ``rights_change_line``: for a change of rights, the lowest role that
+      may decide it. ``None`` when no role may: the window then names no
+      approver.
+    * ``platform_admin_reason``: ``None`` unless the request is a change in
+      MEHO's own login realm that can give platform admin rights
+      (:func:`~meho_backplane.operations.grant_approval.platform_admin_reason`),
+      and ``None`` when no role may decide the request.
+    * ``level_raised``: the line that says why the level of the call is
+      above the level of its operation, or ``None``. It is the reason the
+      policy decision recorded for the request, which :func:`operations_for`
+      read
+      (:func:`~meho_backplane.ui.routes.approvals.raised_level.raised_line`).
     """
+    rights_change = is_rights_change(row)
+    nobody = deciders is not None and deciders.lowest is None
+    who_can_approve = rights_change_line = None
+    if deciders is not None and row.status == "pending":
+        who_can_approve = (
+            f"Nobody. {deciders.refusal}"
+            if deciders.lowest is None
+            else f"{_capital(deciders.in_words)}."
+        )
+    if rights_change and deciders is not None and deciders.lowest_in_words is not None:
+        rights_change_line = f"{_capital(deciders.lowest_in_words)} approves it in the web console"
     return {
-        "rights_change": is_rights_change(row),
-        "platform_admin_reason": platform_admin_reason(row),
-        "who_can_approve": who_can_approve(row.approver_roles) if routing_enabled() else None,
+        "rights_change": rights_change,
+        "rights_change_line": rights_change_line,
+        "platform_admin_reason": None if nobody else platform_admin_reason(row),
+        "level_raised": raised_line(row),
+        "who_can_approve": who_can_approve,
     }
+
+
+def _capital(text: str) -> str:
+    return text[:1].upper() + text[1:]
 
 
 def _project_policy_rule(row: ApprovalRequest) -> dict[str, Any]:
@@ -381,8 +455,8 @@ def _project_policy_rule(row: ApprovalRequest) -> dict[str, Any]:
 
     ``policy_rule`` is the rule that matched the call when it was made
     (``{"source", "rule_id", "text", "decided"}``) and ``policy_version``
-    the policy file version. Both are ``None`` when the
-    ``POLICY_ENGINE_SHADOW`` switch was off at that time.
+    the policy file version. Both are ``None`` on a request stored
+    with no rule.
     """
     return {"policy_rule": row.policy_rule, "policy_version": row.policy_version}
 
@@ -458,7 +532,7 @@ def _project_times(row: ApprovalRequest) -> dict[str, str | None]:
 def _project_run(row: ApprovalRequest) -> dict[str, Any]:
     """``result_state`` (the console's, see :func:`console_result_state`) and ``outcome``."""
     result_state = approval_result_state(row)
-    outcome = project_outcome(resume_outcome(row))
+    outcome = project_outcome(resume_outcome(row), step=is_step(row))
     state = result_state.value if result_state is not None else None
     return {"result_state": console_result_state(state, outcome), "outcome": outcome}
 
@@ -476,10 +550,15 @@ async def operations_for(
     row says the catalogue has no description. One statement per render,
     keyed by ``(connector_id, op_id)`` -- the pair the resolver needs,
     because an op id is unique per connector and not globally.
+
+    For a row whose level was raised, it also reads why the policy decision
+    raised it, so the card can say it
+    (:func:`~meho_backplane.ui.routes.approvals.raised_level.read_recorded_reasons`).
     """
     if not rows:
         return {}
     async with sessionmaker() as db_session:
+        await read_recorded_reasons(db_session, tenant_id=tenant_id, rows=rows)
         return await resolve_operations(
             db_session,
             tenant_id=tenant_id,

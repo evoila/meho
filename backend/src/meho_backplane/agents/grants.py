@@ -111,7 +111,12 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, AgentPrincipal, PermissionVerdict
 from meho_backplane.policy.explain_asker import WHAT_IF_SUB, WHAT_IF_SUB_REFUSAL
 
-__all__ = ["AgentGrantService", "GrantRevokeNeedsPersonError", "GrantValidationError"]
+__all__ = [
+    "AgentGrantService",
+    "GrantRevokeNeedsPersonError",
+    "GrantValidationError",
+    "validate_target_scope",
+]
 
 _log = structlog.get_logger(__name__)
 
@@ -244,7 +249,7 @@ async def _resolve_principal_names(
     return dict(result.tuples().all())
 
 
-def _validate_target_scope(target_scope: str | None) -> None:
+def validate_target_scope(target_scope: str | None) -> None:
     """Raise :exc:`GrantValidationError` when *target_scope* is invalid.
 
     Valid values: ``None`` (= any target), ``"*"`` (explicit any-target),
@@ -287,8 +292,8 @@ def _refuse_credential_auto_execute(payload: AgentGrantCreate) -> None:
       it matches waiting;
     * a ``needs-approval`` or ``deny`` grant: it never runs a call at once;
     * a credential read that is marked in code as one that returns no
-      secret value: its calls run at once, and with ``AGENT_GRANT_REQUIRED``
-      on an agent needs a grant for them.
+      secret value: its calls run at once, and an agent needs a grant for
+      them.
     """
     from meho_backplane.operations.service_grants import credential_call_waits, credential_refusal
 
@@ -367,7 +372,7 @@ class AgentGrantService:
             raise GrantValidationError(WHAT_IF_SUB_REFUSAL)
         _validate_op_pattern(payload.op_pattern)
         _refuse_credential_auto_execute(payload)
-        _validate_target_scope(payload.target_scope)
+        validate_target_scope(payload.target_scope)
         _validate_expires_at(payload.expires_at)
 
         row = AgentPermission(

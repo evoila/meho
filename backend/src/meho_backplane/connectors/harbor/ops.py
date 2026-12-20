@@ -306,8 +306,8 @@ _HARBOR_ROBOT_DELETE_LLM_INSTRUCTIONS: dict[str, Any] = {
         "harbor.robot.create — Harbor's delete endpoint is keyed on the ID, "
         "not the robot name. GOVERNED DESTRUCTIVE TIER (#3288): "
         "safety_level=destructive + requires_approval=True — the deletion parks "
-        "for mandatory human approval (no agent path, no standing grant except "
-        "on an instance in sandbox mode, no self-approval even under "
+        "for mandatory human approval (no agent path, no standing grant, "
+        "no self-approval even under "
         "break-glass, a preview-hash binding, and a "
         "blast-radius statement naming the robot + its project association). "
         "This operation is irreversible: the account and its secret are "
@@ -837,6 +837,10 @@ _HARBOR_QUOTA_LIST_RESPONSE_SCHEMA: dict[str, Any] = {
                 },
             },
         },
+        "complete": {
+            "type": "boolean",
+            "description": "False when the page is full: more quotas may be on the next page.",
+        },
     },
     "additionalProperties": False,
 }
@@ -859,8 +863,9 @@ _HARBOR_QUOTA_LIST_LLM_INSTRUCTIONS: dict[str, Any] = {
     },
     "output_shape": (
         "{quotas: [{id, ref: {id, name, owner_name}, hard: {storage: <bytes>}, "
-        "used: {storage: <bytes>}}, ...]} ordered per sort. Storage is bytes; a "
-        "hard storage of -1 means unlimited; ref.name is the project. The "
+        "used: {storage: <bytes>}}, ...], complete} ordered per sort. complete "
+        "is false when the page is full: more quotas may be on the next page. "
+        "Storage is bytes; a hard storage of -1 means unlimited; ref.name is the project. The "
         "quotas list is reduced to a JSONFlux handle with a bounded inline "
         "sample plus a fetch_more envelope for a large fleet."
     ),

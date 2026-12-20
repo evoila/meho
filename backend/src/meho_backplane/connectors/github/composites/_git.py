@@ -56,6 +56,7 @@ from urllib.parse import quote
 
 import httpx
 
+from meho_backplane.connectors.github.answer import checked_flag, checked_object, checked_rows
 from meho_backplane.connectors.github.composites._graphql import (
     GitHubGraphQlError,
     github_graphql,
@@ -290,14 +291,21 @@ async def git_tree_view_composite(
     """Return the files and folders of a tree (``gh.composite.git_tree_view``).
 
     Raises :class:`ValueError` when the owner, repository or tree value is
-    not a safe path part (see :func:`check_name`).
+    not a safe path part (see :func:`check_name`), and
+    :class:`~meho_backplane.connectors.github.answer.GitHubAnswerError` when
+    GitHub's answer is not a tree object with a ``tree`` list and a true/false
+    ``truncated`` flag.
     """
     recursive = bool(params.get("recursive", False))
     tree = _checked(params["tree"], what="tree", allow_slash=True)
-    payload = await _repo(connector, target, operator, params).get(
-        _TREE_PATH, params={"recursive": "1"} if recursive else None, tree=tree
+    payload = checked_object(
+        await _repo(connector, target, operator, params).get(
+            _TREE_PATH, params={"recursive": "1"} if recursive else None, tree=tree
+        ),
+        "the tree",
     )
-    raw_entries = payload.get("tree")
+    raw_entries = checked_rows(payload.get("tree"), "the tree entries")
+    truncated = checked_flag(payload.get("truncated"), "the tree's truncated flag")
     entries = [
         {
             "path": entry.get("path"),
@@ -306,13 +314,12 @@ async def git_tree_view_composite(
             "sha": entry.get("sha"),
             "size": entry.get("size"),
         }
-        for entry in (raw_entries if isinstance(raw_entries, list) else [])
-        if isinstance(entry, dict)
+        for entry in raw_entries
     ]
     return {
         "sha": payload.get("sha"),
         "recursive": recursive,
-        "truncated": bool(payload.get("truncated", False)),
+        "truncated": truncated,
         "entry_count": len(entries),
         "entries": entries,
     }

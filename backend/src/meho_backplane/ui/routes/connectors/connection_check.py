@@ -48,6 +48,7 @@ from sqlalchemy import Select, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1.targets import (
+    PROBE_SETTINGS_CHANGED,
     FingerprintFailed,
     probe_and_store_fingerprint,
     update_target,
@@ -274,6 +275,8 @@ def _probe_http_failure(exc: HTTPException, target: TargetORM) -> str:
     detail = exc.detail
     if exc.status_code == 501:
         return f"No connector matches the product {target.product!r} of this target."
+    if exc.status_code == 409 and detail == PROBE_SETTINGS_CHANGED:
+        return "The target changed while MEHO probed it. Nothing was stored. Probe it again."
     if exc.status_code == 409:
         return (
             f"More than one connector matches the product {target.product!r}. Pick one on "
@@ -400,7 +403,7 @@ async def _check_product(session: AsyncSession, operator: Operator, target: Targ
         # as an error stores nothing here; the card shows its reason.
         with watch_secret_reads() as secret_read_failures:
             fp = await probe_and_store_fingerprint(
-                session, target, operator=operator, store_target_errors=False
+                session, target, operator=operator, asked_as=target.name, store_target_errors=False
             )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         return _secret_failure(secret_exc, operator)
@@ -510,7 +513,7 @@ async def safe_reads_without_input(operator: Operator, connector_id: str) -> lis
                 row.safety_level = policy.safety_level
                 row.requires_approval = policy.requires_approval
                 row.policy_always_wait = policy.always_wait
-                if asks_for_change(row, {}):
+                if await asks_for_change(operator.tenant_id, row, {}):
                     continue
                 if _empty_call_problems(row.op_id, row.parameter_schema, row.source_kind):
                     continue
@@ -538,7 +541,7 @@ _ERROR_TEXTS: Final[dict[str, str]] = {
     ),
     "no_connector": "No connector matches this target's product and version.",
     "unknown_op": "The connector does not know this read. Check that its operations are on.",
-    "awaiting_approval": "This read waits for a second person's approval, so it did not run.",
+    "awaiting_approval": "This read waits for approval, so it did not run.",
     "denied": "MEHO's policy refused this read.",
 }
 
@@ -580,7 +583,7 @@ async def _declared_read(operator: Operator, cls: type[Connector], connector_id:
         return None
     if getattr(row, "policy_always_wait", False):
         return None
-    if asks_for_change(row, {}):
+    if await asks_for_change(operator.tenant_id, row, {}):
         return None
     return op_id
 

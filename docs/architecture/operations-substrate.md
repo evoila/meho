@@ -22,7 +22,7 @@ Three connector kinds share the substrate:
 
 ### `endpoint_descriptor`
 
-One row per `(product, version, impl_id, op_id)` — covers every operation the dispatcher might route to, regardless of source kind. Source: [`db/models.py::EndpointDescriptor`](../../backend/src/meho_backplane/db/models.py).
+One row per `(product, version, impl_id, op_id)` — covers every operation the dispatcher might route to, regardless of source kind. Source: [`db/models/operations.py::EndpointDescriptor`](../../backend/src/meho_backplane/db/models/operations.py).
 
 | Column                | Type       | Notes                                                                                                                                |
 |-----------------------|------------|--------------------------------------------------------------------------------------------------------------------------------------|
@@ -59,7 +59,7 @@ One row per `(product, version, impl_id, op_id)` — covers every operation the 
 
 ### `operation_group`
 
-Named groupings within one connector implementation — `vmware-rest/9.0` → `vm-lifecycle` / `cluster` / `network`; `vault/1.x` → `kv` / `sys` / `auth`. Source: [`db/models.py::OperationGroup`](../../backend/src/meho_backplane/db/models.py).
+Named groupings within one connector implementation — `vmware-rest/9.0` → `vm-lifecycle` / `cluster` / `network`; `vault/1.x` → `kv` / `sys` / `auth`. Source: [`db/models/operations.py::OperationGroup`](../../backend/src/meho_backplane/db/models/operations.py).
 
 Each row carries an LLM-summarised `when_to_use` blurb that `list_operation_groups` returns verbatim so the agent picks the right group before calling `search_operations` against it.
 
@@ -244,6 +244,7 @@ The dispatcher never raises; it always returns an `OperationResult`. Every error
 | `invalid_params`        | `params` failed JSON Schema validation.                                               |
 | `unqualified_target_version` | The target's version does not fit the operation. Two checks give it, both before the params check and the policy gate, each with one audit row: an ingested op whose catalog checks the target (`enforces_catalog_target_compatibility`), and a composite op whose connector states `composite_supported_version_range` (see [Target version of a composite](#target-version-of-a-composite)). `extras` has `reason`, `target_product` and `target_version`. `preview_operation` gives the same answer without an audit row. |
 | `ingested_ops_not_accepted` | An ingested op whose target resolves to a connector class with `accepts_ingested_operations = False` (the default for a hand-written class). Refused before the call waits for approval and again when an approved call runs, with one `denied` audit row; `preview_operation` gives the same answer. See [spec-ingestion.md](../codebase/spec-ingestion.md), "Which connector class ingested operations run on". |
+| `imported_under_another_name` | An ingested op whose product and connector name are not one of the names its connector class registers, in the view of the target's tenant. The name check passes for every version label of the own name; the version label is checked by the class's version range, as before. Refused at the same places as `ingested_ops_not_accepted`, with one `denied` audit row; `preview_operation` gives the same answer. The message names the import name and the names the connector registers. See [spec-ingestion.md](../codebase/spec-ingestion.md), "Which connector class ingested operations run on". |
 | `target_connector_mismatch` | A typed or composite op whose handler is a method of a connector class, called on a target whose connector does not have that method (for example a linux op on an rke2 target). `dispatch` refuses it right after the target check, before the catalog guard, the params check, the policy gate and any wait for approval, with one `policy_decision` audit row. The message names the kind of the target and the kind of the op. `extras` has `target_product`, `operation_product`, `target_connector_id` and `operation_connector_id`. `preview_operation` gives the same answer in the same place, without an audit row. A module-level handler is never refused. The `still unbound` error of `dispatch_typed` stays only for a fault inside MEHO. #5948. |
 | `no_connector`          | Resolver couldn't pick a connector for the target. `extras.exception_message` carries the resolver's diagnostic text (G0.14-T1 #1142). |
 | `ambiguous_connector`   | Resolver matched two or more connectors and the tie-break ladder couldn't pick. `extras.exception_message` carries the candidate list + remediation step ("set `target.preferred_impl_id` to one of them"). G0.14-T1 (#1142). |
@@ -494,7 +495,7 @@ Per [CLAUDE.md](../../CLAUDE.md) postulate 5, the agent never sees per-op MCP to
 - `POST /api/v1/operations/result-query` (body: `ResultQueryBody`) — the REST twin of the MCP `result_query` tool; both wrap the shared `read_result_window` core so a REST consumer that received a reduced handle off `/call` can page it back (#3179)
 - `POST /api/v1/operations/preview` — `preview_operation`
 - `GET /api/v1/operations/governed-subops` — the governed sub-operations of multi-step operations
-- `GET /api/v1/operations/{descriptor_id}` — inspect a single descriptor (gated on `tenant_admin` because `llm_instructions` is the per-op agent prompt and reading it amounts to a prompt leak)
+- `GET /api/v1/operations/{descriptor_id}` — inspect a single descriptor (gated on `tenant_admin` because `llm_instructions` is the per-op agent prompt and reading it amounts to a prompt leak). It also shows the nine stored facts the policy model reads (`facts`) and, for an imported operation, who confirmed its group and when (`facts_confirmation`)
 
 The CLI `meho operation ...` verbs mirror the same surface. Wire identity across MCP + REST + CLI is the contract every CLI verb relies on.
 

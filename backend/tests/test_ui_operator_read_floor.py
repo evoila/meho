@@ -125,18 +125,17 @@ _READ_ONLY_PAGES: dict[str, tuple[str, str] | None] = {
     "/ui/": None,
     "/ui/account": None,
     "/ui/account/push/subscriptions": None,
+    # The caller's own approval passkeys in this tenant (same as push above).
+    "/ui/account/passkeys": None,
     "/ui/tenant": None,
-    "/ui/approvals": ("GET", "/api/v1/approvals"),
-    "/ui/approvals/badge": ("GET", "/api/v1/approvals"),
-    "/ui/approvals/list": ("GET", "/api/v1/approvals"),
-    "/ui/approvals/in-order": ("GET", "/api/v1/approvals"),
-    "/ui/approvals/{request_id}": ("GET", "/api/v1/approvals/{request_id}"),
-    # The script page checks the approvals access itself, like its REST twin.
-    "/ui/approvals/{request_id}/script": ("GET", "/api/v1/approvals/{request_id}/script"),
-    "/ui/approvals/{request_id}/run": ("GET", "/api/v1/approvals/{request_id}"),
-    "/ui/approvals/{request_id}/row": ("GET", "/api/v1/approvals/{request_id}"),
+    # Every console page loads the bell; it shows a Reader no count. The other
+    # approval pages refuse a Reader, as REST ``/api/v1/approvals`` does.
+    "/ui/approvals/badge": None,
     # The "the run has ended" notice: only runs the caller started (#5110).
     "/ui/runs/notices": None,
+    # The Run dialog asks for the state of a run; only the person who
+    # started it reads it, so a Reader polls its own read (any other id 404).
+    "/ui/operations/runs/{run_id}": None,
     "/ui/automation": ("GET", "/api/v1/automation"),
     "/ui/memory": ("GET", "/api/v1/memory"),
     "/ui/memory/create": ("GET", "/api/v1/memory"),
@@ -335,12 +334,7 @@ def test_read_only_pages_share_the_floor_of_their_rest_twin() -> None:
         assert TenantRole.TENANT_ADMIN not in floors, ui_path
 
 
-def test_read_only_session_is_refused_on_every_other_console_page(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # With the switch on, the pages that exist only behind it are there to walk.
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
-    get_settings.cache_clear()
+def test_read_only_session_is_refused_on_every_other_console_page() -> None:
     app = _build_app()
     walked = [
         ("GET", route)

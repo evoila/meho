@@ -76,6 +76,8 @@ NOT_CONNECTORS = frozenset({"adapters", "profiles"})
 CONTRACT_TESTS: tuple[str, ...] = (
     # The app starts and imports every connector folder.
     "tests/cross/test_app_starts.py",
+    # Every admin route rejects non-human callers.
+    "tests/cross/test_admin_routes_human_only.py",
     # Connector registry, old and new tables.
     "tests/cross/test_connectors_registry.py",
     "tests/cross/test_connectors_registry_v2.py",
@@ -90,6 +92,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_typed_connectors_metadata.py",
     "tests/cross/test_destructive_builder_conformance.py",
     "tests/cross/test_credential_write_preview_conformance.py",
+    "tests/cross/test_credential_ops_own_approval.py",
     "tests/cross/test_blast_radius_preview_marks.py",
     "tests/cross/test_operations_jsonflux_conformance.py",
     "tests/cross/test_broadcast_classifier_coverage.py",
@@ -113,9 +116,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     # Audit row calls anywhere in the package.
     "tests/cross/test_audit_event_class.py",
     "tests/cross/test_audit_wrapper_cutover.py",
-    # Sandbox mode rules for every file in the package.
-    "tests/cross/test_sandbox_mode_audit_mark.py",
-    "tests/cross/test_sandbox_mode_boot.py",
+    # The test mode mark of audit rows, for every file in the package.
+    "tests/cross/test_audit_test_mode_mark.py",
     # One class name that must exist only once in the package.
     "tests/cross/test_gateway_assignment_api.py",
     # ``sudo`` command lines in every connector folder.
@@ -128,6 +130,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_op_class_readers.py",
     # Direct requests that are not a read, read from every connector module.
     "tests/cross/test_connectors_direct_requests_named.py",
+    # Error texts that read a raw answer body, read from every connector module.
+    "tests/cross/test_connector_error_secret_hiding.py",
     # Every function in the package that writes an approval decision.
     "tests/cross/test_people_behind_doors_guard.py",
     # Every call in the package that asks the gateway for a run command.
@@ -140,8 +144,14 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_op_classes.py",
     # Every login that the package's own code builds, also in connector folders.
     "tests/cross/test_in_code_logins_have_a_kind.py",
-    # Direct reads of the policy switches, read from every module in the package.
-    "tests/cross/test_custom_policy_switch.py",
+    # Every place in the package that sets the platform admin fact on a login.
+    "tests/cross/test_platform_admin_fact_set_for_a_person_only.py",
+    # Names of removed install variables, read from every file in the package.
+    "tests/cross/test_removed_variables.py",
+    # Guard against re-introducing removed legacy policy modules anywhere in the package.
+    "tests/cross/test_no_dead_policy_module.py",
+    # The name of the removed agent grant setting, read from every file in the package.
+    "tests/cross/test_agent_grant_setting_is_gone.py",
     # Imports of the new policy model, read from every module in the package.
     "tests/cross/test_policy_approvals_part.py",
     # Calls of the level code, read from every module in the package.
@@ -162,6 +172,30 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_reveal_console_only_source.py",
     # Texts about ``reveal_secret``, read from every module in the package.
     "tests/cross/test_reveal_secret_texts.py",
+    # Topology populators, declarative rules and the fail-closed discovery guard.
+    "tests/cross/test_topology_populator_and_rule_guards.py",
+    # Places that let a call go ahead under an approval, read from every module in the package.
+    "tests/cross/test_go_ahead_under_an_approval.py",
+    # The approve rule and the policy part read from every module in the package.
+    "tests/cross/test_policy_part_not_readable.py",
+    # Every REST route of the app, called as a paired add-on.
+    "tests/cross/test_addon_routes_guard.py",
+    # Reads of the target table, read from every module in the package.
+    "tests/cross/test_target_lookups_use_the_caller_view.py",
+    # Test files that call the target resolver, read from every test file.
+    "tests/cross/test_target_view_test_default.py",
+    # Reads of the role group of a caller, read from every module in the package.
+    "tests/cross/test_role_checks_read_the_helper.py",
+    # Writers of audit rows and their audit query statement, read from every module in the package.
+    "tests/cross/test_audit_query_statement.py",
+    # Every route of the app declares its sign-in, rights and human-only checks.
+    "tests/cross/test_route_rights_declared.py",
+    # Plain fields and no-secret marks of every connector, against a reviewed list.
+    "tests/cross/test_redaction_exceptions_reviewed.py",
+    # Cache keys of every connector class name the tenant.
+    "tests/cross/test_connector_cache_keys_tenant_scoped.py",
+    # The db/models package: names, sibling imports and the one metadata.
+    "tests/cross/test_db_models_package.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

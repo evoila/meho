@@ -63,6 +63,7 @@ from meho_backplane.agents import (
     start_grant_expiry_sweeper,
     stop_grant_expiry_sweeper,
 )
+from meho_backplane.api.block_list_unreadable import block_list_unreadable_handler
 from meho_backplane.api.openapi_maturity import inject_maturity_extensions
 from meho_backplane.api.request_validation import request_validation_exception_handler
 from meho_backplane.api.v1.addon_capability import router as api_v1_addon_capability_router
@@ -74,7 +75,6 @@ from meho_backplane.api.v1.agent_principals import (
 )
 from meho_backplane.api.v1.agent_runs import router as api_v1_agent_runs_router
 from meho_backplane.api.v1.agents import router as api_v1_agents_router
-from meho_backplane.api.v1.approval_reveal import router as api_v1_approval_reveal_router
 from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
@@ -93,6 +93,9 @@ from meho_backplane.api.v1.checks_dashboard_files import (
 )
 from meho_backplane.api.v1.checks_dashboards import (
     router as api_v1_checks_dashboards_router,
+)
+from meho_backplane.api.v1.connector_detail import (
+    router as api_v1_connector_detail_router,
 )
 from meho_backplane.api.v1.connector_tenant_settings import (
     router as api_v1_connector_tenant_settings_router,
@@ -180,6 +183,7 @@ from meho_backplane.auth.jwt import (
     AUDIENCE_NOT_CONFIGURED_REMEDIATION,
     keycloak_readiness_probe,
 )
+from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
 from meho_backplane.auth.role_refusal import RoleRefusedError, role_refused_handler
 from meho_backplane.auth.vault import plain_login_mount, vault_readiness_probe
 from meho_backplane.broadcast import (
@@ -246,6 +250,7 @@ from meho_backplane.operations.approval_restart_recovery import recover_interrup
 from meho_backplane.operations.approval_stored_values import (
     hide_values_of_requests_that_cannot_run,
 )
+from meho_backplane.operations.approver_role_now import warn_if_role_is_not_read
 from meho_backplane.operations.ingest import (
     build_anthropic_ingest_llm_client,
     load_catalog,
@@ -255,6 +260,7 @@ from meho_backplane.operations.ingest import (
     validate_shipped_artifacts,
 )
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
+from meho_backplane.operations.old_policy_rows import convert_old_policy_rows
 from meho_backplane.operations.operation_run_reaper import (
     start_operation_run_reaper,
     stop_operation_run_reaper,
@@ -277,6 +283,7 @@ from meho_backplane.operations.stored_answer_retention import (
 )
 from meho_backplane.operations.stored_credential_values import clear_stored_credential_values
 from meho_backplane.operations.unpriced_model import warn_if_model_unpriced
+from meho_backplane.removed_variables import check_removed_variables
 from meho_backplane.request_body_limit import RequestBodyLimitMiddleware
 from meho_backplane.request_usage.retention import (
     start_request_usage_retention_sweeper,
@@ -287,7 +294,6 @@ from meho_backplane.retrieval.embedding_state import (
     check_embedding_model_at_start,
     embedding_model_probe,
 )
-from meho_backplane.sandbox_mode import assert_sandbox_mode_consistent
 from meho_backplane.scheduler import start_scheduler, stop_scheduler
 from meho_backplane.session_store.config import load_config as load_session_store_config
 from meho_backplane.session_store.retention import (
@@ -295,6 +301,7 @@ from meho_backplane.session_store.retention import (
     stop_session_store_cleanup,
 )
 from meho_backplane.settings import get_settings, parse_bool_env
+from meho_backplane.targets.caller_view import SYSTEM, bound_target_view
 from meho_backplane.topology import (
     start_topology_history_retention_sweeper,
     start_topology_refresh_scheduler,
@@ -490,6 +497,21 @@ async def _clear_stored_credential_values() -> None:
         )
 
 
+async def _catch_up_high_risk_marks() -> None:
+    """Store the high-risk mark a target did not get when it was saved.
+
+    Fail-open: a failure here is logged and the start goes on. Decisions
+    still count MEHO's own components as high risk by the settings read at
+    the call; the next start runs the step again.
+    """
+    from meho_backplane.targets.high_risk_catch_up import catch_up_high_risk_marks
+
+    try:
+        await catch_up_high_risk_marks()
+    except Exception as exc:
+        structlog.get_logger().error("high_risk_catch_up_failed", error_type=type(exc).__name__)
+
+
 async def _recover_interrupted_approvals() -> None:
     """Mark approved runs that a restart cut short as uncertain (#5025).
 
@@ -575,13 +597,10 @@ async def _run_lifespan_startup() -> None:
     # Eager engine construction (G2.3-T2 #258); validates ``DATABASE_URL``
     # at startup so first-request latency doesn't absorb the pool build.
     get_engine()
-    # Sandbox mode (#4622): check the two settings against the host name,
-    # then store or check the mode in the database, before MEHO serves a
-    # request or starts a background task. A wrong setting or a stored
-    # mode that differs from the setting refuses the start with a plain
-    # message. The first database step of the boot, so a mismatch is
-    # found before any other work writes to the database.
-    await assert_sandbox_mode_consistent(get_settings())
+    # Install variables MEHO no longer reads: one warning for each that is
+    # still set. Three of them stop the start while they are set to a true
+    # value, before MEHO serves a request or starts a background task.
+    check_removed_variables()
     # Test mode (YOLO_MODE): refuse an empty robot login, and with test mode
     # on write one audit row and one warning line. Nothing is stored.
     await start_yolo_mode(get_settings())
@@ -672,6 +691,9 @@ async def _run_lifespan_startup() -> None:
     # run, and the params hashes use a key made from DATABASE_URL. Warn,
     # but start.
     warn_if_params_hash_key_missing(get_settings().params_hash_key)
+    # Without the Keycloak admin client, MEHO does not read the role of the
+    # person who approved a run approval at the call. Warn, but start.
+    warn_if_role_is_not_read(get_settings())
     # G10.0-T5 (#866) — ensure ``ui/static/dist/`` exists so the
     # StaticFiles mount does not crash on a fresh clone where
     # ``tailwindcss --watch`` has not yet materialised the compiled
@@ -684,14 +706,18 @@ async def _run_lifespan_startup() -> None:
     await _preload_embedding_model()
     # Warn when the stored vectors come from another model than the set one.
     # The readiness check is added only then, and only with the switch
-    # EMBEDDING_MODEL_HEALTH_CHECK on, so by default the health answer (and
-    # so meho_status) stays as it was.
+    # EMBEDDING_MODEL_HEALTH_CHECK on (the default). With the same model, or
+    # with the switch off, the health answer (and so meho_status) has no
+    # such check.
     model_differs = await check_embedding_model_at_start()
     if model_differs and get_settings().embedding_model_health_check:
         register_probe("embedding_model", embedding_model_probe)
     # #5030: an approval covers one exact release. End every waiting
     # approval made under another release before MEHO serves a request.
     await _expire_approvals_from_older_release()
+    # An edit or delete grant of the old policy model that 0.49 stored after
+    # migration 0206 is converted here. A failure stops the start.
+    await convert_old_policy_rows()
     # A request that ended without a run, or an approved request of another
     # release, keeps no secret value and no encrypted handoff row.
     await _hide_values_of_requests_that_cannot_run()
@@ -701,6 +727,9 @@ async def _run_lifespan_startup() -> None:
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
     await _recover_interrupted_approvals()
+    # A target saved while MEHO could not read its settings gets its stored
+    # high-risk mark now.
+    await _catch_up_high_risk_marks()
     # The typed-op registration (G0.6-T-Refactor-Vault #390) does not run
     # here. The lifespan runs it after this function, around the start of
     # the background loops, so the operation rows commit only when the
@@ -941,10 +970,15 @@ async def _start_background_tasks_or_none() -> _BackgroundTasks:
     (#5019). A start that raises here rolls that transaction back, and
     this function makes sure no loop from the failed start keeps running
     against rows that were never committed.
+
+    Every loop starts with the view of MEHO's own work bound
+    (:data:`~meho_backplane.targets.caller_view.SYSTEM`): a task keeps the
+    view bound when it was made, so a target read in a loop has a view.
     """
     started: list[asyncio.Task[None]] = []
     try:
-        return _start_background_tasks(started)
+        with bound_target_view(SYSTEM):
+            return _start_background_tasks(started)
     except BaseException:
         for task in started:
             task.cancel()
@@ -1200,6 +1234,10 @@ app.add_exception_handler(Exception, web_server_error_handler)
 # Its own exception type, so it is matched before the two above and
 # keeps the wording this handler was added for.
 app.add_exception_handler(RoleRefusedError, role_refused_handler)
+# A route outside an operation call where the block list cannot be read (policy
+# explain, the test read of the target form) answers 503
+# ``principal_block_check_unavailable``, as the sign-in check does.
+app.add_exception_handler(PrincipalBlockUnavailableError, block_list_unreadable_handler)
 # A 422 for a bad request body that encodes even when the refused input
 # holds a lone surrogate (FastAPI's stock handler answers that with a 500).
 app.add_exception_handler(RequestValidationError, request_validation_exception_handler)
@@ -1357,6 +1395,9 @@ app.include_router(api_v1_policy_classification_router)
 app.include_router(api_v1_connector_classification_router)
 # #5029 -- each tenant turns built-in operations on or off for itself.
 app.include_router(api_v1_connector_tenant_settings_router)
+# One connector by id. After every other /api/v1/connectors router, so its
+# path parameter never takes a fixed path such as /operation-overrides.
+app.include_router(api_v1_connector_detail_router)
 # G4.1-T2 (#416) -- knowledge-base REST surface at /api/v1/kb*.
 # Five routes (GET / GET /{slug} / POST / DELETE /{slug} / POST /ingest)
 # that expose the T1 :class:`KbService` to operators + agents. Tenant-
@@ -1573,8 +1614,6 @@ app.include_router(api_v1_checks_dashboard_files_router)
 # (T5) so a ``broadcast_watch`` operator session learns of pending
 # requests without polling. Operator-level; tenant-scoped via the JWT.
 app.include_router(api_v1_approvals_router)
-# The person who asked fetches the value of an approved secret reveal once.
-app.include_router(api_v1_approval_reveal_router)
 # #3151 -- operator-managed standing scoped auto-approval grants for
 # service principals (the persistent form of an approve decision).
 app.include_router(api_v1_service_grants_router)
@@ -1855,10 +1894,11 @@ async def metrics() -> Response:
     the legacy ``text/plain; version=0.0.4`` format that every
     Prometheus scraper understands.
 
-    Guarded by :func:`~meho_backplane.metrics_access.verify_metrics_access`
-    (#3499): open by default, but when ``METRICS_AUTH_TOKEN`` is set the
-    caller must present a matching bearer token or the request is refused
-    401 before any registry content is rendered.
+    Guarded by :func:`~meho_backplane.metrics_access.verify_metrics_access`:
+    the caller must present the ``METRICS_AUTH_TOKEN`` bearer
+    token or the request is refused 401 before any registry content is
+    rendered. With no token set it is refused too, unless
+    ``METRICS_ALLOW_UNAUTHENTICATED`` is on.
     """
     body, content_type = render_metrics()
     return Response(content=body, media_type=content_type)

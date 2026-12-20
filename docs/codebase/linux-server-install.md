@@ -78,7 +78,7 @@ the line that names where to read the first-start list (see
 | `lib/prepare.sh` | Step 2: folders, `config.yaml`, join token, image archive, storage manifest, the Traefik redirect, and `meho-host` with the lib files it sources. |
 | `lib/cis.sh` | RKE2's CIS profile: the pod security file that `config.yaml` names, the host steps of step 3 (the `etcd` user and group with the record of the parts the install created, the kernel settings), and `cis_state`. `meho-host` sources it too. |
 | `lib/rke2.sh` | Step 3: RKE2's installer, the start, and the wait with one time limit. For the update: the restart, and the wait for the new run of `rke2-server`. |
-| `lib/update.sh` | The update: finding the install, reading `install.json`, the refused options, the version step, the backup question, the OS packages of the appliance, the result lines. |
+| `lib/update.sh` | The update: finding the install, reading `install.json`, the refused options, the version step, the connector packages, the backup question, the OS packages of the appliance, the result lines. |
 | `lib/targets.sh` | The rule of the target networks (`parse_target_networks`), for `--target-networks` and `meho-host target-networks`, and the last block of `values-place.yaml` (`render_target_values`); see [The target networks](#the-target-networks). `meho-host` sources it too. |
 | `lib/core.sh` | Steps 4 to 6: the versions of the download, the place values, the Helm call, the two one-time files, the `meho` command, the console CA file, the install record, the result lines (with where to read the first-start list). |
 | `values-single-node.yaml` | The Helm values for one node. The download ships it as `chart/values-single-node.yaml`. |
@@ -194,6 +194,13 @@ installs wrote the pod range there as `networkPolicy.postgresCIDR` and
 `vaultCIDR`; the update writes the file again from the answers in
 `install.json`, which removes them. The file holds no secret.
 
+The block `coreKeycloak` ends with `ingress.exposeAdmin`, `false` on a
+first install. It says whether the MEHO address routes the Keycloak admin
+console. The value comes from the key `keycloak_console` of `install.json`,
+which only `meho-host keycloak-console on` and `off` change
+([linux-server-meho-host.md](linux-server-meho-host.md#keycloak-console-on-and-keycloak-console-off)).
+So an update keeps an open console open and a closed console closed.
+
 The file also holds the outgoing rule of the MEHO pod, as
 `networkPolicy.extraEgress` (#6612, `render_egress_values`). The chart's
 NetworkPolicy lets the pod reach only the built-in parts and DNS. Without
@@ -201,13 +208,22 @@ this rule, MEHO on form 2 reaches none of the systems it manages and not
 the AI service. The rule lets the pod reach **every address outside the
 built-in Kubernetes, on every port**: an `ipBlock` of `0.0.0.0/0` with
 `except` for the pod range (`--cluster-cidr`), the service range
-(`--service-cidr`) and each IPv4 address of this machine as a `/32`
-(`machine_addresses`). So the pod reaches no other pod through this rule,
-and none of RKE2's own ports on this machine (the Kubernetes API, the
-kubelet, etcd). An address inside the two ranges, such as the one of
-RKE2's `flannel.1` interface, is closed by its range already and is left
-out. Kubernetes says an `ipBlock` should name addresses outside the
+(`--service-cidr`), the link-local range `169.254.0.0/16` and each IPv4
+address of this machine as a `/32` (`machine_addresses`). So the pod
+reaches no other pod through this rule, and none of RKE2's own ports on
+this machine (the Kubernetes API, the kubelet, etcd). The link-local range
+holds a cloud's metadata service (`169.254.169.254`), which hands out the
+login data of the machine. An address inside the two ranges, such as the
+one of RKE2's `flannel.1` interface, is closed by its range already and is
+left out. Kubernetes says an `ipBlock` should name addresses outside the
 cluster; the `except` list keeps the cluster out.
+
+The addresses are the ones of the moment install.sh runs. When DHCP gives
+the machine a new address later, that address is open to MEHO until
+install.sh runs again (an update, or the same version once more, writes
+the rule with the addresses of then). So install.sh warns when an address
+comes from DHCP (`dhcp_addresses`: `ip` marks it `dynamic`) and asks for a
+fixed address or a DHCP reservation.
 
 The pod reaches its own console address through a second rule, which the
 chart adds from `values-single-node.yaml`
@@ -230,7 +246,7 @@ The last block of the file, `config`, is for the target guard
 [The target networks](#the-target-networks)). It holds the target
 networks, when the install has a list: `config.targetSsrfAllowlist`,
 which the chart writes to `MEHO_TARGET_SSRF_ALLOWLIST` in the ConfigMap
-`meho-config`. Without a list there is no such line, and the chart's
+`meho-settings`. Without a list there is no such line, and the chart's
 default `""` keeps the target guard fully on. It always holds the pod
 range and the service range of the install:
 `config.targetSsrfProtectedRanges`, which the chart writes to
@@ -313,7 +329,9 @@ with Kubernetes tools.
   the rest of that folder.
 
 `write_install_record` writes `/etc/meho/install.json`: the MEHO, chart
-and RKE2 versions from `VERSION`, the date, and the options used. It holds
+and RKE2 versions from `VERSION`, the connector packages of an overlay
+image (`CONNECTOR_PACKAGES` in `VERSION`, empty for the public image), the
+date, and the options used. It holds
 no secret. A later run reads it to find the install and its answers (see
 [The update](#the-update)). The update reads the file with `awk`, one key
 per line, so the file keeps this layout. `join_address` is in the record
@@ -321,12 +339,18 @@ because the update writes RKE2's settings again from the stored answers,
 and `target_networks` because it writes the values file again.
 `meho-host target-networks` changes the line of `target_networks`, or adds
 it in front of `from_disk` in a record of an older `install.sh`.
+`keycloak_console` (`true` or `false`, a JSON boolean) is in the record for
+the same reason: it is the value of `coreKeycloak.ingress.exposeAdmin` in
+the values file. A first install writes `false`.
+`meho-host keycloak-console` changes the line, or adds it in front of
+`from_disk` in a record of an older `install.sh`.
 
 ```json
 {
   "meho_version": "0.36.0",
   "chart_version": "0.36.0",
   "rke2_version": "v1.37.1+rke2r1",
+  "connector_packages": "",
   "installed_at": "2026-10-23T12:00:00Z",
   "options": {
     "hostname": "meho.example.com",
@@ -337,6 +361,7 @@ it in front of `from_disk` in a record of an older `install.sh`.
     "service_cidr": "10.43.0.0/16",
     "join_address": "",
     "target_networks": "",
+    "keycloak_console": false,
     "from_disk": false
   }
 }
@@ -379,7 +404,8 @@ because RKE2's own files stay on the disk. Steps 4 to 6 run as above, and `insta
 `"from_disk": true`. The DNS check does not run, so `--public-address` is
 refused as wrong usage. The firewall is not touched (form-2 design,
 section 5). `--from-disk` does not look for an install, and it refuses
-`--confirm-backup` and `--os-packages` as wrong usage. It writes the
+`--confirm-backup`, `--confirm-connector-removal` and `--os-packages` as
+wrong usage. It writes the
 target networks it is given with `--target-networks`, and without the
 option an empty list: unlike the tenant id, it does not keep a list from
 an earlier `values-place.yaml`. The appliance's first start runs it once,
@@ -414,8 +440,8 @@ does not run and no record exists counts as new. When RKE2 runs but its API
 does not answer, the script stops and asks the admin to wait and try again.
 `--from-disk` does not look.
 
-`--confirm-backup` and `--os-packages` are only for an update. A first
-install with one of them stops.
+`--confirm-backup`, `--confirm-connector-removal` and `--os-packages` are
+only for an update. A first install with one of them stops.
 
 ### The answers
 
@@ -426,7 +452,9 @@ breaks the rule of its option stops the update: the file was changed by
 hand. A record of an older `install.sh` has no `join_address` and no
 `target_networks`; each then counts as empty. `target_networks` is checked
 with the rule of `lib/targets.sh` against the ranges of the record, so a
-list changed by hand to one the rule refuses stops the update too.
+list changed by hand to one the rule refuses stops the update too. A record
+without `keycloak_console` keeps the console closed. Any other value than
+`true` or `false` stops the update.
 
 The options of a first install stop an update with "An update keeps the
 install's answers", even with the same value: `--hostname`,
@@ -443,12 +471,12 @@ the install (`check_dns <name> <public address> 1`).
 
 | Step | What runs |
 | --- | --- |
-| 1. check the machine and the versions | the OS, processors, memory, disk, clock, the host name and its DNS record. Not the free ports, "no other Kubernetes", the ranges, nftables or the admin network: an installed MEHO fails them on purpose. With `--os-packages`, also the key and the format of the file. Then the version step (below). |
+| 1. check the machine and the versions | the OS, processors, memory, disk, clock, the host name and its DNS record. Not the free ports, "no other Kubernetes", the ranges, nftables or the admin network: an installed MEHO fails them on purpose. With `--os-packages`, also the key and the format of the file. Then the version step and the connector packages (below). |
 | 2. confirm a backup | `confirm_backup` (below) |
 | 3. install the OS packages of the appliance | only with `--os-packages` (below) |
 | 4. update RKE2 | RKE2's settings and the pod security file again from the stored answers, the MEHO image archive, the storage manifest and the Traefik setting again, RKE2's installer again (it replaces RKE2's own image archive), the CIS host steps again, then `systemctl restart --no-block rke2-server.service` and the wait |
 | 5. update the MEHO core | `values-place.yaml` again from the stored answers, then the same `helm upgrade --install` as the install |
-| 6. the commands, the record and the list | the new `meho` and `meho-host`, the console CA again, `install.json` with the new versions and the date of the update, then the result: what the update kept, the target networks line of the install (`print_target_networks_line`, with the list of the record; #6859), and the line that names where to read the first-start list |
+| 6. the commands, the record and the list | the new `meho` and `meho-host`, the console CA again, `install.json` with the new versions and the date of the update, on the appliance the `banner.sh` of the download and the console banner again (`systemctl start meho-banner.service`, so it shows the connector packages of the new record without a restart; a failure is only a warning), then the result: what the update kept, the removed connector packages when `--confirm-connector-removal` let the update remove some, the target networks line of the install (`print_target_networks_line`, with the list of the record; #6859), and the line that names where to read the first-start list |
 
 Without `--os-packages` the steps after step 2 move up by one, so the
 headers always count from 1 without a gap.
@@ -503,6 +531,57 @@ three numbers first, then a pre-release such as `-rc.1` is older than the
 release. A build of `main` is `0.1.<date>-<commit>`, so two builds of
 different days compare by the date.
 
+### The connector packages
+
+The update installs the MEHO image of the new download: `install_core`
+passes only the new download's chart values to Helm. So when the install
+runs an overlay image with evoila's connector packages and the new
+download has the public image, or an overlay image with fewer packages,
+the update removes packages. Their connectors then show `no-package`, and
+their operations are hidden until the package is installed again
+([connector-packages.md](connector-packages.md#when-a-package-is-removed)).
+
+`check_connector_removal` stops such an update before any change (#8160).
+It compares `connector_packages` of `install.json` with `CONNECTOR_PACKAGES`
+of the new download's `VERSION` file:
+
+- Only the package names count. A new version of the same package passes.
+  `removed_connector_packages` compares the names as Python does (PEP 503,
+  and `canonical_name` in `deploy/connector-overlay/overlay_check.py`):
+  in lower case, with each run of `-`, `_` and `.` as one `-`.
+- A package of the install that the download does not have stops the
+  update with one `[FAIL]` line. The line names the packages and the fix:
+  use the download that has them, or run again with
+  `--confirm-connector-removal`.
+- With `--confirm-connector-removal` the update goes on, and its result
+  has the line `Connector packages: removed <name> <version>, ...`. The new
+  record lists the packages of the new download, so the appliance's
+  console banner (`refresh_console_banner`) and the `connector-packages`
+  line of `meho-host check` show the new state.
+- The check reads the packages only from the line that
+  `render_install_record` writes, `  "connector_packages": "...",`
+  (`CONNECTOR_PACKAGES_LINE_RE` in `lib/update.sh`), and only when it is
+  the one line of the record that names `connector_packages`.
+- `install.sh` writes that line since MEHO 0.50.0
+  (`CONNECTOR_PACKAGES_SINCE`). So the `meho_version` of the record
+  decides whether a record without the key is one of an older
+  `install.sh`. Only such a record goes on without the check, with a
+  `[note]` line. The missing key alone does not decide it.
+- Every other record stops the update with one `[FAIL]` line, also with
+  the option. A JSON tool or a hand could have put the packages in a form
+  that `read_install_record` does not read, and the check would then see
+  no packages. Examples: a line break or another space around the colon,
+  a second line with the key, the key in `options`, a record of MEHO
+  0.50.0 or newer without the line, a value that does not have the form
+  of `CONNECTOR_PACKAGES_RE` (`lib/core.sh`), or a record that cannot be
+  read.
+- Only the key counts. The same word as the value of another key, for
+  example the admin user `connector_packages` (`USER_NAME_RE` accepts it),
+  comes right after a colon and does not count.
+
+A second run after a failed step reads the old record again, so it stops
+again without the option.
+
 ### The backup question
 
 `confirm_backup` asks "Did you take a VM snapshot or a backup of this
@@ -511,8 +590,8 @@ spaces around the word do not matter. Any other answer stops the update.
 Without a terminal on standard input (`[ -t 0 ]` is false) it stops and
 names `--confirm-backup`. With `--confirm-backup` it does not ask. Runs
 without a person, such as the release test (#4742), pass the option. The
-question comes after the checks and the version step, so a refused version
-never asks.
+question comes after the checks, the version step and the connector
+packages, so a refused version or a removed package never asks.
 
 ### The OS packages of the appliance (`--os-packages <file>`)
 
@@ -540,7 +619,10 @@ a folder, a link, a name with `..`, or a missing `InRelease`, `Packages` or
 
 **The key** is `/etc/apt/keyrings/meho-os-packages.gpg`, the place for keys
 of the system operator (`sources.list(5)`). The appliance build puts it
-there (#4814). The file may hold the current key and the next one; apt
+there (#4814), as the package `meho-os-packages-keyring`, and every
+OS-package file brings that package. So the upgrade below also replaces
+the key when a release brings a new one (`docs/RELEASING.md`, "Change
+the key"). The file may hold the current key and the next one; apt
 accepts a signature of any key in it. Without the file, `--os-packages`
 stops in step 1: the machine is not the appliance.
 
@@ -561,6 +643,7 @@ repository, needs no network, and the machine's own sources lists and
 package lists stay as they are:
 
 ```text
+-o Acquire::AllowInsecureRepositories=false (this setting of the machine cannot allow an unsigned repository)
 -o Dir::Etc::SourceList=<work>/os-packages.list
 -o Dir::Etc::SourceParts=<work>/sources.list.d      (an empty folder)
 -o Dir::State::Lists=<work>/lists
@@ -684,15 +767,15 @@ Where the list goes:
   `lib/targets.sh`), only with a list. The same block always holds
   `config.targetSsrfProtectedRanges`, the pod range and the service range
   of the install (#6869). The chart writes both to the ConfigMap
-  `meho-config`, which the `meho` pod reads with `envFrom`.
+  `meho-settings`, which the `meho` pod reads with `envFrom`.
 - The result line `Target networks:` of the install and of the update
   (#6859).
 
 `meho-host target-networks` writes the same two files, then patches the
-key in `meho-config` and restarts the `meho` Deployment, because a pod
+key in `meho-settings` and restarts the `meho` Deployment, because a pod
 reads its environment from a ConfigMap only when it starts
 ([linux-server-meho-host.md](linux-server-meho-host.md#target-networks)).
-Helm owns `meho-config`, and its next upgrade (an update) renders the same
+Helm owns `meho-settings`, and its next upgrade (an update) renders the same
 list from `install.json`, so the patched value stays. Helm 3 compares the
 old manifest, the live object and the new manifest when it upgrades; the
 new manifest holds the list.
@@ -1248,6 +1331,17 @@ one-time files and a volume keep their checksums, and no `nft`, firewall or
 Secret command runs. `tests/test_update_checks.py` covers the backup
 question on a pseudo-terminal and without one, the version step, and
 `version_order` against the examples of Semantic Versioning, section 11.
+`tests/test_update_connector_packages.py` covers the connector packages:
+the public download on a public install, the same packages, newer
+versions and more packages pass; the public download on an overlay
+install and a download with fewer packages stop before any change and
+before the backup question, and run with `--confirm-connector-removal`;
+a record of MEHO older than 0.50.0 without the key passes with a note;
+a record of 0.50.0 or newer without the line, the key in another layout
+(also across a line break), a second line with the key, the key in
+`options`, and a record that cannot be read stop; an admin user named
+`connector_packages` passes; and the name rule
+of `removed_connector_packages`.
 `tests/update_harness.py` gives them a fake machine with MEHO 0.36.0
 installed and the download of 0.37.0. `FakeMachine.mark_installed()` makes
 the fake RKE2 run and the fake Helm list the release.
@@ -1265,7 +1359,7 @@ with a list, with an empty list and without the key (#6859); and
 `helm template` with the
 two values files, which puts the list into `MEHO_TARGET_SSRF_ALLOWLIST`
 and the two ranges into `MEHO_TARGET_SSRF_PROTECTED_RANGES` of
-`meho-config`.
+`meho-settings`.
 
 `tests/test_os_packages.py` covers `--os-packages` with a stub `apt-get`:
 the sources list, the apt settings, the order (after the backup, before

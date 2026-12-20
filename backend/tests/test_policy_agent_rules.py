@@ -24,15 +24,12 @@ import structlog
 from meho_backplane.policy.agent_rules import (
     AGENTS_IN_INSTALL_FILE,
     AgentRule,
-    RuleOp,
     agent_rules_mistakes,
     agents_diff,
-    allowed_level,
     rule_for,
-    rule_lets_run,
     rules_above_limit,
+    rules_above_limits,
     rules_from_document,
-    runs_at_once_by_role,
 )
 from meho_backplane.policy.document import canonical_sha256, document_of, parse_policy_file
 from meho_backplane.settings import get_settings
@@ -75,17 +72,6 @@ def _rule(name: str = "r", **kwargs: Any) -> AgentRule:
     return AgentRule(name=name, **values)
 
 
-def _op(
-    op_id: str = "x.op",
-    level: str = "caution",
-    connector_id: str = "c-1",
-    *,
-    changes_rights: bool = False,
-    keeps_waiting: bool = False,
-) -> RuleOp:
-    return RuleOp(connector_id, op_id, level, changes_rights, keeps_waiting)
-
-
 # ---------------------------------------------------------------------------
 # The checks
 # ---------------------------------------------------------------------------
@@ -109,7 +95,7 @@ def test_the_install_file_never_holds_agents() -> None:
 def test_a_valid_rule_has_no_mistake_and_is_stored_with_only_the_keys_set() -> None:
     document = _document(
         "  - name: helper\n    caller: personal_agent\n    roles: [Admin, Operator]\n"
-        "    up_to: caution\n    connectors: [c-1]\n    rights_changes: allow\n"
+        "    up_to: caution\n    connectors: [c-1]\n"
     )
     assert _mistakes(_RULE) == []
     assert document["agents"] == [
@@ -119,10 +105,24 @@ def test_a_valid_rule_has_no_mistake_and_is_stored_with_only_the_keys_set() -> N
             "roles": ["Admin", "Operator"],
             "up_to": "caution",
             "connectors": ["c-1"],
-            "rights_changes": "allow",
         }
     ]
     assert _document(_RULE)["agents"][0].keys() == {"name", "caller", "roles", "up_to"}
+
+
+def test_rights_changes_allow_is_refused_on_import_but_readable_when_legacy_stored() -> None:
+    agents = (
+        "  - {name: legacy, caller: personal_agent, roles: [Admin], up_to: caution, "
+        "connectors: [c-1], rights_changes: allow}\n"
+    )
+    assert _mistakes(agents) == [
+        "`agents[0].rights_changes` is no longer allowed: an agent rule never lets an "
+        "agent run a change of rights without a person. Remove the key; risk levels "
+        "decide instead."
+    ]
+    (rule,) = rules_from_document(_document(agents))
+    assert rule.name == "legacy"
+    assert rule.rights_changes is False
 
 
 def test_a_person_has_no_rules() -> None:
@@ -174,14 +174,16 @@ def test_each_kind_of_agent_has_its_own_outer_limit() -> None:
         ),
         (
             "{name: r, caller: personal_agent, roles: [Admin], up_to: safe, rights_changes: allow}",
-            "`agents[0]`: `rights_changes` needs `connectors`: a rule without connectors "
-            "never allows changes of rights.",
+            "`agents[0].rights_changes` is no longer allowed: an agent rule never lets an "
+            "agent run a change of rights without a person. Remove the key; risk levels "
+            "decide instead.",
         ),
         (
             "{name: r, caller: personal_agent, roles: [Admin], up_to: safe, "
             "connectors: [c-1], rights_changes: yes-please}",
-            "`agents[0].rights_changes` is not a value it can have; use allow, or leave "
-            "the key out.",
+            "`agents[0].rights_changes` is no longer allowed: an agent rule never lets an "
+            "agent run a change of rights without a person. Remove the key; risk levels "
+            "decide instead.",
         ),
         (
             "{name: Not A Name, caller: personal_agent, roles: [Admin], up_to: safe}",
@@ -314,74 +316,37 @@ def test_between_equal_rules_the_stricter_one_wins() -> None:
     assert rule_for([rights, high], "Admin", "c-1") == rights
 
 
-@pytest.mark.parametrize(
-    ("role", "up_to", "limit", "expected"),
-    [
-        ("Admin", "dangerous", "dangerous", "dangerous"),
-        ("Operator", "dangerous", "dangerous", "caution"),
-        ("Reader", "dangerous", "dangerous", "safe"),
-        ("Admin", "dangerous", "caution", "caution"),
-        ("Admin", "safe", "dangerous", "safe"),
-    ],
-)
-def test_the_lowest_of_rule_limit_and_role_counts(
-    role: str, up_to: str, limit: str, expected: str
-) -> None:
-    rule = _rule(roles=frozenset({role}), up_to=up_to)
-    assert allowed_level(rule, role, limit) == expected
-
-
-def test_a_change_of_rights_runs_only_where_the_rule_names_its_connector() -> None:
-    plain = _rule("plain", connectors=frozenset({"c-1"}))
-    allowing = _rule("allowing", connectors=frozenset({"c-1"}), rights_changes=True)
-    op = _op(level="caution", changes_rights=True)
-    assert not rule_lets_run(plain, "Admin", "dangerous", op)
-    assert rule_lets_run(allowing, "Admin", "dangerous", op)
-    assert not rule_lets_run(
-        allowing, "Admin", "dangerous", _op(connector_id="c-2", changes_rights=True)
+def test_rule_for_matches_service_agent_and_platform_admin() -> None:
+    svc = _rule(
+        "svc", caller="service_agent", roles=frozenset({"Admin"}), connectors=frozenset({"c-1"})
     )
-    assert not rule_lets_run(allowing, "Admin", "dangerous", _op(keeps_waiting=True))
-    assert not rule_lets_run(allowing, "Admin", "dangerous", _op(level="destructive"))
+    personal = _rule(
+        "pers", caller="personal_agent", roles=frozenset({"Admin"}), connectors=frozenset({"c-1"})
+    )
+    assert rule_for([svc, personal], "Platform Admin", "c-1", caller="service_agent") == svc
+    assert rule_for([svc, personal], "Platform Admin", "c-1", caller="personal_agent") == personal
+    assert rule_for([svc], "Admin", "", caller="service_agent") is None
+    assert rule_for([svc], "Admin", "   ", caller="service_agent") is None
+    assert rule_for([svc], "UnknownRole", "c-1", caller="service_agent") is None
+    general = _rule("gen", caller="personal_agent", roles=frozenset({"Admin"}), up_to="caution")
+    assert rule_for([general], "Admin", "", caller="personal_agent") is None
 
 
-# ---------------------------------------------------------------------------
-# The per-role list
-# ---------------------------------------------------------------------------
-
-
-def test_the_list_names_for_each_role_the_operations_that_start_to_run_at_once() -> None:
-    rules = [_rule("all", roles=frozenset({"Reader", "Operator", "Admin"}), up_to="dangerous")]
-    ops = [
-        _op("x.read", "safe"),
-        _op("x.restart", "caution"),
-        _op("x.resize", "dangerous"),
-        _op("x.erase", "dangerous", keeps_waiting=True),
-        _op("x.erase-all", "destructive"),
+def test_rules_above_limits_checks_both_personal_and_service_agent() -> None:
+    doc = _document(
+        "  - {name: pers, caller: personal_agent, roles: [Admin], up_to: dangerous}\n"
+        "  - {name: svc, caller: service_agent, roles: [Admin], up_to: dangerous}\n"
+    )
+    sentences = rules_above_limits(
+        doc, {"personal_agent": "dangerous", "service_agent": "caution"}, place="tenant t:agents"
+    )
+    assert sentences == [
+        "`agents[1]` (`svc`) allows dangerous, above the new limit caution. The rule counts only "
+        "up to the new limit."
     ]
-    listed = runs_at_once_by_role(rules, limit="dangerous", ops=ops)
-    ids = {role: [item["op_id"] for item in items] for role, items in listed.items()}
-    assert ids == {"Reader": [], "Operator": ["x.restart"], "Admin": ["x.resize", "x.restart"]}
-    assert listed["Operator"] == [
-        {"connector_id": "c-1", "op_id": "x.restart", "risk": "caution", "rule": "tenant_rule:all"}
-    ]
-    admin_only = RuleOp("c-1", "x.register", "caution", False, False, lowest_role="Admin")
-    only = runs_at_once_by_role(rules, limit="dangerous", ops=[admin_only])
-    assert {role: len(items) for role, items in only.items()} == {
-        "Reader": 0,
-        "Operator": 0,
-        "Admin": 1,
-    }
-    capped = runs_at_once_by_role(rules, limit="safe", ops=ops)
-    assert capped == {"Reader": [], "Operator": [], "Admin": []}
-
-
-def test_the_plan_reads_the_role_floor_of_an_operation(monkeypatch: pytest.MonkeyPatch) -> None:
-    from meho_backplane.auth.operator import TenantRole
-    from meho_backplane.operations import role_floors
-    from meho_backplane.policy.agent_rules_plan import _lowest_role
-
-    monkeypatch.setitem(role_floors._FLOORS, "example.register", TenantRole.TENANT_ADMIN)
-    monkeypatch.setitem(role_floors._FLOORS, "example.restart", TenantRole.OPERATOR)
-    assert _lowest_role("example.register") == "Admin"
-    assert _lowest_role("example.restart") == "Operator"
-    assert _lowest_role("example.list") == "Reader"
+    corrupt = rules_above_limits(
+        {"agents": "bad"},
+        {"personal_agent": "safe", "service_agent": "safe"},
+        place="tenant t:agents",
+    )
+    assert corrupt == ["The stored rules at tenant t:agents are not valid, so no rule counts."]

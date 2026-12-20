@@ -23,6 +23,7 @@ scanner has nothing to flag.
 
 from __future__ import annotations
 
+import gzip
 import json
 import secrets
 import uuid
@@ -42,6 +43,8 @@ import meho_backplane.operations.result_query as result_query_core
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors._shared.gsm_creds import GcpSecretManagerReadError
 from meho_backplane.connectors._shared.vault_creds import VaultCredentialsReadError
+from meho_backplane.connectors.adapters import http as http_adapter
+from meho_backplane.connectors.adapters.http import ResponseTooLargeError
 from meho_backplane.connectors.proxmox import ProxmoxConnector
 from meho_backplane.connectors.proxmox.ops import (
     PROXMOX_READ_OPS,
@@ -68,7 +71,9 @@ from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations.dispatcher import set_default_reducer
 from meho_backplane.operations.reducer import PassThroughReducer
 from meho_backplane.redaction.flight_recorder import SECRET_FAMILY_OMITTED_MARKER
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
+from tests._agent_grants import give_read_everything
 from tests.conftest import MehoLogs
 
 # --- Fake, obviously-non-real credential values ---------------------------
@@ -268,6 +273,85 @@ async def test_ticket_auth_mints_cookie_and_writes_carry_csrf() -> None:
 
 
 @pytest.mark.asyncio
+async def test_ticket_login_refuses_an_answer_over_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An over-cap login answer raises, and no ticket is kept from it."""
+    monkeypatch.setattr(http_adapter, "_MAX_RESPONSE_BYTES", 128)
+    connector = ProxmoxConnector(credentials_loader=_ticket_loader)
+    target = _fake_target()
+    padding = "x" * 512
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        mock.post("/api2/json/access/ticket").respond(
+            200,
+            json={
+                "data": {"ticket": _TICKET_VALUE, "CSRFPreventionToken": _CSRF_TOKEN},
+                "p": padding,
+            },
+        )
+        try:
+            with pytest.raises(ResponseTooLargeError):
+                await connector.auth_headers(target, _OPERATOR)
+            assert connector._ticket_cache == {}
+        finally:
+            await connector.aclose()
+
+
+@pytest.mark.asyncio
+async def test_ticket_login_refuses_stacked_content_codings() -> None:
+    connector = ProxmoxConnector(credentials_loader=_ticket_loader)
+    body = gzip.compress(gzip.compress(b'{"data": {}}'))
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        mock.post("/api2/json/access/ticket").respond(
+            200, content=body, headers={"content-encoding": "gzip, gzip"}
+        )
+        try:
+            with pytest.raises(ResponseTooLargeError, match="content codings"):
+                await connector.auth_headers(_fake_target(), _OPERATOR)
+        finally:
+            await connector.aclose()
+
+
+@pytest.mark.asyncio
+async def test_write_refuses_a_gzip_answer_that_decodes_over_the_cap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A small gzip write answer that expands past the cap raises, not a partial body."""
+    monkeypatch.setattr(http_adapter, "_MAX_RESPONSE_BYTES", 1024)
+    connector = ProxmoxConnector(credentials_loader=_token_loader)
+    bomb = gzip.compress(b'{"data": "' + b"0" * 100_000 + b'"}')
+    assert len(bomb) < 1024
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        mock.post("/api2/json/nodes/pve/qemu/100/status/stop").respond(
+            200, content=bomb, headers={"content-encoding": "gzip"}
+        )
+        try:
+            with pytest.raises(ResponseTooLargeError, match="decoded bytes"):
+                await connector._write_json(
+                    _fake_target(),
+                    "POST",
+                    "/api2/json/nodes/pve/qemu/100/status/stop",
+                    operator=_OPERATOR,
+                )
+        finally:
+            await connector.aclose()
+
+
+@pytest.mark.asyncio
+async def test_fingerprint_over_the_cap_is_unreachable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(http_adapter, "_MAX_RESPONSE_BYTES", 64)
+    connector = ProxmoxConnector(credentials_loader=_token_loader)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        mock.get("/api2/json/version").respond(200, json={"data": {"version": "8" * 200}})
+        try:
+            fp = await connector.fingerprint(_fake_target(), _OPERATOR)
+        finally:
+            await connector.aclose()
+    assert fp.reachable is False
+    assert fp.version is None
+
+
+@pytest.mark.asyncio
 async def test_rejects_unsupported_auth_model() -> None:
     connector = ProxmoxConnector(credentials_loader=_token_loader)
     target = _FakeTarget(
@@ -459,7 +543,8 @@ async def proxmox_dispatch() -> AsyncIterator[ProxmoxConnector]:
 async def _dispatch(op_id: str, params: dict[str, Any], *, approved: bool = True) -> dict[str, Any]:
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
     result = await dispatch(
         operator=_OPERATOR,
         connector_id=_CONNECTOR_ID,
@@ -843,10 +928,13 @@ async def test_api_get_dispatch_answers_a_redirect_with_an_error(
 ) -> None:
     """Through dispatch the error names the status and host names only."""
     operator = _AGENT_OPERATOR if who == "agent" else _OPERATOR
+    if who == "agent":
+        await give_read_everything(_TENANT_ID, operator.sub)
     location, marks = _marked_location(absolute=absolute)
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
     with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
         first = mock.route(path=_FIRST_PATH).respond(status, headers={"Location": location})
         other = mock.route(path__startswith=_OTHER_PATH).respond(200, json={"data": {}})
@@ -1018,3 +1106,74 @@ async def test_api_get_keeps_the_refusal_of_a_location_that_is_not_plain_ascii(
     places = {"answer": json.dumps(result), "audit": await _audit_text(), "log": meho_logs.text()}
     for place, text in places.items():
         assert word not in text, f"the made-up path is in the {place}"
+
+
+# --- Paths where the node fetches an address the caller chooses -----------
+# Made-up addresses from the documentation ranges.
+_NODE_FETCH_CALLS = [
+    ("nodes/pve/scan/nfs", {"server": "192.0.2.10"}),
+    ("nodes/pve/scan/cifs", {"server": "192.0.2.11"}),
+    ("nodes/pve/scan/pbs", {"server": "192.0.2.12"}),
+    ("nodes/pve/scan/iscsi", {"portal": "192.0.2.13"}),
+    ("nodes/pve/scan/nvmeof", {"portal": "192.0.2.14"}),
+    ("nodes/pve/scan/glusterfs", {"server": "192.0.2.15"}),
+    ("nodes/pve/scan/future-remote", {"server": "192.0.2.16"}),
+    ("nodes/pve/query-url-metadata", {"url": "https://example.test/disk.iso"}),
+    ("nodes/pve/query-oci-repo-tags", {"reference": "registry.test.invalid/org/img"}),
+    ("cluster/acme/meta", {"directory": "https://example.test/directory"}),
+    ("cluster/acme/tos", {"directory": "https://example.test/directory"}),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["agent", "person"])
+@pytest.mark.parametrize(
+    ("path", "query"), _NODE_FETCH_CALLS, ids=[path for path, _ in _NODE_FETCH_CALLS]
+)
+async def test_api_get_where_the_node_fetches_a_caller_address_waits_and_sends_nothing(
+    proxmox_dispatch: ProxmoxConnector, who: str, path: str, query: dict[str, str]
+) -> None:
+    operator = _AGENT_OPERATOR if who == "agent" else _OPERATOR
+    if who == "agent":
+        await give_read_everything(_TENANT_ID, operator.sub)
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json={"data": []})
+        result = await dispatch(
+            operator=operator,
+            connector_id=_CONNECTOR_ID,
+            op_id="proxmox.api.get",
+            target=target,
+            params={"path": path, "query": query},
+        )
+    dumped = result.model_dump(mode="json")
+    assert dumped["status"] == "awaiting_approval", dumped
+    assert route.call_count == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("who", ["agent", "person"])
+async def test_api_get_of_a_plain_read_runs_at_once_for_every_login(
+    proxmox_dispatch: ProxmoxConnector, who: str
+) -> None:
+    operator = _AGENT_OPERATOR if who == "agent" else _OPERATOR
+    if who == "agent":
+        await give_read_everything(_TENANT_ID, operator.sub)
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _TENANT_ID, _TARGET_NAME)
+    with respx.mock(base_url=_PVE_BASE_URL, assert_all_called=False) as mock:
+        route = mock.get("/api2/json/cluster/resources").respond(200, json={"data": []})
+        result = await dispatch(
+            operator=operator,
+            connector_id=_CONNECTOR_ID,
+            op_id="proxmox.api.get",
+            target=target,
+            params={"path": "cluster/resources"},
+        )
+    assert result.model_dump(mode="json")["status"] == "ok"
+    assert route.call_count == 1

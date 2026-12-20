@@ -363,7 +363,7 @@ built-in OpenBao. It is not for Google Secret Manager (see below).
       path. So use a tenant admin (`MEHO-Admins`) for both steps: an
       admin sends the request, and an admin approves it. If you are the
       only admin, you may approve your own request with a click in the
-      web console, or on the command line after a fresh sign-in. See
+      web console, or on the command line. See
       [Approve on the command line](approvals-and-break-glass.md#approve-on-the-command-line).
     - **On your own Vault:** the Vault policies of both people must allow
       a write on the exact path. MEHO's own rules on who may approve
@@ -712,6 +712,34 @@ meho targets discover k8s           # candidate systems a connector can see
                                     # from an already-registered seed target
 ```
 
+## Mark a target as high risk
+
+Some systems matter more than others, for example the cluster MEHO runs
+on. Mark such a target as **high risk**. On a high-risk target, a call
+that changes rights, or that stores or makes a credential, waits for a
+person, and only an Admin or a Platform Admin approves it.
+
+MEHO marks its own components by itself: every Vault target, its own
+Keycloak and its own database. Every Keycloak target counts as high risk.
+
+```bash
+meho targets mark-high-risk <target-name>
+meho targets unmark-high-risk <target-name> --reason "<why the mark is not needed>"
+```
+
+- **Set the mark:** you need the `tenant_admin` role. An Admin or a
+  Platform Admin approves the request.
+- **Take the mark off:** only a Platform Admin may ask, and only a
+  Platform Admin approves, in the web console.
+- Both requests wait for approval. Nothing changes before that. Each
+  command prints the id of the approval request.
+- MEHO refuses a take-off for a mark that MEHO set, and for a Keycloak
+  target.
+
+In the web console, open the target, click "Edit", and use "Mark as high
+risk" or "Remove the mark". `meho targets list` and
+`meho targets describe` show the mark.
+
 ## Network ports and account rights: the VMware family
 
 Open these ports from MEHO to the target, and give the target login at
@@ -757,7 +785,7 @@ Real failure modes, with the errors they actually produce:
 | Probe exits with 501 — *"no connector registered for product=…"* | The target row is fine; no connector serves that product on this backplane version. Any cached fingerprint is left untouched. | Check the [connector catalog](https://github.com/evoila/meho/blob/main/docs/cross-repo/connector-catalog.md) for your version; for spec-ingested (generic) connectors, ingest one first. |
 | Dispatch fails, `connector_error: VaultCredentialsReadError` — *"…has a KV-v2 API-path-shaped secret_ref…"* | Your ref embeds the mount or a `data/` segment (`secret/data/…`). | Store the logical path only: `tenants/<tenant-id>/<name>`. |
 | Dispatch fails, `connector_error: VaultCredentialsReadError` — *"…is missing required field '…'"* | The secret exists but doesn't carry the field the connector needs (`username`/`password`, or `kubeconfig` for Kubernetes). | Re-stage the secret with the connector's field names. |
-| Dispatch fails, `connector_vault_forbidden` — Vault answered *permission denied* | Nine times out of ten the secret is staged at the wrong path, **not** a missing grant: the error reads like a policy problem but the ref simply doesn't match where you wrote the secret. The error names the expected path. | Store the credential at the expected path with `meho vault kv put secret <path> --data @creds.json` ([recipe](#store-the-credential-through-meho)). If the error says the ref is the default path MEHO builds from the target name, this install does not let MEHO read that path: store the credential at a path MEHO may read, then run `meho targets update <name> --secret-ref <path>`. If the error says it is not the target's own `secret_ref`, check the path the operation names. Do **not** widen the backplane's Vault policy — it is deploy-owned and re-applied on upgrade. A probe answers the same error with a 422. |
+| Dispatch fails, `connector_vault_forbidden` — Vault answered *permission denied* | Nine times out of ten the secret is staged at the wrong path, **not** a missing grant: the error reads like a policy problem but the ref simply doesn't match where you wrote the secret. People see the expected path in the error; agent callers see `secret_ref_derived` without store paths in target responses or secret/auth errors. | Store the credential at the expected path with `meho vault kv put secret <path> --data @creds.json` ([recipe](#store-the-credential-through-meho)). If the error says the ref is the default path MEHO builds from the target name, this install does not let MEHO read that path: store the credential at a path MEHO may read, then run `meho targets update <name> --secret-ref <path>`. If the error says it is not the target's own `secret_ref`, check the path the operation names. Do **not** widen the backplane's Vault policy — it is deploy-owned and re-applied on upgrade. A probe answers the same error with a 422. |
 | Dispatch fails, `connector_auth_failed` (HTTP 401 at session establish) | The credential resolved but the vendor rejected it — usually a password rotated upstream while the store copy lagged. | Re-stage the current credential at the same path, then retry. |
 | Dispatch fails TLS: `extras.error_code` is `connector_tls_verify_failed` and `extras.exception_message` contains *"IP address mismatch"* (CPython `ssl` text relayed verbatim, not a MEHO string — MEHO's own summary says the chain "is not trusted") | You reach the appliance by IP but its certificate only names the FQDN. | Set `tls_server_name: <cert-fqdn>` on the target and re-import with `--update`. |
 | Probe shows `reachable: false` / `auth_failed` on a GSM deploy with per-operator Workload Identity Federation | Probes run under a system placeholder identity that cannot complete the per-operator token exchange, so credentialed-target probes cannot read the secret on that configuration. Reachability of *uncredentialed* endpoints still probes fine. | Known limitation — documented in [`docs/deploying.md`](https://github.com/evoila/meho/blob/main/docs/deploying.md); verify credentialed dispatch with a real operation call instead. |

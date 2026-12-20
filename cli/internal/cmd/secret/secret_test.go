@@ -102,15 +102,16 @@ func TestConnectorIDIsFrozen(t *testing.T) {
 // ---------- command-tree shape ----------
 
 // TestNewRootCmdHasMove — the root command must expose the `move` verb so
-// `meho secret --help` lists it.
+// `meho secret --help` lists it. `move` is its only sub-command: the
+// group has no command that writes a secret value to stdout.
 func TestNewRootCmdHasMove(t *testing.T) {
 	root := NewRootCmd()
 	got := map[string]bool{}
 	for _, sub := range root.Commands() {
 		got[sub.Name()] = true
 	}
-	if !got["move"] {
-		t.Errorf("secret root is missing the move sub-verb; has %v", got)
+	if !got["move"] || len(got) != 1 {
+		t.Errorf("secret root must have the move sub-verb and no other; has %v", got)
 	}
 }
 

@@ -4,7 +4,10 @@
 """Read the stand-in file of ``policy_plan_e2e.py``.
 
 The stand-in file says, for one install, which real operation stands for
-each risk level and each rule of the rule table, and which logins make the
+each risk level, each rule of the rule table, each row of an operation
+that leaves out a fact (``missing_attribute``), each rule of the high-risk
+raise (``high_risk``) and each cell of the level of an imported operation
+(``imported_level``, keyed ``<stored>:<facts>``), and which logins make the
 calls. It names each login's token by the name of an environment variable:
 the file holds no secret. A login may also name a refresh token the same
 way; then ``renew`` gives the token address and the client name of the install.
@@ -50,6 +53,25 @@ REQUESTER_KEYS = ("any_agent", "unknown_requester")
 
 #: The only hosts the install address may name with plain http.
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
+
+#: The six entries of ``rules`` that a stand-in file may no longer have: a
+#: rule of a fact that is not declared has no case of its own. A file that
+#: still has one stops the run (:func:`_no_retired_rules`).
+RETIRED_RULES = (
+    "effect_not_declared",
+    "runs_caller_code_not_declared",
+    "turns_off_safeguard_not_declared",
+    "interrupts_service_not_declared",
+    "deletes_not_declared",
+    "cannot_be_undone_not_declared",
+)
+#: What the run says then. The names come from :data:`RETIRED_RULES`, not from the file.
+RETIRED = (
+    "{found}: retired. A rule of a fact that is not declared has no case of its own any "
+    "more. Remove each of these entries. In their place, the part missing_attribute names "
+    "one operation for each row of an operation that leaves out a fact{rows} (see "
+    'docs/acceptance/policy-plan-e2e.md, "Write the stand-in file")'
+)
 
 
 class StandInError(ValueError):
@@ -105,6 +127,12 @@ class StandIn:
     levels: dict[str, Operation]
     rules: dict[str, Operation]
     logins: dict[str, Login]
+    #: row of ``missing_attribute`` -> the operation that stands for it.
+    missing_attribute: dict[str, Operation] = field(default_factory=dict)
+    #: rule of ``high_risk`` -> the operation that stands for it.
+    high_risk: dict[str, Operation] = field(default_factory=dict)
+    #: cell of ``imported_level`` (``<stored>:<facts>``) -> the operation that stands for it.
+    imported_level: dict[str, Operation] = field(default_factory=dict)
     requesters: dict[str, Login] = field(default_factory=dict)
     #: The PEM file of the CA that HTTPS trusts (None: the system's CA list).
     ca_file: str | None = None
@@ -293,8 +321,25 @@ def _operations(data: Any, part: str, known: list[str]) -> dict[str, Operation]:
     return {k: _operation(f"{part}.{k}", v) for k, v in block.items()}
 
 
+def _no_retired_rules(data: Any, rows: list[str]) -> None:
+    """Stop when ``rules`` still has an entry of :data:`RETIRED_RULES`, and name each one found."""
+    if not isinstance(data, dict):
+        return
+    found = [f"rules.{rule}" for rule in RETIRED_RULES if rule in data]
+    if found:
+        named = f": {', '.join(rows)}" if rows else ""
+        raise StandInError(RETIRED.format(found=", ".join(found), rows=named))
+
+
 def load_stand_in(
-    path: Path, env: Mapping[str, str], hider: Hider, levels: list[str], rules: list[str]
+    path: Path,
+    env: Mapping[str, str],
+    hider: Hider,
+    levels: list[str],
+    rules: list[str],
+    missing: list[str] | None = None,
+    high_risk: list[str] | None = None,
+    imported: list[str] | None = None,
 ) -> StandIn:
     """Read *path*. Every token and password it names is added to *hider*.
 
@@ -305,7 +350,8 @@ def load_stand_in(
     another fault, reaches an output.
     """
     try:
-        return _load(path, env, hider, levels, rules)
+        known = {"high_risk": high_risk or [], "imported_level": imported or []}
+        return _load(path, env, hider, levels, rules, missing or [], known)
     except StandInError as exc:
         raise StandInError(f"{CANNOT_USE} (StandInError): {exc.args[0]}") from None
     except Exception as exc:
@@ -316,7 +362,13 @@ def load_stand_in(
 
 
 def _load(
-    path: Path, env: Mapping[str, str], hider: Hider, levels: list[str], rules: list[str]
+    path: Path,
+    env: Mapping[str, str],
+    hider: Hider,
+    levels: list[str],
+    rules: list[str],
+    missing: list[str],
+    known: dict[str, list[str]],
 ) -> StandIn:
     data = _read(path)
     raw_logins = data.get("logins")
@@ -330,6 +382,7 @@ def _load(
     }
     callers = _pick(logins, data.get("callers"), "callers", CALLER_KEYS)
     _check_callers(callers)
+    _no_retired_rules(data.get("rules"), missing)
     cli, tenant = data.get("cli"), data.get("tenant")
     return StandIn(
         install=_address(data.get("install"), "install").rstrip("/"),
@@ -341,6 +394,8 @@ def _load(
         levels=_operations(data.get("levels"), "levels", levels),
         rules=_operations(data.get("rules"), "rules", rules),
         logins=logins,
+        missing_attribute=_operations(data.get("missing_attribute"), "missing_attribute", missing),
+        **{part: _operations(data.get(part), part, keys) for part, keys in known.items()},
         requesters=_requesters(logins, data.get("requesters")),
         ca_file=ca_file,
         renew=renewal,

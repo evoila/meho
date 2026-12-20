@@ -28,10 +28,10 @@
 #   docker build -f .oss-scanner/Dockerfile -t meho-oss-scan .
 #   docker run --rm -it --network none meho-oss-scan bash
 
-FROM python:3.14-slim@sha256:a2b82f3c48559aa0a8446d9af49826b6e2b2016f4cd2afabfe6013ec53729170
+FROM python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b
 
 COPY --from=ghcr.io/astral-sh/uv:0.11.12@sha256:3a59a3cdd5f7c217faa36e32dbc7fddbb0412889c2a0a5229f6d790e5a019dd7 /uv /uvx /usr/local/bin/
-COPY --from=golang:1.26.11-trixie@sha256:fa340cb59ebeb1d53ac1cccfc334201d938fe5f3458003cccb767096d8e032b8 /usr/local/go /usr/local/go
+COPY --from=golang:1.26.12-trixie@sha256:a4e5273a163a48d467ecdf092c9c56e64c3c5d239912fd283b6185c7876da915 /usr/local/go /usr/local/go
 
 ENV DEBIAN_FRONTEND=noninteractive \
     PATH=/src/backend/.venv/bin:/usr/local/go/bin:/root/go/bin:$PATH \

@@ -64,14 +64,12 @@ async def _handler(target: Any, params: dict[str, Any]) -> dict[str, Any]:
 
 
 def start(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pin the sign-in settings, turn the switch off and clear every cache."""
+    """Pin the sign-in settings and clear every cache."""
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("KEYCLOAK_JWKS_CACHE_TTL_SECONDS", "300")
     monkeypatch.setenv("KEYCLOAK_JWT_LEEWAY_SECONDS", "30")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.delenv("CUSTOM_POLICY", raising=False)
-    monkeypatch.delenv("SERVICE_GRANT_DELETE_SHAPED_PATTERNS", raising=False)
     finish()
 
 
@@ -81,11 +79,6 @@ def finish() -> None:
     reset_dispatcher_caches()
     clear_registry()
     RUNS.clear()
-
-
-def custom_policy(monkeypatch: pytest.MonkeyPatch, *, on: bool) -> None:
-    monkeypatch.setenv("CUSTOM_POLICY", "true" if on else "false")
-    get_settings.cache_clear()
 
 
 def add_connector(product: str, version: str, impl_id: str) -> None:
@@ -105,8 +98,12 @@ async def register_op(
     version: str = "1.0",
     impl_id: str = "undo-api",
     safety_level: str = "caution",
+    **facts: Any,
 ) -> None:
-    """An operation that waits for approval, with no delete name, verb or tag."""
+    """An operation that waits for approval, with no delete name, verb or tag.
+
+    *facts* are passed on as they are, for example ``cannot_be_undone=True``.
+    """
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.1] * 384
     embedding.encode.return_value = [[0.1] * 384]
@@ -125,6 +122,7 @@ async def register_op(
         requires_approval=True,
         hard_to_undo=hard_to_undo,  # type: ignore[arg-type]
         embedding_service=embedding,
+        **facts,
     )
 
 
@@ -172,6 +170,8 @@ async def seed_run_approval(
                 expires_at=now + timedelta(hours=1),
                 approved_at=now,
                 approved_by_sub="person-approver",
+                approver_role="Platform Admin",
+                approver_relation="any_agent",
             )
         )
     return approval_id

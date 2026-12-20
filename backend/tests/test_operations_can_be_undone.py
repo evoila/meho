@@ -34,8 +34,6 @@ def _built_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     from tests.cross.test_approval_table_snapshot import _use_built_in_settings
 
     _use_built_in_settings(monkeypatch)
-    # policy.op_edit registers only while CUSTOM_POLICY is on.
-    monkeypatch.setenv("CUSTOM_POLICY", "true")
     get_settings.cache_clear()
     clear_typed_op_snapshot()
     yield
@@ -46,7 +44,9 @@ def _built_in_settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 #: op id -> level by the rule table.
 _CAN_BE_UNDONE: dict[str, str] = {
     "policy.op_edit": "dangerous",
+    "policy.apply": "dangerous",
     "vault.auth.approle.write": "dangerous",
+    "bind9.record.remove": "dangerous",
     "azure.tag.update": "dangerous",
     "keycloak.user.update": "dangerous",
     "keycloak.group.update_attributes": "dangerous",
@@ -86,17 +86,14 @@ _CANNOT_BE_UNDONE = (
     "phpipam.address.release",
     "linux.sysctl.write",
     # A change MEHO cannot fully take back: a mark no call takes off, a new
-    # owner of a connection, a deleted stored revision, a new config key, a
-    # new alias or role with no delete, a lost record lifetime, or a new
-    # classification entry that the same operation cannot take off.
+    # owner of a connection, a new alias or role with no delete, a new config
+    # key, or a new classification entry that the same operation cannot take off.
     "targets.update",
     "topology.annotate",
     "topology.bulk_import",
-    "policy.apply",
     "vault.token.role.write",
     "vault.identity.entity_alias.write",
     "keycloak.client_scope.protocol_mapper.update",
-    "bind9.record.remove",
     "policy.classify",
 )
 

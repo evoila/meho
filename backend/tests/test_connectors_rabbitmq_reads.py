@@ -16,10 +16,15 @@ Coverage matrix (per Task #2233 acceptance criteria):
 * **Redaction end to end (AC #3)** — the ``rabbitmq.shovels`` op returns a
   payload whose ``amqp://u:p@h`` userinfo + ``password`` values are blanked.
 * **Vhost scoping** — a topology op forwards ``vhost`` into a
-  percent-encoded path segment.
-* **Registration shape (AC #1/#2)** — every op is ``safety_level="safe"`` +
-  ``requires_approval=False``, carries a ``read-only`` tag and a RabbitMQ
-  user tag, and its parameter schema disallows additional properties.
+  percent-encoded path segment. A ``vhost`` with a ``.`` or ``..`` part, a
+  backslash, a control character, or an encoded dot or slash is refused
+  before any request, so it cannot climb out of the scoped path.
+* **Registration shape (AC #1/#2)** — every curated op is
+  ``safety_level="safe"`` + ``requires_approval=False`` and carries the
+  ``read-only`` tag. The ``rabbitmq.request`` passthrough is declared as a
+  change: it is ``caution``, needs approval and carries no ``read-only``
+  tag. Every op carries a RabbitMQ user tag, and its parameter schema
+  disallows additional properties.
 * **search_operations visibility (AC #5)** — the topology ops are
   retrievable by connector_id.
 
@@ -32,12 +37,13 @@ from __future__ import annotations
 import re
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, Literal
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import pytest
 import respx
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
@@ -53,8 +59,10 @@ from meho_backplane.connectors.registry import (
     register_connector_v2,
 )
 from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._handler_resolve import reset_handler_cache
+from meho_backplane.operations.embed import build_embedding_text
 from meho_backplane.operations.meta_tools import search_operations
 from meho_backplane.settings import get_settings
 
@@ -249,6 +257,71 @@ async def test_queues_forwards_vhost_into_encoded_path(
     assert route.called
 
 
+@pytest.mark.parametrize("op_id", ["rabbitmq.queues", "rabbitmq.shovels", "rabbitmq.policies"])
+@pytest.mark.parametrize(
+    "vhost",
+    [".", "..", "../x", "a/../b", "x/..", "./", "a\\b", "a\nb", "a\x7fb", "%2e%2e", "a%2Fb", "%2E"],
+)
+@pytest.mark.asyncio
+async def test_a_traversal_shaped_vhost_is_refused_before_any_request(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    op_id: str,
+    vhost: str,
+) -> None:
+    """Percent-encoding keeps dots, so '..' would turn /api/queues/.. into /api.
+
+    The other shapes could become a dot segment at a proxy that decodes or
+    rewrites the path.
+    """
+    await _register_ops()
+    install_fake_client(monkeypatch, secret={"username": _USERNAME, "password": _PASSWORD})
+
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        route = mock.route().respond(200, json=[])
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=op_id,
+            target=_ReadTarget(),
+            params={"vhost": vhost},
+        )
+
+    assert result.status == "error"
+    assert result.extras["exception_class"] == "RabbitMqVhostRefusedError"
+    assert not route.called
+
+
+@pytest.mark.parametrize(
+    ("vhost", "segment"),
+    [("...", "..."), ("a..b", "a..b"), ("/", "%2F"), ("/prod", "%2Fprod"), ("a%20b", "a%2520b")],
+)
+@pytest.mark.asyncio
+async def test_a_normal_vhost_is_kept_and_encoded(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    vhost: str,
+    segment: str,
+) -> None:
+    await _register_ops()
+    install_fake_client(monkeypatch, secret={"username": _USERNAME, "password": _PASSWORD})
+
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        route = mock.get(f"/api/queues/{segment}").respond(200, json=_QUEUES)
+        result = await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id="rabbitmq.queues",
+            target=_ReadTarget(),
+            params={"vhost": vhost},
+        )
+
+    assert result.status == "ok", result.error
+    assert route.called
+
+
 @pytest.mark.asyncio
 async def test_shovels_op_redacts_amqp_credentials_end_to_end(
     _stub_embedding: AsyncMock,
@@ -363,11 +436,15 @@ def test_ops_table_is_the_expected_set() -> None:
 
 
 @pytest.mark.parametrize("op_id", sorted(_EXPECTED_OP_IDS))
-def test_every_op_is_safe_read_only_and_tagged(op_id: str) -> None:
+def test_every_op_has_its_level_and_tags(op_id: str) -> None:
     op = next(o for o in RABBITMQ_OPS if o.op_id == op_id)
-    assert op.safety_level == "safe"
-    assert op.requires_approval is False
-    assert "read-only" in op.tags
+    # The passthrough declares a change (one GET path declares a queue), so
+    # the rule table gives it ``caution``.
+    assert op.safety_level == ("caution" if op_id == "rabbitmq.request" else "safe")
+    assert op.requires_approval is (op_id == "rabbitmq.request")
+    # The tag follows the declared effect: only a declared read carries it.
+    assert ("read-only" in op.tags) is (op.effect == "read")
+    assert "rabbitmq" in op.tags
     # Exactly one RabbitMQ user tag documents the required broker tag.
     assert len(_USER_TAGS & set(op.tags)) == 1
     assert op.parameter_schema.get("additionalProperties") is False
@@ -404,10 +481,14 @@ def test_redacted_op_ids_match_credential_bearing_surfaces() -> None:
     )
 
 
-def test_no_write_or_mutating_op_is_registered() -> None:
-    """This connector ships read-only — no write/mutating op."""
+def test_every_op_has_its_risk_level_and_no_write_tag_or_write_name() -> None:
+    """Each op: its risk level, no ``write`` tag, no write word in its name.
+
+    ``rabbitmq.request`` is ``caution``, the 15 curated ops are ``safe``.
+    The op id has no ``.create``, ``.delete``, ``.set`` or ``.update`` part.
+    """
     for op in RABBITMQ_OPS:
-        assert op.safety_level == "safe"
+        assert op.safety_level == ("caution" if op.op_id == "rabbitmq.request" else "safe")
         assert "write" not in op.tags
         assert not any(tok in op.op_id for tok in (".create", ".delete", ".set", ".update"))
 
@@ -448,6 +529,92 @@ def test_passthrough_is_declared_as_a_change_and_no_text_says_read_only() -> Non
     assert "aliveness test" in op.description
 
 
+def test_passthrough_is_the_one_op_without_the_read_only_tag() -> None:
+    """The tag of an op never says the opposite of its declared effect."""
+    without_tag = {op.op_id for op in RABBITMQ_OPS if "read-only" not in op.tags}
+    assert without_tag == {"rabbitmq.request"}
+    op = next(o for o in RABBITMQ_OPS if o.op_id == "rabbitmq.request")
+    assert op.tags == ("rabbitmq", "monitoring")
+    # Tags are part of the text that the meaning search ranks.
+    search_text = build_embedding_text(
+        summary=op.summary, description=op.description, custom_description=None, tags=op.tags
+    )
+    assert "read-only" not in search_text.lower()
+
+
+def test_op_helper_gives_the_read_only_tag_to_a_declared_read_only() -> None:
+    """An op with no declared effect counts as a change, so it gets no tag."""
+
+    def tags_for(effect: Literal["read", "change"] | None) -> tuple[str, ...]:
+        return _op(
+            op_id="rabbitmq.example",
+            handler_attr="overview",
+            summary="Example.",
+            description="Example.",
+            group_key="rabbitmq-cluster",
+            user_tag="monitoring",
+            when_to_use="Example.",
+            output_shape="Example.",
+            safety_level="caution",
+            requires_approval=True,
+            effect=effect,
+        ).tags
+
+    assert tags_for("read") == ("read-only", "rabbitmq", "monitoring")
+    assert tags_for("change") == ("rabbitmq", "monitoring")
+    assert tags_for(None) == ("rabbitmq", "monitoring")
+
+
+async def _stored_passthrough_tags() -> list[str]:
+    async with get_sessionmaker()() as fresh:
+        row = (
+            await fresh.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.impl_id == _IMPL_ID,
+                    EndpointDescriptor.op_id == "rabbitmq.request",
+                )
+            )
+        ).scalar_one()
+        return list(row.tags)
+
+
+@pytest.mark.asyncio
+async def test_start_takes_the_stored_read_only_tag_off_the_passthrough_row(
+    _stub_embedding: AsyncMock,
+    session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A row stored by an older release loses the tag at the next start.
+
+    The row is embedded again, because tags are part of the search text.
+    The rows of the other ops are not: their tags did not change.
+    """
+    await _register_ops()
+    assert await _stored_passthrough_tags() == ["rabbitmq", "monitoring"]
+
+    row = (
+        await session.execute(
+            select(EndpointDescriptor).where(
+                EndpointDescriptor.impl_id == _IMPL_ID,
+                EndpointDescriptor.op_id == "rabbitmq.request",
+            )
+        )
+    ).scalar_one()
+    row.tags = ["read-only", "rabbitmq", "monitoring"]
+    await session.commit()
+    assert await _stored_passthrough_tags() == ["read-only", "rabbitmq", "monitoring"]
+
+    encode = AsyncMock(return_value=[0.2] * 384)
+    monkeypatch.setattr("meho_backplane.operations.typed_register.encode_endpoint_text", encode)
+    await _register_ops()
+
+    assert await _stored_passthrough_tags() == ["rabbitmq", "monitoring"]
+    assert encode.await_count == 1
+    embedded_text = encode.await_args.args[0]
+    assert embedded_text.startswith("GET/HEAD an arbitrary Management API path")
+    assert "read-only" not in embedded_text.lower()
+
+
 def test_op_helper_has_no_default_for_safety_level_or_requires_approval() -> None:
     """Every op states both values itself; the helper refuses to fill them in."""
     with pytest.raises(TypeError, match="safety_level"):
@@ -474,3 +641,138 @@ def test_op_helper_has_no_default_for_safety_level_or_requires_approval() -> Non
             output_shape="Example.",
             safety_level="safe",
         )
+
+
+# ---------------------------------------------------------------------------
+# HTTP 401: a failed sign-in or a missing right
+# ---------------------------------------------------------------------------
+
+
+async def _dispatch_401(
+    monkeypatch: pytest.MonkeyPatch, body: Any, *, op_id: str = "rabbitmq.queues"
+) -> Any:
+    await _register_ops()
+    install_fake_client(monkeypatch, secret={"username": _USERNAME, "password": _PASSWORD})
+    params: dict[str, Any] = (
+        {"method": "HEAD", "path": "/api/queues"} if op_id == ("rabbitmq.request") else {}
+    )
+    async with respx.mock(base_url=_RABBIT_BASE_URL, assert_all_called=False) as mock:
+        if body is None:
+            mock.route(path__regex=r"/api/.*").respond(401)
+        elif isinstance(body, str):
+            mock.route(path__regex=r"/api/.*").respond(401, text=body)
+        else:
+            mock.route(path__regex=r"/api/.*").respond(401, json=body)
+        return await dispatch(
+            operator=_make_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=op_id,
+            target=_ReadTarget(),
+            params=params,
+            _approved=op_id == "rabbitmq.request",
+        )
+
+
+def _texts(result: Any) -> str:
+    return f"{result.error} {result.extras.get('remediation')}"
+
+
+def _assert_no_secret(result: Any) -> None:
+    dumped = repr(result)
+    assert _PASSWORD not in dumped
+    assert "Basic " not in dumped
+
+
+@pytest.mark.parametrize(
+    "reason",
+    [
+        "Not management user",
+        "Not monitor user",
+        "Not administrator user",
+        "User not authorised to access virtual host",
+    ],
+)
+@pytest.mark.asyncio
+async def test_401_for_a_missing_right_shows_the_reason_and_spares_the_password(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": reason})
+
+    assert result.status == "error"
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401_missing_right"
+    text = _texts(result)
+    assert f"RabbitMQ said: {reason}." in text
+    assert "The password works" in text
+    assert "the credential was refused" not in text
+    assert "password is wrong" not in text
+    _assert_no_secret(result)
+
+
+@pytest.mark.parametrize("reason", ["Login failed", "Not_Authorized"])
+@pytest.mark.asyncio
+async def test_401_for_a_failed_sign_in_says_the_sign_in_was_refused(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, reason: str
+) -> None:
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": reason})
+
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401_sign_in_failed"
+    assert "the credential was refused" in result.error
+    assert "The password works" not in _texts(result)
+    _assert_no_secret(result)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        None,
+        "",
+        "<html>401</html>",
+        [],
+        {"error": "not_authorized"},
+        {"error": "not_authorized", "reason": None},
+        {"error": "not_authorized", "reason": 7},
+        {"error": "not_authorized", "reason": "   "},
+        {"error": "not_authorized", "reason": "something new"},
+    ],
+)
+@pytest.mark.asyncio
+async def test_401_that_does_not_tell_the_cause_names_both_and_blames_neither(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch, body: Any
+) -> None:
+    result = await _dispatch_401(monkeypatch, body)
+
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401"
+    text = _texts(result)
+    assert "password of target 'rabbitmq-reads' is wrong, or the user lacks" in text
+    assert "the credential was refused" not in text
+    assert "The password works" not in text
+    _assert_no_secret(result)
+
+
+@pytest.mark.asyncio
+async def test_401_reason_that_is_not_plain_text_or_too_long_is_not_echoed(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    odd = "Not monitor user\n<b>x</b>"
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": odd})
+    assert "RabbitMQ said:" not in result.extras["remediation"]
+
+    long_reason = "User not authorised to access virtual host " + "x" * 300
+    result = await _dispatch_401(monkeypatch, {"error": "not_authorized", "reason": long_reason})
+    remediation = result.extras["remediation"]
+    assert "RabbitMQ said: User not authorised" in remediation
+    assert "x" * 101 not in remediation
+
+
+@pytest.mark.asyncio
+async def test_401_on_a_head_passthrough_names_both_causes(
+    _stub_embedding: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    result = await _dispatch_401(monkeypatch, None, op_id="rabbitmq.request")
+
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.extras["cause"] == "rabbitmq_401"
+    _assert_no_secret(result)

@@ -71,6 +71,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.secret_readers import SecretReaders
 from meho_backplane.connectors._shared.system_operator import (
@@ -88,6 +89,7 @@ from meho_backplane.connectors.harbor._paths import (
     encode_segment,
     fill_path,
 )
+from meho_backplane.connectors.harbor.answer import checked_rows
 from meho_backplane.connectors.harbor.robot_scope import check_robot_in_project
 from meho_backplane.connectors.harbor.session import (
     HarborCredentialsLoader,
@@ -200,20 +202,48 @@ def _extract_vuln_report(payload: Any) -> dict[str, Any]:
     version=1.1": {..report..}}``. Prefer the exact requested key, then a bare
     already-unwrapped report, then any single MIME-keyed value carrying a
     ``vulnerabilities`` array (tolerating whitespace / version variance in the
-    returned key). Returns ``{}`` when no report shape is recognisable so the
-    handler yields an empty list rather than raising.
+    returned key).
+
+    Raises :exc:`ValueError` when no report is found. Harbor answers ``{}``
+    for an artifact it has not scanned; that is not a clean artifact, so it
+    must never read as an empty list of findings.
     """
-    if not isinstance(payload, dict):
-        return {}
-    report = payload.get(_VULN_REPORT_MIME)
-    if isinstance(report, dict):
-        return report
-    if "vulnerabilities" in payload:
-        return payload
-    for value in payload.values():
-        if isinstance(value, dict) and "vulnerabilities" in value:
-            return value
-    return {}
+    if isinstance(payload, dict):
+        report = payload.get(_VULN_REPORT_MIME)
+        if isinstance(report, dict) and "vulnerabilities" in report:
+            return report
+        if "vulnerabilities" in payload:
+            return payload
+        for value in payload.values():
+            if isinstance(value, dict) and "vulnerabilities" in value:
+                return value
+    raise ValueError(
+        "Harbor sent no vulnerability report in a known shape; the artifact may not "
+        "be scanned yet, so its findings are not known"
+    )
+
+
+def _report_vulnerabilities(report: dict[str, Any]) -> list[dict[str, Any]]:
+    """The report's ``vulnerabilities`` rows, checked.
+
+    ``null`` is a clean report (Harbor's Go code writes an empty list as
+    ``null``). A report with no ``vulnerabilities`` key, or one that is not a
+    list of objects, raises :exc:`ValueError`: a row MEHO could not read is
+    never dropped.
+    """
+    if "vulnerabilities" not in report:
+        raise ValueError(
+            "Harbor's vulnerability report has no findings list; the findings are not known"
+        )
+    rows = report["vulnerabilities"]
+    if rows is None:
+        return []
+    if not isinstance(rows, list) or not all(isinstance(row, dict) for row in rows):
+        raise ValueError(
+            "Harbor's vulnerability report has findings in an unknown shape; "
+            "the findings are not known"
+        )
+    return rows
 
 
 class HarborConnector(HttpConnector):
@@ -447,6 +477,10 @@ class HarborConnector(HttpConnector):
         ``fingerprint()``, Harbor's dedicated health endpoint is the
         purpose-built reachability surface — it checks subsystem state that
         ``systeminfo`` does not expose.
+
+        A failed call gives a ``reason`` with the error class and, for an
+        HTTP error answer, its status code. The error text is left out: it can
+        hold the URL, the system's own answer, or a secret.
         """
         probed_at = datetime.now(UTC)
         try:
@@ -454,11 +488,10 @@ class HarborConnector(HttpConnector):
                 target, _HEALTH_PATH, operator=synthesise_system_operator()
             )
         except (httpx.HTTPError, OSError, RuntimeError) as exc:
-            return ProbeResult(
-                ok=False,
-                reason=f"{type(exc).__name__}: {exc}",
-                probed_at=probed_at,
-            )
+            reason = type(exc).__name__
+            if isinstance(exc, httpx.HTTPStatusError):
+                reason = f"{reason}: HTTP {exc.response.status_code}"
+            return ProbeResult(ok=False, reason=reason, probed_at=probed_at)
         overall = payload.get("status", "unknown")
         if overall == "healthy":
             return ProbeResult(ok=True, probed_at=probed_at)
@@ -475,41 +508,11 @@ class HarborConnector(HttpConnector):
         op_id: str,
         params: dict[str, Any],
     ) -> OperationResult:
-        """Legacy shim — delegates to the G0.6 dispatcher.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        Mirrors :meth:`SddcManagerConnector.execute`'s shape. Post-G0.6
-        callers (``/api/v1/operations/call``, MCP ``call_operation``, the CLI
-        verbs once #622 lands) construct a real :class:`Operator` and call
-        :func:`meho_backplane.operations.dispatch` directly — they don't
-        reach this method.
-
-        The connector's natural key is encoded as the dispatcher's
-        ``connector_id`` per ``parse_connector_id``'s contract:
-        ``"harbor-rest-2.x"`` → (product=``"harbor"``,
-        version=``"2.x"``, impl_id=``"harbor-rest"``).
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import Operator, TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = Operator(
-            sub="system:harbor-rest-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        connector_id = f"{self.impl_id}-{self.version}"
-        return await dispatch(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        return await dispatch_as_shim(self, target, op_id, params)
 
     async def robot_create(
         self,
@@ -837,12 +840,15 @@ class HarborConnector(HttpConnector):
             On any 4xx/5xx from Harbor (e.g. 404 when the artifact has never
             been scanned). The dispatcher wraps it as a ``connector_error``
             OperationResult.
+        ValueError
+            The answer holds no report (``{}``: the artifact is not scanned),
+            or its findings are in an unknown shape.
         """
         path = fill_path(
             _ARTIFACT_VULNERABILITIES_PATH,
             {
                 "project_name": encode_segment(params["project_name"]),
-                "repository_name": encode_segment(params["repository_name"]),
+                "repository_name": encode_segment(params["repository_name"], nested=True),
                 "reference": encode_segment(params["reference"]),
             },
         )
@@ -854,12 +860,7 @@ class HarborConnector(HttpConnector):
             extra_headers={"X-Accept-Vulnerabilities": _VULN_REPORT_MIME},
         )
         report = _extract_vuln_report(payload)
-        raw_vulnerabilities = report.get("vulnerabilities")
-        vulnerabilities = [
-            _project_vulnerability(item)
-            for item in (raw_vulnerabilities if isinstance(raw_vulnerabilities, list) else [])
-            if isinstance(item, dict)
-        ]
+        vulnerabilities = [_project_vulnerability(item) for item in _report_vulnerabilities(report)]
         return {
             "severity": report.get("severity"),
             "scanner": report.get("scanner"),
@@ -1000,16 +1001,19 @@ class HarborConnector(HttpConnector):
         Returns
         -------
         dict[str, Any]
-            ``{"quotas": [{id, ref, hard, used}, ...]}`` ordered per ``sort``;
-            ``quotas`` is ``[]`` when no project quotas exist and is
-            JSONFlux-reduced to a result handle by the dispatcher for large
-            fleets.
+            ``{"quotas": [{id, ref, hard, used}, ...], "complete": bool}``
+            ordered per ``sort``; ``quotas`` is ``[]`` when no project quotas
+            exist and is JSONFlux-reduced to a result handle by the dispatcher
+            for large fleets. ``complete`` is false when the page is full:
+            more quotas may be on the next page.
 
         Raises
         ------
         httpx.HTTPStatusError
             On any 4xx/5xx from Harbor. The dispatcher wraps it as a
             ``connector_error`` OperationResult.
+        HarborAnswerError
+            When the answer is not a list of objects.
         """
         query: dict[str, Any] = {
             "reference": "project",
@@ -1018,7 +1022,7 @@ class HarborConnector(HttpConnector):
             "page_size": int(params.get("page_size") or 50),
         }
         payload: Any = await self._get_json(target, _QUOTAS_PATH, operator=operator, params=query)
-        quotas = payload if isinstance(payload, list) else []
+        quotas = checked_rows(payload, "quota.list")
         return {
             "quotas": [
                 {
@@ -1028,8 +1032,9 @@ class HarborConnector(HttpConnector):
                     "used": quota.get("used") or {},
                 }
                 for quota in quotas
-                if isinstance(quota, dict)
-            ]
+            ],
+            # A full page means more quotas may follow on the next page.
+            "complete": len(quotas) < query["page_size"],
         }
 
     async def invalidate_credentials(self, target: HarborTargetLike) -> None:

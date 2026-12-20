@@ -6,6 +6,7 @@ steps, and the check that fails the build when anything is left."""
 
 from __future__ import annotations
 
+import hashlib
 import shutil
 import unittest
 
@@ -167,6 +168,33 @@ class CleanTests(CleanTestCase):
             'tls-san:\n  - "meho-appliance"\nprofile: cis\n',
             self.vm.host_path("/etc/rancher/rke2/config.yaml").read_text(),
         )
+
+    def test_os_packages_of_the_build_that_are_left_stop_the_clean(self) -> None:
+        """Step 3 of the build copies the OS packages and removes their
+        folder. When it stopped before that and the build goes on from step
+        4, the clean stops, so the packages are never in the OVA."""
+        self.vm.host_file("/var/lib/meho-os-debs/bash_5.2.21-2ubuntu4_amd64.deb", "a package\n")
+
+        # The clean with its own check at the end, then the check alone.
+        for arguments in ((), ("--check",)):
+            with self.subTest(arguments=arguments):
+                result = self.vm.run(*arguments)
+
+                fail_line = self.assert_fails_once(result)
+                self.assertEqual(
+                    [
+                        "[LEFT] /var/lib/meho-os-debs, the OS packages of the build, "
+                        "which build.sh removes after its copy in step 3"
+                    ],
+                    self.left_lines(result),
+                )
+                self.assertIn(
+                    "Destroy the build VM and run the build again from step 1.", fail_line
+                )
+                self.assertNotIn("fix clean.sh", fail_line)
+                self.assertNotIn("systemctl poweroff", self.vm.calls())
+                # The clean does not remove them: this build has no packages.
+                self.assertTrue(self.vm.host_path("/var/lib/meho-os-debs").is_dir())
 
     def test_wrong_usage_is_exit_2(self) -> None:
         result = self.vm.run("--wrong")
@@ -421,6 +449,84 @@ class CheckTests(CleanTestCase):
 
         self.assert_fails_once(result, "2 thing(s) are still on the machine")
         self.assertEqual(2, len(self.left_lines(result)))
+
+
+KEYRING = "/etc/apt/keyrings/meho-os-packages.gpg"
+KEY = b"fake binary keyring\n"
+KEY_SHA256 = hashlib.sha256(KEY).hexdigest()
+
+
+class OsPackagesKeyCheckTests(CleanTestCase):
+    """The check reads evoila's public key for the OS-package file once more,
+    right before the power-off and the export."""
+
+    def setUp(self) -> None:
+        super().setUp()
+        key = self.vm.host_path(KEYRING)
+        key.parent.mkdir(parents=True, exist_ok=True)
+        key.write_bytes(KEY)
+        key.chmod(0o644)
+
+    def clean(self) -> None:
+        self.assert_succeeds(self.vm.run("--os-packages-key-sha256", KEY_SHA256))
+        self.vm.answer("calls.log", "")
+
+    def check(self):
+        return self.vm.run("--check", "--os-packages-key-sha256", KEY_SHA256)
+
+    def test_the_clean_keeps_the_key_and_the_check_passes(self) -> None:
+        result = self.vm.run("--os-packages-key-sha256", KEY_SHA256)
+
+        self.assert_succeeds(result)
+        self.assertEqual(KEY, self.vm.host_path(KEYRING).read_bytes())
+        self.assertIn("systemctl poweroff", self.vm.calls())
+
+    def test_a_key_changed_after_the_first_read_back_stops_before_the_power_off(self) -> None:
+        self.vm.host_path(KEYRING).write_bytes(b"another key\n")
+
+        result = self.vm.run("--os-packages-key-sha256", KEY_SHA256)
+
+        self.assert_fails_once(result)
+        self.assertEqual(
+            [
+                f"[LEFT] {KEYRING} is not the key the build put there (owner root:root,"
+                f" mode 0644, sha256 {KEY_SHA256})"
+            ],
+            self.left_lines(result),
+        )
+        self.assertNotIn("systemctl poweroff", self.vm.calls())
+
+    def test_a_key_with_another_mode_is_found(self) -> None:
+        self.clean()
+        self.vm.host_path(KEYRING).chmod(0o666)
+
+        result = self.check()
+
+        self.assert_fails_once(result)
+        self.assertEqual(1, len(self.left_lines(result)))
+
+    def test_a_missing_key_is_found(self) -> None:
+        self.clean()
+        self.vm.host_path(KEYRING).unlink()
+
+        result = self.check()
+
+        self.assert_fails_once(result)
+        self.assertEqual(
+            [f"[LEFT] {KEYRING} is missing, so the appliance could not take OS updates"],
+            self.left_lines(result),
+        )
+
+    def test_without_the_option_the_key_is_not_checked(self) -> None:
+        self.vm.host_path(KEYRING).unlink()
+
+        self.assert_succeeds(self.vm.run())
+
+    def test_a_value_that_is_not_a_sha256_is_wrong_usage(self) -> None:
+        result = self.vm.run("--os-packages-key-sha256", "not-a-sha256")
+
+        self.assertEqual(2, result.returncode, self.output(result))
+        self.assertIn("needs a sha256", result.stderr)
 
 
 if __name__ == "__main__":

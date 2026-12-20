@@ -22,7 +22,6 @@ from __future__ import annotations
 import asyncio
 import uuid
 from collections.abc import Iterator
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -32,10 +31,11 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalRequest, ServicePrincipalGrant
+from meho_backplane.db.models import ApprovalRequest, PermissionVerdict, ServicePrincipalGrant
 from meho_backplane.flight_recorder.config import reset_flight_recorder_config_cache_for_testing
 from meho_backplane.operations import dispatcher, reset_dispatcher_caches
 from meho_backplane.operations._catalog_guard import CatalogSelection
+from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.approved_reveal import is_write_reveal
 from meho_backplane.operations.composite_steps import (
     STEP_DONE,
@@ -56,7 +56,6 @@ from meho_backplane.operations.service_grant_schemas import ServiceGrantCreate
 from meho_backplane.operations.service_grants import (
     GrantValidationError,
     ServicePrincipalGrantService,
-    consult_and_record_grant,
     credential_grant_reason,
 )
 from meho_backplane.settings import get_settings
@@ -113,12 +112,11 @@ def test_stored_credential_class_cannot_be_granted(stored: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("stored", "covered"), [*((c, False) for c in _STORED_CREDENTIAL_CLASSES), (None, True)]
-)
-async def test_live_grant_never_clears_a_stored_credential_class(
-    stub_embedding_service: AsyncMock, stored: str | None, covered: bool
+@pytest.mark.parametrize("stored", [*_STORED_CREDENTIAL_CLASSES, None])
+async def test_live_grant_never_runs_an_import_nobody_confirmed(
+    stub_embedding_service: AsyncMock, stored: str | None
 ) -> None:
+    """With or without a stored credential class, the unconfirmed import waits under a grant."""
     rows = await ingest(
         stub_embedding_service, {GET_CLIENTS: stored} if stored else {}, approval=True
     )
@@ -136,15 +134,16 @@ async def test_live_grant_never_clears_a_stored_credential_class(
         )
         await session.commit()
 
-    granted = await consult_and_record_grant(
+    verdict, reason = await policy_gate(
         operator=who,
         descriptor=rows[GET_CLIENTS],
         target=None,
         connector_id=CONNECTOR_ID,
-        record=False,
+        decide_only=True,
     )
 
-    assert (granted is not None) is covered
+    assert verdict is PermissionVerdict.NEEDS_APPROVAL, reason
+    assert reason is not None and "auto-granted" not in reason
 
 
 @pytest.mark.asyncio
@@ -161,7 +160,7 @@ async def test_grant_create_refuses_a_stored_credential_class(
         reason="unattended build",
     )
 
-    with pytest.raises(GrantValidationError, match="reads, writes or makes a credential"):
+    with pytest.raises(GrantValidationError, match="no standing grant covers it"):
         await ServicePrincipalGrantService().create(who.tenant_id, "op-admin", payload)
 
 
@@ -230,25 +229,6 @@ async def test_dispatcher_notes_the_class_of_the_row_it_picked(
         ran_op_class_var.reset(token)
 
     assert holder.op_class == "credential_read"
-
-
-@pytest.mark.parametrize("stored", ["credential_read", "credential_mint", "credential_write"])
-def test_policy_shadow_marks_a_stored_secret_class_as_never_granted(stored: str) -> None:
-    """The shadow policy uses the same check as grant create and use."""
-    from meho_backplane.policy.shadow import _op_class
-
-    def row(op_class: str | None) -> Any:
-        return SimpleNamespace(
-            op_id=GET_CLIENTS,
-            op_class=op_class,
-            policy_always_wait=False,
-            safety_level="caution",
-            method="GET",
-            tags=[],
-        )
-
-    assert "credential" in _op_class(row(stored), None)
-    assert "credential" not in _op_class(row(None), None)
 
 
 # -- the call trace masks the path values of a stored credential_write -------------------

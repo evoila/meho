@@ -48,6 +48,7 @@ from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.connectors._shared.pwsh import PwshRunError
 from meho_backplane.connectors.windows_dns import WindowsDnsConnector
 from meho_backplane.connectors.windows_dns.ops_record_remove_preview import (
+    _build_read_script,
     _windns_record_remove_preview,
 )
 from meho_backplane.db.engine import get_sessionmaker
@@ -82,6 +83,7 @@ _TARGET_NAME = "test-windns"
 # Two A values at the same name — the RRset the -Force clear removes together.
 _GET_TWO_A = json.dumps(
     {
+        "ok": True,
         "rows": [
             {"type": "A", "rdata": "192.0.2.30"},
             {"type": "A", "rdata": "192.0.2.31"},
@@ -89,7 +91,9 @@ _GET_TWO_A = json.dumps(
         "total": 2,
     }
 )
-_GET_EMPTY = json.dumps({"rows": [], "total": 0})
+_GET_EMPTY = json.dumps({"ok": True, "rows": [], "total": 0})
+# The read's catch for any error other than "name does not exist" (WIN32 9714).
+_GET_DENIED = json.dumps({"ok": False, "category": "PermissionDenied"})
 _REMOVE_OK = json.dumps({"ok": True})
 
 
@@ -314,6 +318,91 @@ async def test_preview_declines_on_read_failure() -> None:
     assert preview is None
 
 
+def test_read_script_stops_on_errors_and_keeps_only_9714_as_empty() -> None:
+    """The read never swallows errors: only "name does not exist" is an empty set."""
+    script = _build_read_script(zone=_ZONE, name="web", record_type="A")
+    assert "SilentlyContinue" not in script
+    assert script.startswith("$ErrorActionPreference = 'Stop'; try { ")
+    assert "-like 'WIN32 9714,*'" in script
+    assert "ok = $false" in script
+    # The catch answers the error category only, never the error text.
+    assert "Exception.Message" not in script
+
+
+@pytest.mark.parametrize(
+    "answer",
+    [
+        pytest.param(_GET_DENIED, id="host-error"),
+        pytest.param(json.dumps({"rows": [], "total": 0}), id="no-ok-field"),
+        pytest.param(json.dumps({"ok": "true", "rows": [], "total": 0}), id="ok-not-bool"),
+        pytest.param(json.dumps({"ok": True, "rows": "192.0.2.30"}), id="rows-wrong-type"),
+        pytest.param(
+            json.dumps(
+                {"ok": True, "rows": [{"type": "A", "rdata": "192.0.2.30"}, "x"], "total": 2}
+            ),
+            id="row-not-object",
+        ),
+        pytest.param(json.dumps({"ok": True}), id="no-rows-field"),
+        pytest.param(json.dumps({"ok": True, "rows": []}), id="no-total-field"),
+        pytest.param(
+            json.dumps({"ok": True, "rows": [{"type": "A", "rdata": "192.0.2.30"}], "total": 2}),
+            id="fewer-rows-than-total",
+        ),
+        pytest.param(json.dumps({"ok": True, "rows": None, "total": 1}), id="null-rows-total-one"),
+        pytest.param(json.dumps({"ok": True, "rows": [], "total": "0"}), id="total-not-int"),
+        pytest.param(json.dumps({"ok": True, "rows": [], "total": False}), id="total-bool"),
+        pytest.param(json.dumps({"ok": True, "rows": [{}], "total": 1}), id="empty-row"),
+        pytest.param(
+            json.dumps({"ok": True, "rows": {"error": "denied"}, "total": 1}),
+            id="error-object-as-row",
+        ),
+        pytest.param(
+            json.dumps({"ok": True, "rows": [{"type": "A", "rdata": None}], "total": 1}),
+            id="rdata-null",
+        ),
+        pytest.param(
+            json.dumps({"ok": True, "rows": [{"type": 1, "rdata": "192.0.2.30"}], "total": 1}),
+            id="type-not-string",
+        ),
+        pytest.param(json.dumps([]), id="bare-list"),
+        pytest.param("null", id="null"),
+    ],
+)
+async def test_preview_declines_on_a_failed_or_malformed_read(answer: str) -> None:
+    """A read the host could not do never becomes a "0 records affected" preview."""
+    recorder = _RecordingWindowsDnsConnector(get_output=answer)
+    preview = await _windns_record_remove_preview(
+        _preview_ctx(recorder, params={"zone": _ZONE, "name": "web", "type": "A"})
+    )
+    assert preview is None
+
+
+@pytest.mark.parametrize(
+    ("rows", "total", "expected"),
+    [
+        pytest.param(None, 0, [], id="null-rows"),
+        pytest.param(
+            {"type": "A", "rdata": "192.0.2.30"},
+            1,
+            [{"kind": "record_value", "type": "A", "rdata": "192.0.2.30"}],
+            id="single-row-as-object",
+        ),
+    ],
+)
+async def test_preview_reads_convertto_json_shapes(
+    rows: Any, total: int, expected: list[Any]
+) -> None:
+    """``ConvertTo-Json`` gives null for no rows and a bare object for one row."""
+    answer = json.dumps({"ok": True, "rows": rows, "total": total})
+    recorder = _RecordingWindowsDnsConnector(get_output=answer)
+    preview = await _windns_record_remove_preview(
+        _preview_ctx(recorder, params={"zone": _ZONE, "name": "web", "type": "A"})
+    )
+    assert preview is not None
+    assert preview["blast_radius"]["children"] == expected
+    assert preview["blast_radius"]["match_count"] == len(expected)
+
+
 async def test_preview_declines_on_unsupported_type() -> None:
     recorder = _RecordingWindowsDnsConnector()
     preview = await _windns_record_remove_preview(
@@ -393,7 +482,9 @@ async def test_full_governed_flow_preview_park_approve_resume() -> None:
 
     # 4) A DIFFERENT operator approves (four-eyes) — the binding re-verifies.
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         approved = await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -433,7 +524,9 @@ async def test_approved_remove_of_an_absent_name_is_refused_when_records_appear(
     # While the request waited, someone added records at the name.
     recorder._get_output = _GET_TWO_A
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -464,6 +557,7 @@ async def test_approved_remove_is_refused_when_the_values_changed() -> None:
     # While the request waited, one value under the name was changed.
     recorder._get_output = json.dumps(
         {
+            "ok": True,
             "rows": [
                 {"type": "A", "rdata": "192.0.2.30"},
                 {"type": "A", "rdata": "192.0.2.99"},
@@ -472,7 +566,9 @@ async def test_approved_remove_is_refused_when_the_values_changed() -> None:
         }
     )
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -531,6 +627,24 @@ async def test_park_refused_without_blast_radius_on_read_failure() -> None:
     assert await _pending_count() == 0
 
 
+async def test_park_refused_when_the_host_read_fails() -> None:
+    """A host error answered by the read's catch refuses the park, no approval row."""
+    recorder = _RecordingWindowsDnsConnector(get_output=_GET_DENIED)
+    await _bootstrap(recorder)
+    await _seed_target()
+
+    requester = _make_operator(sub="op-requester")
+    args = _args()
+    preview = await preview_operation(requester, args)
+    assert preview["status"] == "ok"
+
+    call = await call_operation(requester, {**args, "preview_hash": preview["preview_hash"]})
+    assert call["status"] == "denied", call
+    assert call["extras"]["error_code"] == "blast_radius_required"
+    assert recorder.remove_calls == []
+    assert await _pending_count() == 0
+
+
 # ===========================================================================
 # No agent execution path — an AGENT principal is DENY'd
 # ===========================================================================
@@ -557,27 +671,22 @@ async def test_agent_principal_is_denied() -> None:
 # ===========================================================================
 
 
-async def test_service_grant_refuses_via_single_source_not_pattern_list(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_service_grant_refuses_via_single_source_not_pattern_list() -> None:
     """The grant is refused by ``safety_level="destructive"`` on the resolved
     descriptor, not by an op-id pattern list.
 
-    Blank out the delete-shaped op-id glob list so the pattern check cannot
-    fire, register the descriptor, and prove the grant is STILL refused — the
-    #3213 single-source guard. ``record.remove`` has no ``delete``-verb suffix,
-    so without the tier fold a blanked pattern list would let it through.
+    ``record.remove`` has no ``delete``-verb suffix, so the delete-name list
+    does not match it. The grant is still refused, because the descriptor's
+    level is ``destructive``.
     """
     recorder = _RecordingWindowsDnsConnector()
     await _bootstrap(recorder)
-    monkeypatch.setattr(get_settings(), "service_grant_delete_shaped_patterns", (), raising=False)
 
     svc = ServicePrincipalGrantService()
     payload = ServiceGrantCreate(
         principal_sub="svc-runner",
         op_id=_OP_ID,
         connector_id=_CONNECTOR_ID,
-        target_id=None,
         reason="unattended teardown",
         expires_at=None,
     )
@@ -587,11 +696,11 @@ async def test_service_grant_refuses_via_single_source_not_pattern_list(
 
 
 # ===========================================================================
-# No self-approval, even under APPROVAL_ALLOW_SELF_APPROVAL
+# No self-approval
 # ===========================================================================
 
 
-async def test_no_self_approval_even_under_break_glass(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_self_approval() -> None:
     recorder = _RecordingWindowsDnsConnector()
     await _bootstrap(recorder)
     await _seed_target()
@@ -602,9 +711,6 @@ async def test_no_self_approval_even_under_break_glass(monkeypatch: pytest.Monke
     call = await call_operation(requester, {**args, "preview_hash": preview["preview_hash"]})
     request_id = UUID(call["extras"]["approval_request_id"])
 
-    # Break-glass ON — it does NOT reach the destructive tier.
-    monkeypatch.setenv("APPROVAL_ALLOW_SELF_APPROVAL", "true")
-    get_settings.cache_clear()
     async with get_sessionmaker()() as s:
         with pytest.raises(SelfApprovalForbiddenError):
             await approve_request(s, request_id, operator=requester, params=None)

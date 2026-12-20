@@ -141,8 +141,8 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     clear_jwks_cache()
     reset_job_registry_for_tests()
     with patch(
-        "meho_backplane.operations.ingest._upsert.encode_endpoint_text",
-        AsyncMock(return_value=[0.25] * 384),
+        "meho_backplane.operations.ingest._upsert.encode_endpoint_texts",
+        AsyncMock(side_effect=lambda texts, **_: [[0.25] * 384 for _ in texts]),
     ):
         yield
     set_llm_client_factory(default_llm_client_factory)

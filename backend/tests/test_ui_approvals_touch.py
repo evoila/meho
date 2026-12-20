@@ -38,11 +38,13 @@ import respx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware import Middleware
 from structlog.testing import capture_logs
 
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalPresenceChallenge,
@@ -52,13 +54,20 @@ from meho_backplane.db.models import (
     WebSession,
 )
 from meho_backplane.features import build_features_block
+from meho_backplane.operations import approval_queue
 from meho_backplane.operations._secret_values import _CALLER_ONLY_FIELDS
+from meho_backplane.operations.requester_run_text import approved_step
 from meho_backplane.settings import Settings, get_settings
 from meho_backplane.ui.auth import flow as oauth_flow
 from meho_backplane.ui.auth.routes import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import revoke_session
-from meho_backplane.ui.auth.touch_token import TOUCH_OK, check_touch_claims
+from meho_backplane.ui.auth.touch_token import (
+    TOUCH_CLOCK_LEEWAY_SECONDS,
+    TOUCH_OK,
+    check_touch_claims,
+)
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, CSRF_HEADER_NAME
+from meho_backplane.ui.error_pages import web_http_exception_handler
 from meho_backplane.ui.routes.approvals.touch_result import TOUCH_RESULT_TEXT
 from tests._console_app import build_console_app, console_app, console_app_guard
 from tests.conftest import make_rsa_keypair, mint_token, public_jwks
@@ -106,6 +115,7 @@ def _seed_touch_request(level: str = "dangerous", tenant_id: uuid.UUID = _TENANT
             "op_id": "vsphere.vm.destroy",
             "connector_id": "vsphere-1.x",
             "safety_level": level,
+            "registered_level": level,
         },
         preview_hash="preview-hash" if level == "destructive" else None,
     )
@@ -119,6 +129,24 @@ def _admin(*, sign_in_age: int = 0) -> Operator:
         role=TenantRole.TENANT_ADMIN,
         sign_in_age=sign_in_age,
     )
+
+
+def _console_admin(*, sign_in_age: int = 0) -> Operator:
+    """The reviewer as an Admin in a console session."""
+    return _admin(sign_in_age=sign_in_age).model_copy(update={"web_session": True})
+
+
+def _make_it_the_reviewers_own_change_of_rights(rid: uuid.UUID) -> None:
+    """The one request whose approve needs a fresh sign-in: the reviewer's own change of rights."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, rid)
+            assert row is not None
+            row.principal_sub = _REVIEWER_SUB
+            row.rights_change = True
+
+    asyncio.run(_do())
 
 
 def _client(session_id: uuid.UUID) -> TestClient:
@@ -208,12 +236,15 @@ class _Touch:
             yield
 
     def card(self, reason: str = "") -> Any:
+        """Click "Continue to the passkey touch": the reason goes in the form body."""
         with (
             respx.mock(assert_all_called=False),
             self.signed_in(),
         ):
-            return self.client.get(
-                f"/ui/approvals/{self.rid}/touch", params={"reason": reason}, headers=_HX_HEADERS
+            return self.client.post(
+                f"/ui/approvals/{self.rid}/touch",
+                data={"reason": reason},
+                headers={**_HX_HEADERS, CSRF_HEADER_NAME: self.csrf},
             )
 
     def start(self, challenge_id: object, reason: str = "checked", *, csrf: bool = True) -> Any:
@@ -376,7 +407,7 @@ def test_the_approval_window_sends_these_two_levels_to_the_touch_card(level: str
     touch = _Touch(level=level)
     html = _modal(touch)
     assert "You will confirm with your passkey" in html
-    assert f'hx-get="/ui/approvals/{touch.rid}/touch"' in html
+    assert f'hx-post="/ui/approvals/{touch.rid}/touch"' in html
     assert f'hx-post="/ui/approvals/{touch.rid}/approve"' not in html
 
 
@@ -450,16 +481,31 @@ def test_the_card_says_that_a_cancel_on_the_sign_in_page_approves_with_the_sign_
 
 
 def test_the_card_of_a_person_who_may_not_approve_is_the_normal_window() -> None:
-    """The requester opens the card address of their own change: no challenge is made."""
-    touch = _Touch()
+    """An Operator opens the card address of a ``destructive`` change: no challenge is made.
+
+    An Operator approves up to ``dangerous``, so they may not approve it.
+    """
+    touch = _Touch(level="destructive")
     touch.operator = _operator(tenant_id=_TENANT_A, sub=_REQUESTER_SUB)
     card = touch.card()
     assert 'data-testid="approval-touch-card"' not in card.text
     assert _challenges() == []
 
 
-def test_the_card_of_an_old_sign_in_is_the_normal_window_with_the_sign_in_link() -> None:
+def test_the_card_of_an_old_sign_in_is_the_touch_card() -> None:
+    """An approve needs only the session, so an old sign-in gets the touch card too."""
     touch = _Touch(sign_in_age=3600)
+    card = touch.card()
+    assert 'data-testid="approval-touch-card"' in card.text
+    assert "Sign in to approve" not in card.text
+    assert len(_challenges()) == 1
+
+
+def test_the_card_of_your_own_change_of_rights_with_an_old_sign_in_is_the_sign_in_link() -> None:
+    """The one approve that needs a fresh sign-in gets the normal window with the link."""
+    touch = _Touch()
+    _make_it_the_reviewers_own_change_of_rights(touch.rid)
+    touch.operator = _console_admin(sign_in_age=3600)
     card = touch.card()
     assert 'data-testid="approval-touch-card"' not in card.text
     assert "Sign in to approve" in card.text
@@ -515,7 +561,11 @@ def test_the_card_of_a_secret_reveal_says_that_the_run_waits_for_the_requester()
 def test_the_card_of_a_handoff_export_says_that_the_requester_sends_the_call_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A secret handoff with reveal off runs when the requester sends the call again."""
+    """A secret handoff with reveal off: the card names both ways it can run.
+
+    In the wait of a hosted agent run that asked and still waits, or when the
+    requester sends the call again. The words are those of the approve answer.
+    """
     monkeypatch.setitem(_CALLER_ONLY_FIELDS, "secret.handoff.export", frozenset({"handoff_token"}))
     touch = _Touch()
     touch.rid = _seed_request(
@@ -532,8 +582,21 @@ def test_the_card_of_a_handoff_export_says_that_the_requester_sends_the_call_aga
     )
     card = touch.card()
     assert 'data-testid="approval-touch-waits-for-requester"' in card.text
-    assert "Approving lets the requester send the call again with the approval id." in card.text
-    assert "The operation runs when the requester sends it again, not now." in card.text
+    words = " ".join(
+        card.text.split('data-testid="approval-touch-waits-for-requester">')[1]
+        .split("</span>")[0]
+        .split()
+    )
+    assert words == (
+        "The approve itself runs nothing. When a hosted agent run asked and still waits, "
+        "the operation runs in that wait. Else it runs once, when the requester sends "
+        "the call again with the approval id."
+    )
+    # The same words as the approve answer.
+    shared = "When a hosted agent run asked and still waits"
+    assert shared in approved_step(touch.rid)
+    assert shared in words
+    assert "The operation runs when the requester sends it again, not now." not in card.text
     assert "fetch" not in card.text
     assert "at once" not in card.text
 
@@ -552,7 +615,8 @@ def test_a_read_only_session_is_refused_on_the_card_and_the_result_page() -> Non
     touch.operator = _reader()
     card = touch.card()
     assert card.status_code == 403, card.text
-    assert card.json() == {"detail": "operator_required"}
+    # The card step is a POST: a read-only session gets the answer of a refused change.
+    assert card.json()["detail"] == "insufficient_role"
     with respx.mock(assert_all_called=False), touch.signed_in():
         page = touch.client.get(f"/ui/approvals/{touch.rid}/touch?touch=ok")
     assert page.status_code == 403, page.text
@@ -629,6 +693,27 @@ def test_an_operator_and_an_admin_pass_the_role_check_of_the_touch_routes(
     assert touch.card().status_code == 200
     with respx.mock(assert_all_called=False), touch.signed_in():
         assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+
+
+def test_a_platform_admin_in_the_reader_group_passes_the_role_check_of_the_touch_routes() -> None:
+    """A platform admin counts as the highest role in every tenant, whatever their group there.
+
+    The role check of the console lets them in, and the approve rule lets
+    them approve the ``destructive`` request, so the touch card is shown.
+    """
+    touch = _Touch(level="destructive")
+    reader_group = _operator(tenant_id=_TENANT_A, sub=_REVIEWER_SUB, role=TenantRole.READ_ONLY)
+    touch.operator = reader_group.model_copy(update={"platform_admin": True})
+
+    card = touch.card()
+
+    assert card.status_code == 200, card.text
+    assert 'data-testid="approval-touch-card"' in card.text
+    (challenge,) = _challenges()
+    assert _match_code(card.text) == challenge.match_code
+    with respx.mock(assert_all_called=False), touch.signed_in():
+        assert touch.client.get(f"/ui/approvals/{touch.rid}/touch").status_code == 200
+    assert touch.start(challenge.id).status_code != 403
 
 
 # ---------------------------------------------------------------------------
@@ -807,7 +892,7 @@ def test_a_touch_that_could_not_start_is_on_the_audit_row_of_the_approve() -> No
     # The sign-in check of today made the proof, as for every console approve.
     auth = _decision_approval_auth(touch.rid)
     assert isinstance(auth, dict)
-    assert auth["method"] == "fresh_sign_in"
+    assert auth["method"] == "session"
 
 
 def test_a_start_with_a_discovery_answer_that_cannot_be_read_is_on_the_audit_row() -> None:
@@ -916,7 +1001,7 @@ def test_a_good_touch_approves_and_is_recorded_ok(
     auth = _decision_approval_auth(touch.rid)
     assert isinstance(auth, dict)
     assert auth["channel"] == "web"
-    assert auth["method"] == "fresh_sign_in"
+    assert auth["method"] == "session"
     assert "presence" not in auth
     assert "binding" not in auth
     # The callback made no session, replaced none, and stored no token.
@@ -1127,6 +1212,102 @@ def test_with_the_switch_off_a_checked_touch_is_refused(monkeypatch: pytest.Monk
     assert row.used_at is None
 
 
+_PAGE_LOAD = {"accept": "text/html,application/xhtml+xml", "sec-fetch-dest": "document"}
+_EXPIRED_LINE = "This sign-in or touch link expired. Nothing was approved."
+
+
+def _with_error_pages(touch: _Touch) -> TestClient:
+    """The browser of *touch*, on a console app with the error handler of ``main``.
+
+    The shared test console app has no app-level error handler, so the
+    page is checked on one that has it. The flows live in the shared
+    store, so the cookies of *touch* carry over.
+    """
+    app = build_console_app()
+    app.add_exception_handler(StarletteHTTPException, web_http_exception_handler)
+    client = TestClient(app, base_url="https://testserver", follow_redirects=False)
+    client.cookies = touch.client.cookies
+    return client
+
+
+def _assert_recovery_page(response: Any) -> None:
+    """A browser got the recovery page with both ways back, not raw JSON."""
+    assert response.status_code == 400, response.text
+    assert response.headers["content-type"].startswith("text/html")
+    assert _EXPIRED_LINE in response.text
+    assert 'href="/ui/auth/login"' in response.text
+    assert 'href="/ui/approvals"' in response.text
+
+
+def test_an_expired_touch_return_shows_the_recovery_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The return from Keycloak comes after the flow is gone: a page, and nothing approved."""
+    touch = _Touch()
+    touch.begin()
+    with (
+        respx.mock(assert_all_called=False) as router,
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        _mock_oidc_metadata(router, jwks=public_jwks(touch.key))
+        response = _with_error_pages(touch).get(
+            "/ui/auth/callback?code=touch-code&state=gone-state", headers=_PAGE_LOAD
+        )
+    _assert_recovery_page(response)
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
+def test_a_used_touch_link_shows_the_recovery_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The next step loaded again after it approved, as a page: the recovery page, nothing twice."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    first = touch.finish(page)
+    assert first.status_code == 302, first.text
+    assert _request_status(touch.rid) == _APPROVED
+    touch.resume.assert_awaited_once()
+    address = _finish_address(page.text)
+    touch.client.cookies.set(SESSION_COOKIE_NAME, str(touch.session_id))
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        browser = _with_error_pages(touch)
+        response = browser.get(address, headers=_PAGE_LOAD)
+        fetched = browser.get(address, headers={"accept": "application/json"})
+    _assert_recovery_page(response)
+    # A script that asks for JSON keeps the machine-readable code.
+    assert fetched.status_code == 400
+    assert fetched.json() == {"detail": "authorization_state_expired"}
+    assert _request_status(touch.rid) == _APPROVED
+    touch.resume.assert_awaited_once()
+
+
+def test_a_touch_link_moved_to_another_tenants_request_shows_the_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A touch of tenant A sent to a request of tenant B: the page, and neither is approved."""
+    touch = _Touch()
+    challenge = touch.begin()
+    page = touch.back(monkeypatch, touch.answer(touch.id_token(challenge)))
+    _seed_tenant(_TENANT_B, "tenant-b")
+    other_tenant_request = _seed_touch_request(tenant_id=_TENANT_B)
+    address = _finish_address(page.text).replace(str(touch.rid), str(other_tenant_request))
+    touch.client.cookies.set(SESSION_COOKIE_NAME, str(touch.session_id))
+    with (
+        respx.mock(assert_all_called=False),
+        touch.signed_in(),
+        patch(_RESUME_DISPATCH, touch.resume),
+    ):
+        response = _with_error_pages(touch).get(address, headers=_PAGE_LOAD)
+    _assert_recovery_page(response)
+    assert str(other_tenant_request) not in response.text
+    assert _request_status(touch.rid) == _PENDING
+    assert _request_status(other_tenant_request) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # The way back: each check fails alone, with its own reason, and never blocks
 # ---------------------------------------------------------------------------
@@ -1239,7 +1420,7 @@ def test_a_token_answer_that_cannot_be_read_is_recorded_and_does_not_block(
     # The sign-in check of today made the proof.
     auth = _decision_approval_auth(touch.rid)
     assert isinstance(auth, dict)
-    assert auth["method"] == "fresh_sign_in"
+    assert auth["method"] == "session"
     (row,) = _challenges()
     assert row.used_at is None
 
@@ -1487,11 +1668,15 @@ def test_the_approval_sign_in_callback_refuses_the_state_of_a_touch(
     assert _request_status(touch.rid) == _PENDING
 
 
-def test_the_sign_in_check_of_today_still_decides(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A good touch does not approve when the console sign-in is too old."""
+def test_the_fresh_sign_in_of_your_own_change_of_rights_still_decides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A good touch does not approve your own change of rights when the sign-in is too old."""
     touch = _Touch()
+    _make_it_the_reviewers_own_change_of_rights(touch.rid)
+    touch.operator = _console_admin()
     challenge = touch.begin()
-    touch.operator = _admin(sign_in_age=3600)
+    touch.operator = _console_admin(sign_in_age=3600)
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
     # The page says at once why nothing was approved; the address carries no result.
     # It has the HTTP status of the refusal.
@@ -1531,6 +1716,46 @@ def test_a_request_decided_in_the_meantime_is_not_approved_again(
     touch.resume.assert_not_awaited()
 
 
+#: The sentences of the approve dialog when the check of the login that asked refuses.
+_LIST_UNREADABLE_TEXT = (
+    "MEHO cannot check the block list at this moment, so this request is not "
+    "approved. It waits: try the approve in a moment."
+)
+_ASKER_BLOCKED_TEXT = (
+    "The login that asked is blocked, so this request is not approved. "
+    "It waits: approve it when the block is lifted, or reject it."
+)
+
+
+@pytest.mark.parametrize(
+    ("unreadable", "text"),
+    [
+        pytest.param(True, _LIST_UNREADABLE_TEXT, id="list-unreadable"),
+        pytest.param(False, _ASKER_BLOCKED_TEXT, id="asker-blocked"),
+    ],
+)
+def test_a_touch_whose_asker_check_refuses_says_why_the_request_waits(
+    monkeypatch: pytest.MonkeyPatch, unreadable: bool, text: str
+) -> None:
+    touch = _Touch()
+    challenge = touch.begin()
+
+    async def _asker_check(*_args: Any, **_kwargs: Any) -> bool:
+        if unreadable:
+            raise PrincipalBlockUnavailableError("OperationalError")
+        return True
+
+    monkeypatch.setattr(approval_queue, "is_principal_blocked", _asker_check)
+    response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
+    assert response.status_code == 409, response.text
+    assert 'data-testid="approval-touch-status">pending<' in response.text
+    assert text in response.text
+    assert "it was already decided, or its time has passed" not in response.text
+    assert "MEHO approved the request" not in response.text
+    assert _request_status(touch.rid) == _PENDING
+    touch.resume.assert_not_awaited()
+
+
 def _audited_app() -> FastAPI:
     """A console app with the audit middleware, innermost as in production."""
     app = build_console_app()
@@ -1557,7 +1782,10 @@ def _finish_rows(request_id: uuid.UUID) -> list[AuditLog]:
 def test_a_refused_approve_of_a_touch_is_a_refusal_row_in_the_audit(
     monkeypatch: pytest.MonkeyPatch, retired: bool, event_class: str
 ) -> None:
-    """The sign-in is too old: the audit keeps the refusal, also with the wrapper rows retired."""
+    """Your own change of rights with a sign-in that is too old: the audit keeps the refusal.
+
+    Also with the wrapper rows retired.
+    """
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
     monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
     get_settings.cache_clear()
@@ -1565,8 +1793,10 @@ def test_a_refused_approve_of_a_touch_is_a_refusal_row_in_the_audit(
     touch.client = TestClient(_audited_app(), base_url="https://testserver", follow_redirects=False)
     touch.client.cookies.set(SESSION_COOKIE_NAME, str(touch.session_id))
     touch.client.cookies.set(CSRF_COOKIE_NAME, touch.csrf)
+    _make_it_the_reviewers_own_change_of_rights(touch.rid)
+    touch.operator = _console_admin()
     challenge = touch.begin()
-    touch.operator = _admin(sign_in_age=3600)
+    touch.operator = _console_admin(sign_in_age=3600)
     response = touch.callback(monkeypatch, touch.answer(touch.id_token(challenge)))
     assert response.status_code == 401, response.text
     assert _request_status(touch.rid) == _PENDING
@@ -1724,10 +1954,13 @@ def test_every_result_has_a_sentence() -> None:
         "keys_unavailable",
         "not_started_keycloak_unavailable",
         "not_started_not_configured",
+        "not_started_counter_unavailable",
+        "not_started_rate_limited",
         "not_found",
         "used",
         "expired",
         "request_changed",
+        "grant_changed",
     }
     assert reasons == set(TOUCH_RESULT_TEXT)
 
@@ -1764,9 +1997,11 @@ def test_the_claim_checks_pass_a_good_token_and_name_each_failure() -> None:
 
 
 def test_a_sign_in_from_before_the_challenge_is_not_a_touch() -> None:
-    """The times are compared in whole seconds, as the token carries them. No leeway."""
+    """The times are compared in whole seconds, with one second of clock leeway (#6216)."""
     created = int(_CREATED.timestamp())
-    assert _check(auth_time=created - 1) == "auth_time_before_challenge"
+    assert TOUCH_CLOCK_LEEWAY_SECONDS == 1
+    assert _check(auth_time=created - 2) == "auth_time_before_challenge"
+    assert _check(auth_time=created - 1) == TOUCH_OK
     assert _check(auth_time=created) == TOUCH_OK
     assert _check(auth_time=created + 1) == TOUCH_OK
     assert _check(auth_time=created - 30) == "auth_time_before_challenge"
@@ -1785,13 +2020,16 @@ def test_a_challenge_made_late_in_a_second_takes_a_sign_in_of_that_second() -> N
 
 @pytest.mark.parametrize(
     ("seconds", "result"),
-    [(-1, "auth_time_before_challenge"), (0, "ok"), (1, "ok")],
-    ids=["one-second-before", "the-same-second", "one-second-after"],
+    [(-2, "auth_time_before_challenge"), (-1, "ok"), (0, "ok"), (1, "ok")],
+    ids=["two-seconds-before", "one-second-before", "the-same-second", "one-second-after"],
 )
 def test_the_sign_in_time_of_the_touch_is_recorded_against_the_challenge(
     monkeypatch: pytest.MonkeyPatch, seconds: int, result: str
 ) -> None:
-    """Through the whole way back: a sign-in one second before the challenge is no touch."""
+    """Through the whole way back: a sign-in two seconds before the challenge is no touch.
+
+    One second before is a clock of Keycloak a little behind the clock of MEHO (#6216).
+    """
     touch = _Touch()
     challenge = touch.begin()
     made = int(challenge.created_at.replace(tzinfo=UTC).timestamp())
@@ -1801,13 +2039,14 @@ def test_the_sign_in_time_of_the_touch_is_recorded_against_the_challenge(
     assert touch.recorded() == {"result": result, "challenge_id": str(challenge.id)}
 
 
-@pytest.mark.parametrize("value", ["on", "required", "observ", "1"])
+@pytest.mark.parametrize("value", ["on", "require", "observ", "1"])
 def test_an_unknown_value_of_the_switch_stops_the_start(
     monkeypatch: pytest.MonkeyPatch, value: str
 ) -> None:
     monkeypatch.setenv("APPROVAL_PRESENCE_TOUCH", value)
     get_settings.cache_clear()
-    with pytest.raises(ValueError, match="APPROVAL_PRESENCE_TOUCH must be one of: off, observe"):
+    allowed = "off, observe, required"
+    with pytest.raises(ValueError, match=f"APPROVAL_PRESENCE_TOUCH must be one of: {allowed}"):
         get_settings()
 
 

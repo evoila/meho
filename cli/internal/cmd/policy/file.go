@@ -235,7 +235,10 @@ var ruleRoles = []string{"Reader", "Operator", "Admin"}
 
 // printAgents prints the personal agent rules the file adds, changes and
 // removes, by name, and for each role the operations that start to run at
-// once. A file that changes no rule prints nothing.
+// once. An operation with a note (a Keycloak write that still waits in a
+// protected realm) has the note on the next line. The sentence of the plan
+// about the list (it is worked out with no target) follows the list. A file
+// that changes no rule prints nothing.
 func printAgents(w io.Writer, diff map[string]any) {
 	parts, _ := diff["agents"].(map[string]any)
 	for _, kind := range []string{"added", "changed", "removed"} {
@@ -244,14 +247,25 @@ func printAgents(w io.Writer, diff map[string]any) {
 			fmt.Fprintf(w, "%s agents: %s\n", diffMark(kind), sanitize(ruleName(item)))
 		}
 	}
-	lists, _ := diff["runs_at_once"].(map[string]any)
+	printRunsAtOnce(w, diff["runs_at_once"], "runs at once for")
+	printRunsAtOnce(w, diff["service_agent_runs_at_once"], "service agent runs at once for")
+	if note, ok := diff["runs_at_once_note"].(string); ok && note != "" {
+		fmt.Fprintf(w, "note: %s\n", sanitize(note))
+	}
+}
+
+func printRunsAtOnce(w io.Writer, raw any, prefix string) {
+	lists, _ := raw.(map[string]any)
 	for _, role := range ruleRoles {
 		items, _ := lists[role].([]any)
 		for _, item := range items {
 			op, _ := item.(map[string]any)
-			fmt.Fprintf(w, "runs at once for %s: %s %s (%s, %s)\n", role,
+			fmt.Fprintf(w, "%s %s: %s %s (%s, %s)\n", prefix, role,
 				sanitize(compactJSON(op["connector_id"])), sanitize(compactJSON(op["op_id"])),
 				sanitize(compactJSON(op["risk"])), sanitize(compactJSON(op["rule"])))
+			if note, ok := op["note"].(string); ok && note != "" {
+				fmt.Fprintf(w, "  note: %s\n", sanitize(note))
+			}
 		}
 	}
 }

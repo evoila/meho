@@ -11,9 +11,12 @@ stands for each risk level and each rule, and which logins make the calls.
 
 For each case and each way in, it checks the answer (runs, waits,
 refused), who may approve, and the audit row (the rule and the kind of
-caller). A line passes only when every check it expects was made. It
-writes one result line per case and way, prints a short summary, and at
-the end rejects every request of this run that may still wait.
+caller). Who may approve is checked on the explain lines and by the "who
+approves" cases: a preview answer has no list of who may approve, so a
+preview line compares none. A line passes only when every check it expects
+was made. It writes one result line per case and way, prints a short
+summary, and at the end rejects every request of this run that may still
+wait.
 
 It rejects only a request whose ID came back from its own call in this run
 and that carries that call's work reference; a read afterwards must show
@@ -29,8 +32,9 @@ the rule runs and MEHO names the rule of the cases file for it (the audit
 row). A standing-grant case counts only when a read of every page of the
 login's grants shows an active grant for this login, this operation, this
 target and the connector that MEHO's own preview of the call names
-(``connector_id``), of the kind MEHO reads for the operation (a delete
-grant for a ``destructive`` one). It reads the grants again for each REST
+(``connector_id``). No grant lets a ``destructive`` call run, so an ordinary
+grant is what the case needs: the call must still wait with it in place.
+MEHO has no delete grant any more. It reads the grants again for each REST
 and MCP check of the case; for a real call it reads them after the preview
 that prepares the call, right before it sends the call. For an MCP call the
 MCP session is open first, so only the call itself follows the read. A
@@ -43,16 +47,40 @@ of the call (:class:`Call`), with one step each for the token, the MCP
 session, the preview, the call, the read of its request and the read of its
 audit row. A call counts as sent only when it went out: the clean-up looks
 for no request of a call that did not. A step that MEHO answers with HTTP
-401 gets one more try of its own, with a new token.
+401 gets one more try of its own, with a new token. A call that went out is
+kept for the "who approves" cases of its login and level: none of them
+sends it again, also when a read after it failed.
 
 A line passes only with a clean record. :meth:`Runner._save` saves every
 line, for every kind of case. First it reads the record of every call that
 the line used: when a step failed, the line is "fail" and names every such
 step with its own reason, whatever else the calls gave.
 
-A case of the table ``imported_level`` (the level of an imported operation)
-is "not covered": no answer of MEHO shows the confirmed facts of an imported
-operation, so a run cannot tell which cell an operation stands for.
+A case of the tables ``high_risk`` (the high-risk raise) and
+``imported_level`` (the level of an imported operation) is one REST preview
+of the admin's token, with the operation that the stand-in file names for
+the cell. The line compares the answer and, when it waits, the level in
+force and the rule. A ``high_risk`` line counts only when MEHO shows the
+operation stored below the level the rule raises to, and, for the rule
+``high_risk_target``, when a read of the target shows its mark "high risk".
+An ``imported_level`` line also compares the stored level
+(``registered_level``). No answer of MEHO shows the level that the confirmed
+facts give: where the cell's facts are above the stored level, the level in
+force proves them; elsewhere the line proves only that they do not raise it,
+and its note says so (:data:`FACTS_NOT_SHOWN`).
+
+A case of the table ``missing_attribute`` (an operation that leaves out a
+fact) runs with the operation that the stand-in file names for its row. A
+call line compares the answer and the audit row. A preview line and an
+explain line compare the answer and, when it waits, the level in force and
+the rule: only the reason text of an answer that waits names them. A
+preview line of a package row also compares ``registered_level`` with the
+level the package registered. A preview shows the level in force as
+``safety_level``: a preview line fails when it is missing, below
+``registered_level``, or not the level that the reason text names, and
+when ``registered_level`` is missing. The reason text of an answer that
+runs names no level in force, and a call carries none: there the line
+compares the answer, and a call line the rule of its audit row.
 
 A "who approves" case whose request can never wait (the cases say so) is
 "proven by test": no run can cover it, and its note names the tests in the
@@ -75,8 +103,7 @@ It never approves a request. It sends a call that may run (REST or MCP
 ``call_operation``) only when the stand-in file marks the operation with
 ``may_run: true``: :meth:`Runner.call` decides that for every way in.
 
-It starts only on a test install: ``yolo_mode`` on, or ``sandbox_mode`` on
-while that field exists, in ``/api/v1/health``. The run has one tenant ID,
+It starts only on a test install: ``yolo_mode`` on in ``/api/v1/health``. The run has one tenant ID,
 fixed at the start from the named ``tenant`` or from the admin's health
 answer; every login must be able to use it, or the run stops before any call.
 
@@ -118,7 +145,7 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from policy_plan_cases import COVER_PROOF, GROUP_OF_ROLE, REQUESTER_KINDS
-from policy_plan_covers import DELETE_GRANT_LEVEL, grant_covers, read_grants
+from policy_plan_covers import grant_covers, read_grants
 from policy_plan_install import (
     Hider,
     Install,
@@ -188,21 +215,42 @@ ABOVE_LIMIT = "model:above_limit_waits"
 #: asks about a call with no parameters, so it cannot ask the same call.
 EXPLAIN_PARAMS = "not covered: meho policy explain cannot send the call's parameters"
 
-#: Why every case of the table ``imported_level`` is not covered. MEHO shows the
-#: stored level of an imported operation, but not its confirmed facts.
-IMPORTED_LEVEL = (
-    "not covered: the runner cannot run this case yet: no answer of MEHO shows the "
-    "confirmed facts of an imported operation, so a run cannot tell which cell an "
-    "operation stands for"
+#: The note of an ``imported_level`` line that passed where the facts do not
+#: raise the stored level. MEHO shows the stored level and the level in force,
+#: never the level the facts give: the line proves only that they do not raise it.
+FACTS_NOT_SHOWN = (
+    "the level the facts give comes from the stand-in file: MEHO shows only that "
+    "it is not above the stored level"
 )
 
 #: The shapes of the fields a result line takes from an answer of MEHO.
+#: Why a line of ``missing_attribute`` is not covered when no operation stands for its row.
+NO_MISSING_OPERATION = "the stand-in file names no operation for missing_attribute.{row}"
+#: The level in force, its reasons and the rule, as the reason text of an answer that waits
+#: names them (``_reason`` in ``backend/src/meho_backplane/operations/decide_call.py``).
+_LEVEL_IN_FORCE = re.compile(r"\(level in force: ([a-z]+); ")
+_REASONS_IN_REASON = re.compile(r"\(level in force: [a-z]+; (?P<reasons>[^;()]*); rule ")
+_RULE_IN_REASON = re.compile(r"; rule ([a-z]+:[a-z_]{1,60})\)(?:$|; )")
+_LEVELS = ("safe", "caution", "dangerous", "destructive")
+#: The ways whose answer is a preview: it shows ``safety_level`` and ``registered_level``.
+_PREVIEW_WAYS = ("rest_preview", "mcp_preview")
+_SOURCE_KINDS = ("typed", "ingested", "composite")
+_EXTERNAL_RAISES = frozenset(
+    {
+        "high_risk_target",
+        "inside_meho",
+        "raised_by_install",
+        "raised_by_tenant",
+        "unknown_is_destructive",
+    }
+)
+
 _UUID = re.compile(r"[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")
 _RULE = re.compile(r"[a-z]+:[a-z_]{1,60}")
 _STATUSES = ("ok", "awaiting_approval", "denied", "error", "unavailable", "rate_limited")
 _ANSWERS = ("run", "wait", "refused")
 _KINDS = ("person", "personal_agent", "service_agent", "system", "runner")
-_GROUPS = ("Readers", "Operators", "Admins")
+_ROLES = ("Reader", "Operator", "Admin", "Platform Admin")
 _MODES = ("on", "off", "missing")
 _REQUEST_STATUSES = ("pending", "approved", "rejected", "expired", "withdrawn")
 #: ``principal_kind`` of a request: what kind of login made it (``PrincipalKind``
@@ -233,7 +281,7 @@ _ERROR_CODES = (
     "connector_auth_failed",
     "dispatch_error",
     # The other codes of a preview answer (``operations/_request_preview.py``
-    # and the builders in ``operations/_errors.py`` it uses).
+    # and the builders in ``operations/_errors/`` it uses).
     "invalid_op_schema",
     "ambiguous_connector",
     "ambiguous_target",
@@ -244,6 +292,7 @@ _ERROR_CODES = (
     "connector_package_not_installed",
     "operation_left_out",
     "ingested_ops_not_accepted",
+    "imported_under_another_name",
     "handler_unreachable",
     "license_read_off",
     "refused_before_approval",
@@ -275,7 +324,6 @@ _REASONS = (
     "no_approval_access",
     "not_a_person",
     "not_pending",
-    "not_routed",
 )
 
 
@@ -457,6 +505,8 @@ class Call:
     login: str
     #: What stands before the reasons in a report, for a call that is not a line's own.
     what: str = ""
+    #: The way in that the call takes: ``rest`` or ``mcp``.
+    way: str = "rest"
     steps: dict[str, Step] = field(default_factory=lambda: {name: Step() for name in STEPS})
     #: MEHO answered a step with HTTP 401, and the runner tried it once more.
     retried: bool = False
@@ -576,12 +626,9 @@ def check_test_install(reply: Reply) -> None:
     body = reply.body
     if body.get("yolo_mode") == "on":
         return
-    if "sandbox_mode" in body and body.get("sandbox_mode") == "on":
-        return
     raise RefusedError(
         "refused: this is not a test install (yolo_mode: "
-        f"{shape(body.get('yolo_mode', 'missing'), _MODES)}, sandbox_mode: "
-        f"{shape(body.get('sandbox_mode', 'missing'), _MODES)}). Run it only on a test install."
+        f"{shape(body.get('yolo_mode', 'missing'), _MODES)}). Run it only on a test install."
     )
 
 
@@ -610,6 +657,8 @@ class Runner:
         self._line: Line | None = None
         self._used: dict[str, Call] = {}
         self._own: set[str] = set()
+        #: work reference -> what the line in work says before the report of that record.
+        self._said: dict[str, str] = {}
         #: (kind of caller, cover) -> the records of the calls of that set-up.
         self._set_up: dict[tuple[str, str], list[Call]] = {}
         #: request id -> ``people_behind_known`` as the admin read it.
@@ -618,8 +667,9 @@ class Runner:
         self.rejected = 0
         #: Why the clean-up could not renew the admin's token (None: it could, or had no need).
         self.cleanup_renewal: RenewalError | None = None
-        #: (login name, how, level) -> the call that makes the request of a "who approves" case.
-        self._made: dict[tuple[str, str, str], Call] = {}
+        #: (login name, how, level) -> the calls that a "who approves" case can
+        #: read its request from: each call of that login at that level that went out.
+        self._made: dict[tuple[str, str, str], list[Call]] = {}
         self._level_problem: dict[str, str] = {}
         #: login name -> its login ID (``sub``) from its health answer.
         self._subs: dict[str, str] = {}
@@ -675,9 +725,14 @@ class Runner:
                 "POST", "/api/v1/operations/preview", self.s.admin.key, op.body()
             )
             problem = _preview_problem(reply, self.unavailable_ok)
-            got = reply.body.get("safety_level") if problem is None else None
+            got = reply.body.get("registered_level") if problem is None else None
             if problem is not None:
                 self._level_problem[level] = _Failed(f"{op.op_id} for {level}: {problem}")
+            elif got not in self.levels:
+                self._level_problem[level] = _Failed(
+                    f"{op.op_id} for {level}: the preview gave no registered level "
+                    f"({shape(got, self.levels)})"
+                )
             elif got != level:
                 self._level_problem[level] = (
                     f"the stand-in operation {op.op_id} for {level} has the level "
@@ -712,8 +767,8 @@ class Runner:
 
     def _faults(self) -> list[str]:
         """Each record that the line in work reads and that has a failed step, as its report."""
-        reports = [record.report(*self._own) for record in self._used.values()]
-        return [text for text in reports if text]
+        reports = [(record.ref, record.report(*self._own)) for record in self._used.values()]
+        return [self._said.get(ref, "") + text for ref, text in reports if text]
 
     def _save(self, line: Line) -> None:
         """Save *line*. The one place that does, for every kind of case.
@@ -725,7 +780,7 @@ class Runner:
         faults = self._faults()
         if faults:
             line.result, line.note = FAIL, "; ".join(faults)
-        self._line, self._used, self._own = None, {}, set()
+        self._line, self._used, self._own, self._said = None, {}, set(), {}
         self.lines.append(line)
 
     def reject_all(self) -> None:
@@ -849,7 +904,7 @@ class Runner:
         request it saved, and its audit row (not with ``audit=False``). The
         line in work reads the record (:meth:`_save`).
         """
-        record = Call(self._ref(), login.name, what)
+        record = Call(self._ref(), login.name, what, way)
         self.calls.append(record)
         self._used[record.ref] = record
         try:
@@ -1012,7 +1067,10 @@ class Runner:
             what = "the audit row could not be read"
             self._read(record, "audit", what, f"/api/v1/audit/show/{audit_id}", key)
             return
-        what, path = "the audit rows could not be looked up", "/api/v1/audit/by-work-ref/"
+        what, path = (
+            "the audit rows could not be looked up",
+            "/api/v1/audit/by-work-ref/",
+        )
         found = self._read(record, "audit", what, path + quote(record.ref), key)
         if not found.ok:
             return
@@ -1045,7 +1103,7 @@ class Runner:
             if case["cover"] == "agent_rule":
                 problem = self._prove_agent_rule(case, key, login)
             else:
-                problem = self._prove_grant(case, key, login, op)
+                problem = self._prove_grant(key, login, op)
             # The calls of the set-up are calls of the case: each of its lines reads them.
             self._set_up.setdefault(cover, []).extend(self._used.values())
             self._line, self._used = None, {}
@@ -1094,6 +1152,7 @@ class Runner:
         """
         where = f"the agent-rule check of callers.{key} at {level}"
         record = self.call(login, op, "rest", what=f"{where}: ")
+        self._keep(login, level, record)
         if record.failures():
             # A failed step comes first. The lines of the case name each one (_save).
             return _Failed(record.report()), None
@@ -1115,9 +1174,7 @@ class Runner:
         )
         return why, rule if (got, rule) == ("wait", ABOVE_LIMIT) else None
 
-    def _prove_grant(
-        self, case: dict[str, Any], key: str, login: Login, op: Operation
-    ) -> str | None:
+    def _prove_grant(self, key: str, login: Login, op: Operation) -> str | None:
         """None when a read shows an active grant of *login* for *op* on its target; else why.
 
         The login's own preview comes first: it names the connector that
@@ -1129,7 +1186,7 @@ class Runner:
             return _Failed(f"the standing-grant check: {problem}")
         if problem is not None:
             return f"not covered: the standing-grant check: {problem}"
-        return self._grant_gone(case, key, login, op, preview.body)
+        return self._grant_gone(key, login, op, preview.body)
 
     def _read_grants(self, key: str, login: Login, op: Operation) -> GrantsRead | str:
         """The grants of *login*, the target of *op* and the login ID, as read now; or why not.
@@ -1166,7 +1223,6 @@ class Runner:
 
     def _grant_gone(
         self,
-        case: dict[str, Any],
         key: str,
         login: Login,
         op: Operation,
@@ -1193,18 +1249,16 @@ class Runner:
         if not isinstance(connector, str) or not connector:
             return _Failed("the standing-grant check: the preview names no connector_id")
         now = datetime.now(UTC)
-        delete_only = case["level"] == DELETE_GRANT_LEVEL
         covering = [
             grant
             for grant in grants
-            if grant_covers(grant, sub, op.op_id, connector, target, now, delete_only=delete_only)
+            if grant_covers(grant, sub, op.op_id, connector, target, now)
             and (only is None or grant.get("id") in only)
         ]
         if found is not None:
             found.extend(covering)
         if covering:
             return None
-        kind = "delete" if delete_only else "standing"
         other = (
             ""
             if connector == op.connector
@@ -1212,7 +1266,7 @@ class Runner:
         )
         same = "" if only is None else "; the grant read before the preview is not active after it"
         return (
-            f"not covered: no active {kind} grant of callers.{key} covers {op.op_id} "
+            f"not covered: no active standing grant of callers.{key} covers {op.op_id} "
             f"on its target ({len(grants)} grants read){other}{same}"
         )
 
@@ -1348,12 +1402,12 @@ class Runner:
 
             def counts(preview: Mapping[str, Any]) -> str | None:
                 before: list[Any] = []
-                gone = self._grant_gone(case, key, login, op, preview, read, found=before)
+                gone = self._grant_gone(key, login, op, preview, read, found=before)
                 if gone is not None:
                     return gone
                 # The same grant must still be active once MEHO has answered.
                 ids = {grant.get("id") for grant in before}
-                return self._grant_gone(case, key, login, op, preview, only=ids) or (
+                return self._grant_gone(key, login, op, preview, only=ids) or (
                     self._not_service(key, login)
                 )
 
@@ -1363,7 +1417,8 @@ class Runner:
 
         def not_counted(checked: Line) -> str | None:
             # When MEHO shows another kind of login, the comparison with the
-            # plan is not counted, also one that failed.
+            # plan is not counted, also one that failed, with or without a
+            # read of the audit row.
             kind = self._kinds.get(login.name)
             other = isinstance(kind, str) and kind != _SERVICE_KIND
             return self._not_service(key, login) if checked.result == PASS or other else None
@@ -1374,7 +1429,7 @@ class Runner:
             login,
             op,
             way,
-            lambda preview: self._grant_gone(case, key, login, op, preview),
+            lambda preview: self._grant_gone(key, login, op, preview),
             not_counted,
         )
 
@@ -1409,7 +1464,12 @@ class Runner:
         known role limit, or a read that the role may not make) makes it
         "not covered" only when the answer matches the plan or is missing.
         *not_counted* gets the line once MEHO answered and its audit row was
-        read; its reason makes the line "not covered".
+        read; its reason makes the line "not covered". It also gets a line
+        whose answer differs while a read was refused, before that line fails.
+
+        The record of a call that went out is kept for the "who approves"
+        cases of the same login and level, also when a step after the call
+        failed (:meth:`_keep`).
         """
         reply, row = record.reply, record.steps["audit"].gave
         # What MEHO already wrote stays on the line, also when a step failed:
@@ -1421,18 +1481,12 @@ class Runner:
             line.audit_id = shape(row.get("id"), pattern=_UUID)
         if _good(record.answer, _GOOD_CALL):
             line.got["answer"] = shape(answer_word(reply.get("status")), _ANSWERS)
+        self._keep(login, level, record)
         if self._faults():
             return line
         why = record.refused()
-        if why is not None and _good(record.answer, _GOOD_CALL):
-            # The call's own answer comes first: a later read cannot hide that it differs.
-            _check_answer(line, Reply(200, reply), "status")
-            if line.result == FAIL:
-                line.fail(why)
-                return line
         if why is not None:
-            return line.not_covered(why)
-        self._made[(login.name, "token", level)] = record
+            return _clear_no(line, record, why, not_counted)
         _check_answer(line, Reply(200, reply), "status")
         if row is None:
             line.fail("no audit row found for the call")
@@ -1440,6 +1494,15 @@ class Runner:
         _check_audit_row(line, row)
         why = None if not_counted is None else not_counted(line)
         return line if why is None else line.not_covered(why)
+
+    def _keep(self, login: Login, level: str, record: Call) -> None:
+        """Keep *record* for the "who approves" cases of *login* at *level*, when its call went out.
+
+        Whatever a read after the call gave, such a case reads a kept record
+        and sends no call of its own (:meth:`_made_request`).
+        """
+        if record.sent:
+            self._made.setdefault((login.name, "token", level), []).append(record)
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
         # No command line, or params: decided before, in _never_tested.
@@ -1491,7 +1554,7 @@ class Runner:
         found = self._approve_request(case)
         if isinstance(found, str):
             return [_mark(line, found)]
-        reader, record, request = found
+        reader, record, request, others = found
         # One more read about the requester's call: a step of its record.
         step, what = f"read as {reader.name}", "the approver's login could not read the request"
         path = f"/api/v1/approvals/{quote(request)}"
@@ -1509,7 +1572,7 @@ class Runner:
         else:
             line.fail("the request shows no may_approve (true or false)")
             return [line]
-        line.note = f"request {request}"
+        line.note = f"request {request}{others}"
         if case["relation"] in _PEOPLE_KNOWN:
             known = self.people_known.get(request)
             if known is not _PEOPLE_KNOWN[case["relation"]]:
@@ -1541,8 +1604,8 @@ class Runner:
                 )
         return self._approvals_refused[reader.name]
 
-    def _approve_request(self, case: dict[str, Any]) -> tuple[Login, Call, str] | str:
-        """The approver's login, the call that made a waiting request, that request; or why not."""
+    def _approve_request(self, case: dict[str, Any]) -> tuple[Login, Call, str, str] | str:
+        """The approver's login and what :meth:`_made_request` gives; or why there is no request."""
         reader = self.s.roles.get(case["role"])
         if reader is None:
             return f"the stand-in file names no login for the role {case['role']}"
@@ -1573,24 +1636,43 @@ class Runner:
 
     def _made_request(
         self, login: Login, how: str, level: str, op: Operation
-    ) -> tuple[Call, str] | str:
-        """The call of *login* at *level* and the waiting request it made; or why there is none.
+    ) -> tuple[Call, str, str] | str:
+        """The call of *login* at *level*, the waiting request it made, and a note; or why not.
 
-        A failed step of the call comes first, also when a read shows the
-        request that it saved: the line names each one (:meth:`_save`). A
-        fault is a :class:`_Failed`.
+        The call is one that went out before (:meth:`_keep`), when there is
+        one: then no call is sent here. The case reads a call with no failed
+        step and a request that a read showed. The note then names that call
+        and each other call with a failed step.
+
+        Without such a call, a failed step comes first, also when a read
+        shows the request that the call saved: the line fails and names each
+        call with a failed step (:meth:`_save`). A fault is a :class:`_Failed`.
         """
         key = (login.name, how, level)
         if key not in self._made:
-            # No call line made this call: the request alone is needed, not the audit row.
-            self._made[key] = self.call(login, op, "rest", audit=False)
-        record = self._used[self._made[key].ref] = self._made[key]
-        if record.failures():
-            return _Failed(record.report())
-        if record.request is not None:
-            return record, record.request
+            # No call went out yet: the request alone is needed, not the audit row.
+            self._made[key] = [self.call(login, op, "rest", audit=False)]
+        records = self._made[key]
+        failed = [record for record in records if record.failures()]
+        clean = [record for record in records if not record.failures()]
+        for record in clean:
+            if record.request is not None:
+                self._used[record.ref] = record
+                others = [f"; {_named(other)} is not used: {other.report()}" for other in failed]
+                mine = f" of {_named(record)}" if failed else ""
+                return record, record.request, mine + "".join(others)
+        if failed:
+            self._used.update({record.ref: record for record in failed})
+            if len(failed) > 1:
+                self._said = {record.ref: f"{_named(record)}: " for record in failed}
+            return _Failed("; ".join(self._faults()))
+        # No call made a request. A call that MEHO answered says why, before
+        # a call with a clear "no".
+        record = next((record for record in clean if record.refused() is None), clean[0])
+        self._used[record.ref] = record
         why = record.refused()
-        if why is not None:
+        # A refused read of the audit row says nothing about the request: the answer does.
+        if why is not None and why != record.steps["audit"].why:
             return why
         answer = answer_word(record.reply.get("status"))
         why = f"the call of {login.name} at {level} was answered {answer}, so no request waits"
@@ -1620,12 +1702,182 @@ class Runner:
             line.fail(f"level {level} is below {least}")
         return [line]
 
-    # --- the level of an imported operation -----------------------------------------
+    # --- an operation that leaves out a fact ----------------------------------------
+
+    def _case_missing_attribute(self, case: dict[str, Any]) -> list[Line]:
+        """One line per way in, with the operation the stand-in file names for the case's row.
+
+        No agent rule changes these cells: MEHO reads the default cells for
+        a package operation that leaves out a fact, and the two imported
+        rows wait whatever an agent rule says.
+        """
+        key, login = self._login_of(case)
+        op = self.s.missing_attribute.get(case["row"])
+        for way in case["ways"]:
+            line = self._line = Line(case["id"], way, _expected_of(case["expect"], way))
+            if way == "console":
+                line.not_covered(CONSOLE_WAY)
+            elif login is None:
+                line.not_covered(f"the stand-in file names no login for callers.{key}")
+            elif op is None:
+                line.not_covered(NO_MISSING_OPERATION.format(row=case["row"]))
+            elif (never := self._never_tested(way, op)) is not None:
+                line.not_covered(never)
+            elif way == "explain":
+                self._explain(line, case["caller"], login, op)
+            elif way == "mcp_preview":
+                self._mcp_preview(line, login, op)
+            else:
+                # Its own key: no "who approves" case reads the request of this call.
+                self._real_call(line, case["id"], login, op, way)
+            self._save(line)
+        return []
+
+    # --- the high-risk raise and the level of an imported operation ---------------
+
+    def _case_high_risk(self, case: dict[str, Any]) -> list[Line]:
+        """One preview of an operation that the rule reaches, stored below the raised level."""
+        line = self._line = Line(case["id"], "rest_preview", _shown(case["expect"]))
+        op = self.s.high_risk.get(case["rule"])
+        if op is None:
+            return [
+                line.not_covered(
+                    f"the stand-in file names no operation for high_risk.{case['rule']}"
+                )
+            ]
+        if case["marked_target"]:
+            why = self._not_marked(op)
+            if why is not None:
+                return [_mark(line, why)]
+        reply = self._admin_preview(line, op)
+        if reply is None:
+            return [line]
+        stored = line.got["registered"]
+        if self.levels.index(stored) >= self.levels.index(case["expect"]["level"]):
+            return [
+                line.not_covered(
+                    f"not covered: {op.op_id} is stored at {stored} here, "
+                    "so the raise does not show"
+                )
+            ]
+        _check_answer(line, reply, "policy_verdict")
+        if line.result != FAIL and line.expected["answer"] == "wait":
+            reasons = _level_reasons(reply.body.get("policy_reason"))
+            if reasons is None:
+                line.fail("the answer names no reason for the level in force")
+            elif case["rule"] not in reasons:
+                return [
+                    line.not_covered(
+                        f"not covered: {op.op_id} reached {line.expected['level']} without "
+                        f"{case['rule']}, so this rule did not raise it"
+                    )
+                ]
+        return [line]
+
+    def _not_marked(self, op: Operation) -> str | None:
+        """Why MEHO does not show the target of *op* as high risk; None when it does."""
+        if not op.target:
+            return f"not covered: the stand-in operation {op.op_id} names no target"
+        read = self.install.rest("GET", f"/api/v1/targets/{quote(op.target)}", self.s.admin.key)
+        if _limit(read):
+            return (
+                f"not covered: the admin login may not read the target of {op.op_id} "
+                f"({_http(read)})"
+            )
+        if not read.ok:
+            return _Failed(f"reading the target of {op.op_id} {_answered(read)}")
+        if read.body.get("high_risk") is not True:
+            return f"not covered: MEHO does not show the target of {op.op_id} as high risk"
+        return None
 
     def _case_imported_level(self, case: dict[str, Any]) -> list[Line]:
-        """Not covered, for every case: see :data:`IMPORTED_LEVEL`. No call is made."""
-        line = Line(case["id"], "rest_preview", dict(case["expect"]))
-        return [line.not_covered(IMPORTED_LEVEL)]
+        """One preview of the imported operation that the stand-in file names for the cell."""
+        line = self._line = Line(case["id"], "rest_preview", _shown(case["expect"]))
+        op = self.s.imported_level.get(f"{case['stored']}:{case['facts']}")
+        if op is None:
+            return [
+                line.not_covered(
+                    f"the stand-in file names no operation for imported_level."
+                    f"{case['stored']}:{case['facts']}"
+                )
+            ]
+        reply = self._admin_preview(line, op)
+        if reply is None:
+            return [line]
+        source_kind = reply.body.get("source_kind")
+        if not isinstance(source_kind, str) or source_kind not in _SOURCE_KINDS:
+            line.fail(f"the preview gave no source kind ({_http(reply)})")
+            return [line]
+        if source_kind != "ingested":
+            return [
+                line.not_covered(
+                    f"not covered: {op.op_id} is a {source_kind} operation here, "
+                    "not an imported one"
+                )
+            ]
+        _check_answer(line, reply, "policy_verdict")
+        raised = self.levels.index(case["facts"]) > self.levels.index(case["stored"])
+        if line.result != FAIL and line.expected["answer"] == "wait":
+            reasons = _level_reasons(reply.body.get("policy_reason"))
+            want = (
+                "imported_by_table"
+                if self.levels.index(case["facts"]) >= self.levels.index(case["stored"])
+                else "imported_stored_level"
+            )
+            if reasons is None:
+                line.fail("the answer names no reason for the level in force")
+                return [line]
+            external = sorted(r for r in reasons if r in _EXTERNAL_RAISES)
+            if external:
+                return [
+                    line.not_covered(
+                        f"not covered: {op.op_id} was raised by {', '.join(external)} here, "
+                        "so the imported-level rule did not decide it"
+                    )
+                ]
+            if want not in reasons:
+                line.fail(f"level reason: expected {want}")
+                return [line]
+        if line.result != FAIL and not raised:
+            line.note = FACTS_NOT_SHOWN
+        return [line]
+
+    def _admin_preview(self, line: Line, op: Operation) -> Reply | None:
+        """The admin's REST preview of *op*, its stored level in the line; None when it failed."""
+        reply = self._preview(self.s.admin, op, "rest", self._ref())
+        if not _good_preview(reply, self.unavailable_ok):
+            line.fail(str(_preview_problem(reply, self.unavailable_ok)))
+            return None
+        line.got["registered"] = shape(reply.body.get("registered_level"), self.levels)
+        if line.got["registered"] not in self.levels:
+            line.fail(f"the preview gave no stored level ({_http(reply)})")
+            return None
+        return reply
+
+
+def _named(record: Call) -> str:
+    """How a note names the call of *record* next to another call: its way in and work reference."""
+    way = {"rest": "REST", "mcp": "MCP"}[record.way]
+    return f"the {way} call (work reference {record.ref})"
+
+
+def _clear_no(line: Line, record: Call, why: str, not_counted: NotCounted | None) -> Line:
+    """The line of a call with a clear "no" of a step (*why*): "not covered", or failed.
+
+    The call's own answer comes first: a later read cannot hide that it
+    differs from the plan. Then the line fails and names *why* too. Only a
+    reason of *not_counted* (the kind of login that MEHO already showed)
+    makes such a line "not covered".
+    """
+    if _good(record.answer, _GOOD_CALL):
+        _check_answer(line, Reply(200, record.reply), "status")
+        if line.result == FAIL:
+            other = None if not_counted is None else not_counted(line)
+            if other is None:
+                line.fail(why)
+                return line
+            why = other
+    return line.not_covered(why)
 
 
 def _check_audit_row(line: Line, row: dict[str, Any]) -> None:
@@ -1691,10 +1943,29 @@ def _mark(line: Line, why: str) -> Line:
 
 
 def _expected_of(expect: dict[str, Any], way: str) -> dict[str, Any]:
-    """What one way in can show: a call its audit row, a preview and explain who approves."""
+    """What one way in can show: a call its audit row, explain who approves.
+
+    A preview answer has no list of who may approve, so a preview line
+    expects none. For a case that names a level in force, a preview and
+    explain also show that level and the rule, but only in the reason text
+    of an answer that waits. A preview shows the registered level
+    (``registered_level``) and the level in force (``safety_level``).
+    """
     keep = ["answer"]
-    keep += ["rule", "caller_kind"] if way in ("rest", "mcp_call", "console") else ["approvers"]
+    if way in ("rest", "mcp_call", "console"):
+        keep += ["rule", "caller_kind"]
+    else:
+        keep += ["approvers"] if way == "explain" else []
+        keep += ["level", "rule"] if "level" in expect and expect["answer"] == "wait" else []
+        keep += ["registered"] if way == "mcp_preview" else []
     return {k: expect[k] for k in keep if k in expect}
+
+
+def _shown(expect: dict[str, Any]) -> dict[str, Any]:
+    """What a preview shows of *expect*: the level in force and the rule only when it waits."""
+    if expect["answer"] == "wait":
+        return dict(expect)
+    return {k: v for k, v in expect.items() if k not in ("level", "rule")}
 
 
 def _pinned_differences(case: dict[str, Any], request: str) -> list[str]:
@@ -1749,7 +2020,12 @@ def _proven_or_differs(line: Line, case: dict[str, Any], request: str) -> Line:
 
 
 def _check_answer(line: Line, reply: Reply, key: str) -> Line:
-    """Compare the answer, and who approves when the reply shows it.
+    """Compare the answer, and who approves when the line expects it.
+
+    Only an explain line expects who approves. The field ``approvers`` of
+    any other reply is not read. The roles are compared as explain names
+    them, the lowest first, with the roles of the case: the same roles in
+    the same order.
 
     Only shaped fields of the reply go into the line (:func:`shape`).
     """
@@ -1763,21 +2039,102 @@ def _check_answer(line: Line, reply: Reply, key: str) -> Line:
         # Only MEHO's own error code, from its fixed list: never the error text.
         code = _error_code(body)
         line.fail(f"expected {line.expected['answer']}, got {line.got['answer']} {code}".strip())
-    shown = body.get("approvers")
-    if isinstance(shown, dict):
-        shown = shown.get("groups")
     if "approvers" in line.expected and line.got["answer"] == "wait":
-        if not isinstance(shown, list):
+        shown = body.get("approvers")
+        roles = shown.get("roles") if isinstance(shown, dict) else None
+        if not isinstance(roles, list):
             line.fail("the answer shows no list of who may approve")
             return line
-        groups = {g.removeprefix("MEHO-") if isinstance(g, str) else g for g in shown}
-        line.got["approvers"] = sorted({shape(g, _GROUPS) for g in groups})
+        # The roles as explain names them, in its order: no role is merged
+        # with another one, so a missing role fails the line.
+        line.got["approvers"] = [shape(role, _ROLES) for role in roles]
         if line.got["approvers"] != line.expected["approvers"]:
             line.fail(
                 f"who may approve: expected {', '.join(line.expected['approvers'])}, "
                 f"got {', '.join(line.got['approvers'])}"
             )
+    _check_levels(line, body)
     return line
+
+
+def _level_reasons(reason: Any) -> tuple[str, ...] | None:
+    """The comma-separated level-in-force reasons from *reason*, or None when absent.
+
+    The caller never copies raw reason text into a line: it checks membership
+    against known constant names only, so secrets in *reason* cannot leak.
+    """
+    if not isinstance(reason, str):
+        return None
+    found = _REASONS_IN_REASON.search(reason)
+    if found is None:
+        return None
+    parts = tuple(part.strip() for part in found.group("reasons").split(",") if part.strip())
+    return parts or None
+
+
+def _shown_level(line: Line, body: Mapping[str, Any]) -> str:
+    """The level in force a preview shows (``safety_level``); a missing or low one fails *line*.
+
+    MEHO never shows a level in force below the registered level. Every
+    preview shows ``registered_level``: a line that does not compare it still
+    fails when it is missing.
+    """
+    shown = shape(body.get("safety_level"), _LEVELS)
+    registered = shape(body.get("registered_level"), _LEVELS)
+    if "registered" not in line.expected and registered not in _LEVELS:
+        line.fail(f"the preview gave no registered level (registered_level): got {registered}")
+    if shown not in _LEVELS:
+        line.fail(f"the preview gave no level in force (safety_level): got {shown}")
+    elif registered in _LEVELS and _LEVELS.index(shown) < _LEVELS.index(registered):
+        line.fail(
+            f"level in force (safety_level) {shown} is below the registered level {registered}"
+        )
+    return shown
+
+
+def _check_levels(line: Line, body: Mapping[str, Any]) -> None:
+    """Compare the registered level, the level in force and the rule, where *line* expects them.
+
+    The registered level is the preview field ``registered_level``. The level
+    in force is the preview field ``safety_level``, and the reason text of
+    an answer that waits names it and the rule: ``policy_reason`` of a
+    preview, ``today.reason`` of explain. Only the level words and the rule
+    id go into the line, never the reason text.
+
+    A preview with no ``registered_level`` or no ``safety_level`` fails the
+    line: no other field stands in for them.
+    """
+    if "registered" in line.expected:
+        line.got["registered"] = shape(body.get("registered_level"), _LEVELS)
+        if line.got["registered"] != line.expected["registered"]:
+            line.fail(
+                f"registered level (registered_level): expected {line.expected['registered']}, "
+                f"got {line.got['registered']}"
+            )
+    shown = _shown_level(line, body) if line.way in _PREVIEW_WAYS else None
+    if "level" not in line.expected or line.got["answer"] != "wait":
+        return
+    today = body.get("today")
+    reason = today.get("reason") if isinstance(today, dict) else body.get("policy_reason")
+    found = _LEVEL_IN_FORCE.search(reason) if isinstance(reason, str) else None
+    if found is None:
+        line.fail("the answer names no level in force")
+    else:
+        line.got["level"] = shape(found.group(1), _LEVELS)
+        if line.got["level"] != line.expected["level"]:
+            line.fail(f"level in force: expected {line.expected['level']}, got {line.got['level']}")
+        elif shown in _LEVELS and shown != line.got["level"]:
+            line.fail(
+                f"level in force (safety_level): the reason text says {line.got['level']}, "
+                f"got {shown}"
+            )
+    found = _RULE_IN_REASON.search(reason) if isinstance(reason, str) else None
+    if found is None:
+        line.fail("the answer names no rule")
+        return
+    line.got["rule"] = shape(found.group(1), pattern=_RULE)
+    if line.got["rule"] != line.expected["rule"]:
+        line.fail(f"rule: expected {line.expected['rule']}, got {line.got['rule']}")
 
 
 def cell_groups(cells: list[str], lines: list[Line]) -> dict[str, list[str]]:
@@ -1861,11 +2218,19 @@ def _say(hider: Hider, text: str) -> None:
 
 
 def _without_proof(cases: dict[str, Any]) -> str | None:
-    """The ID of the first case that needs a proof and has none; None when all have one."""
+    """The first case that misses a part a newer generator writes, and that part; else None.
+
+    A hard-limit case with a cover needs its proof. A case of ``high_risk``
+    and ``imported_level`` needs the answer it expects.
+    """
     for case in cases["cases"]:
+        case_id = shape(case.get("id"), pattern=re.compile(r"[a-z_:]{1,120}"))
         needs = case["table"] == "hard_limit" and case.get("cover") in COVER_PROOF
         if needs and not isinstance(case.get("proof"), dict):
-            return shape(case.get("id"), pattern=re.compile(r"[a-z_:]{1,120}"))
+            return f"{case_id} has no proof"
+        preview = case["table"] in ("high_risk", "imported_level")
+        if preview and (not isinstance(case.get("expect"), dict) or "answer" not in case["expect"]):
+            return f"{case_id} has no answer"
     return None
 
 
@@ -1886,14 +2251,28 @@ def main(
     if old is not None:
         _say(
             hider,
-            f"the cases file is from an older policy_plan_cases.py: the case {old} has no "
-            "proof; make the cases file again with scripts/acceptance/policy_plan_cases.py",
+            f"the cases file is from an older policy_plan_cases.py: the case {old}; "
+            "make the cases file again with scripts/acceptance/policy_plan_cases.py",
         )
         return 2
     rules = [case["rule"] for case in cases["cases"] if case["table"] == "rule_table"]
+    of_missing = [case["row"] for case in cases["cases"] if case["table"] == "missing_attribute"]
+    high_risk = [case["rule"] for case in cases["cases"] if case["table"] == "high_risk"]
+    imported = [
+        f"{case['stored']}:{case['facts']}"
+        for case in cases["cases"]
+        if case["table"] == "imported_level"
+    ]
     try:
         stand_in = load_stand_in(
-            args.stand_in, os.environ if env is None else env, hider, cases["levels"], rules
+            args.stand_in,
+            os.environ if env is None else env,
+            hider,
+            cases["levels"],
+            rules,
+            list(dict.fromkeys(of_missing)),
+            high_risk,
+            imported,
         )
     except StandInError as exc:
         _say(hider, str(exc))

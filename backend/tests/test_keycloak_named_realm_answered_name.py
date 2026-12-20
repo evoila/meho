@@ -52,6 +52,7 @@ from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations import dispatch
 from meho_backplane.operations._preview import blast_radius_missing_reason
 from meho_backplane.operations.grant_approval import GRANT_REASON_STRICTER
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from tests._vault_fakes import install_fake_client
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _settings_env,  # noqa: F401 -- autouse fixture: pins the env these tests need
@@ -110,7 +111,8 @@ async def test_a_realm_keycloak_answers_as_a_protected_realm_needs_a_platform_ad
     fake: _FakeKeycloak,  # noqa: F811
 ) -> None:
     fake.realm_answers[_TYPED] = answered
-    effect, params = await _effect(fake, write, _TYPED)
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, _TYPED)
     if write.op_id == _REALM_DELETE:
         # A delete whose answered name is not the managed realm gets no card, so it never waits.
         assert effect["preview_unavailable"] is True
@@ -120,7 +122,8 @@ async def test_a_realm_keycloak_answers_as_a_protected_realm_needs_a_platform_ad
     assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=write.op_id)
 
-    reason = await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        reason = await _tenant_admin_refused(request_id, params)
     assert "platform admin must approve" in reason
 
     await _approve(request_id, _person("person-platform", platform_admin=True), params)
@@ -134,12 +137,14 @@ async def test_when_meho_cannot_read_the_named_realm_a_tenant_admin_is_refused(
     fake: _FakeKeycloak,  # noqa: F811
 ) -> None:
     fake.realm_reads_fail.add(_OTHER_REALM)
-    effect, params = await _effect(fake, write, _OTHER_REALM)
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, _OTHER_REALM)
     if write.op_id != _REALM_DELETE:  # the delete card reads the realm itself and has no preview
         assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=write.op_id)
 
-    await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        await _tenant_admin_refused(request_id, params)
 
 
 @pytest.mark.asyncio
@@ -149,7 +154,8 @@ async def test_a_named_realm_that_keycloak_answers_as_the_login_realm_at_run_sta
     fake: _FakeKeycloak,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    effect, params = await _effect(fake, write, _TYPED)
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, _TYPED)
     assert effect["preview"]["grant"]["login_realm"] is False
     request_id = await _park(params, effect, op_id=write.op_id)
     await _approve(request_id, _person("person-admin"), params)
@@ -157,7 +163,8 @@ async def test_a_named_realm_that_keycloak_answers_as_the_login_realm_at_run_sta
 
     fake.realm_answers[_TYPED] = _REALM
 
-    assert await _run_check(monkeypatch, fake, request_id, write, _TYPED) is not None
+    with bound_target_view(WHOLE_TENANT):
+        assert await _run_check(monkeypatch, fake, request_id, write, _TYPED) is not None
 
 
 # -- a new realm -------------------------------------------------------------
@@ -188,7 +195,8 @@ async def test_a_new_realm_with_a_plain_name_needs_only_a_tenant_admin(
 ) -> None:
     """A create that names the target's managed realm keeps a tenant admin as approver."""
     fake.missing_realms.add("team-new")
-    effect, params = await _effect(fake, _NEW, "team-new")
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, _NEW, "team-new")
     assert effect["preview"]["grant"]["login_realm"] is False
     request_id = await _park(params, effect, op_id=_CREATE)
 
@@ -204,11 +212,13 @@ async def test_a_new_realm_that_keycloak_answers_as_a_protected_realm_needs_a_pl
     fake: _FakeKeycloak,  # noqa: F811
 ) -> None:
     fake.realm_answers["Meho"] = answered
-    effect, params = await _effect(fake, _NEW, "Meho")
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, _NEW, "Meho")
     assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=_CREATE)
 
-    assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
 
 
 @pytest.mark.asyncio
@@ -219,12 +229,14 @@ async def test_a_new_realm_with_no_name_needs_a_platform_admin_on_every_target(
 ) -> None:
     """The target's managed realm is not a login realm; a platform admin must still approve."""
     fake.missing_realms.add("team-new")
-    effect, params = await _effect(fake, write, "team-new")
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, "team-new")
     assert check_realm_params(_CREATE)(params) is None
     assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=_CREATE)
 
-    assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
     await _approve(request_id, _person("person-platform", platform_admin=True), params)
     assert await _status(request_id) == ApprovalRequestStatus.APPROVED.value
 
@@ -234,11 +246,13 @@ async def test_an_unnamed_new_realm_on_a_target_of_the_login_realm_needs_a_platf
     fake: _FakeKeycloak,  # noqa: F811
 ) -> None:
     write = _Write(_CREATE, {"representation": {"enabled": True}}, target_realm=_REALM)
-    effect, params = await _effect(fake, write, _REALM)
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, _REALM)
     assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=_CREATE)
 
-    assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
 
 
 @pytest.mark.asyncio
@@ -246,11 +260,13 @@ async def test_when_meho_cannot_read_a_new_realm_a_tenant_admin_is_refused(
     fake: _FakeKeycloak,  # noqa: F811
 ) -> None:
     fake.realm_reads_fail.add("team-new")
-    effect, params = await _effect(fake, _NEW, "team-new")
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, _NEW, "team-new")
     assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=_CREATE)
 
-    assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
 
 
 @pytest.mark.asyncio
@@ -259,14 +275,16 @@ async def test_a_new_realm_that_keycloak_knows_at_run_start_as_the_login_realm_s
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     fake.missing_realms.add("team-new")
-    effect, params = await _effect(fake, _NEW, "team-new")
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, _NEW, "team-new")
     request_id = await _park(params, effect, op_id=_CREATE)
     await _approve(request_id, _person("person-admin"), params)
 
     fake.missing_realms.clear()
     fake.realm_answers["team-new"] = _REALM
 
-    assert await _run_check(monkeypatch, fake, request_id, _NEW, "team-new") is not None
+    with bound_target_view(WHOLE_TENANT):
+        assert await _run_check(monkeypatch, fake, request_id, _NEW, "team-new") is not None
 
 
 @pytest.mark.parametrize("path", ["realm", "representation.realm"])
@@ -311,11 +329,13 @@ async def test_a_side_whose_realm_is_not_plain_ascii_needs_a_platform_admin(
     write: _Write,
     fake: _FakeKeycloak,  # noqa: F811
 ) -> None:
-    effect, params = await _effect(fake, write, _TYPED)
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, _TYPED)
     assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=write.op_id)
 
-    assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
 
 
 @pytest.mark.asyncio
@@ -325,7 +345,8 @@ async def test_a_side_in_a_plain_other_realm_is_judged_without_a_keycloak_read(
     fake: _FakeKeycloak,  # noqa: F811
 ) -> None:
     fake.realm_reads_fail.add(_OTHER_REALM)
-    effect, _params = await _effect(fake, write, _OTHER_REALM)
+    with bound_target_view(WHOLE_TENANT):
+        effect, _params = await _effect(fake, write, _OTHER_REALM)
     assert effect["preview"]["grant"]["login_realm"] is False
 
 
@@ -356,19 +377,21 @@ async def test_a_plain_side_needs_a_platform_admin_when_a_protected_name_has_an_
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _protect_accented(monkeypatch, where)
-    effect, params = await _effect(fake, write, _OTHER_REALM)
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, _OTHER_REALM)
     assert effect["preview"]["grant"]["login_realm"] is True
     request_id = await _park(params, effect, op_id=write.op_id)
 
-    assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
+    with bound_target_view(WHOLE_TENANT):
+        assert "platform admin must approve" in await _tenant_admin_refused(request_id, params)
 
 
 #: The one-admin note on a waiting request, word for word.
-_ONE_ADMIN_NOTE = (
+_NO_PLATFORM_ADMIN_NOTE = (
     "A platform admin must approve this change. It is in MEHO's own login realm, in "
     "`master` or in the target's admin realm, or MEHO could not make sure that it is not. "
-    "You can approve it yourself only if you are a platform admin and asked for it in the "
-    "web console. MEHO found no other platform admin in this tenant. See "
+    "A platform admin who asked for it may approve it themselves. "
+    "MEHO found no platform admin in this tenant. See "
     "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
     "#changes-of-rights-need-another-admin"
 )
@@ -405,7 +428,7 @@ def _count_side_calls(monkeypatch: pytest.MonkeyPatch) -> list[str]:
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("_secret_move_registered")
 @pytest.mark.parametrize("write", _SIDES, ids=["sink", "source"])
-async def test_a_plain_side_with_an_accented_admin_realm_waits_with_the_one_admin_note(
+async def test_a_plain_side_with_an_accented_admin_realm_waits_with_the_platform_admin_note(
     write: _Write,
     fake: _FakeKeycloak,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
@@ -413,10 +436,10 @@ async def test_a_plain_side_with_an_accented_admin_realm_waits_with_the_one_admi
     _protect_accented(monkeypatch, "admin-realm")
     monkeypatch.setattr(tenant_admins, "_kept", {})
 
-    async def _only_the_asker(*_args: object) -> tenant_admins._Admins:
-        return tenant_admins._Admins(frozenset({_REQUESTER}), frozenset({_REQUESTER}))
+    async def _no_platform_admin(*_args: object) -> tenant_admins._Admins:
+        return tenant_admins._Admins(frozenset({_REQUESTER}), frozenset())
 
-    monkeypatch.setattr(tenant_admins, "_read", _only_the_asker)
+    monkeypatch.setattr(tenant_admins, "_read", _no_platform_admin)
     vault = install_fake_client(monkeypatch)
     side_calls = _count_side_calls(monkeypatch)
     fake.realm = _OTHER_REALM
@@ -431,9 +454,9 @@ async def test_a_plain_side_with_an_accented_admin_realm_waits_with_the_one_admi
     )
 
     assert result.status == "awaiting_approval"
-    assert result.extras["approval_note"] == _ONE_ADMIN_NOTE
+    assert result.extras["approval_note"] == _NO_PLATFORM_ADMIN_NOTE
     assert result.error is not None
-    assert result.error.endswith(_ONE_ADMIN_NOTE)
+    assert result.error.endswith(_NO_PLATFORM_ADMIN_NOTE)
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(ApprovalRequest))).scalars().all()
     assert [(row.op_id, row.status) for row in rows] == [
@@ -453,14 +476,17 @@ async def test_a_protected_name_with_an_accent_at_run_start_stops_a_plain_side(
     fake: _FakeKeycloak,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    effect, params = await _effect(fake, write, _OTHER_REALM)
+    with bound_target_view(WHOLE_TENANT):
+        effect, params = await _effect(fake, write, _OTHER_REALM)
     assert effect["preview"]["grant"]["login_realm"] is False
     request_id = await _park(params, effect, op_id=write.op_id)
     await _approve(request_id, _person("person-admin"), params)
     assert await _status(request_id) == ApprovalRequestStatus.APPROVED.value
-    assert await _run_check(monkeypatch, fake, request_id, write, _OTHER_REALM) is None
+    with bound_target_view(WHOLE_TENANT):
+        assert await _run_check(monkeypatch, fake, request_id, write, _OTHER_REALM) is None
 
     _protect_accented(monkeypatch, where)
 
-    reason = await _run_check(monkeypatch, fake, request_id, write, _OTHER_REALM)
+    with bound_target_view(WHOLE_TENANT):
+        reason = await _run_check(monkeypatch, fake, request_id, write, _OTHER_REALM)
     assert reason == GRANT_REASON_STRICTER

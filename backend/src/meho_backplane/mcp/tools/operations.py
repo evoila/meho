@@ -13,10 +13,12 @@ the G0.5 tool registry:
   ``endpoint_descriptor`` rows. The agent's primary discovery tool.
   ``required_role=OPERATOR``.
 * ``call_operation`` -- invoke the dispatcher for a resolved op_id.
-  ``required_role=OPERATOR``.
+  ``required_role=READ_ONLY``: every role may call, and the policy gate
+  decides. A Reader's change is refused before the gate.
 * ``preview_operation`` -- resolve the same op + target + params a
   ``call_operation`` would, and return the literal would-be HTTP
-  request (for ingested HTTP operations) without dispatching it. ``required_role=OPERATOR``.
+  request (for ingested HTTP operations) without dispatching it.
+  ``required_role=READ_ONLY``: the policy gate decides, as for a call.
 
 Tool descriptions are load-bearing
 ==================================
@@ -66,17 +68,12 @@ from meho_backplane.mcp.registry import (
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.short_texts import with_short_text
 from meho_backplane.mcp.tools._call_operation_async import poll_call, submit_async_call
-from meho_backplane.mcp.tools._call_operation_reveal import (
-    APPROVAL_REQUEST_ID,
-    fetch_reveal_over_mcp,
-    reveal_fetch_for_settings,
-)
 from meho_backplane.mcp.tools._call_operation_run_approved import (
     run_approved_for_settings,
     run_approved_over_mcp,
 )
 from meho_backplane.mcp.tools._call_operation_status import (
-    is_approved_reveal,
+    APPROVAL_REQUEST_ID,
     read_own_request_over_mcp,
     status_for_settings,
 )
@@ -97,7 +94,6 @@ from meho_backplane.mcp.tools._operation_recall import (
     recall_schema_for_settings,
     with_recall,
 )
-from meho_backplane.mcp.tools._preview_policy_fields import PREVIEW_POLICY_OUTPUT_SCHEMA
 from meho_backplane.mcp.tools._preview_typed_writes_text import preview_tool_for_settings
 from meho_backplane.mcp.tools._search_call_hints_schema import (
     CALL_HINT_PROPERTIES,
@@ -105,7 +101,7 @@ from meho_backplane.mcp.tools._search_call_hints_schema import (
 )
 from meho_backplane.mcp.tools._search_classification import (
     CLASSIFICATION_PROPERTIES,
-    classification_schema_for_settings,
+    with_classification_fields,
 )
 from meho_backplane.mcp.tools._short_tool_texts import (
     CALL_OPERATION_SHORT,
@@ -207,6 +203,8 @@ async def _search_operations_handler(
     ``-32602`` taxonomy (#1482). An unknown ``op_id`` in exact-op mode
     (#3668) maps the same way, with ``data.reason=unknown_op``. Each call
     writes one search record (:mod:`meho_backplane.operation_picks`).
+    Every ranked hit and the exact-op contract carry ``category`` and
+    ``labels`` (:func:`._search_classification.with_classification_fields`).
     """
     try:
         answer = await recorded_search(
@@ -215,7 +213,7 @@ async def _search_operations_handler(
             transport="mcp",
             run=lambda: search_operations(operator, arguments),
         )
-        return with_data_notice(answer)
+        return with_data_notice(with_classification_fields(answer))
     except (UnknownConnectorError, ConnectorNotIngestedError) as exc:
         raise _connector_error_to_invalid_params(exc) from exc
     except UnknownOperationError as exc:
@@ -255,12 +253,12 @@ async def _call_operation_handler(
     (:mod:`meho_backplane.mcp.tools._operation_recall`), also when it
     starts in the background with ``async: true``. A check of a run with
     ``run_id`` does not. Each call (not a check) writes one call record
-    (:mod:`meho_backplane.operation_picks`). With ``MCP_REVEAL_FETCH`` on,
-    ``approval_request_id`` fetches the value of the caller's approved
-    secret reveal instead (:mod:`._call_operation_reveal`); it writes no
-    call record. With ``MCP_OWN_REQUEST_STATUS`` on, any other
-    ``approval_request_id`` reads the state of the caller's own request
-    (:mod:`._call_operation_status`); nothing runs. With
+    (:mod:`meho_backplane.operation_picks`). With ``MCP_OWN_REQUEST_STATUS``
+    on, ``approval_request_id`` reads the state of the caller's own request
+    (:mod:`._call_operation_status`); nothing runs, and it writes no call
+    record. It gives no secret value: for a request stored with
+    ``reveal_secret``, in every state of the request, the call is refused
+    with the fixed sentence and the console address. With
     ``MCP_RUN_APPROVED_REQUEST`` on, ``run_approved_request`` runs the
     caller's approved request once (:mod:`._call_operation_run_approved`).
     The answer of a call that the one who asked runs once after its approval
@@ -273,12 +271,7 @@ async def _call_operation_handler(
     if RUN_APPROVED_REQUEST in arguments:
         return await run_approved_over_mcp(operator, arguments)
     if APPROVAL_REQUEST_ID in arguments:
-        settings = get_settings()
-        if settings.mcp_own_request_status and not (
-            settings.mcp_reveal_fetch and await is_approved_reveal(operator, arguments)
-        ):
-            return with_mcp_step(await read_own_request_over_mcp(operator, arguments))
-        return await fetch_reveal_over_mcp(operator, arguments)
+        return with_mcp_step(await read_own_request_over_mcp(operator, arguments))
     call_arguments = dict(arguments)
     _clean_work_ref_argument(call_arguments)
     run_async = bool(call_arguments.pop("async", False))
@@ -515,8 +508,7 @@ _SAFETY_LEVEL_SCHEMA: dict[str, Any] = {
 
 #: Ranked mode: slim hits. The three score fields appear only when a
 #: tenant_admin caller sets ``include_scores`` (#3668). ``category`` and
-#: ``labels`` appear only while the ``POLICY_CLASSIFICATION`` switch is on
-#: (``_search_classification``). ``required_params`` and ``target_required``
+#: ``labels`` come from ``_search_classification``. ``required_params`` and ``target_required``
 #: appear only while the ``SEARCH_HIT_CALL_HINTS`` switch is on
 #: (``_search_call_hints_schema``, #4331).
 _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
@@ -664,7 +656,7 @@ _SEARCH_EXACT_OP_OUTPUT_SCHEMA: dict[str, Any] = {
 
 def _search_schema_for_settings(definition: ToolDefinition) -> ToolDefinition:
     """Take the switched-off fields out of the ``search_operations`` output schema."""
-    return call_hints_schema_for_settings(classification_schema_for_settings(definition))
+    return call_hints_schema_for_settings(definition)
 
 
 _search_operations_short_text = with_short_text(
@@ -814,15 +806,12 @@ _call_operation_short_text = with_short_text(CALL_OPERATION_SHORT, then=recall_s
 def _call_operation_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
     """``call_operation`` as shown under the current settings.
 
-    The fetch text of ``MCP_REVEAL_FETCH``, the status text of
-    ``MCP_OWN_REQUEST_STATUS`` and the run text of
+    The status text of ``MCP_OWN_REQUEST_STATUS`` and the run text of
     ``MCP_RUN_APPROVED_REQUEST`` are added last, so the short text of
     ``MCP_SHORT_TOOL_TEXTS`` does not replace them.
     """
     return run_approved_for_settings(
-        status_for_settings(
-            reveal_fetch_for_settings(_call_operation_short_text(definition, operator))
-        )
+        status_for_settings(_call_operation_short_text(definition, operator))
     )
 
 
@@ -1028,7 +1017,7 @@ register_mcp_tool(
             },
             "required": ["status", "op_id", "duration_ms"],
         },
-        required_role=TenantRole.OPERATOR,
+        required_role=TenantRole.READ_ONLY,
         # G0.15-T3 #1212 — finding 1: ``call_operation`` is a tool-call
         # envelope, not a domain operation. The actual mutation /
         # read-class of the inner op lives on the DISPATCH row the
@@ -1156,7 +1145,10 @@ register_mcp_tool(
             "properties": {
                 "status": {
                     "type": "string",
-                    "enum": ["ok", "error", "unavailable"],
+                    # ``rate_limited``: the caller is over the per-minute
+                    # limit or the limit on calls at the same time. The
+                    # answer says when to try again (``retry_after_seconds``).
+                    "enum": ["ok", "error", "unavailable", "rate_limited"],
                 },
                 "op_id": {"type": "string"},
                 "connector_id": {"type": "string"},
@@ -1195,18 +1187,28 @@ register_mcp_tool(
                 "safety_level": {
                     "type": "string",
                     "description": (
-                        "The op's risk level: safe, caution, dangerous, or "
-                        "destructive. Present on every preview whose op "
-                        "resolved (every status except unknown_op / "
-                        "unknown_connector)."
+                        "The risk level MEHO decides this call at: safe, "
+                        "caution, dangerous, or destructive. It is the level "
+                        "in force, never below `registered_level` (a "
+                        "multi-step operation with a write step counts at "
+                        "least dangerous), also when the call runs at once. "
+                        "Present on every preview whose op resolved (every "
+                        "status except unknown_op / unknown_connector)."
+                    ),
+                },
+                "registered_level": {
+                    "type": "string",
+                    "description": (
+                        "The risk level of the operation's own registered "
+                        "row. Present whenever `safety_level` is."
                     ),
                 },
                 "requires_approval": {
                     "type": "boolean",
                     "description": (
-                        "True when the op is marked as needing a human "
-                        "approval before it runs. Present whenever "
-                        "`safety_level` is."
+                        "True when this call waits for approval: the same "
+                        "answer as `policy_verdict` needs-approval. Present "
+                        "whenever `safety_level` is."
                     ),
                 },
                 "policy_verdict": {
@@ -1227,7 +1229,6 @@ register_mcp_tool(
                         "it gives none (a person's call that runs at once)."
                     ),
                 },
-                **PREVIEW_POLICY_OUTPUT_SCHEMA,
                 "proposed_effect": {
                     "type": "object",
                     "description": (
@@ -1256,7 +1257,7 @@ register_mcp_tool(
             },
             "required": ["status", "op_id", "connector_id"],
         },
-        required_role=TenantRole.OPERATOR,
+        required_role=TenantRole.READ_ONLY,
         # A read-only request-shape inspection. No dispatch, no audit row
         # for the operation, no mutation (the tool call itself gets the
         # usual MCP request row) -- ``"read"`` matches the actual op-class (unlike

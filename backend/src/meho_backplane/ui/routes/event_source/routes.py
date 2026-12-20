@@ -9,9 +9,13 @@ double-submit token. Every write reuses the REST handler in
 -> ``create_target`` reuse pattern) so persistence, tenant scoping, and
 Vault secret custody are shared, not duplicated. Reads need the operator
 role (:func:`~meho_backplane.ui.routes.operator_read.require_ui_read_operator`,
-the same floor as the REST read); writes gate to ``tenant_admin`` via
-:func:`~meho_backplane.ui.routes.connectors.operator.resolve_operator_or_403`
-(403 otherwise).
+the same floor as the REST read). Writes set the webhook secret, so they
+are for a person with ``tenant_admin``:
+:func:`~meho_backplane.ui.routes.connectors.operator.resolve_person_admin_or_403`
+gives a machine login (agent, service or runner) 403
+``human_principal_required`` and a non-admin person 403, before the form
+is read. The REST person check does not run here, because the handlers
+are called as plain functions.
 """
 
 from __future__ import annotations
@@ -21,7 +25,7 @@ from enum import StrEnum
 from typing import Final
 
 import structlog
-from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
 from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import SecretStr, ValidationError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -45,7 +49,7 @@ from meho_backplane.event_source.schemas import (
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.routes.connectors.operator import (
-    resolve_operator_or_403,
+    resolve_person_admin_or_403,
     resolve_role_probe,
 )
 from meho_backplane.ui.routes.operator_read import require_ui_read_operator
@@ -64,6 +68,7 @@ _require_session_dep = Depends(require_ui_session)
 _read_operator_dep = Depends(require_ui_read_operator)
 _read_session_dep = Depends(get_session)
 _raw_session_dep = Depends(get_raw_session)
+_human_admin_dep = Depends(resolve_person_admin_or_403)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -108,19 +113,27 @@ def _form_error(
     mode: str,
     token: str,
     values: dict[str, str],
-    error: str,
+    error: str | None = None,
     errors: dict[str, str] | None = None,
 ) -> HTMLResponse:
     """Re-render the form with an inline error and refresh the CSRF cookie.
 
-    *error* is the page-level banner (kept for failures no single field
-    owns -- a Vault write, a 5xx). *errors* maps a form field name to the
-    message rendered beside that field.
+    *errors* maps a field name to its message. A name the form has a slot
+    for (:data:`_FORM_FIELDS`) is shown beside that field; any other name
+    would be shown nowhere, so its message goes into the banner instead.
+
+    *error* is the page-level banner for a failure no single field owns
+    (a Vault write, a 5xx, the name/slug 409). Leave it ``None`` on the
+    validation path and the banner is built from *errors*: it says
+    "correct the highlighted fields" only when a field is highlighted.
     """
+    placed, unplaced = _split_field_errors(errors or {})
+    if error is None:
+        error = _validation_banner(placed, unplaced)
     response = get_templates().TemplateResponse(
         request,
         "event_source/form.html",
-        _form_context(mode=mode, csrf_token=token, values=values, error=error, errors=errors),
+        _form_context(mode=mode, csrf_token=token, values=values, error=error, errors=placed),
     )
     _set_csrf_cookie(response, token)
     return response
@@ -148,6 +161,40 @@ _CONFLICT_FIELDS: Final[tuple[str, ...]] = ("name", "slug")
 _CORRECT_FIELDS_BANNER: Final[str] = (
     "Could not save the event source — please correct the highlighted fields."
 )
+
+#: The fields ``event_source/form.html`` has an ``error_for(...)`` slot for.
+#: Must match those calls. An error keyed to any other name -- ``__root__``
+#: from a model-level validator, say -- has no place beside a control, so
+#: :func:`_form_error` shows it in the banner instead of dropping it.
+_FORM_FIELDS: Final = frozenset(
+    {"name", "slug", "kind", "auth_strategy", "status", "extras", "secret"}
+)
+
+
+def _split_field_errors(errors: dict[str, str]) -> tuple[dict[str, str], list[str]]:
+    """Split *errors* into ``(placed, unplaced)``.
+
+    *placed* keeps the entries the form can show beside a field; *unplaced*
+    is the messages of every other entry, in order.
+    """
+    placed = {field: msg for field, msg in errors.items() if field in _FORM_FIELDS}
+    unplaced = [msg for field, msg in errors.items() if field not in _FORM_FIELDS]
+    return placed, unplaced
+
+
+def _validation_banner(placed: dict[str, str], unplaced: list[str]) -> str:
+    """The banner for a validation failure.
+
+    Messages with no field are spelled out; "the highlighted fields" is
+    mentioned only when at least one field is highlighted.
+    """
+    if not unplaced:
+        return _CORRECT_FIELDS_BANNER
+    banner = f"Could not save the event source: {'; '.join(unplaced)}"
+    if placed:
+        banner += " — also correct the highlighted fields."
+    return banner
+
 
 #: Form field name -> the enum that validates it. ``status`` is the form's
 #: field name; the handler binds it as ``status_value`` to dodge the builtin.
@@ -243,9 +290,10 @@ async def _list(
 
 async def _new_form(
     request: Request,
+    operator: Operator = _human_admin_dep,
     session_ctx: UISessionContext = _require_session_dep,
 ) -> HTMLResponse:
-    await resolve_operator_or_403(request, session_ctx)
+    del operator  # gate only
     token = mint_csrf_token(str(session_ctx.session_id))
     response = get_templates().TemplateResponse(
         request,
@@ -258,6 +306,7 @@ async def _new_form(
 
 async def _create(
     request: Request,
+    operator: Operator = _human_admin_dep,
     name: str = Form(...),
     slug: str = Form(...),
     kind: str = Form(...),
@@ -268,7 +317,6 @@ async def _create(
     session_ctx: UISessionContext = _require_session_dep,
     session: AsyncSession = _raw_session_dep,
 ) -> HTMLResponse | RedirectResponse:
-    operator = await resolve_operator_or_403(request, session_ctx)
     token = mint_csrf_token(str(session_ctx.session_id))
     submitted = {
         "name": name,
@@ -298,7 +346,6 @@ async def _create(
             mode="create",
             token=token,
             values=submitted,
-            error=_CORRECT_FIELDS_BANNER,
             errors=field_errors,
         )
     try:
@@ -325,10 +372,10 @@ async def _create(
 async def _edit_form(
     request: Request,
     slug: str,
+    operator: Operator = _human_admin_dep,
     session_ctx: UISessionContext = _require_session_dep,
     session: AsyncSession = _read_session_dep,
 ) -> HTMLResponse:
-    operator = await resolve_operator_or_403(request, session_ctx)
     row = await resolve_event_source(session, operator.tenant_id, slug)
     token = mint_csrf_token(str(session_ctx.session_id))
     values = {
@@ -352,6 +399,7 @@ async def _edit_form(
 async def _edit(
     request: Request,
     slug: str,
+    operator: Operator = _human_admin_dep,
     kind: str = Form(...),
     auth_strategy: str = Form(...),
     status_value: str = Form(..., alias="status"),
@@ -360,7 +408,6 @@ async def _edit(
     session_ctx: UISessionContext = _require_session_dep,
     session: AsyncSession = _raw_session_dep,
 ) -> HTMLResponse | RedirectResponse:
-    operator = await resolve_operator_or_403(request, session_ctx)
     token = mint_csrf_token(str(session_ctx.session_id))
     submitted = {
         "slug": slug,
@@ -387,7 +434,6 @@ async def _edit(
             mode="edit",
             token=token,
             values=submitted,
-            error=_CORRECT_FIELDS_BANNER,
             errors=field_errors,
         )
     try:
@@ -403,16 +449,18 @@ async def _edit(
 async def _delete(
     request: Request,
     slug: str,
-    session_ctx: UISessionContext = _require_session_dep,
+    operator: Operator = _human_admin_dep,
     session: AsyncSession = _raw_session_dep,
 ) -> RedirectResponse:
-    operator = await resolve_operator_or_403(request, session_ctx)
     try:
         await delete_event_source(slug=slug, operator=operator, session=session)
         await session.commit()
-    except HTTPException:
-        # A double-fire (already gone) is benign; land back on the list.
+    except HTTPException as exc:
         await session.rollback()
+        # A double-fire (already gone) is benign; land back on the list.
+        # Any other refusal or failure is not hidden behind the redirect.
+        if exc.status_code != status.HTTP_404_NOT_FOUND:
+            raise
     _log.info("ui_event_source_delete", tenant_id=str(operator.tenant_id), slug=slug)
     return RedirectResponse("/ui/event-sources", status_code=303)
 

@@ -39,6 +39,7 @@ from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import MACHINE_PRINCIPAL_KINDS, Operator
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations._audit import _build_audit_payload, step_id_var, work_ref_var
+from meho_backplane.operations.op_class_of import is_audit_query_op
 
 __all__ = [
     "AFTER_CALL_JSON_COLUMNS",
@@ -66,7 +67,7 @@ CHECKED_TEXT_COLUMNS: Final[frozenset[str]] = INDEXED_TEXT_COLUMNS | {"path", "s
 #: Text columns that only ever get a fixed value from the code (a constant, an
 #: enum, or a value the table's CHECK rule limits). Nothing to check.
 #: ``policy_rule`` is the source and id of a policy rule, both fixed in the
-#: code (:mod:`meho_backplane.policy.evaluate`). ``secret_read_as`` is a login
+#: code (:mod:`meho_backplane.policy.stamp`). ``secret_read_as`` is a login
 #: id that :func:`~meho_backplane.auth.secret_read_as.record_secret_read_as`
 #: cuts to printable characters and a fixed length before it is kept.
 #: ``caller_kind`` is one of the five kinds of
@@ -185,7 +186,7 @@ def _first_problem(
             return AuditRowProblem(name, reason)
     payload = _build_audit_payload(descriptor, params_hash, "ok")
     apply_client_block(payload, operator)
-    apply_caller_block(payload, operator)
+    apply_caller_block(payload, operator, audit_query=is_audit_query_op(descriptor.op_id))
     # The name that ``_apply_principal_name`` stores (``principal_display_name``):
     # the token's name, else the client id of a machine login. The registered
     # agent name needs the database, so only the token's own values are checked.

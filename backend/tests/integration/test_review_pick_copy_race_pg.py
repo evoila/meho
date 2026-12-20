@@ -116,7 +116,7 @@ async def _import(product: str, tenant_id: uuid.UUID | None) -> None:
     """Import the API file as the tenant's copy, or as the install-wide copy for ``None``."""
     embedding = AsyncMock()
     embedding.encode_one.return_value = [0.25] * 384
-    embedding.encode.return_value = [[0.25] * 384, [0.25] * 384]
+    embedding.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
     embedding.dimension = 384
     model = _GroupingModel()
     await IngestionPipelineService(
@@ -311,7 +311,6 @@ async def test_an_operation_edit_waits_for_an_import_and_refuses_its_second_copy
             _GROUPED,
             EditOpBody(requires_approval=True),
             _person(platform_admin=True),
-            person_present=True,
             one_copy_only=True,
         ),
     )
@@ -351,7 +350,6 @@ async def test_an_import_that_starts_during_the_copy_lookup_commits_after_the_ed
         _GROUPED,
         EditOpBody(requires_approval=True),
         _person(platform_admin=True),
-        person_present=True,
         one_copy_only=True,
     )
     seen_by_the_edit = list(tenant_rows_seen)

@@ -388,8 +388,8 @@ async def test_ssh_command_emits_typed_span_with_omitted_bodies() -> None:
 async def test_ssh_span_never_keeps_raw_pfsense_config_stdout() -> None:
     """``pfsense.config.show`` reads ``config.xml`` over SSH *before* its handler
     removes the secrets, so the SSH transport span sees the raw file. That raw
-    stdout must never land in a trace: the plain-text body is dropped
-    fail-closed, and the handler's own result carries no secret either.
+    stdout must never land in a trace: the operation is a credential read, so
+    no body is recorded, and the handler's own result carries no secret either.
     Synthetic values only (a fake bcrypt-shaped hash).
     """
     from meho_backplane.connectors.pfsense.connector import PfSenseConnector
@@ -414,10 +414,11 @@ async def test_ssh_span_never_keeps_raw_pfsense_config_stdout() -> None:
     assert fake.commands == ["cat /cf/conf/config.xml"]
     (span,) = _typed_spans(scope)
     assert span.attributes["transport"] == "ssh"
-    assert span.attributes["request_body"] == BODY_OMITTED_MARKER
-    assert span.attributes["response_body"] == BODY_OMITTED_MARKER
+    assert span.attributes["body_recorded"] is False
+    assert span.attributes["request_body"] == SECRET_FAMILY_OMITTED_MARKER
+    assert span.attributes["response_body"] == SECRET_FAMILY_OMITTED_MARKER
     assert fake_hash not in repr(span.attributes)
-    assert scope.redaction_uncertain is True
+    assert scope.redaction_uncertain is False
     # The handler removed the hash before returning.
     assert fake_hash not in repr(result)
     assert result["redacted_count"] == 1
@@ -483,6 +484,7 @@ _EXPECTED_TYPED_IMPLS: frozenset[str] = frozenset(
         "net-probe",
         "pfsense-ssh",
         "phpipam-rest",
+        "policy-registry",
         "postgres-wire",
         "prometheus-api",
         "proxmox-api",
@@ -703,6 +705,10 @@ async def _insert_composite_descriptor(
             llm_instructions=None,
             safety_level="safe",
             requires_approval=False,
+            # It changes no rights and handles no credential: every Vault target
+            # is high risk, where an undeclared change of rights counts as yes.
+            changes_rights=False,
+            credential="none",
             is_enabled=True,
             embedding=embedding,
             custom_description=None,
@@ -761,6 +767,8 @@ async def test_composite_children_span_but_composite_does_not_double_record(
         description="List.",
         parameter_schema={"type": "object"},
         when_to_use=None,
+        changes_rights=False,
+        credential="none",
         embedding_service=stub_embedding_service,
     )
     await _insert_composite_descriptor(

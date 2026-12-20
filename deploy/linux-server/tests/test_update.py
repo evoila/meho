@@ -12,9 +12,10 @@ OS packages of the appliance in test_os_packages.py.
 from __future__ import annotations
 
 import json
+import os
 import unittest
 
-from harness import TENANT_ID, FakeMachine, InstallTestCase
+from harness import APPLIANCE_BANNER_SH, TENANT_ID, FakeMachine, InstallTestCase
 from update_harness import (
     FIREWALL_FILES,
     HELM_UPGRADE,
@@ -32,6 +33,10 @@ from update_harness import (
 )
 
 HINT = "run 'meho-host support-bundle' and send the file to support."
+APPLIANCE_BANNER = "/opt/meho/appliance/firststart/banner.sh"
+BANNER_START = "systemctl start meho-banner.service"
+# The commit that build.sh writes into the appliance's banner script.
+DOCS_COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
 
 class FindInstallTests(InstallTestCase):
@@ -247,6 +252,34 @@ class UpdateFlowTests(UpdateTestCase):
         self.assertEqual(UPDATE_DATE, record["installed_at"])
         self.assertEqual(before["options"], record["options"])
 
+    def test_on_the_appliance_the_update_writes_the_console_banner_again(self) -> None:
+        # The script of an older appliance, which has no connector line.
+        self.machine.host_file(APPLIANCE_BANNER, f"#!/bin/sh\nreadonly DOCS_REF={DOCS_COMMIT}\n")
+        self.machine.host_path(APPLIANCE_BANNER).chmod(0o755)
+        version = self.machine.download / "VERSION"
+        version.write_text(version.read_text() + "CONNECTOR_PACKAGES=vmware-connectors 0.3.0\n")
+
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        record = json.loads(self.host_text(INSTALL_RECORD))
+        self.assertEqual("vmware-connectors 0.3.0", record["connector_packages"])
+        calls = self.machine.calls()
+        self.assertLess(calls.index(HELM_UPGRADE), calls.index(BANNER_START))
+        installed = self.machine.host_path(APPLIANCE_BANNER)
+        self.assertTrue(os.access(installed, os.X_OK))
+        self.assertEqual(
+            APPLIANCE_BANNER_SH.read_text().replace(
+                "readonly DOCS_REF=main\n", f"readonly DOCS_REF={DOCS_COMMIT}\n"
+            ),
+            installed.read_text(),
+        )
+        self.assertIn("Connectors:", installed.read_text())
+
+    def test_a_linux_server_has_no_banner_to_write(self) -> None:
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        self.assertNotIn(BANNER_START, self.machine.calls())
+
     def test_the_images_the_manifests_and_the_commands_are_replaced(self) -> None:
         self.machine.host_file("/var/lib/rancher/rke2/server/manifests/local-path-storage.yaml", "")
         download = self.machine.download
@@ -327,6 +360,61 @@ class UpdateFlowTests(UpdateTestCase):
 
         self.assert_succeeds(result)
         self.assertIn("This run updates it to 0.37.0.", result.stdout)
+
+
+class KeycloakConsoleUpdateTests(UpdateTestCase):
+    """The update keeps the state of meho-host keycloak-console: an open
+    Keycloak admin console stays open, a closed one stays closed. meho-host
+    writes the state into the key keycloak_console of the install record
+    (test_meho_host_keycloak_console.py), and the update writes the values
+    file again from the record."""
+
+    CONSOLE_LINE = '    "keycloak_console": false,\n'
+
+    def set_console(self, line: str) -> None:
+        record = self.machine.host_path(INSTALL_RECORD)
+        text = record.read_text()
+        self.assertIn(self.CONSOLE_LINE, text)
+        record.write_text(text.replace(self.CONSOLE_LINE, line))
+
+    def console(self) -> tuple[object, str]:
+        """keycloak_console of the record, and the lines of coreKeycloak.ingress
+        in the values file."""
+        record = json.loads(self.host_text(INSTALL_RECORD))
+        values = self.host_text(PLACE_VALUES)
+        start = values.index("  ingress:\n")
+        end = values.index("\n", start + len("  ingress:\n")) + 1
+        return record["options"]["keycloak_console"], values[start:end]
+
+    def test_a_first_install_keeps_the_console_closed(self) -> None:
+        self.assertEqual((False, "  ingress:\n    exposeAdmin: false\n"), self.console())
+
+    def test_an_open_console_stays_open(self) -> None:
+        self.set_console('    "keycloak_console": true,\n')
+
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        self.assertEqual((True, "  ingress:\n    exposeAdmin: true\n"), self.console())
+
+    def test_a_closed_console_stays_closed(self) -> None:
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        self.assertEqual((False, "  ingress:\n    exposeAdmin: false\n"), self.console())
+
+    def test_a_record_of_an_older_install_sh_keeps_the_console_closed(self) -> None:
+        self.set_console("")
+
+        self.assert_succeeds(self.machine.run("--confirm-backup"))
+
+        self.assertEqual((False, "  ingress:\n    exposeAdmin: false\n"), self.console())
+
+    def test_a_value_changed_by_hand_stops_the_update(self) -> None:
+        self.set_console('    "keycloak_console": "yes",\n')
+
+        self.assert_fails_once(
+            self.machine.run("--confirm-backup"), "cannot use: keycloak_console", HINT
+        )
+        self.assertNotIn(HELM_UPGRADE, self.machine.calls())
 
 
 class AnswersTests(InstallTestCase):

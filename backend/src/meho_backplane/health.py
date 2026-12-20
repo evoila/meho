@@ -31,10 +31,10 @@ operator's single GET answers "which features will work out of the
 box on my deploy?". The block is emitted on both the 200 and 503
 branches and is independent of the probe-registry verdict: a probe
 failure surfaces under ``checks``, a feature gate surfaces under
-``features``, and the two never mask each other. When
-``METRICS_AUTH_TOKEN`` is set, the block is left out unless the caller
-presents the matching bearer token (#3594); the verdict itself is
-always served, so a kubelet readiness probe needs no header.
+``features``, and the two never mask each other. The block is left out
+unless the caller presents the ``METRICS_AUTH_TOKEN`` bearer token, or no
+token is set and ``METRICS_ALLOW_UNAUTHENTICATED`` is on; the verdict
+itself is always served, so a kubelet readiness probe needs no header.
 
 Usage::
 
@@ -59,7 +59,6 @@ from fastapi.responses import JSONResponse
 
 from meho_backplane.features import build_features_block
 from meho_backplane.metrics_access import has_metrics_access
-from meho_backplane.sandbox_mode import sandbox_mode_label
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -544,24 +543,23 @@ async def ready(request: Request) -> JSONResponse:
     per window, and every call inside it reads the cached verdict. The
     probes do live network calls, and ``/ready`` needs no login, so a
     caller must not be able to make them run on every call.
-    ``sandbox_mode`` and ``features`` are added per call, never cached.
+    ``features`` is added per call, never cached.
 
-    The body depends on the opt-in ``METRICS_AUTH_TOKEN`` guard (#3499,
-    #3594). When the token is unset, every caller gets the full body. When
-    it is set, only a caller with the matching bearer token gets the
-    ``features`` block; every other caller (for example a kubelet
+    The body depends on the ``METRICS_AUTH_TOKEN`` guard.
+    When the token is unset, no caller gets the ``features`` block unless
+    ``METRICS_ALLOW_UNAUTHENTICATED`` is on. When it is set, only a caller
+    with the matching bearer token gets the ``features`` block; every other
+    caller (for example a kubelet
     readiness probe, which cannot send a header from a Secret) gets just
     ``status`` + ``checks`` with the same 200 / 503 status code. ``/ready``
     never answers 401. See
     :func:`~meho_backplane.metrics_access.has_metrics_access`.
 
     Returns 200 with
-    ``{"status": "ready", "checks": [...], "sandbox_mode": "off",
-    "features": {...}}`` when
+    ``{"status": "ready", "checks": [...], "features": {...}}`` when
     at least one probe is registered and every probe reports ``ok``.
     Returns 503 with
-    ``{"status": "not_ready", "checks": [...], "sandbox_mode": "off",
-    "features": {...}}``
+    ``{"status": "not_ready", "checks": [...], "features": {...}}``
     otherwise — including the fail-closed empty-registry case at the
     chassis stage. The empty case is handled explicitly because
     ``all([])`` is vacuously ``True`` in Python, which would otherwise
@@ -576,10 +574,6 @@ async def ready(request: Request) -> JSONResponse:
     ``docs/codebase/error-message-shape.md`` for why this surface
     exists (signals 16, 17).
 
-    ``sandbox_mode`` (#4622) sits at the top level, for every caller, on
-    purpose: when the metrics token is set, ``features`` is hidden from a
-    caller without it, and the mode must be readable on every instance.
-
     Once the pod got its stop signal (#5024), ``/ready`` answers 503 with
     ``{"status": "draining", "checks": []}`` and runs no probe, so no new
     traffic is sent to a pod that is stopping.
@@ -591,11 +585,7 @@ async def ready(request: Request) -> JSONResponse:
 
     if is_draining():
         return JSONResponse(
-            content={
-                "status": "draining",
-                "checks": [],
-                "sandbox_mode": sandbox_mode_label(),
-            },
+            content={"status": "draining", "checks": []},
             status_code=503,
         )
     snapshot = await readiness_snapshot(max_age_s=DEFAULT_READINESS_TTL_S)
@@ -606,7 +596,6 @@ async def ready(request: Request) -> JSONResponse:
         # The snapshot stores an empty string for "no detail"; the wire
         # shape of ``/ready`` has always been ``null`` there.
         "checks": [{**check, "detail": check["detail"] or None} for check in checks],
-        "sandbox_mode": sandbox_mode_label(),
     }
     if has_metrics_access(request):
         settings = get_settings()

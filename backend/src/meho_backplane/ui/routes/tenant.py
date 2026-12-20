@@ -119,6 +119,15 @@ async def tenant_choices(operator: Operator, *, include_all: bool = True) -> lis
             )
             for entry in operator.tenants
         ]
+    elif operator.token_tenant_id is not None and operator.token_tenant_role is not None:
+        # A platform admin in another tenant: the token's own tenant and role.
+        choices = [
+            TenantChoice(
+                id=str(operator.token_tenant_id),
+                name=names.get(operator.token_tenant_id, str(operator.token_tenant_id)),
+                role=operator.token_tenant_role.value,
+            )
+        ]
     else:
         choices = [
             TenantChoice(
@@ -264,6 +273,7 @@ def _bind_switch_audit(operator: Operator, *, old_tenant: str | None) -> None:
         tenant_id=new_tenant,
         audit_op_id=_SWITCH_OP_ID,
         audit_op_class="write",
+        row_is_audit_query=False,
         audit_from_tenant_id=old_tenant,
         audit_to_tenant_id=new_tenant,
         audit_summary=f"tenant switched from {old_tenant or 'none'} to {new_tenant}",

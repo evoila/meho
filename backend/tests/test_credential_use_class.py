@@ -17,7 +17,8 @@ logs in with the stored guest password).
 
   - a person in the web console runs ``safe`` and ``caution`` at once;
   - a person with a token runs ``safe`` at once, and ``caution`` waits;
-  - an agent waits, also with an ``auto-execute`` grant;
+  - an agent with an ``auto-execute`` grant waits; an agent with no grant
+    is refused;
   - a service login waits, with a standing grant and with a run approval.
 
   After an Admin approves in the web console, the call runs once.
@@ -87,7 +88,7 @@ from meho_backplane.operations.approval_queue import (
 from meho_backplane.operations.composite import enforce_subop_policy
 from meho_backplane.operations.composite_steps import STEP_DONE_NO_RESULT, StepJournal
 from meho_backplane.operations.jsonflux_reducer import _is_credential_class
-from meho_backplane.operations.run_approval_notes import _wait_reason
+from meho_backplane.operations.run_approval_notes import _credential_wait_note
 from meho_backplane.operations.service_grants import (
     CREDENTIAL_USE_CARD_LINE,
     credential_call_waits,
@@ -247,11 +248,15 @@ def test_the_approval_card_line_says_the_call_uses_a_credential() -> None:
 
 
 def test_the_run_approval_note_says_the_call_uses_a_credential() -> None:
-    assert _wait_reason(_SAFE_OP, None) == (
+    assert _credential_wait_note(_SAFE_OP, None) == (
         f"op {_SAFE_OP!r} uses a credential. A run approval never covers it: "
         "each call waits for a person"
     )
-    assert _wait_reason("vault.kv.put", None) == _OLD_RUN_NOTE
+    assert _credential_wait_note("vault.kv.put", None) == _OLD_RUN_NOTE
+
+
+def test_the_run_approval_note_is_empty_for_a_plain_read() -> None:
+    assert _credential_wait_note("creduse.plain.list", "read") is None
 
 
 # ---------------------------------------------------------------------------
@@ -390,6 +395,7 @@ def test_the_request_preview_shows_no_secret_value_from_the_body_or_the_query(
         path="/notes/fetch",
         query={"guest_password": in_query, "page": "1"},
         body={"guest_password": in_body, "path": "/notes"},
+        headers=None,
     )
 
     envelope = _ok_ingested_envelope(
@@ -397,6 +403,7 @@ def test_the_request_preview_shows_no_secret_value_from_the_body_or_the_query(
         connector_id="standin-1.x",
         op_id=STANDIN_OPS[op_class],
         descriptor=SimpleNamespace(source_kind="openapi", op_id=STANDIN_OPS[op_class]),  # type: ignore[arg-type]
+        target=None,
         request=request,
     )
 
@@ -614,6 +621,8 @@ async def _service_in_approved_run(op_id: str) -> Any:
                 expires_at=now + timedelta(hours=1),
                 approved_at=now,
                 approved_by_sub="admin-person",
+                approver_role="Platform Admin",
+                approver_relation="any_agent",
             )
         )
     token = work_ref_var.set(_RUN)
@@ -657,8 +666,6 @@ async def test_a_person_runs_the_call_at_once_by_its_risk_level(call: Any, op_id
 
 _WAITING_CALLS = [
     (_token_person, _CAUTION_OP),
-    (_agent, _SAFE_OP),
-    (_agent, _CAUTION_OP),
     (_agent_with_grant, _SAFE_OP),
     (_agent_with_grant, _CAUTION_OP),
     (_service_with_grant, _SAFE_OP),
@@ -668,8 +675,6 @@ _WAITING_CALLS = [
 ]
 _WAITING_IDS = [
     "token-person-caution",
-    "agent-safe",
-    "agent-caution",
     "agent-grant-safe",
     "agent-grant-caution",
     "service-standing-grant-safe",
@@ -677,6 +682,16 @@ _WAITING_IDS = [
     "service-run-approval-safe",
     "service-run-approval-caution",
 ]
+
+
+@pytest.mark.parametrize("op_id", [_SAFE_OP, _CAUTION_OP])
+async def test_an_agent_with_no_grant_is_refused(op_id: str) -> None:
+    result = await _agent(op_id)
+
+    assert result.status == "denied", result
+    assert result.extras["error_code"] == "agent_no_grant"
+    assert _RUNS == []
+    assert await _requests() == []
 
 
 @pytest.mark.parametrize(("call", "op_id"), _WAITING_CALLS, ids=_WAITING_IDS)
@@ -818,7 +833,10 @@ async def test_a_waiting_plain_step_keeps_the_parent_params_off_the_row(op_class
     (request,) = [r for r in await _requests() if r.id not in approved_ids]
     assert request.op_id == _PLAIN_STEP
     assert request.params is None
-    assert request.resume_parent == {"op_id": _PARENTS[op_class]}
+    assert request.resume_parent is not None
+    assert request.resume_parent["op_id"] == _PARENTS[op_class]
+    assert set(request.resume_parent) == {"op_id", "target"}
+    assert request.resume_parent["target"]["id"] == str(request.target_id)
     assert request.execution_handle is not None
     stored = {
         column.name: getattr(request, column.name) for column in ApprovalRequest.__table__.columns
@@ -897,7 +915,7 @@ async def test_the_approval_card_names_what_a_waiting_call_of_the_class_does(
 ) -> None:
     monkeypatch.setitem(_DECLARED, _SAFE_OP, op_class)
 
-    result = await _agent(_SAFE_OP)
+    result = await _agent_with_grant(_SAFE_OP)
 
     assert result.status == "awaiting_approval", result
     (request,) = await _requests()

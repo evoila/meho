@@ -77,7 +77,7 @@ Route inventory
 * ``POST /ui/operations/call`` (Task #1881, T3) -- the **dispatch** action,
   the highest-blast-radius surface the console gains: it executes a real
   connector op against a live target. CSRF-gated (a ``POST`` under ``/ui/``)
-  and ``require_ui_operator_for_call``-gated; calls
+  and ``require_ui_call_role``-gated; calls
   :func:`~meho_backplane.operations.meta_tools.call_operation` IN-PROCESS --
   the same BFF pattern the approvals decision POSTs use, because the
   Bearer-gated ``POST /api/v1/operations/call`` cannot be authenticated by a
@@ -98,7 +98,7 @@ awaiting_approval (load-bearing -- the silent-success trap)
 errors land inside it (``status="error"``), not as HTTP 4xx. A
 ``requires_approval`` op routed through the policy gate returns
 ``status="awaiting_approval"`` with ``extras["approval_request_id"]`` (the
-durable pending-row UUID, ``operations/_errors.py`` ``result_awaiting_approval``).
+durable pending-row UUID, ``operations/_errors/`` ``result_awaiting_approval``).
 Since G11.7-T1 (#1401) a human OPERATOR running a ``requires_approval`` op
 is routed to the approval queue (not hard-denied), so this status is the
 common case for the console's governed writes. The result fragment surfaces
@@ -217,9 +217,9 @@ from meho_backplane.operations.operation_run_service import (
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
+    require_ui_any_role,
+    require_ui_call_role,
     require_ui_operator,
-    require_ui_operator_for_call,
-    require_ui_operator_read,
 )
 from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
@@ -248,7 +248,7 @@ from meho_backplane.ui.routes.secret_values.sign_in import (
     has_fresh_secret_sign_in,
     secret_sign_in_link,
 )
-from meho_backplane.ui.routes.work_ref_form import form_work_ref
+from meho_backplane.ui.routes.work_ref_form import form_work_ref, mark_work_ref_refused
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_operations_router", "operations_page_path"]
@@ -300,11 +300,11 @@ _MAX_PREVIEW_HASH_LENGTH: Final[int] = 128
 
 #: Module-level ``Depends`` closures -- built once (rather than inline) to
 #: satisfy ruff B008, matching the approvals / kb / connectors routers.
-#: The ``operator`` role floor of the preview + call POSTs (the same floor
-#: as REST ``/api/v1/operations/call`` and the MCP ``call_operation`` tool).
+#: The preview + call POSTs take every role, as REST ``/api/v1/operations/call``
+#: and the MCP ``call_operation`` tool do; the policy gate decides.
 _require_operator = Depends(require_ui_operator)
-_require_operator_for_call = Depends(require_ui_operator_for_call)
-_require_operator_read = Depends(require_ui_operator_read)
+_require_call_role = Depends(require_ui_call_role)
+_require_any_role = Depends(require_ui_any_role)
 _role_probe_dep = Depends(resolve_role_probe)
 
 
@@ -479,25 +479,31 @@ def build_operations_router() -> APIRouter:
     @router.post("/ui/operations/preview", response_class=HTMLResponse)
     async def operations_preview(
         request: Request,
-        session: UISessionContext = _require_operator_read,
+        session: UISessionContext = _require_any_role,
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
         params: str = Form(default="", max_length=_MAX_PARAMS_LENGTH),
+        work_ref: str = Form(default=""),
     ) -> HTMLResponse:
         """Render the read-only request **preview** fragment (no dispatch).
 
         CSRF-gated by the ``ui/csrf.py`` middleware (a ``POST`` under
-        ``/ui/``) and ``require_ui_operator``-gated (``read_only`` gets 403,
-        like on REST). Resolves the same op +
+        ``/ui/``). Every role may ask, like on REST; the policy gate
+        decides. Resolves the same op +
         target + params a real dispatch would and renders the literal
         would-be HTTP request -- ``method`` / ``resolved_path`` / ``query``
         / ``redacted_body`` -- WITHOUT sending it and WITHOUT writing an
         audit row. Operator-input faults land inside the rendered envelope
         (``status="error"`` / ``"unavailable"``); a missing target name
-        surfaces as an inline ``400`` form error.
+        surfaces as an inline ``400`` form error. The run window sends its
+        ``work_ref`` field too. The preview checks it as the call does, and
+        shows a ticket id that breaks the rule as the rule text (status
+        ``422``).
         """
-        return await _render_preview(request, session, connector_id, op_id, target, params)
+        return await _render_preview(
+            request, session, connector_id, op_id, target, params, work_ref
+        )
 
     @router.get("/ui/operations/run/{descriptor_id}", response_class=HTMLResponse)
     async def operations_run(
@@ -521,13 +527,15 @@ def build_operations_router() -> APIRouter:
     async def operations_run_state(
         request: Request,
         run_id: uuid.UUID,
-        session: UISessionContext = _require_operator,
+        session: UISessionContext = _require_any_role,
     ) -> HTMLResponse:
         """Where a Run from this page is now (#5111): the dialog asks this until it ends.
 
         Reads the stored run, so it works on every MEHO server process. Only
         the person who started a run reads it, and only a run started from
-        this page. Any other id is 404, so no id is confirmed.
+        this page. Any other id is 404, so no id is confirmed. Every role
+        may ask: a Reader's read that takes longer than a second is polled
+        here too.
         """
         operator = await _resolve_operator(session)
         try:
@@ -547,7 +555,7 @@ def build_operations_router() -> APIRouter:
     @router.post("/ui/operations/call", response_class=HTMLResponse)
     async def operations_call(
         request: Request,
-        session: UISessionContext = _require_operator_for_call,
+        session: UISessionContext = _require_call_role,
         connector_id: str = Form(max_length=_MAX_CONNECTOR_ID_LENGTH),
         op_id: str = Form(max_length=_MAX_OP_ID_LENGTH),
         target: str = Form(default="", max_length=_MAX_TARGET_LENGTH),
@@ -559,9 +567,9 @@ def build_operations_router() -> APIRouter:
 
         The highest-blast-radius action the console gains -- it executes a
         real connector op against a live target. CSRF-gated (a ``POST`` under
-        ``/ui/``) and ``require_ui_operator_for_call``-gated (``read_only``
-        gets 403 before anything is dispatched or queued, like on REST; the
-        answer depends on the operation, see that check); calls
+        ``/ui/``) and ``require_ui_call_role``-gated (a Reader's change gets
+        403 before anything is dispatched or queued, like on REST; a Reader's
+        read goes on, and the policy gate decides); calls
         :func:`~meho_backplane.operations.meta_tools.call_operation`
         in-process (the same BFF pattern the approvals decision POSTs use).
         The structured envelope is surfaced verbatim
@@ -813,6 +821,7 @@ async def _render_preview(
     op_id: str,
     target: str,
     params: str,
+    work_ref: str,
 ) -> HTMLResponse:
     """Render the read-only request-preview fragment for the drawer.
 
@@ -837,6 +846,17 @@ async def _render_preview(
         parsed_params = _parse_params_field(params)
     except ValueError as exc:
         return _render_preview_form_error(request, connector_id, op_id, target, params, str(exc))
+    # The ticket id of the form, as the call checks it. One that breaks the
+    # rule is a ``422`` with the rule text, which the page swaps in
+    # (``work-ref-refused.js``).
+    try:
+        form_work_ref(work_ref)
+    except HTTPException as exc:
+        refused = _render_preview_form_error(
+            request, connector_id, op_id, target, params, str(exc.detail)
+        )
+        mark_work_ref_refused(refused)
+        return refused
 
     arguments: dict[str, Any] = {
         "connector_id": connector_id,
@@ -844,7 +864,17 @@ async def _render_preview(
         "target": _form_target(target),
         "params": parsed_params,
     }
-    envelope = await preview_operation(operator, arguments)
+    # This page also sends the call, so a preview with ``reveal_secret: true``
+    # says what that call does here, in the order of the call. The ticket id
+    # of the form is checked above. Then the second sign-in: without a fresh
+    # one the call does not run and shows the link to sign in again; so does
+    # its preview.
+    if asks_reveal(parsed_params):
+        form = _CallForm(connector_id, op_id, _form_target(target), parsed_params, work_ref, "")
+        arguments = form.arguments()
+        if not await has_fresh_secret_sign_in(operator, session.session_id):
+            return _render_sign_in_needed(request, connector_id, op_id, form.target)
+    envelope = await preview_operation(operator, arguments, console_value_page=True)
     # #136: target-resolution failures now ride the envelope (``target_required``
     # / ``no_target``) instead of raising. Render them as the drawer's inline
     # form error rather than a preview result, preserving the pre-#136 UX; every

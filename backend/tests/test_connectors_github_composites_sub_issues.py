@@ -44,6 +44,7 @@ from sqlalchemy import select
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.permissions import resolve_verdict
 from meho_backplane.connectors.adapters.http import SsrfBlockedError
+from meho_backplane.connectors.github.answer import GitHubAnswerError
 from meho_backplane.connectors.github.composites import (
     _register,
     register_github_composite_operations,
@@ -62,7 +63,7 @@ from meho_backplane.connectors.github.composites.schemas_sub_issues import (
 )
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
+from meho_backplane.db.models import AgentPermission, EndpointDescriptor, PermissionVerdict, Tenant
 from meho_backplane.op_classes import declared_op_class, is_safe_write
 from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._validate import params_errors, validate_params
@@ -583,17 +584,15 @@ def test_the_move_is_declared_a_safe_write() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("mode", ["off", "on"])
+@pytest.mark.parametrize("grant", [None, "auto-execute"])
 async def test_sub_issue_move_is_never_weaker_than_add_with_replace_parent_was(
-    monkeypatch: pytest.MonkeyPatch, mode: str, registered: None
+    grant: str | None, registered: None
 ) -> None:
     """The move is never weaker than ``sub_issue_add`` with ``replace_parent=true`` was.
 
-    That call was ``safe`` with no approval: an agent with no grant ran it at
-    once. The move is ``dangerous`` with approval: an agent never runs it at once.
+    That call was ``safe`` with no approval. The move is ``dangerous`` with
+    approval: an agent never runs it at once, with or without a grant.
     """
-    monkeypatch.setenv("AGENT_GRANT_REQUIRED", mode)
-    get_settings.cache_clear()
     row = (await _rows())[MOVE_OP_ID]
     assert (row.safety_level, row.requires_approval) == ("dangerous", True)
     agent = Operator(
@@ -607,6 +606,18 @@ async def test_sub_issue_move_is_never_weaker_than_add_with_replace_parent_was(
         client_id="agent:sub-issue-move",
     )
     async with get_sessionmaker()() as session:
+        if grant is not None:
+            session.add(Tenant(id=agent.tenant_id, slug="sub-issue-move", name="Sub-issue move"))
+            session.add(
+                AgentPermission(
+                    tenant_id=agent.tenant_id,
+                    principal_sub="agent:sub-issue-move",
+                    op_pattern="*",
+                    verdict=grant,
+                    created_by_sub="admin",
+                )
+            )
+            await session.commit()
         got, _ = await resolve_verdict(
             session=session,
             operator=agent,
@@ -678,10 +689,16 @@ async def test_dispatch_refuses_a_spaced_key_before_any_call_to_github(
 
 
 @pytest.mark.asyncio
-async def test_sub_issue_add_first_read_that_names_no_parent_lets_github_decide() -> None:
-    """A first read with no parent name and number refuses nothing; the write goes to GitHub."""
-    connector = _ParentReads({"message": "temporarily unavailable"})
+@pytest.mark.parametrize(
+    "first_read",
+    [{"message": "temporarily unavailable"}, {}, None, [{"number": 50}], {"number": "50"}],
+)
+async def test_sub_issue_add_first_read_in_the_wrong_shape_fails_before_the_write(
+    first_read: object,
+) -> None:
+    """A 200 parent read that is not an issue fails the call; nothing is written."""
+    connector = _ParentReads(first_read)
     connector._response = {"number": 100}
-    result = await _link(connector)
-    assert result["status"] == "linked"
-    assert len(connector.post_calls) == 1
+    with pytest.raises(GitHubAnswerError):
+        await _link(connector)
+    assert connector.post_calls == []

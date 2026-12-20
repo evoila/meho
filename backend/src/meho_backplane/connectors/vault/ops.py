@@ -71,6 +71,7 @@ because the local name would still point at the original object.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from typing import Any
 
 import hvac.exceptions
@@ -85,6 +86,7 @@ from meho_backplane.auth.store_errors import (
     store_text_for_log,
 )
 from meho_backplane.connectors.vault.kv_tree import folder_max_keys, list_kv_tree
+from meho_backplane.connectors.vault.list_answer import list_or_empty
 from meho_backplane.connectors.vault.ops_auth import register_vault_auth_operations
 from meho_backplane.connectors.vault.ops_auth_write import register_vault_auth_write_operations
 from meho_backplane.connectors.vault.ops_userpass_lifecycle import (
@@ -92,6 +94,7 @@ from meho_backplane.connectors.vault.ops_userpass_lifecycle import (
 )
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
 from meho_backplane.connectors.vault.tenant_scope import enforce_tenant_scope
+from meho_backplane.operations.effect_sentence import register_effect_sentence
 from meho_backplane.operations.reveal_console_only import REVEAL_OUTSIDE_CONSOLE_TEXT
 from meho_backplane.operations.typed_register import register_typed_operation
 from meho_backplane.retrieval.embedding import EmbeddingService
@@ -271,8 +274,8 @@ VAULT_KV_READ_PARAMETER_SCHEMA: dict[str, Any] = {
 #: where the call is refused, and how the person gets the values.
 _KV_READ_REVEAL_TEXT: str = (
     REVEAL_OUTSIDE_CONSOLE_TEXT
-    + " A signed-in person can ask for the values in the web console: after a "
-    'second person approves, the person who asked presses "Show value" on the '
+    + " A signed-in person can ask for the values in the web console: after the "
+    'request is approved, the person who asked presses "Show value" on the '
     "value page of the request in the web console and sees the values once."
 )
 
@@ -286,10 +289,11 @@ _VAULT_KV_READ_RESPONSE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "data": {
-            "type": "object",
+            "type": ["object", "null"],
             "description": (
                 "KV v2 secret data dict. By default it holds the key names, "
-                "and every value is [REDACTED:secret_value]."
+                "and every value is [REDACTED:secret_value]. null when the "
+                "version was deleted: it has no data."
             ),
         },
         "version": {
@@ -330,6 +334,7 @@ _VAULT_KV_READ_LLM_INSTRUCTIONS: dict[str, Any] = {
     "output_shape": (
         "On success: {'data': {<key name>: '[REDACTED:secret_value]', ...}, "
         "'version': <int|null>}. The values are hidden by default. "
+        "A deleted version gives 'data': null with its version number. "
         "On failure: the dispatcher wraps the raised exception into a "
         "connector_error OperationResult with extras.exception_class set "
         "to the Vault-side error type ('VaultUnreachableError', "
@@ -506,8 +511,8 @@ _VAULT_KV_LIST_LLM_INSTRUCTIONS: dict[str, Any] = {
         ),
     },
     "output_shape": (
-        "On success: {'keys': [<name>, ...]}; an empty or missing "
-        "folder returns {'keys': []}. On failure: the "
+        "On success: {'keys': [<name>, ...]}; an empty folder returns "
+        "{'keys': []}. A missing mount raises InvalidPath. On failure: the "
         "dispatcher wraps the raised exception into a connector_error "
         "OperationResult with extras.exception_class set to the "
         "Vault-side error type."
@@ -524,14 +529,13 @@ async def vault_kv_list(operator: Operator, target: Any, params: dict[str, Any])
     key names themselves can leak structure.
 
     Delegates to hvac's ``secrets.kv.v2.list_secrets`` (the underlying
-    ``LIST /v1/<mount>/metadata/<path>`` call). Vault answers a LIST on
-    an empty or missing folder with a 404, which hvac raises as
-    ``InvalidPath``; that is an empty folder, not an error, so it
-    returns ``{"keys": []}``. Any other error (for example a
-    ``Forbidden`` permission denial) is raised unchanged. Raises on a
-    malformed hvac payload so the dispatcher's ``connector_error``
-    branch surfaces a structured error rather than an unhandled
-    exception.
+    ``LIST /v1/<mount>/metadata/<path>`` call) through
+    :func:`~meho_backplane.connectors.vault.list_answer.list_or_empty`:
+    an empty folder (Vault ``404`` with no error) returns
+    ``{"keys": []}``; a missing mount (``404`` with an error) or a
+    broken answer raises, so a typo in the mount is never "no secrets".
+    Any other error (for example a ``Forbidden`` permission denial) is
+    raised unchanged.
 
     With ``recursive=true`` it walks every sub-folder
     (:func:`~meho_backplane.connectors.vault.kv_tree.list_kv_tree`) and
@@ -551,19 +555,7 @@ async def vault_kv_list(operator: Operator, target: Any, params: dict[str, Any])
                 client, mount=mount, path=path.strip("/"), max_keys=folder_max_keys()
             )
             return {"keys": tree}
-        try:
-            list_payload = await to_thread_checked(
-                client.secrets.kv.v2.list_secrets,
-                path=path,
-                mount_point=mount,
-            )
-        except hvac.exceptions.InvalidPath:
-            return {"keys": []}
-        # Structural unwrap -- raises KeyError on a malformed hvac
-        # payload (missing the nested ``data``/``keys`` keys). The
-        # dispatcher's ``connector_error`` branch turns the KeyError
-        # into a structured OperationResult.
-        keys = list_payload["data"]["keys"]
+        keys = await list_or_empty(client.secrets.kv.v2.list_secrets, path=path, mount_point=mount)
         return {"keys": keys}
 
 
@@ -1514,8 +1506,8 @@ _KV_OP_SPECS: tuple[dict[str, Any], ...] = (
         "parameter_schema": VAULT_KV_READ_PARAMETER_SCHEMA,
         "response_schema": _VAULT_KV_READ_RESPONSE_SCHEMA,
         "tags": ["read-only", "secret-read"],
-        "safety_level": "safe",
-        "requires_approval": False,
+        "safety_level": "dangerous",
+        "requires_approval": True,
         "llm_instructions": _VAULT_KV_READ_LLM_INSTRUCTIONS,
     },
     {
@@ -1827,3 +1819,16 @@ async def register_vault_typed_operations(
     # single-registrar-entry discipline as the read group above.
     await register_vault_auth_write_operations(embedding_service=embedding_service)
     await register_vault_userpass_lifecycle_operations(embedding_service=embedding_service)
+
+
+def _kv_read_sentence(params: Mapping[str, Any]) -> str:
+    return (
+        f"MEHO reads the KV secret {params.get('path')!r} on the Vault mount "
+        f"{params.get('mount')!r}. It changes nothing in Vault."
+    )
+
+
+# The approver sees which secret the call reads (the card shows no value).
+register_effect_sentence(
+    "vault.kv.read", _kv_read_sentence, defaults=lambda _params: {"mount": _DEFAULT_KV_MOUNT}
+)

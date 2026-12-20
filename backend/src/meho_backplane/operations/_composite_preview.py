@@ -192,7 +192,7 @@ async def _target_read_connector(
     """
     if target is None or not preview_reads_target(descriptor.op_id):
         return None, None
-    if operator.tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
+    if operator.effective_tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
         return None, TARGET_READ_NOT_ALLOWED_NOTE
     verdict, _reason = await policy_gate(
         operator=operator,
@@ -485,7 +485,9 @@ async def build_composite_preview(
         "redacted_body": redacted_body,
         PARAMS_DIGEST_KEY: compute_params_hash(params),
     }
-    envelope["preview_hash"] = compute_preview_hash(envelope)
+    envelope["preview_hash"] = compute_preview_hash(
+        envelope, tenant_id=operator.tenant_id, target=target
+    )
     proposed_effect, note = await _synthetic_proposed_effect(
         operator=operator,
         connector_id=connector_id,

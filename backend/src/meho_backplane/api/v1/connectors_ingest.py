@@ -202,20 +202,20 @@ from fastapi.responses import JSONResponse, Response
 from meho_backplane.api.v1.operations import connector_not_ingested_404
 from meho_backplane.api.v1.policy_classification import (
     CLASSIFICATION_PATCH_RESPONSES,
+    ClassificationRequestResponse,
     classification_patch,
     classification_request_response,
 )
 from meho_backplane.api.v1.policy_op_edit import (
     OP_PATCH_RESPONSES,
-    POLICY_EDIT_RESPONSES,
     edit_waits,
     op_edit_params,
     policy_edit_answer,
     remove_override_params,
 )
-from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge, has_fresh_sign_in
+from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.connectors.policy.op_edit import (
     POLICY_OP_EDIT_OP_ID,
     POLICY_OP_REMOVE_OVERRIDE_OP_ID,
@@ -303,6 +303,7 @@ from meho_backplane.operations.ingest.group_attributes import AttributesNotConfi
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
+from meho_backplane.operations.ingest.person_only import CONNECTOR_SETUP_PERSON_ONLY
 from meho_backplane.operations.ingest.source_replacement import (
     ConflictingReplacesError,
     ensure_one_decision_per_source,
@@ -311,8 +312,6 @@ from meho_backplane.operations.ingest.source_replacement import (
 )
 from meho_backplane.operations.meta_tools import ConnectorNotIngestedError
 from meho_backplane.operations.op_policy import OpPolicyEditError, OverrideNotFoundError
-from meho_backplane.policy.switches import custom_policy_on
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "apply_op_edit",
@@ -331,6 +330,21 @@ router = APIRouter(prefix="/api/v1/connectors", tags=["connectors"])
 #: :mod:`meho_backplane.api.v1.operations`.
 _require_operator = Depends(require_role(TenantRole.OPERATOR))
 _require_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+
+
+def require_admin_person(operator: Operator = _require_admin) -> Operator:
+    """The gate of the connector setup writes: ``tenant_admin``, then a person.
+
+    The role check runs first, so a login with a lower role (also an agent,
+    whose role MEHO caps at ``operator``) gets ``insufficient_role``. A
+    service or runner login with ``tenant_admin`` then gets 403
+    ``human_principal_required``.
+    """
+    ensure_human_principal(operator, remediation=CONNECTOR_SETUP_PERSON_ONLY)
+    return operator
+
+
+_require_admin_person = Depends(require_admin_person)
 
 #: Closed-set scope selector for the ambiguous tenant-vs-built-in case
 #: (G0.26-T? #2029). ``tenant`` resolves the operator's tenant-curated
@@ -475,7 +489,7 @@ def get_llm_client_factory() -> LlmClientFactory:
 )
 async def ingest_endpoint(
     body: IngestRequest,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
     llm_client_factory: Annotated[
         LlmClientFactory,
         Depends(get_llm_client_factory),
@@ -868,7 +882,7 @@ async def get_ingest_job_endpoint(
         job = await registry.get(
             job_id,
             tenant_id=operator.tenant_id,
-            is_tenant_admin=operator.tenant_role is TenantRole.TENANT_ADMIN,
+            is_tenant_admin=operator.effective_tenant_role is TenantRole.TENANT_ADMIN,
             is_platform_admin=operator.platform_admin,
         )
     except IngestJobNotFoundError as exc:
@@ -1523,7 +1537,7 @@ async def edit_group_endpoint(
     connector_id: str,
     group_key: str,
     body: EditGroupBody,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> Response:
     """Edit a group's ``when_to_use`` / ``name`` overrides.
 
@@ -1584,7 +1598,7 @@ async def edit_op_endpoint(
     connector_id: str,
     op_id: str,
     body: EditOpBody,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> EditOpResponse | JSONResponse:
     """Edit a per-op operator override.
 
@@ -1609,23 +1623,20 @@ async def edit_op_endpoint(
     URL-encoding the colon-prefixed path segment.
 
     ``safety_level`` / ``requires_approval`` are stored as an operator
-    override (#4711). Turning approval off needs a person with a fresh
-    sign-in (:func:`~meho_backplane.auth.fresh_sign_in.has_fresh_sign_in`):
-    an API token with an old sign-in, a service principal or an agent gets
-    ``401`` with ``WWW-Authenticate: Bearer
-    error="insufficient_user_authentication"``. A tenant admin asking for it
-    gets ``403``; a level below the classification, a missing reason or a
-    destructive operation gets ``400``.
+    override (#4711), after an admin approves the edit in the web console
+    (see below). A tenant admin who asks to turn approval off gets ``403``;
+    a level below the classification, a missing reason or a destructive
+    operation gets ``400``.
 
     ``category`` / ``labels`` (#6038) are a change of rights: sent alone,
     they ask for the change and answer ``202`` with the approval request
     id; a tenant admin must approve it in the web console. Sent with other fields: 400.
 
-    With ``CUSTOM_POLICY`` on, a PATCH that sets ``safety_level`` or
+    A PATCH that sets ``safety_level`` or
     ``requires_approval`` waits as a whole, also its ``custom_description``
-    and ``is_enabled``: ``202`` with the approval request id, after the same
-    checks as above (the fresh sign-in is the approve click). A caller who
-    is not a person gets ``403``.
+    and ``is_enabled``: ``202`` with the approval request id, after the
+    checks above. The ask needs no fresh sign-in: the click in the web
+    console is the proof. A caller who is not a person gets ``403``.
     """
     classification = classification_patch(
         {"connector": connector_id, "op": op_id},
@@ -1643,17 +1654,11 @@ async def edit_op_endpoint(
     if edit_waits(body):
         params = op_edit_params(connector_id, op_id, body, operator)
         return await _ask_policy_edit(operator, POLICY_OP_EDIT_OP_ID, params)
-    return await apply_op_edit(
-        connector_id,
-        op_id,
-        body,
-        operator,
-        person_present=has_fresh_sign_in(operator),
-    )
+    return await apply_op_edit(connector_id, op_id, body, operator)
 
 
 async def _ask_policy_edit(operator: Operator, op_id: str, params: dict[str, Any]) -> JSONResponse:
-    """Ask for a risk level / approval edit or removal that waits (``CUSTOM_POLICY``).
+    """Ask for a risk level / approval edit or removal that waits.
 
     The checks of the edit run first and map to the same HTTP errors as
     an edit that runs at once. A caller who is not a person gets ``403``.
@@ -1681,7 +1686,6 @@ async def apply_op_edit(
     body: EditOpBody,
     operator: Operator,
     *,
-    person_present: bool,
     prefer: ConnectorScopePreference | None = None,
     one_copy_only: bool = False,
     in_no_group_only: bool = False,
@@ -1689,7 +1693,7 @@ async def apply_op_edit(
     """Run one per-op edit and map service errors to HTTP errors.
 
     Shared by the REST route and the console (which calls it in-process
-    with ``person_present=True``: the web session is the person, #4711).
+    with the login of its session, #4711).
     The console names the copy the person picked with *prefer*, as on the
     review read, and sets *one_copy_only*: an edit that names no copy of an
     id stored in more than one copy is refused with ``409``. The switch of
@@ -1708,7 +1712,6 @@ async def apply_op_edit(
         "requires_approval": body.requires_approval,
         "is_enabled": body.is_enabled,
         "reason": body.reason,
-        "person_present": person_present,
         "prefer": prefer,
         "one_copy_only": one_copy_only,
         "in_no_group_only": in_no_group_only,
@@ -1756,7 +1759,7 @@ async def apply_op_edit(
 def _policy_edit_http_error(exc: OpPolicyEditError) -> HTTPException:
     """Map a refused risk level / approval edit to its HTTP error (#4711)."""
     detail = f"{exc.code}: {exc}"
-    if exc.code == "approval_off_needs_fresh_sign_in":
+    if exc.code == "needs_fresh_sign_in":
         return fresh_sign_in_challenge(detail)
     if exc.code == "approval_off_needs_platform_admin":
         return HTTPException(status_code=http_status.HTTP_403_FORBIDDEN, detail=detail)
@@ -1767,7 +1770,7 @@ _override_tenant_query = Query(
     default=None,
     description=(
         "The tenant whose override to remove. Leave it out for the install-wide "
-        "override. A tenant admin can name only their own tenant."
+        "override. Name only the tenant you act in."
     ),
 )
 _override_reason_query = Query(
@@ -1782,9 +1785,8 @@ _override_reason_query = Query(
 
 @router.delete(
     "/{connector_id}/operation-overrides/{op_id:path}",
-    status_code=http_status.HTTP_204_NO_CONTENT,
-    response_class=Response,
-    responses=POLICY_EDIT_RESPONSES,
+    status_code=http_status.HTTP_202_ACCEPTED,
+    response_model=ClassificationRequestResponse,
 )
 async def remove_op_override_endpoint(
     connector_id: str,
@@ -1792,49 +1794,26 @@ async def remove_op_override_endpoint(
     tenant_id: UUID | None = _override_tenant_query,
     reason: str | None = _override_reason_query,
     operator: Operator = _require_admin,
-) -> Response:
-    """Remove one operator override of a risk level or approval flag.
+) -> JSONResponse:
+    """Ask to remove one operator override of a risk level or approval flag.
 
     The override is the one ``GET /api/v1/connectors/operation-overrides``
     lists for ``connector_id``, ``op_id`` and ``tenant_id`` (none for the
-    install-wide one). A platform admin can remove any tenant's override;
-    a tenant admin only their own tenant's (``403`` for the install-wide
-    one, ``404`` for another tenant's). When the removal ends approval in
-    that scope it needs ``platform_admin`` (``403``), a ``reason``
-    (``400``) and a fresh sign-in (``401``), like turning approval off.
-    ``404`` when there is no such override. Writes one
-    ``meho_connector_edit_op`` audit row. Returns 204 on success.
+    install-wide one). The caller names an override of the tenant they act
+    in, or the install-wide one: an ask that names another tenant's
+    override gets ``403``. The checks of the removal run before anything
+    waits: a removal that ends approval in that scope needs
+    ``platform_admin`` (``403``) and a ``reason`` (``400``), like turning
+    approval off. ``404`` when there is no such override.
 
-    With ``CUSTOM_POLICY`` on, the removal waits: ``202`` with the approval
-    request id, after the same checks. An admin approves it in the web
-    console; only a platform admin approves one that ends approval or
-    removes the install-wide override.
+    The removal waits: ``202`` with the approval request id. An admin
+    approves it in the web console; only a platform admin approves one that
+    ends approval or removes the install-wide override. The ask needs no
+    fresh sign-in: the click in the web console is the proof. The approved
+    run writes one ``meho_connector_edit_op`` audit row.
     """
-    if custom_policy_on(get_settings()):
-        params = remove_override_params(connector_id, op_id, tenant_id, reason)
-        return await _ask_policy_edit(operator, POLICY_OP_REMOVE_OVERRIDE_OP_ID, params)
-    service = ReviewService(operator)
-    try:
-        await service.remove_op_override(
-            connector_id,
-            op_id,
-            override_tenant_id=tenant_id,
-            reason=reason,
-            person_present=has_fresh_sign_in(operator),
-        )
-    except BuiltinConnectorWriteForbiddenError as exc:
-        raise HTTPException(
-            status_code=http_status.HTTP_403_FORBIDDEN,
-            detail=exc.detail,
-        ) from exc
-    except (ConnectorNotFoundError, OverrideNotFoundError) as exc:
-        raise HTTPException(
-            status_code=http_status.HTTP_404_NOT_FOUND,
-            detail=str(exc),
-        ) from exc
-    except OpPolicyEditError as exc:
-        raise _policy_edit_http_error(exc) from exc
-    return Response(status_code=http_status.HTTP_204_NO_CONTENT)
+    params = remove_override_params(connector_id, op_id, tenant_id, reason)
+    return await _ask_policy_edit(operator, POLICY_OP_REMOVE_OVERRIDE_OP_ID, params)
 
 
 @router.post(
@@ -1844,7 +1823,7 @@ async def remove_op_override_endpoint(
 )
 async def enable_endpoint(
     connector_id: str,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> Response:
     """Transition every group in *connector_id* to ``enabled``.
 
@@ -1880,6 +1859,11 @@ async def enable_endpoint(
             status_code=http_status.HTTP_409_CONFLICT,
             detail=str(exc),
         ) from exc
+    except UncoveredVersionLabel as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail=build_uncovered_version_label_detail(exc),
+        ) from exc
     return Response(status_code=http_status.HTTP_204_NO_CONTENT)
 
 
@@ -1914,7 +1898,7 @@ async def enable_reads_endpoint(
 )
 async def disable_endpoint(
     connector_id: str,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> Response:
     """Transition every group in *connector_id* to ``disabled``.
 
@@ -1958,7 +1942,7 @@ async def disable_endpoint(
 )
 async def delete_endpoint(
     connector_id: str,
-    operator: Operator = _require_admin,
+    operator: Operator = _require_admin_person,
 ) -> Response:
     """Delete *connector_id* — rows under the operator's tenant + the ingest shim.
 

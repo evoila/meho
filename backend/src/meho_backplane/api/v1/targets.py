@@ -172,6 +172,7 @@ from meho_backplane.api.v1._wait_for_approval import (
     dispatch_rest_write,
     runs_at_once,
 )
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.auth.store_errors import (
@@ -224,6 +225,8 @@ from meho_backplane.operations._handler_resolve import (
     forget_target_in_connectors,
     get_or_create_connector_instance,
 )
+from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS, compute_target_hash
+from meho_backplane.operations.live_read_gate import LiveReadDeniedError, ensure_live_read_allowed
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
 from meho_backplane.targets.high_risk import (
@@ -259,8 +262,11 @@ from meho_backplane.targets.ssrf_guard import (
 from meho_backplane.targets.vault_login_extras import enforce_vault_login_extras_platform_admin
 
 __all__ = [
+    "PROBE_SETTINGS_CHANGED",
     "count_graph_node_refs",
+    "finish_probe",
     "probe_and_store_fingerprint",
+    "probe_facts",
     "resolve_route_target",
     "router",
     "soft_delete_target",
@@ -488,7 +494,7 @@ def _canonicalise_and_validate_product(supplied: str) -> str:
     return supplied
 
 
-def _to_full(t: TargetORM) -> Target:
+def _to_full(t: TargetORM, *, hide_secret_ref: bool = False) -> Target:
     high_risk, high_risk_source = high_risk_view(t)
     return Target(
         id=t.id,
@@ -500,7 +506,7 @@ def _to_full(t: TargetORM) -> Target:
         host=t.host,
         port=t.port,
         fqdn=t.fqdn,
-        secret_ref=t.secret_ref,
+        secret_ref=None if hide_secret_ref else t.secret_ref,
         secret_ref_derived=is_derived_secret_ref(
             t.secret_ref, tenant_id=t.tenant_id, target_name=t.name
         ),
@@ -559,6 +565,80 @@ async def resolve_route_target(
     structlog.contextvars.bind_contextvars(target_id=str(t.id), target_name=t.name)
     _log.info("target_resolved_by_id", target_id=str(t.id), name=t.name)
     return t
+
+
+#: The 409 answer of a probe whose target changed while MEHO probed it.
+PROBE_SETTINGS_CHANGED: Final[str] = (
+    "The target changed while MEHO probed it. Nothing was stored. Probe the target again."
+)
+
+#: The fields that pick the connector of a probe, beside the product.
+_PROBE_CONNECTOR_FIELDS: Final[tuple[str, ...]] = ("preferred_impl_id", "version")
+
+
+def probe_facts(target: TargetORM) -> tuple[str, tuple[Any, ...]]:
+    """The settings hash an approval request stores, the :data:`_PROBE_CONNECTOR_FIELDS`,
+    the stored detected product and version, and ``connection_changed_at``.
+    """
+    settings = compute_target_hash({field: getattr(target, field) for field in TARGET_HASH_FIELDS})
+    found = target.fingerprint if isinstance(target.fingerprint, dict) else {}
+    picks = tuple(getattr(target, field) for field in _PROBE_CONNECTOR_FIELDS)
+    changed = utc_moment(target.connection_changed_at)
+    return settings, (*picks, found.get("product"), found.get("version"), changed)
+
+
+def utc_moment(moment: datetime | None) -> datetime | None:
+    """*moment* in UTC with no zone; a time with no zone counts as UTC already."""
+    utc = moment.astimezone(UTC) if moment is not None and moment.tzinfo else moment
+    return None if utc is None else utc.replace(tzinfo=None)
+
+
+async def _raise_if_not_seen(
+    session: AsyncSession, target: TargetORM, operator: Operator, asked_as: str
+) -> None:
+    """Raise the answer of a new lookup of *asked_as* when *target*, read again, is not in view."""
+    # Imported here: the targets connector package imports this module.
+    from meho_backplane.connectors.targets.probe import gone_target_answer
+
+    if await resolve_target_by_id(session, target.tenant_id, target.id, for_update=True) is None:
+        raise await gone_target_answer(operator, asked_as) from None
+
+
+async def finish_probe(
+    session: AsyncSession,
+    target: TargetORM,
+    facts: tuple[str, tuple[Any, ...]],
+    fp: FingerprintResult,
+    *,
+    operator: Operator,
+    asked_as: str,
+) -> None:
+    """End a probe of *target*: store *fp* on it, or store nothing and raise the one answer.
+
+    Every probe ends here: the REST route, the ``targets.probe`` operation,
+    the console connection check and the console re-probe. *facts* are the
+    :func:`probe_facts` read before the probe; *asked_as* is the name, alias
+    or id the caller typed. In this order:
+
+    1. The target is read again under a row lock, through the bound view of
+       the caller. A target that is gone or outside the view gets the answer
+       of a new lookup of *asked_as*, as a first call with it gets, also
+       when it changed too. The audit row then names no target.
+    2. A target in the view whose facts changed gets the 409
+       :data:`PROBE_SETTINGS_CHANGED`.
+    """
+    # Imported here: the targets connector package imports this module.
+    from meho_backplane.connectors.targets.probe import gone_target_answer
+
+    locked = await resolve_target_by_id(session, target.tenant_id, target.id, for_update=True)
+    if locked is None:
+        raise await gone_target_answer(operator, asked_as)
+    if probe_facts(locked) != facts:
+        raise HTTPException(status_code=409, detail=PROBE_SETTINGS_CHANGED)
+    # A JSON-safe dict for the JSON column; ``updated_at`` moves as with every write.
+    locked.fingerprint = fp.model_dump(mode="json")
+    locked.updated_at = datetime.now(UTC)
+    await session.flush()
 
 
 def _bind_tls_audit(
@@ -1375,7 +1455,8 @@ async def list_targets(
     fetched = list(result.scalars().all())
     has_more = len(fetched) > limit
     rows = fetched[:limit]
-    summaries = [project_target_to_summary(t) for t in rows]
+    hide_secret_ref = is_agent_caller(operator)
+    summaries = [project_target_to_summary(t, hide_secret_ref=hide_secret_ref) for t in rows]
     next_cursor = rows[-1].name if has_more else None
     return TargetListResponse(items=summaries, next_cursor=next_cursor)
 
@@ -1412,10 +1493,19 @@ async def discover_targets(
     literal ``/discover`` segment is matched as this route rather than
     captured as a target name by the parametrised describe route
     (FastAPI resolves routes in declaration order).
+
+    Before any connector runs, an agent needs a grant that lets it run
+    ``targets.discover`` at once (on the seed target when one is given);
+    else it gets 403 ``agent_no_grant`` or ``agent_grant_denied``. In a
+    hosted agent run, the run's agent needs that grant. A revoked agent
+    login gets 403 ``policy_denied``. A service login with a read scope
+    gets 403 ``read_scope_denied`` when the scope does not cover the seed
+    target, or, with no seed, when the scope has no "no target" entry.
     """
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DISCOVER_OP_ID,
         audit_op_class="read",
+        row_is_audit_query=False,
     )
 
     seed: TargetORM | None = None
@@ -1423,6 +1513,16 @@ async def discover_targets(
         # resolve_target raises HTTPException(404/409) directly and
         # binds target_id into contextvars for the audit row.
         seed = await resolve_target(session, operator.tenant_id, seed_target)
+    # The connectors below call the vendor system: check the caller's agent
+    # grants or service read scope first.
+    try:
+        await ensure_live_read_allowed(operator, op_id=_DISCOVER_OP_ID, target=seed)
+    except LiveReadDeniedError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"error": exc.code, "message": exc.reason},
+        ) from exc
+    if seed is not None:
         # A connector may log in to the seed below. When a person changed the
         # seed since this process last saw it, drop the logins kept for its
         # old values first, the same as a dispatch does.
@@ -1495,7 +1595,7 @@ async def describe_target(
     when nothing matches.
     """
     t = await resolve_route_target(session, operator.tenant_id, name)
-    return _to_full(t)
+    return _to_full(t, hide_secret_ref=is_agent_caller(operator))
 
 
 class FingerprintFailed(HTTPException):
@@ -1565,7 +1665,9 @@ def _raise_target_secret_error(
     the target, the ref, whether MEHO built the ref from the target name,
     and the fix. It has no Vault text and no Vault address.
     """
-    detail = target_secret_error_detail(exc, tenant_id=operator.tenant_id)
+    detail = target_secret_error_detail(
+        exc, tenant_id=operator.tenant_id, hide_secret_ref=is_agent_caller(operator)
+    )
     _log.warning(
         "target_probe_secret_unreadable",
         target_name=exc.target_name,
@@ -1650,7 +1752,7 @@ async def probe_target(
         # With the switch off, an error of the target that v0.49.0 answered as
         # an error raises the ``fingerprint_failed`` 500 and stores nothing.
         fp = await probe_and_store_fingerprint(
-            session, t, operator=operator, store_target_errors=switch_on
+            session, t, operator=operator, asked_as=name, store_target_errors=switch_on
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
         _raise_target_secret_error(secret_exc, operator=operator)
@@ -1665,6 +1767,7 @@ async def probe_and_store_fingerprint(
     t: TargetORM,
     *,
     operator: Operator,
+    asked_as: str,
     store_target_errors: bool,
 ) -> FingerprintResult:
     """Detect a target's product and version and store it on the target row.
@@ -1692,7 +1795,11 @@ async def probe_and_store_fingerprint(
     as it stored nothing for such an error before this change. The raised
     500 carries the unstored result as ``probe_result``, so the card can
     show its reason.
+
+    It stores through :func:`finish_probe`, with *asked_as*: the name,
+    alias or id the caller typed.
     """
+    facts = probe_facts(t)
     cls, label, exception_message = resolve_connector_or_label(t, for_probe=True)
     if label == "no_connector":
         raise HTTPException(
@@ -1740,34 +1847,21 @@ async def probe_and_store_fingerprint(
         if answer is not None:
             raise answer  # outside the handler, so it has no link to the store's error
     except HTTPException:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         raise
     except (TargetSecretNotFoundError, TargetSecretForbiddenError) as exc:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         # Logged here once, inside the probe's log guard, so the line has no store text.
         log_store_error(exc, op_id="targets.probe")
         raise
     except Exception as exc:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         _raise_fingerprint_failed(exc, cls=cls, t=t, operator=operator)
     if caught and not store_target_errors:
+        await _raise_if_not_seen(session, t, operator, asked_as)
         # The answer of v0.49.0: the error, and the stored result stays.
         _raise_fingerprint_failed(caught[0], cls=cls, t=t, operator=operator, result=fp)
-    # ``model_dump(mode='json')`` produces a JSONB-safe dict (datetime
-    # → ISO string, enum → value, UUID → str). Plain ``model_dump()``
-    # would leak Python-native types into the JSON column, breaking
-    # round-tripping through PG's JSONB binary representation.
-    t.fingerprint = fp.model_dump(mode="json")
-    # Refresh ``updated_at`` on every successful probe persist so the
-    # row's write-tracking matches the sibling ``update_target`` path
-    # (L274) — both routes are the only writers to the row and both
-    # must bump the timestamp on every successful mutation. The 501
-    # no-connector branch and an error of MEHO's own secret path both
-    # leave the row untouched (no flush), so the previously-cached
-    # fingerprint and its ``updated_at`` survive.
-    t.updated_at = datetime.now(UTC)
-    # The outer ``async with session.begin()`` in ``get_session``
-    # commits on clean exit; ``flush`` makes the write visible to any
-    # follow-up SELECT in this request without forcing an explicit
-    # commit (which would close the outer transaction mid-handler).
-    await session.flush()
+    await finish_probe(session, t, facts, fp, operator=operator, asked_as=asked_as)
     return fp
 
 
@@ -2212,7 +2306,7 @@ async def apply_target_update(
         )
     await mark_after_write(session, t)
     await _drop_kept_logins_on_connection_change(session, t, updates)
-    return _to_full(t)
+    return _to_full(t, hide_secret_ref=is_agent_caller(operator))
 
 
 async def delete_target(
@@ -2260,6 +2354,7 @@ async def delete_target(
     structlog.contextvars.bind_contextvars(
         audit_op_id=_DELETE_OP_ID,
         audit_op_class="write",
+        row_is_audit_query=False,
     )
     t = await resolve_route_target(session, operator.tenant_id, name)
     await soft_delete_target(session, t, operator=operator, force=force)

@@ -56,6 +56,7 @@ from meho_backplane.connectors._shared.cache_key import (
     target_entry_keys,
     target_secret_cache_key,
 )
+from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
 from meho_backplane.connectors._shared.log_host import (
     followed_redirect_status_text,
@@ -68,7 +69,12 @@ from meho_backplane.connectors._shared.system_operator import (
     synthesise_system_operator,
 )
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
-from meho_backplane.connectors.adapters.http import HttpConnector, follow_no_redirect
+from meho_backplane.connectors.adapters.http import (
+    HttpConnector,
+    ResponseTooLargeError,
+    _read_capped_json_response,
+    follow_no_redirect,
+)
 from meho_backplane.connectors.proxmox.ops import (
     PROXMOX_READ_OPS,
     READ_METHODS,
@@ -136,6 +142,7 @@ _IDENTITY_ERRORS: tuple[type[BaseException], ...] = (
     OSError,
     VaultClientError,
     CredentialsReadError,
+    ResponseTooLargeError,
 )
 
 
@@ -293,7 +300,9 @@ class ProxmoxConnector(HttpConnector):
                 return cached
             client = await self._http_client(target)
             with login_request():
-                resp = await client.post(
+                resp = await _read_capped_json_response(
+                    client,
+                    "POST",
                     _TICKET_PATH,
                     data={"username": creds.username, "password": creds.password},
                     extensions=self._request_extensions(target),
@@ -519,8 +528,8 @@ class ProxmoxConnector(HttpConnector):
         elapses, returning the last-observed status with ``timed_out=True`` on
         expiry.
         """
-        node = validate_api_path(str(params["node"]))
-        upid = validate_api_path(str(params["upid"]))
+        node = _one_path_part(str(params["node"]), "node")
+        upid = _one_path_part(str(params["upid"]), "upid")
         wire_path = join_api_path(f"nodes/{node}/tasks/{upid}/status")
         wait = bool(params.get("wait", False))
         timeout = int(params.get("poll_timeout_seconds") or _DEFAULT_TASK_POLL_TIMEOUT)
@@ -528,7 +537,13 @@ class ProxmoxConnector(HttpConnector):
         async def _read_once() -> dict[str, Any]:
             payload = await self._get_json(target, wire_path, operator=operator)
             data = payload.get("data") if isinstance(payload, dict) else None
-            return data if isinstance(data, dict) else {}
+            # No task status means the state is unknown: fail rather than
+            # answer as if the task were still running or done.
+            if not isinstance(data, dict) or not isinstance(data.get("status"), str):
+                raise ProxmoxAnswerError(
+                    "proxmox task status answer has no status; the answer is not used"
+                )
+            return data
 
         if not wait:
             data = await _read_once()
@@ -636,35 +651,11 @@ class ProxmoxConnector(HttpConnector):
         op_id: str,
         params: dict[str, Any],
     ) -> OperationResult:
-        """Legacy shim — delegates to the G0.6 dispatcher.
+        """Old shim: run the operation through the dispatcher as a system operator.
 
-        Mirrors :meth:`ArgoCdConnector.execute`. Post-G0.6 callers construct a
-        real :class:`Operator` and call
-        :func:`meho_backplane.operations.dispatch` directly. The connector's
-        natural key encodes as ``"proxmox-api-8.x"`` per ``parse_connector_id``.
+        See :func:`~meho_backplane.connectors._shared.execute_shim.dispatch_as_shim`.
         """
-        from uuid import UUID
-
-        from meho_backplane.auth.operator import TenantRole
-        from meho_backplane.operations import dispatch
-
-        operator = Operator(
-            sub="system:proxmox-api-connector-shim",
-            name=None,
-            email=None,
-            raw_jwt="",
-            tenant_id=UUID(int=0),
-            tenant_role=TenantRole.OPERATOR,
-            in_code_kind="system",
-        )
-        connector_id = f"{self.impl_id}-{self.version}"
-        return await dispatch(
-            operator=operator,
-            connector_id=connector_id,
-            op_id=op_id,
-            target=target,
-            params=params,
-        )
+        return await dispatch_as_shim(self, target, op_id, params)
 
     async def invalidate_credentials(self, target: ProxmoxTargetLike) -> None:
         """Duck-typed credential-eviction hook for the dispatch path (#2396, #3879).
@@ -716,19 +707,32 @@ class ProxmoxConnector(HttpConnector):
         await super().aclose()
 
 
-def _node_status_list(nodes_payload: Any) -> list[dict[str, Any]]:
-    """Return ``[{node, status}]`` from a ``GET /nodes`` payload.
+class ProxmoxAnswerError(ValueError):
+    """A Proxmox answer is not in the shape the read expects; it is not used."""
+
+
+def _one_path_part(value: str, name: str) -> str:
+    """Return *value* when it is one safe URL path part, else raise.
+
+    ``node`` and ``upid`` each fill one part of
+    ``nodes/{node}/tasks/{upid}/status``; a ``/`` in either would point the
+    read at another endpoint.
+    """
+    if "/" in value or value == ".":
+        raise ProxmoxPathError(f"proxmox {name} must be one path part with no '/'")
+    return validate_api_path(value)
+
+
+def _node_status_list(nodes_payload: Any) -> list[dict[str, Any]] | None:
+    """Return ``[{node, status}]`` from a ``GET /nodes`` payload, or ``None``.
 
     ``GET /api2/json/nodes`` returns ``{"data": [{"node": ..., "status":
-    "online"|"offline", ...}, ...]}``. Non-list / malformed payloads yield an
-    empty list rather than raising — the fingerprint stays best-effort on the
-    per-node detail while the version block is authoritative.
+    "online"|"offline", ...}, ...]}``. A payload in another shape gives
+    ``None`` (unknown), not ``[]``: an empty list would say the cluster has
+    no nodes. The fingerprint stays best-effort on the per-node detail while
+    the version block is authoritative.
     """
     data = nodes_payload.get("data") if isinstance(nodes_payload, dict) else None
-    if not isinstance(data, list):
-        return []
-    result: list[dict[str, Any]] = []
-    for entry in data:
-        if isinstance(entry, dict):
-            result.append({"node": entry.get("node"), "status": entry.get("status")})
-    return result
+    if not isinstance(data, list) or not all(isinstance(entry, dict) for entry in data):
+        return None
+    return [{"node": entry.get("node"), "status": entry.get("status")} for entry in data]

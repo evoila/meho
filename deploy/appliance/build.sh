@@ -12,10 +12,14 @@
 #      the hardening and its scan run on the newest kernel; then the form-2
 #      install from the form-2 download, with the placeholder host name and
 #      no settings
-#   3. the appliance pieces under /opt/meho/appliance, and cloud-init off;
+#   3. the appliance pieces under /opt/meho/appliance, cloud-init off, and
+#      evoila's public key for the OS-package file (os-packages-key.asc), as
+#      the package meho-os-packages-keyring (os-packages-keyring.sh);
 #      then the OS hardening to the CIS Ubuntu 24.04 Benchmark, Level 1 -
 #      Server, and its scan (cis/harden.sh); the scan's result list goes
-#      next to the OVA
+#      next to the OVA. The hardening also downloads every installed OS
+#      package (cis/os-debs.sh), and they go to the folder of --os-debs:
+#      the release makes the OS-package file from them (os-packages.sh)
 #   4. clean for copying: clean.sh, started with systemd-run outside any
 #      SSH session; it checks itself and powers off
 #   5. export: hardware version 20 (section 6), govc export.ovf, our product
@@ -36,6 +40,11 @@ set -Eeuo pipefail
 APPLIANCE_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 readonly APPLIANCE_DIR
 
+# closed_path: only root and the user of the build can change the way to a
+# folder.
+# shellcheck source=/dev/null
+source "$APPLIANCE_DIR/cis/closed-path.sh"
+
 # The Ubuntu 24.04 cloud image OVA, one fixed serial, and the sha256 from
 # the SHA256SUMS file next to it. To move to a newer serial, change both.
 readonly DEFAULT_BASE_IMAGE_URL=https://cloud-images.ubuntu.com/releases/noble/release-20261017/ubuntu-24.04-server-cloudimg-amd64.ova
@@ -54,6 +63,13 @@ readonly DISK_SIZE=120G
 readonly HARDWARE_VERSION=20
 readonly BUILD_USER=meho-build
 readonly CLEAN_UNIT=meho-clean
+# Where install.sh --os-packages looks for evoila's public key
+# (MEHO_OS_PACKAGES_KEYRING in deploy/linux-server/lib/update.sh).
+readonly OS_PACKAGES_KEYRING=/etc/apt/keyrings/meho-os-packages.gpg
+# Where the hardening downloads the OS packages on the build VM. Only root
+# can change /var/lib, and it is on the disk: /tmp and /run are RAM disks.
+# The build removes the folder after the copy.
+readonly BUILD_VM_OS_DEBS=/var/lib/meho-os-debs
 # How long to wait for SSH after the deploy, and for the power-off after
 # the clean script starts.
 readonly SSH_WAIT_SECONDS=600
@@ -61,22 +77,32 @@ readonly POWER_OFF_WAIT_SECONDS=1200
 
 VERSION=""
 OUT_DIR=""
+OS_DEBS_DIR=""
 FROM_STEP=1
 VM=""
 WORK=""
 SSH_KEY=""
 SSH_OPTIONS=()
+OS_PACKAGES_KEY=""
+OS_PACKAGES_KEYRING_DEB=""
 
 usage() {
     cat <<'HELP'
 build.sh: build the MEHO appliance OVA on the lab's vSphere cluster.
 
 Usage:
-  build.sh [--from-step <1-5>] <version> <out-dir>
+  build.sh [--from-step <1-5>] [--os-debs <dir>] <version> <out-dir>
 
   <version>      The MEHO version without the leading "v", for example 0.40.0.
   <out-dir>      The folder for meho-appliance-<version>.ova, SHA256SUMS and
                  the CIS scan's result list meho-appliance-<version>-cis.txt.
+  --os-debs <dir>
+                 The folder for the OS packages of the build, one .deb file
+                 for every OS package in the OVA. Default: <out-dir>/os-debs.
+                 Its .deb files of an earlier build go when step 3 brings
+                 the new ones; other files stay.
+                 Every folder of the path to it must belong to you or to
+                 root, and no other user may be able to write one of them.
   --from-step N  Go on from step N with the build VM that exists: 2 the
                  form-2 install, 3 the appliance pieces and the hardening,
                  4 the clean,
@@ -113,12 +139,25 @@ Settings, from the environment:
   MEHO_BASE_IMAGE_CACHE    A folder that keeps the downloaded base image and
                            the CIS content between builds. Default:
                            <out-dir>/.cache.
+  MEHO_OS_PACKAGES_PUBLIC_KEY_FILE
+                           evoila's public key for the OS-package file,
+                           armored. Default: os-packages-key.asc next to
+                           this script. One key, or two during a key change.
+                           Without the file the OVA gets no key and cannot
+                           take OS updates. A test build may name a test key
+                           here.
+  MEHO_OS_PACKAGES_KEY_FINGERPRINT
+                           When set, one of the keys must have this
+                           fingerprint (40 hex digits).
+  MEHO_RELEASE             1 for a release build. It stops without the key,
+                           without the fingerprint, on a test key (a user
+                           id with "TEST KEY") and on a key that expires.
 
 The build VM must reach the Ubuntu archive in steps 2 and 3: the package
 updates and the hardening install packages.
 
 Tools on PATH: govc, ssh, scp, ssh-keygen, curl, tar, sha256sum,
-sha512sum, base64.
+sha512sum, base64, and gpg and dpkg-deb when there is a public key.
 HELP
 }
 
@@ -174,6 +213,11 @@ parse_options() {
                 FROM_STEP=$2
                 shift
                 ;;
+            --os-debs)
+                [[ -n ${2-} && $2 != -* ]] || usage_error "--os-debs takes a folder."
+                OS_DEBS_DIR=$2
+                shift
+                ;;
             --*) usage_error "unknown option: $1" ;;
             *)
                 if [[ -z $VERSION ]]; then
@@ -189,6 +233,7 @@ parse_options() {
     done
     [[ -n $VERSION && -n $OUT_DIR ]] || usage_error "it needs two arguments: <version> <out-dir>."
     [[ $VERSION =~ $VERSION_PATTERN ]] || usage_error "the version '$VERSION' is not like 0.36.0 (no leading v)."
+    OS_DEBS_DIR=${OS_DEBS_DIR:-$OUT_DIR/os-debs}
 }
 
 check_settings() {
@@ -213,6 +258,30 @@ check_settings() {
         -o BatchMode=yes
         -o ConnectTimeout=10
     )
+}
+
+# prepare_os_packages_key: evoila's public key for the OS-package file, which
+# install.sh --os-packages needs on the appliance. os-packages-keyring.sh
+# checks the armored file (one key, or two during a key change; no secret
+# part; the key of MEHO_OS_PACKAGES_KEY_FINGERPRINT when that is set; in a
+# release no test key and no expiry date) and makes the package
+# meho-os-packages-keyring, before the build VM exists. The OVA gets the
+# key as that package, so a newer keyring package in an OS-package file
+# replaces it on an installed appliance.
+prepare_os_packages_key() {
+    local file=${MEHO_OS_PACKAGES_PUBLIC_KEY_FILE:-$APPLIANCE_DIR/os-packages-key.asc}
+    if [[ ! -e $file ]]; then
+        [[ ${MEHO_RELEASE:-} != 1 ]] ||
+            fail "There is no public key for the OS-package file at $file, and a release OVA must have it." \
+                "the release owner adds evoila's public key there with a pull request; see docs/RELEASING.md."
+        note "there is no public key for the OS-package file at $file. This OVA gets no $OS_PACKAGES_KEYRING, so install.sh --os-packages will not run on it."
+        return 0
+    fi
+    need_tools gpg dpkg-deb
+    # The script prints its own [FAIL] line.
+    "$APPLIANCE_DIR/os-packages-keyring.sh" "$VERSION" "$file" "$WORK/os-packages-keyring" || exit 1
+    OS_PACKAGES_KEY=$WORK/os-packages-keyring/meho-os-packages.gpg
+    OS_PACKAGES_KEYRING_DEB=$(echo "$WORK"/os-packages-keyring/meho-os-packages-keyring_*_all.deb)
 }
 
 # ssh_build <command>: run a command on the build VM as the build user. The
@@ -422,6 +491,24 @@ add_appliance_pieces() {
     ok "the appliance pieces are under /opt/meho/appliance, cloud-init is off, and first start runs at the first boot"
 }
 
+# install_os_packages_key: dpkg installs the package meho-os-packages-keyring,
+# which puts the keyring into /etc/apt/keyrings, owned by root and readable
+# for all, because apt reads it as the user _apt. Then the build reads it
+# back: the package is installed, and owner, mode and content of the
+# keyring are what it sent.
+install_os_packages_key() {
+    local want got
+    [[ -n $OS_PACKAGES_KEY ]] || return 0
+    scp_build "$OS_PACKAGES_KEYRING_DEB" "$BUILD_USER@${MEHO_BUILD_ADDRESS%/*}:meho-os-packages-keyring.deb"
+    ssh_build "sudo dpkg -i meho-os-packages-keyring.deb >/dev/null && rm meho-os-packages-keyring.deb"
+    want=$(printf 'install ok installed\nroot:root 644\n%s  %s' "$(sha256sum "$OS_PACKAGES_KEY" | cut -d ' ' -f 1)" "$OS_PACKAGES_KEYRING")
+    got=$(ssh_build "dpkg-query -W -f='\${Status}\n' meho-os-packages-keyring && stat -c '%U:%G %a' $OS_PACKAGES_KEYRING && sha256sum $OS_PACKAGES_KEYRING") || got=""
+    [[ $got == "$want" ]] ||
+        fail "The public key on the build VM is not as sent: the package meho-os-packages-keyring must be installed, and $OS_PACKAGES_KEYRING must be owned by root:root, have the mode 0644 and the same content." \
+            "look at the package and the file on the build VM, then go on with --from-step 3."
+    ok "evoila's public key for the OS-package file is in $OS_PACKAGES_KEYRING (root:root, 0644), from the package meho-os-packages-keyring"
+}
+
 download_cis_content() {
     local cache=${MEHO_BASE_IMAGE_CACHE:-$OUT_DIR/.cache} archive
     archive=$cache/${CIS_CONTENT_URL##*/}
@@ -448,7 +535,7 @@ harden_os() {
     scp_build -r "$APPLIANCE_DIR/cis" "$build_host:meho-cis"
     scp_build "$WORK/$CIS_DATA_STREAM" "$build_host:meho-cis/$CIS_DATA_STREAM"
     # /run is a RAM disk, so neither the list nor the logs are in the OVA.
-    ssh_build "sudo bash meho-cis/harden.sh --content meho-cis/$CIS_DATA_STREAM --results /run/meho-cis-results.txt" || rc=$?
+    ssh_build "sudo bash meho-cis/harden.sh --content meho-cis/$CIS_DATA_STREAM --results /run/meho-cis-results.txt --os-debs $BUILD_VM_OS_DEBS" || rc=$?
     if ((rc != 0)); then
         # When harden.sh got to its scan, the list names the rules to fix.
         if scp_build "$build_host:/run/meho-cis-results.txt" "$OUT_DIR/$results" 2>/dev/null; then
@@ -462,8 +549,122 @@ harden_os() {
     ok "the OS is hardened to CIS Ubuntu 24.04 Level 1 - Server; the scan's result list is $OUT_DIR/$results"
 }
 
+# os_debs_path_closed <folder>: stop when another user can change the way to
+# <folder>. Every folder on it, from the root down to <folder>, belongs to
+# the user of the build or to root, and no other user can write, rename or
+# replace one of them (cis/closed-path.sh). A folder like /tmp counts as
+# closed: there only the owner renames or removes a file. CLOSED_PATH holds
+# the real path.
+os_debs_path_closed() {
+    closed_path "$1" / yes ||
+        fail "$CLOSED_PATH_WHY So the OS packages are not safe in $OS_DEBS_DIR." \
+            "take the write right of the group and of others from that folder with 'chmod go-w', or name a folder with --os-debs that only you can change. Every folder of the path must belong to you or to root."
+}
+
+# prepare_os_debs_dir: the folder of --os-debs, before the build VM is
+# touched. The release signs the files in it, so only the user of the build
+# can change the folder and the way to it. A folder that the build makes is
+# for its owner alone. No file in it goes here: the packages of an earlier
+# build stay until step 3 brings the new ones, so a start that stops before
+# that keeps them.
+prepare_os_debs_dir() {
+    local parent name there state
+    parent=$(dirname -- "$OS_DEBS_DIR")
+    name=$(basename -- "$OS_DEBS_DIR")
+    # First the part of the way that exists, so no folder is made in a
+    # place that another user can change.
+    there=$parent
+    while [[ ! -e $there && ! -L $there ]]; do
+        there=$(dirname -- "$there")
+    done
+    os_debs_path_closed "$there"
+    mkdir -p -- "$parent"
+    os_debs_path_closed "$parent"
+    OS_DEBS_DIR=${CLOSED_PATH%/}/$name
+    # mkdir without -p fails when the name exists, also as a link, so a
+    # folder that it makes is new and belongs to the user of the build. The
+    # mode is part of the call, so the folder is for its owner alone from
+    # the first moment. A default access rule (ACL) of the parent, which
+    # gives rights to new folders, cannot add a right to it.
+    if ! mkdir -m 0700 -- "$OS_DEBS_DIR" 2>/dev/null; then
+        # The name exists. One read of the name itself, with no link
+        # followed, gives its kind and its owner, so no link can come
+        # between two checks.
+        state=$(LC_ALL=C stat -c '%u %F' -- "$OS_DEBS_DIR" 2>/dev/null) || state=""
+        case $state in
+            "$EUID directory") ;;
+            *" symbolic link")
+                fail "$OS_DEBS_DIR is a link, so the OS packages are not safe in it." \
+                    "name the folder itself with --os-debs."
+                ;;
+            *" directory")
+                fail "The folder $OS_DEBS_DIR belongs to another user, so the OS packages are not safe in it." \
+                    "name a folder of your own with --os-debs."
+                ;;
+            "")
+                fail "The build cannot make the folder $OS_DEBS_DIR." \
+                    "check your rights in $(dirname -- "$OS_DEBS_DIR"), or name another folder with --os-debs."
+                ;;
+            *)
+                fail "$OS_DEBS_DIR is not a folder, so it cannot hold the OS packages." \
+                    "name a folder with --os-debs."
+                ;;
+        esac
+    fi
+    # For a new folder and for one that was there: the group and others
+    # cannot write it when this function returns.
+    chmod go-w -- "$OS_DEBS_DIR"
+}
+
+# collect_os_debs: the OS packages that the hardening downloaded on the
+# build VM (cis/os-debs.sh) go to the folder of --os-debs. The release makes
+# the OS-package file from them. The .deb files of an earlier build go
+# first, so the folder never holds packages of two builds. The copy lands in
+# a folder that this run makes inside the folder of --os-debs, which only
+# the user of the build can change, and the build reads it back there: the
+# files have the checksums of the files on the build VM. Only the folder
+# that this run made is removed. The folder on the build VM goes last, when
+# the checked files are in the folder of --os-debs, so it is not in the
+# OVA. Without packages the build stops here.
+#
+# The hardening has closed the firewall by now, so the build VM no longer
+# reaches the Ubuntu archive and step 3 cannot run again on it. After a
+# failure here, only a new build helps.
+collect_os_debs() {
+    local build_host=$BUILD_USER@${MEHO_BUILD_ADDRESS%/*} want got count incoming
+    local new_build="the build VM is hardened and no longer reaches the Ubuntu archive, so step 3 cannot run again on it. Destroy it with 'govc vm.destroy $VM' and run the build again from step 1."
+    rm -f -- "$OS_DEBS_DIR"/*.deb
+    incoming=$(mktemp -d "$OS_DEBS_DIR/.from-build-vm.XXXXXX")
+    if ! scp_build -r "$build_host:$BUILD_VM_OS_DEBS" "$incoming/debs"; then
+        rm -rf -- "$incoming"
+        fail "The OS packages did not come back from the build VM." \
+            "check the free space in $OS_DEBS_DIR and the connection to the build VM. Then: $new_build"
+    fi
+    want=$(ssh_build "cd $BUILD_VM_OS_DEBS && sha256sum -- *.deb | LC_ALL=C sort") || want=""
+    got=$(cd "$incoming/debs" && sha256sum -- *.deb 2>/dev/null | LC_ALL=C sort) || got=""
+    if [[ -z $want || $got != "$want" ]]; then
+        rm -rf -- "$incoming"
+        [[ -n $want ]] ||
+            fail "The build VM has no OS package in $BUILD_VM_OS_DEBS, so this build has no OS update packages." \
+                "read the lines of cis/os-debs.sh above. Then: $new_build"
+        fail "The OS packages on the runner are not the files of the build VM: the checksums differ." \
+            "check the free space in $OS_DEBS_DIR. Then: $new_build"
+    fi
+    # Into their final folder first, then off the build VM. A build that
+    # stops between the two leaves the folder on the build VM, and the
+    # check of clean.sh stops the export when it finds that folder.
+    mv -- "$incoming"/debs/*.deb "$OS_DEBS_DIR/"
+    rm -rf -- "$incoming"
+    ssh_build "sudo rm -rf $BUILD_VM_OS_DEBS"
+    count=$(wc -l <<<"$got")
+    ok "the $count OS packages of this build are in $OS_DEBS_DIR, for the OS-package file of the release"
+}
+
 run_clean() {
-    local waited=0 state
+    local waited=0 state key_option=""
+    # The clean's check reads the key once more, right before the export.
+    [[ -z $OS_PACKAGES_KEY ]] ||
+        key_option="--os-packages-key-sha256 $(sha256sum "$OS_PACKAGES_KEY" | cut -d ' ' -f 1)"
     scp_build "$APPLIANCE_DIR/clean.sh" "$BUILD_USER@${MEHO_BUILD_ADDRESS%/*}:meho-clean.sh"
     # /run is a RAM disk, so the script is not in the OVA. systemd-run
     # starts it outside this SSH session, which the script cuts. Its lines
@@ -474,7 +675,7 @@ run_clean() {
     # mounts /run noexec, so bash reads the script; it is not run.
     ssh_build "sudo install -m 0700 meho-clean.sh /run/meho-clean.sh && rm meho-clean.sh &&
         sudo systemd-run --unit=$CLEAN_UNIT --collect -p TTYPath=/dev/tty1 -p StandardOutput=tty -p StandardError=tty \
-            /bin/bash /run/meho-clean.sh --build-user $BUILD_USER --build-hostname $MEHO_BUILD_HOSTNAME"
+            /bin/bash /run/meho-clean.sh --build-user $BUILD_USER --build-hostname $MEHO_BUILD_HOSTNAME $key_option"
     note "the clean script runs on the build VM; waiting for the power-off"
     until [[ $(vm_power_state) == poweredOff ]]; do
         ((waited += 15))
@@ -520,11 +721,18 @@ export_ova() {
 
 main() {
     parse_options "$@"
+    # Only the user of the build writes what the build makes.
+    umask 022
     mkdir -p "$OUT_DIR"
     WORK=$(mktemp -d "$OUT_DIR/.build.XXXXXX")
     trap 'rm -rf "$WORK"' EXIT
     check_settings
     trap 'on_error "$?" "$LINENO"' ERR
+    prepare_os_packages_key
+    # Before step 1, so a folder that is not safe stops the build at once.
+    if ((FROM_STEP <= 3)); then
+        prepare_os_debs_dir
+    fi
 
     if ((FROM_STEP <= 1)); then
         step "Step 1: the base image"
@@ -541,7 +749,9 @@ main() {
     if ((FROM_STEP <= 3)); then
         step "Step 3: the appliance pieces and the OS hardening"
         add_appliance_pieces
+        install_os_packages_key
         harden_os
+        collect_os_debs
     fi
     if ((FROM_STEP <= 4)); then
         step "Step 4: clean for copying"

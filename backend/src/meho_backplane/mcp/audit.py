@@ -76,6 +76,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
 from meho_backplane.operations._audit import work_ref_var
+from meho_backplane.policy.stamp import preview_rule_columns
 from meho_backplane.request_usage.collector import current_request_id, note_request_status
 from meho_backplane.settings import get_settings
 
@@ -163,6 +164,7 @@ async def write_mcp_audit_row(
     status_code: int,
     duration_ms: float,
     payload: dict[str, Any],
+    audit_query: bool,
     request_id: uuid.UUID | None = None,
     audit_id: uuid.UUID | None = None,
     with_email: bool = True,
@@ -248,8 +250,9 @@ async def write_mcp_audit_row(
     # The login client, channel and sign-in of the caller, when
     # AUDIT_CLIENT_IDENTITY is on (:mod:`meho_backplane.auth.client_identity`).
     apply_client_block(payload, operator)
-    # The login client and MCP client name of a personal agent (CUSTOM_POLICY).
-    apply_caller_block(payload, operator)
+    # The login client and MCP client name of a personal agent, unless the
+    # caller says the row is the row of an audit query (*audit_query*).
+    apply_caller_block(payload, operator, audit_query=audit_query)
 
     # G0.15-T3 #1212 — finding 5: hoist ``target_name`` from the
     # contextvar the targets resolver binds at its single exit point.
@@ -299,6 +302,7 @@ async def write_mcp_audit_row(
             payload.setdefault("principal_name", principal_name)
         row = AuditLog(
             id=audit_id,
+            audit_query=audit_query,
             event_class=event_class,
             occurred_at=datetime.now(UTC),
             operator_sub=operator.sub,
@@ -322,6 +326,7 @@ async def write_mcp_audit_row(
             payload=payload,
             **soft_fk_kwargs,
             **caller_columns(operator),
+            **preview_rule_columns(),
         )
         session.add(row)
         try:
@@ -358,7 +363,7 @@ async def write_mcp_session_open_row(
     the payload marks them ``"self_declared": true``.
 
     With ``AUDIT_CLIENT_IDENTITY`` off (the row is then written for
-    ``CUSTOM_POLICY``), the row keeps only ``client_name``: no client
+    the kind of caller), the row keeps only ``client_name``: no client
     version, no user agent and no e-mail.
 
     Raises when the commit fails, like :func:`write_mcp_audit_row`; the
@@ -381,6 +386,7 @@ async def write_mcp_session_open_row(
         status_code=200,
         duration_ms=0.0,
         payload=payload,
+        audit_query=False,
         request_id=current_request_id(),
         with_email=identity,
     )

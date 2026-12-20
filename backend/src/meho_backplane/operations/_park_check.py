@@ -30,6 +30,11 @@ for approval, before anything is stored:
 
 A refusal is the ``refused_before_approval`` result
 (:func:`~meho_backplane.operations._errors.result_park_check_refused`).
+A check can also answer with the error the run of the call would raise,
+when a read that changes nothing shows the call cannot succeed (a
+malformed id, a thing that does not exist). The refusal is then the same
+``connector_error`` result the approved run would give, so a person never
+approves a call that can only fail.
 The check is fail-closed: a check that raises refuses the call, with a
 reason that names only the exception class. An expired login during the
 check is renewed once (:func:`_refresh_rejected_session`).
@@ -43,7 +48,12 @@ from typing import TYPE_CHECKING, Any
 import httpx
 import structlog
 
-from meho_backplane.operations._errors import is_auth_failed_status, result_park_check_refused
+from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
+from meho_backplane.operations._errors import (
+    is_auth_failed_status,
+    result_connector_error,
+    result_park_check_refused,
+)
 from meho_backplane.operations._preview import PreviewContext
 
 if TYPE_CHECKING:
@@ -62,8 +72,9 @@ __all__ = [
 _log = structlog.get_logger(__name__)
 
 #: An op's check before the wait for approval: the reason it refuses the
-#: call (a text that names no param value), or ``None`` to let it wait.
-ParkCheck = Callable[[PreviewContext], Awaitable[str | None]]
+#: call (a text that names no param value), the error the run of the call
+#: would raise, or ``None`` to let it wait.
+ParkCheck = Callable[[PreviewContext], Awaitable[str | ValueError | None]]
 
 #: ``op_id`` -> registered check. Opt-in: an op without one waits for
 #: approval with its params as they are.
@@ -109,14 +120,18 @@ async def _refresh_rejected_session(ctx: PreviewContext, exc: httpx.HTTPStatusEr
     return True
 
 
-async def run_park_check(ctx: PreviewContext) -> str | None:
+async def run_park_check(ctx: PreviewContext) -> str | ValueError | None:
     """Run the op's check, if one is registered; return the refusal reason.
 
     Returns ``None`` when no check is registered or the check lets the call
     wait. When the vendor rejects the cached login during the check, the
     login is dropped and the check runs once more. A check that raises
     refuses the call (fail-closed): the reason names the exception class
-    only, so no param value and no vendor text reaches the caller.
+    only, so no param value and no vendor text reaches the caller. A block
+    list that cannot be read is raised as it is
+    (:class:`~meho_backplane.auth.principal_block.PrincipalBlockUnavailableError`):
+    the call and its preview answer ``principal_block_check_unavailable``,
+    as every other check of a call does.
     """
     op_id = ctx.descriptor.op_id
     check = _PARK_CHECKS.get(op_id)
@@ -129,6 +144,8 @@ async def run_park_check(ctx: PreviewContext) -> str | None:
             if not await _refresh_rejected_session(ctx, exc):
                 raise
         return await check(ctx)
+    except PrincipalBlockUnavailableError:
+        raise
     except Exception as exc:
         # The class name only: a traceback with locals could show a param
         # value, a login header or a vendor text.
@@ -155,6 +172,9 @@ async def park_check_refusal(
     duration_ms: float,
 ) -> OperationResult | None:
     """The ``refused_before_approval`` result when the op's check says no.
+
+    When the check answers with the error the run would raise, the result
+    is the ``connector_error`` of that error, as the approved run gives it.
 
     Returns ``None`` when no check is registered or the check lets the call
     wait. Resolves the connector the same way the park-time preview does;
@@ -187,4 +207,6 @@ async def park_check_refusal(
     )
     if reason is None:
         return None
+    if isinstance(reason, ValueError):
+        return result_connector_error(op_id, reason, duration_ms)
     return result_park_check_refused(op_id, reason, duration_ms)

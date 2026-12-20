@@ -44,6 +44,8 @@ from meho_backplane.operations.approval_queue import approve_request
 from meho_backplane.settings import get_settings
 from meho_backplane.spaces import store
 from meho_backplane.spaces.models import ResourceAssignment, SpaceMember
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
+from tests._agent_grants import give_read_everything
 
 _ISSUER = "https://idp.example.test/realms/demo"
 _ASSERTION = {
@@ -162,16 +164,17 @@ async def _rows(model: Any) -> list[Any]:
 
 @pytest.mark.asyncio
 async def test_assign_target_defaults_name_and_records_who_and_why(world: _World) -> None:
-    result = await spaces_assign(
-        _operator(world.tenant_a),
-        None,
-        {
-            "space_id": str(world.space_a),
-            "kind": "target",
-            "target_id": str(world.target_a),
-            "reason": "lab belongs here",
-        },
-    )
+    with bound_target_view(WHOLE_TENANT):
+        result = await spaces_assign(
+            _operator(world.tenant_a),
+            None,
+            {
+                "space_id": str(world.space_a),
+                "kind": "target",
+                "target_id": str(world.target_a),
+                "reason": "lab belongs here",
+            },
+        )
 
     assert result["status"] == "assigned"
     assert result["assignment"]["name"] == "demo-lab-a"
@@ -187,8 +190,9 @@ async def test_assign_twice_changes_nothing_the_second_time(world: _World) -> No
         "target_id": str(world.target_a),
         "reason": "first",
     }
-    first = await spaces_assign(_operator(world.tenant_a), None, params)
-    second = await spaces_assign(_operator(world.tenant_a), None, params)
+    with bound_target_view(WHOLE_TENANT):
+        first = await spaces_assign(_operator(world.tenant_a), None, params)
+        second = await spaces_assign(_operator(world.tenant_a), None, params)
 
     assert second["status"] == "unchanged"
     assert second["assignment"]["assignment_id"] == first["assignment"]["assignment_id"]
@@ -232,7 +236,7 @@ async def test_assign_machine_service_and_fact(world: _World) -> None:
 @pytest.mark.asyncio
 async def test_assign_never_crosses_tenants(world: _World) -> None:
     operator = _operator(world.tenant_a)
-    with pytest.raises(ValueError, match="No target"):
+    with pytest.raises(ValueError, match="No target"), bound_target_view(WHOLE_TENANT):
         await spaces_assign(
             operator,
             None,
@@ -243,7 +247,7 @@ async def test_assign_never_crosses_tenants(world: _World) -> None:
                 "reason": "why",
             },
         )
-    with pytest.raises(ValueError, match="No space"):
+    with pytest.raises(ValueError, match="No space"), bound_target_view(WHOLE_TENANT):
         await spaces_assign(
             operator,
             None,
@@ -264,20 +268,21 @@ async def test_assign_same_object_id_on_two_targets_adds_two_rows(world: _World)
     operator = _operator(world.tenant_a)
     results = []
     for target_id in (world.target_a, second_target):
-        results.append(
-            await spaces_assign(
-                operator,
-                None,
-                {
-                    "space_id": str(world.space_a),
-                    "kind": "object",
-                    "target_id": str(target_id),
-                    "object_id": "vm-42",
-                    "name": "web-1",
-                    "reason": "runs the shop",
-                },
+        with bound_target_view(WHOLE_TENANT):
+            results.append(
+                await spaces_assign(
+                    operator,
+                    None,
+                    {
+                        "space_id": str(world.space_a),
+                        "kind": "object",
+                        "target_id": str(target_id),
+                        "object_id": "vm-42",
+                        "name": "web-1",
+                        "reason": "runs the shop",
+                    },
+                )
             )
-        )
 
     assert [r["status"] for r in results] == ["assigned", "assigned"]
     assert [r["assignment"]["target_id"] for r in results] == [
@@ -301,7 +306,8 @@ async def test_assign_same_service_name_on_two_targets_adds_two_rows(world: _Wor
         }
         if target_id is not None:
             params["target_id"] = str(target_id)
-        result = await spaces_assign(operator, None, params)
+        with bound_target_view(WHOLE_TENANT):
+            result = await spaces_assign(operator, None, params)
         assert result["status"] == "assigned"
     assert await _count(ResourceAssignment) == 3
 
@@ -312,16 +318,17 @@ async def test_assign_same_service_name_on_two_targets_adds_two_rows(world: _Wor
 
 
 async def _assigned(world: _World) -> str:
-    result = await spaces_assign(
-        _operator(world.tenant_a),
-        None,
-        {
-            "space_id": str(world.space_a),
-            "kind": "target",
-            "target_id": str(world.target_a),
-            "reason": "first",
-        },
-    )
+    with bound_target_view(WHOLE_TENANT):
+        result = await spaces_assign(
+            _operator(world.tenant_a),
+            None,
+            {
+                "space_id": str(world.space_a),
+                "kind": "target",
+                "target_id": str(world.target_a),
+                "reason": "first",
+            },
+        )
     return str(result["assignment"]["assignment_id"])
 
 
@@ -577,6 +584,12 @@ async def test_every_operation_refuses_while_spaces_are_off(
 _NOW = datetime(2026, 11, 1, 12, 0, tzinfo=UTC)
 
 
+async def _overview(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    """``spaces.overview`` with the view of a signed-in REST call: the whole tenant."""
+    with bound_target_view(WHOLE_TENANT):
+        return await spaces_overview(operator, target, params)
+
+
 def _sensor(**over: Any) -> Sensor:
     fields: dict[str, Any] = {
         "id": uuid.uuid4(),
@@ -674,7 +687,7 @@ async def test_overview_shows_owner_members_version_and_health(world: _World) ->
     await _member(world, "owner-1", "owner")
     await _assigned(world)
 
-    result = await spaces_overview(_operator(world.tenant_a), None, {})
+    result = await _overview(_operator(world.tenant_a), None, {})
 
     assert result["count"] == 2
     lab = next(s for s in result["spaces"] if s["name"] == "lab-a")
@@ -705,9 +718,7 @@ async def test_overview_health_is_unknown_when_the_newest_run_is_old(world: _Wor
         )
     await _assigned(world)
 
-    result = await spaces_overview(
-        _operator(world.tenant_a), None, {"space_id": str(world.space_a)}
-    )
+    result = await _overview(_operator(world.tenant_a), None, {"space_id": str(world.space_a)})
 
     assert result["count"] == 1
     assert result["spaces"][0]["assignments"][0]["health"]["state"] == "unknown"
@@ -720,7 +731,7 @@ async def test_overview_flags_assignments_of_a_space_whose_owner_left(world: _Wo
     operator = _operator(world.tenant_a)
     await spaces_member_disable(operator, None, _disable_params(world, "owner-1"))
 
-    result = await spaces_overview(operator, None, {"space_id": str(world.space_a)})
+    result = await _overview(operator, None, {"space_id": str(world.space_a)})
 
     (space,) = result["spaces"]
     assert space["owner_left"] is True
@@ -737,9 +748,7 @@ async def test_overview_without_detected_data_and_for_unknown_kinds(world: _Worl
         {"space_id": str(world.space_a), "kind": "fact", "name": "a fact", "reason": "r"},
     )
 
-    result = await spaces_overview(
-        _operator(world.tenant_a), None, {"space_id": str(world.space_a)}
-    )
+    result = await _overview(_operator(world.tenant_a), None, {"space_id": str(world.space_a)})
 
     (entry,) = result["spaces"][0]["assignments"]
     assert (entry["product"], entry["version"], entry["detected_at"], entry["health"]) == (
@@ -752,9 +761,9 @@ async def test_overview_without_detected_data_and_for_unknown_kinds(world: _Worl
 
 @pytest.mark.asyncio
 async def test_overview_never_shows_another_tenants_spaces(world: _World) -> None:
-    result = await spaces_overview(_operator(world.tenant_b), None, {})
+    result = await _overview(_operator(world.tenant_b), None, {})
     assert [s["name"] for s in result["spaces"]] == ["lab-b"]
-    other = await spaces_overview(_operator(world.tenant_b), None, {"space_id": str(world.space_a)})
+    other = await _overview(_operator(world.tenant_b), None, {"space_id": str(world.space_a)})
     assert other == {"spaces": [], "count": 0}
 
 
@@ -767,7 +776,7 @@ async def test_overview_writes_nothing_and_makes_no_vendor_call(
     http = AsyncMock(side_effect=AssertionError("no network call is allowed"))
     monkeypatch.setattr(httpx.AsyncClient, "send", http)
 
-    await spaces_overview(_operator(world.tenant_a), None, {})
+    await _overview(_operator(world.tenant_a), None, {})
 
     assert (await _count(ResourceAssignment), await _count(SpaceMember)) == before
     http.assert_not_called()
@@ -846,6 +855,8 @@ async def test_agent_completes_every_write_after_admin_approval(
     get_settings.cache_clear()
     agent = _operator(world.tenant_a, TenantRole.OPERATOR, PrincipalKind.AGENT)
     agent = agent.model_copy(update={"sub": "agent-1"})
+    # An agent needs a grant. With it, each write waits for a person.
+    await give_read_everything(world.tenant_a, "agent-1")
     approver = _operator(world.tenant_a, TenantRole.TENANT_ADMIN)
     await _member(world, "owner-1", "owner")
 

@@ -73,11 +73,13 @@ from meho_backplane.connectors.linux.ops_write import (
     linux_script_run,
     linux_service_control,
     linux_sysctl_write,
+    parse_file_write_output,
 )
 from meho_backplane.operations._preview import _PREVIEW_BUILDERS
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer, _detect_collection
 from meho_backplane.operations.meta_tools import preview_operation
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 
 # ---------------------------------------------------------------------------
 # Canaries -- synthetic values that must never surface in a preview / result.
@@ -260,12 +262,74 @@ def test_file_write_script_backup_write_validate_rollback_shape() -> None:
     assert "nginx -t" in decoded
     # Backup, atomic write, validate, and a rollback branch are all present.
     assert ".meho.bak" in script
-    assert 'mktemp "$dir/.meho-write.XXXXXX"' in script
+    assert 'mktemp "./.meho-write.XXXXXX"' in script
     assert "===MEHO_WRITE_VALIDATE_FAILED===" in script
-    assert 'mktemp "$dir/.meho-keep.XXXXXX"' in script  # the old file is kept for the check
-    assert 'mv -f "$keep" "$path"' in script  # rollback puts the kept file back
+    assert 'mktemp "./.meho-keep.XXXXXX"' in script  # the old file is kept for the check
+    assert 'mv -fT "$keep" "$file"' in script  # rollback puts the kept file back
+    # The lock of the host is a file in root's home, opened for writing. The script
+    # takes it before it looks at the path.
+    assert "lock=/root/.meho-file-write.lock\n" in script
+    assert 'exec 9>>"$lock"' in script
+    assert script.index("flock -n 9") < script.index('cd -P -- "$(dirname -- "$path")"')
     # The path is shlex.quoted into the assignment.
     assert f"path={shlex.quote('/etc/app/conf.yaml')}" in script
+
+
+@pytest.mark.parametrize("validate_command", [None, "nginx -t"])
+@pytest.mark.parametrize("backup", [True, False])
+def test_file_write_script_reads_the_path_text_only_to_find_the_real_folder(
+    validate_command: str | None, backup: bool
+) -> None:
+    script = build_file_write_script(
+        "/etc/app/conf.yaml", "x", backup=backup, validate_command=validate_command
+    )
+    found, later = script.split("\nunset path\n")
+    # With the lock, the script enters the real folder one time and forgets the path text.
+    assert found.index("flock -n 9") < found.index('cd -P -- "$(dirname -- "$path")"')
+    assert "$path" not in later
+    assert "${path" not in later
+    assert "/etc/app" not in later
+    # Every later step names the file inside the real folder.
+    assert 'file="./$name"' in later
+    assert 'mv -fT "$tmp" "$file"' in later
+
+
+def test_file_write_script_gets_the_write_roots_and_checks_the_real_folder_first() -> None:
+    script = build_file_write_script("/etc/app/conf.yaml", "x", backup=True, validate_command=None)
+    assert "for root in /etc /var/lib /run /opt /srv /usr/local; do" in script
+    refused = script.index('echo "===MEHO_WRITE_OUTSIDE_ROOTS==="; exit 4')
+    lock_refused = script.index('echo "===MEHO_WRITE_IS_LOCK_FILE==="; exit 4')
+    # Both refusals come before the first step that makes or changes a file.
+    assert refused < lock_refused < script.index("mktemp")
+    quoted = build_file_write_script(
+        "/srv/a/x", "x", backup=True, validate_command=None, write_roots=("/srv/a b", "/srv/$c")
+    )
+    assert "for root in '/srv/a b' '/srv/$c'; do" in quoted
+
+
+@pytest.mark.asyncio
+async def test_file_write_passes_the_write_roots_to_the_script() -> None:
+    connector = _connector_with_secret()
+    proc = MagicMock(stdout="===MEHO_WRITE_OK===\n", stderr="", exit_status=0)
+    run_mock = AsyncMock(return_value=proc)
+    with patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", run_mock):
+        await linux_file_write(connector, _TARGET, {"path": "/etc/app/conf.yaml", "content": "x"})
+    script = run_mock.await_args.args[2]
+    assert "for root in /etc /var/lib /run /opt /srv /usr/local; do" in script
+
+
+@pytest.mark.parametrize(
+    "folder", ["/srv/app/release-a", "/etc", "/opt/app_1/conf.d", "/var/lib/a+b@c:d=e,f~g"]
+)
+def test_file_write_error_names_no_folder_from_the_host(folder: str) -> None:
+    stdout = f"{folder}\n===MEHO_WRITE_RESTORE_FAILED_FOLDER===\n"
+    with pytest.raises(LinuxWriteOwnMessageError) as raised:
+        parse_file_write_output("/etc/app/conf.yaml", stdout, 5, backup=False, validated=True)
+    assert str(raised.value) == (
+        "validate failed and the old content could not be put back: a folder has the name "
+        "of the file now, and in the folder where the write started, a file whose name starts "
+        "with .meho-keep. holds the old content"
+    )
 
 
 def test_file_write_script_no_validate_no_rollback_branch() -> None:
@@ -442,6 +506,20 @@ async def test_file_write_handler_backup_failure_is_an_error() -> None:
         pytest.raises(LinuxWriteOwnMessageError, match=r"^backup failed: "),
     ):
         await linux_file_write(connector, _TARGET, {"path": "/etc/app/conf.yaml", "content": "x"})
+
+
+@pytest.mark.asyncio
+async def test_file_write_cannot_name_its_own_lock_file() -> None:
+    """The lock file of the host is outside every write root, so no write reaches SSH with it."""
+    connector = _connector_with_secret()
+    run_mock = AsyncMock()
+    for path in ("/root/.meho-file-write.lock", "/etc/../root/.meho-file-write.lock"):
+        with (
+            patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", run_mock),
+            pytest.raises(PathConfinementError),
+        ):
+            await linux_file_write(connector, _TARGET, {"path": path, "content": "x"})
+    run_mock.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -645,7 +723,7 @@ async def test_file_write_preview_echoes_shape_never_content() -> None:
 
 
 @pytest.mark.asyncio
-async def test_script_run_preview_shows_script_and_env_values_never_argument_values() -> None:
+async def test_script_run_preview_shows_script_env_values_and_argument_words() -> None:
     ctx = types.SimpleNamespace(
         params={
             "script": _SCRIPT_CANARY,
@@ -669,13 +747,14 @@ async def test_script_run_preview_shows_script_and_env_values_never_argument_val
         "script_sha256": hashlib.sha256(_SCRIPT_CANARY.encode("utf-8")).hexdigest(),
         "use_sudo": True,
         "argument_bytes": len(_ARG_CANARY.encode("utf-8")),
+        "argument_count": 2,
+        "arguments": _ARG_CANARY,
         "env_var_names": ["MEHO_ENV_NAME"],
         "env": {"MEHO_ENV_NAME": _ENV_VALUE_CANARY},
         "env_note": ENV_NOTE,
         "working_directory": "/opt/app",
         "timeout_seconds": 30,
     }
-    assert _ARG_CANARY not in repr(preview)
 
 
 # ---------------------------------------------------------------------------
@@ -780,12 +859,12 @@ async def test_preview_credential_class_writes_show_own_plan_with_switch_on(
     )
     assert envelope["status"] == "ok", envelope
     assert envelope["redacted_body"] is None
-    # No secret rides in the envelope. The script body is the one text that
-    # shows: it is the change the approver decides on, and it is not a secret
-    # value (the builder's own rule).
-    for secret in (_CONTENT_CANARY, _ARG_CANARY):
-        assert secret not in str(envelope)
+    # No secret rides in the envelope. The script and its argument words are
+    # the change the approver decides on, and they are not secret values (the
+    # builder's own rule).
+    assert _CONTENT_CANARY not in str(envelope)
     assert (_SCRIPT_CANARY in str(envelope)) == (op_id == "linux.script.run")
+    assert (_ARG_CANARY in str(envelope)) == (op_id == "linux.script.run")
 
 
 @pytest.mark.asyncio
@@ -829,7 +908,8 @@ async def test_dangerous_writes_park_for_approval(
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
     result = await dispatch(
         operator=_OPERATOR,
         connector_id=_CONNECTOR_ID,
@@ -855,7 +935,8 @@ async def test_service_control_waits_for_approval(linux_write_registered: None) 
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
 
     handler = AsyncMock(
         return_value={"unit": "nginx", "action": "restart", "daemon_reload": False, "ok": True}
@@ -1192,7 +1273,8 @@ async def test_park_custodies_secret_env_mapping_only_never_value(
 
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
     params = {"script": _SCRIPT_CANARY, "secret_env": {"APP_DB_CRED": _SECRET_ENV_REF}}
     result = await dispatch(
         operator=_OPERATOR,
@@ -1234,3 +1316,76 @@ async def test_park_custodies_secret_env_mapping_only_never_value(
     # (non-secret) reference mapping so the reviewer sees the credential source.
     assert row.proposed_effect is not None
     assert row.proposed_effect["preview"]["secret_env"] == {"APP_DB_CRED": _SECRET_ENV_REF}
+
+
+@pytest.mark.asyncio
+async def test_file_write_timed_out_check_reports_error_in_dispatch_and_audit(
+    linux_write_registered: None,
+) -> None:
+    """A validate_command timeout raises after rollback so dispatch and audit record an error."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from meho_backplane.connectors.linux.ops_write import _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import AuditLog
+    from meho_backplane.operations import dispatch
+    from meho_backplane.targets.resolver import resolve_target
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+
+    proc = SimpleNamespace(
+        stdout="===MEHO_WRITE_CHECK_TIMED_OUT===\n===MEHO_WRITE_VALIDATE_FAILED===\n",
+        stderr="",
+        exit_status=3,
+    )
+    with (
+        patch(
+            "meho_backplane.connectors.linux.ops_write._resolve_sudo_password",
+            AsyncMock(return_value="made-up-sudo-password"),
+        ),
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=proc),
+        ),
+    ):
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="linux.file.write",
+            target=target,
+            params={
+                "path": "/etc/app/conf.yaml",
+                "content": "port: 8443\n",
+                "validate_command": "sleep 300",
+            },
+            _approved=True,
+        )
+
+    dumped = result.model_dump(mode="json")
+    assert dumped["status"] == "error", dumped
+    assert dumped["extras"]["exception_class"] == "LinuxWriteOwnMessageError"
+    assert dumped["extras"]["exception_message"] == _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    assert "/etc/app/conf.yaml" not in dumped["extras"]["exception_message"]
+    assert "made-up-sudo-password" not in str(dumped)
+
+    async with sessionmaker() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.path == "linux.file.write")
+                    .order_by(AuditLog.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert rows, "expected a committed audit row for timed-out linux.file.write"
+    assert rows[0].payload.get("result_status") == "error", rows[0].payload
+    assert rows[0].status_code >= 400
+    assert "made-up-sudo-password" not in str(rows[0].payload)

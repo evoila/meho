@@ -87,7 +87,7 @@ btree on `(convention_id, ts)`.
 ### `TenantConvention` (SQLAlchemy 2.x ORM)
 
 Defined in
-[`backend/src/meho_backplane/db/models.py`](../../backend/src/meho_backplane/db/models.py).
+[`backend/src/meho_backplane/db/models/policy.py`](../../backend/src/meho_backplane/db/models/policy.py).
 Standard `Mapped[...]` annotations; no helper methods.
 At run time `ConventionsService` is the only writer (the seed
 migrations insert their rows with SQL). The REST routes, the operator
@@ -163,6 +163,12 @@ shipped the schema; T3-T5 layer CLI / preamble / seed on top.
    (a legible last-known state for audit forensics) before deleting
    the convention row from `tenant_conventions`. The history row has
    `change_kind=deleted`.
+
+   POST, PATCH and DELETE also need a person: a service or agent
+   login gets 403 `human_principal_required` before any lookup or body
+   check (a runner is stopped earlier with `runner_scope_violation`).
+   The console write pages refuse all three through
+   `resolve_write_context`. Reads stay open to machine logins.
 
 4. **GET /api/v1/conventions** (T2) -- list all conventions for the
    operator's tenant. Filters by `tenant_id` (resolved from the JWT
@@ -898,7 +904,7 @@ by 0001-0014:
   X" goes through the application layer, not via a SQLAlchemy
   relationship. Same discipline as the audit-log <-> tenant link;
   see the `Tenant` docstring in
-  [`models.py`](../../backend/src/meho_backplane/db/models.py) for
+  [`tenancy.py`](../../backend/src/meho_backplane/db/models/tenancy.py) for
   the rationale.
 
 ## References

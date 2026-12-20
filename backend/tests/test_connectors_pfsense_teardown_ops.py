@@ -1030,7 +1030,9 @@ async def test_full_governed_flow_route_delete() -> None:
 
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -1074,7 +1076,9 @@ async def test_full_governed_flow_gateway_delete_unreferenced() -> None:
 
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -1114,7 +1118,9 @@ async def test_referenced_gateway_refused_post_approval_fail_closed() -> None:
 
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -1164,7 +1170,9 @@ async def test_full_governed_flow_member_remove_keeps_shared_alias() -> None:
 
     # A MEHO-SA-Operator may approve another person's high-risk change (#3328).
 
-    approver = _make_operator(sub="op-approver").model_copy(update={"self_approver": True})
+    approver = _make_operator(sub="op-approver").model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN}
+    )
     async with get_sessionmaker()() as s:
         await approve_request(s, request_id, operator=approver, params=None)
         await s.commit()
@@ -1230,7 +1238,6 @@ async def test_service_grant_refuses_teardown_ops(op_id: str) -> None:
         principal_sub="svc-runner",
         op_id=op_id,
         connector_id=_CONNECTOR_ID,
-        target_id=None,
         reason="unattended teardown",
         expires_at=None,
     )

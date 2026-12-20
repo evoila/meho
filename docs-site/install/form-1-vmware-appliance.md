@@ -58,7 +58,7 @@ You also need:
 - **A computer on the management network with a browser:** Chrome 111,
   Safari 16.4 or Firefox 128, or newer.
 
-**Plan for a second platform admin.** An admin makes most changes of rights alone in the web console. A few changes in MEHO's own login realm need a platform admin other than you, and MEHO refuses some changes there completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
+**Plan for a second platform admin.** One platform admin is enough: as a platform admin you approve your own changes of rights, also in MEHO's own login realm. A second platform admin is good practice, in case the first one loses access, and for the one change only another person approves: a new password for your own login. MEHO refuses some changes in its own login realm completely. The approvals guide lists them. See [who approves a change of rights](../guides/approvals-and-break-glass.md#changes-of-rights-need-another-admin).
 
 MEHO runs on your management network only, never on the internet. MEHO
 holds the logins for your systems, so an address on the internet is a
@@ -160,10 +160,14 @@ own disk.
 
       Console:  https://meho.example.com/ui/
       Address:  10.0.0.10
+      Connectors: none
       One-time file (root only; copy it to your key store, then delete it): /var/lib/meho/first-login-passwords
       One-time file (root only; copy it to your key store, then delete it): /var/lib/meho/unseal-key
       One-time file (root only; copy it to your key store, then delete it): /var/lib/meho/bootloader-password
     ```
+
+    `Connectors:` lists evoila's connector packages in this appliance. The
+    open-source appliance shows `none`.
 
     When a step failed, the screen shows `First start stopped:` and one
     `[FAIL]` line with the fix for that step. Follow that fix. Change the
@@ -418,6 +422,12 @@ It does not write the one-time files again.
 only one minor version at a time. When you skipped MEHO releases, the
 script may stop and name the RKE2 version that must come first. The
 release notes name the RKE2 version of each MEHO release. See
+[Update in the form-2 chapter](form-2-linux-server.md#update).
+
+**Connector packages.** When the `Connectors:` line of the console screen
+lists evoila's connector packages, update with the download that has
+these packages. With a download that does not have one of them, the
+script stops before it changes anything and names the packages. See
 [Update in the form-2 chapter](form-2-linux-server.md#update).
 
 **When an update cannot be repaired:** go back to the snapshot. Without a

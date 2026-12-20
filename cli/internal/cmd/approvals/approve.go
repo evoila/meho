@@ -46,13 +46,11 @@ func delegatedReasonHelp(verb string) string {
 
 // approveSignInHelp is the part of `meho approvals approve --help` that
 // explains the approval sign-in (#3979, #5515).
-const approveSignInHelp = "An approval needs proof that you are present: a fresh " +
+const approveSignInHelp = "An approval is a person's decision, so it needs a " +
 	"sign-in in the browser, made only for approvals. Your `meho login` " +
 	"token never approves. So approve opens your browser and asks you to " +
-	"sign in again. One sign-in covers approvals for 15 minutes (the " +
-	"server can set another time), so one run can approve several " +
-	"requests with one sign-in. A destructive operation needs a sign-in " +
-	"of its own: approve opens the browser again for it. The CLI keeps " +
+	"sign in. One sign-in per run: it approves every request of the run, " +
+	"also several destructive ones. The CLI keeps " +
 	"the sign-in in memory for this one run only. It never stores it. " +
 	"Without a browser it prints the sign-in link and stops; approve in " +
 	"the web interface instead. Reject needs no new sign-in."
@@ -123,6 +121,7 @@ func newApproveCmd() *cobra.Command {
 		workRef           string
 		inOrder           bool
 		wait              bool
+		noWait            bool
 		jsonOut           bool
 		backplaneOverride string
 	)
@@ -133,15 +132,25 @@ func newApproveCmd() *cobra.Command {
 			"decision=approved to flip the request status, write the " +
 			"decision audit row, and broadcast approval_decided. The " +
 			"paused agent run resumes off the broadcast (T9 #1117). " +
-			"Only pending requests can be approved; any other status " +
-			"returns 409. --reason attaches a human-readable " +
+			"Only pending requests can be approved: for a request in " +
+			"any other status, approve says its status and stops before " +
+			"the sign-in. --reason attaches a human-readable " +
 			"rationale to the decision row.\n\n" + approveWaitHelp + "\n\n" + severalIDsHelp + "\n\n" + scriptStepHelp +
-			"\n\n" + approveRightsHelp + "\n\n" + inOrderHelp + "\n\n" + approveSignInHelp +
+			"\n\n" + approveRightsHelp + "\n\n" + inOrderHelp + "\n\n" + approveSignInHelp + "\n\n" + touchHelp +
 			"\n\n" + delegatedReasonHelp("approve"),
 		Args:          approveArgs(&workRef, &inOrder),
 		SilenceUsage:  true,
 		SilenceErrors: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
+			// The flag checks come first, so a wrong mix sends nothing.
+			if wait && noWait {
+				return output.RenderError(cmd.ErrOrStderr(),
+					output.Usage("--wait and --no-wait cannot be used together. Nothing was approved."), jsonOut)
+			}
+			if noWait && (inOrder || len(args) > 1) {
+				return output.RenderError(cmd.ErrOrStderr(),
+					output.Usage("--no-wait works with one id only. Nothing was approved."), jsonOut)
+			}
 			if inOrder {
 				return runInOrder(cmd, inOrderOpts{
 					WorkRef:           workRef,
@@ -153,12 +162,16 @@ func newApproveCmd() *cobra.Command {
 			if len(args) > 1 {
 				return runApproveMany(cmd, args, reason, jsonOut, backplaneOverride)
 			}
-			return runDecision(cmd, args[0], "approve", reason, decisionOpts{Wait: wait, JSONOut: jsonOut, BackplaneOverride: backplaneOverride})
+			return runDecision(cmd, args[0], "approve", reason, decisionOpts{
+				Wait: wait, NoWait: noWait, JSONOut: jsonOut, BackplaneOverride: backplaneOverride,
+			})
 		},
 	}
 	cmd.Flags().StringVar(&reason, "reason", "", "optional rationale for the approval; the command help explains the Instructed-by: layout")
 	cmd.Flags().BoolVar(&wait, "wait", false,
 		"wait until the approved operation has ended, then print how it ended (asks again every few seconds)")
+	cmd.Flags().BoolVar(&noWait, "no-wait", false,
+		"for a request that needs a passkey touch: print the touch link and exit, do not wait (one id only)")
 	cmd.Flags().StringVar(&workRef, workref.FilterFlag, "",
 		"with --in-order: the change ticket whose pending requests to approve, oldest first")
 	cmd.Flags().BoolVar(&inOrder, "in-order", false,
@@ -238,26 +251,19 @@ func runDecision(
 	if cerr != nil {
 		return cerr
 	}
+	var before *api.ApprovalRequestView
 	if verb == "approve" {
-		// A request that runs a script is shown, and the person is asked,
-		// before the decision goes out (#6630).
-		before, ferr := fetchDetail(cmd.Context(), client, requestID)
-		if ferr != nil {
-			return routeRequestError(cmd, backplaneURL, ferr, jsonOut)
-		}
-		if before == nil || before.Id != requestID || !knownStatus(before.Status) {
-			return output.RenderError(cmd.ErrOrStderr(),
-				output.Unexpected(noRequestRead),
-				jsonOut,
-			)
-		}
-		if before.Status == api.ApprovalRequestStatusPending {
-			if why := confirmScript(cmd, idArg, before); why != "" {
-				return output.RenderError(cmd.ErrOrStderr(), output.Usage(why), jsonOut)
-			}
+		var done bool
+		before, done, err = beforeApprove(cmd, client, backplaneURL, idArg, requestID, reason, opts)
+		if done {
+			return err
 		}
 	}
 	detail, answer, err := postDecision(cmd.Context(), client, requestID, verb, reason)
+	if verb == "approve" && isTouchRequired(err) {
+		out, _, terr := touchAfter(cmd.Context(), cmd, client, backplaneURL, before, opts.NoWait, reason, true)
+		return finishTouch(cmd, client, backplaneURL, idArg, out, terr, opts)
+	}
 	var noBrowser *auth.NoBrowserError
 	if errors.As(err, &noBrowser) {
 		return output.RenderError(cmd.ErrOrStderr(), noBrowserError(noBrowser.URL), jsonOut)
@@ -308,6 +314,53 @@ func runDecision(
 		printRunHint(cmd.OutOrStdout(), idArg, detail, endedWithoutResult)
 	}
 	return nil
+}
+
+// beforeApprove reads the request before an approve and returns it.
+// done is true when the command ends here, with err as its result: the
+// read failed, the request is not pending, the person did not confirm a
+// script, or the passkey touch took over. A request that is not pending
+// stops before the approval sign-in, so no browser opens for it.
+func beforeApprove(
+	cmd *cobra.Command,
+	client *api.AuthedClient,
+	backplaneURL, idArg string,
+	requestID uuid.UUID,
+	reason string,
+	opts decisionOpts,
+) (*api.ApprovalRequestView, bool, error) {
+	jsonOut := opts.JSONOut
+	before, err := fetchDetail(cmd.Context(), client, requestID)
+	if err != nil {
+		return nil, true, routeRequestError(cmd, backplaneURL, err, jsonOut)
+	}
+	if before == nil || before.Id != requestID || !knownStatus(before.Status) {
+		return nil, true, output.RenderError(cmd.ErrOrStderr(), output.Unexpected(noRequestRead), jsonOut)
+	}
+	if before.Status != api.ApprovalRequestStatusPending {
+		return nil, true, output.RenderError(cmd.ErrOrStderr(),
+			output.Unexpected(notPendingStop(idArg, before.Status)), jsonOut)
+	}
+	// A request that runs a script is shown, and the person is asked,
+	// before the decision goes out.
+	if why := confirmScript(cmd, idArg, before); why != "" {
+		return nil, true, output.RenderError(cmd.ErrOrStderr(), output.Usage(why), jsonOut)
+	}
+	// A passkey touch is made in the web console; the approval
+	// sign-in is never opened for such a request.
+	out, handled, terr := touchFirst(cmd.Context(), cmd, client, backplaneURL, before, opts.NoWait, reason)
+	if handled {
+		return nil, true, finishTouch(cmd, client, backplaneURL, idArg, out, terr, opts)
+	}
+	return before, false, nil
+}
+
+// notPendingStop says why approve stopped for a request that is no
+// longer pending.
+func notPendingStop(idArg string, status api.ApprovalRequestStatus) string {
+	return fmt.Sprintf("request %s is %s, not pending, so it cannot be approved. "+
+		"Nothing was sent and no sign-in was opened. See it with `meho approvals show %s`.",
+		idArg, status, idArg)
 }
 
 // printDecision renders the post-decision summary: the new status, who
@@ -370,12 +423,12 @@ func postDecision(
 		inBackground := true
 		body.Async = &inBackground
 	}
-	resp, err := sendDecide(ctx, client, requestID, body, signIn, false)
+	resp, err := sendDecide(ctx, client, requestID, body, signIn)
 	if body.Async != nil && refusedAsyncField(err) {
 		// An older MEHO does not know the field and refused the call
 		// before it saved anything. Approve the old way.
 		body.Async = nil
-		resp, err = sendDecide(ctx, client, requestID, body, signIn, false)
+		resp, err = sendDecide(ctx, client, requestID, body, signIn)
 	}
 	if err != nil {
 		return nil, nil, err
@@ -396,18 +449,16 @@ func postDecision(
 //
 // A reject uses the stored login, with a one-shot refresh on 401. An
 // approve uses the run's approval sign-in instead (#5515): the stored
-// login never approves. destructive says whether the request's
-// operation is destructive; such a request gets a sign-in of its own.
+// login never approves.
 func sendDecide(
 	ctx context.Context,
 	client *api.AuthedClient,
 	requestID uuid.UUID,
 	body api.DecideRequestBody,
 	signIn *approvalSignIn,
-	destructive bool,
 ) (*api.DecideApprovalRequestApiV1ApprovalsRequestIdDecidePostResponse, error) {
 	if body.Decision == "approved" && signIn != nil {
-		return sendApprove(ctx, client, requestID, body, signIn, destructive)
+		return sendApprove(ctx, client, requestID, body, signIn)
 	}
 	resp, err := client.DecideApprovalRequestApiV1ApprovalsRequestIdDecidePostWithResponse(ctx, requestID, nil, body)
 	if err != nil {
@@ -429,19 +480,18 @@ func sendDecide(
 }
 
 // sendApprove posts one approve with the token of the approval sign-in.
-// When MEHO refuses that sign-in (the RFC 9470 challenge: too old, or
-// used up by a destructive request), it opens one new sign-in and tries
-// once more.
+// When MEHO asks for a newer sign-in (the RFC 9470 challenge; an older
+// MEHO asks this way for a sign-in that is too old or used up), it
+// opens one new sign-in and tries once more.
 func sendApprove(
 	ctx context.Context,
 	client *api.AuthedClient,
 	requestID uuid.UUID,
 	body api.DecideRequestBody,
 	signIn *approvalSignIn,
-	destructive bool,
 ) (*api.DecideApprovalRequestApiV1ApprovalsRequestIdDecidePostResponse, error) {
 	post := func() (*api.DecideApprovalRequestApiV1ApprovalsRequestIdDecidePostResponse, error) {
-		token, err := signIn.bearer(ctx, destructive)
+		token, err := signIn.bearer(ctx)
 		if err != nil {
 			return nil, err
 		}
@@ -455,7 +505,9 @@ func sendApprove(
 	if err != nil {
 		return nil, err
 	}
-	if resp.StatusCode() == 401 && needsFreshSignIn(resp.HTTPResponse) {
+	// A touch_required 401 carries the same challenge header, but a new
+	// sign-in cannot help: the approve needs a passkey touch (#6217).
+	if resp.StatusCode() == 401 && needsFreshSignIn(resp.HTTPResponse) && !touchRequiredBody(resp.Body) {
 		signIn.forget()
 		if resp, err = post(); err != nil {
 			return nil, err
@@ -464,7 +516,6 @@ func sendApprove(
 	if resp.StatusCode() < 200 || resp.StatusCode() >= 300 {
 		return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}
 	}
-	signIn.approved(destructive)
 	return resp, nil
 }
 
@@ -484,10 +535,10 @@ func needsFreshSignIn(resp *http.Response) bool {
 }
 
 // noBrowserError is the message when no browser could be opened for
-// the fresh sign-in. It points to the web interface and gives the link.
+// the approval sign-in. It points to the web interface and gives the link.
 func noBrowserError(signInURL string) *output.StructuredError {
 	return output.AuthExpired(
-		"this approval needs a fresh sign-in, and no browser could be opened. " +
+		"this approval needs a sign-in in the browser, and no browser could be opened. " +
 			"Approve in the web interface: that is the normal place to approve. " +
 			"Or run this command on a computer where a browser can open. " +
 			"Sign-in link: " + signInURL)

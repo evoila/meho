@@ -172,6 +172,8 @@ dispatch path's `JsonFluxReducer` wraps set-shaped results.
 | `linux.identity.show` | `system` | — | `{user, uid, gid, groups, is_root, sudo_installed, sudo_passwordless, sudo_exit_code}` |
 | `linux.http.head` | `network` | `url` | `{url, reachable, status_code, status_line, headers, curl_exit_code, error}` — `dangerous` + approval (see below) |
 | `linux.user.password_status` | `system` | `user` | `{user, last_change, expires, inactive, account_expires, min_days, max_days, warn_days, must_change, days_until_expiry, expired}` |
+| `linux.packages.installed` | `packages` | — | `{rows, total, manager}`; row = `{name, version, arch, manager}` (see "OS patching") |
+| `linux.packages.updates` | `packages` | — | `{rows, total, manager, security_known, reboot_required}`; row = `{name, arch, current_version, candidate_version, security, advisory}` |
 
 `linux.about` is the identity canary (its handler wraps `fingerprint`).
 `linux.firewall.show` reads the rules as root. When the login is not root,
@@ -311,7 +313,9 @@ allow-list**: `LINUX_READ_ROOTS` plus `/srv`, `/mnt`, `/media`, `/data`,
 `LINUX_DIR_LIST_ROOTS` environment variable of the backplane (separated by
 `:`; `/` is refused and a wrong entry raises an error). The key and
 password deny list of `file.read` applies too. Overlap with the host
-readiness reads: `linux.fs.usage` is the one `df` read.
+readiness reads: `linux.fs.usage` is the one `df` read. A path outside the
+list is refused the same way as a `file.read` path outside its roots
+(`path_not_allowed`, see Path confinement).
 
 ### Password expiry of a local user (`linux.user.password_status`)
 
@@ -511,7 +515,12 @@ The check runs twice:
    (`LinuxFileReadError`, with the host's error line). `log.tail` gives
    no rows for a file that cannot be opened.
 
-Every refusal raises `PathConfinementError`. A root that is itself a
+Every refusal raises `PathConfinementError`. A path outside every root
+raises its subclass `PathOutsideFoldersError` before any command runs: the
+answer is `status: error` with `error_code: path_not_allowed`, a message
+that names the allowed folders, and the same folders in
+`extras.allowed_folders`. Its audit row records status 400, not 500, so it
+reads as a refusal of the call and not as a fault of MEHO. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
 too, because the real path is outside the list. `file.read` caps content
 itself (`head -c`, default 64 KiB, hard cap 1 MiB) with a `truncated`
@@ -579,23 +588,26 @@ broadcast, and it declares `cannot_be_undone`: stopping the SSH service cuts
 MEHO's own way into the host, and MEHO cannot start it again. The other four
 are `dangerous` + `requires_approval=True` too: they write config, run arbitrary
 code, change a kernel parameter, or replace a firewall ruleset — a botched
-one wedges the host, so a human approves first. **No op is `destructive`**:
-none of these deletes an irreplaceable object, so the destructive-tier
+one wedges the host, so a human approves first. **None of these six is
+`destructive`**: none of them deletes an irreplaceable object, so the destructive-tier
 blast-radius builder gate (which refuses to park a `destructive` op without
 a bound blast-radius preview) does not apply here — `file.write` is
-`dangerous`, not `destructive`.
+`dangerous`, not `destructive`. The package upgrade is `destructive`; see
+"OS patching".
 
 `sysctl.write` of a key or a value that can make the kernel run a program
-or write a file is a credential call: a person approves each call, and no
-standing grant, no agent grant and no run approval covers it
-([service-principal-grants.md](service-principal-grants.md#credential-calls)).
+or write a file is a credential call: it counts at least as `dangerous`. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
 A key that MEHO cannot read as a plain parameter name waits too.
 `connectors/linux/op_classes.py` tells these calls apart from the params
 (`sysctl_write_can_run_a_program`, registered with
 `declare_credential_check`). The key check that runs before any command
 (`validate_sysctl_key` in `connectors/linux/ops_host.py`) also refuses, with
 a message, a key that `sysctl` would not read as a parameter name, on both
-`sysctl.read` and `sysctl.write`. The published key schema of the two
+`sysctl.read` and `sysctl.write`: a key that starts with `-`, and a key with
+an empty part when split at `.` and `/` (a `..` step, a repeated separator,
+a separator at the start or end). `sysctl` turns the key into a path under
+`/proc/sys`, so `../../etc/shadow` would read or write a file outside it.
+The published key schema of the two
 operations stays the same. A plain tuning key with a number keeps the
 rules of the op: a standing grant still covers it. The approval card shows
 the key and the value (the generic params echo).
@@ -606,6 +618,10 @@ first-boot script can be re-run (or a multi-step fix applied) *through* the
 backplane rather than around it. It returns `stdout` as a list of lines so
 a large output spills to a `result_query` handle through the JSONFlux
 reducer rather than flooding agent context; `stderr` is capped inline.
+When an agent starts `linux.script.run` over MCP with `async: true` and a
+person approves it, polling `call_operation` again with the same `run_id`
+returns the approved run's redacted output or `result_query` handle without
+running the script a second time (see [mcp.md](mcp.md#long-calls-call_operation-async-mode-3695)).
 
 `script.run` sends a fixed command over SSH, and that command holds no
 value. Without sudo it is always `bash -s`; with sudo it is the fixed
@@ -614,6 +630,21 @@ with and without sudo: the script, every `env` and `secret_env` value, and
 the `arguments`. The interpreter gets the `arguments` as its own arguments.
 The host's process list shows `bash -s` for a call without sudo, and a
 script that reads stdin gets end-of-file.
+
+A script can print a `secret_env` value, on purpose or by mistake (`set -x`,
+a tool that prints its config). The handler hides each value it read from
+Vault in `stdout` and `stderr` before it returns
+(`hide_secret_env_values`, in `ops_write.py`): every exact copy becomes
+`[REDACTED:secret_env]`. A value with line breaks is hidden whole and line
+by line. All values are replaced in one pass, so a value that is part of
+`[REDACTED:secret_env]` never breaks a replacement made before it. Stderr is
+hidden first and cut to its cap after, so a value at the cap is never cut in
+two. If `stdout` or `stderr` is not text, the run ends in an error: an empty
+answer would look like a clean run. The dispatcher writes the audit row from this
+answer, so the caller, the audit row (`payload` and `raw_payload`) and the
+logs never get the value. Not hidden: an `env` value (the approver sees it),
+a value the script changed (for example, as base64), and what the script
+writes to a file on the host.
 
 ### Firewall changes with a timed way back
 
@@ -683,9 +714,77 @@ file stays as it was and the op returns `written: false`. A new file is
 created `0600` and owned by root. If a non-root service must read a new
 file, change its mode afterwards.
 
-A path that is a folder (or a link to a folder) is refused before any
-step. The op ends as an error with a fixed sentence, and nothing in the
-folder changes.
+`linux.file.write` writes regular files only. A write whose path is a link
+(of any kind: to a file, to a folder, or to nothing), a folder, a device
+or another thing that is not a regular file is refused. The script looks
+at the name in the real folder (see below) before any copy, backup or
+rename. The op ends as an error with a fixed sentence: the path is not a
+regular file, and nothing was changed. A path where nothing is there is
+written as a new file. So a backup is always a copy of a regular file.
+
+**One write per host at a time.** The script first takes the lock of the
+host, with `flock`, and holds it until its last step. So two
+`linux.file.write` calls to one host never run at the same time, with or
+without a `validate_command`.
+
+- The lock file is `/root/.meho-file-write.lock`. The script runs as root,
+  opens the file for writing and gives it mode 0600. The file is outside
+  every write root, so no `linux.file.write` can name it. It stays on the
+  host after the write. No file is made next to the written file.
+- The script itself holds the lock until it ends, also when MEHO's call has
+  ended or timed out. A write that died holds no lock.
+- Two writes to different folders of one host run one after the other. A
+  second write waits for up to 5 seconds. Then it is refused, and the file
+  is not changed: the error says that another `linux.file.write` to this
+  host is running, and its `remediation` says to send the same call again.
+  A call that is sent again is a new call and waits for approval again.
+- The target host needs the tool `flock` (in util-linux and in busybox). A
+  host without it is refused with a fixed sentence, and the file is not
+  changed.
+- When the lock file cannot be opened for writing (for example on a
+  read-only root file system), the write is refused with a fixed sentence,
+  and the file is not changed.
+- The `validate_command` does not get the lock. A process that it leaves
+  running does not hold it.
+- The `validate_command` may run 40 seconds. Then the script stops it and
+  the processes it started (a normal stop signal, and a hard one 5 seconds
+  later), undoes the write, and the call ends in an error with a fixed
+  sentence (so callers and the audit log record an error). The script needs
+  no `timeout` tool for this.
+- MEHO keeps its own `linux.file.write` calls apart.
+
+**The real folder of the file.** Right after the script has the lock, it
+finds the real folder of the file one time: the folder of the path, with
+every link resolved (`cd -P`). The script stays in that folder. Every later
+step works on that folder and the file name in it: the new file, the saved
+copy, the rename, the check, the rollback and a removal. No later step reads
+the path text of the call again. So a link in the path that points somewhere
+else during the write changes nothing: no file outside the real folder is
+changed or removed.
+
+- The script reads the real path of the folder, and of each write root,
+  with every byte. When one of them holds a line break or another control
+  sign, the write is refused with a fixed sentence. Nothing is changed.
+- MEHO passes the write roots to the script. The real folder must be inside
+  one of them. Each root is resolved the same way, and the compare keeps the
+  folder boundary. A write whose real folder is outside the write roots is
+  refused with a fixed sentence, also when a link inside a write root points
+  there. Nothing is changed. The check of the path text in MEHO, before any
+  SSH command, stays as it is.
+- A path under a write root that is not there on the host is refused with
+  its own fixed sentence. Nothing is changed.
+- A path that leads to the lock file, or to a file in the folder of the lock
+  file, is refused with a fixed sentence. Nothing is changed, and the lock
+  file stays the same file.
+- The `validate_command` gets the real path of the file as `MEHO_FILE`. It
+  runs in the folder where the script started.
+- The answer says `rolled_back: true` only when the old state is back in
+  the real folder.
+- A message that says where the old content is says "the folder where the
+  write started". It names no folder that the script read on the host.
+
+Every move in the script names the exact file (`mv -T`). So a file is never
+moved into a folder that is at its destination.
 
 **The old file during a check.** With a `validate_command`, the script first
 copies the old file to a name of its own in the same folder
@@ -693,14 +792,17 @@ copies the old file to a name of its own in the same folder
 `backup: false`. Each write has its own name, so two writes to one file
 never use each other's copy.
 
-- The check fails: the kept copy is moved back over the file, and only then
-  the answer says `rolled_back: true`. A new file is removed.
+- The check fails: the kept copy is moved back to the exact name of the
+  file in the real folder, and only then the answer says
+  `rolled_back: true`. A new file is removed.
 - The check passes: with `backup: true` the kept copy is moved to
-  `<file>.meho.bak`. With `backup: false` it is removed, so no extra file
-  stays.
+  `<file>.meho.bak`. With `backup: false` it is removed, and the script
+  checks that it is gone, so no extra file stays.
 
-Without a `validate_command`, a backup is copied to `<file>.meho.bak` before
-the write, and no other copy is made.
+Without a `validate_command`, a backup is copied to a new name of its own in
+the real folder (`.meho-keep.XXXXXX`) and then renamed to `<file>.meho.bak`,
+before the write. The rename replaces what has the backup name, a link
+too. So the copy never writes through a link at the backup name.
 
 `backup_path` names the backup only when it is on the host after the call:
 the script prints a status line after the backup is in its place, and the
@@ -719,17 +821,28 @@ The script says what happened only after the step has worked. So these
 cases end as an error with a fixed sentence, never as `rolled_back: true`
 or as a named backup:
 
-- The check fails and the kept copy cannot be moved back: the file holds
-  the new content, and a file whose name starts with `.meho-keep.` in the
-  same folder holds the old content.
-- The check fails and the new file cannot be removed: the file holds the
-  new content.
+- The check fails and the kept copy cannot be moved back: the error says
+  what has the name of the file now, as far as the script can tell (a
+  folder, nothing, or a file whose content MEHO has not checked). It also
+  says that in the folder where the write started, a file whose name starts
+  with `.meho-keep.` holds the old content. When the script does not find
+  that copy any more, the error says that the copy is gone. The kept copy is
+  never moved into a folder that has the name of the file.
+- The check fails and the new file cannot be removed: the error says that
+  a folder has the name of the file now, or that MEHO has not checked what
+  the file holds.
 - The check passes and the kept copy cannot be moved to the backup name:
-  the new content is written, and a file whose name starts with
-  `.meho-keep.` in the same folder holds the old content.
+  the new content is written, and the error says that in the folder where
+  the write started, a file whose name starts with `.meho-keep.` holds the
+  old content.
+- The check passes, no backup was asked, and the kept copy cannot be
+  removed: the new content is in place, and the error says that in the
+  folder where the write started, a file whose name starts with
+  `.meho-keep.` holds the old content.
 
-The fixed sentences name no path, so no file name from the request reaches
-the answer or the audit row.
+The sentences never name the file or a folder, so no file name from the
+request and no folder name from the host reaches the answer or the audit
+row.
 
 The validate command writes to stderr. So nothing it prints can look like a
 status line of the script.
@@ -791,12 +904,12 @@ differently, by design:
   reviewer preview is instead a **bespoke park-time `proposed_effect`**
   (`register_preview_builder`, fail-soft). For `file.write` it echoes only
   shape — path + content byte size + backup path + validate command, never
-  the `content`. For `script.run` it shows interpreter + argument byte size +
+  the `content`. For `script.run` it shows interpreter + the argument words +
   each `env` name **with its value** + the `secret_env` **reference mapping**
   (`ENV → <vault-path>#<field>`, the non-secret Vault pointers) + working
   directory + sudo intent + timeout, and **the script itself** (see "What the
-  approver of `script.run` reads" below) — never the argument values /
-  resolved `secret_env` values.
+  approver of `script.run` reads" below) — never the resolved `secret_env`
+  values.
 - `linux.sysctl.write` and `linux.firewall.load` carry no secret, so they
   register **no** bespoke builder and stay previewable via
   `preview_operation` on the generic params-echo default. For
@@ -810,7 +923,7 @@ the approver reads it. `linux/script_preview.py` builds these preview fields:
 
 | Field | What it holds |
 |---|---|
-| `script` | The script text. Values that look like secrets are replaced by a marker, in two passes. First the shell-aware command-line hider that the `k8s.job.create` preview uses (`redaction/command_line.py`, `hide_shell_script`): the value of a `NAME=VALUE` whose name holds a secret word (`PGPASSWORD=...`, `export AWS_SECRET_ACCESS_KEY=...`), the value after a secret flag (`--password x`), the password in `curl -u user:password` and in a URL, tokens with a known vendor prefix. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also with the value glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are. This list is narrower than the `k8s.job.create` rule, where `-p` is a secret flag after any program. A password glued to `-u` (`curl -uuser:password`) is hidden in a script too. A new line ends a command, but a line continuation (a `\` at the end of a line) does not: the value of a flag may be on the next line. Then the packaged default redaction policy (`docs/codebase/redaction.md`): a bearer token, a JWT, a private key block, a quoted `"password": "..."` pair. Any change counts as hidden. The hidden text is cut into pages of 64 KiB, so a secret that crosses a page border is still hidden; the preview holds page 1. |
+| `script` | The script text. Values that look like secrets are replaced by a marker, in two passes. First the shell-aware command-line hider that the `k8s.job.create` preview uses (`redaction/command_line.py`, `hide_shell_script`): the value of a `NAME=VALUE` whose name holds a secret word (`PGPASSWORD=...`, `export AWS_SECRET_ACCESS_KEY=...`), the value after a secret flag (`--password x`), the password in `curl -u user:password` and in a URL, tokens with a known vendor prefix. In a script, `-p` is a secret flag only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also with the value glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are. This list is narrower than the `k8s.job.create` rule, where `-p` is a secret flag after any program. A password glued to `-u` (`curl -uuser:password`) is hidden in a script too. A glued flag in quotes counts the same (`mysql '-pVALUE'`, `curl '-uuser:pa'"'"'ss'`), because the shell passes the same word. A new line ends a command, but a line continuation (a `\` at the end of a line) does not: the value of a flag may be on the next line. Then the packaged default redaction policy (`docs/codebase/redaction.md`): a bearer token, a JWT, a private key block, a quoted `"password": "..."` pair. Any change counts as hidden. The hidden text is cut into pages of 64 KiB, so a secret that crosses a page border is still hidden; the preview holds page 1. |
 | `script_pages` | How many pages the shown text has. |
 | `script_bytes` | The size of the full script in UTF-8 bytes. |
 | `script_sha256` | The SHA-256 of the full script as it runs, to compare with a reviewed copy. Left out when values were hidden: with the rest of the text in view, the hash would let a reader test guesses of the hidden value. |
@@ -832,6 +945,27 @@ Next to the script fields, `ops_write.py` (`_linux_script_run_preview`) adds:
 | `env` | Each `env` name with its value, sorted by name, each value as the handler exports it. An `env` value can change which code the script runs (for example `TAR_OPTIONS` or `GIT_SSH_COMMAND`), so the approver reads every one. Person-only (see below). |
 | `env_note` | One line: the approver sees every env value; put secrets in `secret_env`, not in `env`. Person-only (see below). |
 | `secret_env` | The `ENV → <vault-path>#<field>` references, never a value. |
+| `arguments` | The words the interpreter gets after the script path: `arguments` split at spaces, tabs and line breaks (the wrapper expands `$args` unquoted, and refuses `IFS` as an `env` name), each word quoted for the shell and joined by one space. A word of printable characters gets `shlex.quote`; a word with a control character or an invisible format character (a right-to-left mark) gets bash `$'...'` quoting with that character as an escape (`\x1b`, `\u202e`), so it cannot change how the card looks. `\xNN` is one byte in bash, so a character from 0x80 up is always a `\u` escape. Values that look like secrets are replaced by a marker (the script pass). |
+| `argument_bytes`, `argument_count` | The size of `arguments` in UTF-8 bytes and the number of words. |
+| `arguments_values_hidden` | `true` when a value in the words was replaced. |
+| `arguments_note` | One line when a word holds `*`, `?` or `[`: the host may replace it with matching file names. |
+| `arguments_unavailable` | Set, with no words, when the redaction pass fails. |
+
+The params check (`_check_script_size`) refuses `arguments` over 64 KiB
+(`ARGUMENTS_MAX_BYTES`) or with a lone surrogate (no UTF-8 form), before
+the call can wait, so the card always holds every word. `arguments` with a
+NUL byte are refused before the wait (`_refuse_nul_byte`) and by the run:
+bash drops a NUL byte, so `--pass\x00word` would run as `--password` and
+pass the secret check.
+
+A call whose `arguments` hold a value that looks like a secret is refused
+before it waits for approval (`_refuse_secret_in_arguments`, the same rules
+as the script text), as is an `env` value with a secret shape: the approver
+reads every argument. The check and the card read the words the interpreter
+gets, each quoted for the shell (`arguments_have_secret_shape`): a line
+break between `--password` and its value is a space, and `;` or `|` in a
+word is plain text, not a new command. The agent sent the words, so the
+argument fields are not person-only.
 
 The params hash of the approval request covers `env`, so the approved run
 uses the `env` values on the card: an approval or a run with other values is
@@ -858,9 +992,12 @@ the wrapper adds the same number of line breaks back as `$'\n'`. No
 pattern is matched, so the host's locale (also a multibyte one such as
 `zh_CN.GBK`) cannot change the bytes: the script gets each value byte for
 byte as the card shows it, also a value that ends in line breaks or is
-empty. A value cannot hold a NUL byte: the check before the wait
-(`_refuse_nul_byte`) refuses an `env` value or a `secret_env` reference with one, and the run refuses a
-value read from Vault with one, before the script starts.
+empty. A value cannot hold a NUL byte. A call with an `env` value or a
+`secret_env` reference that holds one gets the bad-input answer of every
+call (`invalid_params`, see `error-message-shape.md`) before it can wait.
+The op's own check before the wait (`_refuse_nul_byte`) refuses such a
+value too, and the run refuses a value read from Vault with one, before
+the script starts.
 
 **No secret in `env`.** The card shows every `env` value, so the op's check
 before the wait for approval (`_refuse_before_wait`, registered with
@@ -1043,6 +1180,91 @@ lives in `_RESERVED_ENV_NAMES` and `_RESERVED_ENV_PREFIXES` in
 `connectors/linux/ops_write.py`. A script that needs one of these names sets
 it in its own body, where the approver reads it.
 
+## OS patching (`ops_packages.py`, `ops_packages_write.py`, `ops_power.py`)
+
+Four ops patch a host with its own package manager. One implementation
+serves `apt` (Debian, Ubuntu), `dnf` (Fedora, the EL family) and `zypper`
+(SUSE). A fixed script finds the manager by the commands on the host, in
+that order. A host with none of the three is an error (`unsupported`), never
+an empty list. The scripts and parsers are in `packages_parse.py`.
+
+| op_id | group | Level | Params | Returns |
+|---|---|---|---|---|
+| `linux.packages.installed` | `packages` | `safe` | — | `{rows, total, manager}` |
+| `linux.packages.updates` | `packages` | `safe` | — | `{rows, total, manager, security_known, reboot_required}` |
+| `linux.packages.upgrade` | `packages` | `destructive` + approval | `security_only?`, `packages?` | `{target, manager, security_only, upgraded, not_pending, ok, reboot_required, reboot_note, output_tail}` |
+| `linux.power.reboot` | `power` | `dangerous` + approval | `delay_minutes?` (1–60, default 1), `reason?` | `{target, scheduled, delay_minutes, reason}` |
+
+**The reads** run as the login user, with no sudo, and use the host's
+package cache; they do not refresh it (`apt list --upgradable`,
+`zypper list-updates`). `dnf repoquery --upgrades` may fetch repository data
+into the login's own cache when it is out of date. Installed packages come
+from `dpkg-query` or `rpm -qa`. Every line must have the shape the manager
+writes, and a name, version and architecture must match a strict character
+set; any other line, a missing section, or a non-zero exit is an error
+(`malformed` or `read_failed`). An empty list of installed packages is an
+error too. Large lists spill through JSONFlux.
+
+- `security`: `apt` names the suite of each update; a `-security` suite
+  means `true`. `dnf` reads `dnf updateinfo list --updates` (the `dnf` 4 and
+  `dnf` 5 layouts): `true` for a security advisory, `false` for another
+  advisory, `null` when no advisory names the package. `zypper`'s update
+  list does not say, so it is `null` there. `security_known` is `false`
+  when the host gives no security data at all. A `dnf` host with nothing
+  pending lists no advisory, so it is `true` there; a `zypper` host is
+  always `false`.
+- `reboot_required`: `apt` hosts: `true` when `/var/run/reboot-required`
+  is there, `false` only when `update-notifier` (which writes that file) is
+  installed. `dnf` hosts: `needs-restarting -r` (exit 1 or 0), only when the
+  command is there. `zypper` hosts: `zypper needs-rebooting` (exit 102 or 0).
+  Anything else is `null`: MEHO never guesses `false`.
+
+**The upgrade** declares all nine facts. An upgrade replaces package files
+and keeps no copy, and `dnf` or `zypper` may remove a package that a new one
+replaces: `deletes` and `cannot_be_undone` are true, and `interrupts_service`
+is true (packages restart services). So the rule table gives `destructive`,
+and MEHO's rules for that level apply: the caller passes the `preview_hash`
+of `preview_operation`, and every call waits for a person.
+
+Its preview builder (`blast_radius=True`) reads the pending updates the
+same way as `linux.packages.updates`, applies `security_only` and
+`packages`, and lists each package with its current and new version in the
+"what else is affected" block. The object of the block holds the sorted
+exact-version words (`name:arch=version`). Right before the approved run
+MEHO builds the card again and refuses the run when that list changed
+(`object_changed_since_approval`). The run then installs exactly the versions
+on the card (`approved_preview`), with no read of its own:
+
+- `apt`: `apt-get install -y --only-upgrade name:arch=version` (no
+  architecture for `all`), with `DEBIAN_FRONTEND=noninteractive`, the old
+  config files kept, and a two-minute wait for the package lock;
+- `dnf`: `dnf -y upgrade name-version.arch`;
+- `zypper`: `zypper --non-interactive install --no-recommends name.arch=version`.
+
+`security_only` on a host that does not mark security updates (`zypper`,
+or `dnf` with pending updates but no advisory data) is refused instead of
+guessed. On a fully patched `dnf` host it installs nothing. A package
+name must match `PACKAGE_NAME_PATTERN` (a letter or digit first, then
+letters, digits and `+ . _ -`), so no name can carry a shell sign or be
+read as an option; every word is also `shlex.quote`d. The command runs under
+sudo through `_sudo.py`, with stdin closed, and its exit code is read from a
+marker line. A non-zero exit, a missing marker or an SSH timeout (30
+minutes) is an error, never `ok=false`; on a timeout the host may still be
+installing. The answer gives the reboot check run after the install. **The
+upgrade never reboots the host**; its preview and answer say so
+(`reboot_note`).
+
+**The reboot** runs `shutdown -r +<minutes> [reason]` under sudo. The
+command returns at once and the host goes down later, so the answer arrives
+before the SSH connection drops (the `winsrv.power.reboot` way). A
+`shutdown` that exits non-zero is an error: no reboot is scheduled. The
+reason is plain text (a letter or digit first, then letters, digits, spaces
+and `. , : ; _ ( ) / + -`). It is `dangerous`: the host comes back, so it
+is not `cannot_be_undone`; it interrupts running work.
+
+Both writes are declared root shells (`declare_root_shell`): a run
+approval never covers them.
+
 ## Key types
 
 - `LinuxSshConnector` (`connectors/linux/connector.py`) — the connector
@@ -1068,6 +1290,10 @@ it in its own body, where the approver reads it.
 - `ops_write.py` — the five write verbs (`WRITE_OPS`), `LINUX_WRITE_ROOTS`
   / `confine_write_path`, the `secret_env` checks and the two park-time
   preview builders (`register_linux_write_previews`).
+- `ops_packages.py` / `packages_parse.py` — the two package reads, the fixed
+  scripts and the parsers (`read_pending_updates`, shared with the upgrade).
+- `ops_packages_write.py` — `linux.packages.upgrade` and its preview
+  builder; `ops_power.py` — `linux.power.reboot`.
 - `_sudo.py` — `run_remote_bash_with_sudo`, the root-elevation primitive.
 - `op_classes.py` — declares `linux.file.write` and `linux.script.run` as
   `credential_write` for the broadcast classifier.
@@ -1116,6 +1342,13 @@ it in its own body, where the approver reads it.
   `key` or `keyring` in it) under an allowed root is still readable. An
   allow list with approval for everything else would be the stronger
   design; it is not built.
+
+- **OS patching was checked against the documented output shapes, not a live
+  host.** The parsers follow the output of `apt` (Ubuntu 22.04), `dnf` 4
+  (EL 9), `dnf` 5 (Fedora) and `zypper` (SUSE); a run on a sandbox host of
+  each family is still to do.
+- **`zypper` hosts give no security marks**, so `security_only` is refused
+  there. Reading `zypper list-patches --category security` would add them.
 
 ## References
 

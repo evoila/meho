@@ -24,8 +24,11 @@ secret-delete / job-create / cronjob-run) and a bounded `k8s.exec`. Every
 op that is not `safe` has `requires_approval=True`, so the call waits for
 approval (see `approvals.md`). There is no `k8s.drain` op.
 
-Six of these calls always wait for a person, and no standing grant, no
-agent grant and no run approval covers them
+Before release 0.50, six of these calls always waited for a person, and
+no standing grant, no agent grant and no run approval covered them. Since
+release 0.50, a standing grant or a run approval covers them by their
+risk level, up to `dangerous`, like every operation that declares its
+facts. The list as it was
 ([service-principal-grants.md](service-principal-grants.md#credential-calls)):
 
 - every `k8s.exec` call: a command in a container can read or write any
@@ -47,10 +50,8 @@ agent grant and no run approval covers them
 - every `k8s.namespace.create` call: it makes a new namespace, and MEHO
   sets no labels on it.
 
-Grant create, agent grant create and run approval create refuse all six.
-In sandbox mode a delete grant still covers `k8s.delete`, and only that
-one of the six (`declare_sandbox_delete_grant`, see
-[service-principal-grants.md](service-principal-grants.md#credential-calls)).
+Before release 0.50, grant create, agent grant create and run approval
+create refused all six. MEHO makes no delete grant.
 `k8s.scale`, `k8s.rollout.restart` and `k8s.cordon` (also with
 `uncordon: true`) keep their rules: a standing grant and a run approval
 still cover them.
@@ -100,9 +101,9 @@ The manifest is kept only in the handoff when:
 
 - it holds a Secret object, at the top or at any depth, for example as a
   template: a map with the kind `Secret` and either its own `metadata` or
-  a `data`, `stringData` or `binaryData` field. A reference to a Secret
-  does not count: for example an entry of a ServiceAccount's `secrets`,
-  with an `apiVersion`, a `kind` and a `name`;
+  a `data`, `stringData` or `binaryData` field. For this rule a
+  reference to a Secret does not count: for example an entry of a
+  ServiceAccount's `secrets`, with an `apiVersion`, a `kind` and a `name`;
 - a key of a `data`, `stringData` or `binaryData` field has a secret name
   (the name rule of `scrub_secret_named_values` in `broadcast/events.py`),
   in any kind, for example a ConfigMap;
@@ -159,9 +160,16 @@ MEHO refuses such a `k8s.apply` at once with this text
 manifest only in the encrypted hand-off, because it holds a secret value
 or MEHO cannot read it, and the hand-off needs a key. Set
 APPROVAL_HANDOFF_ENCRYPTION_KEY on the MEHO server (in the Helm chart:
-approvalHandoff), then send the call again." Every other `k8s.apply`
-waits for approval with its params on the row, also without the key.
-Other operations keep their own refusal.
+approvalHandoff), then send the call again." The rule for every
+operation keeps a `k8s.apply` in the handoff too: when the text step of
+the answers changes the manifest (`docs/codebase/approvals.md`). It hides
+a name of a Secret under a secret-named key, so the `secrets` list of a
+ServiceAccount, `imagePullSecrets`, a volume with
+`secret: {secretName: ...}` and a Helm values text with `existingSecret`
+are kept in the handoff, and refused with the same text on an install
+without the key. A `k8s.apply` that no rule keeps in the handoff waits for
+approval with its params on the row, also without the key. Other
+operations keep their own refusal.
 
 The check reads each value of the manifest once, and the names of each
 `data`, `stringData`, `binaryData` and `env` value once, also when YAML aliases name
@@ -987,7 +995,7 @@ fit whole keeps only its identity; when not even that fits, one closing
 entry counts the documents left out.
 
 **`k8s.apply` dry run in the agent's own preview.** With the switch
-`K8S_APPLY_PREVIEW_DRY_RUN` on (off by default), `preview_operation` for
+`K8S_APPLY_PREVIEW_DRY_RUN` on (on by default), `preview_operation` for
 `k8s.apply` asks the cluster too. With the switch off, the preview never
 contacts the cluster. `ops_write_preview.py` registers the op with
 `register_preview_target_read`, so `operations/_composite_preview.py`
@@ -1050,7 +1058,7 @@ it before the apply runs.
 
 **The `k8s.apply` agent texts and the switch `K8S_APPLY_ONE_APPROVAL_HINT`.**
 A call of `k8s.apply` with `dry_run="server"` waits for approval, like the
-real call. With the switch on (`Settings.k8s_apply_one_approval_hint`, off
+real call. With the switch on (`Settings.k8s_apply_one_approval_hint`, on
 by default), `register_operations()` stores the op with the texts of
 `with_apply_hint()` in `_apply_hint.py`:
 
@@ -1060,12 +1068,13 @@ by default), `register_operations()` stores the op with the texts of
 - A `when_to_use` text, a `dry_run` hint and an `output_shape` text. The
   agent reads them in the `guidance` block of an exact-op
   `search_operations` call. That block is there only while
-  `OPERATION_CONTRACT_GUIDANCE` is on too (off by default).
+  `OPERATION_CONTRACT_GUIDANCE` is on too (off by default). So on a default
+  install only the summary line reaches the agent.
 
 It tells the agent:
 
-- `preview_operation` needs no approval. What the text says about the
-  preview follows the switch `K8S_APPLY_PREVIEW_DRY_RUN` (off by default):
+- `preview_operation` asks nobody for approval. What the text says about the
+  preview follows the switch `K8S_APPLY_PREVIEW_DRY_RUN` (on by default):
   - Off: the preview does not contact the cluster. It shows the manifest
     text that was sent, after the check of the parameter shape
     (`plan_shown` is false). It does not show what the apply will change on
@@ -1079,10 +1088,6 @@ It tells the agent:
   call applies them in that order.
 - The approval request shows the result of a server dry run. A call with
   `dry_run='server'` waits for approval like the real call.
-
-A measurement of these texts turns on three switches:
-`K8S_APPLY_ONE_APPROVAL_HINT`, `OPERATION_CONTRACT_GUIDANCE` and
-`K8S_APPLY_PREVIEW_DRY_RUN`.
 
 This operation is at risk level `dangerous`. It waits for a person on every
 call, also when a platform admin has turned approval off for it.
@@ -1145,6 +1150,21 @@ raises from aiohttp). The discovery reads that
 `DynamicClient` makes before the apply go through the same unchecked
 path, but a denied discovery read still ends in an error (usually
 `ResourceNotFoundError`), not a false success.
+
+**Error text of an `ApiException`.** `str()` of an `ApiException` puts
+the whole `HTTP response headers` dump before the body, so the
+256-character cap of `extras.exception_message` cut off the API server's
+message, and the headers can hold a cookie or a token. The error builder
+`result_connector_error` uses `kubernetes_api_error_text`
+(`connectors/_shared/k8s_api_error.py`) instead: `HTTP <status> <reason>:
+<message>`, where the message is the `message` of the JSON `Status` body,
+else its `reason`, else the body text. The headers are never part of it.
+For an answer with a status, the result also has `extras.http_status` and
+the message in `extras.upstream_message`, like an httpx error. The
+`k8s.ls` count row and the `k8s.apply` dry-run note use the same text,
+and so does the reason of any preview builder that raises an
+`ApiException` (`preview_failure_reason` in `operations/_preview.py`), which
+a refused park shows as `the preview builder failed: ...`.
 
 **`k8s.apply` API-server warnings (#3842).** The API server can accept
 an apply and still send `Warning` response headers, for example when the
@@ -1382,9 +1402,13 @@ match. `ops_secret_compare.py` answers that without showing the value.
   caller's tenant), `not_found` or `key_not_found`; the call does not
   fail. Other Kubernetes errors, a Vault login failure or an unreachable
   Vault fail the call.
-- `safe`, no approval. The op id is declared `credential_read` in `kubernetes/op_classes.py`, so the
+- `safe`. The op id is declared `credential_read` in `kubernetes/op_classes.py`, so the
   flight recorder never stores the Secret body and the broadcast shows
   only the outcome.
+- The `ref` input names the Vault secret MEHO reads, so it carries the
+  schema mark `x-meho-secret-ref: true` (`operations/secret_ref.py`).
+  Every call waits for a person: no standing grant, no agent rule and no
+  run approval covers it, and the approval card reads nothing.
 
 ### Shared list-op request shape (`ops_listparams.py`)
 
@@ -1418,7 +1442,11 @@ omit some knobs of the full base:
 - `k8s.event.list` keeps `field_selector` + `limit` but omits
   `continue_token` -- the handler's client-side recency-sort +
   truncation contract supersedes server-side paging; the omission is
-  documented in `K8S_EVENT_LIST_PAGINATION_HINT`.
+  documented in `K8S_EVENT_LIST_PAGINATION_HINT`. The answer carries
+  `complete`: it is `false` when `limit` left events out, or when the
+  API holds more than the 500 events the handler reads (it sent a
+  continue token). Then the newest events may be among the ones not
+  read, so narrow the read with a selector.
 - `k8s.service.list`, `k8s.ingress.list`, `k8s.configmap.list`,
   `k8s.secret.list` omit `field_selector` + `limit` + `continue_token` -- these resources
   are typically O(10) per namespace and the
@@ -1557,6 +1585,31 @@ its own parameters.
   read fails with an error. In a window the error of `k8s.logs` names its
   time.
 - No result handle is built here; the result reduction does it.
+
+### Newest lines in `k8s.logs` are streamed
+
+Without `since_time`, `k8s.logs` reads the log through the same streamed
+call as the window read (`open_pod_log` in `ops_logs_window.py`), with the
+query of `read_namespaced_pod_log` (`container`, `previous`, `tailLines`,
+`sinceSeconds`). `collect_newest` holds only the last 1 MiB and two bytes
+while the body comes in, so 5000 very long lines are never held at once.
+It keeps the newest whole lines that fit in 1 MiB and reports
+`truncated_byte_count` for the rest. A newest line that is larger than
+1 MiB by itself cannot be returned: the call fails with
+`NewestLogLineTooLargeError`, whose message holds no log text. A line
+counts with its size after decoding (a byte that is not UTF-8 becomes the
+3-byte replacement letter), so the answer stays under 1 MiB; the window
+read counts the same way. The read stops once the cluster sent more than
+32 MiB (`MAX_STREAM_BYTES`) and fails with `LogStreamTooLargeError`,
+which asks for a smaller `tail` or `since`.
+
+### Kubeconfig YAML is read with limits
+
+`parse_kubeconfig_yaml` and the `/wcp/login` `kube_config` string are read
+with `load_yaml_text` (`connectors/_shared/yaml_text.py`): text over 1 MiB
+and YAML anchors or aliases are refused, and every error, also a value
+YAML cannot convert such as `token: !!int ...`, names at most the line
+number. The parser's own message is never used, since it can quote a token.
 
 ### Init container logs in `k8s.logs` (#3686)
 
@@ -1764,8 +1817,13 @@ How it behaves:
   sidecar, and only pods that run the same image as the Deployment (a pod
   of the previous rollout runs another tag and is skipped). When the pods
   run two builds of the same tag, `digest` stays null and `pod_digests`
-  lists both. When the pods cannot be read, `digest` is null and
-  `digest_error` says why.
+  lists both. When the pods cannot be read, or there are more than the
+  page cap, `digest` is null and `digest_error` says why.
+- A Deployment list or a cluster `HelmChart` list longer than the page
+  cap (10 pages of 200) is `unknown`, never `not present`: the object
+  not read may be the one. The same holds for the Helm release Secrets
+  when no row was read before the cap. A continue token sent twice stops
+  the read at once and counts as a cut list.
 - The `HelmChart` is looked up in the install namespace first. RKE2 can
   keep it in `kube-system` and install into another namespace through
   `spec.targetNamespace`; then the op lists the cluster's HelmCharts and
@@ -2005,6 +2063,19 @@ conditional on a versioned entry being present.
    ones pass through — writes the audit row, fires the broadcast event,
    and wraps the result in `OperationResult.status="ok"`.
 
+### Path check per API request (`_path_parts.py`)
+
+The client puts a value into the path with `/` encoded as `%2F`, but the API
+server decodes the path before it routes it. So a name like
+`node-a/proxy/configz` in a safe read (`k8s.cr.info`) would reach the node
+proxy, and a `.` or `..` name would drop a part of the path. The wrapper
+that `instrument_api_client()` puts on `RESTClientObject.request` first calls
+`check_path_parts(url)`: a path with an encoded `/`, or with a `.` / `..` part
+after one decode, raises `HiddenPathPartError` (a `ValueError`) and nothing is
+sent. A Kubernetes name never holds these, so no real call is refused. The
+check covers every typed call and `k8s.apply`; the `k8s.exec` websocket uses
+the name of the pod it found, not a caller value.
+
 ### Flight-recorder span per API request (`_wire_span.py`, #3841)
 
 When the flight recorder captures a dispatch, every Kubernetes API HTTP
@@ -2166,7 +2237,11 @@ The `k8s.ls` handler is a thin path parser:
 - `/<namespace>` -- one `list_namespaced_<kind>(namespace=...,
   limit=1)` call per kind in `K8S_NAMESPACED_KIND_LISTERS`; the count
   is derived from `len(items) + remaining_item_count` so the operator
-  pays one round-trip per probed kind, not one per row.
+  pays one round-trip per probed kind, not one per row. When the API
+  server sends a continue token but no `remaining_item_count`, the
+  count is not known: `count` is null with an `error`. A failed kind
+  names the error class (and an API error's own message), never the
+  text of another exception.
 - `/<namespace>/<kind>` -- forwards through
   `KubernetesConnector.execute()` to `k8s.<kind>.list`. The shim is the
   same dispatcher path direct callers use. The forwarder passes the

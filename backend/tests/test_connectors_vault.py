@@ -95,7 +95,7 @@ from meho_backplane.operations import dispatch, reset_dispatcher_caches
 from meho_backplane.operations._vendor_text import VENDOR_TEXT_WITHHELD
 from meho_backplane.settings import get_settings
 
-from ._vault_fakes import install_fake_client, install_fake_vault
+from ._vault_fakes import empty_list_404, install_fake_client, install_fake_vault
 
 # Shared fake for hvac's non-200 health response (standby / active-perf-standby).
 # Defined once here to avoid duplicating the class body in every test that
@@ -268,7 +268,7 @@ def test_importing_vault_package_registers_vault_connector_v2() -> None:
 def test_vault_connector_class_attributes_advertise_v2_key() -> None:
     """The connector class attributes match the v2 registry key.
 
-    ``Connector._dispatcher_connector_id()`` reads these attributes
+    The old ``execute`` shim reads these attributes
     to encode the dispatcher's ``connector_id`` string; the v2
     registry key must mirror them so the natural-key lookup hits
     the registered row.
@@ -705,12 +705,12 @@ async def test_execute_vault_kv_list_empty_folder_returns_empty_keys(
     monkeypatch: pytest.MonkeyPatch,
     _registered_vault_typed_ops: None,
 ) -> None:
-    """Vault answers a LIST on an empty or missing folder with a 404 (#5231).
+    """Vault answers a LIST on an empty folder with a 404 and no error (#5231).
 
     hvac raises that 404 as ``InvalidPath``. It means "no keys here", so
     the op returns ``status: ok`` with an empty key list, not an error.
     """
-    install_fake_client(monkeypatch, list_exc=hvac.exceptions.InvalidPath())
+    install_fake_client(monkeypatch, list_exc=empty_list_404())
     result = await _dispatch_vault("vault.kv.list", {"path": "meho/new-folder"})
 
     assert result.status == "ok", result.error
@@ -1074,7 +1074,7 @@ async def test_execute_vault_kv_list_malformed_payload_is_structured_error(
     monkeypatch: pytest.MonkeyPatch,
     _registered_vault_typed_ops: None,
 ) -> None:
-    """A malformed hvac list payload → KeyError → structured connector_error."""
+    """A malformed hvac list payload → structured connector_error, not ``[]``."""
     fake = install_fake_client(monkeypatch)
 
     def _bad_list(path: str, mount_point: str = "secret", **_kw: Any) -> dict[str, Any]:
@@ -1085,7 +1085,7 @@ async def test_execute_vault_kv_list_malformed_payload_is_structured_error(
 
     assert result.status == "error"
     assert result.extras.get("error_code") == "connector_error"
-    assert result.extras.get("exception_class") == "KeyError"
+    assert result.extras.get("exception_class") == "VaultListAnswerError"
 
 
 # ---------------------------------------------------------------------------
@@ -1263,9 +1263,11 @@ def test_kv_op_ids_classify_per_decision_3(op_id: str, expected_class: str) -> N
 # ---------------------------------------------------------------------------
 
 #: The KV-v2 ops that register ``requires_approval=True`` plus their
-#: ``safety_level`` posture. Read ops are excluded — they state
-#: ``requires_approval=False`` themselves.
+#: ``safety_level`` posture. ``vault.kv.read`` is one of them: it reads a
+#: credential, so it is ``dangerous``. The reads that return no value are
+#: excluded — they state ``requires_approval=False`` themselves.
 _KV_APPROVAL_CONTRACT = {
+    "vault.kv.read": "dangerous",
     "vault.kv.put": "dangerous",
     "vault.kv.patch": "dangerous",
     "vault.kv.delete": "dangerous",
@@ -1275,7 +1277,7 @@ _KV_APPROVAL_CONTRACT = {
 
 @pytest.mark.parametrize("op_id,expected_safety", sorted(_KV_APPROVAL_CONTRACT.items()))
 def test_kv_mutating_ops_require_approval(op_id: str, expected_safety: str) -> None:
-    """Mutating KV-v2 ops register ``requires_approval=True`` + their safety level.
+    """Mutating KV-v2 ops and the value read register ``requires_approval=True`` + their level.
 
     G3.15-T1 (#1409) flips ``vault.kv.put`` / ``vault.kv.delete`` to
     ``requires_approval=True`` and adds ``vault.kv.patch`` (also
@@ -1291,9 +1293,9 @@ def test_kv_mutating_ops_require_approval(op_id: str, expected_safety: str) -> N
     assert spec["safety_level"] == expected_safety, op_id
 
 
-@pytest.mark.parametrize("op_id", ["vault.kv.read", "vault.kv.list", "vault.kv.versions"])
+@pytest.mark.parametrize("op_id", ["vault.kv.list", "vault.kv.versions"])
 def test_kv_read_ops_do_not_require_approval(op_id: str) -> None:
-    """Read-only KV-v2 ops state ``requires_approval=False`` explicitly."""
+    """The KV-v2 reads that return no secret value state ``requires_approval=False``."""
     by_id = {spec["op_id"]: spec for spec in _KV_OP_SPECS}
     assert by_id[op_id]["requires_approval"] is False, op_id
 
@@ -1348,7 +1350,11 @@ def test_write_capabilities_cover_every_write_op() -> None:
     ``vault.kv.generate`` is registered from its own module, not from
     ``_KV_OP_SPECS``, and it needs approval too, so it is added by name.
     """
-    write_ops = {spec["op_id"] for spec in _KV_OP_SPECS if spec.get("requires_approval") is True}
+    write_ops = {
+        spec["op_id"]
+        for spec in _KV_OP_SPECS
+        if spec.get("requires_approval") is True and spec.get("effect") != "read"
+    }
     write_ops.add("vault.kv.generate")
     assert write_ops == set(VAULT_KV_WRITE_CAPABILITIES)
 

@@ -15,7 +15,7 @@ denies a pending :class:`~meho_backplane.db.models.ApprovalRequest`.
   change ticket oldest first, stopping at the first failure (#3597).
 * ``POST /ui/approvals/{id}/outcome-check`` -- record what a person found on
   the target of an approved run whose outcome MEHO does not know (#5026).
-* ``GET /ui/approvals/{id}/touch`` / ``POST .../touch/start`` /
+* ``POST`` / ``GET /ui/approvals/{id}/touch`` / ``POST .../touch/start`` /
   ``GET .../touch/finish`` -- the passkey touch of a ``dangerous`` or
   ``destructive`` approve (#6215).
 * ``POST /ui/approvals/{id}/approve`` / ``.../reject`` -- the decisions,
@@ -34,6 +34,7 @@ from __future__ import annotations
 
 from meho_backplane.ui.routes.approvals.in_order import build_in_order_router
 from meho_backplane.ui.routes.approvals.outcome_check import build_outcome_check_router
+from meho_backplane.ui.routes.approvals.passkey_touch import build_passkey_touch_router
 from meho_backplane.ui.routes.approvals.routes import build_approvals_router
 from meho_backplane.ui.routes.approvals.touch import build_touch_router
 
@@ -41,5 +42,6 @@ __all__ = [
     "build_approvals_router",
     "build_in_order_router",
     "build_outcome_check_router",
+    "build_passkey_touch_router",
     "build_touch_router",
 ]

@@ -97,6 +97,7 @@ from meho_backplane.ui.routes.approvals import (
     build_approvals_router,
     build_in_order_router,
     build_outcome_check_router,
+    build_passkey_touch_router,
     build_touch_router,
 )
 from meho_backplane.ui.routes.audit import build_audit_router
@@ -118,6 +119,7 @@ from meho_backplane.ui.routes.pairing import build_pairing_router
 from meho_backplane.ui.routes.policy import build_policy_router
 from meho_backplane.ui.routes.principal_blocks import build_principal_blocks_router
 from meho_backplane.ui.routes.retrieval import build_retrieval_router
+from meho_backplane.ui.routes.run_approvals import build_run_approvals_router
 from meho_backplane.ui.routes.run_notices import build_run_notices_router
 from meho_backplane.ui.routes.runbooks import build_runbooks_router
 from meho_backplane.ui.routes.runners import build_runners_router
@@ -268,6 +270,8 @@ def build_router() -> APIRouter:
     router.include_router(build_outcome_check_router())
     # The passkey touch of a dangerous or destructive approve (#6215).
     router.include_router(build_touch_router())
+    # The same touch right on the approvals page, with a MEHO passkey.
+    router.include_router(build_passkey_touch_router())
     # The "the run has ended" notice on every page (#5110).
     router.include_router(build_run_notices_router())
     # Scheduler lands ``/ui/scheduler`` + ``/ui/scheduler/{trigger_id}`` +
@@ -387,8 +391,9 @@ def build_router() -> APIRouter:
     router.include_router(build_vault_status_router())
     # The settings file page: upload, preview, apply (``/ui/settings``).
     router.include_router(build_settings_router())
-    # The policy page (``/ui/policy``), read only; with CUSTOM_POLICY off the route
-    # does not match, as an address that does not exist.
+    # The policy page (``/ui/policy``), read only.
     router.include_router(build_policy_router())
+    # The run approvals of the tenant (``/ui/run-approvals``).
+    router.include_router(build_run_approvals_router())
     router.include_router(build_stubs_router())
     return router

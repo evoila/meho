@@ -284,11 +284,11 @@ cli/
     │   │   ├── list.go           # `meho connector list` (GET  /api/v1/connectors). List endpoint returns dict[str, list[dict]] (no response_model on the backend; per-row UUID serialisation), so a package-private listEntry decode lives here.
     │   │   ├── review.go         # `meho connector review <id>` (GET  /api/v1/connectors/{id}/review). `--prefer tenant|builtin|legacy` (#3799, #4889) is sent as `?prefer=` to pick a row when the id matches both a built-in and a tenant connector (`legacy` picks the tenant's old copy under a former product name); omitted, the 409 stays the default.
     │   │   ├── edit_group.go     # `meho connector edit-group <id> <key>` (PATCH groups/{key}).
-    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711); a reason that looks like a secret is refused and nothing is written. A `401` with `approval_off_needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
+    │   │   ├── edit_op.go        # `meho connector edit-op <id> <op>` (PATCH operations/{op}). `--safety` takes all four levels and can only raise the level; `--reason` goes to the audit row and is required to turn approval off (#4711); a reason that looks like a secret is refused and nothing is written. A `401` with `needs_fresh_sign_in` prints the server's message and says to run `meho login` again.
     │   │   ├── overrides.go      # `meho connector overrides [--reduced-approval]` (GET /api/v1/connectors/operation-overrides, #4711) — lists operator changes to risk levels and approval; `--reduced-approval` lists the operations running with approval turned off. The scope column shows the tenant id.
-    │   │   ├── remove_override.go # `meho connector remove-override <id> <op> [--tenant <uuid>] [--reason <text>]` (DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}, #4711) — removes one tenant's or the install-wide change; ending approval needs platform_admin, a reason and a fresh sign-in.
+    │   │   ├── remove_override.go # `meho connector remove-override <id> <op> [--tenant <uuid>] [--reason <text>]` (DELETE /api/v1/connectors/{id}/operation-overrides/{op_id}, #4711) — asks to remove a change of the caller's own tenant, or the install-wide change; the removal waits until an admin approves it in the web console; ending approval needs platform_admin and a reason.
     │   │   ├── enable.go         # `meho connector enable <id>`  + shared transition factory + `disable` + `delete`.
-    │   │   ├── confirm_group.go  # `meho connector confirm-group <id> <group> (--as-suggested | --file <answers.json>)` (POST /{id}/groups/{group}/confirm-attributes, #7327) — a person confirms the nine attributes of every imported operation of the group; a file's answers go out as they are, so the backplane refuses a missing one.
+    │   │   ├── confirm_group.go  # `meho connector confirm-group <id> <group> (--as-suggested | --file <answers.json>) [--prefer tenant|builtin]` (POST /{id}/groups/{group}/confirm-attributes, #7327) — a person confirms the nine attributes of every imported operation of the group; a file's answers go out as they are, so the backplane refuses a missing one. When the id matches more than one copy, the 409 text names the copies the backplane sent and offers `--prefer` only for a copy that can be confirmed.
     │   │   ├── groups.go        # `meho connector groups [connector_id] [--unconfirmed] [--json]` (GET /api/v1/connectors/imported-groups) — lists every group with imported operations: who confirmed it and when, the counts of imported, switched-on and empty-facts operations, and the product (it tells apart a tenant's old copy under a former product name); below the table, the imported operations in no group per connector.
     │   │   ├── enable_reads.go   # `meho connector enable-reads <id>` — refused by the CLI itself; it sends no request (an older backplane would still switch on the reads), shows the refusal text and exits non-zero.
     │   │   ├── disable.go        # `meho connector disable <id>` (constructor only; logic in enable.go).
@@ -839,7 +839,13 @@ so unrelated outages don't silently route tokens to disk. On a
 size fallback the wrapper also **evicts** any entry the keyring
 still holds for the same `(service, user)` — a smaller earlier
 login that fit under the cap — so it can't linger as a stale shadow
-(#3320).
+(#3320). The other way round, a keyring `Save` that works removes the
+file entry for the same `(service, user)` that an earlier size fallback
+left, so no stale refresh token stays in `credentials.json`. If that
+file cleanup fails (rights, lock, broken JSON), `Save` returns an
+error naming both stores, so the operator learns the old login is
+still on disk. The keyring cleanup on a size fallback stays
+best-effort.
 
 An `offline_access` refresh token (from `meho login`, the default
 since #5516) is not time-boxed and rides in the same bundle, so on macOS it makes
@@ -974,9 +980,8 @@ field, so a response from an older backplane prints as it always did.
 | `DB: …` | `db` | `DB: migrated, revision 0115` |
 | `Server time: …` | `server_time` | `Server time: 2026-10-31T14:34:28Z` — the server's time in UTC (#5504); also printed for a login that chose no tenant |
 | `Readiness: …` | `readiness` | `Readiness: ready (keycloak, vault, db, broadcast, docs_backends ok)` |
-| `Approvals: …` | `approvals` | `Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, one you sent with a token needs a second person who is a platform admin, and so does one that can change the approval sign-in, which never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured` (the first part follows your role in the current tenant; with no tenant or an unknown role it is neutral, and a login with several tenants that chose none gets the neutral line too; a Reader, who gets the liveness answer, sees `Approvals: you cannot run changes`; for an Operator, the text "a few operations, for example registering a target, need the Admin role: you cannot run them or approve them" is added only with the switch `MEHO_STATUS_ROLE_FLOOR_EXAMPLE=1`, which is off by default until it is measured in #7007) |
+| `Approvals: …` | `approvals` | `Approvals: you may approve your own changes (a change of rights only with a click in the web console; in MEHO's own login realm a change of rights needs a platform admin, who may approve one they asked for, also with a token or an agent; one that can change the approval sign-in never runs alone, also not for a platform admin); MEHO refuses a change that resets or sets the password of your own login; decisions on someone else's instruction are refused; approval key configured` (the first part follows your role in the current tenant; with no tenant or an unknown role it is neutral, and a login with several tenants that chose none gets the neutral line too; a Reader, who gets the liveness answer, sees `Approvals: you cannot run changes`; for an Operator, the text "a few operations, for example registering a target, need the Admin role: you cannot run them or approve them" is added only with the switch `MEHO_STATUS_ROLE_FLOOR_EXAMPLE=1`, which is off by default until it is measured in #7007) |
 | `Features: …` | `features` | `Features: all configured` or `Features: not configured: agent_runtime (needs KEYCLOAK_ADMIN_CLIENT_ID)` |
-| `Sandbox mode: on …` | `sandbox_mode` | printed only when the mode is on (#4622) |
 | `Operation settings: written by release …` | `operation_catalog` | printed only when another release wrote the shared operation rows (#5019) |
 
 The DB line (`formatDB` in `internal/output/format.go`) uses the
@@ -1101,6 +1106,28 @@ not count as a setting. `usage_errors_test.go` walks every command and
 checks that an unknown flag prints a message that names the flag. Missing
 required flags (`MarkFlagRequired`) are not covered by this path yet.
 
+`meho secret` has one sub-command, `move`. The group has `Args:
+cobra.NoArgs` and a `RunE` that prints its help, so cobra checks its
+arguments. A word that is no sub-command, for example the removed
+`read`, gets the same `usage_error`, exit code 1, and nothing on stdout:
+
+```text
+meho: usage_error: unknown command "read" for "meho secret" (run 'meho secret --help' for usage)
+```
+
+Every form of the call gets this answer: with flags after the word
+(for example `--field <name>`), with `--help` or `-h` before or after
+the word, and with `meho help` in front. cobra answers `--help`
+before it checks the arguments, and its help command prints the help of
+the group. So `usage_errors.go` looks at the command line first
+(`argCheckWinsOverHelpFlag`, `argCheckWinsOverHelpCommand`): when the
+words after a command group fail the group's own argument check, that
+error is the answer and no help is printed. This holds for every group
+that has an argument check and a run function; today that is `meho
+secret`. `meho secret --help`, `meho help secret` and `meho secret move
+--help` print the help as before. `secret_read_removed_test.go` checks
+each form.
+
 ### Server text on the terminal
 
 Text that comes from the server can hold characters a terminal does not
@@ -1164,6 +1191,20 @@ lines (indented JSON, an error message) and keeps the line breaks.
   to its width. The `server_text_escape_test.go` file of each package
   lists these renderers and checks that ESC and BEL show as `\x1b` and
   `\x07`.
+- `meho connector review` and `connector groups`, `meho docs search`
+  and `docs read`, `meho targets probe`, `discover` and `list`, the
+  human output of `meho operation result-query` (rows, and a `--path`
+  read, also a text part), and `dispatch.PrintGeneric` (the default
+  output of a vendor verb) escape server text the same way. The
+  `truncate` helper of the connector, docs and targets packages escapes
+  first, so every table cell they print is safe. JSON keeps C1
+  characters (U+0080 to U+009F) and bidi controls as they are, so the
+  pretty-printed JSON goes through `SafeLines` too. The tests also check
+  the one-byte C1 form of ESC [ (U+009B) and the right-to-left override
+  (U+202E). The connector kind, a target's sign-in model and who set
+  its high-risk mark, the result handle id and the `audit receipt:`
+  line are escaped too. `--json` and `targets discover --import-yaml`
+  print the data unchanged.
 - Commands not named here may print text from a server, a target or an
   API description as it is.
 
@@ -1206,24 +1247,27 @@ versions:
 - The CLI reads `GET /version` on the backplane. The route needs no
   login. Only `chart_version` is used; `git_sha` cannot be compared
   with a CLI release.
-- Supported: the same major version, and the CLI minor version is the
-  same as the backplane's or one lower (N-1).
-- Outside that range the CLI prints one line on **stderr**, for
-  example `warning: CLI v0.12.0 vs backplane 0.35.12 — this CLI is too
-  old for this backplane. Upgrade: <release page for v0.35.12>`.
+- A CLI older than the backplane always gets a warning, even when it
+  is only one minor or one patch version behind (`0.49.3` against
+  `0.50.0`, or `0.35.11` against `0.35.12`). A newer CLI gets a
+  warning only when its major or minor version differs.
+- The warning is one line on **stderr**, for example `warning: CLI
+  v0.49.3 vs backplane 0.50.0 — this CLI is older than the backplane.
+  Upgrade the CLI: <release page for v0.50.0>`.
   The CLI and the backplane share release tags, so the backplane's
   version names the CLI release to install.
 - No warning when the comparison makes no sense: a `dev` CLI build, a
   backplane without `chart_version`, or any version that is not a plain
-  `X.Y.Z` release (a release candidate, or a main-branch build such as
-  `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`).
+  `X.Y.Z` release (a release candidate, a main-branch build such as
+  `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`, or a number too large
+  to read).
 - The check is best effort. A missing route, a timeout, or a bad body
   prints nothing and never changes the exit code. stdout is not
   touched, so `meho status --json` stays one JSON document.
 
 A status the CLI does not know in an `OperationResult` gets the same
-treatment: `dispatch.UnknownStatusError` (used by `dispatch.Render`,
-`meho operation call`, and `meho secret read`) says the backplane is
+treatment: `dispatch.UnknownStatusError` (used by `dispatch.Render`
+and `meho operation call`) says the backplane is
 probably newer than the CLI, that the operation may have run or be
 waiting for approval, and points at `meho status`. The exit code stays
 `4` (`unexpected_response`) because the CLI cannot tell whether the
@@ -1382,7 +1426,10 @@ header, next to `Meho-Work-Ref`, on every backplane request.
   token stored by an older `meho` has no id, so the CLI sends no header
   until the next login.
 - The backplane reads the header in the audit middleware
-  (`audit.py`) and binds it for the whole request. It stores the id as
+  (`audit.py`) and binds it for the whole request. It does not read it
+  on `/mcp`, and it ignores a version-8 id, the shape of a signed MCP
+  session id (B-031): the header is not signed, so it must not put rows
+  in the MCP session of another person. It stores the id as
   `audit_log.agent_session_id` on the rows of the request, but only when
   no agent run or MCP session is bound. Such a row also gets
   `payload.session_from_client = true`. That key tells a CLI login
@@ -1996,11 +2043,16 @@ narrow-waist contract.
   MCP-only. Whenever the op resolved, the human output also prints one
   plain line with the risk level and what MEHO would do with this call
   for this caller and target (#3973 / #4923) — for example "Risk level:
-  dangerous. This call waits for approval." The line names no approver:
+  dangerous. This call waits for approval." The level is the level in
+  force of the call, from `safety_level`; when the operation is
+  registered at another level (`registered_level`, #8077), the line
+  names it too ("Risk level: dangerous (registered at caution)."). An
+  older backplane sends no `registered_level`; the line then reads the
+  level in force from `policy_reason`. The line names no approver:
   an admin may approve the own call and an Operator may not, and the
   preview answer does not say which. `--json` carries
-  `safety_level`, `requires_approval`, `policy_verdict` and
-  `policy_reason`. The verb exits 1 on a non-ok
+  `safety_level`, `registered_level`, `requires_approval`,
+  `policy_verdict` and `policy_reason`. The verb exits 1 on a non-ok
   envelope (`status="error"` for input faults, `status="unavailable"` for
   a typed/composite op with no literal HTTP request to preview).
 - `meho operation result-query <handle_id> [--offset N] [--limit N] | [--where ...] [--select ...] [--group-by ...] [--aggregate ...] [--order-by ...] [--query-limit N] | [--path <pointer>]`
@@ -2413,8 +2465,10 @@ single-line edit.
   (check-and-set; only sent when explicitly passed). `delete` takes
   `--versions 3,4,5` (parsed client-side to `[]int` so a bad value is
   an argv error, not a backend schema-rejection round-trip). `read`
-  replaces the consumer's `_secret-read.sh secret/<mount>/<path>`
-  wrapper.
+  returns the key names and the version of the secret. Every value is
+  hidden as `[REDACTED:secret_value]`: MEHO shows a secret value only
+  in the web console
+  ([redaction.md](redaction.md#secret-named-fields-in-every-answer-reveal_secret-for-people-and-service-principals)).
 - `meho vault sys health|seal-status|mounts-list|auth-list` — read-
   only diagnostics (`vault.sys.*`, G3.3-T2 #546). No args, no params.
 - `meho vault auth userpass-list|userpass-read <user>|approle-list|approle-read <role>`
@@ -3396,6 +3450,18 @@ boundary). The blanket-skip flag sends the admin credentials over an
 unverified connection, so a CA-bundle pin is the correct choice whenever
 the CA cert is available.
 
+**HTTPS only, no redirects.** `--keycloak-base-url` must be `https://`
+(`checkKeycloakBaseURL` in `baseurl.go`, run in `validate()` before
+any request). A plain `http://` URL is taken only with
+`--insecure-allow-http` and only when the host is this machine
+(`localhost`, `127.0.0.0/8`, `::1`) — the same rule `meho login` uses
+for the backplane URL. `Bootstrap` also wraps its HTTP client with
+`withoutRedirects`: any 3xx answer stops the run with a fixed error,
+because a 307/308 would resend the admin password form to the redirect
+target. The error names neither the redirect target nor the answer
+body (an error from `CheckRedirect` would carry the raw `Location`
+URL, so the 3xx is caught in the transport instead).
+
 ### Tests
 
 `bootstrap_test.go` drives a fake Keycloak (`httptest.Server` +
@@ -3430,6 +3496,11 @@ in-memory state maps) through these scenarios, among others:
   and mapper changes with old and new values), and on a half-made
   login flow. A real re-run on a matching realm sends no client PUT.
 - Skip-user-provisioning: 2 clients land, 5 groups, 0 users.
+- `baseurl_test.go`: `http://` to a routed host is refused even with
+  `--insecure-allow-http`, loopback `http://` needs the flag, and a
+  301/302/307/308 on the admin login or on a later admin API call
+  stops the run with no request to the redirect target and no
+  password or `Location` secret in the output.
 - Mandatory-flag validation: missing `--keycloak-base-url`,
   `--realm`, etc. each surface a flag-specific error.
 - Mapper-shape parity with the reference shell script:

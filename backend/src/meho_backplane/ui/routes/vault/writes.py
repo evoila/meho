@@ -82,7 +82,7 @@ land INSIDE it (``status="error"``), not as HTTP 4xx. Because every write op
 is ``requires_approval=True``, a human OPERATOR running one is routed to the
 approval queue (G11.7-T1 #1401), so the COMMON return is
 ``status="awaiting_approval"`` with ``extras["approval_request_id"]`` (the
-durable pending-row UUID, ``operations/_errors.py`` ``result_awaiting_approval``).
+durable pending-row UUID, ``operations/_errors/`` ``result_awaiting_approval``).
 The result fragment surfaces it as a banner + a deep-link into
 ``/ui/approvals/{approval_request_id}`` (the surface #1778 shipped) so the
 operator never thinks the write silently no-op'd.
@@ -277,8 +277,7 @@ def build_vault_writes_router() -> APIRouter:
         ``hx-headers`` echo lines up after the HTMX swap rotated it. An
         OPERATOR may ask for a put -- no tenant_admin step; on dispatch the
         policy gate sets the ``requires_approval`` op to ``awaiting_approval``.
-        The put is ``dangerous``, so only a tenant admin approves another
-        person's put.
+        The put is ``dangerous``, so it waits for approval.
         """
         return await _render_confirm(
             request,

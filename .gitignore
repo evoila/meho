@@ -24,6 +24,7 @@ CLAUDE.md
 .env
 .env.*
 !.env.example
+!backend/dev/.env.dev.example
 .envrc
 .envrc.local
 *.local.*

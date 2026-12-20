@@ -113,13 +113,11 @@ from meho_backplane.auth.principal_block import (
     is_principal_blocked,
 )
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import SandboxDeleteGrant, Tenant
+from meho_backplane.db.models import Tenant
 from meho_backplane.health import ui_readiness_verdict
-from meho_backplane.sandbox_mode import (
-    SANDBOX_BANNER_EXPIRY_WINDOW_DAYS,
-    sandbox_mode_active,
-)
+from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.ui.audit import bind_ui_view_audit
+from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.revalidation import (
     StoredTokenTenantRemovedError,
     revalidate_read_session,
@@ -153,8 +151,10 @@ __all__ = [
     "UISessionContext",
     "UISessionMiddleware",
     "require_ui_admin",
+    "require_ui_admin_person",
+    "require_ui_any_role",
+    "require_ui_call_role",
     "require_ui_operator",
-    "require_ui_operator_for_call",
     "require_ui_operator_read",
     "require_ui_session",
 ]
@@ -340,40 +340,6 @@ def _redirect_to(location: str, *, is_htmx: bool) -> tuple[int, list[tuple[bytes
         (b"cache-control", b"no-store"),
         (b"content-length", b"0"),
     ]
-
-
-async def _stash_sandbox_banner(scope_state: dict[str, object], *, tenant_id: uuid.UUID) -> None:
-    """Count the tenant's delete grants that expire soon, for the banner (#4622).
-
-    Only with sandbox mode on; with it off the delete-grant table is never
-    read. One count query per page render. A failure leaves the count
-    unknown (``None``) rather than failing the page.
-    """
-    if not sandbox_mode_active():
-        return
-    from datetime import UTC, datetime, timedelta
-
-    from sqlalchemy import func
-
-    now = datetime.now(UTC)
-    window_end = now + timedelta(days=SANDBOX_BANNER_EXPIRY_WINDOW_DAYS)
-    try:
-        async with get_sessionmaker()() as session:
-            count = await session.scalar(
-                select(func.count())
-                .select_from(SandboxDeleteGrant)
-                .where(
-                    SandboxDeleteGrant.tenant_id == tenant_id,
-                    SandboxDeleteGrant.revoked_at.is_(None),
-                    SandboxDeleteGrant.expires_at.is_not(None),
-                    SandboxDeleteGrant.expires_at > now,
-                    SandboxDeleteGrant.expires_at <= window_end,
-                )
-            )
-        scope_state["sandbox_expiring_delete_grants"] = int(count or 0)
-    except Exception:  # pragma: no cover -- defensive
-        structlog.get_logger(__name__).warning("sandbox_banner_count_failed", exc_info=True)
-        scope_state["sandbox_expiring_delete_grants"] = None
 
 
 async def _stash_ui_readiness(scope_state: dict[str, object], *, path: str) -> None:
@@ -633,10 +599,15 @@ class UISessionMiddleware:
         except PrincipalBlockedError:
             await _send_text(send, status.HTTP_403_FORBIDDEN, PRINCIPAL_BLOCKED_MESSAGE)
             return
-        except PrincipalBlockUnavailableError:
-            await _send_text(
-                send, status.HTTP_503_SERVICE_UNAVAILABLE, "MEHO cannot check the block list."
-            )
+        except PrincipalBlockUnavailableError as exc:
+            # The answer of every route: the console's error page for a page
+            # the browser opens, else 503 ``principal_block_check_unavailable``.
+            # Imported here: that module imports the console's error pages,
+            # which import this package.
+            from meho_backplane.api.block_list_unreadable import block_list_unreadable_handler
+
+            response = await block_list_unreadable_handler(Request(scope, receive), exc)
+            await response(scope, receive, send)
             return
 
         if loaded is None:
@@ -694,7 +665,6 @@ class UISessionMiddleware:
             scope_state["ui_session"] = session_context
             scope_state[_ROLE_NOTE_STATE_KEY] = role_from_platform_admin
             await _stash_ui_readiness(scope_state, path=path)
-            await _stash_sandbox_banner(scope_state, tenant_id=session_context.tenant_id)
 
         # G0.15-T7 (#1216): bind audit contextvars per-request happens
         # later, inside :func:`require_ui_session` (the FastAPI
@@ -708,7 +678,15 @@ class UISessionMiddleware:
         # contextvars on the *response* side, after the handler returns
         # but before forwarding the buffered response.
 
-        await self.app(scope, receive, send)
+        # A signed-in person in a chosen tenant reads the targets of the
+        # whole tenant: a console page has no MCP profile and no agent
+        # connector list. With no chosen tenant no view is bound, so such a
+        # page cannot read a target.
+        if not session_context.tenant_chosen:
+            await self.app(scope, receive, send)
+            return
+        with bound_target_view(WHOLE_TENANT):
+            await self.app(scope, receive, send)
 
 
 async def require_ui_session(request: Request) -> UISessionContext:
@@ -853,6 +831,28 @@ async def require_ui_admin(
     )
 
 
+async def require_ui_admin_person(
+    session: UISessionContext = Depends(require_ui_session),
+) -> UISessionContext:
+    """:func:`require_ui_admin` that also needs a person, checked first.
+
+    For the console authoring pages that only a person may use (runbook
+    template writes and a run reassign). A console session of a machine
+    login (agent, service or runner) gets ``403 human_principal_required``
+    whatever its role; a person below ``tenant_admin`` then gets ``403
+    tenant_admin_required``.
+    """
+    from meho_backplane.auth.operator import TenantRole
+
+    return await _require_ui_role(
+        session,
+        minimum=TenantRole.TENANT_ADMIN,
+        detail="tenant_admin_required",
+        log_prefix="ui_admin_gate",
+        person_only=True,
+    )
+
+
 async def require_ui_operator(
     request: Request,
     session: UISessionContext = Depends(require_ui_session),
@@ -860,8 +860,7 @@ async def require_ui_operator(
     """FastAPI dependency: assert at least the ``operator`` role for the BFF session.
 
     The console twin of the REST ``require_role(TenantRole.OPERATOR)``
-    floor and the MCP ``required_role=OPERATOR`` on ``call_operation``.
-    Every console route that runs or queues an operation, or starts,
+    floor. Every console route that queues an operation, or starts,
     advances or aborts a runbook run, declares it: ``operator`` and
     ``tenant_admin`` pass, ``read_only`` gets ``403 operator_required``
     before the handler body runs. On a route that does not only read (any
@@ -907,28 +906,46 @@ async def require_ui_operator_read(
     )
 
 
-async def require_ui_operator_for_call(
+async def require_ui_call_role(
     request: Request,
     session: UISessionContext = Depends(require_ui_session),
 ) -> UISessionContext:
-    """:func:`require_ui_operator` for the console call form ``POST /ui/operations/call``.
+    """The role check of the console call form ``POST /ui/operations/call``.
 
-    A Reader's answer depends on the operation, so this check looks it up
-    from the form first, the same way the REST call route does
-    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`).
-    An operation that asks for a change gets ``403 insufficient_role`` with
-    the sentence in ``message``. A plain read, an operation that cannot be
-    found and a form that names no operation get ``403 operator_required``.
-    MEHO stores nothing and runs nothing.
+    Every role may call; the policy gate then decides. A Reader's call that
+    asks for a change is refused here already, the same way as on the REST
+    call route
+    (:func:`~meho_backplane.operations.reader_call.reader_call_refusal`):
+    ``403 insufficient_role`` with the sentence in ``message``, and MEHO
+    stores nothing and runs nothing. A Reader's read, an operation that
+    cannot be found and a form that names no operation go on to the call.
     """
     from meho_backplane.auth.operator import TenantRole
 
     return await _require_ui_role(
         session,
-        minimum=TenantRole.OPERATOR,
+        minimum=TenantRole.READ_ONLY,
         detail="operator_required",
         log_prefix="ui_operator_gate",
         call_request=request,
+    )
+
+
+async def require_ui_any_role(
+    session: UISessionContext = Depends(require_ui_session),
+) -> UISessionContext:
+    """Every role passes: the console preview of an operation, where the policy gate decides.
+
+    The same load and token check as :func:`require_ui_operator`, so a
+    session whose token no longer checks out gets ``401``.
+    """
+    from meho_backplane.auth.operator import TenantRole
+
+    return await _require_ui_role(
+        session,
+        minimum=TenantRole.READ_ONLY,
+        detail="operator_required",
+        log_prefix="ui_operator_gate",
     )
 
 
@@ -949,7 +966,7 @@ async def _reader_call_sentence(operator: Operator, request: Request) -> str | N
     from meho_backplane.auth.operator import TenantRole
     from meho_backplane.operations.reader_call import reader_call_refusal
 
-    if operator.tenant_role is not TenantRole.READ_ONLY:
+    if operator.effective_tenant_role is not TenantRole.READ_ONLY:
         return None
     form = await request.form()
     params: object
@@ -973,13 +990,15 @@ async def _require_ui_role(
     log_prefix: str,
     is_change: bool = False,
     call_request: Request | None = None,
+    person_only: bool = False,
 ) -> UISessionContext:
     """Shared body of the role-gated console dependencies.
 
     Loads the decrypted session row, re-verifies its access token through
     the refresh-aware JWT chain, and raises ``403 <detail>`` when the token's
-    role ranks below *minimum*. Binds the operator identity into the audit
-    contextvars on success.
+    role ranks below *minimum*. With *person_only*, a machine login gets
+    ``403 human_principal_required`` before the role check. Binds the
+    operator identity into the audit contextvars on success.
     """
     # Deferred import avoids a circular dependency: auth.middleware →
     # auth.jwt (ok) but auth.jwt → settings → (no ui module import).
@@ -1023,6 +1042,9 @@ async def _require_ui_role(
         )
         raise
 
+    if person_only:
+        ensure_ui_human(operator)
+
     if call_request is not None:
         sentence = await _reader_call_sentence(operator, call_request)
         if sentence is not None:
@@ -1031,8 +1053,9 @@ async def _require_ui_role(
 
             raise RoleRefusedError(READER_CHANGE_CODE, sentence)
 
+    # A platform admin counts as ``tenant_admin`` in every tenant (effective_tenant_role).
     _assert_min_role(
-        operator.tenant_role,
+        operator.effective_tenant_role,
         minimum=minimum,
         detail=detail,
         log_event=f"{log_prefix}_forbidden",

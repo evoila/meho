@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The kind of caller on the audit row, with ``CUSTOM_POLICY`` on.
+"""The kind of caller on every audit row.
 
-With the switch on, every audit row of a call names who called, in the
+Every audit row of a call names who called, in the
 column ``audit_log.caller_kind``: ``person``, ``personal_agent``,
 ``service_agent``, ``runner`` or ``system``
 (:func:`~meho_backplane.auth.caller_kind.caller_kind`). A
@@ -17,9 +17,8 @@ column ``audit_log.caller_kind``: ``person``, ``personal_agent``,
   :func:`~meho_backplane.auth.client_identity.clean_client_text`. ``None``
   outside an MCP session. MEHO records it and decides nothing with it.
 
-The block is written whenever ``CUSTOM_POLICY`` is on, also with
-``AUDIT_CLIENT_IDENTITY`` off. That switch keeps its own ``client`` block,
-and this module does not change it.
+The block is always written, also with ``AUDIT_CLIENT_IDENTITY`` off. That
+switch keeps its own ``client`` block, and this module does not change it.
 
 Three writers take the login directly and call :func:`caller_columns` and
 :func:`apply_caller_block`: the operation rows, the MCP rows and the
@@ -33,8 +32,20 @@ approval rows. Every other row gets its kind from the listener
   token check with :func:`bind_request_caller`) gets that login's kind, or
   ``service_agent`` when an agent acted for the login (``actor_sub``).
 
-Any other row keeps ``NULL``. With the switch off, every row keeps
-``NULL`` and no row gets the block.
+Any other row keeps ``NULL``.
+
+The row of an audit query gets no ``caller`` block; its ``caller_kind`` is
+still written. An audit query is a read of MEHO's own records of past
+calls: the audit log, the policy shadow results, the retrieval usage and
+picks, the reflex counts, and the topology timeline, history and diff.
+Its row keeps only aggregate keys. The writer of each row says whether
+it is one, and nothing else decides it:
+
+* every ``AuditLog(...)`` passes ``audit_query=`` (not stored);
+* :func:`apply_caller_block` takes ``audit_query``;
+* a REST route binds :data:`AUDIT_QUERY_BIND_KEY` next to its
+  ``audit_op_id``, and the request row reads it with :func:`bound_audit_query`;
+* an MCP tool says it in its registration (``ToolDefinition.audit_query``).
 """
 
 from __future__ import annotations
@@ -43,6 +54,7 @@ import uuid
 from contextvars import ContextVar
 from typing import Any, Final, NamedTuple
 
+import structlog
 from sqlalchemy import event, select
 
 from meho_backplane.auth.caller_kind import caller_kind
@@ -51,16 +63,17 @@ from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.operator import CallerKind, Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
-from meho_backplane.policy.switches import custom_policy_on, custom_policy_on_in_environment
-from meho_backplane.settings import get_settings
 
 __all__ = [
+    "AUDIT_QUERY_BIND_KEY",
     "CALLER_KIND_KEY",
     "CALLER_PAYLOAD_KEY",
     "MCP_SESSION_OPEN_PATH",
+    "STARTER_KIND_KEY",
     "apply_caller_block",
     "bind_mcp_tool_name",
     "bind_request_caller",
+    "bound_audit_query",
     "caller_columns",
     "caller_record_on",
     "is_system_name",
@@ -74,6 +87,16 @@ CALLER_PAYLOAD_KEY: Final[str] = "caller"
 
 #: The key of the requester's kind in ``approval_request.proposed_effect``.
 CALLER_KIND_KEY: Final[str] = "caller_kind"
+
+#: The key of the kind of session (``person`` or ``personal_agent``) of the
+#: person who started a hosted agent run, in ``approval_request.proposed_effect``.
+#: The request of such a run keeps ``service_agent`` under :data:`CALLER_KIND_KEY`.
+STARTER_KIND_KEY: Final[str] = "starter_caller_kind"
+
+#: The key a REST route binds (``structlog`` context) to say
+#: whether its request row is the row of an audit query. No ``audit_``
+#: prefix, so it never lands in the payload.
+AUDIT_QUERY_BIND_KEY: Final[str] = "row_is_audit_query"
 
 #: The path of the ``mcp.session_open`` row, which keeps the MCP client name.
 MCP_SESSION_OPEN_PATH: Final[str] = "/mcp/initialize"
@@ -99,8 +122,8 @@ _mcp_tool_name: ContextVar[str | None] = ContextVar("audit_mcp_tool_name", defau
 
 
 def caller_record_on() -> bool:
-    """True when ``CUSTOM_POLICY`` is on."""
-    return custom_policy_on(get_settings())
+    """Always true: every audit row names the kind of its caller (release 0.50)."""
+    return True
 
 
 def is_system_name(sub: object) -> bool:
@@ -109,14 +132,14 @@ def is_system_name(sub: object) -> bool:
 
 
 def caller_columns(operator: Operator) -> dict[str, Any]:
-    """``{"caller_kind": <kind>}`` for a row of *operator*, or ``{}`` with the switch off."""
+    """``{"caller_kind": <kind>}`` for a row of *operator*."""
     if not caller_record_on():
         return {}
     return {"caller_kind": caller_kind(operator, resolve_actor_sub())}
 
 
 def system_columns() -> dict[str, Any]:
-    """``{"caller_kind": "system"}`` for a row of MEHO's own code; ``{}`` with the switch off.
+    """``{"caller_kind": "system"}`` for a row of MEHO's own code.
 
     For a writer whose row names none of MEHO's own ``system`` names (the
     event intake's ``__ingest__``).
@@ -128,15 +151,25 @@ def _block(azp: str | None) -> dict[str, Any]:
     return {"azp": azp, "tool": _mcp_tool_name.get()}
 
 
-def apply_caller_block(payload: dict[str, Any], operator: Operator) -> None:
+def bound_audit_query() -> bool:
+    """True when the route of this request said its row is an audit query.
+
+    Only the value ``True`` counts. A request that bound nothing, or
+    anything else, says its row is not one.
+    """
+    return structlog.contextvars.get_contextvars().get(AUDIT_QUERY_BIND_KEY) is True
+
+
+def apply_caller_block(payload: dict[str, Any], operator: Operator, *, audit_query: bool) -> None:
     """Put the ``caller`` block into *payload* for a ``personal_agent`` row.
 
     The block comes from the checked login, so it replaces any ``caller``
-    key that came another way. Nothing happens with the switch off.
+    key that came another way. The row of an audit query (*audit_query*,
+    said by the writer) gets none.
     """
     if not caller_record_on():
         return
-    if caller_kind(operator, resolve_actor_sub()) == "personal_agent":
+    if not audit_query and caller_kind(operator, resolve_actor_sub()) == "personal_agent":
         payload[CALLER_PAYLOAD_KEY] = _block(operator.azp)
     else:
         payload.pop(CALLER_PAYLOAD_KEY, None)
@@ -200,16 +233,12 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
     """Give a row the kind of its caller when its writer left it out.
 
     A ``personal_agent`` row also gets the ``caller`` block when its
-    payload has none. The payload is copied, not changed in place: the
-    writer may still hold it. SQLAlchemy passes ``kwargs`` so that the
+    payload has none and its writer did not say ``audit_query=True``.
+    The payload is copied, not changed in place: the writer may still hold
+    it. SQLAlchemy passes ``kwargs`` so that the
     listener may change it before ``__init__`` runs.
-
-    The switch is read from the environment first, so a row can be built
-    in a process with no MEHO settings: the row then keeps no kind.
     """
-    if kwargs.get("caller_kind") is not None or not custom_policy_on_in_environment():
-        return
-    if not caller_record_on():
+    if kwargs.get("caller_kind") is not None:
         return
     kind = _kind_of_new_row(kwargs)
     if kind is None:
@@ -218,6 +247,8 @@ def _fill_caller_kind(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) -> 
     bound = _request_caller.get()
     payload = kwargs.get("payload")
     if kind != "personal_agent" or bound is None or not isinstance(payload, dict):
+        return
+    if kwargs.get("audit_query") is True:
         return
     if CALLER_PAYLOAD_KEY not in payload:
         kwargs["payload"] = {**payload, CALLER_PAYLOAD_KEY: _block(bound.azp)}

@@ -110,7 +110,9 @@ makes two files and a checksum list for a release:
 - `meho-appliance-X.Y.Z-os-packages.tar`: the OS updates for an update of
   the appliance, a signed flat apt repository. `deploy/appliance/os-packages.sh`
   makes it. `install.sh --os-packages` checks its signature with the key
-  file `/etc/apt/keyrings/meho-os-packages.gpg`.
+  file `/etc/apt/keyrings/meho-os-packages.gpg`. The file also brings that
+  key file as the package `meho-os-packages-keyring` ("The public key in
+  the OVA").
 - `SHA256SUMS` lists both files. `SHA256SUMS.cosign.bundle` is its cosign
   signature, keyless, as for `SHA256SUMS-linux`. The signature names
   `appliance-build.yml` and the ref the workflow ran on.
@@ -122,7 +124,7 @@ The files go to Google Cloud Storage, one folder per release:
 publish run. The backup acts only when the release owner is away. This
 public repository names no people: the team keeps the two names outside
 the repository, and both are required reviewers of the
-environment `release` (below).
+environments `release` and `release-upload` (below).
 
 **When and how to start the publish run.** After the tag is pushed and
 `linux-download.yml` has put the form-2 download on the GitHub release,
@@ -132,25 +134,58 @@ the release owner starts `appliance-build.yml` by hand:
 - input `tag`: `vX.Y.Z`;
 - input `publish`: on.
 
-The workflow has three jobs:
+The workflow has four jobs:
 
 1. `build` runs on the lab's runner with read rights only. It builds the
    OVA and keeps it, its checksum and the OS update packages as workflow
    artifacts.
-2. `release-test` is the release test of the appliance, a release gate
-   (see "The appliance release test" below). It imports this OVA on the
-   lab cluster and checks it. When it fails, `publish` does not run, and
-   the release does not ship.
-3. `publish` runs on a GitHub-hosted runner. It checks the OVA checksum,
+2. `sign` runs on a GitHub-hosted runner. It checks the OVA checksum,
    makes and signs the OS-package file, writes `SHA256SUMS`, signs it with
-   cosign and checks the signature, signs in to Google Cloud and uploads
-   the files. Only this job may get a GitHub sign-in token.
+   cosign and checks the signature.
+3. `release-test` is the release test of the appliance, a release gate
+   (see "The appliance release test" below). It imports this OVA on the
+   lab cluster and checks it, and updates an appliance of the previous
+   release with the signed OS-package file. When it fails, `upload` does
+   not run, and the release does not ship.
+4. `upload` runs on a GitHub-hosted runner. It checks the signature and
+   the checksums again, signs in to Google Cloud and uploads the files.
+   Just before the upload, it adds the file
+   `meho-appliance-<version>-published.txt` to the GitHub release. That
+   file marks it as an appliance release for the update test of the next
+   release: the bucket answers 403 both for a missing file and for one it
+   refuses to show, so the bucket alone cannot say which releases are
+   there. A second run of `upload` keeps the marker. Until the files are
+   in the bucket, the next release's update test fails, so no release
+   ships without testing the update from this one. When the upload fails
+   after the marker:
+   - If the log says an earlier upload stopped half way, the release
+     owner deletes the files of that release's folder in the bucket
+     (`<version>/`) by hand first. The upload never replaces a file, so
+     it stops until the folder is empty again.
+   - Then run the `upload` job again.
+   - Never delete the marker on the GitHub release: without it, the next
+     release would skip its update test.
 
-A release run is a run with `publish` on that started from the tag. Only a
-release run uses the GitHub environment `release`, so the job waits until
-the release owner approves it. Any other run (for example from a branch)
-signs `SHA256SUMS` with cosign and checks it, but never reads the signing
-key and never uploads.
+Only `sign` and `upload` may get a GitHub sign-in token.
+
+A release run is a run with `publish` on that started from the tag. In a
+release run, `sign` uses the GitHub environment `release` and `upload`
+uses the environment `release-upload`. So the run waits twice for the
+release owner's approval: first "sign this build" (before the test, so
+the test can use the signed OS-package file), then "publish after green
+tests". Any other run (for example from a branch) signs `SHA256SUMS` with
+cosign and checks it, but never reads the signing key, never runs the
+update part of the test and never uploads.
+
+Before the release owner approves the upload job, they:
+
+1. start the appliance test on VCF 9 in our internal lab by hand, with the
+   OVA of this run, following the internal steps, and wait until it passes;
+2. check that the job `release-test` of this run (the vSphere 8 test) ran
+   and is green. If it did not run, for example because its test place is
+   not there, they start it by hand (`release-test-appliance.yml` with the
+   build run id, see "The appliance release test" below) or do the same
+   steps by hand.
 
 **The appliance release test.** The job `fresh-install` of
 `.github/workflows/release-test-appliance.yml` runs on the lab's runner.
@@ -165,26 +200,64 @@ start, and checks:
 - `meho-host check` has no red line, and the firewall and CIS profile
   lines are ok;
 - from the runner, only ports 80 and 443 answer, and 22 only from the
-  admin network; SSH refuses a password.
+  admin network; SSH refuses a password;
+- the CIS scan of the first appliance, with the OpenSCAP content and the
+  tailoring of the build.
 
-It deletes both test VMs at the end when the test passed or was stopped.
+**The update part.** In a release run, the test also takes the newest
+appliance release below this one: the newest GitHub release with the
+marker file of `upload`. It downloads it from the release bucket; when the
+bucket does not give its files, the test fails. It checks its
+signature and checksum, imports it as a third appliance and makes its
+first login. Then it updates it in place the way the guide says: it
+copies this release's form-2 download and OS-package file to it and runs
+`sudo ./install.sh --os-packages <file> --confirm-backup`. When the new
+packages ask for a restart, it restarts the appliance and waits until
+`meho-host check` has no red line. After the update it checks:
+
+- the appliance runs this release: the MEHO version of the install record
+  and the version of the package `meho-os-packages-keyring`;
+- every Secret of the `meho` namespace has the same data as before (only
+  a hash of the data leaves the appliance). Helm's release records (type
+  `helm.sh/release.v1`) are left out: Helm writes a new one at every
+  update;
+- `meho-host check` has no red line, and the firewall and CIS profile
+  lines are ok;
+- no CIS rule that passes on the fresh appliance fails on the updated one.
+  Both scans use this release's CIS files: the update does not replace
+  the files on the appliance, so the test copies them from the fresh one;
+- the port scan, and the first login to MEHO.
+
+A run without a signed OS-package file (any run that is not a release
+run) skips the update part and says so in the log. So does the first
+appliance release, which has no earlier release in the bucket.
+
+It deletes every test VM at the end when the test passed or was stopped.
 After a failure they stay, so someone can read the console in vCenter;
 the job log names them, and someone deletes them by hand. While they are
 there, the next test run stops at its start (they hold the test
 addresses), and so does the next `appliance-build` run. When the whole
-job runs out of time, GitHub stops it, and the VMs are deleted. The update
-from the previous release (with the OS-package file) is not part of it
-yet. Run it by hand on the OVA of an `appliance-build` run, within the
-3 days its artifacts are kept:
+job runs out of time, GitHub stops it, and the VMs are deleted. Run the
+test by hand on the OVA of an `appliance-build` run, within the 3 days
+its artifacts are kept. The update part runs only when that run was a
+release run:
 
 ```bash
 gh workflow run release-test-appliance.yml --repo evoila/meho -f build_run_id=<run-id>
 ```
 
-It needs three more repository secrets than the build:
+It needs five more repository secrets than the build:
 
-- `MEHO_TEST_ADDRESS_A` and `MEHO_TEST_ADDRESS_B`: two free addresses with
-  prefix (for example `10.0.0.21/24`) in the network of the build VM;
+- `MEHO_TEST_ADDRESS_A`, `MEHO_TEST_ADDRESS_B` and `MEHO_TEST_ADDRESS_C`:
+  three free addresses with prefix (for example `10.0.0.21/24`) in the
+  network of the build VM. Only the update part uses the third; a release
+  run that updates stops without it;
+- `MEHO_TEST_HOSTNAME_C`: a host name for the third address, with an A
+  record for that address in the lab DNS (the DNS servers of the build
+  VM). The name must not hold an IPv4 address: the log hides addresses,
+  which would show the rest of the name. An update checks the host name through DNS, as the appliance guide
+  asks. Only the update part uses it; a release run that updates stops
+  without it;
 - `MEHO_TEST_ADMIN_NETWORK`: the address range (for example `10.0.0.0/24`)
   that the runners' SSH comes from, as the test VMs see it. When the
   runners reach the lab through address translation, this is the
@@ -193,8 +266,11 @@ It needs three more repository secrets than the build:
   VM is deleted after a good build): it shows the address the build job
   logged in from. The range must hold every address the runners can get.
 
-Without them the test, and so every `appliance-build` run, stops at its
-first step.
+Without `MEHO_TEST_ADDRESS_A`, `MEHO_TEST_ADDRESS_B` or
+`MEHO_TEST_ADMIN_NETWORK`, the test, and so every `appliance-build` run,
+stops at its first step. `MEHO_TEST_ADDRESS_C` and `MEHO_TEST_HOSTNAME_C`
+are needed only when a release run has a release to update from. The test also reads the repository variable
+`MEHO_RELEASE_BUCKET` to find the previous release.
 
 **The environment `release`.** Set it up once in the repository settings:
 
@@ -203,22 +279,64 @@ first step.
 - the secret `MEHO_OS_PACKAGES_SIGNING_KEY`: the signing key, an armored
   secret key without a passphrase. It is an environment secret, not a
   repository secret, so no other run can read it.
+
+**The environment `release-upload`.** Set it up once, the same way:
+
+- deployment rule: tags `v*` only;
+- required reviewer: the release owner (and the backup person);
 - the secrets `MEHO_RELEASE_GCP_WIF_PROVIDER` and
   `MEHO_RELEASE_GCP_SERVICE_ACCOUNT` for the Google Cloud sign-in (see
-  below).
+  below), and nothing else.
 
-Both the tag rule and the required reviewers are needed. The workflow
-cannot set or enforce them; only the repository settings can.
+Both the tag rule and the required reviewers are needed on both
+environments. The workflow cannot set or enforce them; only the
+repository settings can.
 
 - Without the tag rule, a run from a branch can use the environment and
-  read the signing key.
+  read its secrets.
 - Without a required reviewer, anyone with write access can start a
   release run from an existing tag.
 
-So the first step of a release run, "Check the settings of the
-environment release", reads the environment through the GitHub API. It
-stops the run, before the key is read, when the environment has no
+So each job that uses one of them first runs
+`deploy/appliance/check-environment.sh` for its environment ("Check the
+settings of the environment release" and "... release-upload"). It
+reads the environment through the GitHub API and stops the run, before
+any secret of the environment is used, when the environment has no
 required reviewer, or when its deployment rule is not "tags `v*` only".
+
+**The OS update packages.** The artifact `meho-appliance-os-debs` holds
+every OS package that is installed in the OVA: one `.deb` file for each,
+in the installed version. A release run makes the OS-package file from
+these files.
+
+- Why every installed package, and not only the updates of the build day:
+  an older appliance installs OS packages only from the OS-package file,
+  never from the Ubuntu archive. So the file must bring every package
+  that an older appliance may have in an older version.
+- The build VM downloads them from the Ubuntu archive with
+  `apt-get download` (`deploy/appliance/cis/os-debs.sh`), so apt checks
+  each file. This runs inside the hardening, right before the firewall of
+  the appliance blocks the way to the archive. Only root writes the
+  folder of the download, and only root can change a folder of the path
+  to it.
+- `build.sh` copies them to the runner, compares the checksums with the
+  build VM, moves them into the folder of its option `--os-debs`, and
+  then deletes them on the build VM. The workflow keeps the `.deb` files
+  of that folder as the artifact. The build stops before its step 1 when
+  another user can change a folder of the path to that folder. So the
+  build job closes the home folder of the runner user for other users as
+  its first step, makes the folder new below it, and removes it at its
+  end.
+- They are not in the OVA. The clean of the build VM stops, before the
+  export, when the folder of the packages is still on the build VM.
+- A package is left out when the Ubuntu archive does not offer the
+  installed version: the package `meho-os-packages-keyring`
+  (`os-packages.sh` adds it itself), and an old kernel of the base image.
+  The build log names them in a `[note]` line.
+- A build without any package fails in the job `build`, with a `[FAIL]`
+  line of `build.sh`. The same holds when the copy fails or a checksum
+  differs. The build VM is hardened by then and no longer reaches the
+  Ubuntu archive, so the fix is a new build.
 
 **Signing the OS-package file.** A release run (`MEHO_RELEASE=1`) reads the
 key only from `MEHO_OS_PACKAGES_SIGNING_KEY`, never from a file. It stops
@@ -226,11 +344,121 @@ with a plain message when the secret is empty. It stops when the key's
 user id holds `TEST KEY`: the test key of the tests can never sign a
 release. It also stops when the key's fingerprint is not the repository
 variable `MEHO_OS_PACKAGES_KEY_FINGERPRINT` (40 hex digits), so no key
-other than the real one can sign.
+other than the real one can sign. Every run (a release or not) stops when
+`deploy/appliance/os-packages-key.asc` does not hold the public part of
+the signing key: the keyring package in the file must keep the key that
+signed it.
 
-**Google Cloud sign-in.** The publish job signs in with workload identity
+**The public key in the OVA.** `install.sh --os-packages` checks the
+OS-package file with evoila's public key in
+`/etc/apt/keyrings/meho-os-packages.gpg` on the appliance, and stops
+without it. The key comes from the file
+`deploy/appliance/os-packages-key.asc` in the repository: the armored
+public key, never the secret key. `deploy/appliance/os-packages-keyring.sh`
+turns it into the package `meho-os-packages-keyring`, which installs only
+that key file. Its version is the MEHO version (`0.50.0-rc.1` becomes
+`0.50.0~rc.1`, so a pre-release sorts before its release). The build
+installs the package into the OVA (step 3 of `build.sh`), and
+`os-packages.sh` puts it into every OS-package file.
+
+So an update with `--os-packages` brings the key too, and this is how a
+key change reaches an installed appliance: apt upgrades the installed
+keyring package from the file like any other package, after it checked
+the file with the key the appliance has. A new key reaches every appliance that takes the OS-package file of
+a release that has it, with no step by the admin. This is how Debian
+changes the key of its archive (`debian-archive-keyring`). The file holds
+one key, or two during a key change: apt accepts a signature of any key
+in it.
+
+The build checks the key file before it starts: one or two public keys,
+no secret part, and, when the variable `MEHO_OS_PACKAGES_KEY_FINGERPRINT`
+is set, that one of them has this fingerprint. A release run of
+`appliance-build.yml` also stops early in the `build` job when the file
+is missing, when the variable is not set, when a key's user id holds
+`TEST KEY`, or when a key has an expiry date: an appliance that has not
+taken an update for a long time still has the old keys, and after that
+date apt would refuse its OS updates. Any other run without the file
+builds an OVA without the key and says so in one `[note]` line; that OVA
+cannot take an OS update.
+
+**Who reviews a change of the key.** A pull request that changes the key
+file and its checks together is caught by no test. So the rules of `main`
+(the ruleset "protect main") ask for one approval by a member of the
+evoila team `release-cutters` when a pull request changes one of these
+files: `os-packages-key.asc`, `build.sh`, `os-packages.sh` and
+`os-packages-keyring.sh` in `deploy/appliance/`,
+`.github/workflows/appliance-build.yml`, and
+`deploy/linux-server/lib/update.sh`. GitHub does not count the approval of
+the person who opened the pull request, so another member of the team
+approves. The rule is a repository setting, not a file: a repository admin
+changes it under Settings → Rules → Rulesets.
+
+**Change the key.** A key change reaches only the appliances that take
+the OS-package files of the releases below, in this order. An appliance
+may skip MEHO versions in between, but it must take one OS-package file
+from release N to release M−1 before it takes release M. Write this into
+the release notes of release M.
+
+- *Planned change* (new owner, stronger key). The release owner makes the
+  new key K2 as in "Set up the signing key once", steps 1 and 2 not yet:
+  K1 still signs.
+  1. Release N: a pull request puts both public keys into
+     `os-packages-key.asc` (`gpg --armor --export <K1> <K2>`). K1 signs
+     the OS-package file, which brings a keyring with K1 and K2.
+  2. Release M (later than N): the release owner puts K2 into the secret
+     `MEHO_OS_PACKAGES_SIGNING_KEY` and its fingerprint into
+     `MEHO_OS_PACKAGES_KEY_FINGERPRINT`, and a pull request leaves only K2
+     in `os-packages-key.asc`. K2 signs, and the keyring holds K2 only.
+     After that, a file signed with K1 is refused.
+- *A key that is no longer secret.* The same two steps, as two releases
+  right one after the other, with a new key K2. Until an appliance takes
+  release M, it still accepts a file signed with K1, so tell the admins to
+  update at once and to check `SHA256SUMS` with cosign ("Check the signature")
+  before they use an OS-package file.
+- *Lost key* (the secret key is gone). No one can sign a file that the
+  installed appliances accept, so option A cannot help. The release owner
+  makes a new key K2 and follows the steps of "Set up the signing key
+  once" with it. New OVAs have K2. On each installed appliance, the admin
+  replaces the key by hand: take the public key from the
+  `meho-os-packages-keyring` package of the new OS-package file,
+  after `SHA256SUMS` passed the cosign check:
+
+  ```bash
+  tar -xf meho-appliance-X.Y.Z-os-packages.tar --wildcards './meho-os-packages-keyring_*.deb'
+  sudo dpkg -i ./meho-os-packages-keyring_*.deb
+  ```
+
+  The admin checks the fingerprint with
+  `gpg --show-keys /etc/apt/keyrings/meho-os-packages.gpg`, then runs the
+  update with `--os-packages` again. The release notes give these
+  commands and the fingerprint of K2.
+
+**Set up the signing key once.** The release owner makes the key in
+their own terminal and keeps the backup of the secret key in their own
+secret store. The release owner:
+
+1. makes the key: ed25519, sign only, no sub-key, no passphrase and no
+   expiry date. Without `never`, gpg gives the key a default expiry date:
+
+   ```bash
+   gpg --batch --pinentry-mode loopback --passphrase '' \
+     --quick-generate-key "evoila MEHO OS packages <address>" ed25519 sign never
+   ```
+
+2. puts the armored secret key (`gpg --armor --export-secret-keys`) into
+   the secret `MEHO_OS_PACKAGES_SIGNING_KEY` of the environment `release`;
+3. sets the repository variable `MEHO_OS_PACKAGES_KEY_FINGERPRINT` to its
+   fingerprint (40 hex digits);
+4. adds the armored public key (`gpg --armor --export <fingerprint>`) as
+   `deploy/appliance/os-packages-key.asc` with a pull request (the first
+   key came with evoila/meho#7971). The first release whose tag has this
+   file is the first OVA that can take an OS update. For a new key later,
+   see "Change the key".
+
+**Google Cloud sign-in.** The upload job signs in with workload identity
 federation (`google-github-actions/auth`): GitHub's sign-in token, no
-stored key file. Two secrets of the environment `release` name them:
+stored key file. Two secrets of the environment `release-upload` name
+them:
 `MEHO_RELEASE_GCP_WIF_PROVIDER` (the workload identity provider) and
 `MEHO_RELEASE_GCP_SERVICE_ACCOUNT` (the service account). They are
 secrets, not variables: the job log is public and shows the inputs of
@@ -240,10 +468,10 @@ only create and read objects in the release bucket (for example the role
 only), nothing else.
 
 Set the condition of the workload identity provider to this repository
-and the environment `release`, for example:
+and the environment `release-upload`, for example:
 
 ```text
-assertion.repository == 'evoila/meho' && assertion.environment == 'release'
+assertion.repository == 'evoila/meho' && assertion.environment == 'release-upload'
 ```
 
 Without this condition, any workflow run of this repository could sign in
@@ -255,8 +483,27 @@ version. The bucket name is the repository variable `MEHO_RELEASE_BUCKET`.
 When it is empty, or the bucket does not exist, the step stops with a
 plain message. Any other `gcloud` error stops it too. The step never
 creates a bucket, never changes who can read it and never overwrites a
-file. A second run of the same release with the same content does nothing.
-A second run with other content stops.
+file. A second run of the same release with the same content does nothing
+when every file is in the folder. It stops when one of them is missing.
+A second run with other content stops. It also stops when `SHA256SUMS`
+does not list a file it would upload, lists a file it would not upload, or
+has a line that is not `<checksum>  <file>`. So the published `SHA256SUMS`
+names only files of its folder.
+
+**The enterprise OVA.** Each release also has a second appliance,
+`meho-appliance-enterprise-X.Y.Z.ova`, with evoila's signed connector
+packages inside. It is not built here: the logs and files of a public
+repository can be read by anyone. A private repository checks out this
+repository at the release tag and runs the same scripts. The download
+build takes evoila's connector image, checked with its public key
+(`MEHO_OVERLAY_PUBLIC_KEY`). The upload uses
+`upload-release.sh X.Y.Z <dir> enterprise` and goes to a private bucket:
+the enterprise OVA, the Linux server download it was built from
+(`meho-linux-X.Y.Z-amd64.tar`, with evoila's connector image), their own
+`SHA256SUMS` and that file's signature. The OS-package file is the same
+for both OVAs and stays in the public bucket.
+The open-source OVA shows `Connectors: none` on its console; the
+enterprise OVA lists its connector packages.
 
 **Check the signature** of a published release:
 
@@ -269,11 +516,35 @@ cosign verify-blob \
 sha256sum -c SHA256SUMS
 ```
 
-**The release owner sets up** the signing key (made once, with a backup
-copy in the team password manager, never on a laptop) and its fingerprint
-variable, the environment `release`, the bucket and its public read
-access, and the workload identity provider and service account. No key,
-no bucket name and no account name is in the repository.
+**An urgent OS fix between MEHO releases** is a patch release
+(`x.y.Z+1`). It may change nothing in MEHO itself; the new OVA and
+OS-package file are the whole point:
+
+- Every appliance build installs the newest Ubuntu updates, so a new
+  build carries the fix. No code or build file has to change for it.
+- Never build the published release again: the upload refuses to
+  overwrite a file. The fix always gets a new tag.
+- Cut it like every release, with the runbook below, from `main`. When
+  `main` already holds MEHO changes that are not released, they ship with
+  it. Then choose the bump from those changes, as "Versioning" says.
+- Roll the CHANGELOG as in step 2, so the release notes say why this
+  release exists. Name the fix, for example under `### Security`: "The
+  appliance OVA and OS-package file carry the Ubuntu updates of
+  YYYY-MM-DD (fixes CVE-YYYY-NNNNN)."
+- The release test runs as for any release. Installed appliances get the
+  fix through the update, so the update must be tested too. Until "The
+  appliance release test" above includes the update from the previous
+  release, the release owner runs that update by hand, as that paragraph
+  says, before approving the publish job.
+
+**The release owner sets up** the signing key (made once in the release
+owner's own terminal, with the backup of the secret key in the release
+owner's own secret store; see "Set up the signing key once") and its
+fingerprint variable, the environments `release` and `release-upload`,
+the bucket and its
+public read access, and the workload identity provider and service
+account. No secret key, no bucket name and no account name is in the
+repository; only the public key is (`deploy/appliance/os-packages-key.asc`).
 
 ## Versioning
 
@@ -291,7 +562,9 @@ do not hand-edit version files:
 
 Choose the bump from what's in `[Unreleased]`:
 
-- **patch** (`x.y.Z`) — fixes / docs only.
+- **patch** (`x.y.Z`) — fixes / docs only. Also a release that only
+  brings OS fixes to the appliance (see "An urgent OS fix between MEHO
+  releases" under "Appliance release files").
 - **minor** (`x.Y.0`) — new features, new connectors, additive API.
 - **major** (`X.0.0`) — breaking-change-heavy (pre-1.0 we still ship
   breaking changes in minors with a migration recipe; see the CHANGELOG
@@ -369,11 +642,16 @@ How users get the new version is in the
   ledger, and at a GA tag no row may still be undecided:
 
   ```bash
-  grep -cE "^### Security" CHANGELOG.md                                              # headings
-  grep -cE '^\| [0-9]+ \|' docs/security/advisory-ledger.md                          # ledger rows — must be equal
-  grep -cE '^\| [0-9]+ \|.*Owed — decision pending' docs/security/advisory-ledger.md # must be 0 at a GA tag
-  gh api /repos/evoila/meho/security-advisories --jq 'length'                        # published GHSAs — record in the ledger snapshot
+  python3 scripts/release/check_advisory_ledger.py --tag vX.Y.Z   # headings == rows; at a GA tag, zero Owed rows
+  gh api /repos/evoila/meho/security-advisories --jq 'length'     # published GHSAs — record in the ledger snapshot
   ```
+
+  The script fails when a `### Security` heading has no ledger row, when
+  a row is malformed, or when a GA tag (v1.0.0 and later, no `-rc`) still
+  has an "Owed — decision pending" row. CI runs it on every pull request
+  that changes the CHANGELOG or the ledger (`advisory-ledger-check.yml`),
+  and on every `v*` tag push, where `image.yml` runs it before the build,
+  so a GA tag with an Owed row publishes no image.
 
   A heading without a row means a security fix shipped with no
   disclosure decision: add the row (class + disposition) in the
@@ -749,7 +1027,7 @@ that token as a bearer (see the verify command below):
     "agent_runtime":  {"configured": false, "missing_env": ["KEYCLOAK_ADMIN_URL", "..."], "docs": "..."},
     "ui_surface":     {"configured": false, "missing_env": ["UI_KEYCLOAK_CLIENT_ID", "..."], "docs": "..."},
     "audit_replay":   {"configured": true,  "capture_mode": "enforced", "missing_env": []},
-    "approval_queue": {"configured": false, "depends_on": "agent_runtime", "effective_posture": "four_eyes_enforced"},
+    "approval_queue": {"configured": false, "depends_on": "agent_runtime", "yolo_mode": "off"},
     "approval_custody": {"configured": false, "custody": "missing", "missing_env": ["APPROVAL_HANDOFF_ENCRYPTION_KEY"], "docs": "docs/codebase/approvals.md"},
     "vault_tenant_scope": {"configured": true, "missing_env": [], "docs": "docs/codebase/connectors-vault-tenant-scope.md"}
   }
@@ -795,11 +1073,8 @@ Walk the gates in the order an operator hits them:
   **agent runtime** above is configured. The `/ready` block exposes
   `approval_queue.depends_on: "agent_runtime"` so operators know
   there is no second admin client to provision. The block also
-  surfaces `effective_posture` (#2087): `"four_eyes_enforced"` on the
-  default fail-closed posture, `"single_operator_break_glass"` when
-  the deploy set the emergency `APPROVAL_ALLOW_SELF_APPROVAL=true`
-  escape (see `docs/codebase/approvals.md` — the endorsed
-  single-operator answer is the MEHO-Admins group, not the flag).
+  shows `yolo_mode`: `"on"` only on a test install
+  (see `docs/codebase/test-mode.md`).
 
 - [ ] **Approval custody** (required wherever a credential-write
   operation may wait for approval). Set

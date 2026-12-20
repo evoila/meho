@@ -59,6 +59,7 @@ from meho_backplane.operations.composite import enforce_subop_policy, run_govern
 from meho_backplane.settings import get_settings
 
 from . import _composite_wait_audit_helpers as h
+from ._block_order import _block_written_after_the_end_step
 from ._people_behind_helpers import give_agent_a_known_person
 
 pytestmark = pytest.mark.asyncio
@@ -362,6 +363,9 @@ async def _register(session: AsyncSession, embedding: AsyncMock, op_id: str, han
         safety_level="safe",
         embedding_service=embedding,
     )
+    # The direct step's stored row, as an install has one: without it the
+    # step gate counts the step at least ``dangerous`` (#7998).
+    await h.store_step_rows(h.STEP_CONNECTOR_ID, (_DIRECT_STEP,), level="safe")
     await h.register_composite(session, op_id, handler, module=_MODULE)
 
 
@@ -489,7 +493,7 @@ async def test_approved_run_refused_after_a_wait_says_if_a_step_was_sent(
     assert first.status == "awaiting_approval", first
     request = await h.approve(UUID(first.extras["approval_request_id"]), sub="op-approver")
     if case == "blocked":
-        await _block_requester(h.operator())
+        await _block_written_after_the_end_step(_admin(), h.operator().sub)
     else:
         await _unreadable(monkeypatch)(h.operator())
 
@@ -555,8 +559,8 @@ def _break_list_after_the_asker_check(monkeypatch: pytest.MonkeyPatch) -> None:
     """The run claim comes after the check of the person who asked; the list breaks there."""
     claim = approval_queue.claim_resume
 
-    async def _claim_then_break(request_id: UUID) -> bool:
-        claimed = await claim(request_id)
+    async def _claim_then_break(request_id: UUID, **kwargs: Any) -> bool:
+        claimed = await claim(request_id, **kwargs)
         await _unreadable(monkeypatch)(h.operator())
         return claimed
 

@@ -844,6 +844,9 @@ class ToolDefinition(BaseModel):
     outputSchema: dict[str, Any] | None = None  # noqa: N815
     required_role: TenantRole = TenantRole.OPERATOR
     op_class: str = "read"
+    #: The tool reads MEHO's own records of past calls: its row is the row
+    #: of an audit query and gets no ``caller`` block (#8031). Internal.
+    audit_query: bool = False
     required_capability: str | None = None
     required_addon_family: str | None = None
     visible_for_settings: Callable[[], bool] | None = None
@@ -1227,7 +1230,7 @@ def tool_role_gate_met(operator: Operator, defn: ToolDefinition) -> bool:
     The role must meet ``required_role``. A tool with
     ``approver_may_call`` also admits a human who can decide approvals.
     """
-    if role_at_least(operator.tenant_role, defn.required_role):
+    if role_at_least(operator.effective_tenant_role, defn.required_role):
         return True
     return defn.approver_may_call and operator.approver and is_human_principal(operator)
 
@@ -1252,7 +1255,7 @@ def tool_role_refusal(name: str, defn: ToolDefinition, operator: Operator) -> st
     from meho_backplane.operations.role_floors import READER_CHANGE_CODE, reader_change_refusal
 
     sentence = reader_change_refusal(
-        operator.tenant_role,
+        operator.effective_tenant_role,
         is_change=defn.required_role is TenantRole.OPERATOR
         and defn.op_class not in _READ_TOOL_CLASSES,
     )
@@ -1283,7 +1286,7 @@ def all_resource_templates_for(
     return [
         defn
         for defn, _ in _RESOURCES.values()
-        if role_at_least(operator.tenant_role, defn.required_role)
+        if role_at_least(operator.effective_tenant_role, defn.required_role)
         and capability_satisfied(operator, defn.required_capability)
     ]
 
@@ -1307,7 +1310,7 @@ def all_listed_resources_for(operator: Operator) -> list[dict[str, Any]]:
         if provider is None:
             continue
         if not (
-            role_at_least(operator.tenant_role, defn.required_role)
+            role_at_least(operator.effective_tenant_role, defn.required_role)
             and capability_satisfied(operator, defn.required_capability)
         ):
             continue

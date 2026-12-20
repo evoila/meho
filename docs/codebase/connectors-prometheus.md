@@ -28,6 +28,9 @@ under a `/prometheus` path prefix), not in the op catalog.
   `PrometheusOp` descriptors registered at lifespan startup.
 - `PrometheusReadOnlyError` — raised by the read-only gate before any
   upstream call.
+- `PrometheusAnswerError` (`connectors/prometheus/answer.py`) — raised when
+  a 200 answer is not a Prometheus success envelope. See
+  [Bad answers fail closed](#bad-answers-fail-closed).
 - `PrometheusSecretLoader` — injectable KV-v2 secret loader (defaults to
   `load_vault_secret_data`), the seam tests use to exercise Bearer/Basic
   selection without a live Vault.
@@ -44,12 +47,54 @@ Every dispatched request flows through `_api_get`, which calls
    (TSDB-delete, clean-tombstones, snapshot) is POST-only, so the GET
    gate already neutralises it; the path is blocklisted too so "admin is
    unreachable" holds by construction.
-4. **traversal guard** — a `..` segment is rejected so a crafted path
-   cannot climb out of the prefix.
+4. **traversal guard** — a `.` or `..` segment is rejected so a crafted
+   path cannot climb out of the prefix. The check decodes the path until
+   it stops changing (`connectors/_shared/path_segments.py`), so
+   `%2e%2e`, `%252e%252e`, `..%5c` and `..;` are rejected too; Prometheus
+   decodes the path before it cleans it. A decoded `?` or `#` ends a
+   segment, and a literal `#` is refused (the client drops a fragment, so
+   `/api/v1/..#x` would reach the server as `/api/v1/..`). The admin
+   blocklist checks the path as the server routes it (decoded, `//` and
+   `;` parameters dropped), so `%61dmin`, `//admin`, `%2fadmin`,
+   `%5cadmin`, `admin;x` and the bare `/api/v1/admin` are blocked like
+   `admin/`.
 
 The gate runs on the API-relative `logical_path` (the op's declared
 path), *before* the per-target mount prefix is applied — so the allowlist
 is checked against the caller's intent, not the wire path.
+
+## Bad answers fail closed
+
+Every `/api/v1` answer is wrapped in `{"status": "success", "data": ...}`
+on Prometheus, Thanos Query and Mimir. `_api_get` checks each 200 answer
+with `success_envelope` (`connectors/prometheus/answer.py`). An empty body,
+a body that is not JSON, a JSON value that is not an object, or another
+`status` raises `PrometheusAnswerError`, so the call ends with a
+`connector_error` and no op turns the answer into an empty list or a zero.
+
+- The error text is fixed. It never holds the answer body, the path or
+  the query.
+- `fingerprint` and `probe` treat such a buildinfo answer as not
+  reachable. A bad answer on a best-effort count (targets, alerts, rules)
+  leaves that count `None`.
+- `prometheus.targets` also needs a `data.activeTargets` list. Without one
+  it raises, so a broken answer never reads as zero targets down. Only a
+  `state=dropped` read may leave that list out.
+- The other typed reads check the shape of `data` too, and raise
+  `PrometheusAnswerError` when it is wrong. `query` and `query_range` need
+  a known `resultType`: `vector` and `matrix` with a `result` list of
+  objects, `scalar` and `string` with one `[time, value]` pair. `series`
+  needs a list of objects and `labels` a list of names. `rules` needs
+  `data.groups` and `alerts` needs `data.alerts`, each a list of objects
+  or `null` (Thanos sends `null` when there are none). An empty list is a
+  real "none".
+- Every read sends `partial_response=false`, unless a `prometheus.get`
+  caller set it in `query`. Thanos Query then answers an error when a
+  store is down, not a `success` that holds only part of the data.
+  Prometheus and Mimir ignore the parameter.
+- A failed `probe` gives the error class and the failure reason as its
+  `reason` (for example `HTTPStatusError: access_denied`), never the error
+  text, which can hold the URL or the server's answer.
 
 ## Ops
 
@@ -156,7 +201,8 @@ Limits:
 - `target_health` is left out when there are no active targets (for
   example `state=dropped`). An empty list would be picked as the
   collection and stop a large `droppedTargets` body from being kept
-  whole as a document record. `target_health_totals` is always present.
+  whole as a document record. `target_health_totals` is present on every
+  answer the op returns.
 - When the body is reduced on `target_health`, the raw `data` object is
   not part of the stored rows. Call with `state=dropped` to read dropped
   targets; that body has no `target_health` and is kept whole as a

@@ -193,7 +193,8 @@ once.
 `extras["auth_mode"]` carries the Harbor auth mode. `probe()` reads
 `GET /api/v2.0/health` and maps each `component.status` to a single `ok`
 boolean (all `"healthy"` → `ok=True`; otherwise `reason` lists the unhealthy
-components). Unlike the SDDC Manager / NSX precedents that delegate `probe()`
+components). A failed health call gives a `reason` with only the error class
+and, for an HTTP error answer, its status code; never the error text. Unlike the SDDC Manager / NSX precedents that delegate `probe()`
 to `fingerprint()`, Harbor's health endpoint is the purpose-built reachability
 surface covering subsystem state `systeminfo` does not expose. `harbor.about`
 and `harbor.health` expose these same two reads as operator-callable typed ops.
@@ -219,9 +220,9 @@ appears in the SSE stream, and the audit row's raw copy has the `secret`
 value replaced. It registers `safety_level="dangerous"`, tagged
 `write`/`credential-mint`, with `requires_approval=True`: minting a robot
 credential gives out new access, so a human `tenant_admin` dispatch waits at
-`awaiting_approval` until a second person approves it. `op_classes.py` also
-marks it with `declare_per_call_approval`: a person approves each call, and
-no standing grant or run approval covers it.
+`awaiting_approval` until a person approves it. `op_classes.py` also
+marks it with `declare_per_call_approval`; since release 0.50 that mark no
+longer decides. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
 
 **`vault_target` (required).** Harbor shows the robot secret only once,
 and the answer of an operation that makes a credential never holds the
@@ -312,7 +313,12 @@ dispatched operator threads in and is forwarded to `auth_headers` →
    lookup means paging that handle with `result_query(handle_id, offset,
    limit)` and scanning the rows client-side (no server-side filtering). A
    never-scanned artifact returns
-   Harbor 404 → `httpx.HTTPStatusError` → `connector_error`.
+   Harbor 404 → `httpx.HTTPStatusError` → `connector_error`. An answer with
+   no report (Harbor sends `{}` for an artifact it has not scanned), a
+   report with no `vulnerabilities` key, or
+   findings that are not a list of objects, raises `ValueError`: it never
+   reads as an artifact with no findings. A `null` findings list is a clean
+   report.
 
 ### project_summary(operator, target, params)
 
@@ -352,8 +358,10 @@ suffix), `safety_level=safe`, no approval. `operator` threads the same way.
    projects first).
 2. Calls `_get_json(target, "/api/v2.0/quotas", operator=operator,
    params=query)` — idempotent GET with query params, no per-call header.
-3. Projects each native `Quota` to `{id, ref, hard, used}` and returns a
-   **bare list**. `ref` is the project reference (`{id, name, owner_name}`);
+3. Checks the answer is a list of objects (else `HarborAnswerError`, with a
+   fixed text), projects each native `Quota` to `{id, ref, hard, used}` and
+   returns `{quotas: [...], complete}`. `complete` is `false` when the page is
+   full: more quotas may be on the next page. `ref` is the project reference (`{id, name, owner_name}`);
    `hard`/`used` are `ResourceList` maps (`storage` in bytes). The dispatcher's
    JSONFlux reducer materialises the list into a result handle when the fleet
    crosses the ~50-row / 4 KB threshold (postulate 6); a "projects over N bytes
@@ -399,6 +407,14 @@ are the audited read core (`HARBOR_TYPED_OPS`, via
 `harbor.quota.list` rows (#2858) are **standalone typed reads** registered via
 `register_harbor_project_quota_operations` — all read-only like the core, but
 not one of the 9.
+
+The four core list reads (`project`, `repository`, `artifact`, `robot`) go
+through `answer.read_all_pages`. With no `page` in the call they read pages
+1, 2, … with `page_size` (default and largest 100) until a page holds fewer
+rows; Harbor's own first page holds only 10. More than 50 pages raise
+`HarborAnswerError` rather than return a cut list; narrow with `q` or ask for
+one `page`. With `page` in the call only that page is read. An answer that is
+not a list of objects raises with a fixed text that holds no answer text.
 
 | Op id | Group | Vendor path (Harbor 2.x) |
 |---|---|---|
@@ -450,12 +466,30 @@ only exposes secrets in the `POST` create response, and the read handler
 returns Harbor's list payload verbatim. The unit and acceptance tests assert
 this invariant explicitly.
 
+**Path values are checked before they are sent.** `encode_segment` runs
+each value through the shared `vendor_segment` check
+([connectors-shared-url-safety.md](connectors-shared-url-safety.md)) and
+raises `UnsafePathSegmentError` for an empty, `.` or `..` value, a `/`,
+`\`, `?`, `#` or `%`, a control character, a space or a non-ASCII
+character. Percent-encoding alone leaves dots as they are, and the HTTP
+client resolves a `..` part before it sends: a `project_name` of `..` would
+turn one project's repository list into `GET /api/v2.0/repositories`, the
+list across all projects. Only a `repository_name`
+(`encode_segment(..., nested=True)`) may hold `/`; the whole value is held
+to the same length limit, each part between the slashes is checked on its
+own, and the `/` is sent as `%2F`. `fill_path` also refuses an empty, `.`
+or `..` value, and one that holds `/`, `\`, `?`, `#`, `;`, a space or a
+control character. `harbor.artifact.copy` checks the target and the source
+parts before it reads Vault or sends anything, in both tag and digest mode,
+because the source parts also go into the copy's `from`. Tests:
+`backend/tests/test_connectors_harbor_path_values.py`.
+
 **Spec-reconcile lane (#2990).** Every request path the connector dispatches
 is declared once as a `_*_PATH` template constant in
 [`_paths.py`](../../backend/src/meho_backplane/connectors/harbor/_paths.py)
 (hoisted out of inline f-strings by #2990); each handler builds its concrete
 path via `fill_path` (or uses a placeholder-free constant directly), and the
-single `encode_segment` helper percent-encodes caller-controlled segments — so
+single `encode_segment` helper checks and percent-encodes caller-controlled segments — so
 these constants ARE the dispatched surface. The lane
 [`test_connectors_harbor_spec_reconcile.py`](../../backend/tests/test_connectors_harbor_spec_reconcile.py)
 (parse-only, in the required unit sweep; uniform skip when the shelf is
@@ -543,8 +577,9 @@ waits for approval. `operation call` takes `--params`
 - `tests/test_connectors_harbor_robot_delete.py` — the `destructive` +
   approval rules of `harbor.robot.delete` and its park-time blast radius.
 - `tests/integration/test_connectors_harbor_container.py` — env-gated real
-  Harbor `v2.11.0` stack E2E: `harbor.about` + `harbor.robot.list` reads and
-  the robot create/delete four-eyes flow, all `source_kind="typed"`.
+  Harbor `v2.11.0` stack E2E: `harbor.about` + `harbor.robot.list` reads, and
+  a robot create and a robot delete that each wait for approval and run
+  after it, all `source_kind="typed"`.
 
 ## Known issues
 

@@ -967,14 +967,14 @@ func TestWriteErrorTrailerNamesIDsOnlyForNotFound(t *testing.T) {
 }
 
 // TestWriteParkedHintShowsTheNote — a parked change of rights in MEHO's own
-// login realm, asked by the only admin of the tenant, carries
+// login realm, in a tenant with no platform admin, carries
 // extras.approval_note; the human line shows it. Without a note the hint is
 // unchanged.
 func TestWriteParkedHintShowsTheNote(t *testing.T) {
 	note := "A platform admin must approve this change. " +
 		"It is in MEHO's own login realm, in `master` or in the target's admin realm, or MEHO could not make sure that it is not. " +
-		"You can approve it yourself only if you are a platform admin and asked for it in the web console. " +
-		"MEHO found no other platform admin in this tenant."
+		"A platform admin who asked for it may approve it themselves. " +
+		"MEHO found no platform admin in this tenant."
 	var with, without bytes.Buffer
 	WriteParkedHint(&with, json.RawMessage(`{"approval_request_id":"ar-1","approval_note":"`+note+`"}`))
 	WriteParkedHint(&without, json.RawMessage(`{"approval_request_id":"ar-1"}`))
@@ -1003,5 +1003,41 @@ func TestWriteParkedHintForACallTheRequesterRuns(t *testing.T) {
 	if strings.Contains(got, ParkedHint) || strings.Contains(got, "approving it executes") ||
 		strings.Contains(got, "meho approvals result") {
 		t.Errorf("hint must not say that the approval runs it; got:\n%s", got)
+	}
+}
+
+// TestPrintGenericShowsServerControlCharactersAsEscapes — the generic
+// render shows ESC, C1 and bidi characters from the result as visible
+// escapes. JSON keeps C1 and bidi characters as they are, and a result
+// that is not JSON prints as it came, so both need the escape.
+func TestPrintGenericShowsServerControlCharactersAsEscapes(t *testing.T) {
+	c := New("vault-1.x")
+	for name, result := range map[string]string{
+		"json":     "{\"k\":\"v\u009b\u202e\"}",
+		"not json": "{bad \x1b[2K\u009b\u202e",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var buf bytes.Buffer
+			c.PrintGeneric(&buf, "vault.kv.read", &CallResult{
+				Status: "ok", Result: json.RawMessage(result),
+			})
+			out := buf.String()
+			if strings.ContainsAny(out, "\x1b\u009b\u202e") {
+				t.Errorf("output holds a raw ESC, C1 or bidi character:\n%q", out)
+			}
+			if !strings.Contains(out, `\x9b\u202e`) {
+				t.Errorf("output has no visible escapes:\n%q", out)
+			}
+		})
+	}
+}
+
+// TestPrintGenericShowsAStatusWithEscapesAsEscapes — a status from the
+// server is server text too.
+func TestPrintGenericShowsAStatusWithEscapesAsEscapes(t *testing.T) {
+	var buf bytes.Buffer
+	New("vault-1.x").PrintGeneric(&buf, "vault.kv.read", &CallResult{Status: "odd\x1b[2K"})
+	if strings.Contains(buf.String(), "\x1b") || !strings.Contains(buf.String(), `odd\x1b[2K`) {
+		t.Errorf("status line not escaped:\n%q", buf.String())
 	}
 }

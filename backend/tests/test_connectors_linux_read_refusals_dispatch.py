@@ -221,3 +221,61 @@ async def test_read_ops_hide_a_long_root_password_line_to_its_end(op_id: str) ->
     rows = await _audit_rows(op_id)
     assert len(rows) == 1
     assert "TAIL7Qx" not in json.dumps(rows[0].payload, default=str)
+
+
+#: The folders ``linux.file.read`` may read.
+_FILE_READ_FOLDERS = ["/etc", "/var/log", "/var/lib", "/run"]
+
+#: The folders ``linux.dir.list`` may list with no extra setting.
+_DIR_LIST_FOLDERS = [
+    *_FILE_READ_FOLDERS,
+    *["/srv", "/mnt", "/media", "/data", "/export", "/exports", "/opt"],
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("op_id", "folders"),
+    [("linux.file.read", _FILE_READ_FOLDERS), ("linux.dir.list", _DIR_LIST_FOLDERS)],
+)
+@pytest.mark.parametrize("path", ["/home/user-a/notes.txt", "/home", "/etc/../home/user-a"])
+async def test_read_outside_the_folders_is_a_refusal_that_names_them(
+    op_id: str, folders: list[str], path: str
+) -> None:
+    result, recorder = await _run(op_id, {"path": path})
+
+    assert result.status == "error", result
+    assert result.extras["error_code"] == "path_not_allowed"
+    assert result.extras["allowed_folders"] == folders
+    assert ", ".join(folders) in result.extras["exception_message"]
+    assert "user-a" not in result.extras["exception_message"]
+    assert result.error.startswith("path_not_allowed: ")
+    assert recorder.commands == []
+    rows = await _audit_rows(op_id)
+    assert len(rows) == 1
+    assert rows[0].status_code == 400
+    assert rows[0].payload["result_status"] == "error"
+    assert rows[0].payload["error"]["error_code"] == "path_not_allowed"
+
+
+@pytest.mark.asyncio
+async def test_dir_list_refusal_names_a_folder_from_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("LINUX_DIR_LIST_ROOTS", "/backup")
+    result, recorder = await _run("linux.dir.list", {"path": "/home"})
+
+    assert result.extras["error_code"] == "path_not_allowed"
+    assert result.extras["allowed_folders"] == [*_DIR_LIST_FOLDERS, "/backup"]
+    assert recorder.commands == []
+
+
+@pytest.mark.asyncio
+async def test_a_secret_file_inside_the_folders_keeps_its_own_refusal() -> None:
+    result, recorder = await _run("linux.file.read", {"path": "/etc/nslcd.conf"})
+
+    assert result.extras["error_code"] == "connector_error"
+    assert "allowed_folders" not in result.extras
+    assert recorder.commands == []
+    rows = await _audit_rows("linux.file.read")
+    assert rows[0].status_code == 500

@@ -417,7 +417,7 @@ async def test_floor_may_set_credential_write_and_credential_mint(
 
 
 @pytest.mark.asyncio
-async def test_stored_credential_mint_is_at_least_caution_and_waits_for_approval(
+async def test_stored_credential_mint_is_at_least_caution_and_blocked_for_ingested(
     stub_embedding_service: AsyncMock,
 ) -> None:
     rows = await ingest(stub_embedding_service, {GET_CLIENTS: "credential_mint"})
@@ -426,10 +426,10 @@ async def test_stored_credential_mint_is_at_least_caution_and_waits_for_approval
 
     result = await call(operator(), GET_CLIENTS, {})
 
-    assert result.status == "awaiting_approval", (result.status, result.error)
+    assert result.status == "denied", (result.status, result.error)
+    assert result.extras.get("reason_code") == "ingested_credential_mint_refused"
     assert Clients.calls == []
-    (request,) = await _requests()
-    assert request.proposed_effect["op_class"] == "credential_mint"
+    assert await _requests() == []
 
 
 class _RecordingReducer:
@@ -450,7 +450,7 @@ async def test_reducer_keeps_no_copy_of_the_answer_of_a_stored_credential_mint(
     stored: str | None,
     kept_nowhere: bool,
 ) -> None:
-    """The run tells the reducer to store nothing: the result store holds no clear value."""
+    """Ingested credential_mint is refused fail-closed even on approved resume; plain ops run."""
     await ingest(stub_embedding_service, {GET_CLIENTS: stored} if stored else {})
     Clients.answer = [{"name": "client-1", "token": MADE_UP_VALUE}]
     _RecordingReducer.contexts = []
@@ -458,10 +458,16 @@ async def test_reducer_keeps_no_copy_of_the_answer_of_a_stored_credential_mint(
 
     result = await call(operator(), GET_CLIENTS, {}, approved=True)
 
-    assert result.status == "ok", (result.status, result.error)
-    (context,) = _RecordingReducer.contexts
-    assert (context.get(SECRET_REVEAL_CONTEXT_KEY) is True) is kept_nowhere
-    assert context["op_class"] == (stored or "read")
+    if stored == "credential_mint":
+        assert result.status == "denied", (result.status, result.error)
+        assert result.extras.get("reason_code") == "ingested_credential_mint_refused"
+        assert Clients.calls == []
+        assert _RecordingReducer.contexts == []
+    else:
+        assert result.status == "ok", (result.status, result.error)
+        (context,) = _RecordingReducer.contexts
+        assert (context.get(SECRET_REVEAL_CONTEXT_KEY) is True) is kept_nowhere
+        assert context["op_class"] == "read"
     stored_text = json.dumps(await _audit_payloads(GET_CLIENTS), default=str)
     assert MADE_UP_VALUE not in stored_text
 

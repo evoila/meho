@@ -308,6 +308,7 @@ import hvac.exceptions
 import structlog
 from sqlalchemy.exc import SQLAlchemyError
 
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.principal_block import (
@@ -483,6 +484,7 @@ from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._secret_values import (
     fingerprint_hidden_values,
     fingerprint_value,
+    has_caller_only_fields,
     hide_secret_values,
     hides_secret_values,
     reveal_hidden_values,
@@ -547,6 +549,8 @@ from meho_backplane.operations.composite_steps import (
     note_child_op_class,
 )
 from meho_backplane.operations.deny_reasons import (
+    AGENT_HANDOFF_REFUSED,
+    INGESTED_CREDENTIAL_MINT_REFUSED,
     INSUFFICIENT_ROLE,
     POLICY_DENIED,
     ROLE_INSUFFICIENT,
@@ -586,6 +590,7 @@ from meho_backplane.operations.role_floors import reader_change_denial, role_flo
 from meho_backplane.operations.run_step_rules import run_step_wait_reason
 from meho_backplane.operations.secondary_target_policy import (
     act_binding,
+    approved_agent_requester,
     approved_requester_sub,
     run_step_caller,
 )
@@ -4792,6 +4797,40 @@ async def _dispatch_now(
         if stop is not None:
             return await _refuse_reveal(
                 stop.result,
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params_hash=params_hash,
+            )
+        if has_caller_only_fields(op_id) and (
+            is_agent_caller(operator) or approved_agent_requester() is not None
+        ):
+            denied = result_denied(
+                op_id,
+                "Only a person can export a secret handoff token. Nothing was sent to the target.",
+                _elapsed_ms(started),
+                reason_code=AGENT_HANDOFF_REFUSED,
+            )
+            return await _refuse_reveal(
+                denied,
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params_hash=params_hash,
+            )
+        if descriptor.source_kind == "ingested" and op_class == "credential_mint":
+            denied = result_denied(
+                op_id,
+                (
+                    "Imported operations that create credentials cannot run until a typed "
+                    "connector or Vault sink stores the new credential. Nothing was sent to "
+                    "the target."
+                ),
+                _elapsed_ms(started),
+                reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
+            )
+            return await _refuse_reveal(
+                denied,
                 operator=operator,
                 descriptor=descriptor,
                 target=target,

@@ -71,10 +71,15 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 
 import structlog
 
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations._secret_values import has_caller_only_fields
-from meho_backplane.operations.deny_reasons import AGENT_REVEAL_REFUSED, REVEAL_CONSOLE_ONLY
+from meho_backplane.operations.deny_reasons import (
+    AGENT_HANDOFF_REFUSED,
+    AGENT_REVEAL_REFUSED,
+    REVEAL_CONSOLE_ONLY,
+)
 from meho_backplane.operations.op_class_of import request_op_class, request_write_note_op_class
 from meho_backplane.operations.requester_run_text import approved_step
 from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
@@ -515,6 +520,11 @@ async def run_once_for_requester(
             raise _outside_console(operator, way)
         if way == "call" and is_secret_reveal(request):
             raise RevealFetchRefusedError("is_a_reveal", _is_a_reveal_text(request))
+        if has_caller_only_fields(request.op_id) and is_agent_caller(operator):
+            raise RevealFetchRefusedError(
+                AGENT_HANDOFF_REFUSED,
+                "Only a person can export a secret handoff token.",
+            )
         _check_fetch(request, now=now or datetime.now(UTC), way=way)
     except RevealFetchRefusedError as refusal:
         try:
@@ -546,7 +556,13 @@ _AGENT_FETCH_TEXT: Final[str] = "Only a person can get a secret value."
 #: The codes of :func:`_outside_console`: the short ones of the way
 #: ``reveal``, and the reason codes of the way ``call``.
 _OUTSIDE_CONSOLE_CODES: Final[frozenset[str]] = frozenset(
-    {"console_only", "agent_refused", REVEAL_CONSOLE_ONLY, AGENT_REVEAL_REFUSED}
+    {
+        "console_only",
+        "agent_refused",
+        REVEAL_CONSOLE_ONLY,
+        AGENT_REVEAL_REFUSED,
+        AGENT_HANDOFF_REFUSED,
+    }
 )
 
 

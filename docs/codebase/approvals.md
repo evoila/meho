@@ -3314,7 +3314,9 @@ for the person who asked, not a run. The code is in
 - **A call whose answer only the caller gets uses the same core.** An
   operation can declare answer fields that only the caller gets
   (`register_caller_only_fields`, for example the handoff of
-  `secret.handoff.export`). Its request waits for the person who asked
+  `secret.handoff.export`). Agents and hosted agent runs are refused at
+  dispatch and on replay (`agent_handoff_refused`): only a signed-in person
+  may call or collect an operation with caller-only answer fields. Its request waits for the person who asked
   too, when it was asked without `reveal_secret` (`runs_when_called_again`,
   part of `waits_for_requester`): approving runs nothing, on every approve
   surface, inline or `async`. The stored request decides the way: a request
@@ -3442,7 +3444,10 @@ for the person who asked, not a run. The code is in
   `harbor.robot.create` and `vault.auth.approle.generate_secret_id`
   store the new credential in Vault and answer with the place, a keyed
   fingerprint and the length, never the value; `vault.token.create`
-  refuses every call. Each fetch attempt writes one
+  refuses every call. Imported (`source_kind="ingested"`) operations whose
+  class is `credential_mint` are refused at dispatch
+  (`ingested_credential_mint_refused`) because generic imported calls
+  cannot safely store minted credentials in Vault. Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code). A fetch that passes the checks writes its row from the result
   of the one-run claim: `run` (or the code of a refusal that took the

@@ -41,10 +41,12 @@ from typing import Final
 
 __all__ = [
     "AGENT_GRANT_DENIED",
+    "AGENT_HANDOFF_REFUSED",
     "AGENT_NO_GRANT",
     "AGENT_REVEAL_REFUSED",
     "AGENT_STEPS_NOT_DECLARED",
     "CONNECTOR_NOT_ALLOWED",
+    "INGESTED_CREDENTIAL_MINT_REFUSED",
     "INSUFFICIENT_ROLE",
     "LEVEL_ROSE_SINCE_APPROVAL",
     "POLICY_DENIED",
@@ -56,6 +58,7 @@ __all__ = [
 ]
 
 AGENT_GRANT_DENIED: Final[str] = "agent_grant_denied"
+AGENT_HANDOFF_REFUSED: Final[str] = "agent_handoff_refused"
 AGENT_NO_GRANT: Final[str] = "agent_no_grant"
 AGENT_STEPS_NOT_DECLARED: Final[str] = "agent_steps_not_declared"
 ROLE_INSUFFICIENT: Final[str] = "role_insufficient"
@@ -65,6 +68,8 @@ CONNECTOR_NOT_ALLOWED: Final[str] = "connector_not_allowed"
 AGENT_REVEAL_REFUSED: Final[str] = "agent_reveal_refused"
 #: A ``reveal_secret: true`` call that does not come from a console value page.
 REVEAL_CONSOLE_ONLY: Final[str] = "reveal_console_only"
+#: An imported (generic) ``credential_mint`` operation with no Vault sink.
+INGESTED_CREDENTIAL_MINT_REFUSED: Final[str] = "ingested_credential_mint_refused"
 LEVEL_ROSE_SINCE_APPROVAL: Final[str] = "level_rose_since_approval"
 POLICY_DENIED: Final[str] = "policy_denied"
 

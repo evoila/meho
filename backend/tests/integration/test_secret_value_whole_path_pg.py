@@ -432,7 +432,14 @@ async def test_mcp_call_operation_with_an_approved_request_is_refused(
         whole_path.token(_PERSON, mcp=True), approval_request_id=request_id
     )
 
-    assert answer["error"]["code"] == -32602, answer
+    result = answer["result"]
+    assert result["isError"] is True, answer
+    refusal = result["structuredContent"]
+    assert refusal["status"] == "denied", answer
+    assert refusal["extras"]["error_code"] == "reveal_console_only", answer
+    assert refusal["extras"]["approval_request_id"] == str(request_id), answer
+    assert refusal["error"] == f"reveal_console_only: {reveal_refusal_text()}", answer
+    assert refusal.get("result") is None, answer
     await whole_path.assert_value_nowhere(meho_logs.text())
 
 

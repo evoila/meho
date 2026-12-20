@@ -1945,3 +1945,118 @@ async def test_session_resent_true_on_post_send_local_protocol_error(
     assert row.payload["session_relogin"] is True
     assert row.payload["session_resent"] is True
     assert row.payload["result_unknown"] is False
+
+
+class _Proxy407RetryConnector(_RealHttpRetryConnector):
+    """Connector whose retry fails proxy CONNECT tunnel setup with HTTP 407 ProxyError."""
+
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+        from types import SimpleNamespace
+
+        from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient
+
+        async def _async_handler(request: httpx.Request) -> httpx.Response:
+            self.op_requests += 1
+            if self.op_requests == 1:
+                if self.hook_403:
+                    return httpx.Response(403, json=_EXPIRED_BODY, request=request)
+                return httpx.Response(401, json={"error": "expired"}, request=request)
+            trace = request.extensions.get("trace")
+            if trace is not None:
+                connect_req = SimpleNamespace(method=b"CONNECT")
+                await trace("http11.send_request_headers.started", {"request": connect_req})
+                await trace("http11.send_request_headers.complete", {"return_value": None})
+                await trace("http11.receive_response_headers.started", {"request": connect_req})
+            raise httpx.ProxyError("407 Proxy Authentication Required", request=request)
+
+        return _SameOriginRedirectClient(
+            base_url="https://retry-test.invalid",
+            transport=httpx.MockTransport(_async_handler),
+        )
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+async def test_session_resent_false_on_proxy_tunnel_407(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+) -> None:
+    """Proxy CONNECT tunnel traces before ProxyError must keep session_resent False."""
+
+    class _CaseConnector(_Proxy407RetryConnector):
+        impl_id = f"vcfops-proxy-407-{hook_403}"
+
+    _CaseConnector.hook_403 = hook_403
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    assert result.status == "error"
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is False
+    assert row.payload["result_unknown"] is False
+
+
+@pytest.mark.parametrize(
+    ("fail_event", "expect_sent"),
+    [
+        ("connection.connect_tcp.started", False),
+        ("http11.send_request_headers.complete", True),
+    ],
+    ids=["pre_send_trace_error", "post_send_trace_error"],
+)
+async def test_trace_callback_failure_respects_wire_send_state(
+    fail_event: str,
+    expect_sent: bool,
+) -> None:
+    """A caller trace callback failing before send leaves sent=False; after send sets True."""
+    from types import SimpleNamespace
+
+    from meho_backplane.connectors._shared.http_client import build_http_client
+    from meho_backplane.connectors._shared.login_mark import track_operation_send
+
+    async def _user_trace(event_name: str, _info: dict[str, Any]) -> None:
+        if event_name == fail_event:
+            raise RuntimeError(f"trace boom at {event_name}")
+
+    async def _transport(request: httpx.Request) -> httpx.Response:
+        trace = request.extensions.get("trace")
+        assert trace is not None
+        await trace("connection.connect_tcp.started", {})
+        await trace(
+            "http11.send_request_headers.started",
+            {"request": SimpleNamespace(method=b"GET")},
+        )
+        await trace("http11.send_request_headers.complete", {"return_value": None})
+        return httpx.Response(200, json={"ok": True}, request=request)
+
+    with track_operation_send() as sent:
+        async with build_http_client(
+            base_url="https://retry-test.invalid",
+            transport=httpx.MockTransport(_transport),
+        ) as client:
+            with pytest.raises(RuntimeError, match=fail_event):
+                await client.get("/api/op", extensions={"trace": _user_trace})
+    assert sent[0] is expect_sent

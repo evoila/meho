@@ -41,6 +41,14 @@ _PRE_SEND_TRANSPORT_ERRORS = (
     httpx.LocalProtocolError,
 )
 
+#: httpcore trace events fired right before headers leave the wire (carrying ``info["request"]``).
+_SEND_START_TRACE_EVENTS = frozenset(
+    {
+        "http11.send_request_headers.started",
+        "http2.send_request_headers.started",
+    }
+)
+
 #: httpcore trace events confirming request headers were written to the wire.
 _POST_SEND_TRACE_EVENTS = frozenset(
     {
@@ -62,10 +70,11 @@ class _TrackedHttpClient(httpx.AsyncClient):
     Running in :meth:`_send_single_request` (before ``httpx.AsyncClient.send``
     builds any follow-up redirect request) ensures that post-send transport
     errors and unreadable redirect ``Location`` headers still record that the
-    server received the request, while pre-send errors (connect / pool / URL)
-    and login requests do not. An httpcore ``trace`` hook additionally catches
-    post-send ``LocalProtocolError`` (e.g. malformed HTTP/2 response frames
-    arriving after headers were sent) while keeping pre-send header errors
+    server received the request, while pre-send errors (connect / pool / URL /
+    proxy tunnel / pre-send trace callback) and login requests do not. An
+    httpcore ``trace`` hook tracks whether the operation's own headers (never
+    an HTTPS proxy ``CONNECT`` tunnel request) reached the wire, catching
+    post-send ``LocalProtocolError`` while keeping pre-send header errors
     unmarked.
     """
 
@@ -85,20 +94,45 @@ class _TrackedHttpClient(httpx.AsyncClient):
         extensions = request.extensions
         had_trace = "trace" in extensions
         orig_trace = extensions.get("trace")
+        wire_sent = False
+        in_proxy_connect = False
+        orig_trace_failed = False
+        op_method_is_connect = request.method.upper() == "CONNECT"
 
         async def _send_trace(event_name: str, info: dict[str, Any]) -> None:
-            if event_name in _POST_SEND_TRACE_EVENTS:
-                mark_operation_sent()
+            nonlocal wire_sent, in_proxy_connect, orig_trace_failed
+            if event_name in _SEND_START_TRACE_EVENTS:
+                traced_req = info.get("request")
+                traced_method = getattr(traced_req, "method", None)
+                in_proxy_connect = not op_method_is_connect and traced_method in (
+                    b"CONNECT",
+                    "CONNECT",
+                )
+            elif event_name in _POST_SEND_TRACE_EVENTS and not in_proxy_connect:
+                wire_sent = True
+            elif event_name in (
+                "http11.response_closed.complete",
+                "http2.response_closed.complete",
+                "connection.start_tls.started",
+            ):
+                in_proxy_connect = False
             if orig_trace is not None:
-                await orig_trace(event_name, info)
+                try:
+                    await orig_trace(event_name, info)
+                except Exception:
+                    orig_trace_failed = True
+                    raise
 
         extensions["trace"] = _send_trace
         try:
             response = await super()._send_single_request(request)
         except (*_PRE_SEND_TRANSPORT_ERRORS, PrincipalBlockedStepError):
+            if wire_sent:
+                mark_operation_sent()
             raise
         except Exception:
-            mark_operation_sent()
+            if wire_sent or not orig_trace_failed:
+                mark_operation_sent()
             raise
         finally:
             if had_trace:

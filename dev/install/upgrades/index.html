@@ -5520,6 +5520,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>When an MCP caller starts a governed call with <code>call_operation(..., async: true)</code> that waits for approval, polling <code>call_operation</code> with <code>run_id</code> now reads the live approval request instead of returning the stale initial <code>awaiting_approval</code> envelope with <code>extras.run_status: "succeeded"</code>. While waiting, <code>extras.run_status</code> is <code>"awaiting_approval"</code>; once a person approves and the operation runs, polling <code>run_id</code> returns the approved run's redacted result or <code>result_query</code> handle; rejected, expired, or withdrawn requests return <code>status: "denied"</code> with a plain-word message.</td>
+<td>No setting or migration is required. Agents that previously worked around stale <code>run_id</code> answers after approval can now poll the original <code>run_id</code> directly to read the approved call's output.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Agent callers (agent tokens and hosted agent runs) no longer see a target's credential store path (<code>secret_ref</code>) in REST target responses (<code>GET /api/v1/targets</code>, <code>GET /api/v1/targets/{name}</code>, <code>PATCH /api/v1/targets/{name}</code>), resolver near-miss/ambiguity errors, target probe secret errors, or operation dispatch secret/auth errors (<code>target_secret_not_found</code>, <code>connector_vault_forbidden</code>, <code>vault_write_identity_forbidden</code>, <code>vault_credentials_read_error</code>, <code>connector_auth_failed</code>). <code>secret_ref_derived</code> stays present (<code>true</code> or <code>false</code>). People still see <code>secret_ref</code> as before.</td>
 <td>No setting is needed; this behavior is always on. Update any agent automation that parsed <code>secret_ref</code> from target responses or secret-store error extras to ask an operator to check or restage the target's credential instead.</td>
 </tr>

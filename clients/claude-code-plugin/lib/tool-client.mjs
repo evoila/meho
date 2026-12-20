@@ -3,8 +3,8 @@
 //
 // The login client of this AI tool (#6210).
 //
-// MEHO can give each AI tool kind a login client of its own. With the
-// MCP_CLIENT_PER_TOOL_KIND switch on, GET /api/v1/auth-config lists them:
+// MEHO gives each AI tool kind a login client of its own. GET
+// /api/v1/auth-config lists them:
 //
 //   "mcp_clients": {"claude-code": "meho-mcp-code", "claude-desktop": "meho-mcp-desktop"}
 //
@@ -16,8 +16,12 @@
 //    "Meho-Tool: <kind>". mcp-remote names its saved login file after the
 //    URL and the headers, not after the client id. So only the header gives
 //    each tool kind a saved login of its own; the client id alone does not.
-// 3. Otherwise (the switch is off, an older MEHO, an error, or no answer
-//    within 5 seconds): the shared meho-mcp client and no header, as before.
+// 3. MEHO responds cleanly with no client for this kind (for example an older
+//    MEHO that omits mcp_clients, or a realm with no per-tool clients): the
+//    shared meho-mcp client and no header.
+// 4. Lookup fails (HTTP error, timeout, network error, invalid JSON, bad URL,
+//    or mcp_clients_status === "unknown"): fail closed and stop launch instead
+//    of silently downgrading to the shared meho-mcp client.
 //
 // The Claude Desktop launcher imports this module. The Claude Code shim runs
 // it as a script:
@@ -32,7 +36,7 @@ import { fileURLToPath } from "node:url";
 
 export const TOOL_HEADER = "Meho-Tool";
 export const DEFAULT_CLIENT_ID = "meho-mcp";
-const TIMEOUT_MS = 5000;
+const TIMEOUT_MS = 15000;
 // A Keycloak client id from MEHO goes into a JSON argument and a log line.
 // Accept only plain names.
 const CLIENT_ID = /^[A-Za-z0-9._:-]{1,255}$/;
@@ -61,20 +65,24 @@ export async function fetchToolClients(mcpUrl, { fetchImpl = fetch, timeoutMs = 
     throw new Error(`HTTP ${response.status}`);
   }
   const body = await response.json();
-  if (body?.mcp_clients_status === "unknown") {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    throw new Error("auth-config response is not a JSON object");
+  }
+  if (body.mcp_clients_status === "unknown") {
     const err = new Error(
       "MEHO could not check Keycloak for per-tool login clients (mcp_clients_status=unknown)",
     );
     err.toolClientsUnknown = true;
     throw err;
   }
-  const list = body?.mcp_clients;
+  const list = body.mcp_clients;
   return list && typeof list === "object" && !Array.isArray(list) ? list : {};
 }
 
 // Pick the login client and the Meho-Tool header (or null) for this tool.
-// Throws when MEHO explicitly reports mcp_clients_status === "unknown" so an
-// outage cannot silently downgrade to the shared meho-mcp client.
+// Fails closed on any auth-config lookup failure (HTTP error, timeout, network
+// error, invalid JSON, bad URL, or mcp_clients_status === "unknown") so an
+// outage never silently downgrades to the shared meho-mcp client.
 export async function resolveToolClient({
   kind,
   mcpUrl,
@@ -91,15 +99,8 @@ export async function resolveToolClient({
   try {
     listed = (await fetchToolClients(mcpUrl, { fetchImpl, timeoutMs }))[kind];
   } catch (err) {
-    if (err?.toolClientsUnknown) {
-      say(`cannot pick a login client: ${err.message}`);
-      throw err;
-    }
-    say(
-      `could not read the login client list from MEHO (${err.message}); ` +
-        `using the shared client ${DEFAULT_CLIENT_ID}`,
-    );
-    return { clientId: DEFAULT_CLIENT_ID, header: null };
+    say(`cannot pick a login client (${err.message}); refusing to fall back to ${DEFAULT_CLIENT_ID}`);
+    throw err;
   }
   if (typeof listed === "string" && CLIENT_ID.test(listed)) {
     return { clientId: listed, header: `${TOOL_HEADER}: ${kind}` };
@@ -125,10 +126,7 @@ if (isMain()) {
       say: (text) => process.stderr.write(`meho plugin: ${text}\n`),
     });
     process.stdout.write(`${header ?? ""}\n${JSON.stringify({ client_id: clientId })}\n`);
-  } catch (err) {
-    if (err?.toolClientsUnknown) {
-      process.exit(2);
-    }
-    throw err;
+  } catch {
+    process.exit(2);
   }
 }

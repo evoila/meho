@@ -102,7 +102,9 @@ writeFileSync(
     "globalThis.fetch = async (url) => {",
     "  if (process.env.STUB_FETCH_LOG) appendFileSync(process.env.STUB_FETCH_LOG, `${url}\\n`);",
     '  if (process.env.STUB_FETCH_FAIL) throw new TypeError("fetch failed");',
+    '  const status = Number(process.env.STUB_AUTH_STATUS ?? "200");',
     '  return new Response(process.env.STUB_AUTH_CONFIG ?? "{}", {',
+    "    status,",
     '    headers: { "content-type": "application/json" },',
     "  });",
     "};",
@@ -331,12 +333,18 @@ test("MEHO lists no client for Claude Code: meho-mcp and no Meho-Tool header", (
   }
 });
 
-test("MEHO does not answer: meho-mcp, no header, and the shim still starts", () => {
-  const { res } = runWrapper({ extraEnv: { STUB_FETCH_FAIL: "1" } });
-  assert.equal(res.status, 0, res.stderr);
-  assert.equal(clientIdFrom(res.stdout), "meho-mcp");
-  assert.deepEqual(headersFrom(res.stdout), []);
-  assert.match(res.stderr, /could not read the login client list from MEHO/);
+test("MEHO auth-config lookup failures stop the shim instead of falling back to meho-mcp", () => {
+  for (const extraEnv of [
+    { STUB_FETCH_FAIL: "1" },
+    { STUB_AUTH_STATUS: "503", STUB_AUTH_CONFIG: TOOL_LIST },
+    { STUB_AUTH_CONFIG: "not json" },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: null, mcp_clients_status: "unknown" }) },
+  ]) {
+    const { res } = runWrapper({ extraEnv });
+    assert.equal(res.status, 1, JSON.stringify(extraEnv));
+    assert.equal(res.stdout, "", JSON.stringify(extraEnv));
+    assert.match(res.stderr, /cannot pick a login client/, JSON.stringify(extraEnv));
+  }
 });
 
 test("MEHO_MCP_CLIENT_ID wins over the list, and MEHO is not asked", () => {

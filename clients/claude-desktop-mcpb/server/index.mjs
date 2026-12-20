@@ -154,12 +154,18 @@ const clientValue = (process.env.MEHO_MCP_CLIENT_ID ?? "").trim();
 const clientOverride =
   /^\$\{[^}]*\}$/.test(clientValue) || clientValue === DEFAULT_CLIENT_ID ? "" : clientValue;
 delete process.env.MEHO_MCP_CLIENT_ID;
-const { clientId, header: toolHeader } = await resolveToolClient({
-  kind: "claude-desktop",
-  mcpUrl: url.href,
-  override: clientOverride,
-  say: (text) => process.stderr.write(`meho-claude-desktop: ${text}\n`),
-});
+let clientId;
+let toolHeader;
+try {
+  ({ clientId, header: toolHeader } = await resolveToolClient({
+    kind: "claude-desktop",
+    mcpUrl: url.href,
+    override: clientOverride,
+    say: (text) => process.stderr.write(`meho-claude-desktop: ${text}\n`),
+  }));
+} catch {
+  process.exit(1);
+}
 const toolArgs = toolHeader ? ["--header", toolHeader] : [];
 
 // OAuth scopes requested at login. The default is the working surface plus

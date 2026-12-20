@@ -190,7 +190,9 @@ writeFileSync(
     "globalThis.fetch = async (url) => {",
     "  if (process.env.STUB_FETCH_LOG) appendFileSync(process.env.STUB_FETCH_LOG, `${url}\\n`);",
     '  if (process.env.STUB_FETCH_FAIL) throw new TypeError("fetch failed");',
+    '  const status = Number(process.env.STUB_AUTH_STATUS ?? "200");',
     '  return new Response(process.env.STUB_AUTH_CONFIG ?? "{}", {',
+    "    status,",
     '    headers: { "content-type": "application/json" },',
     "  });",
     "};",
@@ -507,13 +509,18 @@ test("tool client: no client for Claude Desktop in the list means meho-mcp and n
   }
 });
 
-test("tool client: MEHO does not answer, so the launcher keeps meho-mcp and still starts", () => {
-  const res = runLauncher(["https://meho.internal.example/mcp"], { STUB_FETCH_FAIL: "1" });
-  assert.equal(res.status, 0, res.stderr);
-  const diag = JSON.parse(res.stdout);
-  assert.deepEqual(JSON.parse(diag.argv[4]), { client_id: "meho-mcp" });
-  assert.equal(diag.argv.length, 7);
-  assert.match(res.stderr, /meho-claude-desktop: could not read the login client list from MEHO/);
+test("tool client: auth-config lookup failures stop the launcher instead of falling back to meho-mcp", () => {
+  for (const extraEnv of [
+    { STUB_FETCH_FAIL: "1" },
+    { STUB_AUTH_STATUS: "503", STUB_AUTH_CONFIG: TOOL_LIST },
+    { STUB_AUTH_CONFIG: "not json" },
+    { STUB_AUTH_CONFIG: JSON.stringify({ mcp_clients: null, mcp_clients_status: "unknown" }) },
+  ]) {
+    const res = runLauncher(["https://meho.internal.example/mcp"], extraEnv);
+    assert.equal(res.status, 1, JSON.stringify(extraEnv));
+    assert.equal(res.stdout, "", JSON.stringify(extraEnv));
+    assert.match(res.stderr, /meho-claude-desktop: cannot pick a login client/, JSON.stringify(extraEnv));
+  }
 });
 
 test("tool client: a client_id setting wins over the list, and MEHO is not asked", () => {

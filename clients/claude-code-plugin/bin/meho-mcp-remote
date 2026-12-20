@@ -175,25 +175,24 @@ if [ -z "$entry" ] || [ ! -f "$entry" ]; then
 fi
 
 # The login client of Claude Code (#6210, lib/tool-client.mjs). When MEHO
-# lists a client for the claude-code tool kind in GET /api/v1/auth-config
-# (switch MCP_CLIENT_PER_TOOL_KIND), the shim signs in with that client and
-# sends the header "Meho-Tool: claude-code". mcp-remote keeps one saved login
-# per URL and header values, so Claude Code then has a saved login of its own,
-# apart from Claude Desktop. MEHO_MCP_CLIENT_ID still wins when set. When MEHO
-# lists nothing or does not answer, the shim keeps the client above and sends
-# no header.
+# lists a client for the claude-code tool kind in GET /api/v1/auth-config,
+# the shim signs in with that client and sends the header "Meho-Tool: claude-code".
+# mcp-remote keeps one saved login per URL and header values, so Claude Code then
+# has a saved login of its own, apart from Claude Desktop. MEHO_MCP_CLIENT_ID
+# still wins when set. When MEHO answers cleanly with no client for claude-code,
+# the shim keeps the client above and sends no header. On any auth-config lookup
+# failure or mcp_clients_status=unknown, fail closed and stop launching.
 client_info="{\"client_id\": \"$client_id\"}"
 tool_args=()
 tool_rc=0
 tool_out="$(node "$plugin_root/lib/tool-client.mjs" claude-code "$url" "${MEHO_MCP_CLIENT_ID:-}")" || tool_rc=$?
-if [ "$tool_rc" -eq 0 ]; then
-  tool_header="${tool_out%%$'\n'*}"
-  client_info="${tool_out#*$'\n'}"
-  if [ -n "$tool_header" ]; then
-    tool_args=(--header "$tool_header")
-  fi
-elif [ "$tool_rc" -eq 2 ]; then
+if [ "$tool_rc" -ne 0 ]; then
   exit 1
+fi
+tool_header="${tool_out%%$'\n'*}"
+client_info="${tool_out#*$'\n'}"
+if [ -n "$tool_header" ]; then
+  tool_args=(--header "$tool_header")
 fi
 
 # Run mcp-remote through the login guard (lib/login-guard.mjs, #3961). The

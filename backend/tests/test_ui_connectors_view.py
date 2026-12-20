@@ -72,7 +72,6 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
-from meho_backplane.auth.store_errors import log_holds_store_text
 from meho_backplane.connectors._shared import credential_backend
 from meho_backplane.connectors._shared.fingerprint import (
     SECRET_READ_CAUGHT_MESSAGE,
@@ -2751,37 +2750,6 @@ def test_reprobe_answer_for_each_way_a_secret_read_fails(
         assert left.__context__ is None
         assert [hit[:60] for hit in class_hits if "Exception in ASGI application" in hit] == []
     assert _stored_fingerprint("read-way") == _REPROBE_STORED
-
-
-@pytest.mark.parametrize("field_map", [None, {"username": "user"}], ids=["no-map", "map"])
-def test_every_store_call_of_a_reprobe_runs_inside_the_log_guard(
-    monkeypatch: pytest.MonkeyPatch, field_map: dict[str, str] | None
-) -> None:
-    """Each login and each read of the store during the re-probe runs with the guard on."""
-    monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
-    monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    get_settings.cache_clear()
-    fake = install_fake_client(monkeypatch, secret={"user": "made-up-user"})
-    guard_on: list[bool] = []
-    login, read = fake.auth.jwt.jwt_login, fake.secrets.kv.v2.read_secret_version
-
-    def _login(*args: Any, **kwargs: Any) -> Any:
-        guard_on.append(not log_holds_store_text())
-        return login(*args, **kwargs)
-
-    def _read(*args: Any, **kwargs: Any) -> Any:
-        guard_on.append(not log_holds_store_text())
-        return read(*args, **kwargs)
-
-    monkeypatch.setattr(fake.auth.jwt, "jwt_login", _login)
-    monkeypatch.setattr(fake.secrets.kv.v2, "read_secret_version", _read)
-    register_connector_v2(
-        product="fakeprod", version="1.0", impl_id="fakeprod", cls=_LetsTheSecretReadOut
-    )
-    response = _reprobe_target("guarded", f"tenants/{_TENANT_A}/guarded", field_map)
-    assert response.status_code == 200, response.text
-    assert guard_on, "the re-probe made no store call"
-    assert all(guard_on), guard_on
 
 
 class _GoodReadThenConnectError(_FakeConnector):

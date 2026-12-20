@@ -20,8 +20,52 @@ from typing import Any
 import httpx
 
 from meho_backplane.auth.principal_block import check_before_send
+from meho_backplane.connectors._shared.login_mark import (
+    in_login_request,
+    is_login,
+    mark_operation_sent,
+)
 
 __all__ = ["build_http_client"]
+
+#: httpx errors raised before any bytes of the request reach the peer.
+_PRE_SEND_TRANSPORT_ERRORS = (
+    httpx.ConnectError,
+    httpx.ConnectTimeout,
+    httpx.PoolTimeout,
+    httpx.ProxyError,
+    httpx.UnsupportedProtocol,
+    httpx.InvalidURL,
+    httpx.LocalProtocolError,
+)
+
+
+class _TrackedHttpClient(httpx.AsyncClient):
+    """``httpx.AsyncClient`` that marks non-login operation requests as sent.
+
+    Running in :meth:`_send_single_request` (before ``httpx.AsyncClient.send``
+    builds any follow-up redirect request) ensures that post-send transport
+    errors and unreadable redirect ``Location`` headers still record that the
+    server received the request, while pre-send errors (connect / pool / URL)
+    and login requests do not.
+    """
+
+    def _is_login_for_send_tracking(self, request: httpx.Request) -> bool:
+        return is_login(request) or in_login_request()
+
+    async def _send_single_request(self, request: httpx.Request) -> httpx.Response:
+        is_login_req = self._is_login_for_send_tracking(request)
+        try:
+            response = await super()._send_single_request(request)
+        except _PRE_SEND_TRANSPORT_ERRORS:
+            raise
+        except httpx.HTTPError:
+            if not is_login_req:
+                mark_operation_sent()
+            raise
+        if not is_login_req:
+            mark_operation_sent()
+        return response
 
 
 def _retries(transport: httpx.AsyncBaseTransport | None) -> int:
@@ -75,4 +119,4 @@ def build_http_client(
             )
     hooks = {key: list(value) for key, value in (event_hooks or {}).items()}
     hooks["request"] = [*hooks.get("request", []), check_before_send]
-    return httpx.AsyncClient(event_hooks=hooks, transport=transport, mounts=mounts, **options)
+    return _TrackedHttpClient(event_hooks=hooks, transport=transport, mounts=mounts, **options)

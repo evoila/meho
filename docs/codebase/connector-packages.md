@@ -1019,8 +1019,9 @@ What the dispatcher does on `True`:
   target alone; `rejected` is optional.
 - The audit row of the call has `session_relogin` (true whenever MEHO dropped
   the kept login), `session_resent` (true only when MEHO sent the operation
-  again), `result_unknown` (true when MEHO did not send it again: the change
-  may or may not have been made) and `session_relogin_status`.
+  again), `result_unknown` (true when the operation was not safe to repeat,
+  so the change may or may not have been made; false when a safe read failed
+  before sending again) and `session_relogin_status`.
 - A method that answers something other than `True` or `False`, or that
   raises, counts as "no". MEHO writes one warning log line for it.
 - It never repeats twice. If the sign-in is refused, the caller gets

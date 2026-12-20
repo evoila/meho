@@ -1525,3 +1525,105 @@ async def test_session_resent_stays_true_for_operation_nested_in_login_request(
     assert row.payload["session_relogin"] is True
     assert row.payload["session_resent"] is True
     assert row.payload["result_unknown"] is False
+
+
+class _BuildClientRetryConnector(_RealHttpRetryConnector):
+    """Typed safe read using kit.build_http_client for both login and operation traffic."""
+
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+        from meho_backplane.connectors._shared.http_client import build_http_client
+
+        return build_http_client(
+            base_url="https://retry-test.invalid",
+            transport=self._transport(),
+        )
+
+    async def auth_headers(self, target: Any, operator: Operator) -> dict[str, str]:
+        from meho_backplane.connectors._shared.http_client import build_http_client
+        from meho_backplane.connectors._shared.login_mark import login_request
+
+        self.auth_calls += 1
+        # Simulate a real login HTTP round-trip inside login_request(): must not flip
+        # session_resent on its own when the subsequent operation fails pre-send.
+        with login_request():
+            login_transport = httpx.MockTransport(
+                lambda req: httpx.Response(200, json={"token": f"tok-{self.auth_calls}"})
+            )
+            async with build_http_client(
+                base_url="https://retry-test.invalid",
+                transport=login_transport,
+            ) as login_client:
+                await login_client.post("/api/login")
+        return {"Authorization": f"Bearer tok-{self.auth_calls}"}
+
+    async def typed_read(self, target: Any, params: dict[str, Any], operator: Operator) -> Any:
+        headers = await self.auth_headers(target, operator)
+        async with await self._http_client(target) as client:
+            resp = await client.get("/api/items", headers=headers)
+            resp.raise_for_status()
+            return resp.json()
+
+
+_BUILD_CLIENT_TYPED_REF = f"{__name__}._BuildClientRetryConnector.typed_read"
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+@pytest.mark.parametrize(
+    ("second_outcome", "expect_resent"),
+    [
+        ("connect_error", False),
+        ("read_timeout", True),
+        ("invalid_json", True),
+    ],
+    ids=["connect_error", "read_timeout", "invalid_json"],
+)
+async def test_session_resent_tracked_for_build_http_client(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+    second_outcome: str,
+    expect_resent: bool,
+) -> None:
+    """Typed reads using kit.build_http_client record session_resent accurately on retry."""
+
+    class _CaseConnector(_BuildClientRetryConnector):
+        impl_id = f"vcfops-build-client-{hook_403}-{second_outcome}"
+
+    _CaseConnector.hook_403 = hook_403
+    _CaseConnector.second_send_outcome = second_outcome
+
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+        source_kind="typed",
+        handler_ref=_BUILD_CLIENT_TYPED_REF,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _BuildClientRetryConnector)
+    assert result.status == "error"
+    assert connector.op_requests == 2
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is expect_resent
+    assert row.payload["result_unknown"] is False

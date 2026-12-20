@@ -112,6 +112,10 @@ from meho_backplane.connectors._shared.cache_key import (
 )
 from meho_backplane.connectors._shared.call_headers import request_headers
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
+from meho_backplane.connectors._shared.http_client import (
+    _PRE_SEND_TRANSPORT_ERRORS,
+    _TrackedHttpClient,
+)
 from meho_backplane.connectors._shared.log_host import (
     UNPARSEABLE_ADDRESS,
     UNREADABLE_LOCATION_ERRORS,
@@ -631,18 +635,6 @@ async def _close_answer(response: httpx.Response) -> None:
     await response.aclose()
 
 
-#: httpx errors raised before any bytes of the request reach the peer.
-_PRE_SEND_TRANSPORT_ERRORS = (
-    httpx.ConnectError,
-    httpx.ConnectTimeout,
-    httpx.PoolTimeout,
-    httpx.ProxyError,
-    httpx.UnsupportedProtocol,
-    httpx.InvalidURL,
-    httpx.LocalProtocolError,
-)
-
-
 async def _stream_capped_json_response(
     client: httpx.AsyncClient,
     method: str,
@@ -1033,7 +1025,7 @@ def _change_may_be_sent_again(
     )
 
 
-class _SameOriginRedirectClient(httpx.AsyncClient):
+class _SameOriginRedirectClient(_TrackedHttpClient):
     """An ``AsyncClient`` that follows redirects **only within one origin**.
 
     The shared pooled client must not transparently follow ``httpx``'s
@@ -1123,26 +1115,15 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
 
         return get_settings().redirect_on_change_result
 
-    async def _send_single_request(self, request: httpx.Request) -> httpx.Response:
-        """Mark a non-login operation sent as soon as transport receives a response.
+    def _is_login_for_send_tracking(self, request: httpx.Request) -> bool:
+        """Use the per-request login mark set in :meth:`_send_same_origin`.
 
-        Running this here (before ``httpx.AsyncClient.send`` builds any
-        follow-up redirect request) ensures a 3xx response with an unreadable
-        ``Location`` header (raising ``InvalidURL`` or ``UnicodeError``) still
-        records that the server received the request.
+        ``_send_same_origin`` already resolves ``in_login_request() and not
+        _operation_request.get()`` onto the request before calling
+        ``super().send(...)``, so an explicit operation request nested inside a
+        login block is still recorded as sent.
         """
-        is_login_req = _is_login_request(request)
-        try:
-            response = await super()._send_single_request(request)
-        except _PRE_SEND_TRANSPORT_ERRORS:
-            raise
-        except httpx.HTTPError:
-            if not is_login_req:
-                mark_operation_sent()
-            raise
-        if not is_login_req:
-            mark_operation_sent()
-        return response
+        return _is_login_request(request)
 
     def _build_redirect_request(
         self, request: httpx.Request, response: httpx.Response
@@ -1192,16 +1173,7 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         # it sees was not the first one sent.
         history: list[httpx.Response] = []
         hop_start = self._hop_span_start()
-        try:
-            response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
-        except _PRE_SEND_TRANSPORT_ERRORS:
-            raise
-        except httpx.HTTPError:
-            if not is_login:
-                mark_operation_sent()
-            raise
-        if not is_login:
-            mark_operation_sent()
+        response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
         # An operation that reads only the path it sent follows no redirect.
         # MEHO closes each 3xx answer of it unread; the caller ends the call.
         follows_none = _follow_no_redirect.get() and not is_login

@@ -141,6 +141,10 @@ def values_hash(spec: dict[str, Any]) -> str:
     return compute_value_fingerprint(json.dumps(material, sort_keys=True).encode())
 
 
+#: The ``error`` of a part whose list had more pages than :data:`_MAX_PAGES`.
+_LIST_CUT = f"the list has more than {_PAGE_SIZE * _MAX_PAGES} objects; not all were read"
+
+
 def _unknown(exc: Exception) -> dict[str, Any]:
     """A part that could not be read: its state is unknown, with a short reason."""
     if isinstance(exc, ApiException):
@@ -169,17 +173,24 @@ def _items_and_token(resp: Any) -> tuple[list[Any], str | None]:
 async def _list_all(
     call: Callable[..., Awaitable[Any]], *args: Any, **kwargs: Any
 ) -> tuple[list[Any], bool]:
-    """Follow every page of a list call, up to the cap. Returns (items, cap reached)."""
+    """Follow every page of a list call, up to the cap. Returns (items, cut short).
+
+    A continue token sent twice stops the read at once: the next page would
+    be the same one, so the list is cut short there.
+    """
     rows: list[Any] = []
     token: str | None = None
     for _page in range(_MAX_PAGES):
         page_kwargs: dict[str, Any] = {**kwargs, "limit": _PAGE_SIZE}
         if token:
             page_kwargs["_continue"] = token
-        items, token = _items_and_token(await call(*args, **page_kwargs))
+        items, next_token = _items_and_token(await call(*args, **page_kwargs))
         rows.extend(items)
-        if not token:
+        if not next_token:
             return rows, False
+        if next_token == token:
+            return rows, True
+        token = next_token
     return rows, True
 
 
@@ -207,10 +218,15 @@ def _container_digest(pod: Any, image: str) -> str | None:
 
 async def _pod_digests(
     core: client.CoreV1Api, namespace: str, selector: dict[str, str], image: str
-) -> set[str]:
-    """Digests the backplane pods of the Deployment run, from their ``imageID``."""
+) -> set[str] | None:
+    """Digests the backplane pods of the Deployment run, from their ``imageID``.
+
+    ``None`` when the pod list was cut: a pod not read may run another build.
+    """
     label_selector = ",".join(f"{k}={v}" for k, v in sorted(selector.items()))
-    pods, _ = await _list_all(core.list_namespaced_pod, namespace, label_selector=label_selector)
+    pods, cut = await _list_all(core.list_namespaced_pod, namespace, label_selector=label_selector)
+    if cut:
+        return None
     found = (_container_digest(pod, image) for pod in pods)
     return {digest for digest in found if digest}
 
@@ -231,6 +247,9 @@ async def _add_pod_digest(
             raise
         part["digest_error"] = _unknown(exc)["error"]
         return
+    if digests is None:
+        part["digest_error"] = _LIST_CUT
+        return
     if len(digests) == 1:
         part["digest"] = digests.pop()
     elif digests:
@@ -241,13 +260,16 @@ async def _deployment_part(
     api_client: client.ApiClient, namespace: str, release: str
 ) -> dict[str, Any]:
     try:
-        deployments, _ = await _list_all(
+        deployments, cut = await _list_all(
             client.AppsV1Api(api_client).list_namespaced_deployment,
             namespace,
             label_selector=f"{_INSTANCE_LABEL}={release}",
         )
     except Exception as exc:
         return _not_found_or_unknown(exc)
+    if cut:
+        # A Deployment not read may be the one, or a second match.
+        return {"state": _UNKNOWN, "error": _LIST_CUT}
     matches = [d for d in deployments if _backplane_container(d) is not None]
     if not matches:
         return {"state": _NOT_PRESENT}
@@ -313,7 +335,10 @@ async def _find_helm_chart(
         return _not_found_or_unknown(exc)
     match = next((c for c in charts if _chart_targets(c, namespace, release)), None)
     if match is None:
-        return {"state": _NOT_PRESENT, "incomplete": incomplete}
+        # Not found in a list that was cut is not "not present".
+        if incomplete:
+            return {"state": _UNKNOWN, "error": _LIST_CUT}
+        return {"state": _NOT_PRESENT, "incomplete": False}
     return {"object": match}
 
 
@@ -362,7 +387,8 @@ async def _helm_releases_part(
         return _unknown(exc)
     rows = [_revision_row(s) for s in secrets]
     if not rows:
-        return {"state": _NOT_PRESENT}
+        # No rows read, but the list was cut: a release may be on a later page.
+        return {"state": _UNKNOWN, "error": _LIST_CUT} if incomplete else {"state": _NOT_PRESENT}
     rows.sort(key=lambda r: (r["revision"] is None, r["revision"] or 0))
     return {"state": _PRESENT, "revisions": rows, "incomplete": incomplete}
 

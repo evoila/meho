@@ -54,9 +54,9 @@ The fields:
 
 * ``mcp_clients`` -- the **public** login client of each AI tool kind
   (``{"claude-code": "meho-mcp-code", "claude-desktop":
-  "meho-mcp-desktop"}``). Listed only when the ``MCP_CLIENT_PER_TOOL_KIND``
-  switch is on, and only the clients MEHO found in Keycloak
-  (:mod:`meho_backplane.auth.tool_clients`); empty otherwise. The Claude
+  "meho-mcp-desktop"}``). Lists the clients MEHO found in Keycloak
+  (:mod:`meho_backplane.auth.tool_clients`); empty if Keycloak could not
+  be checked. The Claude
   Code plugin and the Claude Desktop extension read it at start. A tool
   whose kind is listed signs in with that client and sends the
   ``Meho-Tool`` header, so it keeps a saved login of its own. A tool
@@ -102,8 +102,7 @@ class AuthConfigResponse(BaseModel):
     #: The public client of the approval sign-in (#5515). A client that
     #: does not know this field ignores it.
     cli_approve_client_id: str = ""
-    #: The login client of each AI tool kind. Empty while the
-    #: ``MCP_CLIENT_PER_TOOL_KIND`` switch is off.
+    #: The login client of each AI tool kind found in Keycloak.
     mcp_clients: dict[str, str] = Field(default_factory=dict)
 
 

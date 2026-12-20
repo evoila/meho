@@ -1765,8 +1765,12 @@ async def test_the_largest_file_reaches_the_operation_through_mcp(
     body = json.dumps(request).encode()
     assert len(body) <= _MAX_REQUEST_BODY_BYTES
 
+    from meho_backplane.mcp.session_binding import issue_session_id
+
+    op = operator()
+
     async def fixture_operator() -> Any:
-        return operator()
+        return op
 
     app.dependency_overrides[verify_mcp_jwt_and_bind] = fixture_operator
     try:
@@ -1779,6 +1783,7 @@ async def test_the_largest_file_reaches_the_operation_through_mcp(
                 headers={
                     "content-type": "application/json",
                     "accept": "application/json, text/event-stream",
+                    "Mcp-Session-Id": str(issue_session_id(op)),
                 },
             )
     finally:

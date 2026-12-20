@@ -26,14 +26,6 @@ class AgentSurfaceSettings(BaseModel):
 
     Attributes
     ----------
-    mcp_client_per_tool_kind:
-        List one login client per AI tool kind in ``GET /api/v1/auth-config``
-        (``mcp_clients``): ``meho-mcp-code`` for Claude Code and
-        ``meho-mcp-desktop`` for Claude Desktop. The Claude Code plugin and
-        the Claude Desktop extension then sign in with their own client and
-        keep separate saved logins. Default ``False``: the field is empty and
-        both tools keep the shared ``meho-mcp`` client. Turn it on only when
-        the realm has the two clients. Env var ``MCP_CLIENT_PER_TOOL_KIND``.
     agent_operation_tools_from_mcp:
         Off by default. When on, a hosted agent run gets
         ``list_operation_groups``, ``search_operations`` and
@@ -155,8 +147,6 @@ class AgentSurfaceSettings(BaseModel):
     # with a few key words, and its answer has `word_match` (some / none).
     # Set via ``KB_SEARCH_WORD_HINT``.
     kb_search_word_hint: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    # Off by default; with it off auth-config lists no per-tool login client.
-    mcp_client_per_tool_kind: bool = False
     # #4754 — hosted operation tools from the MCP tools; see the docstring.
     agent_operation_tools_from_mcp: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     operation_contract_guidance: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -413,9 +403,6 @@ def agent_surface_env() -> dict[str, Any]:
         kb_similar_min_score=float(os.environ.get("KB_SIMILAR_MIN_SCORE", "0.85")),
         kb_similar_check=parse_bool_env(os.environ.get("KB_SIMILAR_CHECK")),
         kb_search_word_hint=parse_bool_env(os.environ.get("KB_SEARCH_WORD_HINT", "true")),
-        mcp_client_per_tool_kind=parse_bool_env(
-            os.environ.get("MCP_CLIENT_PER_TOOL_KIND", "false"),
-        ),
         agent_operation_tools_from_mcp=parse_bool_env(
             os.environ.get("AGENT_OPERATION_TOOLS_FROM_MCP", "false"),
         ),

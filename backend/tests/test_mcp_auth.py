@@ -42,6 +42,7 @@ with warnings.catch_warnings():
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.main import app
+from meho_backplane.mcp.schemas import PROTOCOL_VERSION
 from meho_backplane.settings import get_settings
 
 from ._oidc_jwt_helpers import DEFAULT_TENANT_ID, DEFAULT_TENANT_ROLE
@@ -250,6 +251,27 @@ def test_token_for_arbitrary_audience_is_rejected_at_mcp(
     assert "Bearer" in response.headers.get("www-authenticate", "")
 
 
+def _open_mcp_session(client: TestClient, token: str) -> str:
+    init = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "auth-test", "version": "0.0.1"},
+            },
+        },
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    assert init.status_code == 200, init.text
+    session_id = init.headers.get("mcp-session-id")
+    assert session_id
+    return session_id
+
+
 def test_token_with_mcp_audience_is_accepted(
     client: TestClient,
     keypair: Any,
@@ -263,10 +285,11 @@ def test_token_with_mcp_audience_is_accepted(
     with respx.mock as router:
         _mock_discovery_and_jwks(router, jwks)
         token = _mint_mcp_token(keypair)
+        session_id = _open_mcp_session(client, token)
         response = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 4, "method": "ping"},
-            headers={"Authorization": f"Bearer {token}"},
+            headers={"Authorization": f"Bearer {token}", "Mcp-Session-Id": session_id},
         )
 
     assert response.status_code == 200
@@ -284,17 +307,22 @@ def test_token_of_each_mcp_login_client_is_accepted(
 ) -> None:
     """A token of the shared client or of a tool's own client works on ``/mcp``.
 
-    Claude Code and Claude Desktop sign in with their own login client
-    (``MCP_CLIENT_PER_TOOL_KIND``). ``/mcp`` checks the audience, not the
-    client, so their tokens work the same as a ``meho-mcp`` token.
+    Claude Code and Claude Desktop sign in with their own login client.
+    ``/mcp`` checks the audience, not the client, so their tokens work the
+    same as a ``meho-mcp`` token.
     """
     with respx.mock as router:
         _mock_discovery_and_jwks(router, jwks)
         token = _mint_mcp_token(keypair, extra_claims={"azp": azp})
+        session_id = _open_mcp_session(client, token)
         response = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 5, "method": "ping"},
-            headers={"Authorization": f"Bearer {token}", "Meho-Tool": "claude-desktop"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Mcp-Session-Id": session_id,
+                "Meho-Tool": "claude-desktop",
+            },
         )
 
     assert response.status_code == 200
@@ -326,6 +354,7 @@ def test_person_token_call_operation_is_never_a_web_session(
     with respx.mock as router:
         _mock_discovery_and_jwks(router, jwks)
         token = _mint_mcp_token(keypair, extra_claims={"web_session": True})
+        session_id = _open_mcp_session(client, token)
         response = client.post(
             "/mcp",
             json={
@@ -337,7 +366,11 @@ def test_person_token_call_operation_is_never_a_web_session(
                     "arguments": {"connector_id": "stub-1.x", "op_id": "stub.op"},
                 },
             },
-            headers={"Authorization": f"Bearer {token}", "Web-Session": "true"},
+            headers={
+                "Authorization": f"Bearer {token}",
+                "Mcp-Session-Id": session_id,
+                "Web-Session": "true",
+            },
         )
 
     assert response.status_code == 200, response.text
@@ -614,10 +647,11 @@ def test_explicit_mcp_resource_uri_is_the_required_audience(
                 keypair,
                 audience="https://meho.test/api/mcp",
             )
+            session_id = _open_mcp_session(client, ok_token)
             ok_response = client.post(
                 "/mcp",
                 json={"jsonrpc": "2.0", "id": 9, "method": "ping"},
-                headers={"Authorization": f"Bearer {ok_token}"},
+                headers={"Authorization": f"Bearer {ok_token}", "Mcp-Session-Id": session_id},
             )
             assert ok_response.status_code == 200
             assert ok_response.json()["result"] == {}

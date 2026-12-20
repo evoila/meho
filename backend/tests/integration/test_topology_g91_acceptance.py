@@ -719,6 +719,9 @@ async def test_scenario5_agent_flow_query_topology_and_list_targets(
                 headers=auth,
             )
             assert init.status_code == 200, init.text
+            session_id = init.headers.get("mcp-session-id")
+            assert session_id, "initialize must return Mcp-Session-Id"
+            auth_v = {**auth_v, "Mcp-Session-Id": session_id}
 
             tools = await client.post(
                 "/mcp",

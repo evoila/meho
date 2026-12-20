@@ -472,9 +472,11 @@ def mcp_client(usage_on: None) -> Iterator[tuple[TestClient, Operator]]:
         )
         return op
 
+    from tests.mcp_test_fixtures import _McpSessionTestClient
+
     production_app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
-        with TestClient(production_app) as client:
+        with _McpSessionTestClient(production_app, op) as client:
             yield client, op
     finally:
         production_app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)

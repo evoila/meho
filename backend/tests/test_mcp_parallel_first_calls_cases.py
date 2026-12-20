@@ -423,16 +423,17 @@ async def test_client_that_leaves_during_the_send_leaves_the_log_line(
         asyncio.get_running_loop().call_soon(gone.set)
         return {"type": "http.disconnect"}
 
+    session_id = str(issue_session_id(build_operator(TenantRole.OPERATOR)))
     monkeypatch.setitem(mcp_server._DISPATCH, "tools/call", _answers)
     with capture_logs(processors=[merge_contextvars]) as logs:
         await asyncio.wait_for(
-            _post_to_app(tool_call("list_targets"), _send, _disconnect, None), 10
+            _post_to_app(tool_call("list_targets"), _send, _disconnect, session_id), 10
         )
 
     [line] = _lines(logs)
     assert line["reason"] == "caller_gone"
     assert line["tool"] == "list_targets"
-    assert line["session"] is None
+    assert line["session"] == session_id[:8]
 
 
 def _after_turns(turns: int, callback: Callable[[], None]) -> None:
@@ -473,10 +474,11 @@ async def test_client_gone_when_the_handler_returns_leaves_the_log_line(
         await gone.wait()
         return {"type": "http.disconnect"}
 
+    session_id = str(issue_session_id(build_operator(TenantRole.OPERATOR)))
     monkeypatch.setitem(mcp_server._DISPATCH, "tools/call", _answers)
     with capture_logs(processors=[merge_contextvars]) as logs:
         await asyncio.wait_for(
-            _post_to_app(tool_call("list_targets"), _send, _disconnect, None), 10
+            _post_to_app(tool_call("list_targets"), _send, _disconnect, session_id), 10
         )
 
     assert written == []
@@ -486,12 +488,8 @@ async def test_client_gone_when_the_handler_returns_leaves_the_log_line(
 
 
 @pytest.mark.usefixtures("_login")
-async def test_cancel_while_a_refusal_is_sent_writes_the_log_line(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_cancel_while_a_refusal_is_sent_writes_the_log_line() -> None:
     """A refusal for a missing session id is an answer too; a cancel during its send is logged."""
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
-    get_settings.cache_clear()
     sending = asyncio.Event()
 
     async def _send(message: Any) -> None:
@@ -507,7 +505,6 @@ async def test_cancel_while_a_refusal_is_sent_writes_the_log_line(
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
-    get_settings.cache_clear()
 
     [line] = _lines(logs)
     assert line["reason"] == "cancelled"

@@ -3,9 +3,6 @@
 
 """Account page: "Your tools", and "Sign out this tool".
 
-Shown only while the ``MCP_CLIENT_PER_TOOL_KIND`` switch is on. With it
-off, the account page has no such section and the route answers 404.
-
 * :func:`tools_section` -- the rows of the section for the account page:
   each tool kind, its login client and its last use from the audit rows.
 * ``POST /ui/account/tools/sign-out`` -- form field ``tool`` (a tool kind
@@ -132,13 +129,9 @@ class _Result:
     text: str
 
 
-async def tools_section(
-    db_session: AsyncSession, session_ctx: UISessionContext
-) -> list[ToolRow] | None:
-    """Return the rows of "Your tools", or ``None`` while the switch is off."""
+async def tools_section(db_session: AsyncSession, session_ctx: UISessionContext) -> list[ToolRow]:
+    """Return the rows of "Your tools"."""
     settings = get_settings()
-    if not settings.mcp_client_per_tool_kind:
-        return None
     kinds = tool_kinds(settings)
     last_use = await last_use_by_client(
         db_session,
@@ -176,10 +169,9 @@ def _rows_without_last_use() -> list[ToolRow]:
 def _find_kind(key: str) -> ToolKind:
     """Return the tool kind with a sign-out button named *key*, else 404."""
     settings = get_settings()
-    if settings.mcp_client_per_tool_kind:
-        for kind in tool_kinds(settings):
-            if kind.key == key and kind.can_sign_out:
-                return kind
+    for kind in tool_kinds(settings):
+        if kind.key == key and kind.can_sign_out:
+            return kind
     raise HTTPException(status_code=404, detail="Not Found")
 
 
@@ -266,10 +258,7 @@ def build_account_tools_router() -> APIRouter:
         response_class=HTMLResponse,
         responses={
             404: {
-                "description": (
-                    "The MCP_CLIENT_PER_TOOL_KIND switch is off, or the tool "
-                    "form field names no tool kind that can be signed out."
-                ),
+                "description": ("The tool form field names no tool kind that can be signed out."),
                 "content": {"text/html": {}},
             },
         },

@@ -1800,9 +1800,10 @@ and `tests/test_ui_approval_passkey_touch_js.py`.
 
 ## Your tools: sign out one tool kind
 
-With `MCP_CLIENT_PER_TOOL_KIND` on, each tool kind signs in with its own
-Keycloak login client. The account page then has a card "Your tools". It
-lists each tool kind with its login client and its last use:
+Each tool kind signs in with its own Keycloak login client once present
+in Keycloak (the former `MCP_CLIENT_PER_TOOL_KIND` switch was retired in
+#7380). The account page always shows the "Your tools" card. It lists
+each tool kind with its login client and its last use:
 
 | Tool kind | Login client | Sign-out button |
 |---|---|---|
@@ -1882,7 +1883,6 @@ A kind whose client id is not set is left out.
   realm: 300 seconds plus 30 seconds leeway). The card says so. Signing out is not a
   block: the tool can sign in again, and with a signed-in browser that
   can happen without a question.
-- With the switch off, the card is not shown and the route answers 404.
 
 Code: `auth/tool_sign_out.py` (tool kinds, last use, the sign-out and the
 audit row), `ui/routes/account_tools.py` (the route and the card rows),
@@ -1901,10 +1901,7 @@ dispatch path:
   a call on someone's behalf. Every call waits for approval. Every
   tenant admin may approve their own request, so no second person is
   needed.
-- `tool` is one of the kinds above that have a sign-out button. Like the
-  card, the operation refuses while `MCP_CLIENT_PER_TOOL_KIND` is off:
-  the requester check refuses the call at once, before any approval
-  request.
+- `tool` is one of the kinds above that have a sign-out button.
 - `user` is found in MEHO's own sign-in realm through MEHO's Keycloak
   admin client, never a Keycloak target (`auth/realm_users.py`): by user
   id, else by exact username. The person must be in a role group of the

@@ -3,17 +3,20 @@
 
 """MEHO lists a per-tool login client only when Keycloak has it.
 
-With ``MCP_CLIENT_PER_TOOL_KIND`` on, ``GET /api/v1/auth-config`` names the
-clients ``meho-mcp-code`` and ``meho-mcp-desktop``. These tests check that
-MEHO first asks Keycloak (recorded admin answers, no running Keycloak), lists
-only what exists, lists nothing when it cannot ask, and says so on
+``GET /api/v1/auth-config`` always names the clients ``meho-mcp-code`` and
+``meho-mcp-desktop`` when they exist in Keycloak (#7380). These tests check
+that MEHO first asks Keycloak (recorded admin answers, no running Keycloak),
+lists only what exists, lists nothing when it cannot ask, and says so on
 ``/ready``.
 """
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -45,7 +48,6 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ADMIN_URL", _ADMIN_URL)
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_ID", "meho-admin")
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "made-up-secret")
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "true")
     # Lets /ready show `features` without a token.
     monkeypatch.delenv("METRICS_AUTH_TOKEN", raising=False)
     monkeypatch.setenv("METRICS_ALLOW_UNAUTHENTICATED", "true")
@@ -239,14 +241,16 @@ async def test_an_old_answer_is_checked_again(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
-async def test_switch_off_asks_keycloak_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_old_switch_env_var_is_ignored_and_clients_still_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
     get_settings.cache_clear()
     with respx.mock as r:
         route = _mock_keycloak(r, {"meho-mcp-code", "meho-mcp-desktop"})
-        assert await listed_tool_clients(get_settings()) == {}
-        assert tool_clients_report(get_settings()) is None
-    assert route.call_count == 0
+        assert await listed_tool_clients(get_settings()) == MCP_TOOL_CLIENTS
+        assert tool_clients_report(get_settings()) == {"state": "ok", "missing": [], "detail": None}
+    assert route.call_count == len(MCP_TOOL_CLIENTS)
 
 
 @pytest.mark.asyncio
@@ -278,7 +282,9 @@ def test_auth_config_route_lists_only_existing_clients() -> None:
     assert response.json()["mcp_clients"] == {"claude-desktop": "meho-mcp-desktop"}
 
 
-def test_ready_shows_the_check_only_with_the_switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ready_always_shows_tool_clients_even_with_old_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(
         tool_clients,
         "_last",
@@ -288,14 +294,48 @@ def test_ready_shows_the_check_only_with_the_switch_on(monkeypatch: pytest.Monke
             checked_at=time.monotonic(),
         ),
     )
-    body = TestClient(app).get("/ready").json()
-    assert body["features"]["mcp"]["tool_clients"] == {
+    expected = {
         "state": "missing",
         "missing": ["meho-mcp-desktop"],
         "detail": None,
     }
+    body = TestClient(app).get("/ready").json()
+    assert body["features"]["mcp"]["tool_clients"] == expected
 
     monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
     get_settings.cache_clear()
     body = TestClient(app).get("/ready").json()
-    assert "tool_clients" not in body["features"]["mcp"]
+    assert body["features"]["mcp"]["tool_clients"] == expected
+
+
+def test_retired_mcp_switches_do_not_appear_in_backend_src() -> None:
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "MCP_REQUIRE_SESSION_ID",
+        "mcp_require_session_id",
+        "MCP_CLIENT_PER_TOOL_KIND",
+        "mcp_client_per_tool_kind",
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for token in retired:
+            if token in text:
+                hits.append(f"{path.relative_to(src_root)}: {token}")
+    assert hits == []
+
+
+def test_chart_rejects_removed_mcp_client_per_tool_kind_value() -> None:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm binary not installed")
+    repo_root = Path(__file__).resolve().parents[2]
+    chart_dir = repo_root / "deploy" / "charts" / "meho"
+    proc = subprocess.run(
+        [helm, "template", "meho", str(chart_dir), "--set", "config.mcpClientPerToolKind=true"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "additional properties 'mcpClientPerToolKind' not allowed" in proc.stderr

@@ -218,8 +218,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: {{ .Values.config.mcpProfileConnectorLists | quote }}
   MCP_CONNECTOR_PROFILES: {{ .Values.config.mcpConnectorProfiles | quote }}
-  # Claude Code and Claude Desktop sign in with their own login client.
-  MCP_CLIENT_PER_TOOL_KIND: {{ .Values.config.mcpClientPerToolKind | quote }}
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).

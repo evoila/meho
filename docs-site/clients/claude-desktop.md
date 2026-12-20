@@ -215,8 +215,9 @@ If you change the scopes field, keep `offline_access` in it.
 
 ### A login of its own for Claude Desktop
 
-When your MEHO admin turns on `MCP_CLIENT_PER_TOOL_KIND`, Claude Desktop
-and Claude Code no longer share one login:
+Once the Keycloak realm has the per-tool clients (`meho-mcp-code` and
+`meho-mcp-desktop`), Claude Desktop and Claude Code no longer share one
+login:
 
 - At start, the extension asks MEHO which login client Claude Desktop uses
   (`GET /api/v1/auth-config`). MEHO names `meho-mcp-desktop`.
@@ -227,12 +228,12 @@ and Claude Code no longer share one login:
   Desktop from Claude Code.
 - The first use after the change asks for one browser login.
 
-With the switch off, with an older MEHO, or when MEHO does not answer
-within 5 seconds, the extension keeps `meho-mcp` and sends no header, as
-before. A value in the **client id** field wins; then the extension does
-not ask MEHO and sends no header. The value `meho-mcp` counts as empty:
-older versions of the extension filled it in by default. The realm needs
-the `meho-mcp-desktop` client: see
+If the client is missing in Keycloak, with an older MEHO, or when MEHO
+does not answer within 5 seconds, the extension keeps `meho-mcp` and
+sends no header, as before. A value in the **client id** field wins;
+then the extension does not ask MEHO and sends no header. The value
+`meho-mcp` counts as empty: older versions of the extension filled it in
+by default. The realm needs the `meho-mcp-desktop` client: see
 [the MCP clients of the AI tools](../install/keycloak-realm.md#the-mcp-clients-of-the-ai-tools).
 
 ### When the login expires or is not finished

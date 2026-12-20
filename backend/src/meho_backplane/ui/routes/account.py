@@ -49,9 +49,9 @@ works in another tenant is listed (with its tenant) and can be revoked.
 The page also lists the person's tenants with the role in each (#5240);
 switching happens on the tenant picker (:mod:`meho_backplane.ui.routes.tenant`).
 It has an "Approval passkeys" section
-(:mod:`meho_backplane.ui.routes.account_passkeys`). With
-``MCP_CLIENT_PER_TOOL_KIND`` on, it has a "Your tools" section with a
-sign-out per tool kind (:mod:`meho_backplane.ui.routes.account_tools`).
+(:mod:`meho_backplane.ui.routes.account_passkeys`) and a "Your tools"
+section with a sign-out per tool kind
+(:mod:`meho_backplane.ui.routes.account_tools`).
 
 Out of scope (Keycloak-owned / future): role editing, password / MFA /
 token rotation.
@@ -231,7 +231,6 @@ async def _render_page(
         "push_public_key": push_public_key(),
         # False while BACKPLANE_URL cannot carry passkeys: a note, no button.
         "passkeys_ready": passkeys_ready(),
-        # None while MCP_CLIENT_PER_TOOL_KIND is off: no "Your tools" section.
         "tools": await tools_section(db_session, session_ctx),
         "tools_result": None,
     }
@@ -420,6 +419,6 @@ def build_account_router() -> APIRouter:
     router.include_router(build_account_push_router())
     # "Approval passkeys" (account_passkeys.py).
     router.include_router(build_account_passkeys_router())
-    # "Your tools" (account_tools.py); 404 while MCP_CLIENT_PER_TOOL_KIND is off.
+    # "Your tools" (account_tools.py).
     router.include_router(build_account_tools_router())
     return router

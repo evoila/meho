@@ -53,9 +53,11 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
 from meho_backplane.db.models import ApprovalRequest, AuditLog, Tenant
 from meho_backplane.main import app as main_app
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.flow import clear_discovery_cache, reset_verifier_store_for_testing
@@ -273,6 +275,19 @@ class Doors:
 
     def _post(self, path: str, body: dict[str, Any], *, mcp: bool = False) -> Any:
         headers = {"Authorization": f"Bearer {self.token(mcp=mcp)}"}
+        if mcp and body.get("method") != "initialize":
+            headers["Mcp-Session-Id"] = str(
+                issue_session_id(
+                    Operator(
+                        sub=self.sub,
+                        name=None,
+                        email=None,
+                        raw_jwt="",
+                        tenant_id=TENANT,
+                        tenant_role=TenantRole.OPERATOR,
+                    )
+                )
+            )
         return self.client.post(path, json=body, headers=headers)
 
     def _mcp(

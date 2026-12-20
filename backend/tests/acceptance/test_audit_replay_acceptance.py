@@ -310,10 +310,28 @@ async def _mcp_call(
     envelope: dict[str, Any] = {"jsonrpc": "2.0", "method": method, "id": request_id}
     if params is not None:
         envelope["params"] = params
+    headers = {**_bearer(token), "Accept": "application/json, text/event-stream"}
+    if method != "initialize":
+        init = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "method": "initialize",
+                "id": 0,
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "acceptance-test", "version": "0"},
+                },
+            },
+            headers=headers,
+        )
+        assert init.status_code == 200, f"MCP initialize → {init.status_code}: {init.text}"
+        headers["Mcp-Session-Id"] = init.headers["mcp-session-id"]
     resp = await client.post(
         "/mcp",
         json=envelope,
-        headers={**_bearer(token), "Accept": "application/json, text/event-stream"},
+        headers=headers,
     )
     assert resp.status_code == 200, f"MCP {method} → {resp.status_code}: {resp.text}"
     decoded: dict[str, Any] = resp.json()

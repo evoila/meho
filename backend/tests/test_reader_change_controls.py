@@ -41,6 +41,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, Target
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.op_classes import declare_op_classes
 from meho_backplane.operations import dispatch, governed_subops, register_typed_operation
 from meho_backplane.operations.governed_subops import declare_no_governed_subops
@@ -202,17 +203,23 @@ async def client() -> AsyncIterator[tuple[httpx.AsyncClient, Any]]:
             yield ac, key
 
 
+_CURRENT_MCP_OP: list[Operator | None] = [None]
+
+
 @pytest.fixture
 def mcp_as() -> Iterator[Callable[[Operator], None]]:
     """Bind the MCP login of the next calls; the override is removed at the end."""
 
     def _bind(operator: Operator) -> None:
+        _CURRENT_MCP_OP[0] = operator
+
         async def _verify() -> Operator:
             return operator
 
         app.dependency_overrides[verify_mcp_jwt_and_bind] = _verify
 
     yield _bind
+    _CURRENT_MCP_OP[0] = None
     app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
 
 
@@ -247,6 +254,11 @@ async def _via_rest(
 
 
 async def _via_mcp(ac: httpx.AsyncClient, op_id: str) -> tuple[str, str | None]:
+    headers = (
+        {"Mcp-Session-Id": str(issue_session_id(_CURRENT_MCP_OP[0]))}
+        if _CURRENT_MCP_OP[0] is not None
+        else None
+    )
     response = await ac.post(
         "/mcp",
         json={
@@ -255,6 +267,7 @@ async def _via_mcp(ac: httpx.AsyncClient, op_id: str) -> tuple[str, str | None]:
             "method": "tools/call",
             "params": {"name": "call_operation", "arguments": _arguments(op_id)},
         },
+        headers=headers,
     )
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()

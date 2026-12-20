@@ -39,7 +39,8 @@ box on my deploy?". Each entry carries:
 
 The audit-replay entry additionally exposes ``capture_mode`` —
 ``"when_negotiated"`` on a default deploy, ``"enforced"`` when
-``MCP_REQUIRE_SESSION_ID=true``. It is resolved from the same
+``POST /mcp`` always requires a valid ``Mcp-Session-Id`` header after
+``initialize``. The mode is resolved from the same
 :func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode` helper
 the ``/status`` health surface uses (passed this block's
 :class:`Settings` snapshot), so the two surfaces cannot drift (#2700).
@@ -335,11 +336,9 @@ def _audit_replay_block(settings: Settings) -> dict[str, Any]:
       ``"always"``, which read as a guarantee that every ``method=MCP``
       row carries a session id when in fact header-less callers stay
       out of lineage.
-    * ``"enforced"`` — capture works the same way **plus** a missing
-      header is rejected with ``-32600`` before any audit row is
-      written, so every accepted MCP call carries a session id. Flipped
-      on by ``MCP_REQUIRE_SESSION_ID=true``
-      (:attr:`Settings.mcp_require_session_id`).
+    * ``"enforced"`` — a missing or malformed ``Mcp-Session-Id`` header on
+      non-``initialize`` calls is rejected with ``-32600`` before any audit
+      row is written, so every accepted MCP call carries a session id.
 
     No env var is "missing" for this feature — capture is
     feature-coupled to MCP itself, not to an admin-configurable knob.
@@ -366,8 +365,7 @@ def _mcp_block(settings: Settings) -> dict[str, Any]:
     a benchmark knows its state. ``profile_connector_lists`` is the
     ``MCP_PROFILE_CONNECTOR_LISTS`` switch (#6099). ``/ready`` needs no
     login, so it does not name the profiles of ``MCP_CONNECTOR_PROFILES``.
-    ``client_per_tool_kind`` is the
-    ``MCP_CLIENT_PER_TOOL_KIND`` switch: when on, Claude Code and Claude
+    ``client_per_tool_kind`` is always ``True``: Claude Code and Claude
     Desktop sign in with their own login client, and ``/ready`` adds
     ``tool_clients`` (:func:`~meho_backplane.auth.tool_clients.tool_clients_report`:
     are these clients in Keycloak). ``protocol_version`` is the spec revision
@@ -408,7 +406,7 @@ def _mcp_block(settings: Settings) -> dict[str, Any]:
         "protocol_version": PROTOCOL_VERSION,
         "short_tool_texts": settings.mcp_short_tool_texts,
         "profile_connector_lists": settings.mcp_profile_connector_lists,
-        "client_per_tool_kind": settings.mcp_client_per_tool_kind,
+        "client_per_tool_kind": True,
         "missing_env": [],
     }
 

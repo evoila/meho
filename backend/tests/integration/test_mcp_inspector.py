@@ -241,6 +241,9 @@ async def test_full_mcp_lifecycle_succeeds(
             assert init_body["result"]["protocolVersion"] == PROTOCOL_VERSION
             assert "tools" in init_body["result"]["capabilities"]
             assert "resources" in init_body["result"]["capabilities"]
+            session_id = init.headers.get("mcp-session-id")
+            assert session_id, "initialize must return Mcp-Session-Id"
+            auth_headers = {**auth_headers, "Mcp-Session-Id": session_id}
 
             # 2. notifications/initialized — no id, HTTP 202, no body.
             notify = await client.post(

@@ -609,6 +609,23 @@ async def test_rbac_blocks_non_admin_on_rest_and_mcp(
         )
         assert rest_resp.status_code == 403
         assert rest_resp.json()["detail"] == "insufficient_role"
+        mcp_init = await client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": "rbac-init",
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            },
+            headers=_bearer(op_token),
+        )
+        mcp_headers = dict(_bearer(op_token))
+        if mcp_init.status_code == 200 and mcp_init.headers.get("mcp-session-id"):
+            mcp_headers["Mcp-Session-Id"] = mcp_init.headers["mcp-session-id"]
         mcp_resp = await client.post(
             "/mcp",
             json={
@@ -623,7 +640,7 @@ async def test_rbac_blocks_non_admin_on_rest_and_mcp(
                     },
                 },
             },
-            headers=_bearer(op_token),
+            headers=mcp_headers,
         )
         assert mcp_resp.status_code in (200, 401, 403)
         if mcp_resp.status_code == 200:

@@ -54,6 +54,7 @@ from meho_backplane.mcp.registry import (
     get_tool,
 )
 from meho_backplane.mcp.schemas import INVALID_PARAMS
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.settings import get_settings
 
 # ---------------------------------------------------------------------------
@@ -125,6 +126,7 @@ def client_with_operator(
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
         with TestClient(app) as client:
+            client._meho_test_operator = op  # type: ignore[attr-defined]
             yield client, op
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
@@ -133,7 +135,12 @@ def client_with_operator(
 
 def _post_mcp(client: TestClient, body: Any) -> Any:
     """POST a JSON-RPC envelope to ``/mcp`` and return the response."""
-    return client.post("/mcp", json=body)
+    headers: dict[str, str] | None = None
+    if not (isinstance(body, dict) and body.get("method") == "initialize"):
+        op = getattr(client, "_meho_test_operator", None)
+        if isinstance(op, Operator):
+            headers = {"Mcp-Session-Id": str(issue_session_id(op))}
+    return client.post("/mcp", json=body, headers=headers)
 
 
 # ---------------------------------------------------------------------------

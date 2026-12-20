@@ -529,24 +529,9 @@ class HealthResponse(BaseModel):
     """``GET /api/v1/health`` response body.
 
     ``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's
-    audit-replay capture mode in a single field:
-
-    * ``"when_negotiated"`` — a ``Mcp-Session-Id`` header is captured
-      into ``audit_log.agent_session_id`` only when the client
-      negotiated a session via the ``initialize`` handshake and echoes
-      the server-issued id; a header-less call is accepted and its row's
-      session id lands as NULL (invisible to session-lineage replay).
-      This is the default. It reads ``"when_negotiated"`` rather than
-      ``"always"`` because capture is not a guarantee — #2700 reported
-      the former ``"always"`` label as misleading, since header-less
-      callers stay out of lineage. Distinguish an empty forest from an
-      empty history via the replay surface's
-      ``excluded_null_session_count``.
-    * ``"enforced"`` — capture works the same way **plus** a missing
-      header is a JSON-RPC ``-32600`` reject before any audit row is
-      written, so every accepted MCP call carries a session id. Flipped
-      on by ``MCP_REQUIRE_SESSION_ID=true`` in compliance deploys that
-      forbid header-less calls.
+    audit-replay capture mode (always ``"enforced"``: every non-``initialize``
+    MCP call requires a valid ``Mcp-Session-Id`` header, otherwise it is
+    rejected with JSON-RPC ``-32600`` before any audit row is written).
 
     The field is the canonical operator-facing surface for the
     capture state until T7 #1148's ``/ready`` features block ships

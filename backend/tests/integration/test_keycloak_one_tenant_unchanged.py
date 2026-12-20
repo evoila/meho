@@ -224,6 +224,9 @@ async def _answers(client: httpx.AsyncClient, token: str) -> dict[str, Any]:
     )
     assert init.status_code == 200, init.text
     out["mcp_initialize"] = init.json()
+    session_id = init.headers.get("mcp-session-id")
+    assert session_id, "initialize must return Mcp-Session-Id"
+    auth_v = {**auth_v, "Mcp-Session-Id": session_id}
     tools = await _mcp(client, auth_v, 2, "tools/list")
     assert tools.status_code == 200, tools.text
     out["mcp_tools"] = sorted(t["name"] for t in tools.json()["result"]["tools"])

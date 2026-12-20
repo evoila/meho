@@ -408,33 +408,6 @@ class IdentitySettings(BaseModel):
         not make the sign-in newer; see
         :mod:`meho_backplane.auth.fresh_sign_in`. Default ``300`` (five
         minutes). Set via ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS``.
-    mcp_require_session_id:
-        Whether ``POST /mcp`` rejects requests that omit the
-        ``Mcp-Session-Id`` header (G8.2-T2 #1010 + G0.14-T6 #1147).
-        **Strictly gates enforcement, not capture.** Capture is
-        unconditional: any request that includes a parseable
-        ``Mcp-Session-Id`` header has the value bound to the structlog
-        contextvar and lands on
-        ``audit_log.agent_session_id`` regardless of this knob (so
-        G8.2 audit-replay lights up automatically on default deploys
-        for any client that sends the header — Claude Code does, by
-        default). Default ``False``: a missing or malformed header is
-        accepted, the audit row's ``agent_session_id`` lands as NULL,
-        and the call proceeds. Flip ``MCP_REQUIRE_SESSION_ID=true`` in
-        deployments that mandate every agent call carry a session id
-        (compliance environments); a missing/empty header then returns
-        a JSON-RPC ``-32600`` Invalid Request before dispatch, so no
-        audit row is written for the rejected call. A
-        present-but-malformed header is **not** a rejection — the
-        client did send a session id (just an unparseable one), so the
-        require contract is satisfied at the transport layer; the row
-        gets a NULL ``agent_session_id`` and structlog logs the
-        malformation as a warning so the misbehaving client is
-        observable. The current value is reported as
-        ``"enforced"`` / ``"always"`` on ``GET /api/v1/health`` via
-        :func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`
-        so operators can confirm the deploy's audit-replay capture
-        state without diffing env vars.
     """
 
     keycloak_issuer_url: HttpUrl
@@ -537,7 +510,6 @@ class IdentitySettings(BaseModel):
     # block of ``/ready`` to every caller. Off by default. The chart sets it
     # only for ``metricsAuth.enabled: false``. Ignored when a token is set.
     metrics_allow_unauthenticated: bool = Field(default=False)
-    mcp_require_session_id: bool = False
 
     @property
     def keycloak_discovery_base(self) -> str:
@@ -643,8 +615,5 @@ def identity_env() -> dict[str, Any]:
         metrics_auth_token=os.environ.get("METRICS_AUTH_TOKEN", "").strip(),
         metrics_allow_unauthenticated=parse_bool_env(
             os.environ.get("METRICS_ALLOW_UNAUTHENTICATED", "false"),
-        ),
-        mcp_require_session_id=parse_bool_env(
-            os.environ.get("MCP_REQUIRE_SESSION_ID"),
         ),
     )

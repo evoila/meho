@@ -117,9 +117,16 @@ def client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         get_settings.cache_clear()
 
 
-def _post_mcp(client: TestClient, body: Any) -> Any:
+def _session_headers() -> dict[str, str]:
+    return {"Mcp-Session-Id": str(issue_session_id(_DISPATCH_TEST_OPERATOR))}
+
+
+def _post_mcp(client: TestClient, body: Any, *, session: bool = True) -> Any:
     """POST *body* (JSON) to ``/mcp`` and return the response object."""
-    return client.post("/mcp", json=body)
+    headers: dict[str, str] | None = None
+    if session and not (isinstance(body, dict) and body.get("method") == "initialize"):
+        headers = _session_headers()
+    return client.post("/mcp", json=body, headers=headers)
 
 
 # ---------------------------------------------------------------------------
@@ -581,7 +588,7 @@ def test_at_limit_body_still_dispatches(client: TestClient) -> None:
     response = client.post(
         "/mcp",
         content=_padded_ping_body(_MAX_REQUEST_BODY_BYTES),
-        headers={"content-type": "application/json"},
+        headers={"content-type": "application/json", **_session_headers()},
     )
 
     assert response.status_code == 200
@@ -709,7 +716,7 @@ def test_protocol_version_header_matching_supported_is_accepted(
     response = client.post(
         "/mcp",
         json={"jsonrpc": "2.0", "id": 100, "method": "ping"},
-        headers={"MCP-Protocol-Version": PROTOCOL_VERSION},
+        headers={"MCP-Protocol-Version": PROTOCOL_VERSION, **_session_headers()},
     )
 
     assert response.status_code == 200
@@ -919,35 +926,14 @@ def _pin_chassis_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("DATABASE_URL", "sqlite+aiosqlite:///:memory:")
 
 
-def test_mcp_session_id_capture_mode_default_is_when_negotiated(
+def test_mcp_session_id_capture_mode_is_always_enforced(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Default env (no ``MCP_REQUIRE_SESSION_ID``) → ``"when_negotiated"`` (#2700).
-
-    Not ``"always"``: capture is header-driven, and a header-less
-    caller that skipped the handshake writes a NULL-session row. The
-    honest label states that a session id is captured only when the
-    client negotiated one.
-    """
+    """``mcp_session_id_capture_mode()`` is always ``"enforced"`` (#7380)."""
     from meho_backplane.mcp.server import mcp_session_id_capture_mode
 
     _pin_chassis_env(monkeypatch)
-    monkeypatch.delenv("MCP_REQUIRE_SESSION_ID", raising=False)
-    get_settings.cache_clear()
-    try:
-        assert mcp_session_id_capture_mode() == "when_negotiated"
-    finally:
-        get_settings.cache_clear()
-
-
-def test_mcp_session_id_capture_mode_enforced_when_env_set(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``MCP_REQUIRE_SESSION_ID=true`` → ``"enforced"``."""
-    from meho_backplane.mcp.server import mcp_session_id_capture_mode
-
-    _pin_chassis_env(monkeypatch)
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
+    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "false")
     get_settings.cache_clear()
     try:
         assert mcp_session_id_capture_mode() == "enforced"

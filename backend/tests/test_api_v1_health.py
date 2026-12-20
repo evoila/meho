@@ -446,7 +446,7 @@ def test_happy_path_returns_full_federation_response(
         # #4830: the probe's revisions ride along so an upgrade can be
         # confirmed from ``meho status``.
         "db": {"migrated": True, "revision": head, "head": head, "detail": f"revision={head}"},
-        "mcp_session_id_capture": "when_negotiated",
+        "mcp_session_id_capture": "enforced",
         "mcp_protocol_version": PROTOCOL_VERSION,
         "yolo_mode": "off",
         # #5036: the plain image carries no connector packages.
@@ -718,52 +718,12 @@ def test_vault_malformed_payload_returns_200_with_read_failed_detail(
 # ---------------------------------------------------------------------------
 
 
-def test_mcp_session_id_capture_default_when_negotiated(
+def test_mcp_session_id_capture_is_always_enforced(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Default deploy → ``mcp_session_id_capture == "when_negotiated"`` (#2700).
-
-    Unset ``MCP_REQUIRE_SESSION_ID`` → the field reports
-    ``"when_negotiated"``, **not** ``"always"``: a ``Mcp-Session-Id``
-    header is captured only when the client negotiated a session via the
-    handshake, while a header-less call is accepted and its row's
-    ``agent_session_id`` lands as NULL (invisible to session-lineage
-    replay). #2700 reported the old ``"always"`` label as a false
-    guarantee; the honest label is asserted here.
-    """
-    monkeypatch.delenv("MCP_REQUIRE_SESSION_ID", raising=False)
-    get_settings.cache_clear()
-
-    key = _make_rsa_keypair("kid-capture-negotiated")
-    token = _mint_token(key, sub="op-capture-negotiated")
-    _install_fake_vault(monkeypatch, version=1)
-
-    with respx.mock as mock_router:
-        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
-        response = client.get(
-            "/api/v1/health",
-            headers={"Authorization": f"Bearer {token}"},
-        )
-
-    assert response.status_code == 200
-    capture = response.json()["mcp_session_id_capture"]
-    assert capture == "when_negotiated"
-    assert capture != "always"
-
-
-def test_mcp_session_id_capture_enforced_when_env_set(
-    client: TestClient,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """``MCP_REQUIRE_SESSION_ID=true`` → ``"enforced"``.
-
-    Capture still works the same way (any present header is bound);
-    the field flips to ``"enforced"`` to signal that a missing header
-    is additionally a JSON-RPC ``-32600`` reject at the transport
-    boundary, which compliance deploys mandate.
-    """
-    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "true")
+    """``mcp_session_id_capture`` is always ``"enforced"``, even with the old env var (#7380)."""
+    monkeypatch.setenv("MCP_REQUIRE_SESSION_ID", "false")
     get_settings.cache_clear()
 
     key = _make_rsa_keypair("kid-capture-enforced")

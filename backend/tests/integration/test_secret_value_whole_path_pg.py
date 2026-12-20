@@ -186,6 +186,24 @@ class WholePath:
 
     async def mcp_call(self, headers: dict[str, str], **arguments: Any) -> dict[str, Any]:
         """``call_operation`` of ``vault.kv.read`` on ``/mcp``; the JSON-RPC answer."""
+        call_headers = dict(headers)
+        if not any(k.lower() == "mcp-session-id" for k in call_headers):
+            init = await self.client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 0,
+                    "method": "initialize",
+                    "params": {
+                        "protocolVersion": "2025-06-18",
+                        "capabilities": {},
+                        "clientInfo": {"name": "test", "version": "0"},
+                    },
+                },
+                headers=headers,
+            )
+            assert init.status_code == 200, init.text
+            call_headers["Mcp-Session-Id"] = init.headers["mcp-session-id"]
         response = await self.client.post(
             "/mcp",
             json={
@@ -197,7 +215,7 @@ class WholePath:
                     "arguments": {"connector_id": _CONNECTOR_ID, "op_id": _READ_OP, **arguments},
                 },
             },
-            headers=headers,
+            headers=call_headers,
         )
         assert response.status_code == 200, response.text
         answer: dict[str, Any] = response.json()

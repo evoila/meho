@@ -980,60 +980,9 @@ def _validate_protocol_version_header(
 
 
 def mcp_session_id_capture_mode(settings: Settings | None = None) -> str:
-    """Report the MCP session-id capture mode: ``"when_negotiated"`` or ``"enforced"``.
-
-    Capture is **header-driven, not guaranteed**: whenever a request
-    carries a parseable ``Mcp-Session-Id`` header the server binds it to
-    the structlog contextvar regardless of any env var, so the
-    ``audit_log.agent_session_id`` column populates for that call. But a
-    client only ever *has* a header to send once it completed the
-    server-driven handshake — per the MCP 2025-06-18 Streamable HTTP
-    transport §"Session Management" rule 2, the client emits
-    ``Mcp-Session-Id`` only after the server assigned one on a
-    successful ``initialize`` (:func:`_issue_mcp_session_id`). A caller
-    that skips ``initialize`` and POSTs ``tools/call`` directly never
-    received an id to echo, so its audit row lands with
-    ``agent_session_id = NULL`` and is invisible to G8.2 session-lineage
-    replay.
-
-    That is why the default label is ``"when_negotiated"`` and **not**
-    ``"always"``. The former was reported (#2700) as actively
-    misleading: it reads as a guarantee that every ``method=MCP`` row
-    carries a session id, when in fact header-less callers are accepted
-    and nulled. ``"when_negotiated"`` states the real contract — a
-    session id is captured when, and only when, the client negotiated
-    one via the handshake. The
-    :attr:`~meho_backplane.settings.Settings.mcp_require_session_id`
-    knob (``MCP_REQUIRE_SESSION_ID`` env) is **strictly about
-    enforcement** — whether a missing header is a ``-32600`` reject
-    before dispatch — and does not gate capture.
-
-    Operators can introspect the current mode via
-    :func:`~meho_backplane.api.v1.health.authenticated_health` (Task
-    G0.14-T6 #1147) so the deploy-time observability story for the
-    audit-replay feature gate (G8.2) is a single GET away. To
-    distinguish an empty replay forest from an empty history when the
-    mode is ``"when_negotiated"``, the REST replay surface additionally
-    reports ``excluded_null_session_count`` — the tally of ``method=MCP``
-    rows the caller left un-negotiated (#2700).
-
-    Returns ``"enforced"`` when ``MCP_REQUIRE_SESSION_ID=true`` (every
-    MCP call must carry a header or the server rejects it before
-    dispatch, so capture is effectively guaranteed);
-    ``"when_negotiated"`` otherwise (header is captured when the client
-    negotiated a session, otherwise ``agent_session_id`` lands as NULL
-    and the row is excluded from session walks).
-
-    ``settings`` defaults to :func:`get_settings` (the request-time
-    global) so the ``/status`` health surface calls this argless. It is
-    accepted explicitly so the pure ``/ready`` features builder
-    (:func:`meho_backplane.features.build_features_block`) can resolve
-    the same value from the :class:`Settings` snapshot it already holds,
-    without a second global lookup — both surfaces run this one helper,
-    so their ``capture_mode`` can never drift (#2700).
-    """
-    resolved = settings if settings is not None else get_settings()
-    return "enforced" if resolved.mcp_require_session_id else "when_negotiated"
+    """Return ``"enforced"``: every MCP call after ``initialize`` requires ``Mcp-Session-Id``."""
+    del settings
+    return "enforced"
 
 
 #: Lowercase HTTP header name for the MCP session id, used on both the
@@ -1136,90 +1085,38 @@ def _bind_mcp_session_id(
     payload: dict[str, Any],
     operator: Operator,
 ) -> JSONResponse | None:
-    """Capture the ``Mcp-Session-Id`` header into a structlog contextvar.
+    """Validate and capture the ``Mcp-Session-Id`` header into a structlog contextvar.
 
-    Per the MCP 2025-06-18 Streamable HTTP transport §"Session
-    Management", a server MAY assign a session id at ``initialize`` time
-    that the client echoes in the ``Mcp-Session-Id`` header on every
-    later request. MEHO runs no stateful session store in v0.2 — it
-    only needs the id for **audit correlation** so per-session replay
-    (``meho audit replay <session-id>``, G8.2) can reconstruct one
-    agent's full operation trace. The header is bound as a structlog
-    contextvar (stored as the canonical UUID string, mirroring how
-    :func:`~meho_backplane.targets.resolver.resolve_target` binds
-    ``target_id``); :func:`~meho_backplane.mcp.audit.write_mcp_audit_row`
-    reads it back and writes ``audit_log.agent_session_id``. The
-    contextvar propagates down the request's async call chain, so the
-    write picks it up without threading the value through every handler
-    signature.
-
-    **Capture is independent of enforcement (G0.14-T6 #1147).** Capture
-    fires whenever the client sent a parseable UUID header, regardless
-    of :attr:`~meho_backplane.settings.Settings.mcp_require_session_id`.
-    Enforcement — the missing-header reject — is the only behaviour
-    that env var gates. This split lets G8.2 audit-replay light up
-    automatically on any deploy whose MCP clients include the header
-    (Claude Code does, by default) without operators having to flip a
-    second env var.
-
-    Resolution rules:
-
-    * Present and a parseable UUID that the server gave to this login in
-      this tenant (*operator*) → bind that id.
-    * Present and a parseable UUID that the server did not give to this
-      login in this tenant (B-031) → HTTP 404 with a JSON-RPC ``-32600`` body, before
-      dispatch, per MCP 2025-06-18 §"Session Management" rule 3: the
-      client starts a new session with ``initialize``. Without this a
-      caller could send the session id of another person and its calls
-      would show up in that person's audit replay.
-    * Present but not a UUID → don't bind. A non-UUID id can't go in
-      the ``uuid`` column, and a malformed *client* header must not
-      500 the call (the client is in the wrong, not the server). The
-      audit row's ``agent_session_id`` lands as NULL — same as a row
-      from a client that never sent the header. A warning is logged so
-      the malformation is observable in structlog.
-    * Absent / empty → don't bind. The row's ``agent_session_id``
-      lands as NULL. The G8.2 replay route's session walk treats NULLs
-      as "not part of any session", which is correct for a call from a
-      stateless client.
-
-    When :attr:`~meho_backplane.settings.Settings.mcp_require_session_id`
-    is ``True`` (``MCP_REQUIRE_SESSION_ID`` env), a missing/empty header
-    short-circuits to a JSON-RPC ``-32600`` Invalid Request **before**
-    dispatch, mirroring the early-return shape of
-    :func:`_validate_protocol_version_header`. A present-but-malformed
-    header is *not* a rejection in require-mode: the client did send a
-    session id (just a malformed one), so the require-a-session
-    contract is satisfied at the transport layer; the audit row gets a
-    NULL ``agent_session_id`` the same way it does in the default
-    capture-only mode, and the structured warning lets the operator
-    see which client is misbehaving.
-
-    Returns ``None`` on the OK path (contextvar bound or deliberately
-    unbound); a :class:`JSONResponse` (HTTP 200 + JSON-RPC ``-32600``
-    envelope) on the require-mode rejection, or HTTP 404 for a session
-    id of another login, so the caller can early-return it before any
-    audit row is written.
+    ``initialize`` is exempt when no header is sent because it is the handshake
+    that issues the session id. Every other request must carry a valid UUID
+    ``Mcp-Session-Id`` issued to *operator* in this tenant; missing or malformed
+    headers return JSON-RPC ``-32600`` naming the header and ``initialize``, and
+    a session id issued to another login returns HTTP 404.
     """
     session_header = request.headers.get("mcp-session-id")
     has_header = session_header is not None and session_header != ""
+    is_initialize = payload.get("method") == "initialize"
 
-    if not has_header and get_settings().mcp_require_session_id:
+    if not has_header:
+        if is_initialize:
+            return None
         _log.warning("mcp_session_id_required_but_missing")
         return _error_response(
             _coerce_request_id(payload),
             INVALID_REQUEST,
-            "invalid request: Mcp-Session-Id header is required",
+            "invalid request: Mcp-Session-Id header is required; start a session with initialize",
         )
-
-    if not has_header:
-        return None
 
     try:
         session_id = uuid.UUID(session_header)
     except ValueError:
         _log.warning("mcp_malformed_session_id", header="malformed")
-        return None
+        return _error_response(
+            _coerce_request_id(payload),
+            INVALID_REQUEST,
+            "invalid request: Mcp-Session-Id header must be a valid session id; "
+            "start a session with initialize",
+        )
 
     if not session_id_belongs_to(session_id, operator):
         _log.warning("mcp_session_id_not_issued_to_caller")
@@ -1552,12 +1449,8 @@ async def _dispatch_mcp_request(
         )
 
     protocol_error = _validate_protocol_version_header(request, jrpc.method, payload)
-    # Capture the Mcp-Session-Id header (G8.2-T2 #1010 + G0.14-T6 #1147
-    # decouple) so the audit writer can correlate every row of this
-    # call to one agent session. Capture-if-present is unconditional;
-    # MCP_REQUIRE_SESSION_ID only gates the missing-header reject
-    # (-32600 before any dispatch). Bound for both requests and
-    # notifications — notifications still write audit rows downstream.
+    # Validate and capture the Mcp-Session-Id header so every non-initialize
+    # MCP call carries its agent session id in audit_log.agent_session_id.
     # Bound before the watcher starts: its task copies the log context
     # then, so its log line carries the session id.
     session_error = (

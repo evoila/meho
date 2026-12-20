@@ -217,9 +217,11 @@ def mcp_client(request: pytest.FixtureRequest) -> Iterator[TestClient]:
     async def _fake_verify() -> Operator:
         return operator
 
+    from tests.mcp_test_fixtures import _McpSessionTestClient
+
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
-        with TestClient(app) as client:
+        with _McpSessionTestClient(app, operator) as client:
             yield client
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)

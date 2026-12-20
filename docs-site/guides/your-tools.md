@@ -89,8 +89,6 @@ meho admin tools sign-out --user <username or user id> --tool claude-desktop
   approves it, in the console or with `meho approvals approve`. Every
   tenant admin may approve their own request, so no second person is
   needed.
-- While `MCP_CLIENT_PER_TOOL_KIND` is off, MEHO refuses the call at once
-  and makes no approval request.
 - The approval shows the person by user id. MEHO signs out that user id,
   even if the username points at someone else by then.
 - The person's other tools keep working.
@@ -109,15 +107,12 @@ meho admin tools sign-out --user <username or user id> --tool claude-desktop
 
 ## Before you start
 
-The card shows only when your MEHO admin has given each AI tool its own
-login client: the setting `MCP_CLIENT_PER_TOOL_KIND` is on. See
+The card is always shown on the account page. Each AI tool uses its own
+login client once the clients exist in Keycloak. See
 [Claude Code](../clients/claude-code.md#a-login-of-its-own-for-claude-code).
 
 For the admin:
 
-- The last use needs the setting `AUDIT_CLIENT_IDENTITY`, which names the
-  login client in each audit entry. Without it, no tool shows a last
-  use, and the sign-out still works.
 - MEHO signs a tool out with its Keycloak admin client. That client needs
   the realm role `manage-users`. MEHO's built-in Keycloak has it. On your
   own Keycloak, give it to the admin client of MEHO, or the card shows an

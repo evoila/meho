@@ -44,7 +44,9 @@ from meho_backplane.kb.schemas import (
 from meho_backplane.kb.secret_check import (
     KbSecretDetectedError,
     audit_kb_secret_refusal,
+    audit_kb_write_execution,
     check_entry_for_secrets,
+    safe_kb_refusal_label,
 )
 from meho_backplane.kb.shared import check_may_share, refuse_shared_slug
 from meho_backplane.lesson_header import add_candidate_expiry
@@ -202,7 +204,8 @@ async def ingest_directory(
                     surface="ingest",
                     method="POST" if actor_sub else "INTERNAL",
                 )
-            errors.append(f"{record.relative_path}: {exc}")
+            safe_path = safe_kb_refusal_label(record.relative_path)
+            errors.append(f"{safe_path}: {exc}")
             continue
         except Exception as exc:
             # Database / embedding failures in the index path. The
@@ -215,6 +218,16 @@ async def ingest_directory(
             )
             errors.append(f"{record.relative_path}: {type(exc).__name__}: {exc}")
             continue
+        if not dry_run and action in ("inserted", "updated"):
+            await audit_kb_write_execution(
+                tenant_id=tenant_id,
+                actor_sub=actor_sub,
+                op_id="kb.ingest",
+                slug=record.slug,
+                surface="ingest",
+                created=action == "inserted",
+                method="POST" if actor_sub else "INTERNAL",
+            )
         counts[action] += 1
 
     inserted, updated, skipped = counts["inserted"], counts["updated"], counts["skipped"]

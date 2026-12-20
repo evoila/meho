@@ -488,26 +488,39 @@ async def test_console_new_and_upload_refuse_secrets_and_bind_audit_fields(
         )
         assert any(c.get("audit_created") is True for c in captured_ctx)
 
-        # 2. Secret POST /ui/kb/new is refused and writes policy_decision audit row
+        # 2. Secret POST /ui/kb/new is refused, writes policy_decision row, never echoes secret
         csrf2 = mint_csrf_token(session_id_str)
         cookies[CSRF_COOKIE_NAME] = csrf2
         headers[CSRF_HEADER_NAME] = csrf2
         r_bad = client.post(
             "/ui/kb/new",
-            data={"slug": "console-secret-entry", "body": f"Secret: {_JWT_TOKEN}", "tags": ""},
+            data={
+                "slug": f"slug-{_GITHUB_TOKEN}",
+                "body": f"Secret: {_JWT_TOKEN}",
+                "tags": f"ops,{_BEARER_SECRET}",
+            },
             cookies=cookies,
             headers=headers,
         )
         assert r_bad.status_code == 200
         assert "looks like a secret" in r_bad.text
+        assert _JWT_TOKEN not in r_bad.text
+        assert _GITHUB_TOKEN not in r_bad.text
+        assert "tok_live_secret_value_998877665544332211" not in r_bad.text
 
-        # 3. Console single upload with secret refused (error row, secret not in response)
+        # 3. Console single upload with secret in filename & body refused without echo
         csrf3 = mint_csrf_token(session_id_str)
         cookies[CSRF_COOKIE_NAME] = csrf3
         headers[CSRF_HEADER_NAME] = csrf3
         r_up = client.post(
             "/ui/kb/upload",
-            files={"file": ("secret-upload.md", f"Bad: {_GITHUB_TOKEN}".encode(), "text/markdown")},
+            files={
+                "file": (
+                    f"leak-{_GITHUB_TOKEN}.md",
+                    f"Bad: {_GITHUB_TOKEN}".encode(),
+                    "text/markdown",
+                )
+            },
             cookies=cookies,
             headers=headers,
         )
@@ -588,3 +601,149 @@ def test_structural_guard_every_kb_write_routes_through_write_entry() -> None:
     assert doc_writers == {"revisions.py"}, (
         f"Unexpected KB Document write outside revisions.py: {sorted(doc_writers)}"
     )
+
+
+def test_secret_named_metadata_rejects_numbers_and_containers_but_allows_placeholders() -> None:
+    """Numeric and container values under secret-named keys or pairs are rejected."""
+    for bad_meta in (
+        {"password": 123456},
+        {"password": ["test-only-example-value"]},
+        {"password": {"raw": "test-only-example-value"}},
+        {"items": [{"name": "password", "value": 123456}]},
+        {"items": [{"name": "password", "value": ["test-only-example-value"]}]},
+    ):
+        with pytest.raises(KbSecretDetectedError):
+            check_entry_for_secrets(slug="clean-slug", body="Safe body.", metadata=bad_meta)
+
+    # Non-secret numeric settings, booleans, and placeholder containers stay allowed.
+    check_entry_for_secrets(
+        slug="clean-slug",
+        body="Safe body.",
+        metadata={
+            "password_max_age_days": 90,
+            "password_required": True,
+            "password": ["<password>", "********"],
+            "items": [{"name": "password", "value": ["<password>"]}],
+        },
+    )
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["cutover-off", "cutover-on"])
+async def test_mcp_refusal_row_populates_agent_session_id_in_both_modes(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    retired: bool,
+) -> None:
+    """Refusal audit rows bind agent_session_id under both wrapper retirement modes."""
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    get_settings.cache_clear()
+    op = _make_operator(tenant_id=_TENANT_A, sub="mcp-session-admin")
+    session_id = issue_session_id(op)
+    app = _build_api_app(op)
+
+    with TestClient(app) as client:
+        resp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_to_knowledge",
+                    "arguments": {
+                        "slug": "mcp-session-secret",
+                        "body": f"Secret: {_GITHUB_TOKEN}",
+                    },
+                },
+            },
+            headers={"Mcp-Session-Id": str(session_id)},
+        )
+        assert resp.status_code == 200
+
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:kb"]
+    assert len(refusals) == 1
+    assert refusals[0].agent_session_id == session_id
+    assert refusals[0].payload.get("agent_session_id") == str(session_id)
+
+
+async def test_mixed_batch_upload_and_ingest_audit_both_clean_and_refused_when_retired(
+    kb_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With AUDIT_WRAPPER_ROWS_RETIRED=true, mixed batches audit committed clean writes too."""
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
+    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    allow_ui_operator_role(monkeypatch)
+    op = _make_operator(tenant_id=_TENANT_A, sub="mixed-batch-admin")
+
+    # 1. Mixed directory ingest (1 clean file + 1 secret file)
+    ingest_root = tmp_path / "ingest-mixed"
+    tenant_dir = ingest_root / str(_TENANT_A)
+    tenant_dir.mkdir(parents=True)
+    (tenant_dir / "good-ingest.md").write_text("# Good\n\nNo secrets here.\n", encoding="utf-8")
+    (tenant_dir / "bad-ingest.md").write_text(f"# Bad\n\n{_LABELLED_PASSWORD}\n", encoding="utf-8")
+    monkeypatch.setenv("KB_INGEST_ROOT", str(ingest_root))
+    get_settings.cache_clear()
+
+    svc = KbService()
+    ingest_res = await svc.ingest_directory(
+        tenant_dir,
+        _TENANT_A,
+        dry_run=False,
+        actor_sub=op.sub,
+    )
+    assert ingest_res.inserted_count == 1
+    assert ingest_res.error_count == 1
+    assert all(_PASSWORD_SECRET not in err for err in ingest_res.errors)
+
+    # 2. Mixed console bulk upload (1 clean file + 1 secret file)
+    async with get_sessionmaker()() as db_sess:
+        session_obj = await create_session(
+            db_sess,
+            operator_sub=op.sub,
+            tenant_id=op.tenant_id,
+            access_token="access-token-plaintext",
+            refresh_token="refresh-token-plaintext",
+            lifetime=timedelta(hours=1),
+        )
+        await db_sess.commit()
+    session_id_str = str(session_obj.id)
+    csrf = mint_csrf_token(session_id_str)
+    app = _build_ui_app()
+    with (
+        patch(
+            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        patch(
+            "meho_backplane.ui.auth.refresh.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        TestClient(app) as client,
+    ):
+        resp = client.post(
+            "/ui/kb/upload/bulk",
+            files=[
+                ("file", ("mixed-clean-upload.md", b"Clean upload body.", "text/markdown")),
+                (
+                    "file",
+                    ("mixed-bad-upload.md", f"Bad: {_JWT_TOKEN}".encode(), "text/markdown"),
+                ),
+            ],
+            cookies={SESSION_COOKIE_NAME: session_id_str, CSRF_COOKIE_NAME: csrf},
+            headers={CSRF_HEADER_NAME: csrf},
+        )
+        assert resp.status_code == 200
+        assert _JWT_TOKEN not in resp.text
+
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:kb"]
+    executions = [r for r in rows if r.event_class == AuditEventClass.OPERATION_EXECUTION]
+    assert len(refusals) == 2
+    exec_slugs = {r.payload.get("slug") for r in executions}
+    assert "good-ingest" in exec_slugs
+    assert "mixed-clean-upload" in exec_slugs

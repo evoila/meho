@@ -152,7 +152,12 @@ from fastapi.responses import HTMLResponse, Response
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.kb import KbEntry, KbEntrySearchHit, KbService
 from meho_backplane.kb.schemas import InvalidKbSlugError, KbSharedSlugError
-from meho_backplane.kb.secret_check import KbSecretDetectedError, audit_kb_secret_refusal
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    audit_kb_secret_refusal,
+    audit_kb_write_execution,
+    safe_kb_refusal_label,
+)
 from meho_backplane.kb.similar import KbSimilarEntry, check_new_entry
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
 from meho_backplane.lesson_header import header_rows
@@ -738,8 +743,9 @@ def build_kb_router() -> APIRouter:
                 )
                 structlog.contextvars.bind_contextvars(audit_created=created)
         except KbSecretDetectedError as exc:
-            if exc.field == "slug":
-                structlog.contextvars.bind_contextvars(audit_slug="[REDACTED:secret_detected]")
+            safe_slug = safe_kb_refusal_label(clean_slug, force_redact=exc.field == "slug")
+            if safe_slug != clean_slug:
+                structlog.contextvars.bind_contextvars(audit_slug=safe_slug)
             await audit_kb_secret_refusal(
                 tenant_id=session.tenant_id,
                 actor_sub=session.operator_sub,
@@ -750,6 +756,11 @@ def build_kb_router() -> APIRouter:
                 method="POST",
             )
             error_message = str(exc)
+            # Never echo submitted secrets back in the re-rendered HTML form.
+            body = ""
+            tags = ""
+            if safe_kb_refusal_label(slug, force_redact=exc.field == "slug") != slug:
+                slug = ""
         except (InvalidKbSlugError, KbSharedSlugError) as exc:
             error_message = str(exc)
         except KbStaleRevisionError as exc:
@@ -982,9 +993,20 @@ def build_kb_router() -> APIRouter:
                     actor_sub=actor_sub,
                 )
                 structlog.contextvars.bind_contextvars(audit_created=created)
+                await audit_kb_write_execution(
+                    tenant_id=tenant_id,  # type: ignore[arg-type]
+                    actor_sub=actor_sub,
+                    op_id="kb.ui_upload",
+                    slug=effective_slug,
+                    surface="console_upload",
+                    created=created,
+                    method="POST",
+                )
             except KbSecretDetectedError as exc:
-                if exc.field == "slug":
-                    structlog.contextvars.bind_contextvars(audit_slug="[REDACTED:secret_detected]")
+                safe_slug = safe_kb_refusal_label(effective_slug, force_redact=exc.field == "slug")
+                safe_filename = safe_kb_refusal_label(filename)
+                if safe_slug != effective_slug:
+                    structlog.contextvars.bind_contextvars(audit_slug=safe_slug)
                 await audit_kb_secret_refusal(
                     tenant_id=tenant_id,  # type: ignore[arg-type]
                     actor_sub=actor_sub,
@@ -996,8 +1018,8 @@ def build_kb_router() -> APIRouter:
                 )
                 rows.append(
                     {
-                        "filename": filename,
-                        "slug": effective_slug,
+                        "filename": safe_filename,
+                        "slug": safe_slug,
                         "status": "error",
                         "message": str(exc),
                         "entry": None,

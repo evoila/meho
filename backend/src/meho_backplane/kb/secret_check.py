@@ -36,9 +36,14 @@ from typing import Any, Final
 
 import structlog
 
-from meho_backplane.broadcast.events import is_secret_name_value_pair, is_secret_param_name
+from meho_backplane.broadcast.events import (
+    is_secret_name_value_pair,
+    is_secret_param_name,
+    number_name_is_secret,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog
+from meho_backplane.operations._audit import resolve_audit_session_id
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.secret_shapes import listed_patterns
 
@@ -46,8 +51,10 @@ __all__ = [
     "SECRET_PATTERNS",
     "KbSecretDetectedError",
     "audit_kb_secret_refusal",
+    "audit_kb_write_execution",
     "check_entry_for_secrets",
     "find_secret",
+    "safe_kb_refusal_label",
 ]
 
 #: The patterns the check runs: the one list of secret shapes, in its order,
@@ -144,6 +151,42 @@ def _is_placeholder_value(value: str) -> bool:
     return bool(stripped) and _PLACEHOLDER_VALUE.fullmatch(stripped) is not None
 
 
+def _is_allowed_secret_field_value(
+    value: Any, *, key_name: str, field_path: str, depth: int
+) -> bool:
+    """Return True only when *value* under a secret-named key holds no secret data.
+
+    Allows ``None``, booleans, blank strings, supported placeholders, non-secret
+    numeric settings (where :func:`number_name_is_secret` is False), and
+    containers whose elements are all allowed. Rejects numeric secrets (e.g.
+    ``{"password": 123456}``) and lists/mappings containing non-placeholder
+    values (e.g. ``{"password": ["secret-value"]}``).
+    """
+    if depth > 16:
+        raise KbSecretDetectedError(field=field_path, location="nesting_depth_exceeded")
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, str):
+        return not value.strip() or _is_placeholder_value(value)
+    if isinstance(value, (int, float)):
+        return not number_name_is_secret(key_name)
+    if isinstance(value, (list, tuple)):
+        return all(
+            _is_allowed_secret_field_value(
+                item, key_name=key_name, field_path=f"{field_path}[{i}]", depth=depth + 1
+            )
+            for i, item in enumerate(value)
+        )
+    if isinstance(value, Mapping):
+        return all(
+            _is_allowed_secret_field_value(
+                mv, key_name=key_name, field_path=f"{field_path}.{mk}", depth=depth + 1
+            )
+            for mk, mv in value.items()
+        )
+    return False
+
+
 def _scan_metadata_value(value: Any, *, field_path: str, depth: int = 0) -> None:
     """Recursively scan every string key and string value inside *value*."""
     if depth > 16:
@@ -155,11 +198,13 @@ def _scan_metadata_value(value: Any, *, field_path: str, depth: int = 0) -> None
         return
     if isinstance(value, Mapping):
         if is_secret_name_value_pair(value):
+            pair_name = str(value.get("name", ""))
             pair_val = value.get("value")
-            if (
-                isinstance(pair_val, str)
-                and pair_val.strip()
-                and not _is_placeholder_value(pair_val)
+            if not _is_allowed_secret_field_value(
+                pair_val,
+                key_name=pair_name,
+                field_path=f"{field_path}.value",
+                depth=depth + 1,
             ):
                 raise KbSecretDetectedError(
                     field=f"{field_path}.value",
@@ -174,11 +219,11 @@ def _scan_metadata_value(value: Any, *, field_path: str, depth: int = 0) -> None
                         location=key_hit,
                     )
                 safe_key = k if _SAFE_KEY_RE.fullmatch(k) else f"<key {idx}>"
-                if (
-                    is_secret_param_name(k)
-                    and isinstance(v, str)
-                    and v.strip()
-                    and not _is_placeholder_value(v)
+                if is_secret_param_name(k) and not _is_allowed_secret_field_value(
+                    v,
+                    key_name=k,
+                    field_path=f"{field_path}.{safe_key}",
+                    depth=depth + 1,
                 ):
                     raise KbSecretDetectedError(
                         field=f"{field_path}.{safe_key}",
@@ -214,12 +259,17 @@ def check_entry_for_secrets(
         _scan_metadata_value(metadata, field_path="metadata")
 
 
+def safe_kb_refusal_label(text: str, *, force_redact: bool = False) -> str:
+    """Return a secret-free, PostgreSQL-safe label (slug/filename/path) for refusal outputs."""
+    if force_redact or find_secret(text) is not None:
+        return "[REDACTED:secret_detected]"
+    cleaned = text.replace("\x00", "")
+    return cleaned[:256]
+
+
 def _safe_audit_slug(slug: str, error: KbSecretDetectedError) -> str:
     """Return a secret-free, PostgreSQL-safe slug string for refusal audit rows."""
-    if error.field == "slug" or find_secret(slug) is not None:
-        return "[REDACTED:secret_detected]"
-    cleaned = slug.replace("\x00", "")
-    return cleaned[:256]
+    return safe_kb_refusal_label(slug, force_redact=error.field == "slug")
 
 
 async def audit_kb_secret_refusal(
@@ -235,15 +285,31 @@ async def audit_kb_secret_refusal(
     """Commit one synchronous ``policy_decision`` audit row for a secret-refused KB write.
 
     Never stores the entry body, metadata values, or any matched secret text.
+    Explicitly binds ``agent_session_id`` so session replay captures refusals
+    under both ``AUDIT_WRAPPER_ROWS_RETIRED=false`` and ``true``.
     """
     audit_id = uuid.uuid4()
     safe_slug = _safe_audit_slug(slug, error)
+    session_id = resolve_audit_session_id()
+    payload: dict[str, Any] = {
+        "op_id": op_id,
+        "op_class": "write",
+        "result_status": "denied",
+        "reason": "secret_detected",
+        "surface": surface,
+        "field": error.field,
+        "secret_kind": error.secret_kind,
+        "slug": safe_slug,
+    }
+    if session_id is not None:
+        payload["agent_session_id"] = str(session_id)
     async with get_sessionmaker()() as session:
         row = AuditLog(
             id=audit_id,
             occurred_at=datetime.now(UTC),
             operator_sub=(actor_sub or "unknown").replace("\x00", "")[:256],
             tenant_id=tenant_id,
+            agent_session_id=session_id,
             event_class=AuditEventClass.POLICY_DECISION,
             audit_query=False,
             method=method,
@@ -252,16 +318,7 @@ async def audit_kb_secret_refusal(
             policy_decision="deny",
             policy_rule="secret_check:kb",
             duration_ms=Decimal("0.0"),
-            payload={
-                "op_id": op_id,
-                "op_class": "write",
-                "result_status": "denied",
-                "reason": "secret_detected",
-                "surface": surface,
-                "field": error.field,
-                "secret_kind": error.secret_kind,
-                "slug": safe_slug,
-            },
+            payload=payload,
         )
         session.add(row)
         await session.commit()
@@ -275,4 +332,53 @@ async def audit_kb_secret_refusal(
         tenant_id=str(tenant_id),
         audit_id=str(audit_id),
     )
+    return audit_id
+
+
+async def audit_kb_write_execution(
+    *,
+    tenant_id: uuid.UUID,
+    actor_sub: str | None,
+    op_id: str,
+    slug: str,
+    surface: str,
+    created: bool,
+    method: str = "POST",
+) -> uuid.UUID:
+    """Commit one synchronous ``action_execution`` audit row for a committed batch KB write.
+
+    Ensures clean files in a mixed batch (where another file in the same request
+    was refused for a secret) still have a durable execution audit row even when
+    ``AUDIT_WRAPPER_ROWS_RETIRED=true`` suppresses the HTTP wrapper row.
+    """
+    audit_id = uuid.uuid4()
+    safe_slug = slug.replace("\x00", "")[:256]
+    session_id = resolve_audit_session_id()
+    payload: dict[str, Any] = {
+        "op_id": op_id,
+        "op_class": "write",
+        "result_status": "ok",
+        "surface": surface,
+        "slug": safe_slug,
+        "created": created,
+    }
+    if session_id is not None:
+        payload["agent_session_id"] = str(session_id)
+    async with get_sessionmaker()() as session:
+        row = AuditLog(
+            id=audit_id,
+            occurred_at=datetime.now(UTC),
+            operator_sub=(actor_sub or "unknown").replace("\x00", "")[:256],
+            tenant_id=tenant_id,
+            agent_session_id=session_id,
+            event_class=AuditEventClass.OPERATION_EXECUTION,
+            audit_query=False,
+            method=method,
+            path=op_id,
+            status_code=200,
+            duration_ms=Decimal("0.0"),
+            payload=payload,
+        )
+        session.add(row)
+        await session.commit()
     return audit_id

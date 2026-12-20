@@ -84,6 +84,14 @@ def safe_target_name_for_output(name: Any) -> str:
     return name
 
 
+def _has_unsafe_path_syntax(path: str) -> bool:
+    """Return True when *path* uses dot segments, percent-encoding, or backslashes."""
+    if "%" in path or "\\" in path:
+        return True
+    bare = path.split(":", 1)[1] if ":" in path.split("/", 1)[0] else path
+    return any(seg in (".", "..") for seg in bare.split("/"))
+
+
 def _safe_path_for_output(
     path: Any,
     *,
@@ -92,6 +100,8 @@ def _safe_path_for_output(
 ) -> str | None:
     """Return *path* when safe to show, or ``None`` for another tenant's path or a secret."""
     if not isinstance(path, str) or not path:
+        return None
+    if _has_unsafe_path_syntax(path):
         return None
     if _is_other_tenant_path(
         path,

@@ -1319,3 +1319,86 @@ def test_target_name_containing_vault_token_is_scrubbed_from_errors_and_probe() 
             detail = target_secret_error_detail(exc, tenant_id=_TENANT)
             assert tok not in str(detail)
             assert detail["target"] == "[REDACTED:secret]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bad_path_template",
+    [
+        "tenants/{caller}/../{other}/db",
+        "tenants%2F{other}%2Fdb",
+        "tenants\\{other}\\db",
+    ],
+)
+async def test_dispatch_and_probe_withhold_traversal_encoded_and_backslash_paths(
+    bad_path_template: str,
+    monkeypatch: pytest.MonkeyPatch,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+) -> None:
+    """Traversal, percent-encoded, and backslash paths never echo in dispatch or probe output."""
+    from meho_backplane.connectors.vault.tenant_scope import (
+        REASON_PATH_COULD_MOVE,
+        TargetSecretTenantScopeError,
+    )
+    from meho_backplane.operations._errors_target_secret import target_secret_error_detail
+
+    from ._vault_fakes import install_fake_client
+
+    monkeypatch.setenv("VAULT_KV_TENANT_SCOPE_PREFIX", "secret/tenants/{tenant_id}/")
+    get_settings.cache_clear()
+    fake = install_fake_client(monkeypatch, secret={"username": "u", "password": "p"})
+
+    register_connector_v2(
+        product="vfb",
+        version="9",
+        impl_id="vfb-rest-real-creds",
+        cls=_RealCredentialReadConnector,
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vfb",
+        version="9",
+        impl_id="vfb-rest-real-creds",
+        op_id="GET:/api/v1/events",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+
+    other_tenant = UUID("00000000-0000-0000-0000-000000000777")
+    bad_path = bad_path_template.format(caller=_TENANT, other=other_tenant)
+    runner = Operator(
+        sub="check-runner-sa",
+        name="Check Runner",
+        email=None,
+        raw_jwt="<runner-jwt>",
+        tenant_id=_TENANT,
+        tenant_role=TenantRole.OPERATOR,
+        check_runner_dispatch=True,
+    )
+    result = await dispatch(
+        operator=runner,
+        connector_id="vfb-rest-real-creds-9",
+        op_id="GET:/api/v1/events",
+        target=_FakeTarget(secret_ref=bad_path),
+        params={},
+    )
+
+    assert fake.auth.jwt.login_calls == []
+    assert result.status == "error"
+    assert result.error is not None
+    assert result.extras["error_code"] == "connector_vault_forbidden"
+    assert result.extras["secret_ref"] is None
+    assert str(other_tenant) not in result.error
+    assert str(other_tenant) not in str(result.extras)
+    assert bad_path not in result.error
+
+    probe_exc = TargetSecretTenantScopeError(
+        target_name="vcf-prod",
+        secret_ref=bad_path,
+        reason=REASON_PATH_COULD_MOVE,
+        check_runner=True,
+    )
+    detail = target_secret_error_detail(probe_exc, tenant_id=_TENANT)
+    assert detail["secret_ref"] is None
+    assert str(other_tenant) not in str(detail)
+    assert bad_path not in str(detail)

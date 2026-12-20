@@ -461,8 +461,10 @@ def test_free_text_refuses_snmp_metadata_json_credentials_and_command_line_secre
         metadata={"forum": {"community": "public-operators"}, "snmp": {"community": "<community>"}},
     )
 
+    long_secret = "L" * 1024
     for bad_body in (
         f'{{"password": "{canary}"}}',
+        f'{{"password": "{long_secret}"}}',
         f"sshpass -p {canary} ssh example.test",
     ):
         with pytest.raises(FreeTextSecretDetectedError):

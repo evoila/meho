@@ -894,7 +894,8 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
         assert escaped not in xml_dump
         assert "the target's secret" in (xml_res.extras.get("upstream_message") or "")
 
-    # Lowercase, partial, double, mixed URL-encoded, and JSON unicode-escaped paths must not leak
+    # Lowercase, partial, double, mixed URL-encoded, mixed escaped-slash,
+    # and JSON unicode-escaped paths must not leak.
     url_ref = "tenants/t1/canary-99"
     for encoded in (
         "tenants%2ft1%2fcanary-99",
@@ -902,6 +903,10 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
         "tenants%252Ft1%252Fcanary-99",
         "tenants%2ft1%2fcanary-99 and tenants%252ft1%252fcanary-99",
         r"tenants\u002ft1\u002fcanary-99",
+        r"tenants\/t1/canary-99",
+        r"tenants/t1\/canary-99",
+        r"tenants\\/t1/canary-99",
+        r"tenants\/t1%2fcanary-99",
     ):
         url_resp = httpx.Response(401, request=req, text=f"unauthorized path {encoded}")
         url_http_err = httpx.HTTPStatusError("401 Unauthorized", request=req, response=url_resp)
@@ -912,6 +917,7 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
             target_name="vc-prod",
             host="vc.example.test",
             secret_ref=url_ref,
+            remediation=f"Restage {encoded} and retry.",
         )
         exc_url.__cause__ = url_http_err
         url_res = result_connector_auth_failed(
@@ -922,3 +928,5 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
         assert url_ref not in url_dump
         assert encoded not in url_dump
         assert "the target's secret" in (url_res.extras.get("upstream_message") or "")
+        assert "the target's secret" in (url_res.extras.get("raw_message") or "")
+        assert "the target's secret" in (url_res.extras.get("remediation") or "")

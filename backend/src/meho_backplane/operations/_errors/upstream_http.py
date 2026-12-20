@@ -72,11 +72,26 @@ def _replace_literal(text: str, literal: str | None) -> str:
         reverse=True,
     )
 
+    # Match any per-slash mix of `/`, `\/` (or `\\/`), and `\u002f`/`\u002F`
+    # so partial escaping (e.g. `tenants\/t1/canary-99`) is never left behind.
+    slash_pattern = (
+        re.compile(r"(?:\\+/|\\u002[fF]|/)".join(re.escape(part) for part in literal.split("/")))
+        if "/" in literal
+        else None
+    )
+
     def _strip_variants(value: str) -> str:
         for variant in variants:
             if variant:
                 value = value.replace(variant, "the target's secret")
+        if slash_pattern is not None:
+            value = slash_pattern.sub("the target's secret", value)
         return value
+
+    def _contains_literal(candidate: str) -> bool:
+        return literal in candidate or (
+            slash_pattern is not None and slash_pattern.search(candidate) is not None
+        )
 
     out = _strip_variants(text)
     # Defence in depth for JSON \uXXXX unicode escapes that decode to the literal path.
@@ -86,11 +101,11 @@ def _replace_literal(text: str, literal: str | None) -> str:
             lambda m: chr(int(m.group(1), 16)),
             out,
         )
-        if literal in unescaped_u:
+        if _contains_literal(unescaped_u):
             out = _strip_variants(unescaped_u)
     # Defence in depth for numeric HTML/XML entities (e.g. &#38; / &#x26;)
     # that still decode to the literal path.
-    if "&" in out and literal in html.unescape(out):
+    if "&" in out and _contains_literal(html.unescape(out)):
         out = _strip_variants(html.unescape(out))
     # Defence in depth for lowercase, partial, mixed, or multi-level URL-encoded
     # paths (e.g. both %2f and %252f in one message). Continue all bounded passes
@@ -102,7 +117,7 @@ def _replace_literal(text: str, literal: str | None) -> str:
             if step == decoded:
                 break
             decoded = step
-            if literal in decoded:
+            if _contains_literal(decoded):
                 out = _strip_variants(decoded)
                 decoded = out
     return out

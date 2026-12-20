@@ -177,28 +177,69 @@ async def _tool_rows(path: str = _CALL_PATH) -> list[AuditLog]:
 
 @pytest.mark.usefixtures("stub_op")
 @pytest.mark.parametrize(
-    ("arguments", "status_code", "error_code"),
+    ("arguments", "status_code", "error_code", "expected_outcome"),
     [
-        ({"connector_id": _CONNECTOR, "op_id": "stub.thing.missing"}, 404, "unknown_op"),
-        ({"connector_id": "nope-9.x", "op_id": _OK_OP}, 404, "unknown_connector"),
-        ({"connector_id": _CONNECTOR, "op_id": _OK_OP, "params": {}}, 400, "invalid_params"),
+        (
+            {"connector_id": _CONNECTOR, "op_id": "stub.thing.missing"},
+            404,
+            "unknown_op",
+            "not_found",
+        ),
+        (
+            {"connector_id": "nope-9.x", "op_id": _OK_OP},
+            404,
+            "unknown_connector",
+            "not_found",
+        ),
+        (
+            {"connector_id": _CONNECTOR, "op_id": _OK_OP, "params": {}},
+            400,
+            "invalid_params",
+            "client_error",
+        ),
     ],
     ids=["unknown_op", "unknown_connector", "invalid_params"],
 )
-async def test_failed_before_run_row_has_error_status(
+async def test_failed_before_run_writes_classified_refusal_and_keeps_4xx_accounting(
     client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
     arguments: dict[str, Any],
     status_code: int,
     error_code: str,
+    expected_outcome: str,
 ) -> None:
+    """Pre-policy refusals commit one classified policy_decision row and keep 400/404 accounting."""
+    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    get_settings.cache_clear()
     result = _call(client, arguments)
     assert result["isError"] is True
 
-    rows = await _tool_rows()
+    # Zero duplicate legacy_request wrapper row alongside the classified refusal row.
+    assert await _tool_rows() == []
+
+    async with get_sessionmaker()() as session:
+        rows = list(
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.operator_sub != BOOT_STAMP_OPERATOR_SUB)
+                    .order_by(AuditLog.occurred_at)
+                )
+            )
+            .scalars()
+            .all()
+        )
     assert len(rows) == 1
-    assert rows[0].status_code == status_code
-    assert rows[0].payload["result_status"] == "error"
-    assert rows[0].payload["error_code"] == error_code
+    assert rows[0].method == "DISPATCH"
+    assert rows[0].policy_decision == "deny"
+    assert rows[0].policy_rule == f"pre_policy:{error_code}"
+    assert rows[0].payload["result_status"] == "denied"
+    assert rows[0].payload["error"]["error_code"] == error_code
+
+    events = [event for event in await read_usage_events() if event.transport == "mcp"]
+    calls = [event for event in events if "call_operation" in event.route]
+    assert [event.outcome for event in calls] == [expected_outcome]
+    assert status_code in (400, 404)
 
 
 @pytest.mark.usefixtures("stub_op")
@@ -295,3 +336,45 @@ async def test_cutover_usage_event_has_the_real_status(client: TestClient) -> No
 
 def test_other_tools_keep_200() -> None:
     assert _operation_result_audit("meho_runbook_next", {"status": "error"}) == (200, {})
+
+
+def test_operation_result_audit_distinguishes_refusal_receipts_from_execution_receipts() -> None:
+    import uuid
+
+    from meho_backplane.audit_cutover import (
+        close_classified_record_scope,
+        note_request_record,
+        open_classified_record_scope,
+    )
+
+    refusal_id = uuid.uuid4()
+    exec_id = uuid.uuid4()
+    token = open_classified_record_scope()
+    try:
+        note_request_record(refusal_id, refusal=True)
+        assert _operation_result_audit(
+            "call_operation",
+            {
+                "status": "error",
+                "audit_id": str(refusal_id),
+                "extras": {"error_code": "invalid_params"},
+            },
+        ) == (400, {"result_status": "error", "error_code": "invalid_params"})
+        assert _operation_result_audit(
+            "call_operation",
+            {
+                "status": "error",
+                "audit_id": str(refusal_id),
+                "extras": {"error_code": "unknown_op"},
+            },
+        ) == (404, {"result_status": "error", "error_code": "unknown_op"})
+        assert _operation_result_audit(
+            "call_operation",
+            {
+                "status": "error",
+                "audit_id": str(exec_id),
+                "extras": {"error_code": "handler_error"},
+            },
+        ) == (500, {"result_status": "error", "error_code": "handler_error"})
+    finally:
+        close_classified_record_scope(token)

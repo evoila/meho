@@ -36,8 +36,10 @@ import structlog
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors import OperationResult
-from meho_backplane.db.models import AuditEventClass, EndpointDescriptor
+from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._audit import (
+    policy_decision_var,
+    policy_rule_var,
     with_audit_receipt,
     write_audit_row,
 )
@@ -51,6 +53,7 @@ from meho_backplane.operations.dispatch_limits import (
     check_dispatch_rate_limit,
     resolve_dispatch_rate_limit,
 )
+from meho_backplane.policy.stamp import RuleStamp
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -169,7 +172,9 @@ async def _rate_limited_flood(operator: Operator, *, approved: bool) -> bool:
             operator_sub=operator.sub,
             tenant_id=str(operator.tenant_id),
         )
-        return False
+        # Fail closed on flood control: never allow unrestricted audit writes
+        # while the dispatch rate limiter is unavailable.
+        return True
     return retry_after is not None
 
 
@@ -193,6 +198,9 @@ async def audit_pre_policy_refusal(
     ``AUDIT_WRAPPER_ROWS_RETIRED`` is off.
     """
     if await _rate_limited_flood(operator, approved=approved):
+        from meho_backplane.audit_cutover import suppress_wrapper_write
+
+        suppress_wrapper_write()
         _log.info(
             "pre_policy_refusal_audit_rate_limited",
             operator_sub=operator.sub,
@@ -222,6 +230,15 @@ async def audit_pre_policy_refusal(
         refusal_code=refusal_code,
     )
     audit_id = uuid.uuid4()
+    code = str(error_extras["error_code"])
+    stamp = RuleStamp(
+        source="pre_policy",
+        rule_id=code,
+        text=f"call refused before policy gate ({code})",
+        decided=True,
+    )
+    decision_token = policy_decision_var.set(PermissionVerdict.DENY.value)
+    rule_token = policy_rule_var.set(stamp)
     try:
         await write_audit_row(
             audit_id=audit_id,
@@ -239,10 +256,13 @@ async def audit_pre_policy_refusal(
             "pre_policy_refusal_audit_failed",
             op_id=audit_descriptor.op_id,
             operator_sub=operator.sub,
-            error_code=error_extras["error_code"],
+            error_code=code,
         )
         return result
+    finally:
+        policy_decision_var.reset(decision_token)
+        policy_rule_var.reset(rule_token)
     from meho_backplane.audit_cutover import note_request_record
 
-    note_request_record(audit_id)
+    note_request_record(audit_id, refusal=True)
     return with_audit_receipt(result, audit_id)

@@ -22,6 +22,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 
 from meho_backplane.audit_query import AuditQueryFilters, query_audit
+from meho_backplane.auth.jwt import verify_jwt
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import register_connector_v2
@@ -154,11 +155,13 @@ def mcp_client() -> Iterator[tuple[TestClient, Operator]]:
         return op
 
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
+    app.dependency_overrides[verify_jwt] = _fake_verify
     try:
         with TestClient(app) as client:
             yield client, op
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
+        app.dependency_overrides.pop(verify_jwt, None)
 
 
 @pytest.fixture
@@ -371,6 +374,8 @@ async def test_blocked_principal_audit_row_invalid_and_approval_store_fault(
     rows = await _audit_rows()
     assert len(rows) == 3
     assert rows[2].event_class == AuditEventClass.POLICY_DECISION
+    assert rows[2].policy_decision == "deny"
+    assert rows[2].policy_rule == "pre_policy:approval_queue_unavailable"
     assert rows[2].payload["error"]["error_code"] == "approval_queue_unavailable"
 
 
@@ -475,3 +480,183 @@ async def test_pre_policy_refusal_audit_is_bounded_by_dispatch_rate_limit(
 
     rows = await _audit_rows()
     assert len(rows) == 3
+    for row in rows:
+        assert row.policy_decision == "deny"
+        assert row.policy_rule == "pre_policy:unknown_op"
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_pre_policy_refusal_binds_deny_and_rule_without_inheriting_ambient_policy(
+    seeded_target: Target,
+) -> None:
+    """Stored columns carry deny + pre_policy:<code> even inside a parent decision scope."""
+    from meho_backplane.db.models import PermissionVerdict
+    from meho_backplane.operations._audit import policy_decision_var, policy_rule_var
+    from meho_backplane.policy.stamp import RuleStamp
+
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+    parent_stamp = RuleStamp(
+        source="model",
+        rule_id="safe_runs",
+        text="ambient parent allow",
+        decided=True,
+    )
+    d_tok = policy_decision_var.set(PermissionVerdict.AUTO_EXECUTE.value)
+    r_tok = policy_rule_var.set(parent_stamp)
+    try:
+        res = await dispatch(
+            operator=op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_WITH_PARAM,
+            target=seeded_target,
+            params={},
+        )
+        assert res.status == "error"
+        assert res.audit_id is not None
+        # Parent ambient context must be restored untouched after the child refusal.
+        assert policy_decision_var.get() == PermissionVerdict.AUTO_EXECUTE.value
+        assert policy_rule_var.get() == parent_stamp
+    finally:
+        policy_decision_var.reset(d_tok)
+        policy_rule_var.reset(r_tok)
+
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].policy_decision == "deny"
+    assert rows[0].policy_rule == "pre_policy:invalid_params"
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_rate_limiter_outage_fails_closed_on_flood_audit_writes(
+    mcp_client: tuple[TestClient, Operator],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A failing dispatch rate limiter must suppress audit & wrapper rows rather than flood."""
+    monkeypatch.setenv("DISPATCH_RATE_LIMIT_PER_MINUTE", "5")
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "false")
+    get_settings.cache_clear()
+    client, op = mcp_client
+
+    with patch(
+        "meho_backplane.operations._pre_policy_audit.check_dispatch_rate_limit",
+        new=AsyncMock(side_effect=RuntimeError("redis down")),
+    ):
+        body = _call_mcp_operation(
+            client,
+            op,
+            connector_id=_CONNECTOR,
+            op_id="stub.limiter.down",
+            params={},
+        )
+    assert body["result"]["isError"] is True
+    assert await _audit_rows() == []
+
+
+@pytest.mark.usefixtures("stub_ops")
+@pytest.mark.parametrize("retired", [False, True], ids=["cutover-off", "cutover-on"])
+async def test_mcp_and_rest_flood_suppresses_wrapper_rows_in_both_cutover_modes(
+    mcp_client: tuple[TestClient, Operator],
+    monkeypatch: pytest.MonkeyPatch,
+    retired: bool,
+) -> None:
+    """Over-limit MCP & REST floods write zero excess legacy_request or policy_decision rows."""
+    monkeypatch.setenv("DISPATCH_RATE_LIMIT_PER_MINUTE", "2")
+    _configure_cutover(monkeypatch, retired)
+
+    client, op = mcp_client
+    calls = 0
+
+    async def _fake_rate_limit(tenant_id: uuid.UUID, principal_sub: str, limit: int) -> int | None:
+        nonlocal calls
+        calls += 1
+        return None if calls <= limit else 60
+
+    with patch(
+        "meho_backplane.operations._pre_policy_audit.check_dispatch_rate_limit",
+        side_effect=_fake_rate_limit,
+    ):
+        for i in range(4):
+            _call_mcp_operation(
+                client,
+                op,
+                connector_id=_CONNECTOR,
+                op_id=f"stub.mcp.flood.{i}",
+                params={},
+            )
+        for i in range(4):
+            client.post(
+                "/api/v1/operations/call",
+                json={
+                    "connector_id": _CONNECTOR,
+                    "op_id": f"stub.rest.flood.{i}",
+                    "params": {},
+                },
+            )
+
+    rows = await _audit_rows()
+    assert len(rows) == 2
+    assert all(r.event_class == AuditEventClass.POLICY_DECISION for r in rows)
+    assert all(r.policy_rule == "pre_policy:unknown_op" for r in rows)
+
+
+@pytest.mark.usefixtures("stub_ops")
+@pytest.mark.parametrize("retired", [False, True], ids=["cutover-off", "cutover-on"])
+async def test_blocked_caller_flood_suppresses_wrapper_policy_decision_rows(
+    mcp_client: tuple[TestClient, Operator],
+    monkeypatch: pytest.MonkeyPatch,
+    retired: bool,
+) -> None:
+    """Over-limit blocked-caller floods write zero excess policy_decision/legacy_request rows."""
+    from meho_backplane.connectors.schemas import OperationResult
+
+    monkeypatch.setenv("DISPATCH_RATE_LIMIT_PER_MINUTE", "1")
+    _configure_cutover(monkeypatch, retired)
+
+    client, op = mcp_client
+    calls = 0
+
+    async def _fake_rate_limit(tenant_id: uuid.UUID, principal_sub: str, limit: int) -> int | None:
+        nonlocal calls
+        calls += 1
+        return None if calls <= limit else 60
+
+    blocked_result = OperationResult(
+        op_id="stub.blocked",
+        duration_ms=0.0,
+        status="denied",
+        error="Your login is blocked.",
+        extras={"error_code": "principal_blocked"},
+    )
+    with (
+        patch(
+            "meho_backplane.operations._pre_policy_audit.check_dispatch_rate_limit",
+            side_effect=_fake_rate_limit,
+        ),
+        patch(
+            "meho_backplane.operations.dispatcher.new_call_refusal",
+            new=AsyncMock(return_value=blocked_result),
+        ),
+    ):
+        for i in range(3):
+            _call_mcp_operation(
+                client,
+                op,
+                connector_id=_CONNECTOR,
+                op_id=f"stub.blocked.{i}",
+                params={},
+            )
+        for i in range(3):
+            client.post(
+                "/api/v1/operations/call",
+                json={
+                    "connector_id": _CONNECTOR,
+                    "op_id": f"stub.blocked.rest.{i}",
+                    "params": {},
+                },
+            )
+
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].event_class == AuditEventClass.POLICY_DECISION
+    assert rows[0].policy_decision == "deny"
+    assert rows[0].policy_rule == "pre_policy:principal_blocked"

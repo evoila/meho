@@ -88,6 +88,7 @@ import structlog
 
 from meho_backplane.audit_cutover import (
     close_classified_record_scope,
+    is_refusal_receipt,
     mcp_tool_is_routine,
     open_classified_record_scope,
     wrapper_row_class,
@@ -213,7 +214,8 @@ def _operation_result_audit(name: str, result: dict[str, Any]) -> tuple[int, dic
     if status == "rate_limited":
         return 429, fields
     if status == "error":
-        if result.get("audit_id") is not None:
+        audit_id = result.get("audit_id")
+        if audit_id is not None and not is_refusal_receipt(audit_id):
             return status_code_for_result("error"), fields
         return (404 if error_code in _NOT_FOUND_ERROR_CODES else 400), fields
     return 200, fields

@@ -278,7 +278,7 @@ def _rule_matches_op(rule: DeclarativeProjectionRule, op: _RegisteredOp) -> bool
     prefix = rule.op_id_prefix.strip().lower()
     op_id = op.op_id.strip().lower()
     return product in ("*", op.product.strip().lower()) and (
-        op_id == prefix or op_id.startswith(f"{prefix}.")
+        not prefix or op_id == prefix or op_id.startswith(f"{prefix}.")
     )
 
 
@@ -286,12 +286,14 @@ def _identity_paths(node: NodeProjectionSpec) -> list[tuple[str, str]]:
     """Each identity path of *node*, with its label: the declared ones and the derived ones.
 
     A property is derived as an identity when ``extract_node_identities``
-    turns a made-up value under its key into one.
+    turns a made-up value under its key into one. Both the source path and
+    the destination property key are checked against forbidden identity segments.
     """
     paths = [(f"identity {ident.key_type!r}", ident.path) for ident in node.identities]
     for prop_key, prop_path in node.properties.items():
         if extract_node_identities(properties={prop_key: list(_IDENTITY_PROBES)}):
             paths.append((f"identity from property {prop_key!r}", prop_path))
+            paths.append((f"identity property key {prop_key!r}", prop_key))
     return paths
 
 
@@ -935,6 +937,17 @@ def test_declarative_rule_guard_catches_identity_derived_from_a_property() -> No
         update={"node": rule.node.model_copy(update={"properties": {"note": "content.tls-san"}})}
     )
     assert _check_declarative_rules([plain], ops) == []
+
+    ext_ip = rule.model_copy(
+        update={
+            "node": rule.node.model_copy(
+                update={"properties": {"external_ip": "public_net.ipv4.ip"}}
+            )
+        }
+    )
+    ext_violations = _check_declarative_rules([ext_ip], ops)
+    assert len(ext_violations) == 1
+    assert "segment 'external_ip' in identity property key 'external_ip'" in ext_violations[0]
 
 
 def test_declarative_rule_guard_matches_the_operation_with_its_product() -> None:

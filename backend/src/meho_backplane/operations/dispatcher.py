@@ -4820,24 +4820,6 @@ async def _dispatch_now(
                 target=target,
                 params_hash=params_hash,
             )
-        if descriptor.source_kind == "ingested" and op_class == "credential_mint":
-            denied = result_denied(
-                op_id,
-                (
-                    "Imported operations that create credentials cannot run until a typed "
-                    "connector or Vault sink stores the new credential. Nothing was sent to "
-                    "the target."
-                ),
-                _elapsed_ms(started),
-                reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
-            )
-            return await _refuse_reveal(
-                denied,
-                operator=operator,
-                descriptor=descriptor,
-                target=target,
-                params_hash=params_hash,
-            )
         # A credential read that shows the hidden values only on request
         # (vault.kv.read) waits for approval when the call asks for them, and
         # some params make a call wait for a person on every call.
@@ -4953,6 +4935,24 @@ async def _dispatch_now(
                     error_extras=_error_extras_for_audit(denied),
                 )
                 return with_audit_receipt(denied, receipt)
+            if descriptor.source_kind == "ingested" and op_class == "credential_mint":
+                denied = result_denied(
+                    op_id,
+                    (
+                        "Imported operations that create credentials cannot run until a typed "
+                        "connector or Vault sink stores the new credential. Nothing was sent to "
+                        "the target."
+                    ),
+                    _elapsed_ms(started),
+                    reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
+                )
+                return await _refuse_reveal(
+                    denied,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params_hash=params_hash,
+                )
             if verdict == PermissionVerdict.NEEDS_APPROVAL:
                 # G11.2-T4 (#817): write a durable ApprovalRequest row (+ its
                 # synchronous "request" audit row) and return an
@@ -5128,6 +5128,24 @@ async def _dispatch_now(
                     params=params,
                     params_hash=params_hash,
                     duration_ms=duration_ms,
+                )
+            if descriptor.source_kind == "ingested" and op_class == "credential_mint":
+                denied = result_denied(
+                    op_id,
+                    (
+                        "Imported operations that create credentials cannot run until a typed "
+                        "connector or Vault sink stores the new credential. Nothing was sent to "
+                        "the target."
+                    ),
+                    _elapsed_ms(started),
+                    reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
+                )
+                return await _refuse_reveal(
+                    denied,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params_hash=params_hash,
                 )
 
         # --- Step 5: connector resolution ---------------------------------

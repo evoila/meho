@@ -313,8 +313,7 @@ def _call_echo_then_capture(seen: list[Any]) -> FunctionModel:
 async def test_agent_reads_the_whole_answer_and_the_saved_copy_has_the_mark(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """The operation and the agent get the whole data; the saved events hold the mark."""
-    monkeypatch.setitem(_CALLER_ONLY_FIELDS, _ECHO_OP, frozenset({"echo"}))
+    """Caller-only inputs are masked in saved events; caller-only output ops refuse agents."""
     monkeypatch.setitem(_CALLER_ONLY_INPUTS, _ECHO_OP, frozenset({"note"}))
     await _seed_echo_op(stub_embedding_service)
     await register_typed_operation(
@@ -342,9 +341,16 @@ async def test_agent_reads_the_whole_answer_and_the_saved_copy_has_the_mark(
     call = next(event for event in events if event.kind == "tool_call")
     assert _MADE_UP_HANDOFF not in json.dumps(call.data)
     assert CALLER_ONLY_VALUE_MARK in json.dumps(call.data)
-    result = next(event for event in events if event.kind == "tool_result")
-    assert result.data["content"]["result"]["echo"] == CALLER_ONLY_VALUE_MARK
-    assert _MADE_UP_HANDOFF not in json.dumps(result.data)
+
+    # Operations declaring caller-only output fields (e.g. handoff tokens) are human-only
+    # and refused for hosted agents, while without_caller_only_fields still masks stored copies.
+    monkeypatch.setitem(_CALLER_ONLY_FIELDS, _ECHO_OP, frozenset({"echo"}))
+    seen_blocked: list[Any] = []
+    invoker_blocked = _invoker_with(_call_echo_then_capture(seen_blocked))
+    blocked_outcome = await invoker_blocked.run(_make_operator(), "reader", "go", async_mode=True)
+    await _wait_done(blocked_outcome.run_id)
+    assert "agent_handoff_refused" in json.dumps(seen_blocked, default=str)
+    assert _MADE_UP_HANDOFF not in json.dumps(seen_blocked, default=str)
 
 
 async def test_secret_check_runs_on_a_tool_result_before_it_is_saved() -> None:

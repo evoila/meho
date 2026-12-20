@@ -28,6 +28,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors._shared.login_mark import mark_operation_sent
 from meho_backplane.connectors._shared.vcf_auth import AUTH_REASON_MISSING_RIGHT, ConnectorAuthError
 from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
@@ -114,6 +115,7 @@ class _NoHook403Connector(_Http401Connector):
         self.calls += 1
         if self.calls == 2 and self.login_error is not None:
             raise self.login_error
+        mark_operation_sent()
         if self.failing_calls is None or self.calls <= self.failing_calls:
             raise _make_http_status_error(
                 headers={"Content-Type": "application/json"},
@@ -162,6 +164,7 @@ class _HookOtherStatusAfterSignInConnector(_HookConnector):
     def _next(self) -> dict[str, Any]:
         if self.calls >= 1:
             self.calls += 1
+            mark_operation_sent()
             raise _make_http_status_error(
                 headers={"Content-Type": "application/json"},
                 json_body=self.first_body,
@@ -2123,6 +2126,186 @@ async def test_session_resent_false_on_proxy_connect_read_timeout(
         _approved=False,
     )
     assert result.status == "error"
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is False
+    assert row.payload["result_unknown"] is False
+
+
+class _RequestHookStatusErrorRetryConnector(_RealHttpRetryConnector):
+    """First call triggers relogin; retry request hook raises HTTPStatusError before transport."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hook_calls = 0
+        self.transport_calls = 0
+
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+        from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient
+
+        async def _request_hook(request: httpx.Request) -> None:
+            self.hook_calls += 1
+            if self.hook_calls >= 2:
+                raise httpx.HTTPStatusError(
+                    "hook rejected before send",
+                    request=request,
+                    response=httpx.Response(403, json={"code": "HOOK_DENY"}, request=request),
+                )
+
+        async def _async_handler(request: httpx.Request) -> httpx.Response:
+            self.transport_calls += 1
+            if self.hook_403:
+                return httpx.Response(403, json=_EXPIRED_BODY, request=request)
+            return httpx.Response(401, json={"error": "expired"}, request=request)
+
+        return _SameOriginRedirectClient(
+            base_url="https://retry-test.invalid",
+            transport=httpx.MockTransport(_async_handler),
+            event_hooks={"request": [_request_hook]},
+        )
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+async def test_session_resent_false_when_request_hook_raises_http_status_error(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+) -> None:
+    """HTTPStatusError raised by a pre-send request hook must keep session_resent False."""
+
+    class _CaseConnector(_RequestHookStatusErrorRetryConnector):
+        impl_id = f"vcfops-hook-status-err-{hook_403}"
+
+    _CaseConnector.hook_403 = hook_403
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _RequestHookStatusErrorRetryConnector)
+    assert connector.transport_calls == 1
+    assert result.status == "error"
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is False
+    assert row.payload["result_unknown"] is False
+
+
+class _ReturnedOutcomeWithoutSendRetryConnector(_Http401Connector):
+    """First call triggers relogin; retry returns an OperationResult without sending."""
+
+    hook_403: ClassVar[bool] = False
+    retry_outcome: ClassVar[str] = "error"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.attempts = 0
+
+    def is_session_expired(self, response: httpx.Response) -> bool:
+        return (
+            self.hook_403
+            and response.status_code == 403
+            and response.json().get("code") == "SESSION_GONE"
+        )
+
+    async def invalidate_session(self, target: Any, *, rejected: Any = None) -> None:
+        pass
+
+    async def _request_json(self, *args: Any, **kwargs: Any) -> Any:  # type: ignore[override]
+        from meho_backplane.connectors.schemas import OperationResult
+
+        self.attempts += 1
+        if self.attempts == 1:
+            if self.hook_403:
+                raise _make_http_status_error(
+                    headers={"Content-Type": "application/json"},
+                    json_body=_EXPIRED_BODY,
+                    status_code=403,
+                )
+            raise _make_http_status_error(
+                headers={"Content-Type": "application/json"},
+                json_body={"error": "expired"},
+                status_code=401,
+            )
+        if self.retry_outcome == "denied":
+            return OperationResult(
+                status="denied",
+                op_id=_OP_ID,
+                error="denied before send",
+                duration_ms=0.0,
+                extras={"reason": "blocked_before_send"},
+            )
+        return OperationResult(
+            status="error",
+            op_id=_OP_ID,
+            error="failed before send",
+            duration_ms=0.0,
+            extras={"error_code": "pre_send_error"},
+        )
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+@pytest.mark.parametrize("retry_outcome", ["error", "denied"])
+async def test_session_resent_false_when_retry_returns_error_or_denial_without_send(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+    retry_outcome: str,
+) -> None:
+    """Returned OperationResult(error|denied) without send keeps session_resent False."""
+
+    class _CaseConnector(_ReturnedOutcomeWithoutSendRetryConnector):
+        impl_id = f"vcfops-returned-{retry_outcome}-{hook_403}"
+
+    _CaseConnector.hook_403 = hook_403
+    _CaseConnector.retry_outcome = retry_outcome
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    assert result.status == retry_outcome
     assert result.audit_id is not None
     row = (
         (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))

@@ -335,7 +335,7 @@ from meho_backplane.connectors import (
     resolve_connector_or_label,
     resolve_target_version,
 )
-from meho_backplane.connectors._shared.login_mark import is_login, track_operation_send
+from meho_backplane.connectors._shared.login_mark import track_operation_send
 from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
@@ -2931,7 +2931,7 @@ async def _retry_after_expired_session_answer(
     except httpx.HTTPStatusError as retry_exc:
         mark_session_relogin(
             rejected_status,
-            resent=op_sent[0] or not is_login(retry_exc.request),
+            resent=op_sent[0],
             result_unknown=False,
         )
         duration_ms = _elapsed_ms(started)
@@ -2977,7 +2977,7 @@ async def _retry_after_expired_session_answer(
         mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
-        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -3072,7 +3072,7 @@ async def _retry_after_session_invalidation(
     except httpx.HTTPStatusError as retry_exc:
         mark_session_relogin(
             rejected_status,
-            resent=op_sent[0] or not is_login(retry_exc.request),
+            resent=op_sent[0],
             result_unknown=False,
         )
         duration_ms = _elapsed_ms(started)
@@ -3157,7 +3157,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     else:
-        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,

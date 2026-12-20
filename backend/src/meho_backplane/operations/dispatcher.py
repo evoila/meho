@@ -335,6 +335,7 @@ from meho_backplane.connectors import (
     resolve_connector_or_label,
     resolve_target_version,
 )
+from meho_backplane.connectors._shared.login_mark import is_login, track_operation_send
 from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
@@ -2903,7 +2904,7 @@ async def _retry_after_expired_session_answer(
     may_have_run = False
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -2928,7 +2929,11 @@ async def _retry_after_expired_session_answer(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
-        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
+        mark_session_relogin(
+            rejected_status,
+            resent=not is_login(retry_exc.request),
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
             note_failed_call(retry_exc)
@@ -2969,7 +2974,8 @@ async def _retry_after_expired_session_answer(
             op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
         )
     except Exception as retry_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        resent = op_sent[0] and not isinstance(retry_exc, httpx.ConnectTimeout)
+        mark_session_relogin(rejected_status, resent=resent, result_unknown=False)
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
         mark_session_relogin(rejected_status, resent=True, result_unknown=False)
@@ -3040,7 +3046,7 @@ async def _retry_after_session_invalidation(
     await invalidate_session(target, rejected=rejected)
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -3065,7 +3071,11 @@ async def _retry_after_session_invalidation(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
-        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
+        mark_session_relogin(
+            rejected_status,
+            resent=not is_login(retry_exc.request),
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         # #2400: the re-login SUCCEEDED (invalidate_session ran, the re-dispatch
         # re-established a fresh session) yet the fresh session was still
@@ -3135,7 +3145,8 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except Exception as retry_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        resent = op_sent[0] and not isinstance(retry_exc, httpx.ConnectTimeout)
+        mark_session_relogin(rejected_status, resent=resent, result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_connector_error(op_id, retry_exc, duration_ms),

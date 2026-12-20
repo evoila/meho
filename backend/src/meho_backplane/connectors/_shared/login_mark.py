@@ -24,13 +24,24 @@ import contextvars
 from collections.abc import Iterator
 from typing import Any
 
-__all__ = ["in_login_request", "is_login", "login_request", "mark_as_login"]
+__all__ = [
+    "in_login_request",
+    "is_login",
+    "login_request",
+    "mark_as_login",
+    "mark_operation_sent",
+    "track_operation_send",
+]
 
 #: The request extension that the pooled client sets on each login it sends.
 _LOGIN_EXTENSION = "meho_login"
 
 _login_request: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "meho_login_request", default=False
+)
+
+_operation_send_flag: contextvars.ContextVar[list[bool] | None] = contextvars.ContextVar(
+    "meho_operation_send_flag", default=None
 )
 
 
@@ -47,6 +58,26 @@ def login_request() -> Iterator[None]:
 def in_login_request() -> bool:
     """Whether the request sent now is named as a login."""
     return _login_request.get()
+
+
+@contextlib.contextmanager
+def track_operation_send() -> Iterator[list[bool]]:
+    """Track whether any non-login operation request is sent inside the block."""
+    sent = [False]
+    token = _operation_send_flag.set(sent)
+    try:
+        yield sent
+    finally:
+        _operation_send_flag.reset(token)
+
+
+def mark_operation_sent() -> None:
+    """Note that a non-login operation request went out."""
+    if in_login_request():
+        return
+    flag = _operation_send_flag.get()
+    if flag is not None:
+        flag[0] = True
 
 
 def mark_as_login(request: Any) -> None:

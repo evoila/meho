@@ -123,6 +123,7 @@ from meho_backplane.connectors._shared.login_mark import (
     in_login_request,
     login_request,
     mark_as_login,
+    mark_operation_sent,
 )
 from meho_backplane.connectors._shared.pinned_transport import build_port_pinned_async_transport
 from meho_backplane.connectors.base import Connector
@@ -687,6 +688,8 @@ async def _stream_capped_json_response(
     # The check right before the request goes out, also for a client that has
     # no request hook (a connector that builds its own client).
     await check_before_send()
+    if not in_login_request():
+        mark_operation_sent()
     async with client.stream(
         method,
         path,
@@ -1134,6 +1137,8 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         if is_login:
             # The error handling reads the kind of the request from the request.
             mark_as_login(request)
+        else:
+            mark_operation_sent()
         if is_change:
             # The repeated operation request follows no redirect.
             max_hops = 0 if _change_sent_before.get() else _MAX_CHANGE_REDIRECTS

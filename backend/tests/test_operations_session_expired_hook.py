@@ -29,6 +29,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.vcf_auth import AUTH_REASON_MISSING_RIGHT, ConnectorAuthError
+from meho_backplane.connectors.adapters.http import HttpConnector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor
@@ -1109,3 +1110,133 @@ def test_refused_login_before_the_send_keeps_its_retry_advice() -> None:
 
     assert "execution_outcome" not in result.extras
     assert result.extras["remediation"] == "Check the account on the product, then retry."
+
+
+class _RealHttpRetryConnector(HttpConnector):
+    """Real HttpConnector path for testing pre-send vs post-send retry failures."""
+
+    product = "vcfops"
+    accepts_ingested_operations = True
+    version = "9"
+    impl_id = "vcfops-real-http-retry"
+    supported_version_range = ">=9,<10"
+    hook_403: ClassVar[bool] = False
+    login_fails_with: ClassVar[Exception | None] = None
+    second_send_outcome: ClassVar[str] = "ok"
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.auth_calls = 0
+        self.op_requests = 0
+
+    def is_session_expired(self, response: httpx.Response) -> bool:
+        return (
+            self.hook_403
+            and response.status_code == 403
+            and response.json().get("code") == "SESSION_GONE"
+        )
+
+    def _base_url(self, target: Any) -> str:
+        return "https://retry-test.invalid"
+
+    async def auth_headers(self, target: Any, operator: Operator) -> dict[str, str]:
+        self.auth_calls += 1
+        if self.auth_calls >= 2 and self.login_fails_with is not None:
+            raise self.login_fails_with
+        return {"Authorization": f"Bearer tok-{self.auth_calls}"}
+
+    def _transport(self) -> httpx.MockTransport:
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.op_requests += 1
+            if self.op_requests == 1:
+                if self.hook_403:
+                    return httpx.Response(403, json=_EXPIRED_BODY, request=request)
+                return httpx.Response(401, json={"error": "expired"}, request=request)
+            if self.second_send_outcome == "read_timeout":
+                raise httpx.ReadTimeout("timed out reading body", request=request)
+            if self.second_send_outcome == "invalid_json":
+                return httpx.Response(200, content=b"{not-json", request=request)
+            return httpx.Response(200, json={"ok": True}, request=request)
+
+        return httpx.MockTransport(handler)
+
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+        from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient
+
+        return _SameOriginRedirectClient(
+            base_url="https://retry-test.invalid",
+            transport=self._transport(),
+        )
+
+    async def invalidate_session(self, target: Any, *, rejected: Any = None) -> None:
+        return None
+
+    async def fingerprint(self, target: Any, operator: Operator) -> Any:
+        raise NotImplementedError
+
+    async def probe(self, target: Any, operator: Operator) -> Any:
+        raise NotImplementedError
+
+    async def execute(
+        self, target: Any, op_id: str, params: dict[str, Any], operator: Operator
+    ) -> Any:
+        raise NotImplementedError
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+@pytest.mark.parametrize(
+    ("login_err", "second_outcome", "expect_resent"),
+    [
+        (RuntimeError("login boom before send"), "ok", False),
+        (None, "read_timeout", True),
+        (None, "invalid_json", True),
+    ],
+    ids=["pre_send_error", "post_send_read_timeout", "post_send_invalid_json"],
+)
+async def test_session_resent_matches_actual_send_on_retry_failures(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+    login_err: Exception | None,
+    second_outcome: str,
+    expect_resent: bool,
+) -> None:
+    """Audit session_resent is true iff the repeated operation request actually went out."""
+
+    class _CaseConnector(_RealHttpRetryConnector):
+        impl_id = f"vcfops-real-http-retry-{hook_403}-{second_outcome}-{login_err is not None}"
+
+    _CaseConnector.hook_403 = hook_403
+    _CaseConnector.login_fails_with = login_err
+    _CaseConnector.second_send_outcome = second_outcome
+
+    register_connector_v2(
+        product="vcfops", version="9", impl_id=_CaseConnector.impl_id, cls=_CaseConnector
+    )
+    await _insert_descriptor(
+        session, _CaseConnector.impl_id, stub_embedding_service.encode_one.return_value
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _RealHttpRetryConnector)
+
+    assert result.status == "error"
+    expected_requests = 2 if expect_resent else 1
+    assert connector.op_requests == expected_requests
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is expect_resent
+    assert row.payload["result_unknown"] is False

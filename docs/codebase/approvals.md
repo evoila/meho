@@ -4534,8 +4534,17 @@ Three invariants make the hook safe to wire on the park path:
    parameters, and the request and its audit row carry that class
    ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)).
    So for an operation with a stored secret class (`credential_read`,
-   `credential_mint`, `credential_write`) the approval request shows the
-   operation and the target, and no body of the call. The `op_class` of
+   `credential_mint`, `credential_write`, `credential_use`) the approval
+   request shows the operation and the target, and no body of the call —
+   unless the operation either registers a bespoke preview builder or
+   explicitly marks non-secret scalar inputs with
+   `x-meho-approval-detail: true` in `parameter_schema`
+   (`operations/approval_detail.py`, #7878). Marked inputs are extracted
+   strictly by allowlist (secret-named inputs, object containers, non-bools,
+   and marks outside `properties` are rejected at registration and fail
+   closed at call time) and still pass through `_echoed_params` before
+   storage, so both approval cards and agent previews show only scrubbed
+   allowlisted fields. The `op_class` of
    the request is the class of the run, so a new request of a
    hand-written operation says `read` or `write`, not `other`. It is a
    label only: no rule reads it alone (the in-order check reads the op id

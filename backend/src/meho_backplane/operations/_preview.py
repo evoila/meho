@@ -97,6 +97,7 @@ from meho_backplane.broadcast.events import (
 )
 from meho_backplane.connectors._shared.k8s_api_error import kubernetes_api_error_text
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES, card_reads_no_secret_ref
+from meho_backplane.operations.approval_detail import extract_approval_details
 from meho_backplane.operations.op_class_of import descriptor_op_class
 from meho_backplane.operations.pem_card import with_pem_certificates_summarized
 from meho_backplane.operations.secret_ref import (
@@ -416,6 +417,21 @@ def _echoed_params(
         )
 
     return hidden(with_pem_certificates_summarized(hidden(dict(params))))
+
+
+def _credential_approval_details(
+    ctx: PreviewContext, allowed: dict[str, Any], *, op_class: str
+) -> dict[str, Any] | None:
+    """Build scrubbed ``params_echo`` for a credential op with allowlisted inputs (#7878)."""
+    if not allowed:
+        return None
+    tenant = str(ctx.operator.tenant_id) if ctx.operator.tenant_id is not None else None
+    echoed = _echoed_params(
+        allowed, connector_id=ctx.connector_id, tenant=tenant, op_id=ctx.descriptor.op_id
+    )
+    if not echoed:
+        return None
+    return {"op_class": op_class, "params_echo": echoed}
 
 
 def _generic_params_echo(ctx: PreviewContext, *, op_class: str) -> dict[str, Any] | None:
@@ -1186,18 +1202,16 @@ async def build_proposed_effect(ctx: PreviewContext) -> dict[str, Any] | None:
         # params alone: no hook runs, and no other param is shown.
         return await asyncio.to_thread(_secret_ref_summary, ctx, op_class=op_class)
     if op_class in _SENSITIVE_CLASSES and builder is None:
-        # A credential-class op with NO bespoke builder must not surface
-        # request/response detail in a durable row -- the *generic*
-        # params-echo default below is suppressed because it can only do
-        # generic key-name / value-shape redaction and cannot be trusted
-        # to scrub a connector-specific secret shape. Refuse outright; the
-        # reviewer still sees the identifier-only default via the caller's
-        # fallback. A *bespoke* builder (below) is the deliberate
-        # exception: like the permission-preflight hook
-        # (:func:`build_permission_preflight`), it is trusted to own its
-        # own field discipline and may run for a credential-class op (e.g.
-        # the keycloak user-create preview, #1857, scrubs the inline
-        # password via the connector's own ``redact_secret_fields``).
+        # Allowlisted non-secret inputs marked ``x-meho-approval-detail: true``
+        # in parameter_schema (#7878) may still be echoed through the full
+        # redaction pipeline; unmarked inputs (and unmarked ops) stay suppressed.
+        allowed = extract_approval_details(ctx.descriptor, ctx.params)
+        if allowed:
+            return await asyncio.to_thread(
+                _credential_approval_details, ctx, allowed, op_class=op_class
+            )
+        # A credential-class op with NO bespoke builder and NO marked approval
+        # details must not surface arbitrary request params in a durable row.
         _log.info(
             "proposed_effect_preview_suppressed",
             op_id=op_id,

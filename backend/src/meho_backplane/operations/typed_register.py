@@ -158,6 +158,7 @@ from meho_backplane.operations._left_out import (
     publish_left_out_ops,
     without_written_keys,
 )
+from meho_backplane.operations.approval_detail import validate_approval_detail_inputs
 from meho_backplane.operations.attribute_rules import LEVELS, OperationFacts
 from meho_backplane.operations.built_in_check_upgrade import restore_built_in_check_defaults
 from meho_backplane.operations.caller_address import (
@@ -1418,6 +1419,9 @@ def _check_registration(
     # An input that names a secret in Vault makes a call that sets it wait
     # for a person, and its approval card reads nothing.
     declare_secret_ref_inputs(op_id, parameter_schema)
+    # Opt-in approval card details for credential-class ops (#7878): fail fast
+    # on marks outside properties, non-bools, secret-named inputs, or objects.
+    validate_approval_detail_inputs(op_id, parameter_schema)
     return level, approval
 
 

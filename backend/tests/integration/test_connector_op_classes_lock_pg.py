@@ -305,3 +305,150 @@ async def test_the_start_releases_the_connector_lock_when_it_commits(
         async with typed_register.operation_catalog_write():
             assert not await _lock_is_free("lockend")
         assert await _lock_is_free("lockend")
+
+
+@pytest.mark.asyncio
+async def test_an_ingest_locks_the_row_and_warns_when_another_writer_saved_a_secret_class(
+    pg_engine: None,
+) -> None:
+    """Two PG sessions: a writer without the advisory lock commits a secret class first;
+    the ingest's FOR UPDATE lookup sees it, keeps it, and logs one warning naming both."""
+    row_id = await _seed("lockrow")
+    embedder = AsyncMock()
+    embedder.encode_one.return_value = [0.25] * 384
+    embedder.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
+    embedder.dimension = 384
+    try:
+        with kept_op_class_state():
+            declare_op_classes(credential_read=(_OP_ID,), product="lockrow", impl_id="lockrow-rest")
+            with structlog.testing.capture_logs() as logs:
+                async with get_sessionmaker()() as writer, writer.begin():
+                    await writer.execute(
+                        update(EndpointDescriptor)
+                        .where(EndpointDescriptor.id == row_id)
+                        .values(op_class="credential_write")
+                    )
+                    ingest = asyncio.create_task(
+                        register_ingested_operations(
+                            product="lockrow",
+                            version="1.0",
+                            impl_id="lockrow-rest",
+                            spec_source="t.yaml",
+                            operations=parse_openapi("file:///t.yaml", content=_SPEC),
+                            embedding_service=embedder,
+                        )
+                    )
+                    assert await _still_waiting(ingest)
+                await ingest
+
+        assert await _stored_class(row_id) == "credential_write"
+        warned = [
+            (entry["op_id"], entry["stored_class"], entry["incoming_class"])
+            for entry in logs
+            if entry["event"] == "ingest_secret_class_kept"
+        ]
+        assert warned == [(_OP_ID, "credential_write", "credential_read")]
+    finally:
+        await _remove(row_id)
+
+
+@pytest.mark.asyncio
+async def test_a_tenant_import_waits_for_concurrent_builtin_registration_and_refuses(
+    pg_engine: None,
+) -> None:
+    """Two overlapping PG transactions on an unmarked connector: built-in typed
+    registration holds the connector lock while inserting a built-in op; a
+    concurrent tenant import blocks on that exact advisory lock (verified via
+    ``pg_locks``), then sees the committed built-in row and refuses without
+    storing any ingested rows."""
+    from meho_backplane.operations.ingest.import_guard import (
+        TenantImportOfBuiltinConnectorError,
+    )
+
+    product = "lockbuiltin"
+    impl_id = f"{product}-rest"
+    tenant_id = uuid.uuid4()
+    embedder = AsyncMock()
+    embedder.encode_one.return_value = [0.25] * 384
+    embedder.encode.side_effect = lambda texts: [[0.25] * 384 for _ in texts]
+    embedder.dimension = 384
+    try:
+        async with get_sessionmaker()() as reg_session, reg_session.begin():
+            await typed_register.register_typed_operation(
+                product=product,
+                version="1.0",
+                impl_id=impl_id,
+                op_id=f"{product}.items.list",
+                method="GET",
+                path="/v1/items",
+                handler_ref="meho_backplane.connectors.harbor.ops:list_robots",
+                summary="List items",
+                description="List items",
+                tags=["items"],
+                parameter_schema={"type": "object"},
+                safety_level="safe",
+                requires_approval=False,
+                session=reg_session,
+                commit=False,
+                embedding_service=embedder,
+            )
+            async with get_sessionmaker()() as ingest_session:
+                ingest_pid = await ingest_session.scalar(text("SELECT pg_backend_pid()"))
+                ingest = asyncio.create_task(
+                    register_ingested_operations(
+                        product=product,
+                        version="1.0",
+                        impl_id=impl_id,
+                        tenant_id=tenant_id,
+                        spec_source="t.yaml",
+                        operations=parse_openapi("file:///t.yaml", content=_SPEC),
+                        session=ingest_session,
+                        commit=False,
+                        embedding_service=embedder,
+                    )
+                )
+                lock_key = connector_op_classes._lock_key(product, impl_id)
+                lock_classid = (lock_key >> 32) & 0xFFFF_FFFF
+                lock_objid = lock_key & 0xFFFF_FFFF
+                waiting = False
+                for _ in range(40):
+                    async with get_sessionmaker()() as probe:
+                        waiting = bool(
+                            await probe.scalar(
+                                text(
+                                    "SELECT EXISTS ("
+                                    "  SELECT 1 FROM pg_locks"
+                                    "  WHERE locktype = 'advisory'"
+                                    "    AND pid = :pid"
+                                    "    AND classid = :cid AND objid = :oid"
+                                    "    AND NOT granted"
+                                    ")"
+                                ),
+                                {"pid": ingest_pid, "cid": lock_classid, "oid": lock_objid},
+                            )
+                        )
+                    if waiting:
+                        break
+                    await asyncio.sleep(0.05)
+                assert waiting, "tenant import did not block on the connector advisory lock"
+                assert not ingest.done()
+                await reg_session.commit()
+
+                with pytest.raises(TenantImportOfBuiltinConnectorError):
+                    await ingest
+
+        async with get_sessionmaker()() as check:
+            ingested = (
+                await check.execute(
+                    select(EndpointDescriptor.op_id).where(
+                        EndpointDescriptor.product == product,
+                        EndpointDescriptor.source_kind == "ingested",
+                    )
+                )
+            ).all()
+        assert ingested == []
+    finally:
+        async with get_sessionmaker()() as cleanup, cleanup.begin():
+            await cleanup.execute(
+                delete(EndpointDescriptor).where(EndpointDescriptor.product == product)
+            )

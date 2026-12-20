@@ -671,7 +671,13 @@ def _not_own_origin(scope: Scope, origin: str) -> bool:
     if origin_parts is None:
         return True
     scheme, host, port = origin_parts
-    request_host = _origin_parts(f"{scheme}://{(_extract_header(scope, 'host') or '').strip()}")
+    host_headers = _extract_headers(scope, "host")
+    if len(host_headers) != 1:
+        return True
+    raw_host = host_headers[0].strip()
+    if not raw_host or any(ch in raw_host for ch in "/?#@"):
+        return True
+    request_host = _origin_parts(f"{scheme}://{raw_host}")
     return request_host is None or request_host[1:] != (host, port)
 
 

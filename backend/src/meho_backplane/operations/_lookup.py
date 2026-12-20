@@ -70,6 +70,7 @@ from meho_backplane.operations.card_reads import NOT_LOADED, card_usable_row, re
 from meho_backplane.operations.op_policy import apply_effective_policy
 
 __all__ = [
+    "builtin_operations_clause",
     "close_connector_ids",
     "connector_class_registered",
     "connector_exists",
@@ -203,6 +204,37 @@ def visible_scope_clause(
     )
     return (model.tenant_id == tenant_id) | and_(  # type: ignore[no-any-return]
         model.tenant_id.is_(None), ~tenant_owns_connector
+    )
+
+
+def builtin_operations_clause(
+    *,
+    product: str | SQLColumnExpression[str],
+    version: str | SQLColumnExpression[str],
+    impl_id: str | SQLColumnExpression[str],
+) -> ColumnElement[bool]:
+    """Return the predicate "this connector has built-in operations".
+
+    A built-in operation is a typed or multi-step row of the whole install
+    (``tenant_id IS NULL``, ``source_kind`` other than ``'ingested'``):
+    code that ships with MEHO or with a connector package wrote it. A
+    tenant import under such a connector's name is refused
+    (:mod:`meho_backplane.operations.ingest.import_guard`).
+
+    *product* / *version* / *impl_id* may be plain strings or columns, as
+    in :func:`visible_scope_clause`. The probe runs over its own alias.
+    """
+    builtin = aliased(EndpointDescriptor)
+    return (
+        select(builtin.id)
+        .where(
+            builtin.tenant_id.is_(None),
+            builtin.product == product,
+            builtin.version == version,
+            builtin.impl_id == impl_id,
+            builtin.source_kind != "ingested",
+        )
+        .exists()
     )
 
 

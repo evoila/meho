@@ -149,11 +149,19 @@ The cutover is fail closed:
   `approval.result` read row hard-codes `legacy_request`, the three
   reports read usage events, and the route lists match the app. It also
   runs the same cases through REST and MCP.
-- With the setting off (the default), nothing changes: every
-  authenticated request still writes one `legacy_request` row.
+- With `REQUEST_USAGE_RETENTION_DAYS` unset (the default), nothing
+  changes: every authenticated request still writes one `legacy_request`
+  row.
 
-Before you turn it on, set `REQUEST_USAGE_RETENTION_DAYS`. Old rows are
-not deleted or reclassified.
+Old rows are not deleted or reclassified.
+
+What is not fail closed: a routine request is counted, not audited. Its
+usage event is written after the answer is sent, and a failed write is
+logged (`request_usage_write_failed`) and dropped, so that request can
+leave no record at all. This holds only for routine requests (reads,
+searches, dry runs, lists, input mistakes). A change and a refusal still
+write their audit row before the answer, and the answer fails when that
+row does not commit.
 
 The reflex advisory ("did this agent session read the broadcast feed?")
 reads both the `meho_broadcast_recent` wrapper row and the session's

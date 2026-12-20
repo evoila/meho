@@ -521,8 +521,7 @@ stored session:
   - its `op_id` is a word of the command (`meho call k8s pods.list`);
   - its command path is a path of the command. The CLI sends the path of
     the running command in the `Meho-Command` header (`vmware vm list`,
-    no arguments or flags). With the switch on, the audit middleware
-    stores it on the rows of a CLI login session (`payload.cli_command`,
+    no arguments or flags). The audit middleware stores it on the rows of a CLI login session (`payload.cli_command`,
     in `_mark_client_session` of `audit_cutover.py`). The worker takes
     the paths of a command line from the words after each `meho` word
     that are not flags (`CliCall.paths`). A global flag that takes a value
@@ -534,6 +533,13 @@ stored session:
   audit row counts the new ones (`linked_cli_rows`). A row that two stored
   sessions claim (two conversations of one login ran the same operation
   at the same time) links to neither.
+
+Each lookup reads at most 5,000 audit rows (`_MAX_MATCHING_ROWS` in
+`audit_links.py`). When more rows match, the upload links nothing of that
+kind (MCP sessions or CLI rows), logs
+`session_store_links_skipped_too_many_rows`, and still succeeds. A cut
+list could name the wrong session, and an unbounded read would hold the
+upload open.
 
 **Who sees the link.** Only a person with the `read` right of the store
 (`may_read_sessions`: `operator` and up, not an agent, service or runner

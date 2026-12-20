@@ -452,8 +452,11 @@ async def test_usage_write_failure_never_blocks_the_request(
     monkeypatch.setattr(collector_module, "get_sessionmaker", _broken_sessionmaker)
     response = _probe_client().get("/api/v1/usage-probe/things/a")
     assert response.status_code == 200
-    # A routine read writes no wrapper row while request counting is on.
+    # A routine read is counted, not audited: with request counting on it
+    # writes no wrapper row, so a failed usage write leaves no record. This
+    # is the documented exemption (docs/codebase/request-usage.md).
     assert await _audit_rows_for("/api/v1/usage-probe/things/a") == []
+    assert await read_usage_events() == []
 
 
 # ---------------------------------------------------------------------------

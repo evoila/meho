@@ -1,0 +1,477 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Tests for pre-policy refusal audit rows (``operations/_pre_policy_audit.py``).
+
+Verifies that every call refused before the policy gate commits exactly ONE
+synchronous ``policy_decision`` audit row (``result_status="denied"``) both
+when ``AUDIT_WRAPPER_ROWS_RETIRED`` is off and when it is on, stores zero
+parameter values or secrets, bounds untrusted caller text, enforces tenant
+isolation, and is bounded against flooding by the dispatch rate limit.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator, Iterator
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from meho_backplane.audit_query import AuditQueryFilters, query_audit
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.registry import register_connector_v2
+from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditEventClass, AuditLog, EndpointDescriptor, Target
+from meho_backplane.main import app
+from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.session_binding import issue_session_id
+from meho_backplane.operations import (
+    dispatch,
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
+from meho_backplane.operations._pre_policy_audit import MAX_REFUSAL_TEXT_LENGTH
+from meho_backplane.operations.audit_row_precheck import AuditRowProblem
+from meho_backplane.operations.ingest.boot_stamp import BOOT_STAMP_OPERATOR_SUB
+from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
+from meho_backplane.settings import get_settings
+from tests.mcp_test_fixtures import (
+    OPERATOR_TENANT_ID,
+    build_operator,
+    isolated_registry,  # noqa: F401
+    post_mcp,
+    required_settings_env,  # noqa: F401
+)
+
+_CONNECTOR = "stub-1.x"
+_OP_WITH_PARAM = "stub.item.create"
+_OP_APPROVAL = "stub.item.delete"
+_TENANT_B = uuid.UUID("00000000-0000-0000-0000-00000000bbbb")
+
+
+class _StubConnector(Connector):
+    product = "stub"
+    version = "1.x"
+    impl_id = "stub"
+
+    async def fingerprint(self, target: Any, operator: Any = None) -> FingerprintResult:
+        raise NotImplementedError
+
+    async def probe(self, target: Any, operator: Any = None) -> ProbeResult:
+        raise NotImplementedError
+
+    async def create_item(self, target: Any, params: dict[str, Any], operator: Any = None) -> Any:
+        return {"created": True}
+
+    async def delete_item(self, target: Any, params: dict[str, Any], operator: Any = None) -> Any:
+        return {"deleted": True}
+
+
+async def _create_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    return {"created": True}
+
+
+async def _delete_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    return {"deleted": True}
+
+
+@pytest.fixture
+async def stub_ops() -> AsyncIterator[None]:
+    reset_dispatcher_caches()
+    service = AsyncMock()
+    service.encode_one.return_value = [0.0] * EMBEDDING_DIMENSION
+    service.encode.return_value = [[0.0] * EMBEDDING_DIMENSION]
+    service.dimension = EMBEDDING_DIMENSION
+    register_connector_v2(product="stub", version="1.x", impl_id="stub", cls=_StubConnector)
+    await register_typed_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub",
+        op_id=_OP_WITH_PARAM,
+        handler=_create_handler,
+        safety_level="caution",
+        parameter_schema={
+            "type": "object",
+            "properties": {"count": {"type": "integer"}},
+            "required": ["count"],
+            "additionalProperties": False,
+        },
+        summary="Stub create",
+        description="Stub create",
+        when_to_use=None,
+        embedding_service=service,
+    )
+    await register_typed_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub",
+        op_id=_OP_APPROVAL,
+        handler=_delete_handler,
+        safety_level="dangerous",
+        requires_approval=True,
+        parameter_schema={"type": "object", "properties": {}, "additionalProperties": False},
+        summary="Stub delete",
+        description="Stub delete",
+        when_to_use=None,
+        embedding_service=service,
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            EndpointDescriptor(
+                product="stub",
+                version="1.x",
+                impl_id="stub",
+                op_id="stub.ingested.read",
+                source_kind="ingested",
+                method="GET",
+                path="/items",
+                is_enabled=True,
+                parameter_schema={"type": "object", "properties": {}},
+                description="Ingested stub read",
+            )
+        )
+    try:
+        yield
+    finally:
+        reset_dispatcher_caches()
+
+
+@pytest.fixture
+def mcp_client() -> Iterator[tuple[TestClient, Operator]]:
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+
+    async def _fake_verify() -> Operator:
+        return op
+
+    app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
+    try:
+        with TestClient(app) as client:
+            yield client, op
+    finally:
+        app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
+
+
+@pytest.fixture
+async def seeded_target() -> AsyncIterator[Target]:
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=OPERATOR_TENANT_ID,
+        name="stub-host-1",
+        product="stub",
+        version="1.x",
+        host="10.0.0.10",
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(target)
+    yield target
+
+
+async def _audit_rows() -> list[AuditLog]:
+    async with get_sessionmaker()() as session:
+        result = await session.execute(
+            select(AuditLog)
+            .where(AuditLog.operator_sub != BOOT_STAMP_OPERATOR_SUB)
+            .order_by(AuditLog.occurred_at),
+        )
+        return list(result.scalars().all())
+
+
+def _call_mcp_operation(
+    client: TestClient,
+    operator: Operator,
+    *,
+    connector_id: str,
+    op_id: str,
+    target: Any = None,
+    params: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    session_id = issue_session_id(operator)
+    arguments: dict[str, Any] = {
+        "connector_id": connector_id,
+        "op_id": op_id,
+        "params": params or {},
+    }
+    if target is not None:
+        arguments["target"] = target
+    response = post_mcp(
+        client,
+        {
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "call_operation", "arguments": arguments},
+        },
+        headers={"Mcp-Session-Id": str(session_id)},
+    )
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _configure_cutover(monkeypatch: pytest.MonkeyPatch, retired: bool) -> None:
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    get_settings.cache_clear()
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["cutover-off", "cutover-on"])
+@pytest.mark.usefixtures("stub_ops")
+async def test_each_pre_policy_refusal_writes_exactly_one_row_via_mcp(
+    mcp_client: tuple[TestClient, Operator],
+    seeded_target: Target,
+    monkeypatch: pytest.MonkeyPatch,
+    retired: bool,
+) -> None:
+    """Every pre-policy refusal via MCP writes exactly one POLICY_DECISION row."""
+    _configure_cutover(monkeypatch, retired)
+    client, op = mcp_client
+
+    # 1. invalid_params (with secret canary in param value — must never be stored)
+    canary = "CANARY_SECRET_PARAM_9911"
+    _call_mcp_operation(
+        client,
+        op,
+        connector_id=_CONNECTOR,
+        op_id=_OP_WITH_PARAM,
+        target=seeded_target.name,
+        params={"count": canary},
+    )
+    rows = await _audit_rows()
+    assert len(rows) == 1, [(r.method, r.path, r.event_class) for r in rows]
+    row = rows[0]
+    assert row.method == "DISPATCH"
+    assert row.event_class == AuditEventClass.POLICY_DECISION
+    assert row.operator_sub == op.sub
+    assert row.agent_session_id is not None
+    assert row.payload["result_status"] == "denied"
+    assert row.payload["error"]["error_code"] == "invalid_params"
+    assert canary not in str(row.payload)
+    assert canary not in str(row.raw_payload)
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["cutover-off", "cutover-on"])
+@pytest.mark.parametrize(
+    ("case_name", "connector_id", "op_id", "target_arg", "expected_code"),
+    [
+        ("unknown_op", _CONNECTOR, "stub.does.not.exist", "stub-host-1", "unknown_op"),
+        ("unknown_connector", "ghost-9.9", "ghost.list", "stub-host-1", "unknown_connector"),
+        ("no_target", _CONNECTOR, _OP_WITH_PARAM, "missing-target-xyz", "no_target"),
+        ("target_required", _CONNECTOR, "stub.ingested.read", None, "target_required"),
+    ],
+)
+@pytest.mark.usefixtures("stub_ops")
+async def test_lookup_and_target_refusals_write_exactly_one_row(
+    mcp_client: tuple[TestClient, Operator],
+    seeded_target: Target,
+    monkeypatch: pytest.MonkeyPatch,
+    retired: bool,
+    case_name: str,
+    connector_id: str,
+    op_id: str,
+    target_arg: str | None,
+    expected_code: str,
+) -> None:
+    _configure_cutover(monkeypatch, retired)
+    client, op = mcp_client
+    canary = f"CANARY_SECRET_{case_name}_7731"
+
+    _call_mcp_operation(
+        client,
+        op,
+        connector_id=connector_id,
+        op_id=op_id,
+        target=target_arg,
+        params={"secret_token": canary},
+    )
+
+    rows = await _audit_rows()
+    assert len(rows) == 1, (case_name, [(r.method, r.path, r.event_class) for r in rows])
+    row = rows[0]
+    assert row.event_class == AuditEventClass.POLICY_DECISION
+    assert row.operator_sub == op.sub
+    assert row.payload["result_status"] == "denied"
+    assert row.payload["error"]["error_code"] == expected_code
+    assert canary not in str(row.payload)
+    assert canary not in str(row.raw_payload)
+    if case_name == "no_target":
+        assert row.payload["error"]["requested_target_name"] == "missing-target-xyz"
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["cutover-off", "cutover-on"])
+@pytest.mark.usefixtures("stub_ops")
+async def test_blocked_principal_audit_row_invalid_and_approval_store_fault(
+    mcp_client: tuple[TestClient, Operator],
+    seeded_target: Target,
+    monkeypatch: pytest.MonkeyPatch,
+    retired: bool,
+) -> None:
+    _configure_cutover(monkeypatch, retired)
+    client, op = mcp_client
+
+    # 1. Blocked login via MCP
+    with patch(
+        "meho_backplane.operations._principal_block_gate.is_principal_blocked",
+        new=AsyncMock(return_value=True),
+    ):
+        _call_mcp_operation(
+            client,
+            op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_WITH_PARAM,
+            target=seeded_target.name,
+            params={"count": 1},
+        )
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].event_class == AuditEventClass.POLICY_DECISION
+    assert rows[0].payload["error"]["error_code"] == "principal_blocked"
+
+    # 2. audit_row_invalid via direct dispatch
+    with patch(
+        "meho_backplane.operations.dispatcher.audit_row_problem",
+        return_value=AuditRowProblem(field="op_id", reason="bad characters"),
+    ):
+        res = await dispatch(
+            operator=op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_WITH_PARAM,
+            target=seeded_target,
+            params={"count": 1},
+        )
+    assert res.extras["error_code"] == "audit_row_invalid"
+    assert res.audit_id is not None
+    rows = await _audit_rows()
+    assert len(rows) == 2
+    assert rows[1].payload["error"]["error_code"] == "audit_row_invalid"
+
+    # 3. Approval request storage fault
+    with patch(
+        "meho_backplane.operations.approval_queue.create_pending_request",
+        new=AsyncMock(side_effect=RuntimeError("approval queue exploded")),
+    ):
+        res_park = await dispatch(
+            operator=op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_APPROVAL,
+            target=seeded_target,
+            params={},
+        )
+    assert res_park.status == "denied"
+    assert res_park.audit_id is not None
+    rows = await _audit_rows()
+    assert len(rows) == 3
+    assert rows[2].event_class == AuditEventClass.POLICY_DECISION
+    assert rows[2].payload["error"]["error_code"] == "approval_queue_unavailable"
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_oversize_caller_op_id_is_bounded_and_stored_as_text(
+    seeded_target: Target,
+) -> None:
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+    long_op = "x" * 500 + "\x00\nCANARY"
+    res = await dispatch(
+        operator=op,
+        connector_id=_CONNECTOR,
+        op_id=long_op,
+        target=seeded_target,
+        params={"password": "SUPER_SECRET_VALUE_42"},
+    )
+    assert res.status == "error"
+    assert res.audit_id is not None
+
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    row = rows[0]
+    assert len(row.path) <= MAX_REFUSAL_TEXT_LENGTH
+    assert len(row.payload["error"]["requested_op_id"]) <= MAX_REFUSAL_TEXT_LENGTH
+    assert long_op not in row.payload
+    assert "SUPER_SECRET_VALUE_42" not in str(row.payload)
+    assert "\x00" not in row.path
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_target_host_invalid_never_stores_host_secret(
+    mcp_client: tuple[TestClient, Operator],
+) -> None:
+    client, op = mcp_client
+    host_canary = "secret-token-leak-9988.example.com/bad"
+    _call_mcp_operation(
+        client,
+        op,
+        connector_id=_CONNECTOR,
+        op_id=_OP_WITH_PARAM,
+        target={"name": "stub-host-1", "fqdn": host_canary},
+        params={"count": 1},
+    )
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].payload["error"]["error_code"] == "target_host_invalid"
+    assert host_canary not in str(rows[0].payload)
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_pre_policy_refusal_rows_are_tenant_isolated(
+    seeded_target: Target,
+) -> None:
+    op_a = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+    await dispatch(
+        operator=op_a,
+        connector_id=_CONNECTOR,
+        op_id="stub.unknown.tenant.a",
+        target=seeded_target,
+        params={},
+    )
+    async with get_sessionmaker()() as session:
+        res_a = await query_audit(
+            AuditQueryFilters(), tenant_id=OPERATOR_TENANT_ID, session=session
+        )
+        res_b = await query_audit(AuditQueryFilters(), tenant_id=_TENANT_B, session=session)
+    assert any(r.op_id == "stub.unknown.tenant.a" for r in res_a.rows)
+    assert res_b.rows == []
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_pre_policy_refusal_audit_is_bounded_by_dispatch_rate_limit(
+    seeded_target: Target,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repeated pre-policy refusals from one caller cannot flood audit_log past the rate limit."""
+    monkeypatch.setenv("DISPATCH_RATE_LIMIT_PER_MINUTE", "3")
+    get_settings.cache_clear()
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+
+    calls = 0
+
+    async def _fake_rate_limit(tenant_id: uuid.UUID, principal_sub: str, limit: int) -> int | None:
+        nonlocal calls
+        calls += 1
+        return None if calls <= limit else 45
+
+    with patch(
+        "meho_backplane.operations._pre_policy_audit.check_dispatch_rate_limit",
+        side_effect=_fake_rate_limit,
+    ):
+        for i in range(8):
+            res = await dispatch(
+                operator=op,
+                connector_id=_CONNECTOR,
+                op_id=f"stub.flood.{i}",
+                target=seeded_target,
+                params={},
+            )
+            assert res.status == "error"
+            assert res.extras["error_code"] == "unknown_op"
+
+    rows = await _audit_rows()
+    assert len(rows) == 3

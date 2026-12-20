@@ -462,6 +462,7 @@ from meho_backplane.operations._lookup import (
 )
 from meho_backplane.operations._op_miss import op_miss_result
 from meho_backplane.operations._park_check import park_check_refusal
+from meho_backplane.operations._pre_policy_audit import audit_pre_policy_refusal
 from meho_backplane.operations._preview import (
     BLAST_RADIUS_KEY,
     PreviewContext,
@@ -4226,10 +4227,20 @@ async def _handle_needs_approval(
         )
         # Fall back to denied so the caller gets a structured result
         # and the dispatcher's "never raises" contract is preserved.
-        return result_denied(
-            op_id,
-            "requires_approval is True; approval queue unavailable",
-            duration_ms,
+        return await audit_pre_policy_refusal(
+            result_denied(
+                op_id,
+                "requires_approval is True; approval queue unavailable",
+                duration_ms,
+                reason_code="approval_queue_unavailable",
+            ),
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            target=target,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            refusal_code="approval_queue_unavailable",
         )
     # The request is saved. The note is read last, outside the ``try`` above,
     # so it can never turn a stored request into a "denied" answer.
@@ -4416,7 +4427,23 @@ async def _audited_stop(
             duration_ms=result.duration_ms,
         )
         return with_audit_receipt(result, receipt)
-    if stop.kind != "params" or not approved:
+    if stop.kind == "audit_row" or (stop.kind == "params" and not approved):
+        conn_id = (
+            f"{descriptor.impl_id}-{descriptor.version}"
+            if descriptor.version
+            else descriptor.impl_id
+        )
+        return await audit_pre_policy_refusal(
+            result,
+            operator=operator,
+            connector_id=conn_id,
+            op_id=descriptor.op_id,
+            target=target,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            approved=approved,
+        )
+    if stop.kind != "params":
         return result
     decision_token = policy_decision_var.set(PermissionVerdict.NEEDS_APPROVAL.value)
     try:
@@ -4522,7 +4549,14 @@ async def dispatch(
                         op_id=op_id,
                         operator_sub=operator.sub,
                     )
-                    return blocked_step
+                    return await audit_pre_policy_refusal(
+                        blocked_step,
+                        operator=operator,
+                        connector_id=connector_id,
+                        op_id=op_id,
+                        target=target,
+                        approved=_approved,
+                    )
                 return await _dispatch_now(
                     operator=operator,
                     connector_id=connector_id,
@@ -4535,7 +4569,14 @@ async def dispatch(
                 )
             not_started = await new_call_refusal(op_id, operator, approved=_approved)
             if not_started is not None:
-                return not_started
+                return await audit_pre_policy_refusal(
+                    not_started,
+                    operator=operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target=target,
+                    approved=_approved,
+                )
             caller_payload: dict[str, Any] = {}
             audit_query = is_audit_query_op(op_id)
             apply_caller_block(caller_payload, operator, audit_query=audit_query)
@@ -4615,7 +4656,15 @@ async def _dispatch_now(
             target=target,
         )
         if miss.extras.get("error_code") != LICENSE_READ_OFF:
-            return miss
+            return await audit_pre_policy_refusal(
+                miss,
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                target=target,
+                params_hash=params_hash,
+                approved=_approved,
+            )
         # #5791: the refused licence read gets its own audit row.
         return await audit_license_read_off(
             miss,
@@ -4649,7 +4698,15 @@ async def _dispatch_now(
     # bound to a connector) and got none fails here with one clear line,
     # before the catalog guard, the policy gate or a wait for approval.
     if target is None and descriptor_requires_target(descriptor):
-        return result_target_required(op_id, _elapsed_ms(started))
+        return await audit_pre_policy_refusal(
+            result_target_required(op_id, _elapsed_ms(started)),
+            operator=operator,
+            connector_id=connector_id,
+            op_id=op_id,
+            descriptor=descriptor,
+            params_hash=params_hash,
+            approved=_approved,
+        )
     # A hosted agent with a connector list may use only targets whose
     # connector is in the list. Refused here, before the policy gate. This
     # check comes first, so its answer (which names only the listed
@@ -4733,7 +4790,16 @@ async def _dispatch_now(
     if declared_target_param(op_id) is not None:
         target, no_target = await declared_target(operator, op_id, carried_target, params)
         if no_target is not None:
-            return no_target.model_copy(update={"duration_ms": _elapsed_ms(started)})
+            return await audit_pre_policy_refusal(
+                no_target.model_copy(update={"duration_ms": _elapsed_ms(started)}),
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                descriptor=descriptor,
+                target_raw=carried_target,
+                params_hash=params_hash,
+                approved=_approved,
+            )
     # --- Steps 3, 3.4, 3.5 and the reveal refusal: the checks before the gate.
     # One function, shared with the preview of a ``reveal_secret`` call. The
     # refusal of a reveal gets its row below, with the reveal choice bound.

@@ -91,6 +91,7 @@ from sqlalchemy import and_, func, select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
+from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict, Target
 from meho_backplane.operations._audit import work_ref_var
@@ -120,6 +121,7 @@ from meho_backplane.operations._lookup import (
     parse_connector_id,
     visible_scope_clause,
 )
+from meho_backplane.operations._pre_policy_audit import audit_pre_policy_refusal
 from meho_backplane.operations._principal_block_gate import unavailable_refusal
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._search import hybrid_search, resolve_group_id
@@ -1961,43 +1963,48 @@ async def _call_operation_impl(
     op_id = arguments["op_id"]
     params: dict[str, Any] = arguments.get("params") or {}
 
-    # #3641: a completed op must deliver its receipt inside the wire
-    # ceiling. The receipt grows with ``op_id``, so an ``op_id`` whose
-    # receipt could never fit is refused here, before the target is
-    # resolved and before anything runs.
-    wire_max_bytes = get_settings().result_complete_response_wire_max_bytes
-    refusal = refuse_undeliverable_receipt(op_id, wire_max_bytes)
-    if refusal is not None:
-        return refusal.model_dump(mode="json")
-
-    if resolved_target is not None:
-        structlog.contextvars.bind_contextvars(audit_target_id=str(resolved_target.id))
-    else:
-        # #136: target-resolution failures ride the dispatcher envelope (a
-        # single ``extras.error_code`` for the consumer), not an HTTP 400/404.
-        resolved_target, target_error = await _resolve_target_or_error(
-            operator, op_id, arguments.get("target"), bind_audit_target=True
-        )
-        if target_error is not None:
-            return target_error
-
-    # work_ref I1-T2 (#1657): bind an explicit per-op ``work_ref`` (the
-    # MCP ``call_operation`` tool arg / the REST ``CallOperationBody``
-    # field) onto :data:`work_ref_var` for the dispatch, so the DISPATCH
-    # ``audit_log`` row the dispatcher writes carries it. Same token +
-    # ``try/finally`` / ``reset(token)`` discipline as the runbook
-    # engine's ``run_id_var`` / ``step_id_var`` bind-around-dispatch
-    # (``run_service._operation_call``) -- the binding never leaks past
-    # this call. It is the per-op OVERRIDE the Goal #1651 design calls
-    # for: gated on a non-empty arg, so a bare ``call_operation`` does
-    # NOT clobber an ambient ``Meho-Work-Ref`` header bound at the
-    # chassis -- ``reset`` restores exactly the prior value, never a
-    # hardcoded default.
     work_ref_arg = arguments.get("work_ref")
     work_ref_token = None
     if isinstance(work_ref_arg, str) and work_ref_arg:
         work_ref_token = work_ref_var.set(work_ref_arg)
     try:
+        # #3641: a completed op must deliver its receipt inside the wire
+        # ceiling. The receipt grows with ``op_id``, so an ``op_id`` whose
+        # receipt could never fit is refused here, before the target is
+        # resolved and before anything runs.
+        wire_max_bytes = get_settings().result_complete_response_wire_max_bytes
+        refusal = refuse_undeliverable_receipt(op_id, wire_max_bytes)
+        if refusal is not None:
+            audited = await audit_pre_policy_refusal(
+                refusal,
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                target=resolved_target,
+                target_raw=arguments.get("target"),
+                approved=approved,
+            )
+            return audited.model_dump(mode="json")
+
+        if resolved_target is not None:
+            structlog.contextvars.bind_contextvars(audit_target_id=str(resolved_target.id))
+        else:
+            # #136: target-resolution failures ride the dispatcher envelope (a
+            # single ``extras.error_code`` for the consumer), not an HTTP 400/404.
+            resolved_target, target_error = await _resolve_target_or_error(
+                operator, op_id, arguments.get("target"), bind_audit_target=True
+            )
+            if target_error is not None:
+                audited = await audit_pre_policy_refusal(
+                    OperationResult.model_validate(target_error),
+                    operator=operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target_raw=arguments.get("target"),
+                    approved=approved,
+                )
+                return audited.model_dump(mode="json")
+
         async with AsyncExitStack() as linkage_stack:
             # #3028 / #3446 out-of-process parent-linkage: when a
             # client-credential service principal (paired add-on or not)

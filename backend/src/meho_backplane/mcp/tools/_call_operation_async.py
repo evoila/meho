@@ -33,7 +33,8 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.result_handle_store import result_profile_scope
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import OperationRun, OperationRunStatus
+from meho_backplane.db.models import AuditEventClass, OperationRun, OperationRunStatus
+from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools._call_operation_status import (
     read_own_request_by_id,
@@ -153,14 +154,39 @@ async def _poll_parked_approval(
     """
     req_id = _parse_parked_request_id(stored)
     if req_id is None:
-        return _stored_result_with_run_details(
-            stored, {**extras, "run_status": "awaiting_approval"}
+        await write_mcp_audit_row(
+            event_class=AuditEventClass.POLICY_DECISION,
+            operator=operator,
+            method="APPROVAL",
+            path="approval.status",
+            status_code=422,
+            duration_ms=0.0,
+            payload={"outcome": "approval_result_unreadable", "run_id": str(row.id)},
+            audit_query=False,
+        )
+        return _envelope(
+            row.op_id,
+            status="error",
+            duration_ms=0.0,
+            error=(
+                "approval_result_unreadable: This run waited for approval, but MEHO "
+                "cannot read its approval request id. Do not send this call again. "
+                "Ask a person to look at the run in the console."
+            ),
+            extras={
+                **extras,
+                "error_code": "approval_result_unreadable",
+                "result_state": "uncertain",
+                "retry": False,
+                "run_status": OperationRunStatus.UNCERTAIN,
+            },
         )
     answer = await read_own_request_by_id(
         operator,
         connector_id=row.connector_id,
         op_id=row.op_id,
         request_id=req_id,
+        allow_composite_parent=True,
     )
     return _stored_result_with_run_details(
         answer, {**extras, "run_status": _approval_run_status(answer)}

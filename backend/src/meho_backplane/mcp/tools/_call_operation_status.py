@@ -409,12 +409,30 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     ).model_dump(mode="json")
 
 
+def _matches_composite_parent(
+    owned: ApprovalRequest,
+    *,
+    connector_id: str,
+    op_id: str,
+) -> bool:
+    """Whether *owned* is a parked composite step whose parent is ``(connector_id, op_id)``."""
+    if owned.connector_id != connector_id:
+        return False
+    if not isinstance(owned.resume_parent, dict):
+        return False
+    parent_op_id = owned.resume_parent.get("op_id")
+    if not isinstance(parent_op_id, str) or parent_op_id != op_id:
+        return False
+    return bool(owned.resume_parent_params_hash)
+
+
 async def read_own_request_by_id(
     operator: Operator,
     *,
     connector_id: str,
     op_id: str,
     request_id: uuid.UUID,
+    allow_composite_parent: bool = False,
 ) -> dict[str, Any]:
     """Read the caller's own approval request and return an ``OperationResult`` dict.
 
@@ -437,7 +455,11 @@ async def read_own_request_by_id(
             CONNECTOR_NOT_ALLOWED,
             "The request is not for a target of this agent's allowed connectors.",
         )
-    if owned.connector_id != connector_id or owned.op_id != op_id:
+    same_op = owned.connector_id == connector_id and owned.op_id == op_id
+    if not same_op and not (
+        allow_composite_parent
+        and _matches_composite_parent(owned, connector_id=connector_id, op_id=op_id)
+    ):
         await _audit_refusal(operator, owned, _WRONG_OPERATION, _REFUSED_STATUS_CODE)
         return _denied_envelope(
             op_id,

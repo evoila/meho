@@ -40,6 +40,7 @@ from meho_backplane.db.models import (
     OperationRunStatus,
 )
 from meho_backplane.mcp import registry as mcp_registry
+from meho_backplane.operations.approval_parent_check import parent_check_value
 from meho_backplane.operations.approval_queue import create_pending_request
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
@@ -453,12 +454,202 @@ async def test_reveal_secret_request_refused_and_missing_request_id_never_says_s
     assert data["extras"]["run_status"] == "denied"
     assert canary_secret not in resp.text
 
-    # Parked run missing approval_request_id still never claims run_status == "succeeded"
+    # Parked run missing or malformed approval_request_id fails closed as unreadable/uncertain
     no_req_run = await _insert_parked_run(
         request_id=None, tenant_id=op.tenant_id, identity_sub=op.sub
     )
     no_req_data = _structured(
-        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(no_req_run)})
+        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(no_req_run)}),
+        is_error=True,
     )
-    assert no_req_data["status"] == "awaiting_approval"
-    assert no_req_data["extras"]["run_status"] == "awaiting_approval"
+    assert no_req_data["status"] == "error"
+    assert no_req_data["extras"]["error_code"] == "approval_result_unreadable"
+    assert no_req_data["extras"]["result_state"] == "uncertain"
+    assert no_req_data["extras"]["retry"] is False
+    assert no_req_data["extras"]["run_status"] == OperationRunStatus.UNCERTAIN
+
+    # Malformed (non-UUID) approval_request_id also fails closed and writes an audit row
+    now = datetime.now(UTC)
+    bad_req_run_id = uuid.uuid4()
+    async with get_sessionmaker()() as session:
+        session.add(
+            OperationRun(
+                id=bad_req_run_id,
+                tenant_id=op.tenant_id,
+                identity_sub=op.sub,
+                origin=OperationRunOrigin.DIRECT.value,
+                connector_id=_CONNECTOR,
+                op_id=_OP,
+                status=OperationRunStatus.SUCCEEDED.value,
+                result=OperationResult(
+                    status="awaiting_approval",
+                    op_id=_OP,
+                    duration_ms=5.0,
+                    extras={"approval_request_id": "not-a-valid-uuid"},
+                ).model_dump(mode="json"),
+                started_at=now - timedelta(seconds=10),
+                ended_at=now,
+            )
+        )
+        await session.commit()
+    bad_req_data = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": _OP, "run_id": str(bad_req_run_id)}),
+        is_error=True,
+    )
+    assert bad_req_data["status"] == "error"
+    assert bad_req_data["extras"]["error_code"] == "approval_result_unreadable"
+    assert bad_req_data["extras"]["result_state"] == "uncertain"
+    assert bad_req_data["extras"]["retry"] is False
+    assert bad_req_data["extras"]["run_status"] == OperationRunStatus.UNCERTAIN
+    async with get_sessionmaker()() as session:
+        unreadable_audits = (
+            (
+                await session.execute(
+                    select(AuditLog).where(
+                        AuditLog.tenant_id == op.tenant_id,
+                        AuditLog.path == "approval.status",
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert any(
+        a.payload.get("outcome") == "approval_result_unreadable"
+        and a.payload.get("run_id") == str(bad_req_run_id)
+        for a in unreadable_audits
+    )
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+async def test_composite_step_approval_resolves_via_parent_run_id_and_rejects_mismatch(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+) -> None:
+    """Multi-step composite run_id polling matches parked child step via resume_parent."""
+    client, op = client_with_operator
+    parent_op = "topology.deploy_stack"
+    step_op = "topology.deploy_stack.step_create"
+    resume_parent = {"op_id": parent_op, "params": {"stack": "edge-01"}}
+    parent_hash = parent_check_value(resume_parent)
+    assert parent_hash is not None
+
+    # 1. Valid parked step bound to parent composite: pending -> approved result
+    step_req_id = await _insert_approval_request(
+        status=ApprovalRequestStatus.PENDING,
+        principal_sub=op.sub,
+        tenant_id=op.tenant_id,
+        connector_id=_CONNECTOR,
+        op_id=step_op,
+    )
+    async with get_sessionmaker()() as session:
+        req = await session.get(ApprovalRequest, step_req_id)
+        assert req is not None
+        req.resume_parent = resume_parent
+        req.resume_parent_params_hash = parent_hash
+        await session.commit()
+
+    run_id = await _insert_parked_run(
+        request_id=step_req_id,
+        tenant_id=op.tenant_id,
+        identity_sub=op.sub,
+        connector_id=_CONNECTOR,
+        op_id=parent_op,
+    )
+    pending = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
+    )
+    assert pending["status"] == "awaiting_approval"
+    assert pending["extras"]["run_status"] == "awaiting_approval"
+
+    # Now approve and store the parent composite result
+    composite_envelope = OperationResult(
+        status="ok",
+        op_id=parent_op,
+        result={"stack": "edge-01", "deployed": True},
+        duration_ms=42.0,
+        audit_id=uuid.uuid4(),
+    ).model_dump(mode="json")
+    async with get_sessionmaker()() as session:
+        req = await session.get(ApprovalRequest, step_req_id)
+        assert req is not None
+        req.status = ApprovalRequestStatus.APPROVED.value
+        req.resumed_at = datetime.now(UTC)
+        req.resume_result = composite_envelope
+        await session.commit()
+
+    done = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
+    )
+    assert done["status"] == "ok"
+    assert done["result"] == {"stack": "edge-01", "deployed": True}
+    assert done["extras"]["run_status"] == OperationRunStatus.SUCCEEDED
+    assert done["extras"]["result_state"] == "executed"
+
+    # 2. Tampered step without resume_parent_params_hash fails closed (request_wrong_operation)
+    tampered_req_id = await _insert_approval_request(
+        status=ApprovalRequestStatus.APPROVED,
+        principal_sub=op.sub,
+        tenant_id=op.tenant_id,
+        connector_id=_CONNECTOR,
+        op_id=step_op,
+        resume_result=composite_envelope,
+        resumed_at=datetime.now(UTC),
+    )
+    async with get_sessionmaker()() as session:
+        tampered = await session.get(ApprovalRequest, tampered_req_id)
+        assert tampered is not None
+        tampered.resume_parent = resume_parent
+        tampered.resume_parent_params_hash = None
+        await session.commit()
+    tampered_run_id = await _insert_parked_run(
+        request_id=tampered_req_id,
+        tenant_id=op.tenant_id,
+        identity_sub=op.sub,
+        connector_id=_CONNECTOR,
+        op_id=parent_op,
+    )
+    tampered_resp = _structured(
+        _call(
+            client,
+            {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(tampered_run_id)},
+        ),
+        is_error=True,
+    )
+    assert tampered_resp["status"] == "denied"
+    assert tampered_resp["extras"]["error_code"] == "request_wrong_operation"
+    assert tampered_resp["extras"]["run_status"] == "denied"
+
+    # 3. Step belonging to a DIFFERENT parent composite fails closed (request_wrong_operation)
+    other_parent = {"op_id": "topology.other_stack", "params": {"stack": "other"}}
+    other_req_id = await _insert_approval_request(
+        status=ApprovalRequestStatus.APPROVED,
+        principal_sub=op.sub,
+        tenant_id=op.tenant_id,
+        connector_id=_CONNECTOR,
+        op_id=step_op,
+        resume_result=composite_envelope,
+        resumed_at=datetime.now(UTC),
+    )
+    async with get_sessionmaker()() as session:
+        other_req = await session.get(ApprovalRequest, other_req_id)
+        assert other_req is not None
+        other_req.resume_parent = other_parent
+        other_req.resume_parent_params_hash = parent_check_value(other_parent)
+        await session.commit()
+    other_run_id = await _insert_parked_run(
+        request_id=other_req_id,
+        tenant_id=op.tenant_id,
+        identity_sub=op.sub,
+        connector_id=_CONNECTOR,
+        op_id=parent_op,
+    )
+    other_resp = _structured(
+        _call(
+            client,
+            {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(other_run_id)},
+        ),
+        is_error=True,
+    )
+    assert other_resp["status"] == "denied"
+    assert other_resp["extras"]["error_code"] == "request_wrong_operation"
+    assert other_resp["extras"]["run_status"] == "denied"

@@ -217,25 +217,6 @@ class StorageSettings(BaseModel):
         was working on. The records exist only when
         ``REQUEST_USAGE_RETENTION_DAYS`` is set, and the same daily job
         deletes them. Env var ``OPERATION_SEARCH_STORE_QUERY_TEXT``.
-    audit_secret_read_as:
-        Show the field ``secret_read_as`` in every audit read (REST, CLI, MCP
-        and the web console): the login under which the secret the call used
-        was read from the store, in this call or in an earlier call of the
-        same caller (a login MEHO kept in memory names who read it, or
-        ``kept-login:reader-unknown``); empty when the call used no secret.
-        MEHO writes the column on every install. Default
-        ``True``. When off, no audit read shows the field. Env var
-        ``AUDIT_SECRET_READ_AS``.
-    audit_client_identity:
-        Write a ``client`` block into every audit row: the login client
-        (``azp``), the channel (``web`` or ``token``), the principal kind
-        and a short hash of the sign-in session. An approval request and an
-        approval decision also name the client of the person, and a new
-        MCP session writes one ``mcp.session_open`` row with the client
-        name and version the tool sent about itself. Default
-        ``False``: the rows stay as before. See
-        :mod:`meho_backplane.auth.client_identity`. Env var
-        ``AUDIT_CLIENT_IDENTITY``.
     result_cache_redis_url:
         Connection URL for the dedicated result-cache Valkey that holds
         result-handle rows, apart from the broadcast store. Env
@@ -511,10 +492,6 @@ class StorageSettings(BaseModel):
     audit_wrapper_rows_retired: bool = False
     # #4750: off by default; the search record keeps only the query hash.
     operation_search_store_query_text: bool = False
-    # Off by default; with it off the audit rows stay as before.
-    audit_client_identity: bool = False
-    # On by default; with it off no audit read shows ``secret_read_as``.
-    audit_secret_read_as: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: str | None = Field(default=None, repr=False)
     result_cache_writer_enabled: bool = Field(default=False)
@@ -698,12 +675,6 @@ def storage_env() -> dict[str, Any]:
         ),
         operation_search_store_query_text=parse_bool_env(
             os.environ.get("OPERATION_SEARCH_STORE_QUERY_TEXT", "false"),
-        ),
-        audit_client_identity=parse_bool_env(
-            os.environ.get("AUDIT_CLIENT_IDENTITY", "false"),
-        ),
-        audit_secret_read_as=parse_bool_env(
-            os.environ.get("AUDIT_SECRET_READ_AS", "true"),
         ),
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,

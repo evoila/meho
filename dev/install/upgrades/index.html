@@ -5535,6 +5535,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Free-form <code>postgres.query</code> now refuses credential-bearing system catalogs and views (<code>pg_authid</code>, <code>pg_shadow</code>, <code>pg_user_mapping</code>, foreign server/table/wrapper option views, subscription and setting catalogs), <code>SHOW ALL</code> and <code>SHOW</code> of connection or command settings, and <code>table_to_xml</code>/<code>schema_to_xml</code>/<code>database_to_xml</code>/<code>xpath_table</code>/<code>get_raw_page</code>/<code>pg_get_wal_block_info</code>. The curated <code>postgres.settings</code> op hides <code>primary_conninfo</code> and server command settings when they carry credentials or shell text.</td>
+<td>No setting change is required. Use the curated <code>postgres.settings</code> and <code>postgres.activity</code> operations instead of querying <code>pg_settings</code> or <code>pg_stat_activity</code> through free-form <code>postgres.query</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A session that may use only some connectors gets no <code>query_topology</code> answer: an MCP session whose profile has a connector list, and a hosted agent with a <code>connectors</code> list. The topology links the objects of every connector. A hosted agent with a <code>connectors</code> list no longer gets <code>query_topology</code> at all, and MEHO no longer reads <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code>.</td>
 <td>Remove <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code> from your settings if you set it. An agent or profile that needs the topology must have no connector list.</td>
 </tr>

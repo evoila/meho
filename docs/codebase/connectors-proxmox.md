@@ -182,12 +182,16 @@ colon field as the node). The agent follows it with `proxmox.task.status`
 (`wait=true`), which polls `GET /nodes/{node}/tasks/{upid}/status` until
 `status == "stopped"` (terminal) or the bounded timeout
 (`poll_timeout_seconds`, default 300, at most 1800), returning the
-`exitstatus` (`OK` on success) and `timed_out`.
+`exitstatus` (`OK` on success) and `timed_out`. `node` and `upid` must each
+be one path part (no `/`, not `.` or `..`); anything else is refused before a
+request is sent. An answer with no `status` raises `ProxmoxAnswerError`
+instead of reading as a task that is still running.
 
 ### Fingerprint / probe
 
 `fingerprint` issues `GET /version` (→ `version` / `release` / `repoid`) and
-`GET /nodes` (→ per-node `[{node, status}]`). Both require authentication (PVE
+`GET /nodes` (→ per-node `[{node, status}]`; `None`, meaning unknown, when
+that answer has the wrong shape). Both require authentication (PVE
 has no unauthenticated identity endpoint), so a background/`operator=None`
 call runs under the synthesised system operator and fails closed → `reachable=
 False`. `probe` delegates to `fingerprint`.

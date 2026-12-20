@@ -352,8 +352,10 @@ suffix), `safety_level=safe`, no approval. `operator` threads the same way.
    projects first).
 2. Calls `_get_json(target, "/api/v2.0/quotas", operator=operator,
    params=query)` — idempotent GET with query params, no per-call header.
-3. Projects each native `Quota` to `{id, ref, hard, used}` and returns a
-   **bare list**. `ref` is the project reference (`{id, name, owner_name}`);
+3. Checks the answer is a list of objects (else `HarborAnswerError`, with a
+   fixed text), projects each native `Quota` to `{id, ref, hard, used}` and
+   returns `{quotas: [...], complete}`. `complete` is `false` when the page is
+   full: more quotas may be on the next page. `ref` is the project reference (`{id, name, owner_name}`);
    `hard`/`used` are `ResourceList` maps (`storage` in bytes). The dispatcher's
    JSONFlux reducer materialises the list into a result handle when the fleet
    crosses the ~50-row / 4 KB threshold (postulate 6); a "projects over N bytes
@@ -399,6 +401,14 @@ are the audited read core (`HARBOR_TYPED_OPS`, via
 `harbor.quota.list` rows (#2858) are **standalone typed reads** registered via
 `register_harbor_project_quota_operations` — all read-only like the core, but
 not one of the 9.
+
+The four core list reads (`project`, `repository`, `artifact`, `robot`) go
+through `answer.read_all_pages`. With no `page` in the call they read pages
+1, 2, … with `page_size` (default and largest 100) until a page holds fewer
+rows; Harbor's own first page holds only 10. More than 50 pages raise
+`HarborAnswerError` rather than return a cut list; narrow with `q` or ask for
+one `page`. With `page` in the call only that page is read. An answer that is
+not a list of objects raises with a fixed text that holds no answer text.
 
 | Op id | Group | Vendor path (Harbor 2.x) |
 |---|---|---|

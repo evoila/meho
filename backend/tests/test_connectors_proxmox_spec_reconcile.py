@@ -108,7 +108,8 @@ class _RecordingProxmox(ProxmoxConnector):
     ) -> Any:
         del target, operator, params
         self.paths.append(path)
-        return {}
+        # A task status read needs a status; every other read takes ``{}``.
+        return {"data": {"status": "stopped"}} if "/tasks/" in path else {}
 
 
 def _captured_paths_by_op() -> dict[str, set[str]]:

@@ -1112,6 +1112,7 @@ class KubernetesConnector(Connector):
             event_row,
             sort_event_rows_recent_first,
         )
+        from meho_backplane.connectors.kubernetes.ops_workload import _next_continue_token
 
         namespace: str | None = params.get("namespace")
         all_namespaces = bool(params.get("all_namespaces", False))
@@ -1147,7 +1148,11 @@ class KubernetesConnector(Connector):
         rows = [event_row(e) for e in resp.items]
         sorted_rows = sort_event_rows_recent_first(rows)
         truncated = sorted_rows[:limit]
-        return {"rows": truncated, "total": len(truncated)}
+        # Not complete when the API holds more than MAX_EVENT_LIMIT events
+        # (a continue token: the newest events may be among those not read)
+        # or when ``limit`` left read events out.
+        complete = _next_continue_token(resp) is None and len(sorted_rows) <= limit
+        return {"rows": truncated, "total": len(truncated), "complete": complete}
 
     async def k8s_storageclass_list(
         self,

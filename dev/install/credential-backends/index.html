@@ -3591,13 +3591,17 @@ env var, so a deploy that must set it does so through the chart's
 <h3 id="google-secret-manager">Google Secret Manager<a class="headerlink" href="#google-secret-manager" title="Permanent link">&para;</a></h3>
 <ul>
 <li><code>config.credentialBackend: gsm</code>, plus <code>gsm.enabled: true</code> and
-  <strong>both</strong> <code>gsm.project</code> and <code>config.gsmProject</code> set to your project.
-  They are different keys: the schema validates <code>gsm.project</code>, but the
-  backplane reads <code>GSM_PROJECT</code>, which the chart renders from
-  <code>config.gsmProject</code>. Set only the first and the install validates and
-  then fails every credential read against an empty project.
-  <code>vault.address</code> stays <strong>blank</strong> — the chart's schema requires it only
-  for the Vault backend.</li>
+  <code>gsm.project</code> set to your project. The chart renders it as
+  <code>GSM_PROJECT</code>. <code>config.gsmProject</code> is an optional override: when set,
+  it wins. <code>vault.address</code> stays <strong>blank</strong> — the chart's schema requires
+  it only for the Vault backend.</li>
+<li>MEHO reads <code>gsm:</code> secrets only from the projects in
+  <code>gsm.allowedProjects</code> (rendered as <code>GSM_PARAM_ALLOWED_PROJECTS</code>). Left
+  empty, it allows just your <code>gsm.project</code>. List more projects there if
+  your targets' secrets live elsewhere; the list replaces the default.
+  If several tenants share one Google Cloud project, set
+  <code>gsm.allowedProjects</code> yourself so the list says exactly which
+  projects MEHO may read.</li>
 <li>An ambient Google identity for the Pod: on GKE, Workload Identity
   binding the Kubernetes ServiceAccount to a Google service account
   with <code>roles/secretmanager.secretAccessor</code> on MEHO's secrets. There
@@ -3629,11 +3633,11 @@ background work, below.</p>
 <p>Google Secret Manager:</p>
 <div class="highlight"><pre><span></span><code><span class="nt">config</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">credentialBackend</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">gsm</span>
-<span class="w">  </span><span class="nt">gsmProject</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;your-gcp-project&gt;</span><span class="w">   </span><span class="c1"># rendered as GSM_PROJECT; the backplane reads this one</span>
 <span class="w">  </span><span class="c1"># gsmImpersonateSa: meho-reader@&lt;project&gt;.iam.gserviceaccount.com  # optional</span>
 <span class="nt">gsm</span><span class="p">:</span>
 <span class="w">  </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
-<span class="w">  </span><span class="nt">project</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;your-gcp-project&gt;</span><span class="w">      </span><span class="c1"># same value; this is the key the schema validates</span>
+<span class="w">  </span><span class="nt">project</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">&lt;your-gcp-project&gt;</span><span class="w">      </span><span class="c1"># rendered as GSM_PROJECT</span>
+<span class="w">  </span><span class="c1"># allowedProjects: [&lt;project-a&gt;, &lt;project-b&gt;]  # default: just `project`</span>
 <span class="w">  </span><span class="c1"># workloadIdentityFederation:</span>
 <span class="w">  </span><span class="c1">#   audience: //iam.googleapis.com/projects/.../providers/...   # optional, see above</span>
 </code></pre></div>

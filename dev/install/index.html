@@ -4702,9 +4702,11 @@ error.</p>
 <span class="w">    </span><span class="nt">enabled</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">true</span>
 <span class="w">    </span><span class="nt">secretName</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho-tls</span>
 
+<span class="nt">keycloak</span><span class="p">:</span>
+<span class="w">  </span><span class="nt">issuer</span><span class="p">:</span><span class="w"> </span><span class="s">"https://keycloak.example.com/realms/&lt;realm&gt;"</span>
+<span class="w">  </span><span class="nt">audience</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho-backplane</span>
+
 <span class="nt">config</span><span class="p">:</span>
-<span class="w">  </span><span class="nt">keycloakIssuerUrl</span><span class="p">:</span><span class="w"> </span><span class="s">"https://keycloak.example.com/realms/&lt;realm&gt;"</span>
-<span class="w">  </span><span class="nt">keycloakAudience</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho-backplane</span>
 <span class="w">  </span><span class="nt">keycloakCliClientId</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">meho-cli</span><span class="w">   </span><span class="c1"># the public client from the realm setup</span>
 <span class="w">  </span><span class="nt">vaultAddr</span><span class="p">:</span><span class="w"> </span><span class="l l-Scalar l-Scalar-Plain">https://vault.example.com</span>
 
@@ -4785,9 +4787,11 @@ usually 443.</p>
 not the load balancer address.</p>
 <p>Notes for your own parts:</p>
 <ul>
-<li><code>config.keycloakIssuerUrl</code> / <code>config.vaultAddr</code> mirror
-  <code>keycloak.issuer</code> / <code>vault.address</code> — the config block is what the
-  backplane process reads; the two must agree.</li>
+<li>Set the Keycloak issuer and audience once, in <code>keycloak.issuer</code> and
+  <code>keycloak.audience</code>. <code>config.keycloakIssuerUrl</code> and
+  <code>config.keycloakAudience</code> are optional overrides that win when set.</li>
+<li><code>config.vaultAddr</code> mirrors <code>vault.address</code> — the config block is what
+  the backplane process reads; the two must agree.</li>
 <li>If your Vault, Keycloak, or PostgreSQL use internal-CA certificates,
   add the trust-bundle <code>extraVolumes</code> / <code>extraEnv</code> block from
   <a href="tls-ingress/#the-backplanes-own-trust-internal-ca-bundle">TLS and ingress</a>.</li>

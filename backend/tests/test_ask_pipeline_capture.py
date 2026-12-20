@@ -60,9 +60,9 @@ from meho_backplane.settings import get_settings
 #: The corpus-http backend's transport seam — the retrieval side.
 _CORPUS_SEAM = "meho_backplane.docs_search.backends.corpus_http.search_corpus"
 #: Where synthesis resolves its default LLM client (the answer side).
-_BUILD_LLM_CLIENT = "meho_backplane.docs_search.synthesis.build_anthropic_ingest_llm_client"
+_BUILD_LLM_CLIENT = "meho_backplane.docs_search.synthesis.build_docs_answer_llm_client"
 #: Where the corpus-aware expand step (#1916) resolves its default LLM client.
-_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_anthropic_ingest_llm_client"
+_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_docs_answer_llm_client"
 
 
 class _StubLlmClient:

@@ -255,8 +255,9 @@ service:
 # Jobs, the built-in OpenBao and the peers in `extraFrom`. The management
 # port 9000 is admitted from no pod. The parent chart adds a second rule,
 # `<release>-keycloak-ingress`, that lets the ingress controller in (the
-# namespace in the parent's `networkPolicy.ingressControllerNamespace`) for
-# browser and CLI logins.
+# namespace in the parent's `networkPolicy.ingressControllerNamespace`, or
+# OpenShift's router with `global.openshift: true`) for browser and CLI
+# logins.
 networkPolicy:
   enabled: true
   # -- Labels of the backplane pods (the parent chart's selector labels).

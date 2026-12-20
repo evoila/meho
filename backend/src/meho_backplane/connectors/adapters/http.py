@@ -451,12 +451,13 @@ def _reject_stacked_content_codings(codings: list[str]) -> None:
     """Refuse a response that names more than one content coding.
 
     httpx decodes every layer of one wire chunk in a single step, before the
-    decoded-size check can run, so MEHO accepts at most one coding.
+    decoded-size check can run, so MEHO accepts at most one coding. The
+    message gives only the count: the coding names are the vendor's own text,
+    and callers log this message as it is.
     """
     if len(codings) > 1:
         raise ResponseTooLargeError(
-            f"vendor response names {len(codings)} content codings "
-            f"({', '.join(codings)}); MEHO accepts at most one"
+            f"vendor response names {len(codings)} content codings; MEHO accepts at most one"
         )
 
 
@@ -1056,9 +1057,15 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         # (after a time limit, or of a 3xx before the next hop).
         # A streamed answer is closed later by the caller; that close is
         # protected too.
-        response = await _run_stop_safe(
-            lambda: self._send_same_origin(request, stream, auth), discard=_close_answer
-        )
+        # A per-call ``follow_redirects=False`` is stricter than the rule, so
+        # it runs as :func:`follow_no_redirect`; so does any other false
+        # value (``None``, ``0``). A per-call ``True`` stays ignored: it
+        # cannot undo the same-origin rule.
+        asks_no_follow = follow_redirects is not httpx.USE_CLIENT_DEFAULT and not follow_redirects
+        with follow_no_redirect() if asks_no_follow else contextlib.nullcontext():
+            response = await _run_stop_safe(
+                lambda: self._send_same_origin(request, stream, auth), discard=_close_answer
+            )
         if self._is_unfollowed_login_redirect(response):
             await response.aclose()
             # Imported here: the error module imports the login helpers.

@@ -5,7 +5,8 @@ the subchart cannot read the parent's `networkPolicy.ingressControllerNamespace`
 so the parent adds this rule. Kubernetes adds up the two policies. Only the
 login port: the management port 9000 stays closed. The ingress sends only the
 realm paths to Keycloak, and `/auth/admin` only with
-`coreKeycloak.ingress.exposeAdmin`.
+`coreKeycloak.ingress.exposeAdmin`. With `global.openshift: true` the rule
+lets OpenShift's router in by its label, like the backplane's rule.
 */ -}}
 {{- if and .Values.coreKeycloak.enabled (.Values.coreKeycloak.networkPolicy).enabled -}}
 apiVersion: networking.k8s.io/v1
@@ -30,7 +31,11 @@ spec:
     - from:
         - namespaceSelector:
             matchLabels:
+              {{- if and .Values.global .Values.global.openshift }}
+              policy-group.network.openshift.io/ingress: ""
+              {{- else }}
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.ingressControllerNamespace }}
+              {{- end }}
       ports:
         - port: http
           protocol: TCP

@@ -342,7 +342,12 @@ from meho_backplane.connectors._shared.vault_creds import (
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
-from meho_backplane.connectors.base import Connector, ConnectorResourceNotFoundError, shim_kind
+from meho_backplane.connectors.base import (
+    Connector,
+    ConnectorPathNotAllowedError,
+    ConnectorResourceNotFoundError,
+    shim_kind,
+)
 from meho_backplane.connectors.resolver import stale_openbao_probe_hint
 from meho_backplane.db.models import (
     ApprovalRequestStatus,
@@ -413,6 +418,7 @@ from meho_backplane.operations._errors import (
     result_connector_http_410,
     result_connector_http_422,
     result_connector_not_found,
+    result_connector_path_not_allowed,
     result_connector_probe_refused,
     result_connector_redirect_on_change,
     result_connector_timeout,
@@ -2210,7 +2216,9 @@ async def _run_branch_with_error_handling(
         # Kubernetes client, a database driver) may have reached the target.
         # It is stored as uncertain, like the httpx arms above do.
         duration_ms = _elapsed_ms(started)
-        if is_probe_refused(exc):
+        if isinstance(exc, ConnectorPathNotAllowedError):
+            exc_result = result_connector_path_not_allowed(op_id, exc, duration_ms)
+        elif is_probe_refused(exc):
             exc_result = result_connector_probe_refused(op_id, exc, duration_ms)
         elif is_probe_pool_busy(exc):
             exc_result = result_probe_pool_busy(op_id, exc, duration_ms)

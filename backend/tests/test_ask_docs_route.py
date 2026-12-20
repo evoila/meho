@@ -35,8 +35,8 @@ acceptance criteria):
 
 Three seams are mocked so no network / model is touched: the corpus
 transport (``...backends.corpus_http.search_corpus``, retrieval), the
-**expand** LLM client (``...docs_search.expansion.build_anthropic_ingest_llm_client``),
-and the **synthesis** LLM client (``...docs_search.synthesis.build_anthropic_ingest_llm_client``).
+**expand** LLM client (``...docs_search.expansion.build_docs_answer_llm_client``),
+and the **synthesis** LLM client (``...docs_search.synthesis.build_docs_answer_llm_client``).
 An autouse fixture pins a working expand client (mirroring the MCP test
 suite) so every pipeline-reaching test does not 503 on the expand leg.
 """
@@ -50,6 +50,7 @@ from typing import Any
 from unittest.mock import patch
 from uuid import UUID
 
+import httpx2
 import pytest
 import respx
 from fastapi import FastAPI
@@ -76,12 +77,14 @@ from meho_backplane.docs_search.answer_errors import (
     LEG_MODEL,
     LEG_SYNTHESIS,
 )
+from meho_backplane.docs_search.answer_model import build_docs_answer_llm_client
 from meho_backplane.docs_search.synthesis import NO_GROUNDED_ANSWER
 from meho_backplane.middleware import RequestContextMiddleware
 from meho_backplane.operations.ingest import LlmJsonResult
 from meho_backplane.operations.ingest.pipeline import LlmClientUnavailable
 from meho_backplane.settings import get_settings
 
+from ._httpx2_capture import OPENAI_TEXT_REPLY, capture_httpx2_requests, no_httpx2_egress
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
 from ._oidc_jwt_helpers import make_rsa_keypair as _make_rsa_keypair
@@ -93,12 +96,12 @@ from ._oidc_jwt_helpers import public_jwks as _public_jwks
 _CORPUS_SEAM = "meho_backplane.docs_search.backends.corpus_http.search_corpus"
 
 #: Where synthesis resolves its default LLM client (the answer side).
-_BUILD_LLM_CLIENT = "meho_backplane.docs_search.synthesis.build_anthropic_ingest_llm_client"
+_BUILD_LLM_CLIENT = "meho_backplane.docs_search.synthesis.build_docs_answer_llm_client"
 
 #: Where the corpus-aware expand step (#1916) resolves its default LLM client.
 #: Distinct from the synthesis seam so a test can pin the expand client
 #: independently (or assert its fail-closed factory propagates).
-_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_anthropic_ingest_llm_client"
+_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_docs_answer_llm_client"
 
 #: Capabilities entitling the tenant to the seeded ``vmware`` collection.
 _ENTITLED_CAPS = ["meho-docs", "meho-docs:vmware"]
@@ -1002,3 +1005,161 @@ async def test_audit_row_written_on_pipeline_503(client: TestClient) -> None:
     assert payload["collection"] == "vmware"
     assert "hit_count" not in payload
     assert raw_query not in json.dumps(payload)
+
+
+# ---------------------------------------------------------------------------
+# AGENT_MODEL_BACKEND=openai: both model steps use the OpenAI-compatible
+# server, never Anthropic
+# ---------------------------------------------------------------------------
+
+_OPENAI_BASE_URL = "http://model-server.invalid/v1"
+_OPENAI_MODEL = "meta-llama/Llama-3.1-8B-Instruct"
+
+
+def _use_openai_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Point ``AGENT_MODEL_BACKEND`` at a fake endpoint; Anthropic is set up too."""
+    monkeypatch.setenv("AGENT_MODEL_BACKEND", "openai")
+    monkeypatch.setenv("OPENAI_BASE_URL", _OPENAI_BASE_URL)
+    monkeypatch.setenv("OPENAI_API_KEY", "fake-endpoint-key")
+    monkeypatch.setenv("OPENAI_DEFAULT_MODEL", f"openai:{_OPENAI_MODEL}")
+    # A working Anthropic setup, so a request sent there would be possible.
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "fake-anthropic-key")
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", "http://anthropic.invalid")
+    get_settings.cache_clear()
+
+
+def _openai_server(monkeypatch: pytest.MonkeyPatch) -> list[httpx2.Request]:
+    """A fake endpoint: the expand call gets variants, the answer call an answer."""
+
+    def _respond(request: httpx2.Request) -> httpx2.Response:
+        body = json.loads(request.content)
+        if "response_format" in body:
+            content = json.dumps(
+                {
+                    "answer": "NSX 9.0 supports up to 10,000 logical switches per manager.",
+                    "cited_chunk_ids": ["nsx-9.0-maximums-0007"],
+                }
+            )
+        else:
+            content = json.dumps({"queries": ["NSX 9.0 logical switch maximum"]})
+        reply = {
+            **OPENAI_TEXT_REPLY,
+            "choices": [
+                {
+                    "index": 0,
+                    "message": {"role": "assistant", "content": content},
+                    "finish_reason": "stop",
+                }
+            ],
+        }
+        return httpx2.Response(200, json=reply)
+
+    return capture_httpx2_requests(monkeypatch, _respond)
+
+
+def test_openai_backend_answers_for_two_tenants_and_never_calls_anthropic(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Expansion and answer writing go to ``OPENAI_BASE_URL``, for every tenant.
+
+    The real factory runs for both steps (the autouse expand stub is
+    replaced). Two tenants ask in turn; each answer is grounded, and every
+    model request goes to the OpenAI-compatible endpoint with the bare
+    model name. None goes to Anthropic, although a key is set.
+    """
+    _use_openai_backend(monkeypatch)
+    _seed_collection_sync()
+    key = _make_rsa_keypair("kid-A")
+    tenants = [
+        UUID("33333333-3333-3333-3333-333333333333"),
+        UUID("44444444-4444-4444-4444-444444444444"),
+    ]
+    sent = _openai_server(monkeypatch)
+    corpus = _fake_corpus(_SAMPLE_CHUNK)
+
+    with (
+        respx.mock as mock_router,
+        patch(_CORPUS_SEAM, new=corpus),
+        patch(_BUILD_EXPAND_CLIENT, new=build_docs_answer_llm_client),
+    ):
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        for tenant_id in tenants:
+            token = _token(key, sub=f"op-{tenant_id}", tenant_id=str(tenant_id))
+            response = client.post(
+                "/api/v1/ask_docs",
+                json={"query": "How many logical switches?", "collection": "vmware"},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert response.status_code == 200, response.text
+            assert response.json()["citations"][0]["chunk_id"] == "nsx-9.0-maximums-0007"
+            # The retrieval ran for the tenant that asked.
+            assert corpus.captured["operator"].tenant_id == tenant_id  # type: ignore[attr-defined]
+
+    # Two steps per question, two questions.
+    assert len(sent) == 4
+    assert all(str(request.url).startswith(_OPENAI_BASE_URL) for request in sent)
+    assert {json.loads(request.content)["model"] for request in sent} == {_OPENAI_MODEL}
+    formats = [json.loads(request.content).get("response_format") for request in sent]
+    assert [f is None for f in formats] == [True, False, True, False]
+
+
+def test_openai_backend_without_base_url_is_503_model_unavailable(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No ``OPENAI_BASE_URL``: ``model_unavailable`` naming the setting, no request at all."""
+    _use_openai_backend(monkeypatch)
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    get_settings.cache_clear()
+    _seed_collection_sync()
+    key = _make_rsa_keypair("kid-A")
+    token = _token(key, sub="op-no-base-url")
+
+    with (
+        respx.mock as mock_router,
+        patch(_CORPUS_SEAM, new=_fake_corpus(_SAMPLE_CHUNK)),
+        no_httpx2_egress(),
+    ):
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        response = client.post(
+            "/api/v1/ask_docs",
+            json={"query": "q", "collection": "vmware"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["leg"] == LEG_MODEL
+    assert detail["cause"] == CAUSE_CLIENT_UNAVAILABLE
+    assert "OPENAI_BASE_URL is not set" in detail["message"]
+
+
+def test_openai_backend_without_base_url_fails_the_expand_step_first(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With the real expand factory, the first step stops: ``expand_failed``, no request."""
+    _use_openai_backend(monkeypatch)
+    monkeypatch.setenv("OPENAI_BASE_URL", "")
+    get_settings.cache_clear()
+    _seed_collection_sync()
+    key = _make_rsa_keypair("kid-A")
+    token = _token(key, sub="op-no-base-url-expand")
+    corpus = _fake_corpus(_SAMPLE_CHUNK)
+
+    with (
+        respx.mock as mock_router,
+        patch(_CORPUS_SEAM, new=corpus),
+        patch(_BUILD_EXPAND_CLIENT, new=build_docs_answer_llm_client),
+        no_httpx2_egress(),
+    ):
+        _mock_discovery_and_jwks(mock_router, _public_jwks(key))
+        response = client.post(
+            "/api/v1/ask_docs",
+            json={"query": "q", "collection": "vmware"},
+            headers={"Authorization": f"Bearer {token}"},
+        )
+
+    assert response.status_code == 503
+    detail = response.json()["detail"]
+    assert detail["leg"] == LEG_EXPAND
+    assert "OPENAI_BASE_URL is not set" in detail["message"]
+    assert "query" not in corpus.captured  # type: ignore[attr-defined]

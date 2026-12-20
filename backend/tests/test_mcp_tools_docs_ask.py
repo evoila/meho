@@ -24,7 +24,7 @@ synthesis invariants:
 Two seams are mocked so no network is touched: the corpus transport
 (``meho_backplane.docs_search.backends.corpus_http.search_corpus``, the
 retrieval side, reached via the collection's resolved backend) and the
-synthesis client (``build_anthropic_ingest_llm_client``, the LLM side).
+synthesis client (``build_docs_answer_llm_client``, the LLM side).
 """
 
 from __future__ import annotations
@@ -80,7 +80,7 @@ _ENTITLED = frozenset({_DOCS_CAPABILITY, _VMWARE_CAP})
 #: Where the synthesis helper resolves its default LLM client. Patching
 #: here lets a test pin a deterministic stub or assert the fail-closed
 #: factory propagates.
-_BUILD_LLM_CLIENT = "meho_backplane.docs_search.synthesis.build_anthropic_ingest_llm_client"
+_BUILD_LLM_CLIENT = "meho_backplane.docs_search.synthesis.build_docs_answer_llm_client"
 
 #: Where the corpus-aware expand step (#1916) resolves its default LLM
 #: client. Distinct from the synthesis seam so a test can pin the expand
@@ -88,7 +88,7 @@ _BUILD_LLM_CLIENT = "meho_backplane.docs_search.synthesis.build_anthropic_ingest
 #: ``ask_docs`` now expands the question *before* retrieval, so every
 #: pipeline-reaching test must pin a working expand client — the autouse
 #: :func:`_default_expand_client` fixture does that by default.
-_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_anthropic_ingest_llm_client"
+_BUILD_EXPAND_CLIENT = "meho_backplane.docs_search.expansion.build_docs_answer_llm_client"
 
 #: The corpus-http backend's transport seam — the function the
 #: ``corpus-http`` adapter actually calls.
@@ -210,7 +210,7 @@ def _default_expand_client() -> Iterator[None]:
     """Pin a working expand client for every ``ask_docs`` test (#1916).
 
     ``ask_docs`` now runs the corpus-aware expand step before retrieval, and
-    the default expand client (``build_anthropic_ingest_llm_client``) fails
+    the default expand client (``build_docs_answer_llm_client``) fails
     closed with no ``ANTHROPIC_API_KEY`` — which the test env never sets. So
     without this fixture every pipeline-reaching test would 503 on the
     expand leg before retrieval. The default stub proposes one extra variant
@@ -812,7 +812,7 @@ def test_tools_call_ask_docs_unconfigured_model_is_internal_error(
 ) -> None:
     """AC4: an unconfigured synthesis model fails closed → structured ``-32603``.
 
-    ``build_anthropic_ingest_llm_client`` raising ``LlmClientUnavailable``
+    ``build_docs_answer_llm_client`` raising ``LlmClientUnavailable``
     (no ``ANTHROPIC_API_KEY``) is the #1386 fail-closed precedent. The code
     stays ``-32603`` (the MCP analogue of the route's 503) but ``error.data``
     now names the ``model_unavailable`` leg (#1918), so a consumer can tell a

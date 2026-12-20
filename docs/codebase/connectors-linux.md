@@ -313,7 +313,9 @@ allow-list**: `LINUX_READ_ROOTS` plus `/srv`, `/mnt`, `/media`, `/data`,
 `LINUX_DIR_LIST_ROOTS` environment variable of the backplane (separated by
 `:`; `/` is refused and a wrong entry raises an error). The key and
 password deny list of `file.read` applies too. Overlap with the host
-readiness reads: `linux.fs.usage` is the one `df` read.
+readiness reads: `linux.fs.usage` is the one `df` read. A path outside the
+list is refused the same way as a `file.read` path outside its roots
+(`path_not_allowed`, see Path confinement).
 
 ### Password expiry of a local user (`linux.user.password_status`)
 
@@ -513,7 +515,12 @@ The check runs twice:
    (`LinuxFileReadError`, with the host's error line). `log.tail` gives
    no rows for a file that cannot be opened.
 
-Every refusal raises `PathConfinementError`. A root that is itself a
+Every refusal raises `PathConfinementError`. A path outside every root
+raises its subclass `PathOutsideFoldersError` before any command runs: the
+answer is `status: error` with `error_code: path_not_allowed`, a message
+that names the allowed folders, and the same folders in
+`extras.allowed_folders`. Its audit row records status 400, not 500, so it
+reads as a refusal of the call and not as a fault of MEHO. A root that is itself a
 symlink on a host (for example `/var/log` pointing elsewhere) is refused
 too, because the real path is outside the list. `file.read` caps content
 itself (`head -c`, default 64 KiB, hard cap 1 MiB) with a `truncated`
@@ -615,6 +622,21 @@ with and without sudo: the script, every `env` and `secret_env` value, and
 the `arguments`. The interpreter gets the `arguments` as its own arguments.
 The host's process list shows `bash -s` for a call without sudo, and a
 script that reads stdin gets end-of-file.
+
+A script can print a `secret_env` value, on purpose or by mistake (`set -x`,
+a tool that prints its config). The handler hides each value it read from
+Vault in `stdout` and `stderr` before it returns
+(`hide_secret_env_values`, in `ops_write.py`): every exact copy becomes
+`[REDACTED:secret_env]`. A value with line breaks is hidden whole and line
+by line. All values are replaced in one pass, so a value that is part of
+`[REDACTED:secret_env]` never breaks a replacement made before it. Stderr is
+hidden first and cut to its cap after, so a value at the cap is never cut in
+two. If `stdout` or `stderr` is not text, the run ends in an error: an empty
+answer would look like a clean run. The dispatcher writes the audit row from this
+answer, so the caller, the audit row (`payload` and `raw_payload`) and the
+logs never get the value. Not hidden: an `env` value (the approver sees it),
+a value the script changed (for example, as base64), and what the script
+writes to a file on the host.
 
 ### Firewall changes with a timed way back
 

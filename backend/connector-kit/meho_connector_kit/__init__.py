@@ -55,7 +55,7 @@ from meho_backplane.connectors._shared.vcf_auth import (
     ConnectorAuthError,
     is_acceptable_auth_model,
 )
-from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.adapters.http import HttpConnector, follow_no_redirect
 from meho_backplane.connectors.base import Connector, ConnectorOwnMessage, ConnectorUpstreamError
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import (
@@ -305,6 +305,7 @@ __all__ = [
     "declare_op_classes",
     "declare_per_call_approval",
     "declare_root_shell",
+    "follow_no_redirect",
     "is_acceptable_auth_model",
     "is_system_operator",
     "load_param_secret_data",

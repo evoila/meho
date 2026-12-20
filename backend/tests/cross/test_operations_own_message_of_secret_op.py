@@ -259,6 +259,9 @@ _MARKED_TYPES = {
     "InsecureTransportError",
     # winsrv storage reads: fixed sentence naming cmdlet and error category; no host text.
     "WinsrvReadError",
+    # path allow-list check: fixed sentence naming allowed folders; no caller path value.
+    "ConnectorPathNotAllowedError",
+    "PathOutsideFoldersError",
 }
 
 

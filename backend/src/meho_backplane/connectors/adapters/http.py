@@ -125,6 +125,9 @@ from meho_backplane.connectors._shared.login_mark import (
     mark_as_login,
     mark_operation_sent,
 )
+from meho_backplane.connectors._shared.login_mark import (
+    is_login as _is_login_request,
+)
 from meho_backplane.connectors._shared.pinned_transport import build_port_pinned_async_transport
 from meho_backplane.connectors.base import Connector
 from meho_backplane.flight_recorder import capture as flight_recorder_capture
@@ -1119,6 +1122,27 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         from meho_backplane.settings import get_settings
 
         return get_settings().redirect_on_change_result
+
+    async def _send_single_request(self, request: httpx.Request) -> httpx.Response:
+        """Mark a non-login operation sent as soon as transport receives a response.
+
+        Running this here (before ``httpx.AsyncClient.send`` builds any
+        follow-up redirect request) ensures a 3xx response with an unreadable
+        ``Location`` header (raising ``InvalidURL`` or ``UnicodeError``) still
+        records that the server received the request.
+        """
+        is_login_req = _is_login_request(request)
+        try:
+            response = await super()._send_single_request(request)
+        except _PRE_SEND_TRANSPORT_ERRORS:
+            raise
+        except httpx.HTTPError:
+            if not is_login_req:
+                mark_operation_sent()
+            raise
+        if not is_login_req:
+            mark_operation_sent()
+        return response
 
     def _build_redirect_request(
         self, request: httpx.Request, response: httpx.Response

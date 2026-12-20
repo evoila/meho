@@ -1164,6 +1164,14 @@ class _RealHttpRetryConnector(HttpConnector):
                 raise httpx.ReadTimeout("timed out reading body", request=request)
             if self.second_send_outcome == "invalid_json":
                 return httpx.Response(200, content=b"{not-json", request=request)
+            if self.second_send_outcome == "malformed_redirect_invalid_url":
+                return httpx.Response(302, headers={"Location": "https:path"}, request=request)
+            if self.second_send_outcome == "malformed_redirect_idna":
+                return httpx.Response(
+                    302,
+                    headers={"Location": "https://xn--a.example.com/path"},
+                    request=request,
+                )
             return httpx.Response(200, json={"ok": True}, request=request)
 
         return httpx.MockTransport(handler)
@@ -1202,6 +1210,8 @@ class _RealHttpRetryConnector(HttpConnector):
         (None, "connect_error", False, 2),
         (None, "read_timeout", True, 2),
         (None, "invalid_json", True, 2),
+        (None, "malformed_redirect_invalid_url", True, 2),
+        (None, "malformed_redirect_idna", True, 2),
     ],
     ids=[
         "pre_send_login_error",
@@ -1211,6 +1221,8 @@ class _RealHttpRetryConnector(HttpConnector):
         "pre_send_connect_error",
         "post_send_read_timeout",
         "post_send_invalid_json",
+        "post_send_malformed_redirect_invalid_url",
+        "post_send_malformed_redirect_idna",
     ],
 )
 async def test_session_resent_matches_actual_send_on_retry_failures(

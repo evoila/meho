@@ -33,11 +33,13 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any, Final
 
+from packaging.specifiers import InvalidSpecifier, SpecifierSet
+
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors import OperationResult, resolve_connector_or_label
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import get_connector_v2
-from meho_backplane.connectors.resolver import resolve_target_version
+from meho_backplane.connectors.resolver import _parse_version, resolve_target_version
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations._audit import audit_rejection_safe, with_audit_receipt
 from meho_backplane.operations._handler_resolve import import_handler, is_unbound_method
@@ -138,15 +140,24 @@ def _version_outside_preferred_range(
     """
     preferred = getattr(target, "preferred_impl_id", None)
     impl_id = descriptor.impl_id
-    if not isinstance(preferred, str) or preferred not in (
-        impl_id,
-        f"{impl_id}-{descriptor.version}",
+    if (
+        not isinstance(preferred, str)
+        or not preferred
+        or not impl_id
+        or preferred not in (impl_id, f"{impl_id}-{descriptor.version}")
     ):
         return None
     cls = get_connector_v2(descriptor.product, descriptor.version, impl_id)
     version_range = getattr(cls, "supported_version_range", None)
     version = resolve_target_version(target)
     if not version_range or not version:
+        return None
+    try:
+        spec = SpecifierSet(version_range)
+    except InvalidSpecifier:
+        return None
+    parsed = _parse_version(version)
+    if parsed is not None and parsed in spec:
         return None
     return version, version_range
 

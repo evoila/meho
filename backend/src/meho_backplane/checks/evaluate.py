@@ -21,9 +21,9 @@ misuse, not payload data, and the same aware-datetime discipline the scheduler
 enforces -- a host-TZ-dependent "now" would make the freshness comparison
 non-deterministic.
 
-Aggregate semantics on an empty list follow Python's identity elements and are
-fixed by contract: ``count`` -> ``0``, ``sum`` -> ``0``, ``any`` -> ``False``,
-``all`` -> ``True``; ``max`` / ``min`` on an empty list are ``unknown``.
+Aggregate semantics on an empty list are fixed by contract: ``count`` ->
+``0``, ``sum`` -> ``0``; ``any``, ``all``, ``max``, and ``min`` on an empty
+list fail closed as ``unknown`` (``empty_selection``).
 """
 
 from __future__ import annotations

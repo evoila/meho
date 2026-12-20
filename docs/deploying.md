@@ -137,9 +137,9 @@ The steps:
 
    ```bash
    skopeo login --authfile registry-auth.json -u <user> harbor.example.com
-   while read -r source path; do
+   while read -r src dst; do
      skopeo copy --all --preserve-digests --dest-authfile registry-auth.json \
-       "docker://$source" "docker://harbor.example.com/meho/$path"
+       "docker://$src" "docker://harbor.example.com/meho/$dst"
    done < meho-chart/images.txt
    skopeo copy --all --preserve-digests --dest-authfile registry-auth.json \
      docker://ghcr.io/evoila/meho:<image tag> docker://harbor.example.com/meho/evoila/meho:<image tag>

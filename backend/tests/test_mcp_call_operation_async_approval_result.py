@@ -653,3 +653,149 @@ async def test_composite_step_approval_resolves_via_parent_run_id_and_rejects_mi
     assert other_resp["status"] == "denied"
     assert other_resp["extras"]["error_code"] == "request_wrong_operation"
     assert other_resp["extras"]["run_status"] == "denied"
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+async def test_chained_two_step_approval_follows_to_completion_rejection_and_rejects_cycles(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+) -> None:
+    """Polling run_id follows A -> B across chained approvals and fails closed on cycles."""
+    client, op = client_with_operator
+    parent_op = "topology.deploy_stack"
+    step1_op = "topology.deploy_stack.step_one"
+    step2_op = "topology.deploy_stack.step_two"
+    resume_parent = {"op_id": parent_op, "params": {"stack": "edge-02"}}
+    parent_hash = parent_check_value(resume_parent)
+    assert parent_hash is not None
+
+    req_b_id = await _insert_approval_request(
+        status=ApprovalRequestStatus.PENDING,
+        principal_sub=op.sub,
+        tenant_id=op.tenant_id,
+        connector_id=_CONNECTOR,
+        op_id=step2_op,
+    )
+    req_a_id = await _insert_approval_request(
+        status=ApprovalRequestStatus.APPROVED,
+        principal_sub=op.sub,
+        tenant_id=op.tenant_id,
+        connector_id=_CONNECTOR,
+        op_id=step1_op,
+        resumed_at=datetime.now(UTC),
+        resume_result=OperationResult(
+            status="awaiting_approval",
+            op_id=parent_op,
+            duration_ms=5.0,
+            extras={"approval_request_id": str(req_b_id)},
+        ).model_dump(mode="json"),
+    )
+    async with get_sessionmaker()() as session:
+        for rid in (req_a_id, req_b_id):
+            row = await session.get(ApprovalRequest, rid)
+            assert row is not None
+            row.resume_parent = resume_parent
+            row.resume_parent_params_hash = parent_hash
+        await session.commit()
+
+    run_id = await _insert_parked_run(
+        request_id=req_a_id,
+        tenant_id=op.tenant_id,
+        identity_sub=op.sub,
+        connector_id=_CONNECTOR,
+        op_id=parent_op,
+    )
+
+    # 1. A is approved and parked at B (pending): poll returns B's awaiting_approval
+    waiting_b = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
+    )
+    assert waiting_b["status"] == "awaiting_approval"
+    assert waiting_b["extras"]["run_status"] == "awaiting_approval"
+    assert waiting_b["extras"]["approval_request_id"] == str(req_b_id)
+
+    # 2. B is approved and completes: poll returns final ok result
+    final_envelope = OperationResult(
+        status="ok",
+        op_id=parent_op,
+        result={"stack": "edge-02", "stage": "complete"},
+        duration_ms=25.0,
+        audit_id=uuid.uuid4(),
+    ).model_dump(mode="json")
+    async with get_sessionmaker()() as session:
+        row_b = await session.get(ApprovalRequest, req_b_id)
+        assert row_b is not None
+        row_b.status = ApprovalRequestStatus.APPROVED.value
+        row_b.resumed_at = datetime.now(UTC)
+        row_b.resume_result = final_envelope
+        await session.commit()
+
+    done = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)})
+    )
+    assert done["status"] == "ok"
+    assert done["result"] == {"stack": "edge-02", "stage": "complete"}
+    assert done["extras"]["run_status"] == OperationRunStatus.SUCCEEDED
+    assert done["extras"]["approval_request_id"] == str(req_b_id)
+
+    # 3. B rejected: poll returns denied (never stuck at awaiting_approval)
+    async with get_sessionmaker()() as session:
+        row_b = await session.get(ApprovalRequest, req_b_id)
+        assert row_b is not None
+        row_b.status = ApprovalRequestStatus.REJECTED.value
+        row_b.resumed_at = None
+        row_b.resume_result = None
+        await session.commit()
+
+    rejected = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+        is_error=True,
+    )
+    assert rejected["status"] == "denied"
+    assert rejected["extras"]["run_status"] == "denied"
+    assert rejected["extras"]["error_code"] == "approval_request_rejected"
+
+    # 4. Cycle (A -> B -> A): fails closed as approval_result_unreadable / uncertain
+    async with get_sessionmaker()() as session:
+        row_b = await session.get(ApprovalRequest, req_b_id)
+        assert row_b is not None
+        row_b.status = ApprovalRequestStatus.APPROVED.value
+        row_b.resumed_at = datetime.now(UTC)
+        row_b.resume_result = OperationResult(
+            status="awaiting_approval",
+            op_id=parent_op,
+            duration_ms=5.0,
+            extras={"approval_request_id": str(req_a_id)},
+        ).model_dump(mode="json")
+        await session.commit()
+
+    cycled = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+        is_error=True,
+    )
+    assert cycled["status"] == "error"
+    assert cycled["extras"]["error_code"] == "approval_result_unreadable"
+    assert cycled["extras"]["result_state"] == "uncertain"
+    assert cycled["extras"]["retry"] is False
+    assert cycled["extras"]["run_status"] == OperationRunStatus.UNCERTAIN
+
+    # 5. Missing next approval_request_id in approved awaiting_approval resume_result fails closed
+    async with get_sessionmaker()() as session:
+        row_b = await session.get(ApprovalRequest, req_b_id)
+        assert row_b is not None
+        row_b.resume_result = OperationResult(
+            status="awaiting_approval",
+            op_id=parent_op,
+            duration_ms=5.0,
+            extras={},
+        ).model_dump(mode="json")
+        await session.commit()
+
+    missing_next = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+        is_error=True,
+    )
+    assert missing_next["status"] == "error"
+    assert missing_next["extras"]["error_code"] == "approval_result_unreadable"
+    assert missing_next["extras"]["result_state"] == "uncertain"
+    assert missing_next["extras"]["retry"] is False
+    assert missing_next["extras"]["run_status"] == OperationRunStatus.UNCERTAIN

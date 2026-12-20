@@ -387,6 +387,19 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
     }
     envelope = row.resume_result
     if envelope is not None:
+        if envelope.get("status") == "awaiting_approval":
+            # A resumed multi-step run parked again at a later approval (#7673).
+            # Keep the next request's id rather than overwriting it with this
+            # already-approved step's id; if the stored envelope has none, omit
+            # it so the caller fails closed instead of looping on this step.
+            next_extras = envelope.get("extras")
+            next_req = (
+                next_extras.get("approval_request_id") if isinstance(next_extras, dict) else None
+            )
+            if isinstance(next_req, str) and next_req:
+                extras["approval_request_id"] = next_req
+            else:
+                extras.pop("approval_request_id", None)
         return _stored_result_answer(envelope, extras)
     if waits_for_requester(row) and row.resumed_at is not None:
         # The one who asked used the approval, and the run has stored no

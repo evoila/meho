@@ -33,7 +33,12 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.result_handle_store import result_profile_scope
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AuditEventClass, OperationRun, OperationRunStatus
+from meho_backplane.db.models import (
+    ApprovalRequestStatus,
+    AuditEventClass,
+    OperationRun,
+    OperationRunStatus,
+)
 from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp.tools._call_operation_status import (
@@ -140,6 +145,43 @@ def _parse_parked_request_id(stored: dict[str, Any]) -> uuid.UUID | None:
         return None
 
 
+_MAX_APPROVAL_CHAIN_HOPS = 16
+
+
+async def _unreadable_parked_approval(
+    operator: Operator,
+    row: OperationRun,
+    extras: dict[str, Any],
+) -> dict[str, Any]:
+    await write_mcp_audit_row(
+        event_class=AuditEventClass.POLICY_DECISION,
+        operator=operator,
+        method="APPROVAL",
+        path="approval.status",
+        status_code=422,
+        duration_ms=0.0,
+        payload={"outcome": "approval_result_unreadable", "run_id": str(row.id)},
+        audit_query=False,
+    )
+    return _envelope(
+        row.op_id,
+        status="error",
+        duration_ms=0.0,
+        error=(
+            "approval_result_unreadable: This run waited for approval, but MEHO "
+            "cannot read its approval request chain. Do not send this call again. "
+            "Ask a person to look at the run in the console."
+        ),
+        extras={
+            **extras,
+            "error_code": "approval_result_unreadable",
+            "result_state": "uncertain",
+            "retry": False,
+            "run_status": OperationRunStatus.UNCERTAIN,
+        },
+    )
+
+
 async def _poll_parked_approval(
     operator: Operator,
     row: OperationRun,
@@ -148,49 +190,37 @@ async def _poll_parked_approval(
 ) -> dict[str, Any]:
     """Resolve an async run whose initial dispatch parked for approval (#7673).
 
-    Delegates to :func:`read_own_request_by_id` so ownership, tenant, MCP
-    profile, agent connector-list, ``reveal_secret`` refusal, synchronous
-    audit logging, and wire-size bounding all run on the single shared path.
+    Delegates to :func:`read_own_request_by_id` at every hop so ownership,
+    tenant, MCP profile, agent connector-list, composite parent binding,
+    ``reveal_secret`` refusal, synchronous audit logging, and wire-size
+    bounding all run on the single shared path. Follows chained approvals
+    when an approved multi-step resume parks again at a later step, failing
+    closed on missing/malformed ids, cycles, or chain depth overflow.
     """
     req_id = _parse_parked_request_id(stored)
-    if req_id is None:
-        await write_mcp_audit_row(
-            event_class=AuditEventClass.POLICY_DECISION,
-            operator=operator,
-            method="APPROVAL",
-            path="approval.status",
-            status_code=422,
-            duration_ms=0.0,
-            payload={"outcome": "approval_result_unreadable", "run_id": str(row.id)},
-            audit_query=False,
+    seen: set[uuid.UUID] = set()
+    while True:
+        if req_id is None or req_id in seen or len(seen) >= _MAX_APPROVAL_CHAIN_HOPS:
+            return await _unreadable_parked_approval(operator, row, extras)
+        seen.add(req_id)
+        answer = await read_own_request_by_id(
+            operator,
+            connector_id=row.connector_id,
+            op_id=row.op_id,
+            request_id=req_id,
+            allow_composite_parent=True,
         )
-        return _envelope(
-            row.op_id,
-            status="error",
-            duration_ms=0.0,
-            error=(
-                "approval_result_unreadable: This run waited for approval, but MEHO "
-                "cannot read its approval request id. Do not send this call again. "
-                "Ask a person to look at the run in the console."
-            ),
-            extras={
-                **extras,
-                "error_code": "approval_result_unreadable",
-                "result_state": "uncertain",
-                "retry": False,
-                "run_status": OperationRunStatus.UNCERTAIN,
-            },
+        answer_extras = answer.get("extras")
+        if (
+            answer.get("status") == "awaiting_approval"
+            and isinstance(answer_extras, dict)
+            and answer_extras.get("approval_status") == ApprovalRequestStatus.APPROVED.value
+        ):
+            req_id = _parse_parked_request_id(answer)
+            continue
+        return _stored_result_with_run_details(
+            answer, {**extras, "run_status": _approval_run_status(answer)}
         )
-    answer = await read_own_request_by_id(
-        operator,
-        connector_id=row.connector_id,
-        op_id=row.op_id,
-        request_id=req_id,
-        allow_composite_parent=True,
-    )
-    return _stored_result_with_run_details(
-        answer, {**extras, "run_status": _approval_run_status(answer)}
-    )
 
 
 def _stored_result_with_run_details(

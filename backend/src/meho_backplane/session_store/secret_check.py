@@ -192,6 +192,9 @@ class _JsonWalk:
             result: dict[str, object] = {}
             secret_pair = is_secret_name_value_pair(node)
             for key, value in node.items():
+                checked_key = self.text(key)
+                if checked_key in result:
+                    self.unclear = True
                 checked = self.walk(value, in_snmp=in_snmp or has_snmp_word(key))
                 secret_name = (
                     is_secret_key_name(key)
@@ -200,7 +203,7 @@ class _JsonWalk:
                 )
                 if secret_name and _holds_a_value(checked):
                     self.unclear = True
-                result[key] = checked
+                result[checked_key] = checked
             return result
         return node
 

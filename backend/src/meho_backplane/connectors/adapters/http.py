@@ -1171,7 +1171,7 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
             response = await super().send(request, stream=stream, auth=auth, follow_redirects=False)
         except _PRE_SEND_TRANSPORT_ERRORS:
             raise
-        except Exception:
+        except httpx.HTTPError:
             if not is_login:
                 mark_operation_sent()
             raise

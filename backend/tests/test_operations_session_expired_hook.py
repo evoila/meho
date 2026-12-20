@@ -1345,3 +1345,116 @@ async def test_session_resent_stays_true_when_later_page_hits_connect_or_pool_er
     assert row.payload["session_relogin"] is True
     assert row.payload["session_resent"] is True
     assert row.payload["result_unknown"] is False
+
+
+class _HookBlockedRetryConnector(_RealHttpRetryConnector):
+    """Real _SameOriginRedirectClient whose request hook raises PrincipalBlockedStepError."""
+
+    block_on_request_index: ClassVar[int] = 2
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hook_calls = 0
+
+    def _transport(self) -> httpx.MockTransport:
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.op_requests += 1
+            if self.op_requests == 1:
+                if self.hook_403:
+                    return httpx.Response(403, json=_EXPIRED_BODY, request=request)
+                return httpx.Response(401, json={"error": "expired"}, request=request)
+            return httpx.Response(
+                200, json={"page": self.op_requests - 1, "items": ["a"]}, request=request
+            )
+
+        return httpx.MockTransport(handler)
+
+    async def _http_client(self, target: Any) -> httpx.AsyncClient:  # type: ignore[override]
+        from meho_backplane.auth.principal_block import PrincipalBlockedStepError
+        from meho_backplane.connectors.adapters.http import _SameOriginRedirectClient
+
+        async def _request_hook(_request: httpx.Request) -> None:
+            self.hook_calls += 1
+            if self.hook_calls == self.block_on_request_index:
+                raise PrincipalBlockedStepError(unavailable=False)
+
+        return _SameOriginRedirectClient(
+            base_url="https://retry-test.invalid",
+            transport=self._transport(),
+            event_hooks={"request": [_request_hook]},
+        )
+
+    async def paged_read(self, target: Any, params: dict[str, Any], operator: Operator) -> Any:
+        headers = await self.auth_headers(target, operator)
+        client = await self._http_client(target)
+        try:
+            r1 = await client.get("/api/items?page=1", headers=headers)
+            r1.raise_for_status()
+            r2 = await client.get("/api/items?page=2", headers=headers)
+            r2.raise_for_status()
+            return {"items": [*r1.json()["items"], *r2.json()["items"]]}
+        finally:
+            await client.aclose()
+
+
+_HOOK_BLOCKED_TYPED_REF = f"{__name__}._HookBlockedRetryConnector.paged_read"
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+@pytest.mark.parametrize(
+    ("block_index", "expect_resent", "expect_transport_calls"),
+    [
+        (2, False, 1),  # blocked before first retry send (0 retry transport calls)
+        (3, True, 2),  # page 1 completed on retry, then blocked before page 2
+    ],
+    ids=["blocked_before_first_retry_send", "blocked_after_page1_completed"],
+)
+async def test_session_resent_respects_request_hook_principal_block_on_retry(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+    block_index: int,
+    expect_resent: bool,
+    expect_transport_calls: int,
+) -> None:
+    """Request hook PrincipalBlockedStepError before transport must not flip session_resent."""
+
+    class _CaseConnector(_HookBlockedRetryConnector):
+        impl_id = f"vcfops-hook-blocked-retry-{hook_403}-{block_index}"
+
+    _CaseConnector.hook_403 = hook_403
+    _CaseConnector.block_on_request_index = block_index
+
+    register_connector_v2(
+        product="vcfops", version="9", impl_id=_CaseConnector.impl_id, cls=_CaseConnector
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+        source_kind="typed",
+        handler_ref=_HOOK_BLOCKED_TYPED_REF,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _HookBlockedRetryConnector)
+
+    assert result.status == "denied"
+    assert connector.op_requests == expect_transport_calls
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is expect_resent
+    assert row.payload["result_unknown"] is False

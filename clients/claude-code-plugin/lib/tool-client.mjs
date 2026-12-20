@@ -49,7 +49,9 @@ export function authConfigUrl(mcpUrl) {
   return url.href;
 }
 
-// The mcp_clients list MEHO sends, or {} when it sends none.
+// The mcp_clients list MEHO sends, or {} when an older MEHO omits it.
+// Fails closed when MEHO reports mcp_clients_status === "unknown" so a
+// Keycloak lookup outage never silently falls back to the shared client.
 export async function fetchToolClients(mcpUrl, { fetchImpl = fetch, timeoutMs = TIMEOUT_MS } = {}) {
   const response = await fetchImpl(authConfigUrl(mcpUrl), {
     headers: { accept: "application/json" },
@@ -58,12 +60,21 @@ export async function fetchToolClients(mcpUrl, { fetchImpl = fetch, timeoutMs = 
   if (!response.ok) {
     throw new Error(`HTTP ${response.status}`);
   }
-  const list = (await response.json())?.mcp_clients;
+  const body = await response.json();
+  if (body?.mcp_clients_status === "unknown") {
+    const err = new Error(
+      "MEHO could not check Keycloak for per-tool login clients (mcp_clients_status=unknown)",
+    );
+    err.toolClientsUnknown = true;
+    throw err;
+  }
+  const list = body?.mcp_clients;
   return list && typeof list === "object" && !Array.isArray(list) ? list : {};
 }
 
 // Pick the login client and the Meho-Tool header (or null) for this tool.
-// Never throws: on any error it keeps the shared client.
+// Throws when MEHO explicitly reports mcp_clients_status === "unknown" so an
+// outage cannot silently downgrade to the shared meho-mcp client.
 export async function resolveToolClient({
   kind,
   mcpUrl,
@@ -80,6 +91,10 @@ export async function resolveToolClient({
   try {
     listed = (await fetchToolClients(mcpUrl, { fetchImpl, timeoutMs }))[kind];
   } catch (err) {
+    if (err?.toolClientsUnknown) {
+      say(`cannot pick a login client: ${err.message}`);
+      throw err;
+    }
     say(
       `could not read the login client list from MEHO (${err.message}); ` +
         `using the shared client ${DEFAULT_CLIENT_ID}`,
@@ -102,11 +117,18 @@ function isMain() {
 
 if (isMain()) {
   const [kind, mcpUrl, override] = process.argv.slice(2);
-  const { clientId, header } = await resolveToolClient({
-    kind,
-    mcpUrl,
-    override,
-    say: (text) => process.stderr.write(`meho plugin: ${text}\n`),
-  });
-  process.stdout.write(`${header ?? ""}\n${JSON.stringify({ client_id: clientId })}\n`);
+  try {
+    const { clientId, header } = await resolveToolClient({
+      kind,
+      mcpUrl,
+      override,
+      say: (text) => process.stderr.write(`meho plugin: ${text}\n`),
+    });
+    process.stdout.write(`${header ?? ""}\n${JSON.stringify({ client_id: clientId })}\n`);
+  } catch (err) {
+    if (err?.toolClientsUnknown) {
+      process.exit(2);
+    }
+    throw err;
+  }
 }

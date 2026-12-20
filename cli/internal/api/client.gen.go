@@ -108,6 +108,12 @@ const (
 	AuditEventClassSecurityEvent      AuditEventClass = "security_event"
 )
 
+// Defines values for AuthConfigResponseMcpClientsStatus.
+const (
+	AuthConfigResponseMcpClientsStatusOk      AuthConfigResponseMcpClientsStatus = "ok"
+	AuthConfigResponseMcpClientsStatusUnknown AuthConfigResponseMcpClientsStatus = "unknown"
+)
+
 // Defines values for AuthModel.
 const (
 	AuthModelImpersonation        AuthModel = "impersonation"
@@ -2874,12 +2880,16 @@ type AuditTraceSearchResult struct {
 // empty-string from absent-key and emits the same actionable
 // public-client error in both cases.
 type AuthConfigResponse struct {
-	Audience           string             `json:"audience"`
-	CliApproveClientId *string            `json:"cli_approve_client_id,omitempty"`
-	CliClientId        string             `json:"cli_client_id"`
-	KeycloakIssuer     string             `json:"keycloak_issuer"`
-	McpClients         *map[string]string `json:"mcp_clients,omitempty"`
+	Audience           string                              `json:"audience"`
+	CliApproveClientId *string                             `json:"cli_approve_client_id,omitempty"`
+	CliClientId        string                              `json:"cli_client_id"`
+	KeycloakIssuer     string                              `json:"keycloak_issuer"`
+	McpClients         *map[string]string                  `json:"mcp_clients"`
+	McpClientsStatus   *AuthConfigResponseMcpClientsStatus `json:"mcp_clients_status,omitempty"`
 }
+
+// AuthConfigResponseMcpClientsStatus defines model for AuthConfigResponse.McpClientsStatus.
+type AuthConfigResponseMcpClientsStatus string
 
 // AuthModel Per-target identity model per v0.1-spec L447-454.
 type AuthModel string

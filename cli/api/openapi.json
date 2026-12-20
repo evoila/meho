@@ -31546,7 +31546,17 @@
               "type": "string"
             },
             "type": "object",
+            "nullable": true,
             "title": "Mcp Clients"
+          },
+          "mcp_clients_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unknown"
+            ],
+            "title": "Mcp Clients Status",
+            "default": "ok"
           }
         },
         "type": "object",

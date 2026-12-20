@@ -140,6 +140,23 @@ test("MEHO that does not answer in time keeps meho-mcp", async () => {
   assert.ok(Date.now() - started < 5000);
 });
 
+test("unknown mcp_clients_status fails closed without falling back to meho-mcp", async () => {
+  const { impl } = fakeFetch({ mcp_clients: null, mcp_clients_status: "unknown" });
+  const said = [];
+  await assert.rejects(
+    () =>
+      resolveToolClient({
+        kind: "claude-code",
+        mcpUrl: MCP_URL,
+        fetchImpl: impl,
+        say: (t) => said.push(t),
+      }),
+    /mcp_clients_status=unknown/,
+  );
+  assert.equal(said.length, 1);
+  assert.match(said[0], /cannot pick a login client/);
+});
+
 test("a set client id wins, without a header and without asking MEHO", async () => {
   const { impl, calls } = fakeFetch({ mcp_clients: LIST });
   const got = await resolveToolClient({

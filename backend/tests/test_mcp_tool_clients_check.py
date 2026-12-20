@@ -162,7 +162,7 @@ async def test_without_the_admin_client_nothing_is_listed_and_ready_says_unknown
 ) -> None:
     monkeypatch.delenv("KEYCLOAK_ADMIN_URL")
     get_settings.cache_clear()
-    assert await listed_tool_clients(get_settings()) == {}
+    assert await listed_tool_clients(get_settings()) is None
     report = tool_clients_report(get_settings())
     assert report is not None
     assert report["state"] == "unknown"
@@ -175,7 +175,7 @@ async def test_when_keycloak_fails_nothing_is_listed() -> None:
     with respx.mock as r:
         r.post(_TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "tok"}))
         r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(503))
-        assert await listed_tool_clients(get_settings()) == {}
+        assert await listed_tool_clients(get_settings()) is None
     report = tool_clients_report(get_settings())
     assert report is not None
     assert report["state"] == "unknown"
@@ -197,8 +197,8 @@ async def test_an_unexpected_token_answer_lists_nothing_and_is_kept(
     with respx.mock as r:
         token = r.post(_TOKEN_URL).mock(return_value=token_reply)
         lookup = r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(200, json=[]))
-        assert await listed_tool_clients(get_settings()) == {}
-        assert await listed_tool_clients(get_settings()) == {}
+        assert await listed_tool_clients(get_settings()) is None
+        assert await listed_tool_clients(get_settings()) is None
     # The failed answer is kept: the second call does not ask Keycloak again.
     assert token.call_count == 1
     assert lookup.call_count == 0
@@ -208,13 +208,57 @@ async def test_an_unexpected_token_answer_lists_nothing_and_is_kept(
     assert report["detail"].startswith("Keycloak admin auth ")
 
 
-def test_auth_config_route_answers_200_when_the_token_answer_is_unexpected() -> None:
+@pytest.mark.parametrize(
+    ("case_name", "setup_mock"),
+    [
+        (
+            "unexpected_token_html",
+            lambda r: r.post(_TOKEN_URL).mock(return_value=httpx.Response(200, text="<html>")),
+        ),
+        (
+            "keycloak_503",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(503)),
+            ),
+        ),
+        (
+            "keycloak_network_error",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(side_effect=httpx.ConnectError("down")),
+            ),
+        ),
+    ],
+)
+def test_auth_config_route_reports_unknown_on_keycloak_outage(
+    case_name: str, setup_mock: object
+) -> None:
     with respx.mock(assert_all_called=False) as r:
         r.route(host="testserver").pass_through()
-        r.post(_TOKEN_URL).mock(return_value=httpx.Response(200, text="<html>"))
+        assert callable(setup_mock)
+        setup_mock(r)
+        response = TestClient(app).get("/api/v1/auth-config")
+    assert response.status_code == 200, case_name
+    body = response.json()
+    assert body["mcp_clients"] is None, case_name
+    assert body["mcp_clients_status"] == "unknown", case_name
+    assert "made-up-secret" not in response.text
+
+
+def test_auth_config_route_reports_ok_empty_when_zero_clients_exist() -> None:
+    with respx.mock(assert_all_called=False) as r:
+        r.route(host="testserver").pass_through()
+        _mock_keycloak(r, set())
         response = TestClient(app).get("/api/v1/auth-config")
     assert response.status_code == 200
-    assert response.json()["mcp_clients"] == {}
+    body = response.json()
+    assert body["mcp_clients"] == {}
+    assert body["mcp_clients_status"] == "ok"
 
 
 @pytest.mark.asyncio
@@ -280,6 +324,7 @@ def test_auth_config_route_lists_only_existing_clients() -> None:
         response = TestClient(app).get("/api/v1/auth-config")
     assert response.status_code == 200
     assert response.json()["mcp_clients"] == {"claude-desktop": "meho-mcp-desktop"}
+    assert response.json()["mcp_clients_status"] == "ok"
 
 
 def test_ready_always_shows_tool_clients_even_with_old_env_var(

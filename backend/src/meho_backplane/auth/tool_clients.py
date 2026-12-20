@@ -131,12 +131,17 @@ async def check_tool_clients(settings: Settings) -> ToolClientCheck:
         return _last
 
 
-async def listed_tool_clients(settings: Settings) -> dict[str, str]:
+async def listed_tool_clients(settings: Settings) -> dict[str, str] | None:
     """The ``mcp_clients`` of ``/auth-config``: the clients that exist.
 
-    Empty when the check could not run.
+    Returns ``None`` when the Keycloak check failed (caller must expose
+    ``unknown`` rather than an empty dict). Returns ``{}`` only when
+    Keycloak answered cleanly and none of the per-tool clients exist.
     """
-    return dict((await check_tool_clients(settings)).present)
+    check = await check_tool_clients(settings)
+    if check.error is not None:
+        return None
+    return dict(check.present)
 
 
 def tool_clients_report(settings: Settings) -> dict[str, Any]:

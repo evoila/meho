@@ -184,12 +184,16 @@ fi
 # no header.
 client_info="{\"client_id\": \"$client_id\"}"
 tool_args=()
-if tool_out="$(node "$plugin_root/lib/tool-client.mjs" claude-code "$url" "${MEHO_MCP_CLIENT_ID:-}")"; then
+tool_rc=0
+tool_out="$(node "$plugin_root/lib/tool-client.mjs" claude-code "$url" "${MEHO_MCP_CLIENT_ID:-}")" || tool_rc=$?
+if [ "$tool_rc" -eq 0 ]; then
   tool_header="${tool_out%%$'\n'*}"
   client_info="${tool_out#*$'\n'}"
   if [ -n "$tool_header" ]; then
     tool_args=(--header "$tool_header")
   fi
+elif [ "$tool_rc" -eq 2 ]; then
+  exit 1
 fi
 
 # Run mcp-remote through the login guard (lib/login-guard.mjs, #3961). The

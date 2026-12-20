@@ -73,8 +73,10 @@ closed Task #44's coordination note that was never filed.
 
 from __future__ import annotations
 
+from typing import Literal
+
 from fastapi import APIRouter
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.auth.tool_clients import MCP_TOOL_CLIENTS, listed_tool_clients
 from meho_backplane.settings import get_settings
@@ -102,8 +104,12 @@ class AuthConfigResponse(BaseModel):
     #: The public client of the approval sign-in (#5515). A client that
     #: does not know this field ignores it.
     cli_approve_client_id: str = ""
-    #: The login client of each AI tool kind found in Keycloak.
-    mcp_clients: dict[str, str] = Field(default_factory=dict)
+    #: The login client of each AI tool kind found in Keycloak, or ``None``
+    #: when the Keycloak lookup failed (see ``mcp_clients_status``).
+    mcp_clients: dict[str, str] | None = None
+    #: ``"ok"`` when MEHO checked Keycloak and knows which per-tool clients
+    #: exist; ``"unknown"`` when the check failed (do not treat as empty).
+    mcp_clients_status: Literal["ok", "unknown"] = "ok"
 
 
 router = APIRouter(prefix="/api/v1", tags=["auth"])
@@ -124,10 +130,12 @@ async def auth_config() -> AuthConfigResponse:
     ``<issuer>/.well-known/openid-configuration``.
     """
     settings = get_settings()
+    listed = await listed_tool_clients(settings)
     return AuthConfigResponse(
         keycloak_issuer=str(settings.keycloak_issuer_url),
         audience=settings.keycloak_audience,
         cli_client_id=settings.keycloak_cli_client_id,
         cli_approve_client_id=settings.keycloak_cli_approve_client_id,
-        mcp_clients=await listed_tool_clients(settings),
+        mcp_clients=listed,
+        mcp_clients_status="unknown" if listed is None else "ok",
     )

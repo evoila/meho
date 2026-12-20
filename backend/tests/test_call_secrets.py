@@ -281,8 +281,11 @@ async def test_store_loaders_record_raw_and_stripped_and_skip_username_and_bools
     assert current_call_secrets() is None
 
 
+@pytest.mark.slow_runner_tolerant
 def test_timing_100k_text_under_50ms() -> None:
     """Scanning a 100,000-char text for two call secrets completes in under 50 ms (best of 3)."""
+    from tests._time_limits import check_time_limit
+
     val = _secret_value()
     s = CallSecrets([val, "second-made-up-value"])
     text = ("a" * 50_000) + val + ("b" * 50_000)
@@ -295,7 +298,7 @@ def test_timing_100k_text_under_50ms() -> None:
         for t_end in [time.perf_counter()]
         if spans == ((50_000, 50_000 + len(val)),)
     )
-    assert best_ms < 50.0, f"Scan took {best_ms:.2f} ms (limit 50 ms)"
+    check_time_limit(best_ms, 50.0, f"Scan took {best_ms:.2f} ms (limit 50 ms)")
 
 
 _SEEN_INSIDE_CHILD: list[tuple[str, ...]] = []

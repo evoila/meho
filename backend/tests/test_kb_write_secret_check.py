@@ -1245,3 +1245,56 @@ async def test_page_import_scans_parsed_metadata_before_header_validation(
     refusals = [r for r in rows if r.policy_rule == "secret_check:kb"]
     assert refusals
     assert all(canary not in str(r.payload) for r in refusals)
+
+
+def test_backtick_and_multiline_short_passwords_are_refused() -> None:
+    """Backtick and multiline short passwords are refused; placeholders stay allowed."""
+    for bad_body in (
+        "password: `abc`",
+        "password:\n  abc",
+        "password:\n  `abc`",
+        'password:\n  "abc"',
+    ):
+        with pytest.raises(KbSecretDetectedError):
+            check_entry_for_secrets(slug="short-pw-format", body=bad_body)
+
+    for safe_body in (
+        "password: `<password>`",
+        "password:\n  <password>",
+        "password:\n  ${DB_PASSWORD}",
+        "vault_path: tenants/example/db",
+    ):
+        check_entry_for_secrets(slug="short-pw-placeholder", body=safe_body)
+
+
+@pytest.mark.parametrize("dry_run", [True, False], ids=["dry_run", "real"])
+async def test_directory_ingest_malformed_nested_header_secret_never_leaks(
+    kb_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    dry_run: bool,
+) -> None:
+    """A malformed header with a nested secret refuses before LessonHeaderError echoes it."""
+    canary = "CANARY_WALKER_HDR_" + "998877"  # gitleaks:allow -- synthetic
+    ingest_root = tmp_path / f"ingest-hdr-{dry_run}"
+    tenant_dir = ingest_root / str(_TENANT_A)
+    tenant_dir.mkdir(parents=True)
+    monkeypatch.setenv("KB_INGEST_ROOT", str(ingest_root))
+    get_settings.cache_clear()
+
+    (tenant_dir / "bad-header.md").write_text(
+        f"---\nsummary: {{snmp: {{community: {canary}}}}}\n---\n\nClean body.\n",
+        encoding="utf-8",
+    )
+    svc = KbService()
+    report = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=dry_run, actor_sub="admin-1")
+    assert report.error_count == 1
+    dumped = report.model_dump_json()
+    assert canary not in dumped
+    assert "secret" in dumped.lower()
+
+    rows = await _audit_rows()
+    if not dry_run:
+        assert any(r.policy_rule == "secret_check:kb" for r in rows)
+    for row in rows:
+        assert canary not in str(row.payload)

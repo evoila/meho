@@ -83,7 +83,8 @@ _LABELLED_SECRET_RE: Final[re.Pattern[str]] = re.compile(
     r"""client[_-]?secret|auth[_-]?token|access[_-]?token|refresh[_-]?token|"""
     r"""bearer[_-]?token|private[_-]?key|signing[_-]?key|master[_-]?key|"""
     r"""session[_-]?secret|jwt[_-]?secret|webhook[_-]?secret|vault[_-]?token)"""
-    r"""[ \t]*[:=][ \t]*(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s,;[\]'"`#]+))""",
+    r"""[ \t]*[:=](?:[ \t]*\r?\n[ \t]+(?![A-Za-z0-9_.-]+[ \t]*:)|[ \t]*)"""
+    r"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`|([^\s,;[\]'"`#]+))""",
     re.IGNORECASE,
 )
 _NON_SECRET_LITERAL_VALUES: Final[frozenset[str]] = frozenset(
@@ -141,8 +142,10 @@ def _find_secret_in_text(text: str) -> str | None:
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
     for match in _LABELLED_SECRET_RE.finditer(text):
-        quoted_val = match.group(2) if match.group(2) is not None else match.group(3)
-        raw_val = quoted_val if quoted_val is not None else match.group(4)
+        quoted_val = next(
+            (g for g in (match.group(2), match.group(3), match.group(4)) if g is not None), None
+        )
+        raw_val = quoted_val if quoted_val is not None else match.group(5)
         stripped = raw_val.strip()
         if not stripped or _is_placeholder_value(stripped):
             continue

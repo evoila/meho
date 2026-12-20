@@ -541,6 +541,10 @@ def _build_record(path: Path, rel: str) -> KbFileRecord:
     check_entry_for_secrets(slug="", body=raw, metadata=None)
 
     header, body = parse_front_matter(raw, rel)
+    # Scan parsed header metadata before normalise_lesson_header so a malformed
+    # nested mapping (e.g. ``summary: {snmp: {community: ...}}``) raises
+    # KbSecretDetectedError instead of echoing the secret in LessonHeaderError.
+    check_entry_for_secrets(slug="", body="", metadata=header)
     # A wrong header value raises LessonHeaderError (a ValueError), so the
     # file is counted as an error like any other bad file.
     metadata = normalise_lesson_header(header, allowed_reserved=frozenset({"slug", "provenance"}))

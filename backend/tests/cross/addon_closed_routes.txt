@@ -64,6 +64,7 @@ GET /api/v1/connectors/ingest/jobs/{job_id}
 GET /api/v1/connectors/operation-overrides
 GET /api/v1/connectors/target-form
 GET /api/v1/connectors/{connector_id}/review
+GET /api/v1/connectors/{connector_id}/setup-file
 GET /api/v1/connectors/{connector_id}/tenant-settings
 GET /api/v1/conventions
 GET /api/v1/conventions/{slug}

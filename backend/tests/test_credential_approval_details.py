@@ -257,7 +257,8 @@ async def test_marked_credential_op_shows_only_allowlisted_details_and_hides_unm
         "password": _CANARY_RAW,
     }
 
-    # Test across two tenants
+    # Test across two tenants + verify cross-tenant isolation on parked request reads
+    parked_ids: dict[uuid.UUID, uuid.UUID] = {}
     for tid, sub in ((_TENANT_A, "op-a"), (_TENANT_B, "op-b")):
         parked = await dispatch(
             operator=_op(tid, sub=sub),
@@ -268,6 +269,7 @@ async def test_marked_credential_op_shows_only_allowlisted_details_and_hides_unm
         )
         assert parked.status == "awaiting_approval", (parked.status, parked.error)
         req_id = uuid.UUID(str(parked.extras["approval_request_id"]))
+        parked_ids[tid] = req_id
 
         async with get_sessionmaker()() as session:
             req = await session.get(ApprovalRequest, req_id)
@@ -300,6 +302,13 @@ async def test_marked_credential_op_shows_only_allowlisted_details_and_hides_unm
             dumped = json.dumps(blob, default=str)
             assert _CANARY_RAW not in dumped
             assert "madeUpSig7878" not in dumped
+
+    # Tenant B cannot read Tenant A's parked approval request
+    from meho_backplane.operations.approval_queue import ApprovalNotFoundError, get_request
+
+    async with get_sessionmaker()() as session:
+        with pytest.raises(ApprovalNotFoundError):
+            await get_request(session, tenant_id=_TENANT_B, request_id=parked_ids[_TENANT_A])
 
     # Agent preview_operation path (build_proposed_effect with agent_preview=True)
     async with get_sessionmaker()() as session:
@@ -423,3 +432,84 @@ async def test_unmarked_credential_op_stays_suppressed_and_broken_schema_fails_c
         is_enabled=True,
     )
     assert extract_approval_details(valid_desc, {"username": {"secret": _CANARY_RAW}}) == {}
+
+
+async def test_allowlisted_value_preserves_secret_pair_context_before_extraction() -> None:
+    """Allowlisting 'value' without 'name' still redacts secret pairs (top-level & nested)."""
+    op_id = "demo.credential_write.kv_pair"
+    schema = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "value": {"type": "string", APPROVAL_DETAIL_MARKER: True},
+            "entry": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "value": {"type": "string", APPROVAL_DETAIL_MARKER: True},
+                },
+            },
+            "items": {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string"},
+                        "value": {"type": "string", APPROVAL_DETAIL_MARKER: True},
+                    },
+                },
+            },
+        },
+    }
+    desc = EndpointDescriptor(
+        id=uuid.uuid4(),
+        tenant_id=None,
+        product="demo7878",
+        version="1.x",
+        impl_id="demo7878",
+        op_id=op_id,
+        description="Key-value pair credential write",
+        parameter_schema=schema,
+        response_schema={"type": "object"},
+        safety_level="dangerous",
+        requires_approval=True,
+        source_kind="typed",
+        op_class="credential_write",
+        handler_ref=f"{__name__}._fake_cred_handler",
+        is_enabled=True,
+    )
+    top_secret = "madeUpOpaqueTopValue7878"
+    nested_secret = "madeUpOpaqueNestedValue7878"
+    list_secret = "madeUpOpaqueListValue7878"
+    params = {
+        "name": "PASSWORD",
+        "value": top_secret,
+        "entry": {"name": "API_TOKEN", "value": nested_secret},
+        "items": [
+            {"name": "client_secret", "value": list_secret},
+            {"name": "region", "value": "eu-central-1"},
+        ],
+    }
+
+    for agent_preview in (False, True):
+        built = await build_proposed_effect(
+            PreviewContext(
+                descriptor=desc,
+                connector_instance=None,
+                operator=_op(_TENANT_A),
+                connector_id="demo7878-1.x",
+                target=None,
+                params=params,
+                agent_preview=agent_preview,
+            )
+        )
+        assert built is not None
+        dumped = json.dumps(built, default=str)
+        assert top_secret not in dumped
+        assert nested_secret not in dumped
+        assert list_secret not in dumped
+        # Non-secret item value still shows cleanly, and unmarked 'name'/'key' stay omitted.
+        echo = built["params_echo"]
+        assert "name" not in echo
+        assert "name" not in echo["entry"]
+        assert echo["items"][1] == {"value": "eu-central-1"}

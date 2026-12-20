@@ -419,13 +419,26 @@ def _echoed_params(
     return hidden(with_pem_certificates_summarized(hidden(dict(params))))
 
 
-def _credential_approval_details(
-    ctx: PreviewContext, allowed: dict[str, Any], *, op_class: str
-) -> dict[str, Any] | None:
-    """Build scrubbed ``params_echo`` for a credential op with allowlisted inputs (#7878)."""
-    if not allowed:
+def _credential_approval_details(ctx: PreviewContext, *, op_class: str) -> dict[str, Any] | None:
+    """Build scrubbed ``params_echo`` for a credential op with allowlisted inputs (#7878).
+
+    Redacts the full original parameters *before* allowlist extraction so
+    key/value secret-pair context (for example ``{"name": "PASSWORD",
+    "value": "..."}`` where only ``value`` is allowlisted) is never stripped
+    away before secret detection runs, then runs redaction again on the
+    extracted subset.
+    """
+    if not ctx.params:
+        return None
+    if not extract_approval_details(ctx.descriptor, ctx.params):
         return None
     tenant = str(ctx.operator.tenant_id) if ctx.operator.tenant_id is not None else None
+    pre_redacted = _echoed_params(
+        ctx.params, connector_id=ctx.connector_id, tenant=tenant, op_id=ctx.descriptor.op_id
+    )
+    allowed = extract_approval_details(ctx.descriptor, pre_redacted)
+    if not allowed:
+        return None
     echoed = _echoed_params(
         allowed, connector_id=ctx.connector_id, tenant=tenant, op_id=ctx.descriptor.op_id
     )
@@ -1204,12 +1217,11 @@ async def build_proposed_effect(ctx: PreviewContext) -> dict[str, Any] | None:
     if op_class in _SENSITIVE_CLASSES and builder is None:
         # Allowlisted non-secret inputs marked ``x-meho-approval-detail: true``
         # in parameter_schema (#7878) may still be echoed through the full
-        # redaction pipeline; unmarked inputs (and unmarked ops) stay suppressed.
-        allowed = extract_approval_details(ctx.descriptor, ctx.params)
-        if allowed:
-            return await asyncio.to_thread(
-                _credential_approval_details, ctx, allowed, op_class=op_class
-            )
+        # redaction pipeline (with full-params pre-redaction so secret-pair
+        # context is preserved); unmarked inputs and unmarked ops stay suppressed.
+        details = await asyncio.to_thread(_credential_approval_details, ctx, op_class=op_class)
+        if details is not None:
+            return details
         # A credential-class op with NO bespoke builder and NO marked approval
         # details must not surface arbitrary request params in a durable row.
         _log.info(

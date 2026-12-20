@@ -321,6 +321,19 @@ def _seed_session_sync(
                 refresh_token="refresh-token-plaintext",
                 lifetime=lifetime,
             )
+            from meho_backplane.ui.auth.revalidation import mark_session_validated
+
+            mark_session_validated(
+                decrypted.id,
+                tenant_id=tenant_id,
+                access_token="access-token-plaintext",
+                client_block={
+                    "channel": "console",
+                    "principal_kind": "user",
+                    "azp": None,
+                    "sid_hash": None,
+                },
+            )
             return decrypted.id
 
     return asyncio.run(_do())

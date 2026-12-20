@@ -259,6 +259,35 @@ def test_param_secret_ref_refuses_shared_platform_paths(
     assert "federation" not in str(exc.value)
 
 
+@pytest.mark.parametrize(
+    "ref",
+    [
+        "meho//test/federation",
+        "meho/test//federation",
+        "vault:meho//test/federation",
+    ],
+)
+@pytest.mark.parametrize("prefix_on", [True, False])
+@pytest.mark.parametrize("tenant", [_TENANT_A, _TENANT_B])
+async def test_param_secret_ref_refuses_repeated_slashes_without_reading(
+    monkeypatch: pytest.MonkeyPatch, ref: str, prefix_on: bool, tenant: UUID
+) -> None:
+    """Repeated slashes cannot bypass shared-platform checks when hvac would collapse them."""
+    if not prefix_on:
+        _set_env(monkeypatch, VAULT_KV_TENANT_SCOPE_PREFIX="")
+    fake = install_fake_client(monkeypatch, secret={"password": "synthetic-secret"})
+    with pytest.raises(SecretRefScopeError) as exc:
+        await load_param_secret_data(
+            _Target(secret_ref=ref),
+            _operator(tenant),
+            param="password_secret_ref",
+        )
+    assert exc.value.param == "password_secret_ref"
+    assert "federation" not in str(exc.value)
+    assert fake.auth.jwt.login_calls == []
+    assert fake.secrets.kv.v2.read_calls == []
+
+
 def test_vault_kv_read_still_allows_shared_platform_exempt_path() -> None:
     """Direct vault.kv read operations keep the shared platform read exception."""
     enforce_tenant_scope(_operator(), mount="secret", path="meho/test/federation", read_only=True)

@@ -128,7 +128,7 @@ _REFUSED_CHARACTERS: frozenset[str] = frozenset({"%", "\\"})
 
 #: The reasons :class:`VaultTenantScopeError` carries. None names
 #: the path, so a caller that must not echo the path can still say why.
-REASON_PATH_COULD_MOVE = "the path has a '.' or '..' segment, a '%' or a backslash"
+REASON_PATH_COULD_MOVE = "the path has a '.' or '..' segment, a '%' or a backslash, or '//'"
 REASON_OUTSIDE_TENANT = "the path is outside the caller's tenant"
 REASON_SHARED_PLATFORM_PATH = "the path is a shared platform secret that parameters may not name"
 
@@ -243,12 +243,16 @@ def _normalised_logical_path(mount: str, path: str) -> str:
 def is_plain_kv_path(candidate: str) -> bool:
     """Return ``True`` when *candidate* has no segment or character that could move it.
 
-    Refuses a ``.`` or ``..`` segment and any character in
+    Refuses a ``.`` or ``..`` segment, a repeated ``//`` (which hvac
+    collapses before sending to Vault), and any character in
     :data:`_REFUSED_CHARACTERS`. Without this, ``tenants/<own>/../<other>/x``
     starts with the caller's prefix but reads another tenant's path once the
-    HTTP client resolves the dot segments.
+    HTTP client resolves the dot segments, and ``meho//test/federation``
+    would bypass exact shared-platform checks before hvac collapses it.
     """
     if any(char in candidate for char in _REFUSED_CHARACTERS):
+        return False
+    if "//" in candidate:
         return False
     return not any(segment in _REFUSED_SEGMENTS for segment in candidate.split("/"))
 
@@ -350,10 +354,10 @@ def enforce_tenant_scope(
     candidate = _normalised_logical_path(mount, path)
     if not is_plain_kv_path(candidate):
         # Refused with any prefix setting: the HTTP client or Vault could
-        # resolve such a path to a place the caller did not name.
+        # resolve or collapse such a path to a place the caller did not name.
         raise VaultTenantScopeError(
             f"vault.kv request refused: requested {candidate!r} has a '.' or '..' "
-            f"segment, a '%' or a backslash (tenant_id={operator.tenant_id})",
+            f"segment, a '%' or a backslash, or '//' (tenant_id={operator.tenant_id})",
             reason=REASON_PATH_COULD_MOVE,
         )
 

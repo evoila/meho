@@ -55,6 +55,10 @@ class _TrackedHttpClient(httpx.AsyncClient):
         return is_login(request) or in_login_request()
 
     async def _send_single_request(self, request: httpx.Request) -> httpx.Response:
+        # Let httpx validate the request stream before send tracking starts: a
+        # synchronous stream raises RuntimeError before any transport runs.
+        if not isinstance(request.stream, httpx.AsyncByteStream):
+            return await super()._send_single_request(request)
         is_login_req = self._is_login_for_send_tracking(request)
         if is_login_req:
             mark_as_login(request)

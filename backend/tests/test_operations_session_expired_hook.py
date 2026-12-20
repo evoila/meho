@@ -1724,3 +1724,89 @@ async def test_build_http_client_marks_sent_on_non_httpx_transport_error() -> No
             with pytest.raises(_PostWriteError):
                 await client.post("/api/op", content=b"x")
     assert sent[0] is True
+
+
+class _SyncStreamRetryConnector(_BuildClientRetryConnector):
+    """Connector whose retry passes a sync iterator stream to AsyncClient."""
+
+    async def typed_read(
+        self,
+        operator: Operator,
+        target: Any,
+        params: dict[str, Any],
+    ) -> dict[str, Any]:
+        del operator, target, params
+        self.op_requests += 1
+        if self.op_requests == 1:
+            req = httpx.Request("GET", "https://retry-test.invalid/api/op")
+            if self.hook_403:
+                resp = httpx.Response(403, json=_EXPIRED_BODY, request=req)
+            else:
+                resp = httpx.Response(401, json={"error": "expired"}, request=req)
+            raise httpx.HTTPStatusError("expired", request=req, response=resp)
+
+        from meho_backplane.connectors._shared.http_client import build_http_client
+
+        def _never_called(request: httpx.Request) -> httpx.Response:
+            self.transport_calls += 1
+            return httpx.Response(200, json={"ok": True}, request=request)
+
+        self.transport_calls = getattr(self, "transport_calls", 0)
+        async with build_http_client(
+            base_url="https://retry-test.invalid",
+            transport=httpx.MockTransport(_never_called),
+        ) as client:
+            await client.post("/api/op", content=iter([b"x"]))  # type: ignore[arg-type]
+        return {"ok": True}
+
+
+_SYNC_STREAM_RETRY_REF = f"{__name__}._SyncStreamRetryConnector.typed_read"
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+async def test_session_resent_false_on_sync_stream_runtime_error(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+) -> None:
+    """Sync stream RuntimeError fails before transport and keeps session_resent False."""
+
+    class _CaseConnector(_SyncStreamRetryConnector):
+        impl_id = f"vcfops-sync-stream-retry-{hook_403}"
+
+    _CaseConnector.hook_403 = hook_403
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+        source_kind="typed",
+        handler_ref=_SYNC_STREAM_RETRY_REF,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _SyncStreamRetryConnector)
+    assert result.status == "error"
+    assert getattr(connector, "transport_calls", 0) == 0
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is False
+    assert row.payload["result_unknown"] is False

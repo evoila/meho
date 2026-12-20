@@ -368,6 +368,87 @@ class OsPackagesTests(UpdateTestCase):
         self.assert_fails_once(result, "could not set the files in /var/log to 0640 or less")
         self.assertNotIn("is installed on", result.stdout)
 
+    def test_special_mode_bits_on_a_log_are_removed(self) -> None:
+        # The rule checks the whole mode, so setuid, setgid and sticky fail it.
+        logs = {"/var/log/setgid.log": 0o2640, "/var/log/setuid.log": 0o4644, "/var/log/sticky.log": 0o1600}
+        for log, mode in logs.items():
+            self.machine.host_file(log, "log lines\n")
+            self.machine.host_path(log).chmod(mode)
+
+        self.assert_succeeds(self.run_update())
+
+        modes = {log: self.machine.host_path(log).stat().st_mode & 0o7777 for log in logs}
+        self.assertEqual(
+            {"/var/log/setgid.log": 0o640, "/var/log/setuid.log": 0o640, "/var/log/sticky.log": 0o600}, modes
+        )
+
+    def test_a_linked_folder_inside_var_log_is_not_followed(self) -> None:
+        outside = self.machine.host_path("/srv/other-logs")
+        outside.mkdir(parents=True)
+        (outside / "app.log").write_text("not under /var/log\n")
+        (outside / "app.log").chmod(0o644)
+        self.machine.host_path("/var/log/other").symlink_to(outside)
+
+        self.assert_succeeds(self.run_update())
+
+        self.assertEqual(0o644, (outside / "app.log").stat().st_mode & 0o777)
+
+    def test_an_update_fails_when_var_log_is_a_link(self) -> None:
+        # find does not follow a link it starts on, so it would check nothing
+        # and the update would say every log is fine.
+        outside = self.machine.host_path("/srv/logs")
+        outside.mkdir(parents=True)
+        (outside / "dpkg.log").write_text("log lines\n")
+        (outside / "dpkg.log").chmod(0o644)
+        var_log = self.machine.host_path("/var/log")
+        var_log.rmdir()
+        var_log.symlink_to(outside)
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "/var/log is a link or no folder")
+        self.assertNotIn("is installed on", result.stdout)
+        self.assertNotIn("every file in /var/log is at 0640", result.stdout)
+        self.assertEqual(0o644, (outside / "dpkg.log").stat().st_mode & 0o777)
+
+    def test_an_update_fails_when_var_log_is_missing(self) -> None:
+        self.machine.host_path("/var/log").rmdir()
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "/var/log is a link or no folder")
+        self.assertNotIn("is installed on", result.stdout)
+
+    def test_an_update_fails_when_chmod_fails_on_a_log(self) -> None:
+        self.machine.host_file("/var/log/dpkg.log", "log lines\n")
+        self.machine.host_path("/var/log/dpkg.log").chmod(0o644)
+        real_chmod = shutil.which("chmod")
+        self.machine.add_stub(
+            "chmod",
+            'if [ "$1" = u-xs,g-xws,o-xwrt ]; then echo "chmod: Read-only file system" >&2; exit 1; fi\n'
+            f'exec {real_chmod} "$@"',
+        )
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "could not set the files in /var/log to 0640 or less")
+        self.assertNotIn("is installed on", result.stdout)
+
+    def test_a_long_list_of_changed_logs_is_cut_at_50_names(self) -> None:
+        for number in range(53):
+            log = f"/var/log/many/{number:02}.log"
+            self.machine.host_file(log, "log lines\n")
+            self.machine.host_path(log).chmod(0o644)
+
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        line = next(line for line in result.stdout.splitlines() if "in /var/log to 0640 or less" in line)
+        self.assertTrue(line.endswith(", and 3 more"), line)
+        self.assertEqual(50, line.count("/var/log/many/"))
+        modes = {self.machine.host_path(f"/var/log/many/{n:02}.log").stat().st_mode & 0o777 for n in range(53)}
+        self.assertEqual({0o640}, modes)
+
     def test_a_linux_server_keeps_its_log_modes(self) -> None:
         # Without --os-packages the update runs on a plain Linux server,
         # whose logs its owner looks after.

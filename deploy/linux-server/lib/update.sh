@@ -513,20 +513,30 @@ install_os_packages() {
 # runs apt, RKE2 and the MEHO core again, and each of them may write a log
 # with 0644, so the update ends with the rule's fix. Like the rule, it
 # leaves the login records alone (wtmp, btmp, lastlog): the group utmp
-# writes them. -type f skips links, so chmod never follows one.
+# writes them. A /var/log that is a link or no folder fails the update,
+# because find would check nothing there. -type f skips links, and -execdir
+# runs chmod from each file's own folder, so chmod never follows a link,
+# also not one that replaces a folder while find runs.
 logs_at_most_0640() {
-    local changed names
-    changed=$(find -P "${HOST_ROOT}/var/log" -type f -perm /u+xs,g+xws,o+xwrt \
+    local log_dir="${HOST_ROOT}/var/log" changed names
+    local fix="run: sudo find -P /var/log -type f -perm /u+xs,g+xws,o+xwrt ! -name '[bw]tmp*' ! -name 'lastlog*' -execdir chmod u-xs,g-xws,o-xwrt -- {} +"
+    [[ -d $log_dir && ! -L $log_dir ]] ||
+        fail "/var/log is a link or no folder, so the update cannot check the CIS rule 6.1.4.1. MEHO itself is updated." \
+            "make /var/log a plain folder, then $fix"
+    changed=$(find -P "$log_dir" -type f -perm /u+xs,g+xws,o+xwrt \
         ! -name '[bw]tmp' ! -name '[bw]tmp.*' ! -name '[bw]tmp-*' ! -name 'lastlog' ! -name 'lastlog.*' \
-        -print -exec chmod u-xs,g-xws,o-xwrt {} +) ||
-        fail "The update could not set the files in /var/log to 0640 or less, so the CIS rule 6.1.4.1 fails. MEHO itself is updated." \
-            "run: sudo find /var/log -type f -perm /u+xs,g+xws,o+xwrt ! -name '[bw]tmp*' ! -name 'lastlog*' -exec chmod u-xs,g-xws,o-xwrt {} +"
+        -print -execdir chmod u-xs,g-xws,o-xwrt -- {} +) ||
+        fail "The update could not set the files in /var/log to 0640 or less, so the CIS rule 6.1.4.1 fails. MEHO itself is updated." "$fix"
     if [[ -z $changed ]]; then
         ok "every file in /var/log is at 0640 or less (CIS 6.1.4.1)"
         return 0
     fi
     mapfile -t names <<<"$changed"
-    ok "set these files in /var/log to 0640 or less (CIS 6.1.4.1): $(join_by ', ' "${names[@]#"${HOST_ROOT}"}")"
+    names=("${names[@]#"${HOST_ROOT}"}")
+    if ((${#names[@]} > 50)); then
+        names=("${names[@]:0:50}" "and $((${#names[@]} - 50)) more")
+    fi
+    ok "set these files in /var/log to 0640 or less (CIS 6.1.4.1): $(join_by ', ' "${names[@]}")"
 }
 
 # refresh_console_banner <download folder>: the banner shows the connector

@@ -1797,6 +1797,19 @@ the operation.
   operation or a missing attribute refuses the whole request (400 with the
   op id; for a missing attribute also its name, never a value the caller
   sent); nothing is written.
+- **A recent sign-in, and only what the person saw.** Every door needs a
+  sign-in at most `PER_ACTION_SIGN_IN_MAX_AGE_SECONDS` old: the console
+  checks it before the click (`console_run_auth`), and the REST route
+  answers `401 needs_fresh_sign_in` with the RFC 9470 challenge. The CLI
+  then opens the browser sign-in, as `meho approvals approve` does, and
+  sends the confirm once more with that token. An agent that holds a
+  person's token gets the same `401` once that sign-in is old. The
+  console's "Confirm as suggested" sends the check value of the group it
+  showed (`group_check` in `ingest/bulk_confirm.py`, the value of the
+  bulk step). The service builds it again under the lock of the group
+  and its operations; when an import added an operation or changed a
+  suggestion since, nothing is stored and the drawer asks the person to
+  load it again.
 - **A missing connector package.** A group that holds an imported
   operation of a connector package that is not installed is refused, as
   suggested and with explicit answers alike. The list of imported groups

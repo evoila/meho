@@ -791,7 +791,8 @@ async def _enable_reads_handler(
     Delegates to :meth:`ReviewService.enable_reads`, the same refusal
     ``POST /api/v1/connectors/{connector_id}/enable-reads`` gives. It writes
     one refused audit row and switches nothing on. ``tenant_id`` and
-    ``prefer`` are accepted and not used.
+    ``prefer`` are accepted and not used. The error does not repeat the
+    ``connector_id`` the caller typed.
     """
     connector_id: str = arguments["connector_id"]
     try:
@@ -799,7 +800,7 @@ async def _enable_reads_handler(
     except ReadsByVerbRetiredError as exc:
         raise McpInvalidParamsError(
             f"meho_connector_enable_reads: reads_by_verb_retired: {exc}",
-            data={"error_code": "reads_by_verb_retired", "connector_id": connector_id},
+            data={"error_code": "reads_by_verb_retired"},
         ) from exc
 
 

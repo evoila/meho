@@ -113,7 +113,10 @@ def _send(
     body: Any = None,
 ) -> Any:
     key = _KEY
-    token = _mint_token(key, sub=f"op-{role}", tenant_id=str(tenant_id), tenant_role=role)
+    # A recent sign-in: the group confirm asks for one.
+    token = _mint_token(
+        key, sub=f"op-{role}", tenant_id=str(tenant_id), tenant_role=role, fresh_sign_in=True
+    )
     with respx.mock as mock_router:
         _mock_discovery_and_jwks(mock_router, _public_jwks(key))
         return client.request(method, path, headers={"Authorization": f"Bearer {token}"}, json=body)

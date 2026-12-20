@@ -10,7 +10,8 @@ MEHO stores the attributes on each row, and who confirmed the group and when
 on the group. One audit row names the group, the person and the count.
 
 Who may confirm: an Admin of the tenant for a tenant import, a platform admin
-for an install import, and only a person (a machine login is refused). See
+for an install import, and only a person (a machine login is refused) whose
+sign-in is recent (``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS``), as in the console. See
 ``docs/codebase/spec-ingestion.md``, "Confirm the attributes of a group".
 """
 
@@ -23,6 +24,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi import status as http_status
 from pydantic import BaseModel, ConfigDict, ValidationError, WithJsonSchema, model_validator
 
+from meho_backplane.auth.fresh_sign_in import fresh_sign_in_challenge, has_fresh_sign_in
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.operations.ingest.connector_copies import CopyName
@@ -74,6 +76,14 @@ _PREFER_QUERY = Query(
 PERSON_ONLY_CONFIRM = (
     "a person confirms the attributes of a group. Sign in as yourself and use "
     "`meho connector confirm-group` or the console review drawer."
+)
+
+#: The ``401`` text when the person's sign-in is not recent. It starts with
+#: the code the CLI reads to open the browser sign-in.
+CONFIRM_NEEDS_FRESH_SIGN_IN = (
+    "needs_fresh_sign_in: confirming the attributes of a group needs a recent "
+    "sign-in. Sign in again (`meho connector confirm-group` opens the browser "
+    "sign-in), then confirm the group. Nothing was stored."
 )
 
 
@@ -195,11 +205,18 @@ async def confirm_group_attributes_endpoint(
     an unknown connector or group. ``409`` when the tenant holds the
     connector only under a former product name. ``409
     connector_scope_ambiguous`` names both copies when the id matches two
-    copies and *prefer* names none, as in the console.
+    copies and *prefer* names none, as in the console. ``401
+    needs_fresh_sign_in`` (RFC 9470 challenge) when the person's sign-in is
+    older than ``PER_ACTION_SIGN_IN_MAX_AGE_SECONDS``, as the console asks;
+    a token that an agent holds for a person is refused the same way once
+    its sign-in is old. Nothing is written then.
 
     The confirm takes the import lock of the connector, as the console does,
     so it waits while an import of that connector runs.
     """
+    ensure_human_principal(operator, remediation=PERSON_ONLY_CONFIRM)
+    if not has_fresh_sign_in(operator):
+        raise fresh_sign_in_challenge(CONFIRM_NEEDS_FRESH_SIGN_IN)
     return await confirm_group_attributes(
         connector_id, group_key, body, operator, prefer=prefer, one_copy_only=True
     )
@@ -213,6 +230,7 @@ async def confirm_group_attributes(
     *,
     prefer: CopyName | None = None,
     one_copy_only: bool = False,
+    check: str | None = None,
 ) -> ConfirmGroupAttributesResponse:
     """Run one group confirmation and map the service errors to HTTP errors.
 
@@ -221,7 +239,9 @@ async def confirm_group_attributes(
     review read). A copy under a former product name is refused with the
     ``409`` of the route. *one_copy_only* (both doors) refuses a confirm
     that names no copy of an id stored in more than one copy with ``409
-    connector_scope_ambiguous``.
+    connector_scope_ambiguous``. *check* (the console) is the check value
+    of the group the page showed; a group that changed since is refused
+    with ``400`` and nothing is stored.
     """
     ensure_human_principal(operator, remediation=PERSON_ONLY_CONFIRM)
     try:
@@ -235,6 +255,7 @@ async def confirm_group_attributes(
             answers=answers,
             prefer=prefer,
             one_copy_only=one_copy_only,
+            check=check,
         )
     except AttributesNotConfirmableError as exc:
         raise HTTPException(status_code=http_status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc

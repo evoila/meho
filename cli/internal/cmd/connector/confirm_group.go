@@ -16,6 +16,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/evoila/meho/cli/internal/api"
+	"github.com/evoila/meho/cli/internal/cmd/approvals"
 	"github.com/evoila/meho/cli/internal/output"
 )
 
@@ -68,7 +69,10 @@ func newConfirmGroupCmd() *cobra.Command {
 			"product name), the command stops with an error that names them, and\n" +
 			"confirms nothing. Pass --prefer tenant or --prefer builtin to pick one.\n" +
 			"The old copy cannot be confirmed.\n\n" +
-			"Only a person may confirm (a machine login is refused).\n\n" +
+			"Only a person may confirm (a machine login is refused). The confirm\n" +
+			"needs a recent sign-in: when the stored login is older, the command\n" +
+			"opens the browser sign-in, as `meho approvals approve` does, and sends\n" +
+			"the confirm again.\n\n" +
 			"Role: tenant_admin (platform_admin for a built-in connector).",
 		Args:          cobra.ExactArgs(2),
 		SilenceUsage:  true,
@@ -170,23 +174,38 @@ func postConfirmGroup(
 		p := api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostParamsPrefer(prefer)
 		params.Prefer = &p
 	}
-	resp, err := retryOn401(ctx, authed,
-		func(ctx context.Context) (*api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error) {
-			return authed.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(
-				ctx,
-				connectorID,
-				groupKey,
-				params,
-				"application/json",
-				bytes.NewReader(body),
-			)
-		},
-		func(r *api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse) int {
-			return r.StatusCode()
-		},
-	)
+	call := func(ctx context.Context, editors ...api.RequestEditorFn) (*api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error) {
+		return authed.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostWithBodyWithResponse(
+			ctx,
+			connectorID,
+			groupKey,
+			params,
+			"application/json",
+			bytes.NewReader(body),
+			editors...,
+		)
+	}
+	statusOf := func(r *api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse) int {
+		return r.StatusCode()
+	}
+	resp, err := call(ctx)
 	if err != nil {
 		return nil, err
+	}
+	if resp.StatusCode() == http.StatusUnauthorized && !approvals.NeedsFreshSignIn(resp.HTTPResponse) {
+		resp, err = retryOn401(ctx, authed,
+			func(ctx context.Context) (*api.ConfirmGroupAttributesEndpointApiV1ConnectorsConnectorIdGroupsGroupKeyConfirmAttributesPostResponse, error) {
+				return call(ctx)
+			}, statusOf)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if resp.StatusCode() == http.StatusUnauthorized && approvals.NeedsFreshSignIn(resp.HTTPResponse) {
+		resp, err = callWithFreshSignIn(ctx, authed, call)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if resp.StatusCode() != http.StatusOK {
 		return nil, &httpResponseError{statusCode: resp.StatusCode(), body: resp.Body}
@@ -196,6 +215,38 @@ func postConfirmGroup(
 	}
 	return resp.JSON200, nil
 }
+
+// callWithFreshSignIn opens the browser approval sign-in, as `meho
+// approvals approve` does, and sends the call once more with its token.
+// MEHO asks for it when the stored login is older than a few minutes.
+// The token stays in memory for this one run.
+func callWithFreshSignIn[R any](
+	ctx context.Context,
+	authed *api.AuthedClient,
+	call func(context.Context, ...api.RequestEditorFn) (R, error),
+) (R, error) {
+	var zero R
+	src, err := startFreshSignIn(ctx, authed)
+	if err != nil {
+		return zero, err
+	}
+	tok, err := src.Token()
+	if err != nil {
+		return zero, err
+	}
+	if tok.AccessToken == "" {
+		return zero, errors.New("meho: the browser sign-in returned no access token")
+	}
+	withSignIn := func(_ context.Context, req *http.Request) error {
+		req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+		return nil
+	}
+	return call(ctx, withSignIn)
+}
+
+// startFreshSignIn opens the browser approval sign-in. A package variable
+// so tests can stand in for the browser and the identity provider.
+var startFreshSignIn = approvals.BrowserApprovalSignIn
 
 func printConfirmGroupResult(w io.Writer, r *api.ConfirmGroupAttributesResponse) {
 	fmt.Fprintf(w, "confirm-group %s %s — confirmed %d operation(s), by %s at %s\n",

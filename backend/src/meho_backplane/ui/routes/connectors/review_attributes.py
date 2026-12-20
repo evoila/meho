@@ -9,7 +9,11 @@ MEHO's suggestion
 (:func:`~meho_backplane.operations.ingest.attribute_suggestion.suggestion_for`).
 It lists each operation that the import says deletes while its stored
 answer says it does not delete.
-An Admin confirms the group "as suggested" with one button.
+An Admin confirms the group "as suggested" with one button. The button
+carries the check value of the group the drawer showed
+(:func:`~meho_backplane.operations.ingest.bulk_confirm.group_check`); when
+an import changed the group since, the confirm stores nothing and asks the
+person to load the drawer again.
 
 The click needs a fresh sign-in: the console check of a direct change
 (:func:`~meho_backplane.ui.routes.approvals.sign_in.console_run_auth`).
@@ -37,7 +41,9 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations.attribute_rules import OperationFacts
+from meho_backplane.operations.ingest._internals import ConnectorScope
 from meho_backplane.operations.ingest.attribute_suggestion import suggestion_for
+from meho_backplane.operations.ingest.bulk_confirm import group_check
 from meho_backplane.operations.ingest.connector_copies import CopyName
 from meho_backplane.operations.ingest.group_attributes import (
     hidden_row_count,
@@ -72,7 +78,8 @@ class GroupAttributes:
     stored answer says they do not delete. *not_confirmable* says why
     "Confirm as suggested" would be refused, so the button can say so first;
     ``None`` when it would not be. *imported_op_count* counts the group's
-    imported operations; the rest of its operations are typed.
+    imported operations; the rest of its operations are typed. *check* is
+    the check value the "Confirm as suggested" button sends.
     """
 
     confirmed_by: str | None = None
@@ -81,6 +88,7 @@ class GroupAttributes:
     new_deletes: list[str] = field(default_factory=list)
     not_confirmable: str | None = None
     imported_op_count: int = 0
+    check: str = ""
 
 
 def describe_facts(facts: OperationFacts) -> str:
@@ -144,6 +152,16 @@ async def load_group_attributes(payload: ConnectorReviewPayload, group_key: str)
                 await hidden_row_count(session, group), len(unknown_delete_op_ids(suggested))
             ),
             imported_op_count=len(rows),
+            check=await group_check(
+                session,
+                ConnectorScope(
+                    product=payload.product,
+                    version=payload.version,
+                    impl_id=payload.impl_id,
+                    tenant_id=payload.tenant_id,
+                ),
+                group,
+            ),
         )
 
 
@@ -178,9 +196,14 @@ async def submit_confirm(
     connector_id: str,
     group_key: str,
     operator: Operator,
+    check: str,
     prefer: CopyName | None = None,
 ) -> HTMLResponse | None:
     """Confirm *group_key* as suggested. ``None`` when it is stored; else a panel.
+
+    *check* is the check value the drawer's button sent. A group whose
+    members or suggestions changed since gives a panel that asks the person
+    to load it again, and nothing is stored.
 
     Without a fresh sign-in the panel asks the person to sign in again, and
     nothing is written. A refusal of the REST handler is a panel with its text.
@@ -208,6 +231,7 @@ async def submit_confirm(
             operator,
             prefer=prefer,
             one_copy_only=True,
+            check=check,
         )
     except HTTPException as exc:
         if names_several_copies(exc):

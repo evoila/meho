@@ -73,6 +73,7 @@ __all__ = [
     "SuggestedCounts",
     "WaitingGroup",
     "confirm_groups_as_suggested",
+    "group_check",
     "row_tenant_clause",
     "suggested_counts",
     "suggested_facts",
@@ -167,6 +168,28 @@ def _check_value(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> s
         ]
     )
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+async def group_check(session: AsyncSession, scope: ConnectorScope, group: OperationGroup) -> str:
+    """The check value of one *group*, from the rows the table shows.
+
+    The console review drawer puts it on the "Confirm as suggested" button
+    of the group, so the confirm stores only what the drawer showed.
+    """
+    rows = (
+        (
+            await session.execute(
+                select(EndpointDescriptor).where(
+                    EndpointDescriptor.group_id == group.id,
+                    row_tenant_clause(scope),
+                    *listed_imported_row_clauses(),
+                )
+            )
+        )
+        .scalars()
+        .all()
+    )
+    return _check_value(group, rows)
 
 
 def _waits(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> bool:

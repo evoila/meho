@@ -18,6 +18,7 @@ The service and the import rules are tested in
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
@@ -25,10 +26,14 @@ from typing import Any
 
 import pytest
 import respx
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from meho_backplane.api.v1.connectors_group_attributes import (
+    ConfirmGroupAttributesBody,
+    confirm_group_attributes,
+)
 from meho_backplane.api.v1.connectors_group_attributes import (
     router as group_attributes_router,
 )
@@ -37,9 +42,12 @@ from meho_backplane.api.v1.connectors_ingest import (
 )
 from meho_backplane.audit import AuditMiddleware
 from meho_backplane.auth.jwt import clear_jwks_cache
+from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog, EndpointDescriptor, OperationGroup
 from meho_backplane.middleware import RequestContextMiddleware
+from meho_backplane.operations.ingest._internals import ConnectorScope
+from meho_backplane.operations.ingest.bulk_confirm import group_check
 from meho_backplane.operations.ingest.declared_attributes import DeclaredAttributes
 from meho_backplane.operations.ingest.group_attributes import confirm_group, imported_rows
 from meho_backplane.settings import get_settings
@@ -113,8 +121,12 @@ def _token(
     role: str = "tenant_admin",
     platform_admin: bool = False,
     principal_kind: str | None = None,
+    fresh_sign_in: bool = True,
 ) -> tuple[Any, str]:
-    """Mint a (private_key, JWT) pair for *tenant_id* with *role*."""
+    """Mint a (private_key, JWT) pair for *tenant_id* with *role*.
+
+    The confirm needs a recent sign-in, so the token says one by default.
+    """
     key = _make_rsa_keypair("kid-group-attributes")
     token = _mint_token(
         key,
@@ -123,6 +135,7 @@ def _token(
         tenant_role=role,
         platform_admin=platform_admin,
         principal_kind=principal_kind,
+        fresh_sign_in=fresh_sign_in,
     )
     return key, token
 
@@ -259,6 +272,189 @@ async def test_confirm_as_suggested_stores_attributes_and_marks_the_group(
     assert audit.payload["operations_confirmed"] == 3
     assert audit.operator_sub == "op-tenant_admin"
     assert audit.event_class == "config_change"
+
+
+@pytest.mark.parametrize("sign_in_age", [None, 3600], ids=["no-sign-in-time", "hour-old"])
+@pytest.mark.asyncio
+async def test_confirm_without_a_recent_sign_in_is_refused(
+    client: TestClient, sign_in_age: int | None
+) -> None:
+    """A token with an old sign-in, also one an agent holds for a person: 401, nothing stored."""
+    tenant = uuid.uuid4()
+    key = _make_rsa_keypair("kid-group-attributes")
+    extra = None if sign_in_age is None else {"auth_time": int(time.time()) - sign_in_age}
+    token = _mint_token(
+        key,
+        sub="op-tenant_admin",
+        tenant_id=str(tenant),
+        tenant_role="tenant_admin",
+        extra_claims=extra,
+    )
+    await _seed_rows(tenant_id=tenant)
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 401, response.text
+    assert "insufficient_user_authentication" in response.headers["WWW-Authenticate"]
+    assert response.json()["detail"].startswith("needs_fresh_sign_in: ")
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
+
+
+@pytest.mark.asyncio
+async def test_a_machine_login_is_refused_before_the_sign_in_check(client: TestClient) -> None:
+    """A machine login gets 403, not the 401 that asks a person to sign in again."""
+    tenant = uuid.uuid4()
+    key, token = _token(tenant_id=tenant, principal_kind="agent", fresh_sign_in=False)
+    await _seed_rows(tenant_id=tenant)
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 403, response.text
+    assert (await _group()).attributes_confirmed_by is None
+
+
+@pytest.mark.asyncio
+async def test_another_tenants_person_with_a_recent_sign_in_confirms_nothing(
+    client: TestClient,
+) -> None:
+    """The group of tenant A is not found for an Admin of tenant B."""
+    await _seed_rows(tenant_id=uuid.uuid4())
+    key, token = _token(tenant_id=uuid.uuid4())
+
+    response = _post(client, key, token, _CONFIRM, {"as_suggested": True})
+
+    assert response.status_code == 404, response.text
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
+
+
+def _admin_of(tenant: uuid.UUID) -> Operator:
+    return Operator(
+        sub="person-check",
+        name="Confirming Admin",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=tenant,
+        tenant_role=TenantRole.TENANT_ADMIN,
+    )
+
+
+async def _shown_check(tenant: uuid.UUID) -> str:
+    """The check value the console drawer puts on the button of the group."""
+    scope = ConnectorScope(product=_PRODUCT, version=_VERSION, impl_id=_IMPL_ID, tenant_id=tenant)
+    async with get_sessionmaker()() as session:
+        return await group_check(session, scope, await _group())
+
+
+async def _add_operation(tenant: uuid.UUID, method: str, path: str) -> None:
+    """An import adds one operation to the group after the page was shown."""
+    group = await _group()
+    async with get_sessionmaker()() as session:
+        session.add(
+            EndpointDescriptor(
+                tenant_id=tenant,
+                product=_PRODUCT,
+                version=_VERSION,
+                impl_id=_IMPL_ID,
+                op_id=f"{method}:{path}",
+                source_kind="ingested",
+                method=method,
+                path=path,
+                summary=f"{method} {path}",
+                group_id=group.id,
+                tags=["test"],
+                parameter_schema={"type": "object"},
+                safety_level="safe",
+                requires_approval=False,
+                is_enabled=False,
+                deletes_at_import=method == "DELETE",
+            )
+        )
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_console_confirm_stores_only_the_group_the_page_showed() -> None:
+    """An operation added after the drawer was shown: "load it again", and nothing is stored."""
+    tenant = uuid.uuid4()
+    await _seed_rows(tenant_id=tenant)
+    shown = await _shown_check(tenant)
+    await _add_operation(tenant, "DELETE", "/items/{id}")
+
+    with pytest.raises(HTTPException) as refused:
+        await confirm_group_attributes(
+            _CONNECTOR_ID,
+            _GROUP,
+            ConfirmGroupAttributesBody(as_suggested=True),
+            _admin_of(tenant),
+            one_copy_only=True,
+            check=shown,
+        )
+
+    assert refused.value.status_code == 400
+    assert "load it again" in str(refused.value.detail)
+    assert "Nothing was stored" in str(refused.value.detail)
+    assert all(row.effect is None for row in (await _rows()).values())
+    assert (await _group()).attributes_confirmed_by is None
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
+
+    result = await confirm_group_attributes(
+        _CONNECTOR_ID,
+        _GROUP,
+        ConfirmGroupAttributesBody(as_suggested=True),
+        _admin_of(tenant),
+        one_copy_only=True,
+        check=await _shown_check(tenant),
+    )
+
+    assert result.operations_confirmed == 4
+    (audit,) = await _audit_rows("meho_connector_confirm_group_attributes")
+    assert audit.payload["operations_confirmed"] == 4
+    assert audit.payload["scope"] == "tenant"
+
+
+@pytest.mark.parametrize("check", ["", "not-a-check-value"], ids=["empty", "made-up"])
+@pytest.mark.asyncio
+async def test_console_confirm_with_a_wrong_check_stores_nothing(check: str) -> None:
+    tenant = uuid.uuid4()
+    await _seed_rows(tenant_id=tenant)
+
+    with pytest.raises(HTTPException) as refused:
+        await confirm_group_attributes(
+            _CONNECTOR_ID,
+            _GROUP,
+            ConfirmGroupAttributesBody(as_suggested=True),
+            _admin_of(tenant),
+            one_copy_only=True,
+            check=check,
+        )
+
+    assert refused.value.status_code == 400
+    assert (await _group()).attributes_confirmed_by is None
+
+
+@pytest.mark.asyncio
+async def test_console_check_of_another_tenants_copy_does_not_match() -> None:
+    """Two tenants with the same group: the check of one copy does not confirm the other."""
+    tenant_a, tenant_b = uuid.uuid4(), uuid.uuid4()
+    await _seed_rows(tenant_id=tenant_a)
+    shown_a = await _shown_check(tenant_a)
+    await _seed_rows(tenant_id=tenant_b)
+
+    with pytest.raises(HTTPException) as refused:
+        await confirm_group_attributes(
+            _CONNECTOR_ID,
+            _GROUP,
+            ConfirmGroupAttributesBody(as_suggested=True),
+            _admin_of(tenant_b),
+            one_copy_only=True,
+            check=shown_a,
+        )
+
+    assert refused.value.status_code == 400
+    assert await _audit_rows("meho_connector_confirm_group_attributes") == []
 
 
 @pytest.mark.asyncio

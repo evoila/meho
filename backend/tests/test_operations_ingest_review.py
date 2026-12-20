@@ -2331,8 +2331,28 @@ async def test_enable_reads_is_refused_and_switches_nothing_on() -> None:
     assert await _count_audit_rows(op_id="meho_connector_enable_reads") == 1
     row = await _latest_audit_row(op_id="meho_connector_enable_reads")
     assert row.status_code == 410
-    assert row.payload["outcome"] == "refused"
-    assert row.payload["connector_id"] == "vmware-rest-9.0"
+    assert row.payload == {
+        "outcome": "refused",
+        "reason": (
+            "MEHO no longer decides by the HTTP verb. Confirm the attributes of the group "
+            "first (`meho connector confirm-group`)."
+        ),
+    }
+
+
+@pytest.mark.asyncio
+async def test_enable_reads_keeps_no_text_the_caller_typed() -> None:
+    """A made-up secret typed as the connector id is in neither the audit row nor the error."""
+    service = ReviewService(_make_operator(tenant_id=uuid.uuid4()))
+
+    with pytest.raises(ReadsByVerbRetiredError) as raised:
+        await service.enable_reads("secret demo-peach-47")
+
+    assert "demo-peach-47" not in str(raised.value)
+    row = await _latest_audit_row(op_id="meho_connector_enable_reads")
+    assert row.operator_sub is not None
+    assert "demo-peach-47" not in str(row.payload)
+    assert "demo-peach-47" not in str(row.path)
 
 
 @pytest.mark.asyncio

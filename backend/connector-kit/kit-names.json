@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.20",
+  "kit_version": "1.21",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -18,6 +18,47 @@
         "ssl_context": {
           "kind": "field",
           "type": "ssl.SSLContext"
+        }
+      }
+    },
+    "BaseTokenCache": {
+      "kind": "class",
+      "parts": {
+        "__init__": {
+          "inputs": [
+            "self",
+            "*",
+            "reader_ttl_seconds: float = 900.0"
+          ],
+          "kind": "method",
+          "returns": "None"
+        },
+        "clear": {
+          "inputs": [
+            "self"
+          ],
+          "kind": "method",
+          "returns": "None"
+        },
+        "forget": {
+          "inputs": [
+            "self",
+            "target: Target"
+          ],
+          "kind": "method",
+          "returns": "None"
+        },
+        "get": {
+          "inputs": [
+            "self",
+            "target: Target",
+            "operator: Operator",
+            "*",
+            "read_secret: Callable[[], Awaitable[S]]",
+            "login: Callable[[S], Awaitable[T]]"
+          ],
+          "kind": "method",
+          "returns": "T"
         }
       }
     },

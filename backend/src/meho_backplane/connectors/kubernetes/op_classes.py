@@ -282,7 +282,8 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     :func:`~meho_backplane.redaction.command_program.read_snmp_words` reads
     (``snmpwalk`` in ``env LC_ALL=C snmpwalk`` and after the ``--`` of
     ``kubectl exec``). A flag and its value may be
-    two list items or two words of one string. An argument YAML reads as a
+    two list items or two words of one string; the item after a secret flag
+    is its value also when it starts with a dash (``--password -x``). An argument YAML reads as a
     number, a yes/no value or a date is read as its text, so
     ``--password 123456`` is hidden too; an argument with nothing hidden
     keeps its type.
@@ -299,11 +300,9 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
     (:func:`_hide_apply_item`): ``-p`` is a secret flag only after a program
     that takes a password there (``mysql -p x``; ``mkdir -p /data`` stays),
     and there a value glued to it is hidden too (``mysql -pVALUE``). A
-    password glued to ``-u`` is hidden (``curl -uuser:password``), and the
-    item after a secret flag is its value also when it starts with a dash
-    (``--password -x``). Inside one item it reads words that a space or a
-    line continuation separates, and a new line ends a command, as in a
-    shell script.
+    password glued to ``-u`` is hidden (``curl -uuser:password``). Inside one
+    item it reads words that a space or a line continuation separates, and a
+    new line ends a command, as in a shell script.
     """
     hidden: list[Any] = []
     pending: str | None = None
@@ -317,9 +316,7 @@ def hide_command_secrets(parts: list[Any], *, p_after_programs: bool = False) ->
             hidden.append(part)
             previous = ""
             continue
-        if pending is not None and (
-            p_after_programs or not (isinstance(part, str) and part.startswith("-"))
-        ):
+        if pending is not None:
             shown = hide_flag_value(pending, text)
             pending = None
         elif text.startswith("-c") and index in snmp:

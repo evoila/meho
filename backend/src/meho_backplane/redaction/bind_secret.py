@@ -24,7 +24,10 @@ reads the value only inside the same scope:
   value is the next quoted string and must be base64 or hex. A value
   without quotes runs to the next white space or special character
   and must be followed by ``;`` or a comment, so plain prose such as
-  "the secret is in the vault" is left alone.
+  "the secret is in the vault" is left alone. A word in a comment
+  between the keyword and the value that is itself a BIND key
+  (:func:`is_bind_key_value`, an old key kept as a note) is reported
+  too; the other words of the comment stay.
 * In a comment, the value must sit inside the same comment. A
   commented-out key block is still hidden, and a comment can never
   reach past its own end. A comment between a keyword and its value
@@ -89,6 +92,9 @@ _ESCAPED_VALUE = re.compile(
 )
 
 _WHITESPACE = re.compile(r"\s*")
+#: A word of base64 characters in a comment: a BIND key when
+#: :func:`is_bind_key_value` says so.
+_KEY_WORD = re.compile(r"(?<![A-Za-z0-9+/=])[A-Za-z0-9+/=]{16,128}(?![A-Za-z0-9+/=])")
 _QUOTED_VALUE = re.compile(r'"[A-Za-z0-9+/=\s]{1,' + str(_VALUE_MAX) + '}"')
 _BARE_VALUE = re.compile(r'[^\s;{}/*"!#]{1,' + str(_VALUE_MAX) + "}")
 # Inside a comment: the value follows the keyword in the same comment.
@@ -115,10 +121,10 @@ class BindKeySecretFinder:
             for keyword in _KEYWORD.finditer(text, start, end):
                 if kind == _COMMENT:
                     span = _value_in_comment(text, keyword.end(), end)
+                    if span is not None:
+                        found.append(span)
                 else:
-                    span = _value_in_code(text, scopes, index, keyword.end())
-                if span is not None:
-                    found.append(span)
+                    found.extend(_values_in_code(text, scopes, index, keyword.end()))
         # A value in code can sit after a comment that holds a secret of
         # its own, so the values are not found in text order. Sort them,
         # and keep every value that does not overlap an earlier one.
@@ -213,26 +219,38 @@ def _value_in_comment(text: str, pos: int, end: int) -> tuple[int, int] | None:
     return found.span("quoted" if found.group("quoted") is not None else "bare")
 
 
-def _value_in_code(
+def _values_in_code(
     text: str,
     scopes: list[tuple[int, int, int]],
     index: int,
     pos: int,
-) -> tuple[int, int] | None:
-    """The value after a keyword in code: past white space and comments."""
+) -> list[tuple[int, int]]:
+    """The value after a keyword in code, past white space and comments, and the keys in them.
+
+    A word in a comment on the way that is a BIND key is reported, also
+    when no value follows.
+    """
+    found: list[tuple[int, int]] = []
     kind, _start, end = scopes[index]
     while kind != _STRING:
         if kind == _CODE:
             pos = _skip_whitespace(text, pos, end)
             if pos < end:
-                return _bare_value(text, scopes, index, pos)
+                span = _bare_value(text, scopes, index, pos)
+                return found if span is None else [*found, span]
+        else:
+            found.extend(
+                word.span()
+                for word in _KEY_WORD.finditer(text, pos, end)
+                if is_bind_key_value(word.group())
+            )
         index += 1
         if index == len(scopes):
-            return None
+            return found
         kind, pos, end = scopes[index]
     if _QUOTED_VALUE.fullmatch(text, pos, end) is None:
-        return None
-    return pos, end
+        return found
+    return [*found, (pos, end)]
 
 
 def _bare_value(

@@ -636,6 +636,59 @@ def test_the_command_preview_after_a_closed_key_block() -> None:
     assert 'kubectl delete secret "obsolete";' in left
 
 
+#: An old BIND key kept in a comment between the keyword and the value. The
+#: values are made-up keys of BIND key sizes (20 and 32 bytes).
+_OLD_BIND_KEY = "keyQDwKWoxbmpQATtEAJLTNHxkU="
+_NEW_BIND_KEY = _SCRIPT_KEYS["plain"]
+_BIND_COMMENT_FORMS = {
+    "secret, block comment": 'secret /* old: {old} */ "{new}";',
+    "secret, line comment": 'secret // old {old}\n "{new}";',
+    "cookie-secret, block comment": 'cookie-secret /* {old} */ "{new}";',
+    "cookie-secret, line comment": 'cookie-secret // was {old}\n"{new}";',
+    "secret in a key block, block comment": (
+        'key "k" {{ algorithm hmac-sha256; secret /* old {old} */ {new}; }};'
+    ),
+}
+#: The places that hide both keys of every form. The session upload check
+#: reads a text line by line, so it hides both only when the comment and
+#: the value are on one line, and the old key in every form.
+_BOTH_KEYS_HIDDEN = frozenset({"card", "stored", "command"})
+
+
+@pytest.mark.parametrize(
+    ("form", "place"),
+    [
+        pytest.param(form, place, id=f"{form}-{place.name}")
+        for form in _BIND_COMMENT_FORMS
+        for place in PLACES
+        if place.name in _BIND_MARKERS
+    ],
+)
+def test_an_old_bind_key_in_a_comment_before_the_value_is_hidden(form: str, place: Place) -> None:
+    text = _BIND_COMMENT_FORMS[form].format(old=_OLD_BIND_KEY, new=_NEW_BIND_KEY)
+    left = place.run(_sentence(text))
+    assert _OLD_BIND_KEY not in left
+    if place.name in _BOTH_KEYS_HIDDEN or "\n" not in text:
+        assert _NEW_BIND_KEY not in left
+    assert left.startswith("the run on Monday used ")
+
+
+@pytest.mark.parametrize(
+    ("comment", "place"),
+    [
+        pytest.param(comment, place, id=f"{comment}-{place.name}")
+        for comment in ("/* rotated monthly */", "/* see change ABC-1234 */", "// kept in vault\n")
+        for place in PLACES
+        if place.name in _BIND_MARKERS
+    ],
+)
+def test_a_normal_comment_before_a_bind_value_stays_readable(comment: str, place: Place) -> None:
+    text = f'key "k" {{ algorithm hmac-sha256; secret {comment} "{_NEW_BIND_KEY}"; }};'
+    left = place.run(text)
+    assert comment.strip() in left
+    assert _NEW_BIND_KEY not in left or place.name == "session"
+
+
 @pytest.mark.parametrize(
     ("shape", "place"),
     [
@@ -976,6 +1029,53 @@ COMMAND_ROWS = (
     CommandRow(
         "a container with the name of a tool", "docker exec snmpwalk sh -c whoami", hidden=False
     ),
+    CommandRow(
+        "docker exec without --",
+        "docker exec poller snmpwalk -v2c -c {v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow(
+        "docker exec with options and their values",
+        "docker exec -it -u ops -e LANG=C -w /tmp poller snmpwalk -c {v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow(
+        "docker exec into a container with the name of a tool",
+        "docker exec snmpwalk snmpget -c {v} agent.example.test sysDescr.0",
+        hidden=True,
+    ),
+    CommandRow(
+        "docker exec with a tool name as an option value",
+        "docker exec -w snmpwalk poller id -c {v}",
+        hidden=False,
+    ),
+    CommandRow(
+        "a second command in the ssh string",
+        "ssh poller.example.test 'cd /tmp; snmpwalk -c {v} agent.example.test'",
+        hidden=True,
+    ),
+    CommandRow(
+        "after && in the ssh string",
+        "ssh poller.example.test 'id && snmpbulkwalk -c {v} agent.example.test'",
+        hidden=True,
+    ),
+    CommandRow(
+        "a community that starts with a dash",
+        "snmpwalk -v2c -c -{v} agent.example.test",
+        hidden=True,
+    ),
+    CommandRow(
+        "a redirect between -c and the community",
+        "snmpwalk -v2c -c 2>/dev/null {v} agent.example.test",
+        hidden=True,
+        shell_only=True,
+    ),
+    CommandRow(
+        "a redirect with no stream number between -c and the community",
+        "snmpwalk -c >/tmp/walk.txt {v} agent.example.test",
+        hidden=True,
+        shell_only=True,
+    ),
     CommandRow("a search word", "grep snmpwalk -c /var/log/messages", hidden=False),
     CommandRow("the SNMP agent", "snmpd -c /etc/snmp/snmpd.conf", hidden=False),
 )
@@ -1058,3 +1158,31 @@ def test_every_snmp_command_on_the_docs_page_is_a_row_of_the_table() -> None:
         assert example is not None, line
         assert example["row"] in rows, line
         assert example["text"].replace("<community>", "{v}") == rows[example["row"]].template, line
+
+
+#: Other secret flags with a value that starts with a dash or after a redirect.
+_FLAG_VALUE_FORMS = (
+    "mysql --password -{v} db",
+    "deploy --api-token -{v}",
+    "mysql --password 2>/dev/null {v} db",
+    "deploy --api-token >/tmp/out {v}",
+)
+
+
+@pytest.mark.parametrize("template", _FLAG_VALUE_FORMS)
+def test_the_value_of_any_secret_flag_is_hidden_after_a_dash_or_a_redirect(template: str) -> None:
+    value = _word(12, string.ascii_letters)
+    text = template.format(v=value)
+    for left in (
+        _command(text),
+        _approval(text),
+        _container_script(CommandRow("", "", True), text),
+    ):
+        assert value not in left
+        assert HIDDEN in left
+
+
+def test_a_dash_item_after_a_secret_flag_in_a_container_list_is_its_value() -> None:
+    value = _word(12, string.ascii_letters)
+    shown = hide_command_secrets(["deploy", "--api-token", f"-{value}", "--verbose"])
+    assert shown == ["deploy", "--api-token", HIDDEN, "--verbose"]

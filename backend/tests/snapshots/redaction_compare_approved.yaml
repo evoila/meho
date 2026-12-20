@@ -46,3 +46,27 @@ approved:
     path: scrub_content
     part: text
     reason: with an empty password the shell reads the next word as the sshpass -p value, so it is hidden as the password
+  - id: cmd.long_flag.empty.api_key.bare
+    path: hide_command_text
+    part: text
+    reason: with an empty value the next word after a secret flag is read as its value and hidden, also when it starts with a dash
+  - id: cmd.long_flag.empty.client_secret.bare
+    path: hide_command_text
+    part: text
+    reason: with an empty value the next word after a secret flag is read as its value and hidden, also when it starts with a dash
+  - id: cmd.long_flag.empty.passwd.bare
+    path: hide_command_text
+    part: text
+    reason: with an empty value the next word after a secret flag is read as its value and hidden, also when it starts with a dash
+  - id: cmd.long_flag.empty.password.bare
+    path: hide_command_text
+    part: text
+    reason: with an empty value the next word after a secret flag is read as its value and hidden, also when it starts with a dash
+  - id: cmd.long_flag.empty.secret_key.bare
+    path: hide_command_text
+    part: text
+    reason: with an empty value the next word after a secret flag is read as its value and hidden, also when it starts with a dash
+  - id: cmd.long_flag.empty.token.bare
+    path: hide_command_text
+    part: text
+    reason: with an empty value the next word after a secret flag is read as its value and hidden, also when it starts with a dash

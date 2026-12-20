@@ -26,12 +26,18 @@ A new command starts:
 * after a shell operator (``;``, ``&&``, ``|``) and after a new line, in a
   shell string only;
 * after ``--`` in a command of ``kubectl exec`` or ``docker exec``;
+* after the container of ``docker exec`` (after its own options and their
+  values), also without ``--``: a container named like a tool is still
+  the container;
 * after the host of ``ssh`` (after its own options and their values);
 * inside the shell string after ``-c`` of ``sh`` or ``bash`` (also
   ``-ec``, ``-lc``). That word is a *script*: the caller reads it as a
   command line of its own, which starts with a program. The command of
   ``ssh`` is a script too when it is one word with spaces in it
   (``ssh host 'snmpwalk -c VALUE h'``).
+* inside such a script read as one argument (*operators* of
+  :func:`read_programs`), after a word of shell operators (``;``, ``&&``,
+  ``|``) or a word that ends with one (``/tmp;``).
 
 This module imports nothing of the redaction package except the shell
 word reader, so any rule can use it.
@@ -125,6 +131,15 @@ _SSH_OPTIONS: Final[_Options] = _Options("BbcDEeFIiJLlmOoPpQRSWw")
 #: The programs whose ``exec`` runs a command after ``--``.
 _EXEC_TOOLS: Final[frozenset[str]] = frozenset({"kubectl", "docker"})
 
+#: The options of ``docker exec`` that take a value (``docker exec --help``,
+#: Docker CLI reference of ``docker container exec``).
+_DOCKER_EXEC_OPTIONS: Final[_Options] = _Options(
+    "euw", frozenset({"--detach-keys", "--env", "--env-file", "--user", "--workdir"})
+)
+
+#: The shell operators that end a command (redirects do not).
+_COMMAND_END = re.compile(r"(?:;|&&?|\|\|?)$")
+
 #: The shells whose ``-c`` takes a shell string.
 _SHELLS: Final[frozenset[str]] = frozenset({"sh", "bash"})
 
@@ -198,6 +213,9 @@ class _Command:
     after_ssh: bool = False
     #: The word ``exec`` came after the program ``kubectl`` or ``docker``.
     exec_seen: bool = False
+    #: Where ``docker exec`` is: ``"options"``, ``"container"`` (after its
+    #: ``--``) or ``"program"`` (after the container).
+    docker_exec: str = ""
     #: The next word is the shell string of ``sh -c``.
     script_next: bool = False
 
@@ -220,10 +238,17 @@ class _Reader:
     """Reads the words one by one and marks the program of each command."""
 
     def __init__(
-        self, words: Sequence[str], *, shell: bool, at_start: bool, sure_only: bool
+        self,
+        words: Sequence[str],
+        *,
+        shell: bool,
+        at_start: bool,
+        sure_only: bool,
+        operators: bool = False,
     ) -> None:
         self.words = words
         self.shell = shell
+        self.operators = operators
         self.sure_only = sure_only
         self.command = _Command(no_program=not at_start)
         self.program_of: list[int | None] = []
@@ -242,6 +267,10 @@ class _Reader:
             if "\n" in word.replace("\\\n", ""):
                 self.command = _Command()
             self.program_of.append(None)
+            return
+        if self.operators and not self.shell and _COMMAND_END.search(word):
+            self.program_of.append(self.command.program)
+            self.command = _Command()
             return
         if self.command.program is None and not self.command.no_program:
             self._before_program(index, word)
@@ -310,21 +339,46 @@ class _Reader:
             command.skip_next = False
             return
         name = program_name(self.words[command.program or 0])
-        if command.ssh_host_next:
+        if command.docker_exec:
+            self._docker_exec_word(index, word)
+        elif command.ssh_host_next:
             if _is_option(word):
                 command.skip_next = _option_takes_value(word, _SSH_OPTIONS)
             elif word != "--":
                 self.command = _Command(after_ssh=True)
         elif name in _SHELLS and _SHELL_SCRIPT_OPTION.match(word):
             command.script_next = True
-        elif name in _EXEC_TOOLS and word == "exec":
+        elif name in _EXEC_TOOLS and word == "exec" and not command.exec_seen:
             command.exec_seen = True
+            command.docker_exec = "options" if name == "docker" else ""
         elif command.exec_seen and word == "--":
             self.command = _Command()
 
+    def _docker_exec_word(self, index: int, word: str) -> None:
+        """A word after ``docker exec``: an option, the container, ``--`` or the program."""
+        command = self.command
+        if command.docker_exec == "options":
+            if word == "--":
+                command.docker_exec = "container"
+            elif _is_option(word):
+                command.skip_next = _option_takes_value(word, _DOCKER_EXEC_OPTIONS)
+            else:
+                command.docker_exec = "program"
+        elif command.docker_exec == "container":
+            command.docker_exec = "program"
+        else:
+            self.command = _Command()
+            if word != "--":
+                self._before_program(index, word)
+
 
 def read_programs(
-    words: Sequence[str], *, shell: bool, at_start: bool = True, sure_only: bool = True
+    words: Sequence[str],
+    *,
+    shell: bool,
+    at_start: bool = True,
+    sure_only: bool = True,
+    operators: bool = False,
 ) -> CommandPrograms:
     """The program of each command in *words*, by the rules of the module docstring.
 
@@ -334,8 +388,13 @@ def read_programs(
     and operators are plain text. *at_start* says that the first word is
     in program position: true for a whole command line and for a script,
     false for one argument of a program. *sure_only*: see ``_Reader._wrapper_word``.
+    *operators* says that *words* (without *shell*) are the words of a script
+    read as one argument: a shell operator at the end of a word still ends
+    the command, for finding the program only.
     """
-    reader = _Reader(words, shell=shell, at_start=at_start, sure_only=sure_only)
+    reader = _Reader(
+        words, shell=shell, at_start=at_start, sure_only=sure_only, operators=operators
+    )
     for index, word in enumerate(words):
         if not word or (not shell and word.isspace()):
             reader.program_of.append(reader.command.program)
@@ -347,17 +406,20 @@ def read_programs(
 
 
 def read_snmp_words(
-    words: Sequence[str], *, shell: bool, at_start: bool = True
+    words: Sequence[str], *, shell: bool, at_start: bool = True, operators: bool = False
 ) -> tuple[frozenset[int], frozenset[int]]:
     """The words of a command whose program is a Net-SNMP tool, and the scripts.
 
     The words are read twice (:func:`read_programs` with and without
-    *sure_only*); a word counts when either reading says so.
+    *sure_only*); a word counts when either reading says so. *operators*:
+    see :func:`read_programs`.
     """
     snmp: set[int] = set()
     scripts: set[int] = set()
     for sure_only in (True, False):
-        found = read_programs(words, shell=shell, at_start=at_start, sure_only=sure_only)
+        found = read_programs(
+            words, shell=shell, at_start=at_start, sure_only=sure_only, operators=operators
+        )
         programs = {i for i in found.programs if takes_community_after_c(words[i])}
         snmp.update(i for i, program in enumerate(found.program_of) if program in programs)
         scripts.update(found.scripts)

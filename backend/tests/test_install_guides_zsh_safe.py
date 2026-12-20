@@ -10,8 +10,6 @@ import shutil
 import subprocess
 from pathlib import Path
 
-import pytest
-
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 _OPENSHIFT_GUIDE = _REPO_ROOT / "docs-site" / "install" / "form-3-openshift.md"
 _VKS_GUIDE = _REPO_ROOT / "docs-site" / "install" / "form-3-vks.md"
@@ -69,13 +67,9 @@ def test_openshift_guide_uses_meho_host_has_skopeo_advice_and_rebuilds_extra() -
     assert "for f in values-tls.yaml" in step4_block.group(1)
 
 
-@pytest.mark.parametrize("shell_name", ["bash", "zsh"])
-def test_image_loops_and_step4_extra_keep_path_intact_in_bash_and_zsh(
-    tmp_path: Path, shell_name: str
-) -> None:
-    shell_bin = shutil.which(shell_name)
-    if shell_bin is None:
-        pytest.skip(f"{shell_name} not installed")
+def test_image_loops_and_step4_extra_keep_path_intact_in_bash_and_zsh(tmp_path: Path) -> None:
+    shells = [(name, path) for name in ("bash", "zsh") if (path := shutil.which(name)) is not None]
+    assert any(name == "bash" for name, _ in shells), "bash must be installed"
 
     images_dir = tmp_path / "meho-chart"
     images_dir.mkdir()
@@ -102,11 +96,20 @@ def test_image_loops_and_step4_extra_keep_path_intact_in_bash_and_zsh(
         if line.startswith(("EXTRA=", "for f in", "  [ -f", "done"))
     )
 
-    # Run the extracted doc snippets verbatim against stub skopeo in bash and zsh.
-    script = f"""
+    for shell_name, shell_bin in shells:
+        run_dir = tmp_path / shell_name
+        run_dir.mkdir()
+        run_images = run_dir / "meho-chart"
+        run_images.mkdir()
+        (run_images / "images.txt").write_text(
+            (images_dir / "images.txt").read_text(encoding="utf-8"),
+            encoding="utf-8",
+        )
+        # Run the extracted doc snippets verbatim against stub skopeo in each available shell.
+        script = f"""
 set -e
 BEFORE_PATH="$PATH"
-W="{tmp_path}"
+W="{run_dir}"
 REG="registry.example.test/meho"
 VER="0.45.0"
 SEEN=""
@@ -123,7 +126,7 @@ AFTER_PATH="$PATH"
 echo "SEEN=$SEEN"
 
 # Verify Step 4 EXTRA construction both with no optional files and with two optional files:
-cd "{tmp_path}"
+cd "{run_dir}"
 {extra_lines}
 count_args() {{ echo "ARGC_EMPTY=$#"; }}
 count_args -f values-openshift.yaml -f values.yaml "${{EXTRA[@]}}"
@@ -132,14 +135,14 @@ touch values-tls.yaml values-registry.yaml
 count_args_two() {{ echo "ARGC_TWO=$#"; }}
 count_args_two -f values-openshift.yaml -f values.yaml "${{EXTRA[@]}}"
 """
-    cmd = [shell_bin, "-f", "-c", script] if shell_name == "zsh" else [shell_bin, "-c", script]
-    proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    assert proc.returncode == 0, f"{shell_name} failed: {proc.stderr}\n{proc.stdout}"
-    assert "OK      library/busybox:1.37" in proc.stdout
-    assert "OK      valkey/valkey:9.0-alpine" in proc.stdout
-    assert "docker://registry.example.test/meho/library/busybox@sha256:1111" in proc.stdout
-    assert "ARGC_EMPTY=4" in proc.stdout
-    assert "ARGC_TWO=8" in proc.stdout
+        cmd = [shell_bin, "-f", "-c", script] if shell_name == "zsh" else [shell_bin, "-c", script]
+        proc = subprocess.run(cmd, capture_output=True, text=True, check=False)
+        assert proc.returncode == 0, f"{shell_name} failed: {proc.stderr}\n{proc.stdout}"
+        assert "OK      library/busybox:1.37" in proc.stdout
+        assert "OK      valkey/valkey:9.0-alpine" in proc.stdout
+        assert "docker://registry.example.test/meho/library/busybox@sha256:1111" in proc.stdout
+        assert "ARGC_EMPTY=4" in proc.stdout
+        assert "ARGC_TWO=8" in proc.stdout
 
 
 def test_vks_and_deploying_image_loops_use_src_dst() -> None:

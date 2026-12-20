@@ -101,9 +101,8 @@ def _audited_app(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def cutover_on(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """``AUDIT_WRAPPER_ROWS_RETIRED=true``: the middleware writes no routine rows."""
+    """Request counting on: the middleware writes no routine rows."""
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

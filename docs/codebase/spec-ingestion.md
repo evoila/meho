@@ -3477,7 +3477,7 @@ admin seat yet. The rules:
   carries the agent session (`agent_session_id`), read through
   `resolve_agent_session_id` like every row `write_audit_row` builds,
   so a session search finds it whether or not
-  `AUDIT_WRAPPER_ROWS_RETIRED` is on. The async MCP path keeps the
+  request counting is on. The async MCP path keeps the
   session too: the background task copies the tool call's context.
   If that write fails, the ingest stops with nothing written. A dry
   run into another tenant reads that tenant's stored operations, so it

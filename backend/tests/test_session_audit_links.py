@@ -14,8 +14,7 @@
   the command ran), since many conversations share one login session.
 * No link for a reader who may not read sessions, for a row with no stored
   session, and for a CLI login session id alone.
-* All of it is behind the switch ``AUDIT_SESSION_LINKS``; with it off the
-  answers are the same as before.
+* An old ``AUDIT_SESSION_LINKS=false`` no longer turns the links off.
 
 SQLite checks foreign keys here, like PostgreSQL, so a link row written
 before its session row fails the upload. The object storage is an
@@ -38,7 +37,6 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from meho_backplane.audit_query import AuditEntry
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
@@ -91,7 +89,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("SESSION_STORE_ENDPOINT", "https://objects.example.com")
     monkeypatch.setenv("SESSION_STORE_BUCKET", "sessions")
     monkeypatch.setenv("SESSION_STORE_CREDENTIALS_VAULT_PATH", "secret/data/meho/session-store")
-    monkeypatch.setenv("AUDIT_SESSION_LINKS", "true")
     get_settings.cache_clear()
     clear_jwks_cache()
     yield
@@ -537,35 +534,22 @@ def test_cli_calls_in_reads_only_finished_meho_commands() -> None:
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_nothing_links_and_answers_are_unchanged(
+async def test_the_old_switch_set_to_false_still_links(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """``AUDIT_SESSION_LINKS`` is gone: ``false`` no longer turns the links off."""
     monkeypatch.setenv("AUDIT_SESSION_LINKS", "false")
-    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "false")
     get_settings.cache_clear()
     mcp_session = uuid.uuid4()
     row_id = await _audit_row(agent_session_id=mcp_session, work_ref="CHG-7")
     body = _upload(client, _tool_use_line("mcp__meho__call_operation", _ARGS))
     assert body["outcome"] == "created"
 
-    show = client.get(f"/api/v1/audit/show/{row_id}", headers=_headers())
-    assert show.status_code == 200, show.text
-    # ``secret_read_as`` has its own switch, off here. A row with no kind of
-    # caller has no ``caller_kind`` field.
-    assert set(show.json()) == set(AuditEntry.model_fields) - {"secret_read_as", "caller_kind"}
+    assert _stored_session_id(client, row_id) == _SID
     detail = client.get(f"/api/v1/sessions/{_SID}", headers=_headers()).json()
-    assert "mcp_sessions" not in detail
+    assert detail["mcp_sessions"] == [{"mcp_session_id": str(mcp_session), "work_ref": "CHG-7"}]
     async with get_sessionmaker()() as session:
-        assert list(await session.scalars(select(AgentSessionLink))) == []
-        assert list(await session.scalars(select(AgentSessionAuditLink))) == []
-        upload_rows = [
-            row
-            for row in await session.scalars(select(AuditLog))
-            if (row.payload or {}).get("op_id") == "sessions.upload"
-        ]
-    assert [
-        set(row.payload) & {"linked_mcp_sessions", "linked_cli_rows"} for row in upload_rows
-    ] == [set()]
+        assert len(list(await session.scalars(select(AgentSessionLink)))) == 1
 
 
 @pytest.mark.asyncio

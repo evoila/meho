@@ -40,13 +40,13 @@ writing the new ``audit_log.tenant_id`` column (see :func:`_resolve_tenant_id`).
 Wrapper row cutover (#3757)
 ===========================
 
-With ``AUDIT_WRAPPER_ROWS_RETIRED=true`` this middleware no longer
-writes a row for every request.
+When request counting is on (``REQUEST_USAGE_RETENTION_DAYS`` is set),
+this middleware no longer writes a row for every request.
 :func:`~meho_backplane.audit_cutover.wrapper_row_class` decides: routine
 reads, dispatcher calls, validation failures and requests that already
 wrote a classified row get no row (the request usage event records
 them); a refused request gets a ``policy_decision`` row; any other change
-gets an ``operation_execution`` row. With the setting off, every authenticated
+gets an ``operation_execution`` row. With request counting off, every authenticated
 request writes one ``legacy_request`` row, as described below.
 
 Audit receipt header (#4976)

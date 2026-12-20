@@ -1786,8 +1786,10 @@ def test_a_refused_approve_of_a_touch_is_a_refusal_row_in_the_audit(
 
     Also with the wrapper rows retired.
     """
-    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    else:
+        monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
     get_settings.cache_clear()
     touch = _Touch()
     touch.client = TestClient(_audited_app(), base_url="https://testserver", follow_redirects=False)

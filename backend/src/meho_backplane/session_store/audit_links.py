@@ -34,10 +34,6 @@ Two kinds of session get a link:
   sessions claim (two conversations of one login ran the same operation at
   the same time) links to neither.
 
-All of it is behind the switch ``AUDIT_SESSION_LINKS`` (off by default,
-:func:`session_links_on`). Off, an upload stores no link and the read
-routes do not look one up.
-
 :func:`stored_session_for` answers the read side. Only a caller that
 :func:`may_read_sessions` may see the link; for any other caller the read
 routes do not call it, so they give no hint that a session exists.
@@ -72,14 +68,12 @@ from meho_backplane.session_store.models import (
 )
 from meho_backplane.session_store.rights import SessionRight, has_right
 from meho_backplane.session_store.tool_calls import CliCall, ToolCall
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "StoredSessionLink",
     "link_cli_calls",
     "link_mcp_sessions",
     "may_read_sessions",
-    "session_links_on",
     "stored_session_for",
 ]
 
@@ -107,11 +101,6 @@ class StoredSessionLink:
     """The id to read the session with (``meho sessions show <id>``)."""
     hosted_run: bool
     """True when the session is a hosted agent run; its id is the run id."""
-
-
-def session_links_on() -> bool:
-    """Whether the switch ``AUDIT_SESSION_LINKS`` is on (off by default)."""
-    return get_settings().audit_session_links
 
 
 def may_read_sessions(operator: Operator) -> bool:

@@ -32,8 +32,7 @@ for example MinIO. The customer brings its own.
   See "Laptop uploader" below.
 
 - An audit row of a call that is part of a stored session links to that
-  session, with the switch `AUDIT_SESSION_LINKS` on (off by default). See
-  "Links from audit rows" below.
+  session. See "Links from audit rows" below.
 
 Not in this part: a review page.
 
@@ -448,20 +447,11 @@ console follows them live through `GET /ui/agents/runs/{handle}/events`
 An operator who looks at an audit row can open the session the call came
 from. The code is in `session_store/audit_links.py`.
 
-**The switch.** All of it is behind `AUDIT_SESSION_LINKS` (a `Settings`
-field marked agent-facing, off by default). It stays off until model tests
-show that it helps. With it off:
-
-- an upload stores no new link, and its audit row has no
-  `linked_mcp_sessions` or `linked_cli_rows` key;
-- `GET /api/v1/audit/show/{audit_id}` has no `stored_session_id` field, so
-  `meho audit show` prints no `stored_session:` line;
-- `GET /api/v1/sessions/{session_id}` has no `mcp_sessions` field;
-- the console's audit drawer has no "Stored session" part.
-
-So every answer is the same as before the switch existed. With it on, the
-two new answer fields are left out when they are empty (`exclude_if`), so
-an agent login and a row with no stored session still get the old answer.
+**Always on.** The links have no switch (`AUDIT_SESSION_LINKS` was
+removed). The two answer fields are left out when they are empty
+(`exclude_if`), so an agent login and a row with no stored session get no
+`stored_session_id`. An upload's audit row always has the
+`linked_mcp_sessions` and `linked_cli_rows` counts.
 
 **Which rows link.** A row links when its `agent_session_id` belongs to a
 stored session:
@@ -509,7 +499,7 @@ stored session:
   link it.
 
   Two known gaps. Matching needs the MCP tool call row (`method = 'MCP'`).
-  With `AUDIT_WRAPPER_ROWS_RETIRED=true` (off by default) MEHO writes no
+  With request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) MEHO writes no
   such row for most tools, so most uploads find no MCP session. And a tool
   that writes its own `op_id` (for example `search_docs` writes
   `meho.docs.search`) never matches its transcript name. Other calls of

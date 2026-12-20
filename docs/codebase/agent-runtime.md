@@ -706,8 +706,8 @@ carry the child's run id (see [Lineage](#lineage--the-cascade-tree-is-reconstruc
   cannot use (`error_type` is `UnknownToolError`), 500 an error. Pydantic AI wraps
   a tool's `ModelRetry` in `ToolRetryError`; the hook reads the tool's own
   exception from `__cause__`.
-- **Event class.** `legacy_request` while `AUDIT_WRAPPER_ROWS_RETIRED` is
-  off. With it on, a refusal is `policy_decision` and any other call is
+- **Event class.** `legacy_request` while request counting
+  (`REQUEST_USAGE_RETENTION_DAYS`) is off. With it on, a refusal is `policy_decision` and any other call is
   `operation_execution`. An agent run has no request usage event, so its
   routine calls keep their audit row after the cutover.
 - **Fail-closed.** The row commits before the result goes back to the

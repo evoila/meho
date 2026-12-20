@@ -7,7 +7,7 @@
   ``GET:/vcenter/vm``) links by the command path the CLI sends in the
   ``Meho-Command`` header. The test sends the header through the real
   request path, so the audit middleware stores it on the row.
-* With the switch ``AUDIT_SESSION_LINKS`` off the row does not get the path.
+* An old ``AUDIT_SESSION_LINKS=false`` no longer keeps the path off the row.
 * An upload can end between a command and its answer. The next upload
   still links the command: MEHO finds its call line in the part stored
   before.
@@ -79,7 +79,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("SESSION_STORE_ENDPOINT", "https://objects.example.com")
     monkeypatch.setenv("SESSION_STORE_BUCKET", "sessions")
     monkeypatch.setenv("SESSION_STORE_CREDENTIALS_VAULT_PATH", "secret/data/meho/session-store")
-    monkeypatch.setenv("AUDIT_SESSION_LINKS", "true")
     monkeypatch.setenv("MEHO_SQLITE_FOREIGN_KEYS", "1")
     get_settings.cache_clear()
     clear_jwks_cache()
@@ -198,7 +197,7 @@ async def test_another_command_does_not_link_the_row(client: TestClient) -> None
 
 
 @pytest.mark.asyncio
-async def test_with_the_switch_off_the_row_gets_no_command_path(
+async def test_the_old_switch_set_to_false_still_stores_the_command_path(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv("AUDIT_SESSION_LINKS", "false")
@@ -206,7 +205,7 @@ async def test_with_the_switch_off_the_row_gets_no_command_path(
     row = await _run_vm_list(client, uuid.uuid4())
 
     assert row.payload[SESSION_FROM_CLIENT_KEY] is True
-    assert CLI_COMMAND_KEY not in row.payload
+    assert row.payload[CLI_COMMAND_KEY] == "vmware vm list"
 
 
 @pytest.mark.asyncio

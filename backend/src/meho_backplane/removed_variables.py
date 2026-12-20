@@ -93,6 +93,13 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
         "an agent needs a matching grant on every install; nothing replaces this variable"
     ),
     "JSONFLUX_ANSWER_READY": "a large answer always has items, counts and one read-more line",
+    "AUDIT_WRAPPER_ROWS_RETIRED": (
+        "with REQUEST_USAGE_RETENTION_DAYS set, routine requests write only a request "
+        "counting record; without it, every request still writes its audit row"
+    ),
+    "AUDIT_SESSION_LINKS": "audit rows always link to their uploaded agent session",
+    "OPERATION_SEARCH_STORE_QUERY_TEXT": "KEEP_SEARCH_QUESTION_TEXT keeps the search words",
+    "DOCS_DEBUG_LOG_QUERY_TEXT": "KEEP_SEARCH_QUESTION_TEXT keeps the search words",
 }
 
 #: The names that stop the start when set to a true value, with what

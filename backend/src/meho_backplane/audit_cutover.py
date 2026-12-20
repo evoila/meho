@@ -8,7 +8,8 @@ call or resource read wrote one ``legacy_request`` row. Most of those rows
 are routine: a list, a search, a page view. They made the audit counters
 mean "requests", not "actions and decisions".
 
-With ``AUDIT_WRAPPER_ROWS_RETIRED=true`` the two wrapper writers
+When request counting is on (``REQUEST_USAGE_RETENTION_DAYS`` is set),
+the two wrapper writers
 (:class:`~meho_backplane.audit.AuditMiddleware` and the MCP handlers that
 call :func:`~meho_backplane.mcp.audit.write_mcp_audit_row`) ask
 :func:`wrapper_row_class` what to write. The rules, in order:
@@ -29,16 +30,18 @@ call :func:`~meho_backplane.mcp.audit.write_mcp_audit_row`) ask
    target, enable a connector, ...), or a failed one (5xx): write an
    ``operation_execution`` row.
 
-With the setting off (the default), every wrapper row is still written as
-``legacy_request``, exactly as before.
+With request counting off, every wrapper row is still written as
+``legacy_request``.
 
 Fail-closed gate
 ----------------
 
 Routine activity is recorded only as request usage events after the
 cutover, and those are written only when ``REQUEST_USAGE_RETENTION_DAYS``
-is set. :class:`~meho_backplane.settings.Settings` therefore refuses to
-start with the setting on and usage collection off. The code-side gates
+is set. So the cutover follows request counting: with no usage events,
+routine activity would leave no record at all, and the wrapper keeps
+writing its ``legacy_request`` rows. There is no switch of its own. The
+code-side gates
 (every writer declares its class, readers moved to usage events, routine
 route lists match the app) are pinned by ``tests/cross/test_audit_wrapper_cutover.py``.
 
@@ -77,7 +80,7 @@ edit, ...) leave those columns empty. After the cutover their row is the
 only one, so the same listener fills each empty lineage column from the
 request context. A value the writer set is kept. Outside a scope (a
 system job, an async run that finishes after the response) nothing is
-filled; with the setting off nothing is filled either.
+filled; with request counting off nothing is filled either.
 """
 
 from __future__ import annotations
@@ -200,13 +203,15 @@ _current_scope: ContextVar[_ClassifiedRecords | None] = ContextVar(
 
 
 def wrapper_rows_retired() -> bool:
-    """Return whether ``AUDIT_WRAPPER_ROWS_RETIRED`` is on.
+    """Return whether routine wrapper rows are retired: request counting is on.
 
-    Settings that cannot load count as "off", so the fallback is the old
-    behaviour (write every wrapper row), never a silent gap.
+    The usage event is the record of a routine request, so the rows go
+    only when usage events are written (``REQUEST_USAGE_RETENTION_DAYS``
+    set). Settings that cannot load count as "off", so the fallback is the
+    old behaviour (write every wrapper row), never a silent gap.
     """
     try:
-        return get_settings().audit_wrapper_rows_retired
+        return get_settings().request_usage_retention_days is not None
     except Exception:
         return False
 
@@ -373,7 +378,7 @@ def _mark_client_session(_target: AuditLog, _args: Any, kwargs: dict[str, Any]) 
         return
     marked = {**payload, SESSION_FROM_CLIENT_KEY: True}
     command = client_command_var.get()
-    if command is not None and get_settings().audit_session_links:
+    if command is not None:
         marked[CLI_COMMAND_KEY] = command
     kwargs["payload"] = marked
 
@@ -428,8 +433,8 @@ def wrapper_row_class(
     See the module docstring for the rules. ``operator_sub`` is the caller
     the wrapper row would name; only a committed classified row in that
     name counts as the record. A request that ran a dry-run branch
-    (:func:`note_preview`) counts as routine. With the cutover off this
-    is always ``legacy_request``. A route that committed the request's own
+    (:func:`note_preview`) counts as routine. With request counting off
+    this is always ``legacy_request``. A route that committed the request's own
     row (:func:`note_request_record`) gets no wrapper row in either mode.
     """
     scope = _current_scope.get()

@@ -609,7 +609,7 @@ longer count a `call_operation` that failed or was refused. The
 retrieval usage numbers do not change: they filter on
 `status_code = 200` only for the search tools.
 
-With `AUDIT_WRAPPER_ROWS_RETIRED=true` the cut-over rules in
+With request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) the cut-over rules in
 `audit_cutover.py` decide what is written:
 
 - `500`: no tool-call row. The dispatcher already wrote its operation
@@ -2606,7 +2606,7 @@ them for everyone.
   sessions apart. Other rows do not have the key.
 - The request usage event of every request of such a session has
   `tool_texts = short` (column added by migration `0158`). With
-  `AUDIT_WRAPPER_ROWS_RETIRED=true`, a read or `call_operation` writes no
+  request counting on, a read or `call_operation` writes no
   audit row, so this event is then the record of the choice. See
   [request-usage.md](request-usage.md).
 - Like the profile, the parameter is read on each request. A client

@@ -375,7 +375,7 @@ async def _audit_rows_for(path: str) -> list[AuditLog]:
 
 
 @pytest.mark.usefixtures("usage_on")
-async def test_rest_request_writes_one_bounded_event_and_keeps_audit_row() -> None:
+async def test_rest_request_writes_one_bounded_event_and_no_routine_audit_row() -> None:
     response = _probe_client().get("/api/v1/usage-probe/things/prod-db?q=secret-value")
     assert response.status_code == 200
 
@@ -393,8 +393,8 @@ async def test_rest_request_writes_one_bounded_event_and_keeps_audit_row() -> No
     assert "prod-db" not in stored
     assert "secret-value" not in stored
 
-    # Dual write: the wrapper audit row is still there.
-    assert len(await _audit_rows_for("/api/v1/usage-probe/things/prod-db")) == 1
+    # A routine read: the usage event is its record, so no wrapper audit row.
+    assert await _audit_rows_for("/api/v1/usage-probe/things/prod-db") == []
 
 
 @pytest.mark.usefixtures("usage_on")
@@ -452,7 +452,8 @@ async def test_usage_write_failure_never_blocks_the_request(
     monkeypatch.setattr(collector_module, "get_sessionmaker", _broken_sessionmaker)
     response = _probe_client().get("/api/v1/usage-probe/things/a")
     assert response.status_code == 200
-    assert len(await _audit_rows_for("/api/v1/usage-probe/things/a")) == 1
+    # A routine read writes no wrapper row while request counting is on.
+    assert await _audit_rows_for("/api/v1/usage-probe/things/a") == []
 
 
 # ---------------------------------------------------------------------------
@@ -514,7 +515,8 @@ async def test_mcp_tool_call_writes_one_event_labelled_with_the_tool(
             .scalars()
             .all()
         )
-    assert [row.path for row in rows] == ["/mcp/tools/call/meho_status"]
+    # A routine read: the usage event is its record, so no wrapper audit row.
+    assert rows == []
 
 
 async def test_mcp_unknown_tool_keeps_only_the_method_label(

@@ -62,8 +62,8 @@ Then it reads the install, and stops with exit code 2 when:
   - test mode is not on ("yolo_mode": "on" of /api/v1/health). The script
     runs only on a test install;
   - MEHO wrote no audit row for the script's own GET requests. MEHO
-    writes none while the setting AUDIT_WRAPPER_ROWS_RETIRED is on. The
-    script needs it off: some checks prove a refusal by the audit row of
+    writes none while the setting REQUEST_USAGE_RETENTION_DAYS is set. The
+    script needs it unset: some checks prove a refusal by the audit row of
     the refused request. No answer of MEHO shows this setting itself.
 It prints the install's address and version (GET /version).
 
@@ -166,7 +166,7 @@ Before a run, on the test install:
     operation of the run.
   - The targets of CPC_OP_DESTRUCTIVE and CPC_OP_DESTRUCTIVE_RUN are
     disposable systems, and each of the two calls has an object of its own.
-  - The setting AUDIT_WRAPPER_ROWS_RETIRED is off.
+  - The setting REQUEST_USAGE_RETENTION_DAYS is unset (request counting off).
 
 Environment (live run). Each CPC_OP_* value is "<connector_id> <op_id> [<target>]";
 without a target the call has no target. A CPC_PARAMS_<name> value (for
@@ -742,7 +742,7 @@ report() {
 }
 
 # The start of a text for a missing audit row of a refused request (HTTP 4xx).
-ROW_HINT="MEHO writes no such row while the setting AUDIT_WRAPPER_ROWS_RETIRED is on, and this script needs it off"
+ROW_HINT="MEHO writes no such row while the setting REQUEST_USAGE_RETENTION_DAYS is set, and this script needs it unset"
 
 # --- Calls a person makes in the web console ---------------------------------
 
@@ -1741,9 +1741,9 @@ learn_logins() {
     done
     # The audit rows could be read, and none of the script's own GET requests
     # has a row: MEHO writes no row for a GET while the setting
-    # AUDIT_WRAPPER_ROWS_RETIRED is on. No answer of MEHO shows the setting.
+    # REQUEST_USAGE_RETENTION_DAYS is set. No answer of MEHO shows the setting.
     if [[ "$read_code" == 200 && ${#LOGINS[@]} -eq 0 ]]; then
-        stop "refused: MEHO wrote no audit row for the script's own GET requests. MEHO writes none while the setting AUDIT_WRAPPER_ROWS_RETIRED is on. This script needs it off: some checks prove a refusal by the audit row of the refused request."
+        stop "refused: MEHO wrote no audit row for the script's own GET requests. MEHO writes none while the setting REQUEST_USAGE_RETENTION_DAYS is set. This script needs it unset: some checks prove a refusal by the audit row of the refused request."
     fi
     for name in ${unread[@]+"${unread[@]}"}; do
         note "the login of ${name#CPC_} could not be read; a request of a call of it that a stop cut off is not found"

@@ -805,3 +805,57 @@ def test_connector_auth_failed_hides_secret_ref_in_upstream_fault_and_before_tru
     assert _CANARY_PATH_A in (
         (person_res.extras.get("upstream_fault") or {}).get("faultstring") or ""
     )
+
+
+def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
+    """Python !r quoted paths and JSON-escaped slashes (\\/ or \\u002f) never leak to agents."""
+    import json
+
+    import httpx
+
+    from meho_backplane.operations._errors import result_connector_auth_failed
+
+    quoted_ref = "tenants/t1/db'\"canary-78"
+    exc_repr = ConnectorAuthError(
+        f"Microsoft login failed for {quoted_ref!r}",
+        status_code=401,
+        cause="session_establish_401",
+        target_name="m365-prod",
+        host="login.microsoftonline.com",
+        secret_ref=quoted_ref,
+        remediation=f"Check secret {quoted_ref!r} in Vault.",
+    )
+    res_repr = result_connector_auth_failed(
+        "microsoft.user.list", exc_repr, None, 5.0, hide_secret_ref=True
+    )
+    dump_repr = json.dumps(res_repr.model_dump(mode="json"))
+    assert "canary-78" not in dump_repr
+    assert repr(quoted_ref) not in dump_repr
+
+    # Raw JSON fault body using escaped slashes (\/ and \u002f) without a top-level "message" key
+    req = httpx.Request("POST", "https://vc.example.test/api/session")
+    escaped_slash = _CANARY_PATH_A.replace("/", r"\/")
+    unicode_slash = _CANARY_PATH_A.replace("/", r"\u002f")
+    fault_body = (
+        '{"_typeName": "InvalidLogin", '
+        f'"faultstring": "bad {escaped_slash}", "extra": "{unicode_slash}"}}'
+    )
+    resp = httpx.Response(401, request=req, text=fault_body)
+    http_err = httpx.HTTPStatusError("401 Unauthorized", request=req, response=resp)
+    exc_json = ConnectorAuthError(
+        "login rejected",
+        status_code=401,
+        cause="session_establish_401",
+        target_name="vc-prod",
+        host="vc.example.test",
+        secret_ref=_CANARY_PATH_A,
+    )
+    exc_json.__cause__ = http_err
+
+    res_json = result_connector_auth_failed(
+        "vmware.vm.list", exc_json, None, 6.0, hide_secret_ref=True
+    )
+    dump_json = json.dumps(res_json.model_dump(mode="json"))
+    assert _CANARY_PATH_A not in dump_json
+    assert escaped_slash not in dump_json
+    assert "canary-secret-ref-alpha" not in dump_json

@@ -37,9 +37,43 @@ _HTTP_403_ECHOED_HEADERS: tuple[str, ...] = (
 
 
 def _replace_literal(text: str, literal: str | None) -> str:
-    if literal:
-        return text.replace(literal, "the target's secret")
-    return text
+    """Replace *literal* and its Python/JSON escaped forms with ``"the target's secret"``."""
+    if not literal:
+        return text
+    import json
+
+    json_inner = json.dumps(literal)[1:-1]
+    repr_full = repr(literal)
+    repr_inner = repr_full[1:-1]
+    variants = sorted(
+        {
+            literal,
+            repr_full,
+            repr_inner,
+            json_inner,
+            json_inner.replace("/", r"\/"),
+            literal.replace("/", r"\/"),
+        },
+        key=len,
+        reverse=True,
+    )
+    out = text
+    for variant in variants:
+        if variant:
+            out = out.replace(variant, "the target's secret")
+    return out
+
+
+def _replace_in_json(obj: Any, literal: str) -> Any:
+    if isinstance(obj, str):
+        return _replace_literal(obj, literal)
+    if isinstance(obj, dict):
+        return {
+            _replace_literal(str(k), literal): _replace_in_json(v, literal) for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_replace_in_json(item, literal) for item in obj]
+    return obj
 
 
 def _http_upstream_message(
@@ -84,6 +118,13 @@ def _http_upstream_message(
             return _sanitize_free_text(
                 _replace_literal(message, redact_literal), cap=_UPSTREAM_MESSAGE_CAP
             )
+    if body is not None and redact_literal:
+        import json
+
+        cleaned_body = _replace_in_json(body, redact_literal)
+        return _sanitize_free_text(
+            json.dumps(cleaned_body, ensure_ascii=False), cap=_UPSTREAM_MESSAGE_CAP
+        )
     try:
         text = (response.text or "").strip()
     except httpx.StreamError:

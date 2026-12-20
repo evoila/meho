@@ -33,6 +33,7 @@ from meho_backplane.operations._errors.upstream_http import (
     _add_attached_upstream_fault,
     _add_upstream_fault,
     _http_upstream_message,
+    _replace_literal,
 )
 from meho_backplane.operations.uncertain_outcome import (
     LOGIN_ENDED_ADVICE,
@@ -614,9 +615,7 @@ def result_connector_auth_failed(
         secret_ref_to_hide = (
             secret_ref if (hide_secret_ref and isinstance(secret_ref, str) and secret_ref) else None
         )
-        raw_text = str(exc)
-        if secret_ref_to_hide is not None:
-            raw_text = raw_text.replace(secret_ref_to_hide, "the target's secret")
+        raw_text = _replace_literal(str(exc), secret_ref_to_hide)
         raw_message: str | None = _sanitize_free_text(raw_text)
         # The underlying transport error (chained via ``raise ... from``)
         # may carry a useful upstream body message; read it opportunistically.
@@ -659,9 +658,7 @@ def result_connector_auth_failed(
     if isinstance(exc, ConnectorAuthError) and exc.remediation:
         # The connector named a more specific fix than the stage default
         # (#3865, #3566).
-        remediation = exc.remediation
-        if secret_ref_to_hide is not None:
-            remediation = remediation.replace(secret_ref_to_hide, "the target's secret")
+        remediation = _replace_literal(exc.remediation, secret_ref_to_hide)
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
     elif missing_right:

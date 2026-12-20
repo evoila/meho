@@ -5560,6 +5560,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>The server log events <code>vault_login_failed</code>, <code>vault_request_failed</code>, <code>vault_capability_preflight_failed</code> and <code>targets_discover_connector_failed</code> hold no text of the error and no traceback. They keep the error class; the three Vault events also keep the store's HTTP status and request id. <code>vault_login_failed</code> no longer logs the login mount, and names why a login failed in a new field <code>store_reason</code> only when the reason is on MEHO's list of login reasons (for example <code>token is expired</code>). The field <code>store_text</code> is gone.</td>
+<td>A log search or an alert that reads <code>store_text</code>, <code>login_mount</code> or <code>error</code> from these events reads <code>error_class</code>, <code>store_status</code> and <code>store_reason</code> instead. To see the store's own text, find the request id in the log of Vault or OpenBao.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A session that may use only some connectors gets no <code>query_topology</code> answer: an MCP session whose profile has a connector list, and a hosted agent with a <code>connectors</code> list. The topology links the objects of every connector. A hosted agent with a <code>connectors</code> list no longer gets <code>query_topology</code> at all, and MEHO no longer reads <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code>.</td>
 <td>Remove <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code> from your settings if you set it. An agent or profile that needs the topology must have no connector list.</td>
 </tr>

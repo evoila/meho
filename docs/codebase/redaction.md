@@ -335,8 +335,7 @@ one list of secret shapes. These places use it:
   * `ssh poller.example.test snmpwalk -c <community> agent.example.test`: command row `after the host of ssh`;
   * `docker exec poller snmpwalk -v2c -c <community> agent.example.test`: command row `docker exec without --`;
   * `ssh poller.example.test 'cd /tmp; snmpwalk -c <community> agent.example.test'`: command row `a second command in the ssh string`;
-  * `ssh poller.example.test 'id;snmpwalk -c <community> agent.example.test'`: command row `after ; with no space in the ssh string` (also `&&`, `||`, `|` and `&`);
-  * `ssh poller.example.test` with `cd /tmp` and `snmpwalk -c <community> agent.example.test` on two lines of its string: command row `a second line in the ssh string`;
+  * `ssh poller.example.test 'id;snmpwalk -c <community> agent.example.test'`: command row `after ; with no space in the ssh string`;
   * `snmpwalk -v2c -c 2>/dev/null <community> agent.example.test`: command row `a redirect between -c and the community`;
   * `kubectl exec snmpwalk -- sh -c "id"`: command row `a pod with the name of a tool`;
   * `grep snmpwalk -c /var/log/messages`: command row `a search word`.

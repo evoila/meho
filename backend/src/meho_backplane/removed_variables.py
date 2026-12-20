@@ -93,6 +93,10 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
         "an agent needs a matching grant on every install; nothing replaces this variable"
     ),
     "JSONFLUX_ANSWER_READY": "a large answer always has items, counts and one read-more line",
+    "CONNECTOR_LIST_PRODUCT_ALIASES": (
+        "the product filter of meho_connector_list always matches other product names"
+    ),
+    "RESULT_QUERY_SMALL_FORM": "the MCP tool result_query always has its small form",
     "AUDIT_WRAPPER_ROWS_RETIRED": (
         "with REQUEST_USAGE_RETENTION_DAYS set, routine requests write only a request "
         "counting record; without it, every request still writes its audit row"

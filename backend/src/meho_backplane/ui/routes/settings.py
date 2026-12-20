@@ -250,7 +250,7 @@ def _summary_text(summary: dict[str, Any]) -> str:
 
 
 async def _history_rows(db_session: AsyncSession, operator: Operator) -> list[dict[str, Any]]:
-    rows = await list_history(db_session, operator, limit=_HISTORY_LIMIT)
+    rows = await list_history(db_session, operator, limit=_HISTORY_LIMIT, with_diff=False)
     return [{**row, "changed": _summary_text(row["summary"])} for row in rows]
 
 

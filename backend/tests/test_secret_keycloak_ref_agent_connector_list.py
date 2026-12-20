@@ -212,6 +212,13 @@ async def test_in_the_approved_run_no_answer_names_the_realm_or_the_target(
     first = await _send(connector_id, op_id, params)
     async with get_sessionmaker()() as session:
         rows = (await session.execute(select(ApprovalRequest))).scalars().all()
+    if op_id == "secret.handoff.export":
+        assert first.status == "denied", first
+        assert first.extras.get("reason_code") == "agent_handoff_refused"
+        assert rows == []
+        _names_nothing(await _everything(first))
+        assert keycloak.calls.call_count == 0
+        return
     assert first.status == "awaiting_approval", first
     assert len(rows) == 1
     async with get_sessionmaker()() as session:

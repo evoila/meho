@@ -374,6 +374,70 @@ async def test_other_connector_of_the_same_product_names_both_connectors() -> No
     assert _RUNS == []
 
 
+class _RangedHostConnector(_HostConnector):
+    """The host connector with a version range that leaves out version 1.0."""
+
+    supported_version_range = ">=2.0,<3.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preferred", ["hostos-ssh", "hostos-ssh-1.0"])
+async def test_preferred_connector_out_of_range_names_the_range(preferred: str) -> None:
+    clear_registry()
+    register_connector_v2(
+        product="hostos", version="1.0", impl_id="hostos-ssh", cls=_RangedHostConnector
+    )
+    register_connector_v2(
+        product="hostos", version="1.0", impl_id="hostos-agent", cls=_HostAgentConnector
+    )
+    await _register("hostos.about", _HostConnector.about)
+    target = _Target("hostos", preferred_impl_id=preferred)
+    target.version = "1.0"
+    result = await _call("hostos.about", target)
+    assert result.extras["error_code"] == TARGET_CONNECTOR_MISMATCH
+    assert result.error is not None
+    assert "version 1.0 is outside that connector's range >=2.0,<3.0" in result.error
+    assert "Set the target's version to one inside >=2.0,<3.0" in result.error
+    assert "Set the target's preferred_impl_id" not in result.error
+    assert _RUNS == []
+
+
+class _WideRangedHostConnector(_HostConnector):
+    """The host connector with a wider range that includes version 1.5."""
+
+    supported_version_range = ">=1.0,<3.0"
+
+
+class _NarrowHostAgentConnector(_HostAgentConnector):
+    """The agent connector with a narrower range that beats wider/unbounded connectors for 1.5."""
+
+    supported_version_range = ">=1.0,<2.0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "host_cls",
+    [_HostConnector, _WideRangedHostConnector],
+    ids=["no-range", "in-range-beaten-by-narrower"],
+)
+async def test_preferred_connector_without_range_or_in_range_keeps_usual_advice(
+    host_cls: type[_HostConnector],
+) -> None:
+    clear_registry()
+    register_connector_v2(product="hostos", version="1.0", impl_id="hostos-ssh", cls=host_cls)
+    register_connector_v2(
+        product="hostos", version="1.0", impl_id="hostos-agent", cls=_NarrowHostAgentConnector
+    )
+    await _register("hostos.about", _HostConnector.about)
+    target = _Target("hostos", preferred_impl_id="hostos-ssh")
+    target.version = "1.5"
+    result = await _call("hostos.about", target)
+    assert result.extras["error_code"] == TARGET_CONNECTOR_MISMATCH
+    assert result.error is not None
+    assert "outside that connector's range" not in result.error
+    assert _RUNS == []
+
+
 @pytest.mark.asyncio
 async def test_no_target_answer_does_not_change() -> None:
     await _register("hostos.about", _HostConnector.about)

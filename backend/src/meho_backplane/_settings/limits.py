@@ -13,9 +13,7 @@ from typing import Any, Final
 from pydantic import BaseModel, Field, field_validator
 
 from meho_backplane._settings._env import (
-    AGENT_FACING,
     env_kwargs,
-    parse_bool_env,
 )
 
 #: Floor for ``RESULT_COMPLETE_RESPONSE_WIRE_MAX_BYTES`` (#3641). A completed
@@ -142,15 +140,6 @@ class LimitSettings(BaseModel):
         the smallest payload that would trigger reduction. Operators tune it
         via ``JSONFLUX_SAMPLE_BYTE_BUDGET``. Read once per reduce through
         :func:`get_settings`'s cache.
-    result_query_small_form:
-        Off by default. When on, the MCP ``result_query`` tool gets its
-        small form (#4174): an error in ``query`` names the wrong place as a
-        path (``query.filter[0].field: ...``), a filter that matches no row
-        adds ``no_match`` with a few values each filter field really has,
-        and ``query.filter`` takes the ``contains`` operator (a text match
-        that ignores case). The REST route does not change. It stays off
-        until a benchmark run shows it helps. Env
-        ``RESULT_QUERY_SMALL_FORM``.
     composite_max_depth:
         Hard cap on the recursion depth a composite operation
         (``source_kind='composite'``) may reach via successive
@@ -316,7 +305,6 @@ class LimitSettings(BaseModel):
     result_complete_response_wire_max_bytes: int = Field(default=262144, gt=0)
     result_query_response_wire_max_bytes: int = Field(default=2097152, gt=0)
     jsonflux_sample_byte_budget: int = Field(default=4096, gt=0)
-    result_query_small_form: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     composite_max_depth: int = Field(default=8, gt=0)
     agent_invoke_max_depth: int = Field(default=4, gt=0)
 
@@ -431,9 +419,6 @@ def limit_env() -> dict[str, Any]:
         ),
         jsonflux_sample_byte_budget=int(
             os.environ.get("JSONFLUX_SAMPLE_BYTE_BUDGET", "4096"),
-        ),
-        result_query_small_form=parse_bool_env(
-            os.environ.get("RESULT_QUERY_SMALL_FORM", "false"),
         ),
         composite_max_depth=int(
             os.environ.get("COMPOSITE_MAX_DEPTH", "8"),

@@ -5074,7 +5074,8 @@
                         ">",
                         ">=",
                         "IN",
-                        "IS NULL"
+                        "IS NULL",
+                        "contains"
                       ],
                       "type": "string"
                     },
@@ -5172,6 +5173,17 @@
           "limit": {
             "minimum": 1,
             "type": "integer"
+          },
+          "no_match": {
+            "properties": {
+              "note": {
+                "type": "string"
+              },
+              "values": {
+                "type": "object"
+              }
+            },
+            "type": "object"
           },
           "offset": {
             "minimum": 0,

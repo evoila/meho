@@ -759,6 +759,13 @@ async def test_with_the_switch_off_the_probe_answers_as_release_0_49_0(
         # answers the kind's own "not reachable" answer.
         assert release["rest"]["body"]["reachable"] is True, key
         release = _not_reachable(product, case)
+    if key in _UNKNOWN_SINCE_RELEASE:
+        # Differs on purpose: the release stored ``[]`` ("none") for an
+        # answer in the wrong shape; this tree stores ``None`` ("unknown").
+        field_name = _UNKNOWN_SINCE_RELEASE[key][0]
+        assert release["rest"]["body"]["extras"][field_name] == [], key
+        assert observed["rest"]["body"]["extras"][field_name] is None, key
+        release["rest"]["body"]["extras"][field_name] = None
     assert observed["rest"]["status"] == release["rest"]["status"], key
     assert _without_allowed(observed["rest"]["body"]) == _without_allowed(
         release["rest"]["body"]
@@ -869,6 +876,18 @@ _FAILS_CLOSED_SINCE_RELEASE: dict[str, str] = {
     "prometheus/no-address": (
         "the stand-in answers 200 with an empty body, which is not a Prometheus "
         "success envelope; the release counted it as a working Prometheus"
+    ),
+}
+
+
+#: The cases where the release stored an empty list for an ``extras`` field
+#: whose answer had the wrong shape, and this tree stores ``None`` (unknown).
+#: Each case names the field and why:
+_UNKNOWN_SINCE_RELEASE: dict[str, tuple[str, str]] = {
+    "proxmox/no-address": (
+        "nodes",
+        "the stand-in answers 200 with an empty JSON object, which has no node "
+        "list; the release stored it as a cluster with no nodes",
     ),
 }
 

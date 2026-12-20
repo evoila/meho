@@ -528,8 +528,8 @@ class ProxmoxConnector(HttpConnector):
         elapses, returning the last-observed status with ``timed_out=True`` on
         expiry.
         """
-        node = validate_api_path(str(params["node"]))
-        upid = validate_api_path(str(params["upid"]))
+        node = _one_path_part(str(params["node"]), "node")
+        upid = _one_path_part(str(params["upid"]), "upid")
         wire_path = join_api_path(f"nodes/{node}/tasks/{upid}/status")
         wait = bool(params.get("wait", False))
         timeout = int(params.get("poll_timeout_seconds") or _DEFAULT_TASK_POLL_TIMEOUT)
@@ -537,7 +537,13 @@ class ProxmoxConnector(HttpConnector):
         async def _read_once() -> dict[str, Any]:
             payload = await self._get_json(target, wire_path, operator=operator)
             data = payload.get("data") if isinstance(payload, dict) else None
-            return data if isinstance(data, dict) else {}
+            # No task status means the state is unknown: fail rather than
+            # answer as if the task were still running or done.
+            if not isinstance(data, dict) or not isinstance(data.get("status"), str):
+                raise ProxmoxAnswerError(
+                    "proxmox task status answer has no status; the answer is not used"
+                )
+            return data
 
         if not wait:
             data = await _read_once()
@@ -701,19 +707,32 @@ class ProxmoxConnector(HttpConnector):
         await super().aclose()
 
 
-def _node_status_list(nodes_payload: Any) -> list[dict[str, Any]]:
-    """Return ``[{node, status}]`` from a ``GET /nodes`` payload.
+class ProxmoxAnswerError(ValueError):
+    """A Proxmox answer is not in the shape the read expects; it is not used."""
+
+
+def _one_path_part(value: str, name: str) -> str:
+    """Return *value* when it is one safe URL path part, else raise.
+
+    ``node`` and ``upid`` each fill one part of
+    ``nodes/{node}/tasks/{upid}/status``; a ``/`` in either would point the
+    read at another endpoint.
+    """
+    if "/" in value or value == ".":
+        raise ProxmoxPathError(f"proxmox {name} must be one path part with no '/'")
+    return validate_api_path(value)
+
+
+def _node_status_list(nodes_payload: Any) -> list[dict[str, Any]] | None:
+    """Return ``[{node, status}]`` from a ``GET /nodes`` payload, or ``None``.
 
     ``GET /api2/json/nodes`` returns ``{"data": [{"node": ..., "status":
-    "online"|"offline", ...}, ...]}``. Non-list / malformed payloads yield an
-    empty list rather than raising — the fingerprint stays best-effort on the
-    per-node detail while the version block is authoritative.
+    "online"|"offline", ...}, ...]}``. A payload in another shape gives
+    ``None`` (unknown), not ``[]``: an empty list would say the cluster has
+    no nodes. The fingerprint stays best-effort on the per-node detail while
+    the version block is authoritative.
     """
     data = nodes_payload.get("data") if isinstance(nodes_payload, dict) else None
-    if not isinstance(data, list):
-        return []
-    result: list[dict[str, Any]] = []
-    for entry in data:
-        if isinstance(entry, dict):
-            result.append({"node": entry.get("node"), "status": entry.get("status")})
-    return result
+    if not isinstance(data, list) or not all(isinstance(entry, dict) for entry in data):
+        return None
+    return [{"node": entry.get("node"), "status": entry.get("status")} for entry in data]

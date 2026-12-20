@@ -89,6 +89,7 @@ from meho_backplane.connectors.harbor._paths import (
     encode_segment,
     fill_path,
 )
+from meho_backplane.connectors.harbor.answer import checked_rows
 from meho_backplane.connectors.harbor.robot_scope import check_robot_in_project
 from meho_backplane.connectors.harbor.session import (
     HarborCredentialsLoader,
@@ -971,16 +972,19 @@ class HarborConnector(HttpConnector):
         Returns
         -------
         dict[str, Any]
-            ``{"quotas": [{id, ref, hard, used}, ...]}`` ordered per ``sort``;
-            ``quotas`` is ``[]`` when no project quotas exist and is
-            JSONFlux-reduced to a result handle by the dispatcher for large
-            fleets.
+            ``{"quotas": [{id, ref, hard, used}, ...], "complete": bool}``
+            ordered per ``sort``; ``quotas`` is ``[]`` when no project quotas
+            exist and is JSONFlux-reduced to a result handle by the dispatcher
+            for large fleets. ``complete`` is false when the page is full:
+            more quotas may be on the next page.
 
         Raises
         ------
         httpx.HTTPStatusError
             On any 4xx/5xx from Harbor. The dispatcher wraps it as a
             ``connector_error`` OperationResult.
+        HarborAnswerError
+            When the answer is not a list of objects.
         """
         query: dict[str, Any] = {
             "reference": "project",
@@ -989,7 +993,7 @@ class HarborConnector(HttpConnector):
             "page_size": int(params.get("page_size") or 50),
         }
         payload: Any = await self._get_json(target, _QUOTAS_PATH, operator=operator, params=query)
-        quotas = payload if isinstance(payload, list) else []
+        quotas = checked_rows(payload, "quota.list")
         return {
             "quotas": [
                 {
@@ -999,8 +1003,9 @@ class HarborConnector(HttpConnector):
                     "used": quota.get("used") or {},
                 }
                 for quota in quotas
-                if isinstance(quota, dict)
-            ]
+            ],
+            # A full page means more quotas may follow on the next page.
+            "complete": len(quotas) < query["page_size"],
         }
 
     async def invalidate_credentials(self, target: HarborTargetLike) -> None:

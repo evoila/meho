@@ -138,7 +138,12 @@ so their caches are not listed here.
 Not in the list, on purpose:
 
 - The HTTP client pool (`adapters/http.py`, `_clients`) holds no
-  credential. Auth headers are set per request.
+  credential. Auth headers are set per request. A target keeps one
+  client in use: when a change of its TLS trust or URL gives it a new
+  pool key, the client built under the old key is set aside. It closes
+  once it has been set aside for five minutes, no call holds it
+  (`_request_json` and `_post_json` hold it from the fetch to the end of
+  the answer, login headers included), and it has no request in flight.
 - Google Cloud (`gcloud`) reads the target's secret on every call before
   its token cache, so every caller is checked on every call already.
 - The SSH connection pool keeps one connection per caller and target.
@@ -160,7 +165,19 @@ again right before each connection attempt (also the attempt to the next
 address after a failed one), and again after the login. Only a login
 that is already inside the SSH connect when a newer connection is kept
 runs to its end; MEHO then closes it, and the pool keeps nothing from
-it. These use it:
+it. A command holds its connection while it runs (`_lease_connection`,
+used by `_run_command` and the sudo runners of `bind9`, `linux` and
+`rke2`), and a held connection is never idle. A connection no command
+holds and none used for more than five minutes is not used again. Each
+new login closes such connections of every caller, so the pool does not
+grow with callers who never come back. A connect lock lives only while a
+call holds it or waits for it. A new login goes into the pool only after the
+older connections of its target are closed, so no other call closes it
+before its command holds it. A drop of the target's logins
+(`invalidate_credentials`) closes a held connection only when its command
+ends. A connection that fails to close is logged by the error's class name
+only, and the others still close. A close that is stopped part way leaves
+the connections it did not reach for `aclose`. These use it:
 
 - **The nine connectors that subclass `SshConnector`**: `bind9`, `hyperv`,
   `linux`, `msad`, `pfsense`, `rke2`, `windows_dns`, `winsrv`, `wsfc`.

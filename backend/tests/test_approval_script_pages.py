@@ -225,7 +225,7 @@ async def test_a_script_over_the_limit_is_refused_with_plain_words_before_it_wai
     assert "invalid_params" in dumped["error"]
     text = repr(dumped["extras"])
     assert "The script is 1,048,577 bytes." in text
-    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for linux.script.run." in text
+    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for a script." in text
     assert "copy a large file to the host first" in text
     assert await _count_requests() == 0
 
@@ -240,7 +240,7 @@ async def test_an_ascii_script_over_the_limit_is_refused_with_plain_words_before
     assert "invalid_params" in dumped["error"]
     text = repr(dumped["extras"])
     assert "The script is 1,048,577 bytes." in text
-    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for linux.script.run." in text
+    assert "MEHO accepts at most 1,048,576 bytes (1 MiB) for a script." in text
     assert "at most this many characters" not in text
     assert await _count_requests() == 0
 

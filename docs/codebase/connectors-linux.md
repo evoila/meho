@@ -613,6 +613,11 @@ level depend on a parameter, so the old `use_sudo` parameter is gone:
   `blast_radius` block: the object is `{target, runs_as: "root"}`, no
   children, `irreversibility: "permanent"`. The script can change anything
   on the host, so the card names the whole host.
+- A call needs the `preview_hash` of a preview of the same call, as every
+  `destructive` call does. With the `PREVIEW_TYPED_WRITES` switch off or on,
+  that preview comes from the card only: `redacted_body` is `null`, so the
+  script text is never copied into it, and a caller whom the policy refuses
+  gets no preview.
 - A grant names one op id, so it can allow one and refuse the other.
 - `linux.script.run` refuses a set `use_sudo` (a request that waited from
   before the split) before it reads Vault or opens SSH. The message names
@@ -958,7 +963,8 @@ the approver reads it. `linux/script_preview.py` builds these preview fields:
 The hiding pass runs in a worker thread (`asyncio.to_thread`), so the backend
 keeps answering other requests while it works. In `preview_operation`
 with the `PREVIEW_TYPED_WRITES` switch on, the preview builder of a credential
-write runs only for a caller whom the policy does not refuse.
+write runs only for a caller whom the policy does not refuse. For the
+destructive `linux.script.run_as_root` this holds with the switch off too.
 
 Next to the script fields, `ops_write.py` (`_script_preview`, for both script ops) adds:
 

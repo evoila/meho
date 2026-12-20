@@ -216,7 +216,8 @@ def test_write_ops_declare_no_secret_value_param() -> None:
 def test_write_ops_schemas_closed_and_have_ssh_note() -> None:
     for op in WRITE_OPS:
         assert op.parameter_schema.get("additionalProperties") is False, op.op_id
-        assert "SSH" in op.llm_instructions["when_to_use"], op.op_id
+        guidance = op.llm_instructions.get("when_to_call") or op.llm_instructions["when_to_use"]
+        assert "SSH" in guidance, op.op_id
 
 
 # ---------------------------------------------------------------------------

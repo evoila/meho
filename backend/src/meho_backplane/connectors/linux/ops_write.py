@@ -1897,7 +1897,7 @@ def _person_only_keys_shown_to_agents() -> bool:
 
 
 def _check_script_size(params: dict[str, Any]) -> dict[str, Any] | None:
-    """Params check of ``linux.script.run``: refuse a script or arguments over the size limit.
+    """Params check of both script runs: refuse a script or arguments over the size limit.
 
     A script that is not valid UTF-8 (it holds a lone surrogate) is refused
     too, with a plain sentence, since it has no size in bytes and cannot run.
@@ -2304,6 +2304,12 @@ _SCRIPT_RUN_OP = LinuxOp(
         },
         "required": ["script"],
         "additionalProperties": False,
+        "examples": [
+            {
+                "script": "#!/bin/bash\nset -eu\ndf -h /\n",
+                "timeout_seconds": 60,
+            }
+        ],
     },
     response_schema={
         "type": "object",
@@ -2381,22 +2387,34 @@ _SCRIPT_RUN_AS_ROOT_OP = replace(
     handler_attr="script_run_as_root",
     summary="Upload and run an operator-declared script as root through sudo.",
     description=(
-        "Runs a script exactly like linux.script.run, but as root through sudo, "
-        "with the sudo password from the target's Vault secret. It takes the "
-        "same parameters. safety_level=destructive: a person approves each call, "
-        "and no standing grant or run approval covers it. The approval card "
-        "names the whole host as what the script can change. Returns {stdout, "
-        "stderr, exit_code, ...}; stdout is a line list that spills to a result "
-        "handle when large."
+        "Runs a script like linux.script.run, with the same parameters, but as "
+        "root through sudo; the sudo password comes from the target's Vault "
+        "secret. safety_level=destructive: a person approves each call, and no "
+        "standing grant or run approval covers it. Returns {stdout, stderr, "
+        "exit_code, ...}."
     ),
     safety_level="destructive",
     llm_instructions={
-        **(_SCRIPT_RUN_OP.llm_instructions or {}),
-        "when_to_use": (
+        **{
+            key: value
+            for key, value in (_SCRIPT_RUN_OP.llm_instructions or {}).items()
+            if key != "when_to_use"
+        },
+        "when_to_call": (
             "Call only when the script must run as root (a package install, a "
             "system file, a service unit). Otherwise call linux.script.run. A "
             "person approves each call. NEVER put bare secrets in arguments/env; "
             "pass credentials via secret_env. " + SSH_TRANSPORT_NOTE
+        ),
+        "preconditions": (
+            "The SSH login may run sudo, and the target's Vault secret holds its "
+            "password. First call preview_operation with the same params and pass "
+            "its preview_hash to call_operation; the approval card names the whole "
+            "host as what the script can change."
+        ),
+        "next_step": (
+            "Read exit_code and stderr. When stdout spilled to a result handle, "
+            "page it with result_query."
         ),
     },
 )

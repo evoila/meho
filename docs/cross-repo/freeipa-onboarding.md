@@ -344,8 +344,15 @@ jq -n \
     "env": {"IPA_SERVER": "ipa01.example.test", "IPA_DOMAIN": "example.test", "IPA_REALM": "EXAMPLE.TEST", "IPA_HOSTNAME": "web01.example.test"},
     "secret_env": {"IPA_OTP": $otp_ref}
   }' > join-params.json
-meho operation call linux-ssh-1.x linux.script.run_as_root --target web01 --params @join-params.json
+hash=$(meho operation preview linux-ssh-1.x linux.script.run_as_root \
+  --target web01 --params @join-params.json --json | jq -r .preview_hash)
+meho operation call linux-ssh-1.x linux.script.run_as_root --target web01 \
+  --params @join-params.json --preview-hash "$hash"
 ```
+
+`linux.script.run_as_root` is `destructive`, so MEHO runs it only with the
+`preview_hash` of a preview of the same call. The preview shows the script
+card and never the script's secrets.
 
 - `env` holds the IPA server, the domain, the realm, and the new machine's
   host name. The approval card shows these values, so the person who

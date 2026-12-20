@@ -28,7 +28,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import jsonschema
 import pytest
 
-import meho_backplane.connectors.linux  # noqa: F401 -- import for registry side-effects
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.permissions import resolve_verdict
 from meho_backplane.broadcast.events import classify_op

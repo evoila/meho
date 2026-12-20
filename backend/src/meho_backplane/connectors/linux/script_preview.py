@@ -176,7 +176,7 @@ def script_too_large_message(size: int) -> str:
     """The plain refusal text for a script of *size* bytes (more than the limit)."""
     return (
         f"The script is {size:,} bytes. MEHO accepts at most {SCRIPT_MAX_BYTES:,} bytes "
-        "(1 MiB) for linux.script.run. Keep the script shorter, for example copy a "
+        "(1 MiB) for a script. Keep the script shorter, for example copy a "
         "large file to the host first."
     )
 

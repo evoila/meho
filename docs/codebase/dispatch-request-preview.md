@@ -68,7 +68,10 @@ sees, so it stays off until a before-and-after measurement shows it helps.
   the tool texts. A typed or composite op previews when it is destructive,
   or when it needs approval, is not a credential-class op and is not
   `targets.register` at its built-in risk level. Every other one answers
-  `unavailable`.
+  `unavailable`. A destructive credential-class op with its own preview
+  builder previews from that builder only, as with the switch on:
+  `redacted_body` is `null`, and the builder runs only for a caller whom
+  the policy does not refuse. Example: `linux.script.run_as_root`.
 - **On:**
   - A typed or composite op that is not a read previews, also when it does
     not carry `requires_approval`. Example: `msad.ou.create` runs at once

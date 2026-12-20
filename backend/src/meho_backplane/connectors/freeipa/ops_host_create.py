@@ -45,7 +45,7 @@ _RESPONSE: dict[str, Any] = {
         "type": ["string", "null"],
         "description": (
             "Where the one-time password is: <path>#otp on Vault's secret mount. Pass it as it "
-            "is in secret_env of linux.script.run. null when the Vault write failed."
+            "is in secret_env of linux.script.run_as_root. null when the Vault write failed."
         ),
     },
     "vault_version": {
@@ -74,7 +74,8 @@ HOST_CREATE_OPS: tuple[FreeipaTypedOp, ...] = (
         description=(
             "Runs the IPA command host_add with random. FreeIPA makes a one-time password. "
             "MEHO writes it straight to Vault and returns only where it is, never the password. "
-            "A new machine then joins once with it, through linux.script.run with secret_env."
+            "A new machine then joins once with it, through linux.script.run_as_root with "
+            "secret_env."
         ),
         properties={
             "host": {
@@ -130,7 +131,7 @@ HOST_CREATE_OPS: tuple[FreeipaTypedOp, ...] = (
             ),
             "next_step": (
                 "To join the machine: make it a linux-ssh target, then call "
-                "linux.script.run_as_root "
+                "linux.script.run_as_root (preview it first and pass its preview_hash) "
                 "with the reviewed script backend/src/meho_backplane/connectors/freeipa/scripts/"
                 'join-client.sh, secret_env {"IPA_OTP": <otp_ref>}, env IPA_SERVER, '
                 "IPA_DOMAIN, IPA_REALM and IPA_HOSTNAME (the approver sees them), "

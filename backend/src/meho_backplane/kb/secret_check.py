@@ -272,17 +272,22 @@ def _quote_bare_placeholders(text: str) -> str:
         after_idx = idx + token_len
         while after_idx < length and text[after_idx] in " \t":
             after_idx += 1
-        preceded_by_sep = ws_start > 0 and text[ws_start - 1] in ":="
+        preceded_by_yaml_dash = (
+            ws_start > 0
+            and text[ws_start - 1] == "-"
+            and ws_start < idx
+            and (ws_start == 1 or text[ws_start - 2] in " \t\r\n")
+        )
+        preceded_by_sep = (ws_start > 0 and text[ws_start - 1] in ":=") or preceded_by_yaml_dash
         followed_by_end = after_idx == length or text[after_idx] in "\r\n,}]"
         # Do not quote when followed by a more-indented YAML plain-scalar continuation
-        # (e.g. ``value: <password>\n    realpass99``), so YAML keeps the full scalar
-        # and redacts the mixed value.
+        # (measured from the key/dash line) so YAML keeps and redacts the mixed scalar.
         has_multiline_continuation = False
         if preceded_by_sep and followed_by_end and after_idx < length and text[after_idx] in "\r\n":
             nl_pos = text.find("\n", after_idx)
             if nl_pos != -1:
-                line_start = text.rfind("\n", 0, idx) + 1
-                key_line = text[line_start:idx]
+                line_start = text.rfind("\n", 0, ws_start) + 1
+                key_line = text[line_start:ws_start]
                 base_indent = len(key_line) - len(key_line.lstrip(" \t"))
                 has_multiline_continuation = _next_nonblank_is_more_indented(
                     text, nl_pos + 1, base_indent
@@ -363,7 +368,10 @@ def _iter_indented_and_quoted_blocks(text: str) -> list[tuple[int, str]]:
                 i += 1
             while buf and not buf[-1].strip():
                 buf.pop()
-            blocks.append((start, textwrap.dedent("\n".join(buf))))
+            dedented = textwrap.dedent("\n".join(buf))
+            blocks.append((start, dedented))
+            for p_start, p_block in _iter_paragraph_blocks(dedented):
+                blocks.append((start + p_start - 1, p_block))
         else:
             i += 1
 
@@ -381,6 +389,8 @@ def _iter_indented_and_quoted_blocks(text: str) -> list[tuple[int, str]]:
             blocks.append((start, qtext))
             for f_start, f_block in _iter_fenced_blocks(qtext):
                 blocks.append((start + f_start - 1, f_block))
+            for p_start, p_block in _iter_paragraph_blocks(qtext):
+                blocks.append((start + p_start - 1, p_block))
         else:
             i += 1
     return blocks

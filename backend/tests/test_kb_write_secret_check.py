@@ -1550,14 +1550,21 @@ def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
     # Mixed placeholder + multiline YAML scalar continuations must be refused.
     assert find_secret("- name: DB_PASSWORD\n  value: <password>\n    realpass99\n") is not None
     assert find_secret("snmp:\n  community: <community>\n    realpass99\n") is not None
+    assert find_secret("snmp:\n  community:\n    <community>\n    realpass99\n") is not None
+    assert find_secret("passwords:\n  - <password>\n    realpass99\n") is not None
     assert find_secret("snmp:\n  community: <community>\n") is None
-    # Prose-adjacent SNMP credentials (even after colon-bearing prose) must be refused.
+    assert find_secret("snmp:\n  community:\n    <community>\n") is None
+    # Prose-adjacent SNMP credentials (even after colon-bearing prose or in blockquotes) refused.
     assert find_secret("Use this config.\nsnmp:\n  community: realpass99\n") is not None
     assert find_secret("Use this config.\nsnmp:\n  community: realpass99\nDone.\n") is not None
     prose_colon_snmp = (
         "Note: use this config.\nThese are the settings.\nsnmp:\n  community: realpass99\n"
     )
     assert find_secret(prose_colon_snmp) is not None
+    quoted_prose_snmp = (
+        "> Note: use this config.\n> These are the settings.\n> snmp:\n>   community: realpass99\n"
+    )
+    assert find_secret(quoted_prose_snmp) is not None
     # Long leading-space lines and repeated block placeholders must scan in O(n) linear time.
     started = time.monotonic()
     assert find_secret(" " * 32_000 + "x\npassword: <password>\n") is None

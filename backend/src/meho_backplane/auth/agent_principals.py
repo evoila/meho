@@ -263,6 +263,7 @@ class AgentPrincipalService:
             tenant_id=tenant_id,
             name=payload.name,
         )
+        structlog.contextvars.bind_contextvars(audit_secret_stored=True)
 
         # Phase 2: insert the DB row and the starting grants in one
         # transaction (rolls back the Keycloak client on any failure — see
@@ -279,7 +280,6 @@ class AgentPrincipalService:
         entry = await self._insert_row(
             row, internal_id=internal_id, name=payload.name, grant_scopes=grant_scopes
         )
-        structlog.contextvars.bind_contextvars(audit_secret_stored=True)
         self._log.info(
             "agent_principal_register",
             tenant_id=str(tenant_id),

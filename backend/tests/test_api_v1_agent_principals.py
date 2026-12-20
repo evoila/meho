@@ -1112,6 +1112,54 @@ async def test_a_failed_secret_write_is_audited_as_not_stored(
 
 
 @pytest.mark.asyncio
+async def test_a_stored_secret_whose_row_insert_fails_is_audited_as_stored(
+    client: TestClient,
+) -> None:
+    """The secret reached Vault, then the row insert failed: 409, and the audit row says stored.
+
+    The Keycloak client is rolled back, but the secret stays in Vault, so
+    the audit row must not say ``secret_stored`` false.
+    """
+    await _seed_tenants()
+    async with get_sessionmaker()() as session:
+        session.add(
+            AgentPrincipal(
+                tenant_id=_TENANT_A,
+                name="late-fail-bot",
+                keycloak_client_id="agent:late-fail-bot",
+                keycloak_internal_id="existing-internal-id",
+                owner_sub="op-admin",
+                revoked=False,
+                created_by_sub="op-admin",
+            )
+        )
+        await session.commit()
+    key = make_rsa_keypair("kid-late-fail")
+    factory = _mock_kc_ok()
+
+    with (
+        patch(
+            "meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settings",
+            factory,
+        ),
+        respx.mock as r,
+    ):
+        mock_discovery_and_jwks(r, public_jwks(key))
+        resp = client.post(
+            "/api/v1/agent-principals",
+            json={"name": "late-fail-bot", "starting_grants": {"set": "none"}},
+            headers={"Authorization": f"Bearer {_token(key)}"},
+        )
+
+    assert resp.status_code == 409, resp.text
+    assert "generated-secret" not in resp.text
+    factory.return_value.delete_client.assert_awaited_once()
+    rows = await _register_audit_rows()
+    assert [(row.status_code, row.payload.get("secret_stored")) for row in rows] == [(409, True)]
+    assert "generated-secret" not in str(rows[0].payload)
+
+
+@pytest.mark.asyncio
 async def test_a_token_gone_before_the_write_rolls_the_client_back(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:

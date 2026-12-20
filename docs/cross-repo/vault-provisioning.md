@@ -414,6 +414,8 @@ register answers `503 agent_secret_store_not_set` (REST and console;
 the same text over MCP) and makes nothing in Keycloak, because a login
 whose secret is stored nowhere could never sign in. Its audit row says
 `secret_stored: false`; a register that worked says `secret_stored: true`.
+It also says `true` when the secret reached Vault and a later step failed
+(for example the database insert), because the secret is then in Vault.
 
 #### Token renewal — the periodic-token fuse (#2328)
 

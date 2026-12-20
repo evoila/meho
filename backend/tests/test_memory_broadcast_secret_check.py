@@ -827,6 +827,17 @@ def test_embedded_json_scan_limit_fails_closed() -> None:
         )
     assert "canary12345678" not in str(exc_info.value)
 
+    # Embedded JSON whose string crosses the 4,096-char local decode window must still be refused
+    # in both body and metadata.
+    long_json_secret = json.dumps({"key": "password", "value": "canary9988" + "x" * 4_200})
+    for label, fields, meta in (
+        ("body", {"body": long_json_secret}, None),
+        ("metadata", {"body": "clean"}, {"note": long_json_secret}),
+    ):
+        with pytest.raises(FreeTextSecretDetectedError) as long_exc:
+            check_free_text_fields(surface_label="Memory note", fields=fields, metadata=meta)
+        assert "canary9988" not in str(long_exc.value), label
+
     # Ordinary prose with >64 empty JSON blocks, markdown checklists, bracketed logs,
     # or Helm template braces must NOT be falsely refused.
     check_free_text_fields(

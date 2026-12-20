@@ -162,11 +162,12 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
                 parsed, end_rel = decoder.raw_decode(window, 0)
                 end = pos + end_rel
             except json.JSONDecodeError as exc:
-                # Only retry against the full remainder when the error occurred
-                # at the window boundary (meaning a valid JSON snippet may exceed
-                # window_size). Decoding a local slice keeps JSONDecodeError's
-                # line/column computation O(1) instead of O(pos).
-                if pos + window_size < length and exc.pos >= len(window) - 1:
+                # Retry against the full remainder when truncation at the window edge
+                # could have cut a valid JSON token or string (Python reports
+                # "Unterminated string" at the opening quote, not at window end).
+                if pos + window_size < length and (
+                    exc.pos >= len(window) - 8 or exc.msg.startswith("Unterminated string")
+                ):
                     parsed, end = decoder.raw_decode(text, pos)
                 else:
                     failed_work_budget -= max(exc.pos, 1)
@@ -176,7 +177,12 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
                     idx = pos + 1
                     continue
         except json.JSONDecodeError as exc:
-            failed_work_budget -= max(exc.pos - pos, 1)
+            cost = (
+                max(length - pos, 1)
+                if exc.msg.startswith("Unterminated string")
+                else max(exc.pos - pos, 1)
+            )
+            failed_work_budget -= cost
             if failed_work_budget <= 0:
                 line = text.count("\n", 0, pos) + 1
                 return f"json_scan_limit on line {line}"

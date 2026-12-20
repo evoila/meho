@@ -388,32 +388,92 @@ def _extract_cookie(scope: Scope, cookie_name: str) -> str | None:
     return None
 
 
-def _extract_header(scope: Scope, header_name: str) -> str | None:
-    """Pull a request-header value (latin-1 decoded) out of the ASGI scope."""
+def _extract_headers(scope: Scope, header_name: str) -> list[str]:
+    """Return every value of a request header (latin-1 decoded), in order."""
     headers = scope.get("headers")
     if not isinstance(headers, list):
-        return None
+        return []
     needle = header_name.lower().encode("ascii")
-    for hdr_name, hdr_value in headers:
-        if not isinstance(hdr_name, (bytes, bytearray)):
-            continue
-        if hdr_name.lower() != needle:
-            continue
-        if isinstance(hdr_value, (bytes, bytearray)):
-            return bytes(hdr_value).decode("latin-1")
-    return None
+    return [
+        bytes(hdr_value).decode("latin-1")
+        for hdr_name, hdr_value in headers
+        if isinstance(hdr_name, (bytes, bytearray))
+        and hdr_name.lower() == needle
+        and isinstance(hdr_value, (bytes, bytearray))
+    ]
 
 
-def _extract_query_param(scope: Scope, name: str) -> str | None:
-    """Return the first value of query parameter *name*, or ``None``."""
+def _extract_header(scope: Scope, header_name: str) -> str | None:
+    """Return the first value of a request header (latin-1 decoded), or ``None``."""
+    values = _extract_headers(scope, header_name)
+    return values[0] if values else None
+
+
+def _parse_form(text: str) -> dict[str, list[str]]:
+    """Parse a form-urlencoded text; a bad byte becomes U+FFFD, it hides no field."""
+    return parse_qs(text, keep_blank_values=True, errors="replace")
+
+
+def _extract_query_params(scope: Scope, name: str) -> list[str]:
+    """Return every value of query parameter *name*, in order, blank ones too."""
     raw = scope.get("query_string")
     if not isinstance(raw, (bytes, bytearray)) or not raw:
-        return None
-    try:
-        values = parse_qs(bytes(raw).decode("utf-8"), keep_blank_values=False).get(name)
-    except UnicodeDecodeError:
-        return None
-    return values[0] if values else None
+        return []
+    return _parse_form(bytes(raw).decode("utf-8", errors="replace")).get(name, [])
+
+
+#: The first path parts under ``/ui/`` that console routes use. A test keeps
+#: this list equal to the routes.
+_CONSOLE_AREAS: Final[frozenset[str]] = frozenset(
+    {
+        "account",
+        "agents",
+        "approvals",
+        "audit",
+        "auth",
+        "automation",
+        "blocked-people",
+        "broadcast",
+        "checks",
+        "connectors",
+        "conventions",
+        "corpus",
+        "dashboard",
+        "event-sources",
+        "first-start",
+        "grants",
+        "kb",
+        "keycloak",
+        "memory",
+        "operations",
+        "pairing",
+        "policy",
+        "retrieval",
+        "run-approvals",
+        "runbooks",
+        "runners",
+        "runs",
+        "scheduler",
+        "secret-values",
+        "sensors",
+        "settings",
+        "tenant",
+        "topology",
+        "vault",
+    }
+)
+
+
+def _console_area(path: str) -> str:
+    """Return the console area of *path* for a log line, or ``other``.
+
+    A path can hold an id that opens something, so a log line names only
+    the first part under ``/ui/`` (``approvals`` for
+    ``/ui/approvals/<id>/touch``), and only when it is a known console
+    area, never the path itself.
+    """
+    first = path.removeprefix(_UI_PREFIX).split("/", 1)[0]
+    return first if first in _CONSOLE_AREAS else "other"
 
 
 def _forbidden_response(reason: str) -> tuple[int, list[tuple[bytes, bytes]], bytes]:
@@ -439,11 +499,26 @@ async def _send_forbidden(send: Send, reason: str) -> None:
     await send({"type": "http.response.body", "body": body, "more_body": False})
 
 
-async def _extract_form_token(receive: Receive) -> tuple[str | None, str | None, list[Message]]:
-    """Drain the request body, return ``(token, page_tenant, buffered_messages)``.
+#: The most form-urlencoded body bytes the middleware reads. The largest
+#: console form field is the runbook editor's ``steps`` (256 Ki characters of
+#: JSON); URL encoding can make it up to nine times longer.
+_FORM_READ_MAX_BYTES: Final[int] = 4 * 1024 * 1024
 
-    ``page_tenant`` is the hidden ``meho_tenant`` field: the tenant the
-    page with the form was made for (#5240).
+#: The most body messages the middleware reads, so tiny chunks cannot pile up.
+_FORM_READ_MAX_MESSAGES: Final[int] = 4096
+
+
+class _FormTooLargeError(Exception):
+    """A form-urlencoded body went over the bound the middleware reads."""
+
+
+async def _extract_form_token(
+    receive: Receive,
+) -> tuple[str | None, list[str], list[Message]]:
+    """Drain the request body, return ``(token, page_tenants, buffered_messages)``.
+
+    ``page_tenants`` are the values of the hidden ``meho_tenant`` field:
+    the tenant the page with the form was made for.
 
     ASGI body messages can only be received once; if the middleware
     consumes the body to read a form field, the downstream handler
@@ -453,18 +528,15 @@ async def _extract_form_token(receive: Receive) -> tuple[str | None, str | None,
     ``csrf_token`` form field, and returns both the parsed value and
     the buffer for replay.
 
-    The bound is intentionally tight (256 KiB total / 32 messages) --
-    state-changing form submissions in v0.2 are small (logout button,
-    eventual scope-promotion form). A request exceeding the bound is
-    treated as "no form token" and falls through to the header check;
-    the original body still flows through to the handler verbatim
-    because we capture every message even past the parse-bail point.
+    The bound is :data:`_FORM_READ_MAX_BYTES` and
+    :data:`_FORM_READ_MAX_MESSAGES`. A body over the bound raises :class:`_FormTooLargeError` and
+    reading stops there, so the request is refused unread: an unread
+    body could hide a ``meho_tenant`` field. A byte that is not UTF-8
+    becomes U+FFFD, so it cannot hide another field either.
     """
     buffered: list[Message] = []
     body_parts: list[bytes] = []
     body_total = 0
-    max_body = 256 * 1024
-    max_msgs = 32
     while True:
         message = await receive()
         buffered.append(message)
@@ -474,29 +546,13 @@ async def _extract_form_token(receive: Receive) -> tuple[str | None, str | None,
         if isinstance(body_chunk, (bytes, bytearray)):
             body_parts.append(bytes(body_chunk))
             body_total += len(body_chunk)
+        if body_total > _FORM_READ_MAX_BYTES or len(buffered) > _FORM_READ_MAX_MESSAGES:
+            raise _FormTooLargeError
         if not message.get("more_body"):
             break
-        if body_total > max_body or len(buffered) > max_msgs:
-            # Keep buffering until the client signals end -- otherwise
-            # downstream handler stalls. The token-parse step below
-            # bails on the oversize case by skipping the form parse.
-            continue
-    if body_total > max_body:
-        return None, None, buffered
-    body = b"".join(body_parts)
-    if not body:
-        return None, None, buffered
-    try:
-        parsed = parse_qs(body.decode("utf-8"), keep_blank_values=False)
-    except UnicodeDecodeError:
-        return None, None, buffered
+    parsed = _parse_form(b"".join(body_parts).decode("utf-8", errors="replace"))
     tokens = parsed.get(CSRF_FORM_FIELD)
-    page_tenants = parsed.get(PAGE_TENANT_FORM_FIELD)
-    return (
-        tokens[0] if tokens else None,
-        page_tenants[0] if page_tenants else None,
-        buffered,
-    )
+    return tokens[0] if tokens else None, parsed.get(PAGE_TENANT_FORM_FIELD, []), buffered
 
 
 def _replay_receive(buffered: list[Message]) -> Receive:
@@ -521,30 +577,34 @@ def _replay_receive(buffered: list[Message]) -> Receive:
 async def _resolve_presented_token(
     scope: Scope,
     receive: Receive,
-) -> tuple[str | None, str | None, Receive]:
-    """Return the presented CSRF token, the form's page tenant + a (possibly-replayed) ``receive``.
+) -> tuple[str | None, list[str], Receive]:
+    """Return the presented CSRF token, the form's page tenants + a (possibly-replayed) ``receive``.
 
     Tries the ``X-CSRF-Token`` request header first; falls back to the
-    ``csrf_token`` form field on a form-urlencoded request body. Form-
-    body parsing drains the ASGI receive stream, so the function
-    returns a replayed receive that yields the buffered messages back
-    to the downstream handler when the body fallback ran. When the
-    header is present the original ``receive`` is returned untouched.
-    The page tenant comes from the same form parse (``meho_tenant``),
-    so it is ``None`` when the header path ran.
+    ``csrf_token`` form field on a form-urlencoded request body. A
+    form-urlencoded body is read also when the header is there, so the
+    page tenant of the form (``meho_tenant``) is checked with the other
+    tenant markers. Form-body parsing drains the ASGI receive stream, so
+    the function then returns a replayed receive that yields the buffered
+    messages back to the downstream handler. Any other body is not read,
+    and the original ``receive`` is returned untouched. A form body over
+    the bound raises :class:`_FormTooLargeError`.
     """
     header_token = _extract_header(scope, CSRF_HEADER_NAME)
-    if header_token is not None:
-        return header_token, None, receive
     content_type = _extract_header(scope, "content-type") or ""
     if "application/x-www-form-urlencoded" not in content_type.lower():
-        return None, None, receive
-    form_token, page_tenant, buffered = await _extract_form_token(receive)
-    return form_token, page_tenant, _replay_receive(buffered)
+        return header_token, [], receive
+    form_token, page_tenants, buffered = await _extract_form_token(receive)
+    token = header_token if header_token is not None else form_token
+    return token, page_tenants, _replay_receive(buffered)
 
 
 #: ``Sec-Fetch-Site`` values that mean the request did not start on MEHO's own origin.
 _FOREIGN_FETCH_SITES: Final[frozenset[str]] = frozenset({"cross-site", "same-site"})
+
+#: ``Sec-Fetch-Site`` values that mean the request started on MEHO's own
+#: origin, or with no page at all (a typed address or a bookmark).
+_OWN_FETCH_SITES: Final[frozenset[str]] = frozenset({"same-origin", "none"})
 
 
 _DEFAULT_PORTS: Final[dict[str, int]] = {"http": 80, "https": 443}
@@ -578,9 +638,10 @@ def _origin_parts(origin: str) -> tuple[str, str, int | None] | None:
 def _from_another_origin(scope: Scope) -> bool:
     """Return whether the browser says the request comes from another origin.
 
-    ``Sec-Fetch-Site`` decides when it is there: ``cross-site`` and
-    ``same-site`` are refused. Without it, an ``Origin`` header that is
-    present and is not MEHO's own origin is refused. With
+    ``Sec-Fetch-Site`` decides when every value is known: any
+    ``cross-site`` or ``same-site`` is refused, and only ``same-origin``
+    or ``none`` in each header passes. Without it, or with an empty or
+    unknown value, every ``Origin`` header must be MEHO's own origin. With
     ``BACKPLANE_URL`` set, MEHO's own origin has the scheme, host and
     port of ``BACKPLANE_URL``. With it empty, the ``Origin`` must name
     the host and port of the request's ``Host`` header (a port that is
@@ -589,12 +650,16 @@ def _from_another_origin(scope: Scope) -> bool:
     scheme is not the browser's. A request with neither header (an old browser, a
     test client) is not refused here.
     """
-    fetch_site = _extract_header(scope, "sec-fetch-site")
-    if fetch_site is not None:
-        return fetch_site.strip().lower() in _FOREIGN_FETCH_SITES
-    origin = _extract_header(scope, "origin")
-    if origin is None:
+    fetch_sites = _fetch_sites(scope)
+    if fetch_sites & _FOREIGN_FETCH_SITES:
+        return True
+    if _fetch_site_decides(scope):
         return False
+    return any(_not_own_origin(scope, origin) for origin in _extract_headers(scope, "origin"))
+
+
+def _not_own_origin(scope: Scope, origin: str) -> bool:
+    """Return whether one ``Origin`` header value is not MEHO's own origin."""
     origin_host = _origin_netloc(origin)
     if origin_host is None:
         return True
@@ -610,13 +675,24 @@ def _from_another_origin(scope: Scope) -> bool:
     return request_host is None or request_host[1:] != (host, port)
 
 
+def _fetch_sites(scope: Scope) -> set[str]:
+    """Return every ``Sec-Fetch-Site`` value, stripped and lower-case."""
+    return {value.strip().lower() for value in _extract_headers(scope, "sec-fetch-site")}
+
+
+def _fetch_site_decides(scope: Scope) -> bool:
+    """Return whether ``Sec-Fetch-Site`` is there and every value of it is known."""
+    sites = _fetch_sites(scope)
+    return bool(sites) and sites <= _FOREIGN_FETCH_SITES | _OWN_FETCH_SITES
+
+
 def _origin_check_field(scope: Scope) -> dict[str, str]:
     """Return the log field that names what a refused ``Origin`` was compared with.
 
     A refusal by ``Sec-Fetch-Site`` gets no field. The text is fixed: it
     holds no header value and no setting value.
     """
-    if _extract_header(scope, "sec-fetch-site") is not None:
+    if _fetch_sites(scope) & _FOREIGN_FETCH_SITES or _fetch_site_decides(scope):
         return {}
     if get_settings().backplane_url:
         return {"origin_check": "the Origin does not match BACKPLANE_URL"}
@@ -625,7 +701,7 @@ def _origin_check_field(scope: Scope) -> dict[str, str]:
 
 def _page_tenant_changed(
     scope: Scope,
-    form_page_tenant: str | None,
+    form_page_tenants: list[str],
     *,
     plain_form: bool = False,
 ) -> bool:
@@ -637,7 +713,12 @@ def _page_tenant_changed(
     ``meho_tenant`` query parameter (an ``EventSource`` sends no header,
     and it reconnects with the same URL). After a switch in another
     browser tab, the session's tenant differs, and the request must not
-    run. A request without the marker passes (an API-style call, or a
+    run. Every marker the request carries must name the session's
+    tenant, so two markers that name different tenants are refused too.
+    A blank form field or query parameter is a marker that names no
+    tenant, so it is refused; a blank header is no marker (the run
+    console sends one on a page without a tenant). A request without
+    the marker passes (an API-style call, or a
     page from before this check existed). The switch form itself names
     its new tenant, so it is not checked. A *plain_form* (the token in
     the form body, no ``Meho-Tenant`` header) must name its page tenant:
@@ -650,14 +731,15 @@ def _page_tenant_changed(
     session_tenant = getattr(session_context, "tenant_id", None)
     if session_tenant is None:
         return False
-    page_tenant = (
-        _extract_header(scope, TENANT_HEADER)
-        or form_page_tenant
-        or _extract_query_param(scope, PAGE_TENANT_FORM_FIELD)
-    )
-    if not page_tenant:
+    markers = [
+        *(header for header in _extract_headers(scope, TENANT_HEADER) if header.strip()),
+        *form_page_tenants,
+        *_extract_query_params(scope, PAGE_TENANT_FORM_FIELD),
+    ]
+    if not markers:
         return plain_form
-    return page_tenant.strip().lower() != str(session_tenant).lower()
+    own = str(session_tenant).lower()
+    return any(marker.strip().lower() != own for marker in markers)
 
 
 async def _send_tenant_changed(send: Send) -> None:
@@ -742,8 +824,8 @@ class CSRFMiddleware:
         method = _select_method(scope)
         log = structlog.get_logger(__name__)
         if method in _SAFE_METHODS:
-            if _page_tenant_changed(scope, None):
-                log.info("ui_page_tenant_changed", path=path, method=method)
+            if _page_tenant_changed(scope, []):
+                log.info("ui_page_tenant_changed", area=_console_area(path), method=method)
                 await _send_tenant_changed(send)
                 return
             # Read-only methods cannot mutate state, so a CSRF token
@@ -757,7 +839,7 @@ class CSRFMiddleware:
         if _from_another_origin(scope):
             log.info(
                 "ui_csrf_rejected",
-                path=path,
+                area=_console_area(path),
                 method=method,
                 reason="other_origin",
                 **_origin_check_field(scope),
@@ -780,15 +862,31 @@ class CSRFMiddleware:
         # only call ``_resolve_presented_token`` when both halves of the
         # double-submit cookie are actually present.
         if not session_id:
-            log.info("ui_csrf_rejected", path=path, method=method, reason="no_session")
+            log.info(
+                "ui_csrf_rejected", area=_console_area(path), method=method, reason="no_session"
+            )
             await _send_forbidden(send, "no_session")
             return
         if not cookie_token:
-            log.info("ui_csrf_rejected", path=path, method=method, reason="missing_token")
+            log.info(
+                "ui_csrf_rejected",
+                area=_console_area(path),
+                method=method,
+                reason="missing_token",
+            )
             await _send_forbidden(send, "missing_token")
             return
 
-        presented_token, form_page_tenant, replay = await _resolve_presented_token(scope, receive)
+        try:
+            presented_token, form_page_tenants, replay = await _resolve_presented_token(
+                scope, receive
+            )
+        except _FormTooLargeError:
+            log.info(
+                "ui_csrf_rejected", area=_console_area(path), method=method, reason="form_too_large"
+            )
+            await _send_forbidden(send, "form_too_large")
+            return
 
         rejection = _validate_csrf(
             session_id=session_id,
@@ -798,15 +896,15 @@ class CSRFMiddleware:
         if rejection is not None:
             log.info(
                 "ui_csrf_rejected",
-                path=path,
+                area=_console_area(path),
                 method=method,
                 reason=rejection,
             )
             await _send_forbidden(send, rejection)
             return
 
-        if _page_tenant_changed(scope, form_page_tenant, plain_form=_is_plain_form(scope)):
-            log.info("ui_page_tenant_changed", path=path, method=method)
+        if _page_tenant_changed(scope, form_page_tenants, plain_form=_is_plain_form(scope)):
+            log.info("ui_page_tenant_changed", area=_console_area(path), method=method)
             await _send_tenant_changed(send)
             return
 

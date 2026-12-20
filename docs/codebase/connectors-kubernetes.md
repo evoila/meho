@@ -1442,7 +1442,11 @@ omit some knobs of the full base:
 - `k8s.event.list` keeps `field_selector` + `limit` but omits
   `continue_token` -- the handler's client-side recency-sort +
   truncation contract supersedes server-side paging; the omission is
-  documented in `K8S_EVENT_LIST_PAGINATION_HINT`.
+  documented in `K8S_EVENT_LIST_PAGINATION_HINT`. The answer carries
+  `complete`: it is `false` when `limit` left events out, or when the
+  API holds more than the 500 events the handler reads (it sent a
+  continue token). Then the newest events may be among the ones not
+  read, so narrow the read with a selector.
 - `k8s.service.list`, `k8s.ingress.list`, `k8s.configmap.list`,
   `k8s.secret.list` omit `field_selector` + `limit` + `continue_token` -- these resources
   are typically O(10) per namespace and the

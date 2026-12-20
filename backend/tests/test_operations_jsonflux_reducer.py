@@ -711,6 +711,7 @@ async def test_reduce_without_scalar_hint_keeps_scalar_siblings_by_default() -> 
         "description",
         "executionStatus",
         "resultStatus",
+        "counts",
     }
     assert "validationChecks" not in reduced
 
@@ -1596,7 +1597,9 @@ async def test_handle_fetch_more_malformed_pagination_hint_falls_back_to_unavail
         "a malformed hint must collapse to the unavailable branch -- "
         "raising would lose the user-visible read result"
     )
-    assert native.rationale, "unavailable branch must still carry a rationale"
+    # The answer-ready line in ``drill_in`` is the only text; the
+    # unavailable branch adds none.
+    assert native.rationale is None
 
 
 # ---------------------------------------------------------------------------
@@ -1732,16 +1735,9 @@ async def test_reduce_spills_full_rows_and_flips_drill_in_available() -> None:
     assert drill_in.example_call["tool"] == "result_query"
     assert drill_in.example_call["args"]["handle_id"] == str(handle.handle_id)
     assert drill_in.expires_at is not None
-    assert "result_query" in drill_in.rationale
-    # #3179: the available-branch rationale names the REST read-back route
-    # too, so a consumer that got the handle over REST (never touching MCP)
-    # learns how to page it without a discovery dance.
-    assert "POST /api/v1/operations/result-query" in drill_in.rationale
-    # #3366: the rationale advertises the bounded structured-query surface —
-    # the agent can return just the matching rows / per-group counts instead
-    # of paging the whole set — naming the structured args, not raw SQL.
-    assert "group_by" in drill_in.rationale
-    assert "query" in drill_in.rationale
+    # The answer-ready line: one short sentence that names the tool and the
+    # handle (the long texts stay for a credential-class op only).
+    assert f"call result_query with handle_id={handle.handle_id}" in drill_in.rationale
 
 
 async def test_recovery_unchanged_when_inline_sample_is_byte_bounded() -> None:
@@ -1858,9 +1854,7 @@ async def test_reduce_store_rejection_reports_result_store_unavailable() -> None
 
     assert handle is not None
     assert reduced["row_count"] == 60
-    assert handle.sample_rows is not None and len(handle.sample_rows) == 5, (
-        "the inline sample must still ship"
-    )
+    assert len(reduced["items"]) == 60, "the rows must still ship inline, as the items table"
     drill_in = handle.fetch_more.drill_in
     assert drill_in.available is False
     assert drill_in.reason == "result_store_unavailable"
@@ -1922,7 +1916,7 @@ async def test_reduce_advertises_the_real_byte_capped_store_prefix(
         assert 0 < stored.stored_rows < len(rows)
         assert [row["seq"] for row in stored.rows] == list(range(stored.stored_rows))
         assert (
-            f"Only the first {stored.stored_rows} of {len(rows)} rows were"
+            f"Only the first {stored.stored_rows} rows are stored"
             in handle.fetch_more.drill_in.rationale
         )
 

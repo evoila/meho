@@ -48,6 +48,7 @@ import posixpath
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from meho_backplane.connectors.base import ConnectorPathNotAllowedError
 from meho_backplane.operations.attribute_rules import Credential
 
 __all__ = [
@@ -63,6 +64,7 @@ __all__ = [
     "SSH_TRANSPORT_NOTE",
     "LinuxOp",
     "PathConfinementError",
+    "PathOutsideFoldersError",
     "confine_read_path",
     "ensure_path_under_root",
     "normalise_json_rows",
@@ -247,6 +249,23 @@ class PathConfinementError(ValueError):
     """
 
 
+class PathOutsideFoldersError(PathConfinementError, ConnectorPathNotAllowedError):
+    """A read path is outside every folder the operation may read.
+
+    The dispatcher answers ``error_code="path_not_allowed"`` with the
+    folders in ``allowed_folders``. The message names the folders and holds
+    no value of the call.
+    """
+
+    def __init__(self, allowed_folders: tuple[str, ...], *, named_files: bool = False) -> None:
+        tail = " and is not one of its named single files" if named_files else ""
+        super().__init__(
+            "the path is outside the folders this operation may read "
+            f"({', '.join(allowed_folders)}){tail}, so nothing was read",
+            allowed_folders=allowed_folders,
+        )
+
+
 def ensure_path_under_root(requested: str, allowed_root: str) -> str:
     """Return the canonical absolute path of *requested* under *allowed_root*, or raise.
 
@@ -322,10 +341,7 @@ def confine_read_path(requested: str, roots: tuple[str, ...] = LINUX_READ_ROOTS)
             raise PathConfinementError("requested path contains a control character; refusing")
         canonical = posixpath.normpath(requested)
         if canonical not in LINUX_READ_FILES:
-            raise PathConfinementError(
-                f"path {requested!r} is outside every allowed read root {list(roots)!r} "
-                "and is not one of the named single files"
-            )
+            raise PathOutsideFoldersError(roots, named_files=True)
         confined = canonical
     if _is_denied(confined):
         raise PathConfinementError(

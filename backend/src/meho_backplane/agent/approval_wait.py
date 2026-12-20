@@ -573,6 +573,7 @@ async def _resume_approved_or_already_resumed(
         refuse_resume_if_target_changed,
     )
     from meho_backplane.operations.op_class_of import request_op_class
+    from meho_backplane.operations.requester_role_now import refuse_resume_if_asker_role_dropped
     from meho_backplane.operations.shutdown_drain import is_draining, shutting_down_result
 
     # #5024: a stopping pod starts no new run. Refuse before the claim and
@@ -635,6 +636,18 @@ async def _resume_approved_or_already_resumed(
                 approval_request_id=approval_request_id,
             )
         return blocked_refusal.model_dump(mode="json")
+
+    # The login that asked must still have a role that may ask for a change:
+    # its role is read now from the sign-in realm, not taken from its token.
+    role_refusal = await refuse_resume_if_asker_role_dropped(operator, request)
+    if role_refusal is not None:
+        if role_refusal.status == "already_resumed":
+            return await _lost_claim_envelope(
+                operator=operator,
+                original_envelope=awaiting_envelope,
+                approval_request_id=approval_request_id,
+            )
+        return role_refusal.model_dump(mode="json")
 
     # The re-dispatch runs against the target the row saved by id, the same
     # check the operator surface runs, not the name the agent used when it

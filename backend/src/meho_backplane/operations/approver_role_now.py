@@ -47,7 +47,7 @@ from meho_backplane.auth.realm_users import (
 from meho_backplane.policy.approvals_part import ROLES
 from meho_backplane.settings import Settings, get_settings
 
-__all__ = ["RoleAtCall", "approver_role_now", "warn_if_role_is_not_read"]
+__all__ = ["RoleAtCall", "approver_role_now", "realm_role_of", "warn_if_role_is_not_read"]
 
 _log = structlog.get_logger(__name__)
 
@@ -155,10 +155,14 @@ def _all_name(values: frozenset[str], tenant_id: uuid.UUID) -> bool:
     return True
 
 
-async def _role_of(
+async def realm_role_of(
     kc: KeycloakAdminClient, settings: Settings, person: str, tenant_id: uuid.UUID
 ) -> _Answer:
-    """The person's role in *tenant_id*, as sign-in gives it."""
+    """The person's role in *tenant_id*, as sign-in gives it.
+
+    Also read for the login that asked, when its approved call runs
+    (:mod:`meho_backplane.operations.requester_role_now`).
+    """
     from meho_backplane.operations.approval_queue import approver_role_of
 
     try:
@@ -206,7 +210,7 @@ async def _read(settings: Settings, person: str, tenant_id: uuid.UUID) -> _Answe
     try:
         kc = KeycloakAdminClient.from_settings(settings)
         async with asyncio.timeout(_READ_TIMEOUT_S), kc:
-            return await _role_of(kc, settings, person, tenant_id)
+            return await realm_role_of(kc, settings, person, tenant_id)
     except TimeoutError:
         reason = "too_slow"
     except KeycloakForbiddenError:
@@ -245,14 +249,18 @@ def warn_if_role_is_not_read(settings: Settings) -> None:
     """At start: one warning line when no Keycloak admin client is set up.
 
     Then MEHO does not read the role of the person who approved a run
-    approval at the call: the role stored at the approve counts.
+    approval at the call: the role stored at the approve counts. Nor does
+    it read the role of the login that asked for an approved call when the
+    call runs: the role of its token counts.
     """
     if not _admin_client_set_up(settings):
         _log.warning(
             _NOT_READ,
             reason="no_admin_client",
-            detail="the role at the call of the person who approved a run approval is not "
-            "read, because no Keycloak admin client is set up; the stored role counts",
+            detail="the role at the call of the person who approved a run approval, and the "
+            "role at the run of the login that asked for an approved call, are not read, "
+            "because no Keycloak admin client is set up; the stored role and the role of "
+            "the token count",
         )
 
 

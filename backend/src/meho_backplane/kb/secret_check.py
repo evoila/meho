@@ -180,9 +180,9 @@ def _is_allowed_secret_field_value(
     if isinstance(value, Mapping):
         return all(
             _is_allowed_secret_field_value(
-                mv, key_name=key_name, field_path=f"{field_path}.{mk}", depth=depth + 1
+                mv, key_name=key_name, field_path=f"{field_path}.<key {i}>", depth=depth + 1
             )
-            for mk, mv in value.items()
+            for i, mv in enumerate(value.values())
         )
     return False
 

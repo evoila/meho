@@ -747,3 +747,84 @@ async def test_mixed_batch_upload_and_ingest_audit_both_clean_and_refused_when_r
     exec_slugs = {r.payload.get("slug") for r in executions}
     assert "good-ingest" in exec_slugs
     assert "mixed-clean-upload" in exec_slugs
+
+
+def test_deep_nested_secret_key_under_secret_field_never_leaks_in_error() -> None:
+    """Exceeding depth limit inside a secret-named mapping never exposes raw map keys."""
+    deep: Any = {"leaf": "<password>"}
+    for _ in range(18):
+        deep = {"child": deep}
+    with pytest.raises(KbSecretDetectedError) as exc_info:
+        check_entry_for_secrets(
+            slug="clean-slug",
+            body="Safe body.",
+            metadata={"password": {_GITHUB_TOKEN: deep}},
+        )
+    assert exc_info.value.secret_kind == "nesting_depth_exceeded"
+    assert _GITHUB_TOKEN not in str(exc_info.value)
+    assert _GITHUB_TOKEN not in exc_info.value.field
+
+
+@pytest.mark.parametrize("retired", [False, True], ids=["cutover-off", "cutover-on"])
+async def test_mixed_page_import_audits_clean_writes_and_sanitizes_secret_paths(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    retired: bool,
+) -> None:
+    """Mixed page import sanitizes secret paths in dry-run/real and audits clean writes."""
+    from meho_backplane.kb.page_import import KbImportPage, KbImportRequest, import_pages
+
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    get_settings.cache_clear()
+
+    clean_page = KbImportPage(
+        path="products/demo/clean-page.md",
+        content=(
+            "---\n"
+            "type: fact\n"
+            "applies_to: tenant\n"
+            "status: confirmed\n"
+            "title: Clean Guide\n"
+            "---\n\n"
+            "No secrets here.\n"
+        ),
+    )
+    secret_page = KbImportPage(
+        path=f"products/demo/bad-{_GITHUB_TOKEN}.md",
+        content=(
+            "---\n"
+            "type: fact\n"
+            "applies_to: tenant\n"
+            "status: confirmed\n"
+            "title: Bad Guide\n"
+            "---\n\n"
+            f"Leaked: {_LABELLED_PASSWORD}\n"
+        ),
+    )
+
+    dry_res = await import_pages(
+        KbImportRequest(pages=[clean_page, secret_page], dry_run=True),
+        tenant_id=_TENANT_A,
+        actor_sub="import-admin",
+    )
+    assert dry_res.created_count == 1
+    assert dry_res.skipped_count == 1
+    assert all(_GITHUB_TOKEN not in p.path for p in dry_res.pages)
+
+    real_res = await import_pages(
+        KbImportRequest(pages=[clean_page, secret_page], dry_run=False),
+        tenant_id=_TENANT_A,
+        actor_sub="import-admin",
+    )
+    assert real_res.created_count == 1
+    assert real_res.skipped_count == 1
+    assert all(_GITHUB_TOKEN not in p.path for p in real_res.pages)
+
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:kb"]
+    executions = [r for r in rows if r.event_class == AuditEventClass.OPERATION_EXECUTION]
+    assert len(refusals) == 1
+    assert _GITHUB_TOKEN not in str(refusals[0].payload)
+    assert any(r.payload.get("op_id") == "kb.import" for r in executions)

@@ -72,8 +72,10 @@ from meho_backplane.kb.schemas import (
 from meho_backplane.kb.secret_check import (
     KbSecretDetectedError,
     audit_kb_secret_refusal,
+    audit_kb_write_execution,
     check_entry_for_secrets,
     find_secret,
+    safe_kb_refusal_label,
 )
 from meho_backplane.kb.shared import check_may_share, refuse_shared_slug, shared_owner_tenants
 from meho_backplane.lesson_header import (
@@ -216,9 +218,10 @@ async def import_pages(
                     surface="import",
                     method="POST",
                 )
+            safe_path = safe_kb_refusal_label(item.path)
             results.append(
                 _skipped(
-                    item.path,
+                    safe_path,
                     None,
                     f"the page holds what looks like a secret ({exc.location}); remove it",
                 )
@@ -362,6 +365,15 @@ async def _import_one(
                 slug=page.slug,
                 body=page.body,
                 metadata_for=lambda existing: _stored_metadata(page, existing, actor_sub, now),
+            )
+            await audit_kb_write_execution(
+                tenant_id=tenant_id,
+                actor_sub=actor_sub,
+                op_id="kb.import",
+                slug=page.slug,
+                surface="import",
+                created=action == "create",
+                method="POST",
             )
     except KbSharedSlugError as exc:
         return _skipped(page.path, page.slug, str(exc))

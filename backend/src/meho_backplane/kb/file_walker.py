@@ -103,6 +103,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import os
+import re
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -114,6 +115,12 @@ import yaml
 from frontmatter.default_handlers import JSONHandler, YAMLHandler
 
 from meho_backplane.kb.schemas import validate_slug
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    check_entry_for_secrets,
+    find_secret,
+    safe_kb_refusal_label,
+)
 from meho_backplane.lesson_header import normalise_lesson_header
 
 __all__ = [
@@ -293,6 +300,8 @@ class KbFileParseError(ValueError):
 def walk_kb_directory(
     root: Path,
     errors: list[str] | None = None,
+    *,
+    secret_refusals: list[tuple[str, KbSecretDetectedError]] | None = None,
 ) -> Iterator[KbFileRecord]:
     """Yield one :class:`KbFileRecord` per ingestible Markdown file under *root*.
 
@@ -363,6 +372,13 @@ def walk_kb_directory(
             continue
         try:
             yield _build_record(path, rel)
+        except KbSecretDetectedError as exc:
+            if secret_refusals is not None:
+                secret_refusals.append((rel, exc))
+            if errors is None:
+                raise
+            safe_rel = safe_kb_refusal_label(rel, force_redact=exc.field == "slug")
+            errors.append(f"{safe_rel}: {exc}")
         except (UnicodeDecodeError, KbFileParseError, ValueError, OSError) as exc:
             # ValueError covers InvalidKbSlugError (subclass).
             # OSError covers PermissionError + other read-time
@@ -374,7 +390,7 @@ def walk_kb_directory(
             # and continue.
             if errors is None:
                 raise
-            errors.append(f"{rel}: {exc}")
+            errors.append(f"{safe_kb_refusal_label(rel)}: {safe_kb_refusal_label(str(exc))}")
 
 
 def _list_markdown_files(root: Path) -> list[tuple[str, Path]]:
@@ -499,6 +515,15 @@ def _build_record(path: Path, rel: str) -> KbFileRecord:
     and a non-empty string) wins over the filename stem. Either way
     the resulting value is validated against the slug regex.
     """
+    path_hit = find_secret(rel) or find_secret(
+        re.sub(
+            r"(?<=[A-Za-z0-9])_(?=(?:gh[pousr]_|glpat-|AKIA|ASIA|sk-|xox[baprs]-|hvs\.))",
+            " ",
+            rel,
+        )
+    )
+    if path_hit is not None:
+        raise KbSecretDetectedError(field="slug", location=path_hit)
     try:
         raw = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
@@ -517,6 +542,10 @@ def _build_record(path: Path, rel: str) -> KbFileRecord:
         # from the relative path. Same subclass, so callers can still
         # catch PermissionError and friends.
         raise type(exc)(f"could not read {rel}: {exc.strerror or type(exc).__name__}") from exc
+
+    # Check raw file contents for secrets before front-matter YAML/JSON
+    # parsing or slug validation so malformed headers can never echo secrets.
+    check_entry_for_secrets(slug="", body=raw, metadata=None)
 
     header, body = parse_front_matter(raw, rel)
     # A wrong header value raises LessonHeaderError (a ValueError), so the

@@ -178,7 +178,19 @@ async def ingest_directory(
 
     # Pre-walk the whole tree before any write so slug conflicts
     # are known up front (the walker yields in sorted order).
-    records = list(walk_kb_directory(resolved, errors=errors))
+    secret_refusals: list[tuple[str, KbSecretDetectedError]] = []
+    records = list(walk_kb_directory(resolved, errors=errors, secret_refusals=secret_refusals))
+    if not dry_run:
+        for rel_path, refusal_exc in secret_refusals:
+            await audit_kb_secret_refusal(
+                tenant_id=tenant_id,
+                actor_sub=actor_sub,
+                op_id="kb.ingest",
+                slug=Path(rel_path).stem,
+                error=refusal_exc,
+                surface="ingest",
+                method="POST" if actor_sub else "INTERNAL",
+            )
     conflicts = _find_slug_conflicts(records)
     conflicted_slugs = {conflict.slug for conflict in conflicts}
     conflict_count = sum(len(conflict.relative_paths) for conflict in conflicts)

@@ -993,15 +993,6 @@ def build_kb_router() -> APIRouter:
                     actor_sub=actor_sub,
                 )
                 structlog.contextvars.bind_contextvars(audit_created=created)
-                await audit_kb_write_execution(
-                    tenant_id=tenant_id,  # type: ignore[arg-type]
-                    actor_sub=actor_sub,
-                    op_id="kb.ui_upload",
-                    slug=effective_slug,
-                    surface="console_upload",
-                    created=created,
-                    method="POST",
-                )
             except KbSecretDetectedError as exc:
                 safe_slug = safe_kb_refusal_label(effective_slug, force_redact=exc.field == "slug")
                 safe_filename = safe_kb_refusal_label(filename)
@@ -1066,6 +1057,17 @@ def build_kb_router() -> APIRouter:
                 )
                 continue
 
+            # Commit synchronous execution audit outside the per-file catch so
+            # an audit failure aborts the upload instead of falsely continuing.
+            await audit_kb_write_execution(
+                tenant_id=tenant_id,  # type: ignore[arg-type]
+                actor_sub=actor_sub,
+                op_id="kb.ui_upload",
+                slug=effective_slug,
+                surface="console_upload",
+                created=created,
+                method="POST",
+            )
             rows.append(
                 {
                     "filename": filename,

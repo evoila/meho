@@ -1048,3 +1048,105 @@ async def test_upload_secret_filename_refused_before_similarity_and_sanitized_on
         assert resp_txt.status_code == 200
         assert _GITHUB_TOKEN not in resp_txt.text
         assert "[REDACTED:secret_detected]" in resp_txt.text
+
+
+async def test_directory_ingest_checks_secrets_before_yaml_parse_and_slug_validation(
+    kb_db: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Secret-bearing filenames and malformed YAML with secrets never leak into errors."""
+    ingest_root = tmp_path / "ingest-early-secrets"
+    tenant_dir = ingest_root / str(_TENANT_A)
+    tenant_dir.mkdir(parents=True)
+    monkeypatch.setenv("KB_INGEST_ROOT", str(ingest_root))
+    get_settings.cache_clear()
+
+    bad_yaml_secret = "synthetic_yaml_pw_7766554433"
+    (tenant_dir / f"BAD_{_GITHUB_TOKEN}.md").write_text("# Clean body\n", encoding="utf-8")
+    (tenant_dir / "broken-yaml.md").write_text(
+        f"---\ntitle: [unclosed\npassword: {bad_yaml_secret}\n---\nBody.\n",
+        encoding="utf-8",
+    )
+
+    svc = KbService()
+    dry = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=True, actor_sub="admin-1")
+    assert dry.error_count == 2
+    assert _GITHUB_TOKEN not in " ".join(dry.errors)
+    assert bad_yaml_secret not in " ".join(dry.errors)
+
+    real = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=False, actor_sub="admin-1")
+    assert real.error_count == 2
+    assert _GITHUB_TOKEN not in " ".join(real.errors)
+    assert bad_yaml_secret not in " ".join(real.errors)
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:kb"]
+    assert len(refusals) >= 2
+    for row in refusals:
+        assert _GITHUB_TOKEN not in str(row.payload)
+        assert bad_yaml_secret not in str(row.payload)
+
+
+async def test_upload_audit_failure_aborts_single_and_bulk_uploads(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When execution audit fails after a console upload write, the upload aborts loudly."""
+    allow_ui_operator_role(monkeypatch)
+    op = _make_operator(tenant_id=_TENANT_A, sub="upload-audit-fail-admin")
+    async with get_sessionmaker()() as db_sess:
+        session_obj = await create_session(
+            db_sess,
+            operator_sub=op.sub,
+            tenant_id=op.tenant_id,
+            access_token="access-token-plaintext",
+            refresh_token="refresh-token-plaintext",
+            lifetime=timedelta(hours=1),
+        )
+        await db_sess.commit()
+    session_id_str = str(session_obj.id)
+    csrf = mint_csrf_token(session_id_str)
+    app = _build_ui_app()
+
+    async def _boom(*_args: Any, **_kwargs: Any) -> None:
+        raise RuntimeError("audit-db-down")
+
+    monkeypatch.setattr("meho_backplane.ui.routes.kb.routes.audit_kb_write_execution", _boom)
+
+    with (
+        patch(
+            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        patch(
+            "meho_backplane.ui.auth.refresh.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        TestClient(app, raise_server_exceptions=False) as client,
+    ):
+        cookies = {SESSION_COOKIE_NAME: session_id_str, CSRF_COOKIE_NAME: csrf}
+        headers = {CSRF_HEADER_NAME: csrf}
+        resp_single = client.post(
+            "/ui/kb/upload",
+            files={"file": ("single-guide.md", b"Clean single body.", "text/markdown")},
+            data={"slug": "single-guide", "csrf_token": csrf},
+            cookies=cookies,
+            headers=headers,
+        )
+        assert resp_single.status_code == 500
+
+        resp_bulk = client.post(
+            "/ui/kb/upload/bulk",
+            files=[
+                ("file", ("first-bulk.md", b"First clean body.", "text/markdown")),
+                ("file", ("second-bulk.md", b"Second clean body.", "text/markdown")),
+            ],
+            data={"csrf_token": csrf},
+            cookies=cookies,
+            headers=headers,
+        )
+        assert resp_bulk.status_code == 500
+    # Bulk upload aborted on the first file's failed audit; the second file must not be written.
+    docs = await _kb_docs(_TENANT_A)
+    slugs = {d.source_id for d in docs}
+    assert "second-bulk" not in slugs

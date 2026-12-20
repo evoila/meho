@@ -187,8 +187,9 @@ def _render_template_many(
             containers = extract_values(item, list_prefix)
             expanded_fb: list[str] = []
             for container in containers:
-                elems = container if isinstance(container, list) else [container]
-                for elem in elems:
+                if not isinstance(container, list):
+                    continue
+                for elem in container:
                     if not isinstance(elem, Mapping):
                         continue
                     primary = _as_scalar_text(extract_path(elem, sub_path))

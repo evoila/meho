@@ -243,15 +243,14 @@ async def read_subnet(
             http_status=502,
             upstream_message=None,
         )
-    if "code" in body:
-        code_val = as_int(body["code"])
-        if code_val is None or not 200 <= code_val < 300:
-            raise PhpipamApiError(
-                f"phpIPAM returned non-2xx envelope code {body['code']!r} for GET {_SUBNET_PATH}",
-                http_status=code_val if code_val is not None and 400 <= code_val < 600 else 502,
-                upstream_message=None,
-            )
-    if "success" in body and not is_strict_true(body["success"]):
+    code_val = as_int(body.get("code"))
+    if code_val is None or not 200 <= code_val < 300:
+        raise PhpipamApiError(
+            f"phpIPAM returned non-2xx envelope code {body.get('code')!r} for GET {_SUBNET_PATH}",
+            http_status=code_val if code_val is not None and 400 <= code_val < 600 else 502,
+            upstream_message=None,
+        )
+    if not is_strict_true(body.get("success")):
         raise PhpipamApiError(
             f"phpIPAM returned non-success envelope for GET {_SUBNET_PATH}",
             http_status=502,

@@ -400,7 +400,8 @@ class PhpipamConnector(HttpConnector):
                     if (
                         isinstance(err_body, dict)
                         and as_int(err_body.get("code")) == 404
-                        and ("success" not in err_body or is_strict_false(err_body.get("success")))
+                        and "success" in err_body
+                        and is_strict_false(err_body.get("success"))
                         and ("data" not in err_body or err_body["data"] in (None, [], {}))
                         and isinstance(err_body.get("message"), str)
                         and err_body["message"].strip().lower() in not_found_messages

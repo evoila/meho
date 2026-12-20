@@ -221,7 +221,7 @@ async def persist_finding(
     finding: ChecksFinding,
     *,
     run_id: uuid.UUID,
-) -> None:
+) -> ChecksFinding:
     """Write the finding back to tenant memory as the noise-suppression policy.
 
     Idempotent on ``(scope, slug)`` -- ``MemoryService.remember`` upserts, so a
@@ -255,6 +255,7 @@ async def persist_finding(
             slug=slug,
             metadata=metadata,
         )
+        return finding
     except FreeTextSecretDetectedError as exc:
         await audit_free_text_secret_refusal(
             tenant_id=operator.tenant_id,
@@ -266,13 +267,17 @@ async def persist_finding(
             identifier=slug,
             method="INTERNAL",
         )
-        scrubbed_body = render_finding_body(_scrub_finding_secrets(finding))
+        scrubbed_finding = _scrub_finding_secrets(finding)
+        scrubbed_body = render_finding_body(scrubbed_finding)
         if _has_free_text_secret(scrubbed_body):
-            scrubbed_body = (
-                f"verdict: {finding.verdict}\n"
-                f"re_escalate: {str(finding.re_escalate).lower()}\n\n"
-                "## Summary\n\n[REDACTED:secret_detected]"
+            scrubbed_finding = finding.model_copy(
+                update={
+                    "summary": "[REDACTED:secret_detected]",
+                    "evidence": [],
+                    "recommended_action": None,
+                }
             )
+            scrubbed_body = render_finding_body(scrubbed_finding)
         await memory.remember(
             operator,
             MemoryScope.TENANT,
@@ -280,6 +285,7 @@ async def persist_finding(
             slug=slug,
             metadata=metadata,
         )
+        return scrubbed_finding
 
 
 def render_finding_body(finding: ChecksFinding) -> str:
@@ -574,7 +580,7 @@ async def _record_finding_for_event(payload: dict[str, object]) -> bool:
     if await _same_or_newer_finding_stored(memory, operator, loaded.group_key, loaded):
         _log().info("checks_event_finding_already_recorded", run_id=str(run_id))
         return False
-    await persist_finding(memory, operator, loaded.group_key, finding, run_id=run_id)
+    finding = await persist_finding(memory, operator, loaded.group_key, finding, run_id=run_id)
     _log().info(
         "checks_event_finding_recorded",
         run_id=str(run_id),

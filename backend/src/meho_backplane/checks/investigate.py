@@ -1479,7 +1479,7 @@ async def _record_finding(
     swallows every failure, so the send cannot affect the write-back either
     way (#2721).
     """
-    await persist_finding(memory, operator, group_key, finding, run_id=run_id)
+    finding = await persist_finding(memory, operator, group_key, finding, run_id=run_id)
     _log().info(
         "checks_investigation_recorded",
         run_id=str(run_id),

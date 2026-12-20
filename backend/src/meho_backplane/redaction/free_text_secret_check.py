@@ -48,7 +48,7 @@ _QUOTED_KEY_NUM_RE: Final[re.Pattern[str]] = re.compile(
 )
 _LABELLED_SECRET_RE: Final[re.Pattern[str]] = re.compile(
     r"""(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{1,63})[ \t]*[:=][ \t]*"""
-    r"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s,;'"`]+))"""
+    r"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`|([^\s,;'"`]+))"""
 )
 _NON_SECRET_UNQUOTED_LITERALS: Final[frozenset[str]] = frozenset(
     {
@@ -240,8 +240,11 @@ def _find_secret_in_text(text: str, *, scan_json: bool = True) -> str | None:
         key_name = match.group(1)
         if not is_secret_param_name(key_name):
             continue
-        quoted_val = match.group(2) if match.group(2) is not None else match.group(3)
-        raw_val = quoted_val if quoted_val is not None else match.group(4)
+        quoted_val = next(
+            (g for g in (match.group(2), match.group(3), match.group(4)) if g is not None),
+            None,
+        )
+        raw_val = quoted_val if quoted_val is not None else match.group(5)
         if raw_val is None or not raw_val.strip() or _is_placeholder_value(raw_val):
             continue
         if quoted_val is None and raw_val.strip().lower() in _NON_SECRET_UNQUOTED_LITERALS:

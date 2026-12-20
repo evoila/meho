@@ -1093,3 +1093,113 @@ async def test_mcp_memory_promote_refuses_legacy_secret_and_commits_audit_row(
     assert len(refusals) == 1
     assert refusals[0].payload.get("op_id") == "meho_memory_promote"
     assert legacy_secret not in str(refusals[0].payload)
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "password: `abc12`",
+        "password: `one two three four`",
+        "pin=`1234`",
+    ],
+)
+async def test_backtick_wrapped_secrets_are_refused_across_surfaces(
+    mem_bcast_db: None,
+    sample: str,
+) -> None:
+    """Backtick-quoted labelled secrets are refused in body, metadata, and broadcast."""
+    from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+    from meho_backplane.redaction.free_text_secret_check import FreeTextSecretDetectedError
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="backtick-op", role=TenantRole.OPERATOR)
+    svc = MemoryService()
+
+    with pytest.raises(FreeTextSecretDetectedError):
+        await svc.remember(op, MemoryScope.USER, sample, slug="bt-body")
+    with pytest.raises(FreeTextSecretDetectedError):
+        await svc.remember(
+            op,
+            MemoryScope.USER,
+            "Clean body.",
+            slug="bt-meta",
+            metadata={"note": sample},
+        )
+    with pytest.raises(FreeTextSecretDetectedError):
+        check_announcement_for_secrets(
+            activity=sample,
+            target=None,
+            targets=[],
+            scope=None,
+            work_ref=None,
+        )
+
+
+async def test_backtick_wrapped_placeholders_still_allowed(mem_bcast_db: None) -> None:
+    """Backtick-quoted placeholders such as `<password>` remain allowed."""
+    from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="backtick-ok-op", role=TenantRole.OPERATOR)
+    svc = MemoryService()
+    created = await svc.remember(
+        op,
+        MemoryScope.USER,
+        "Configure password: `<password>` and pin=`[REDACTED]`.",
+        slug="bt-placeholder",
+    )
+    assert created.slug == "bt-placeholder"
+    check_announcement_for_secrets(
+        activity="Rotate password: `<password>`",
+        target=None,
+        targets=[],
+        scope=None,
+        work_ref=None,
+    )
+
+
+async def test_persist_finding_returns_scrubbed_finding_for_email_notification(
+    mem_bcast_db: None,
+) -> None:
+    """When a finding contains a secret, both stored memory and rendered email exclude it."""
+    import uuid as _uuid
+
+    from meho_backplane.checks.findings import (
+        ChecksFinding,
+        finding_notice,
+        investigator_operator,
+        persist_finding,
+    )
+    from meho_backplane.checks.notify import _finding_body
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+
+    canary = "TopSecretFindingPw9988!"
+    raw_finding = ChecksFinding(
+        verdict="actionable",
+        re_escalate=True,
+        summary=f"Auth failure with password={canary}",
+        evidence=[f"header token={canary}"],
+        recommended_action=f"Rotate secret={canary}",
+    )
+    svc = MemoryService()
+    op = investigator_operator(_TENANT_A)
+    run_id = _uuid.uuid4()
+    sanitized = await persist_finding(svc, op, "grp-secret-check", raw_finding, run_id=run_id)
+
+    stored = await svc.recall(op, MemoryScope.TENANT, "checks-noise-grp-secret-check")
+    assert stored is not None
+    assert canary not in stored.body
+
+    notice = finding_notice(
+        sanitized,
+        dashboard_id=_uuid.uuid4(),
+        dashboard_name="Prod Alerts",
+        recipient="ops@example.test",
+        run_id=run_id,
+    )
+    rendered_mail = _finding_body(notice)
+    assert canary not in rendered_mail
+    assert "[REDACTED:secret_detected]" in rendered_mail

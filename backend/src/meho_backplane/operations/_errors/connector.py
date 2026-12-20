@@ -38,6 +38,7 @@ from meho_backplane.connectors._shared.log_host import (
 from meho_backplane.connectors._shared.login_mark import is_login
 from meho_backplane.connectors.base import (
     ConnectorOwnMessage,
+    ConnectorPathNotAllowedError,
     ConnectorResourceNotFoundError,
     ConnectorUpstreamError,
 )
@@ -387,6 +388,33 @@ def result_connector_not_found(
         error=f"not_found: {_sanitize_free_text(str(exc))}",
         duration_ms=duration_ms,
         extras=extras,
+    )
+
+
+def result_connector_path_not_allowed(
+    op_id: str,
+    exc: ConnectorPathNotAllowedError,
+    duration_ms: float,
+) -> OperationResult:
+    """Return the refusal of a path outside the folders the operation may use.
+
+    Nothing reached the target. ``extras`` names the error code, MEHO's own
+    message and the folders the operation may use, so the caller can pick
+    a path in them.
+    """
+    msg = _sanitize_free_text(str(exc))
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"path_not_allowed: {msg}",
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "path_not_allowed",
+            "exception_class": type(exc).__name__,
+            "exception_message": msg,
+            "allowed_folders": list(exc.allowed_folders),
+            MESSAGE_SOURCE_KEY: MESSAGE_SOURCE_MEHO,
+        },
     )
 
 

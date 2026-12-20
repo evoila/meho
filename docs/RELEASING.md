@@ -35,16 +35,19 @@ on tags — a tag always publishes). `cli-release.yml` is **tag-only**: a
 main push never cuts a release. Docs versions are cut **per minor** — a
 patch tag republishes its minor's docs in place.
 
-Only a tag moves the default docs page (`latest`). So the guide a
+Only the newest release tag moves the default docs page (`latest`). So the guide a
 person reads comes from the same commit as the release they install. A
 docs merge on main goes to the version `dev` ("next release (not
 released yet)"), which is never the default. So a guide fix for a
 released version goes public with the next release, or with a patch
-tag. To publish the docs of the newest release again (for example
-after a failed run), run `docs-site.yml` by hand on the tag of the
-newest release only (Actions → docs-site → Run workflow → pick that
-tag). A run on an older tag publishes that tag's pages and moves the
-default page to the older release.
+tag. To publish the docs of any release again by hand (for example an
+older release, or the newest release after a failed run), run
+`docs-site.yml` on **`main`** and pass that tag in the `release_tag`
+input (`vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`; Actions → docs-site → Run
+workflow → branch `main` → `release_tag`). Running on `main` uses
+`main`'s publish script: an older tag publishes only its own version
+pages and leaves `latest` and the default page alone; the newest tag
+updates `latest`.
 
 The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until
@@ -73,6 +76,17 @@ reports `meho-vulnerability-scan-vX.Y.Z.json`
 A release is only as trustworthy as the pipeline that built it. Two
 supply-chain controls are baselines, not per-release choices — they hold
 across every cut:
+
+- **Forward-only `:main` image tag.** On `main` pushes, `image.yml`
+  always publishes the commit tag (`:sha-<commit>`), and moves `:main`
+  forward only (`scripts/ci/promote_image_tags.py`): it reads the commit
+  SHA of the current `:main` image from its OCI label
+  `org.opencontainers.image.revision` (without pulling layers) and moves
+  `:main` only when the current commit is a descendant of that commit.
+  An older build that finishes late still publishes `:sha-<commit>` and
+  leaves `:main` on the newer commit. Any consumer that needs an exact
+  commit must pin `:sha-<commit>`, a `v*` release tag, or the image
+  digest (`@sha256:…`).
 
 - **Build → quarantine → scan → promote → deploy by digest, and verify
   the signature.** `image.yml` builds to a quarantine digest, runs the
@@ -713,7 +727,10 @@ lines. The **Backfill** item below adds the lines for them.
    ```
 
 2. **Backfill** the missing bullets under the right category
-   (Added / Changed / Fixed / Security / Breaking changes). Apply the
+   (Added / Changed / Fixed / Security / Breaking changes). When a
+   release renames or removes an MCP tool, the **Breaking changes** note
+   must include the sentence **"Reconnect your MCP client after the
+   upgrade."** so open MCP sessions refresh their tool list. Apply the
    **connector ship-state rubric** — a connector line must state its
    *exact* state (skeleton / dispatch+catalog / loader-wired /
    production), never the next state up
@@ -1601,7 +1618,9 @@ are left. Each is a follow-up task.
 [ ] 1a. Advisory ledger reconciled: `### Security` headings == ledger rows;
         GHSA count recorded; at a GA tag zero "Owed — decision pending"
         rows (docs/security/advisory-ledger.md; SECURITY.md disclosure steps)
-[ ] 2. CHANGELOG: completeness audited, missing bullets backfilled,
+[ ] 2. CHANGELOG: completeness audited, missing bullets backfilled
+       (any renamed or removed MCP tool under Breaking changes includes
+       "Reconnect your MCP client after the upgrade."),
        [Unreleased] rolled to [X.Y.Z] (post-tag work left behind);
        docs-site/reference/whats-new.md section added for [X.Y.Z]
        (publishes with the v* tag — skipping it ships a stale What's new);

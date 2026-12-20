@@ -108,6 +108,7 @@ on:
     paths:
       - 'backend/**'
       - '.github/workflows/image.yml'
+      - 'scripts/ci/promote_image_tags.py'
   push:
     # No `paths:` filter here. Path filtering applies to BOTH branch and tag
     # pushes when set, which would cause a v* tag annotating a docs-only
@@ -129,8 +130,10 @@ concurrency:
   # waiting run per group and replaces it when a newer run arrives.
   # These runs use the meho-runners-ci pool, so two or three main builds
   # can run at the same time there (docs/codebase/devops.md).
-  # Runs can finish out of order, so the moving :main alias can point at
-  # an older commit for a short time. Deploys pin :sha-<commit> or a tag.
+  # Runs can finish out of order; the promote step checks git ancestry
+  # against :main's org.opencontainers.image.revision label so :main moves
+  # forward only (scripts/ci/promote_image_tags.py). Deploys that need an
+  # exact commit still pin :sha-<commit>, a v* tag, or a digest.
   # Pull requests: one group per PR, so a new push cancels the old run.
   # Tag pushes: one group per tag, as before (the sha suffix is empty).
   group: image-${{ github.ref }}-${{ github.ref == 'refs/heads/main' && github.sha || '' }}
@@ -219,6 +222,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          # Full history on main pushes so promote_image_tags.py can prove
+          # forward-only ancestry before moving the :main alias.
+          fetch-depth: ${{ github.ref == 'refs/heads/main' && 0 || 1 }}
 
       - name: Set up Python for the advisory ledger check
         if: startsWith(github.ref, 'refs/tags/v')
@@ -476,18 +483,15 @@ jobs:
         # expression-injected content.
         env:
           DIGEST: ${{ steps.build.outputs.digest }}
+          COMMIT: ${{ github.sha }}
         shell: bash
         run: |
           set -euo pipefail
-          readarray -t tags < <(jq -r '.tags[]' <<< "${DOCKER_METADATA_OUTPUT_JSON}")
-          if [ "${#tags[@]}" -eq 0 ]; then
-            echo "::error::metadata-action produced no tags to promote." >&2
-            exit 1
-          fi
-          args=()
-          for t in "${tags[@]}"; do args+=(--tag "$t"); done
-          echo "Promoting ghcr.io/evoila/meho@${DIGEST} -> ${tags[*]}"
-          docker buildx imagetools create "${args[@]}" "ghcr.io/evoila/meho@${DIGEST}"
+          python3 scripts/ci/promote_image_tags.py \
+            --image ghcr.io/evoila/meho \
+            --digest "${DIGEST}" \
+            --commit "${COMMIT}" \
+            --tags-json "${DOCKER_METADATA_OUTPUT_JSON}"
 
       - name: Ensure envsubst (gettext-base) — cosign-installer dep
         # See chart.yml for context.

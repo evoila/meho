@@ -487,3 +487,57 @@ def test_release_pages_show_no_dev_line(tmp_path: Path) -> None:
     assert _DEV_LINE not in page
     assert "md-banner" not in page
     assert '<link rel="canonical" href="https://evoila.github.io/meho/latest/install/">' in page
+
+
+def test_manual_older_tag_publish_keeps_latest_on_newest_release(site: Path) -> None:
+    assert _deploy(site, "v0.9.0").returncode == 0
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _shows(_published(site), "latest", "v1.0.0")
+
+    # Republish v0.9.0 with updated content (simulating running main's script on v0.9.0).
+    (site / "docs" / "index.md").write_text("Docs of v0.9.0-republished end.\n")
+    result = _run(site, _MIKE, str(_SCRIPT), "--manual-release-tag", "v0.9.0")
+    assert result.returncode == 0, result.stderr
+    assert _output_version(site) == "version=0.9"
+    pages = _published(site)
+    assert _shows(pages, "0.9", "v0.9.0-republished")
+    assert _shows(pages, "1.0", "v1.0.0")
+    assert _shows(pages, "latest", "v1.0.0")
+    assert _versions(pages)["1.0"]["aliases"] == ["latest"]
+    assert _versions(pages)["0.9"]["aliases"] == []
+
+
+def test_manual_newest_tag_publish_moves_latest(site: Path) -> None:
+    assert _deploy(site, "v0.9.0").returncode == 0
+    # Create v1.0.0 tag on origin and publish it via --manual-release-tag.
+    (site / "docs" / "index.md").write_text("Docs of v1.0.0 end.\n")
+    _git(site, "add", "-A")
+    _git(site, "commit", "-q", "-m", "v1.0.0")
+    _git(site, "tag", "v1.0.0")
+    _git(site, "push", "-q", "origin", "main", "v1.0.0")
+
+    result = _run(site, _MIKE, str(_SCRIPT), "--manual-release-tag", "v1.0.0")
+    assert result.returncode == 0, result.stderr
+    assert _output_version(site) == "version=1.0"
+    pages = _published(site)
+    assert _shows(pages, "1.0", "v1.0.0")
+    assert _shows(pages, "latest", "v1.0.0")
+    assert _versions(pages)["1.0"]["aliases"] == ["latest"]
+
+
+@pytest.mark.parametrize(
+    "bad_tag",
+    ["", "main", "v1", "v1-hotfix", "v1.0.0-rc.1", "v1.0.0.1", "1.0.0", "v1.0;echo"],
+)
+def test_manual_release_tag_refuses_invalid_inputs(site: Path, bad_tag: str) -> None:
+    result = _run(site, _MIKE, str(_SCRIPT), "--manual-release-tag", bad_tag)
+    assert result.returncode == 1
+    assert _output_version(site) == ""
+    assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
+
+
+def test_docs_site_workflow_wires_manual_release_tag_dispatch() -> None:
+    wf = (_REPO_ROOT / ".github" / "workflows" / "docs-site.yml").read_text(encoding="utf-8")
+    assert "release_tag:" in wf
+    assert "--manual-release-tag" in wf
+    assert "inputs.release_tag" in wf

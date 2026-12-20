@@ -84,11 +84,13 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPrincipal
 from meho_backplane.scheduler.vault_credentials import (
     SchedulerVaultNotConfiguredError,
+    scheduler_vault_configured,
     write_agent_secret,
 )
 from meho_backplane.settings import get_settings
 
 __all__ = [
+    "AGENT_SECRET_STORE_NOT_SET",
     "NAME_MAX_LENGTH",
     "AgentPrincipalCreate",
     "AgentPrincipalExistsError",
@@ -96,6 +98,15 @@ __all__ = [
     "AgentPrincipalRead",
     "AgentPrincipalService",
 ]
+
+#: The refusal of a register when MEHO has no place to store the new
+#: login's secret. Every door (REST, MCP, console) answers with it.
+AGENT_SECRET_STORE_NOT_SET: str = (
+    "agent_secret_store_not_set: MEHO cannot store the secret of a new agent "
+    "login, because VAULT_SCHEDULER_TOKEN (or VAULT_SCHEDULER_TOKEN_FILE) is not "
+    "set. Nothing was made. Set the scheduler Vault token "
+    "(docs/cross-repo/vault-provisioning.md), then register the agent again."
+)
 
 #: Regex for the agent name: letters, digits, hyphen, underscore, dot.
 #: Mirrors ``meho_backplane.agents.schemas.NAME_PATTERN``.
@@ -193,7 +204,11 @@ class AgentPrincipalService:
         (so the operator-less
         scheduler can read it back — G0.19-T2 #1478); on success inserts
         the DB row. If any step fails the Keycloak client is rolled back
-        and the DB row is never written.
+        and the DB row is never written. Without a scheduler Vault token
+        the register is refused before anything is made in Keycloak: a
+        login whose secret is stored nowhere can never sign in, and its
+        name would stay taken. The audit row of the request says whether
+        the secret was stored (``secret_stored``).
 
         Raises
         ------
@@ -206,10 +221,11 @@ class AgentPrincipalService:
             resolve (a ``ValueError``).
         KeycloakAdminNotConfiguredError / KeycloakAdminError
             Keycloak admin unconfigured / any Admin API failure.
+        SchedulerVaultNotConfiguredError
+            No scheduler Vault token: nothing is made.
         SchedulerVaultBrokerError
             Vault configured but the secret write failed — see
-            :meth:`_persist_secret_to_vault` (an *unset* token is a
-            skip-with-warning, not a raise).
+            :meth:`_persist_secret_to_vault`.
         """
         if not _NAME_PATTERN.fullmatch(payload.name):
             raise ValueError(
@@ -221,6 +237,9 @@ class AgentPrincipalService:
         refuse_rows_without_touch(payload.starting_grants)
         async with get_sessionmaker()() as session:
             grant_scopes = await resolve_scopes(session, tenant_id, payload.starting_grants)
+        structlog.contextvars.bind_contextvars(audit_secret_stored=False)
+        if not scheduler_vault_configured():
+            raise SchedulerVaultNotConfiguredError(AGENT_SECRET_STORE_NOT_SET)
         owner = payload.owner_sub or created_by_sub
         client_id = _keycloak_client_id(payload.name)
         audience = get_settings().keycloak_audience
@@ -260,6 +279,7 @@ class AgentPrincipalService:
         entry = await self._insert_row(
             row, internal_id=internal_id, name=payload.name, grant_scopes=grant_scopes
         )
+        structlog.contextvars.bind_contextvars(audit_secret_stored=True)
         self._log.info(
             "agent_principal_register",
             tenant_id=str(tenant_id),
@@ -381,29 +401,14 @@ class AgentPrincipalService:
     ) -> None:
         """Persist the captured Keycloak secret to Vault (G0.19-T2 #1478).
 
-        Two failure postures:
-
-        * **Vault not configured** (``VAULT_SCHEDULER_TOKEN`` unset) — skip
-          the write with a WARN and continue. The deployment has opted out
-          of the Vault path; the agent stays schedulable via the env-var
-          fallback (the documented break-glass). Keeps registration
-          backward-compatible with env-var-only deployments rather than
-          hard-failing them on the new requirement.
-        * **Vault configured but the write failed** (unreachable / denied)
-          — roll back the just-created Keycloak client and surface the
-          error. A client whose secret was *meant* to reach Vault but
-          didn't would be unschedulable with no signal, so we fail closed,
-          same posture as a Phase-2 DB failure.
+        Any failure rolls back the just-created Keycloak client and
+        surfaces the error, also a token that went missing after the check
+        of :meth:`register`. A client whose secret did not reach Vault
+        could never sign in, so we fail closed, same posture as a Phase-2
+        DB failure.
         """
         try:
             await write_agent_secret(client_id, client_secret, tenant_id=tenant_id)
-        except SchedulerVaultNotConfiguredError:
-            self._log.warning(
-                "agent_principal_register_vault_skip",
-                tenant_id=str(tenant_id),
-                name=name,
-                reason="scheduler_vault_not_configured",
-            )
         except BaseException as exc:
             await self._rollback_orphan_client(
                 internal_id, tenant_id=tenant_id, name=name, cause=exc

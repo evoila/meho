@@ -33,7 +33,7 @@ import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
-from meho_backplane.auth.agent_principals import NAME_MAX_LENGTH
+from meho_backplane.auth.agent_principals import AGENT_SECRET_STORE_NOT_SET, NAME_MAX_LENGTH
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.auth.keycloak_admin import (
     KEYCLOAK_ADMIN_NOT_CONFIGURED_DETAIL,
@@ -43,7 +43,7 @@ from meho_backplane.auth.keycloak_admin import (
 )
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import AgentPrincipal, Tenant
+from meho_backplane.db.models import AgentPrincipal, AuditLog, Tenant
 from meho_backplane.main import app
 from meho_backplane.settings import get_settings
 
@@ -147,6 +147,19 @@ def _stub_vault_write(monkeypatch: pytest.MonkeyPatch) -> None:
         return f"secret/data/agents/{identity_ref}/credentials"
 
     monkeypatch.setattr("meho_backplane.auth.agent_principals.write_agent_secret", _noop_write)
+    monkeypatch.setattr(
+        "meho_backplane.auth.agent_principals.scheduler_vault_configured", lambda: True
+    )
+
+
+async def _register_audit_rows() -> list[AuditLog]:
+    async with get_sessionmaker()() as session:
+        rows = await session.execute(
+            select(AuditLog).where(
+                AuditLog.method == "POST", AuditLog.path == "/api/v1/agent-principals"
+            )
+        )
+        return list(rows.scalars())
 
 
 # ---------------------------------------------------------------------------
@@ -972,29 +985,31 @@ async def test_register_vault_write_failure_detail_splits_on_token_validity(
 
 
 @pytest.mark.asyncio
-async def test_register_skips_vault_when_token_unset(
+async def test_register_without_a_scheduler_vault_token_makes_nothing(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """No ``VAULT_SCHEDULER_TOKEN`` -> register skips the Vault write (no 5xx).
+    """No ``VAULT_SCHEDULER_TOKEN``: 503, nothing in Keycloak, no row, ``secret_stored`` false.
 
-    Backward compatibility: an env-var-only deployment that has not wired a
-    scheduler Vault token still registers agents successfully; the agent
-    relies on the env-var fallback. Uses the *real* ``write_agent_secret``
-    (the autouse stub is overridden) to exercise the not-configured branch.
+    A login whose secret is stored nowhere could never sign in, and its
+    name would stay taken. Uses the *real* check and write (the autouse
+    stubs are overridden).
     """
     await _seed_tenants()
     key = make_rsa_keypair("kid-no-token")
     factory = _mock_kc_ok()
 
-    # Override the autouse no-op stub with the real broker write, and
-    # ensure no scheduler Vault token is configured.
     import meho_backplane.scheduler.vault_credentials as vc_module
 
+    monkeypatch.setattr(
+        "meho_backplane.auth.agent_principals.scheduler_vault_configured",
+        vc_module.scheduler_vault_configured,
+    )
     monkeypatch.setattr(
         "meho_backplane.auth.agent_principals.write_agent_secret",
         vc_module.write_agent_secret,
     )
     monkeypatch.delenv("VAULT_SCHEDULER_TOKEN", raising=False)
+    monkeypatch.delenv("VAULT_SCHEDULER_TOKEN_FILE", raising=False)
     get_settings.cache_clear()
 
     with (
@@ -1011,9 +1026,129 @@ async def test_register_skips_vault_when_token_unset(
             headers={"Authorization": f"Bearer {_token(key)}"},
         )
 
+    assert resp.status_code == 503, resp.text
+    assert resp.json()["detail"] == AGENT_SECRET_STORE_NOT_SET
+    factory.assert_not_called()
+    assert await _fetch_principals(_TENANT_A) == []
+    rows = await _register_audit_rows()
+    assert [(row.status_code, row.payload.get("secret_stored")) for row in rows] == [(503, False)]
+
+
+@pytest.mark.asyncio
+async def test_register_with_a_working_write_says_the_secret_is_stored(
+    client: TestClient,
+) -> None:
+    """A register whose secret reached Vault answers 201, and its audit row says so.
+
+    The secret itself is in neither the answer nor the audit row.
+    """
+    await _seed_tenants()
+    key = make_rsa_keypair("kid-stored")
+    factory = _mock_kc_ok()
+
+    with (
+        patch(
+            "meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settings",
+            factory,
+        ),
+        respx.mock as r,
+    ):
+        mock_discovery_and_jwks(r, public_jwks(key))
+        resp = client.post(
+            "/api/v1/agent-principals",
+            json={"name": "stored-bot", "starting_grants": {"set": "none"}},
+            headers={"Authorization": f"Bearer {_token(key)}"},
+        )
+
     assert resp.status_code == 201, resp.text
-    rows = await _fetch_principals(_TENANT_A)
-    assert [row.name for row in rows] == ["no-token-bot"]
+    assert "generated-secret" not in resp.text
+    rows = await _register_audit_rows()
+    assert [(row.status_code, row.payload.get("secret_stored")) for row in rows] == [(201, True)]
+    assert "generated-secret" not in str(rows[0].payload)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_secret_write_is_audited_as_not_stored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A store that refuses the write: 502, the client rolled back, ``secret_stored`` false."""
+    await _seed_tenants()
+    key = make_rsa_keypair("kid-write-refused")
+    mock_client = AsyncMock()
+    mock_client.create_client = AsyncMock(return_value="dd000000-0000-0000-0000-00000000cccc")
+    mock_client.get_client_secret = AsyncMock(return_value="generated-secret")
+    mock_client.delete_client = AsyncMock(return_value=None)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    from meho_backplane.scheduler.vault_credentials import SchedulerVaultBrokerError
+
+    async def _failing_write(identity_ref: str, client_secret: str, *, tenant_id: uuid.UUID) -> str:
+        raise SchedulerVaultBrokerError("vault denied")
+
+    monkeypatch.setattr("meho_backplane.auth.agent_principals.write_agent_secret", _failing_write)
+
+    with (
+        patch(
+            "meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settings",
+            MagicMock(return_value=mock_client),
+        ),
+        respx.mock as r,
+    ):
+        mock_discovery_and_jwks(r, public_jwks(key))
+        resp = client.post(
+            "/api/v1/agent-principals",
+            json={"name": "refused-bot", "starting_grants": {"set": "none"}},
+            headers={"Authorization": f"Bearer {_token(key)}"},
+        )
+
+    assert resp.status_code == 502, resp.text
+    assert "generated-secret" not in resp.text
+    mock_client.delete_client.assert_awaited_once()
+    assert await _fetch_principals(_TENANT_A) == []
+    rows = await _register_audit_rows()
+    assert [(row.status_code, row.payload.get("secret_stored")) for row in rows] == [(502, False)]
+    assert "generated-secret" not in str(rows[0].payload)
+
+
+@pytest.mark.asyncio
+async def test_a_token_gone_before_the_write_rolls_the_client_back(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The token passes the first check, then is gone at the write: 503 and nothing is left."""
+    await _seed_tenants()
+    key = make_rsa_keypair("kid-token-gone")
+    mock_client = AsyncMock()
+    mock_client.create_client = AsyncMock(return_value="dd000000-0000-0000-0000-00000000dddd")
+    mock_client.get_client_secret = AsyncMock(return_value="generated-secret")
+    mock_client.delete_client = AsyncMock(return_value=None)
+    mock_client.__aenter__ = AsyncMock(return_value=mock_client)
+    mock_client.__aexit__ = AsyncMock(return_value=None)
+
+    from meho_backplane.scheduler.vault_credentials import SchedulerVaultNotConfiguredError
+
+    async def _gone(identity_ref: str, client_secret: str, *, tenant_id: uuid.UUID) -> str:
+        raise SchedulerVaultNotConfiguredError("no token")
+
+    monkeypatch.setattr("meho_backplane.auth.agent_principals.write_agent_secret", _gone)
+
+    with (
+        patch(
+            "meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settings",
+            MagicMock(return_value=mock_client),
+        ),
+        respx.mock as r,
+    ):
+        mock_discovery_and_jwks(r, public_jwks(key))
+        resp = client.post(
+            "/api/v1/agent-principals",
+            json={"name": "gone-bot", "starting_grants": {"set": "none"}},
+            headers={"Authorization": f"Bearer {_token(key)}"},
+        )
+
+    assert resp.status_code == 503, resp.text
+    mock_client.delete_client.assert_awaited_once()
+    assert await _fetch_principals(_TENANT_A) == []
 
 
 # ---------------------------------------------------------------------------

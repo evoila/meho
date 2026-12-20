@@ -102,6 +102,9 @@ def _stub_vault_write(monkeypatch: pytest.MonkeyPatch) -> None:
         return f"secret/data/agents/{identity_ref}/credentials"
 
     monkeypatch.setattr("meho_backplane.auth.agent_principals.write_agent_secret", _noop_write)
+    monkeypatch.setattr(
+        "meho_backplane.auth.agent_principals.scheduler_vault_configured", lambda: True
+    )
 
 
 @pytest.fixture

@@ -34,6 +34,10 @@ Error mapping
 * :class:`~meho_backplane.auth.keycloak_admin.KeycloakAdminError`
   → :class:`~meho_backplane.mcp.server.McpInvalidParamsError` with the
   error class name for operator diagnostics.
+* :class:`~meho_backplane.scheduler.vault_credentials.SchedulerVaultNotConfiguredError`
+  (register only) → the text of
+  :data:`~meho_backplane.auth.agent_principals.AGENT_SECRET_STORE_NOT_SET`:
+  MEHO has no scheduler Vault token, and nothing was made.
 * :class:`~meho_backplane.scheduler.vault_credentials.SchedulerVaultBrokerError`
   (register only) → :class:`~meho_backplane.mcp.server.McpInvalidParamsError`
   naming the ``VAULT_SCHEDULER_TOKEN`` remediation, mirroring the REST/UI
@@ -60,6 +64,7 @@ from meho_backplane.agents.grant_sets import (
     audit_fields,
 )
 from meho_backplane.auth.agent_principals import (
+    AGENT_SECRET_STORE_NOT_SET,
     AgentPrincipalCreate,
     AgentPrincipalExistsError,
     AgentPrincipalNotFoundError,
@@ -79,6 +84,7 @@ from meho_backplane.scheduler.vault_credentials import (
     SCHEDULER_VAULT_TOKEN_INVALID_DETAIL,
     SCHEDULER_VAULT_WRITE_DENIED_DETAIL,
     SchedulerVaultBrokerError,
+    SchedulerVaultNotConfiguredError,
 )
 
 _log = structlog.get_logger(__name__)
@@ -213,6 +219,8 @@ async def _register_handler(
         ) from exc
     except KeycloakAdminError as exc:
         raise McpExecutionFailedError(f"Keycloak admin error: {type(exc).__name__}") from exc
+    except SchedulerVaultNotConfiguredError as exc:
+        raise McpExecutionFailedError(AGENT_SECRET_STORE_NOT_SET) from exc
     except SchedulerVaultBrokerError as exc:
         # ``VAULT_SCHEDULER_TOKEN`` is set but the Vault write failed
         # (unreachable / denied). The just-created Keycloak client is

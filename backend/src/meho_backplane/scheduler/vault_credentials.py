@@ -134,6 +134,7 @@ __all__ = [
     "read_agent_secret",
     "read_service_secret",
     "renew_scheduler_token",
+    "scheduler_vault_configured",
     "split_kv_v2_api_path",
     "vault_path_for_client_id",
     "verify_scheduler_token",
@@ -306,6 +307,15 @@ def _current_scheduler_token(settings: Settings) -> str:
         if token:
             return token
     return settings.vault_scheduler_token.strip()
+
+
+def scheduler_vault_configured() -> bool:
+    """True when the scheduler has a Vault token to write and read agent secrets.
+
+    The register of an agent login asks this before it makes anything in
+    Keycloak: without a token MEHO cannot store the new login's secret.
+    """
+    return bool(_current_scheduler_token(get_settings()))
 
 
 def _scheduler_client(settings: Settings) -> hvac.Client:
@@ -552,10 +562,10 @@ async def write_agent_secret(identity_ref: str, client_secret: str, *, tenant_id
     Raises
     ------
     SchedulerVaultNotConfiguredError
-        ``VAULT_SCHEDULER_TOKEN`` is unset. The register caller treats this
-        as "the deployment opted out of the Vault path" and skips the write
-        with a warning (env-var fallback remains); the read caller treats
-        it as "fall back to the env var".
+        ``VAULT_SCHEDULER_TOKEN`` is unset. The agent register refuses
+        before this call (:func:`scheduler_vault_configured`) and rolls the
+        Keycloak client back if the token is gone by the time of the write;
+        the read caller treats it as "fall back to the env var".
     SchedulerVaultBrokerError
         Vault is unreachable or rejected the write. On a **403** the broker
         runs ``lookup-self``: a **dead** token triggers the #2668 self-heal

@@ -45,6 +45,11 @@ from meho_backplane.broadcast import (
     publish_agent_announcement,
     read_announcement_history,
 )
+from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 from meho_backplane.work_ref import (
     WORK_REF_FIELD_DESCRIPTION,
     WORK_REF_FILTER_DESCRIPTION,
@@ -210,6 +215,33 @@ async def announce_broadcast(
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail={"code": exc.code, "reason": exc.reason, "remediation": exc.remediation},
+        ) from exc
+    try:
+        check_announcement_for_secrets(
+            activity=payload.activity,
+            target=payload.target,
+            targets=payload.targets,
+            scope=payload.scope,
+            work_ref=payload.work_ref,
+        )
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="meho_broadcast_announce",
+            policy_rule="secret_check:broadcast",
+            surface="rest",
+            error=exc,
+            method="POST",
+        )
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "code": "secret_detected",
+                "message": str(exc),
+                "field": exc.field,
+                "secret_kind": exc.secret_kind,
+            },
         ) from exc
     try:
         await enforce_announce_rate_limit(operator.tenant_id, operator.sub)

@@ -33,6 +33,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Document, MemoryRevision
 from meho_backplane.memory._internal import MEMORY_SOURCE
+from meho_backplane.redaction.free_text_secret_check import check_free_text_fields
 from meho_backplane.retrieval.indexer import index_document
 
 __all__ = [
@@ -73,6 +74,11 @@ async def write_entry(
     A write that clashes with another write to the same entry runs again,
     up to :data:`_ATTEMPTS` times; then the last error propagates.
     """
+    check_free_text_fields(
+        surface_label="Memory entry",
+        fields={"body": body, "source_id": source_id},
+        metadata=metadata,
+    )
     sessionmaker = get_sessionmaker()
     for attempt in range(1, _ATTEMPTS + 1):
         try:

@@ -1,0 +1,267 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Shared write-time secret-shape check for free-text Memory and Broadcast surfaces.
+
+Every Memory write and every Broadcast announcement runs through this check
+before any database insert, embedding, or stream publish. It reuses the single
+shared secret-shape scanner (:func:`meho_backplane.kb.secret_check.find_secret`)
+plus secret-named metadata key/pair detection so passwords, tokens, JWTs,
+bearer lines, and private keys are rejected cleanly without ever storing or
+echoing any secret value.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from collections.abc import Mapping
+from datetime import UTC, datetime
+from decimal import Decimal
+from typing import Any, Final
+
+import structlog
+
+from meho_backplane.db.engine import get_sessionmaker
+from meho_backplane.db.models import AuditEventClass, AuditLog
+from meho_backplane.redaction.patterns import get_pattern, secret_spans
+from meho_backplane.redaction.secret_shapes import listed_patterns
+
+__all__ = [
+    "FreeTextSecretDetectedError",
+    "audit_free_text_secret_refusal",
+    "check_free_text_fields",
+]
+
+_SAFE_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
+_SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
+    {
+        "kubeconfig": "documentation and notes show config shapes",
+        "command_line_secret": "notes show example commands",
+    }
+)
+_PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
+    r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
+)
+_LABEL_PREFIX: Final[dict[str, re.Pattern[str]]] = {
+    "authorization_header": re.compile(r"Authorization\s*:\s*[A-Za-z]+\s+", re.IGNORECASE),
+    "bearer_token": re.compile(r"Bearer\s+", re.IGNORECASE),
+    "api_key": re.compile(r"[ \t]*(?i:bindpw|rootpw)[ \t]+|[A-Za-z0-9_-]+\s*[=:]\s*"),
+    "ceph_key": re.compile(r"key['\"]?\s*[=:]\s*", re.IGNORECASE),
+}
+_NEVER_A_PLACEHOLDER: Final[frozenset[str]] = frozenset({"pem_private_key"})
+
+
+class FreeTextSecretDetectedError(ValueError):
+    """Raised when a Memory or Broadcast free-text payload matches a secret shape.
+
+    Carries only the field path, pattern kind, and location — never the
+    matched secret value itself.
+    """
+
+    def __init__(self, *, surface_label: str, field: str, location: str) -> None:
+        self.surface_label = surface_label
+        self.field = field
+        self.location = location
+        self.secret_kind = location.split(" ", 1)[0]
+        super().__init__(
+            f"{surface_label} refused: {field} looks like a secret ({location}). "
+            "Remove the secret or replace it with a placeholder such as <password>."
+        )
+
+
+def _is_placeholder_value(value: str) -> bool:
+    stripped = value.strip()
+    return bool(stripped) and _PLACEHOLDER_VALUE.fullmatch(stripped) is not None
+
+
+def _is_placeholder_match(name: str, found: str) -> bool:
+    prefix = _LABEL_PREFIX.get(name)
+    if prefix is not None:
+        label = prefix.match(found)
+        if label is None:
+            return False
+        found = found[label.end() :]
+    return _PLACEHOLDER_VALUE.fullmatch(found.rstrip(" \t")) is not None
+
+
+def _find_secret_in_text(text: str) -> str | None:
+    if not text:
+        return None
+    for name in _SECRET_PATTERNS:
+        pattern = get_pattern(name)
+        for start, end in secret_spans(pattern, text):
+            if name not in _NEVER_A_PLACEHOLDER and _is_placeholder_match(name, text[start:end]):
+                continue
+            line = text.count("\n", 0, start) + 1
+            return f"{name} on line {line}"
+    return None
+
+
+def _scan_metadata(
+    value: Any,
+    *,
+    surface_label: str,
+    field_path: str,
+    depth: int = 0,
+) -> None:
+    if depth > 16:
+        raise FreeTextSecretDetectedError(
+            surface_label=surface_label,
+            field=field_path,
+            location="nesting_depth_exceeded",
+        )
+    if isinstance(value, str):
+        hit = _find_secret_in_text(value)
+        if hit is not None:
+            raise FreeTextSecretDetectedError(
+                surface_label=surface_label,
+                field=field_path,
+                location=hit,
+            )
+        return
+    if isinstance(value, Mapping):
+        from meho_backplane.broadcast.events import (
+            is_secret_name_value_pair,
+            is_secret_param_name,
+        )
+
+        if is_secret_name_value_pair(value):
+            pair_val = value.get("value")
+            if (
+                isinstance(pair_val, str)
+                and pair_val.strip()
+                and not _is_placeholder_value(pair_val)
+            ):
+                raise FreeTextSecretDetectedError(
+                    surface_label=surface_label,
+                    field=f"{field_path}.value",
+                    location="secret_param_name",
+                )
+        for idx, (k, v) in enumerate(value.items()):
+            if isinstance(k, str):
+                key_hit = _find_secret_in_text(k)
+                if key_hit is not None:
+                    raise FreeTextSecretDetectedError(
+                        surface_label=surface_label,
+                        field=f"{field_path}.<key {idx}>",
+                        location=key_hit,
+                    )
+                safe_key = k if _SAFE_KEY_RE.fullmatch(k) else f"<key {idx}>"
+                if (
+                    is_secret_param_name(k)
+                    and isinstance(v, str)
+                    and v.strip()
+                    and not _is_placeholder_value(v)
+                ):
+                    raise FreeTextSecretDetectedError(
+                        surface_label=surface_label,
+                        field=f"{field_path}.{safe_key}",
+                        location="secret_param_name",
+                    )
+            else:
+                safe_key = f"<key {idx}>"
+            _scan_metadata(
+                v,
+                surface_label=surface_label,
+                field_path=f"{field_path}.{safe_key}",
+                depth=depth + 1,
+            )
+        return
+    if isinstance(value, list | tuple):
+        for idx, item in enumerate(value):
+            _scan_metadata(
+                item,
+                surface_label=surface_label,
+                field_path=f"{field_path}[{idx}]",
+                depth=depth + 1,
+            )
+
+
+def check_free_text_fields(
+    *,
+    surface_label: str,
+    fields: Mapping[str, str | None],
+    metadata: Mapping[str, Any] | None = None,
+) -> None:
+    """Raise :class:`FreeTextSecretDetectedError` if any field or metadata holds a secret."""
+    for field_name, text in fields.items():
+        if text is None:
+            continue
+        hit = _find_secret_in_text(text)
+        if hit is not None:
+            raise FreeTextSecretDetectedError(
+                surface_label=surface_label,
+                field=field_name,
+                location=hit,
+            )
+    if metadata is not None:
+        _scan_metadata(metadata, surface_label=surface_label, field_path="metadata")
+
+
+def _safe_identifier(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if _find_secret_in_text(value) is not None:
+        return "[REDACTED:secret_detected]"
+    return value.replace("\x00", "")[:256]
+
+
+async def audit_free_text_secret_refusal(
+    *,
+    tenant_id: uuid.UUID,
+    actor_sub: str | None,
+    op_id: str,
+    policy_rule: str,
+    surface: str,
+    error: FreeTextSecretDetectedError,
+    identifier: str | None = None,
+    method: str = "POST",
+) -> uuid.UUID:
+    """Commit one synchronous ``policy_decision`` audit row for a secret-refused write.
+
+    Never stores the entry body, announcement text, metadata values, or any
+    matched secret.
+    """
+    audit_id = uuid.uuid4()
+    payload: dict[str, Any] = {
+        "op_id": op_id,
+        "op_class": "write",
+        "result_status": "denied",
+        "reason": "secret_detected",
+        "surface": surface,
+        "field": error.field,
+        "secret_kind": error.secret_kind,
+    }
+    safe_id = _safe_identifier(identifier)
+    if safe_id is not None:
+        payload["identifier"] = safe_id
+    async with get_sessionmaker()() as session:
+        row = AuditLog(
+            id=audit_id,
+            occurred_at=datetime.now(UTC),
+            operator_sub=(actor_sub or "unknown").replace("\x00", "")[:256],
+            tenant_id=tenant_id,
+            event_class=AuditEventClass.POLICY_DECISION,
+            audit_query=False,
+            method=method,
+            path=op_id,
+            status_code=422,
+            policy_decision="deny",
+            policy_rule=policy_rule,
+            duration_ms=Decimal("0.0"),
+            payload=payload,
+        )
+        session.add(row)
+        await session.commit()
+    structlog.get_logger(__name__).warning(
+        "free_text_secret_refused",
+        op_id=op_id,
+        policy_rule=policy_rule,
+        surface=surface,
+        field=error.field,
+        secret_kind=error.secret_kind,
+        tenant_id=str(tenant_id),
+        audit_id=str(audit_id),
+    )
+    return audit_id

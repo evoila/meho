@@ -1,0 +1,439 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Tests for write-time secret-shape checks on Memory and Broadcast surfaces."""
+
+from __future__ import annotations
+
+import ast
+import json
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock, patch
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+import meho_backplane
+from meho_backplane.api.v1.broadcast import router as broadcast_api_router
+from meho_backplane.api.v1.memory import router as memory_api_router
+from meho_backplane.audit import AuditMiddleware
+from meho_backplane.auth.agent_admission import AgentAdmission
+from meho_backplane.auth.operator import Operator, TenantRole
+from meho_backplane.broadcast.agent_events import AgentAnnouncementEvent
+from meho_backplane.broadcast.publisher import publish_agent_announcement
+from meho_backplane.db.engine import get_sessionmaker, reset_engine_for_testing
+from meho_backplane.db.models import AgentAnnouncement, AuditEventClass, AuditLog, Document, Tenant
+from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.server import router as mcp_router
+from meho_backplane.mcp.session_binding import issue_session_id
+from meho_backplane.memory.revisions import write_entry
+from meho_backplane.memory.schemas import MemoryScope
+from meho_backplane.memory.service import MemoryService
+from meho_backplane.middleware import RequestContextMiddleware, verify_jwt_and_bind
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    check_free_text_fields,
+)
+from meho_backplane.settings import get_settings
+from tests._kb_embedding_stub import fake_embedding_service
+from tests.conftest import DEFAULT_AUDIENCE, DEFAULT_ISSUER
+
+_TENANT_A = uuid.UUID("33333333-3333-3333-3333-333333333333")
+_TENANT_B = uuid.UUID("44444444-4444-4444-4444-444444444444")
+
+_GITHUB_TOKEN = "ghp_" + "Z9y8X7w6V5u4T3s2R1q0P9o8N7m6L5k4J3i2"
+_PEM_KEY = (
+    "-----BEGIN RSA "
+    + "PRIVATE KEY-----\nMIIEpAIBAAKCAQEA9fakeMemoryBroadcastKeyMaterial123456\n"
+    + "-----END RSA "
+    + "PRIVATE KEY-----"
+)
+_JWT_TOKEN = (
+    "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9."
+    + "eyJzdWIiOiJtZW0tYnJvYWRjYXN0LXRlc3QiLCJyb2xlIjoiYWRtaW4ifQ."
+    + "SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+)
+_BEARER_SECRET = "Bearer " + "tok_live_mem_bcast_secret_1122334455667788"
+_PASSWORD_SECRET = "CANARY_MEM_BCAST_PASSWORD_556677"
+_LABELLED_PASSWORD = f"password: {_PASSWORD_SECRET}"
+
+
+def _make_operator(
+    *,
+    tenant_id: uuid.UUID = _TENANT_A,
+    sub: str = "op-mem-bcast",
+    role: TenantRole = TenantRole.TENANT_ADMIN,
+) -> Operator:
+    return Operator(
+        sub=sub,
+        email=f"{sub}@example.test",
+        name=sub,
+        tenant_id=tenant_id,
+        tenant_role=role,
+        scopes=frozenset(),
+        groups=frozenset(),
+        raw_jwt="test-jwt",
+    )
+
+
+def _agent_admission(op: Operator) -> AgentAdmission:
+    return AgentAdmission(
+        source="agent_principal",
+        principal_sub=op.sub,
+        owner_sub="agent-client-1",
+        actor_sub=None,
+        run_id=None,
+        work_ref=None,
+    )
+
+
+@pytest.fixture
+async def mem_bcast_db(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    db_path = tmp_path / "mem_bcast_secrets.sqlite"
+    monkeypatch.setenv("DATABASE_URL", f"sqlite+aiosqlite:///{db_path}")
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", DEFAULT_ISSUER)
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", DEFAULT_AUDIENCE)
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
+    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "7")
+    get_settings.cache_clear()
+    reset_engine_for_testing()
+
+    from meho_backplane.db.engine import get_engine
+    from meho_backplane.db.models import Base
+
+    engine = get_engine()
+    async with engine.begin() as conn:
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with get_sessionmaker()() as session:
+        session.add(Tenant(id=_TENANT_A, name="tenant-a", slug="tenant-a"))
+        session.add(Tenant(id=_TENANT_B, name="tenant-b", slug="tenant-b"))
+        await session.commit()
+
+    with patch(
+        "meho_backplane.retrieval.indexer.get_embedding_service",
+        return_value=fake_embedding_service(),
+    ):
+        yield
+
+    reset_engine_for_testing()
+    get_settings.cache_clear()
+
+
+async def _audit_rows() -> list[AuditLog]:
+    async with get_sessionmaker()() as session:
+        res = await session.execute(select(AuditLog).order_by(AuditLog.occurred_at.asc()))
+        return list(res.scalars().all())
+
+
+async def _memory_docs(tenant_id: uuid.UUID) -> list[Document]:
+    async with get_sessionmaker()() as session:
+        res = await session.execute(
+            select(Document).where(Document.tenant_id == tenant_id, Document.source == "memory")
+        )
+        return list(res.scalars().all())
+
+
+async def _announcements(tenant_id: uuid.UUID) -> list[AgentAnnouncement]:
+    async with get_sessionmaker()() as session:
+        res = await session.execute(
+            select(AgentAnnouncement).where(AgentAnnouncement.tenant_id == tenant_id)
+        )
+        return list(res.scalars().all())
+
+
+def _build_api_app(operator: Operator) -> FastAPI:
+    app = FastAPI()
+    app.add_middleware(AuditMiddleware)
+    app.add_middleware(RequestContextMiddleware)
+    app.include_router(memory_api_router)
+    app.include_router(broadcast_api_router)
+    app.include_router(mcp_router)
+    app.dependency_overrides[verify_jwt_and_bind] = lambda: operator
+    app.dependency_overrides[verify_mcp_jwt_and_bind] = lambda: operator
+    return app
+
+
+# ---------------------------------------------------------------------------
+# Unit tests for check_free_text_fields
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("label", "text", "canary"),
+    [
+        ("vendor_token", f"Use {_GITHUB_TOKEN}", _GITHUB_TOKEN),
+        ("pem_key", f"Key:\n{_PEM_KEY}", "MIIEpAIBAAKCAQEA9fakeMemoryBroadcast"),
+        ("jwt", f"JWT {_JWT_TOKEN}", _JWT_TOKEN),
+        ("bearer", f"Auth {_BEARER_SECRET}", "tok_live_mem_bcast_secret_1122334455667788"),
+        ("password", f"Config: {_LABELLED_PASSWORD}", _PASSWORD_SECRET),
+    ],
+)
+def test_free_text_secret_scanner_refuses_secret_shapes_without_echo(
+    label: str, text: str, canary: str
+) -> None:
+    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+        check_free_text_fields(surface_label="Memory entry", fields={"body": text})
+    assert exc_info.value.field == "body"
+    assert canary not in str(exc_info.value)
+
+
+def test_free_text_secret_scanner_accepts_placeholders_and_clean_text() -> None:
+    check_free_text_fields(
+        surface_label="Memory entry",
+        fields={
+            "body": (
+                "Set `password: <password>`, `api_key=${TOKEN}`, "
+                "`Authorization: Bearer <token>`, `password: ********`."
+            )
+        },
+        metadata={"password": "<password>", "token": "${TOKEN}"},
+    )
+
+
+# ---------------------------------------------------------------------------
+# Memory REST, MCP, and direct sink tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("cutover", ["false", "true"], ids=["cutover-off", "cutover-on"])
+async def test_memory_rest_and_mcp_refuse_secrets_and_write_audit_row(
+    mem_bcast_db: None,
+    monkeypatch: pytest.MonkeyPatch,
+    cutover: str,
+) -> None:
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", cutover)
+    get_settings.cache_clear()
+    op = _make_operator()
+    app = _build_api_app(op)
+
+    with TestClient(app) as client:
+        # REST clean create succeeds
+        ok = client.post(
+            "/api/v1/memory",
+            json={"scope": "user", "slug": "clean-note", "body": "Prefer compact tables."},
+        )
+        assert ok.status_code == 201, ok.text
+
+        # REST secret create refused with 422 and zero secret echo
+        bad = client.post(
+            "/api/v1/memory",
+            json={"scope": "user", "slug": "secret-note", "body": f"Token: {_GITHUB_TOKEN}"},
+        )
+        assert bad.status_code == 422
+        assert _GITHUB_TOKEN not in bad.text
+
+        # REST metadata secret refused
+        bad_meta = client.post(
+            "/api/v1/memory",
+            json={
+                "scope": "user",
+                "slug": "secret-meta",
+                "body": "Clean text.",
+                "metadata": {"password": _PASSWORD_SECRET},
+            },
+        )
+        assert bad_meta.status_code == 422
+        assert _PASSWORD_SECRET not in bad_meta.text
+
+        # MCP add_to_memory secret refused with -32602 + reason=secret_detected
+        session_id = str(issue_session_id(op))
+        mcp_bad = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {
+                    "name": "add_to_memory",
+                    "arguments": {
+                        "scope": "user",
+                        "slug": "mcp-secret",
+                        "body": f"Key:\n{_PEM_KEY}",
+                    },
+                },
+            },
+            headers={"Mcp-Session-Id": session_id},
+        ).json()
+        assert mcp_bad["error"]["code"] == -32602
+        assert mcp_bad["error"]["data"]["reason"] == "secret_detected"
+        assert "MIIEpAIBAAKCAQEA9fakeMemoryBroadcast" not in str(mcp_bad)
+
+    docs = await _memory_docs(_TENANT_A)
+    assert len(docs) == 1
+    assert docs[0].body == "Prefer compact tables."
+    assert await _memory_docs(_TENANT_B) == []
+
+    rows = await _audit_rows()
+    refusals = [
+        r
+        for r in rows
+        if r.event_class == AuditEventClass.POLICY_DECISION
+        and r.policy_rule == "secret_check:memory"
+    ]
+    assert len(refusals) == 3
+    for r in refusals:
+        assert r.policy_decision == "deny"
+        assert r.status_code == 422
+        assert r.tenant_id == _TENANT_A
+        assert _GITHUB_TOKEN not in str(r.payload)
+        assert _PASSWORD_SECRET not in str(r.payload)
+
+
+async def test_memory_direct_sink_and_second_tenant_isolation(mem_bcast_db: None) -> None:
+    svc = MemoryService()
+    op_b = _make_operator(tenant_id=_TENANT_B, sub="op-b")
+    await svc.remember(op_b, scope=MemoryScope.USER, slug="b-clean", body="Tenant B note.")
+
+    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+        await write_entry(
+            tenant_id=_TENANT_A,
+            source_id="user:op-a:direct",
+            kind="memory-user",
+            body=f"Direct write {_LABELLED_PASSWORD}",
+            metadata={"scope": "user"},
+            written_by_sub="op-a",
+        )
+    assert _PASSWORD_SECRET not in str(exc_info.value)
+    assert await _memory_docs(_TENANT_A) == []
+    assert len(await _memory_docs(_TENANT_B)) == 1
+
+
+# ---------------------------------------------------------------------------
+# Broadcast REST, MCP, and direct publish sink tests
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("field_name", "payload_override", "canary"),
+    [
+        ("activity", {"activity": f"Rotating {_GITHUB_TOKEN}"}, _GITHUB_TOKEN),
+        (
+            "scope",
+            {"scope": f"Auth {_BEARER_SECRET}"},
+            "tok_live_mem_bcast_secret_1122334455667788",
+        ),
+        ("target", {"target": f"host-{_JWT_TOKEN[:40]}-{_GITHUB_TOKEN}"}, _GITHUB_TOKEN),
+        ("targets", {"targets": ["clean-host", f"bad-{_GITHUB_TOKEN}"]}, _GITHUB_TOKEN),
+        ("work_ref", {"work_ref": f"ticket:{_GITHUB_TOKEN}"}, _GITHUB_TOKEN),
+    ],
+)
+async def test_broadcast_rest_and_mcp_refuse_secrets_in_every_field(
+    mem_bcast_db: None,
+    field_name: str,
+    payload_override: dict[str, Any],
+    canary: str,
+) -> None:
+    op = _make_operator(sub="agent-sub-1")
+    admission = _agent_admission(op)
+    app = _build_api_app(op)
+
+    base_payload: dict[str, Any] = {
+        "activity": "Checking cluster health",
+        "phase": "start",
+        **payload_override,
+    }
+
+    with (
+        patch(
+            "meho_backplane.api.v1.broadcast.resolve_agent_admission",
+            new=AsyncMock(return_value=admission),
+        ),
+        patch(
+            "meho_backplane.api.v1.broadcast.enforce_announce_rate_limit",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "meho_backplane.mcp.tools.broadcast.resolve_agent_admission",
+            new=AsyncMock(return_value=admission),
+        ),
+        patch(
+            "meho_backplane.mcp.tools.broadcast.enforce_announce_rate_limit",
+            new=AsyncMock(return_value=None),
+        ),
+        patch("meho_backplane.mcp.tools.broadcast.require_agent_caller", return_value=None),
+        TestClient(app) as client,
+    ):
+        r_rest = client.post("/api/v1/broadcast/announce", json=base_payload)
+        assert r_rest.status_code == 422, r_rest.text
+        assert r_rest.json()["detail"]["code"] == "secret_detected"
+        assert canary not in r_rest.text
+
+        session_id = str(issue_session_id(op))
+        r_mcp = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": {"name": "meho_broadcast_announce", "arguments": base_payload},
+            },
+            headers={"Mcp-Session-Id": session_id},
+        ).json()
+        assert r_mcp["error"]["code"] == -32602
+        assert r_mcp["error"]["data"]["code"] == "secret_detected"
+        assert canary not in json.dumps(r_mcp)
+
+    assert await _announcements(_TENANT_A) == []
+    rows = await _audit_rows()
+    refusals = [
+        r
+        for r in rows
+        if r.event_class == AuditEventClass.POLICY_DECISION
+        and r.policy_rule == "secret_check:broadcast"
+    ]
+    assert len(refusals) == 2
+    for r in refusals:
+        assert r.tenant_id == _TENANT_A
+        assert canary not in str(r.payload)
+
+
+async def test_broadcast_publish_sink_enforces_secret_check_directly(mem_bcast_db: None) -> None:
+    bad_event = AgentAnnouncementEvent(
+        tenant_id=_TENANT_A,
+        principal_sub="agent-sub-1",
+        activity=f"Direct publish with {_LABELLED_PASSWORD}",
+        phase="start",
+        ts=datetime.now(UTC),
+        claim_id=uuid.uuid4(),
+        owner_sub="agent-client-1",
+        admission="agent_principal",
+    )
+    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+        await publish_agent_announcement(bad_event)
+    assert _PASSWORD_SECRET not in str(exc_info.value)
+    assert await _announcements(_TENANT_A) == []
+
+
+def test_structural_guard_memory_writes_enforce_secret_check() -> None:
+    """Every index_document caller under memory/ must invoke check_free_text_fields."""
+    mem_root = Path(meho_backplane.__file__).resolve().parent / "memory"
+    index_callers: set[str] = set()
+    checked_files: set[str] = set()
+    for py_file in sorted(mem_root.rglob("*.py")):
+        tree = ast.parse(py_file.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                fn = node.func
+                name = (
+                    fn.id
+                    if isinstance(fn, ast.Name)
+                    else (fn.attr if isinstance(fn, ast.Attribute) else "")
+                )
+                if name == "index_document":
+                    index_callers.add(py_file.name)
+                if name == "check_free_text_fields":
+                    checked_files.add(py_file.name)
+    assert index_callers == {"revisions.py", "service.py"}, (
+        f"Unexpected memory index_document caller: {sorted(index_callers)}"
+    )
+    assert index_callers <= checked_files, (
+        f"Memory writer missing check_free_text_fields: {sorted(index_callers - checked_files)}"
+    )

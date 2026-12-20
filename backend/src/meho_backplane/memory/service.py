@@ -78,6 +78,7 @@ from meho_backplane.memory.schemas import (
     validate_slug,
 )
 from meho_backplane.memory.snippet import query_snippet
+from meho_backplane.redaction.free_text_secret_check import check_free_text_fields
 from meho_backplane.retrieval.indexer import index_document
 from meho_backplane.retrieval.retriever import RetrievalHit, retrieve
 from meho_backplane.retrieval.time_window import TimeWindow
@@ -140,6 +141,11 @@ class MemoryService:
                 scope,
                 f"role={operator.tenant_role.value} cannot write scope={scope.value}",
             )
+        check_free_text_fields(
+            surface_label="Memory entry",
+            fields={"slug": slug, "body": body, "target_name": target_name},
+            metadata=metadata,
+        )
         if metadata is not None:
             # ``scope`` is overwritten below with the real scope; the other
             # names MEHO keeps are refused.
@@ -397,6 +403,11 @@ class MemoryService:
                     f"{target_scope.value!r} already exists with a different provenance"
                 )
 
+            check_free_text_fields(
+                surface_label="Memory entry",
+                fields={"body": source_doc.body, "source_id": target_source_id},
+                metadata=target_metadata,
+            )
             target_doc = await index_document(
                 tenant_id=operator.tenant_id,
                 source=MEMORY_SOURCE,

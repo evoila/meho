@@ -426,3 +426,99 @@ def test_a_stored_record_with_a_missing_or_wrong_field_is_left_out() -> None:
     assert dns_records_of("web01.example.com", rows) == [
         DnsRecord(name="web01.example.com", type="A", value="192.0.2.10", zone="example.com")
     ]
+
+
+def test_malformed_skipped_zones_and_records_properties_do_not_crash() -> None:
+    from meho_backplane.connectors._shared.dns_topology import records_of_zones, skipped_zones
+    from meho_backplane.connectors.schemas import NodeHint
+
+    bad_target = NodeHint(kind="target", name="dns-1", properties={"zones_skipped": "bad"})
+    assert skipped_zones([bad_target]) == frozenset()
+
+    list_view_target = NodeHint(
+        kind="target",
+        name="dns-2",
+        properties={"zones_skipped": [{"zone": "example.com", "view": ["not-a-str"]}]},
+    )
+    zones = skipped_zones([list_view_target])
+    assert zones == frozenset({("example.com", None)})
+
+    assert records_of_zones({"records": "not-a-list"}, zones) == []
+    assert records_of_zones(
+        {"records": [{"type": "A", "value": "192.0.2.10", "zone": "example.com", "view": ["x"]}]},
+        zones,
+    ) == [{"type": "A", "value": "192.0.2.10", "zone": "example.com", "view": ["x"]}]
+
+
+@pytest.mark.parametrize(
+    "status_proc",
+    [
+        _proc("", "", 0),
+        _proc("not-a-number\n", "", 0),
+        _proc("²\n", "", 0),
+        _proc("0\n", "ssh failed", 1),
+    ],
+    ids=["empty-stdout", "non-numeric", "unicode-digit", "nonzero-exit"],
+)
+async def test_cat_exit_status_failure_raises_and_keeps_existing_records(
+    monkeypatch: pytest.MonkeyPatch, status_proc: Any
+) -> None:
+    from meho_backplane.connectors.bind9.topology import Bind9TopologyReadError
+
+    target = await _new_target()
+    tenant_id = target.tenant_id
+    await _refresh_each(monkeypatch, tenant_id, target, _runner({_SECRET_CAT: _proc(_SECRET_ZONE)}))
+    seen_before = (await _node(tenant_id, _KNOWN)).last_seen
+
+    status_cmd = "cat '/etc/bind/db.secret' > /dev/null 2>&1; echo $?"
+    bad_runner = _runner(
+        {
+            status_cmd: status_proc,
+            _SECRET_CAT: UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid"),
+        }
+    )
+    connector = Bind9Connector()
+    with _refresh_with(Bind9Connector, connector):
+        monkeypatch.setattr(connector, "_run_command", bad_runner)
+        with pytest.raises(Bind9TopologyReadError):
+            await refresh_target_topology(target, _op(tenant_id))
+
+    after = await _node(tenant_id, _KNOWN)
+    assert after.last_seen == seen_before
+
+
+async def test_scoped_mode_keeps_own_records_and_isolates_second_tenant(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _scoped_mode(*_args: Any, **_kwargs: Any) -> str:
+        return "scoped"
+
+    monkeypatch.setattr("meho_backplane.topology.refresh.read_identity_mode", _scoped_mode)
+    target_a = await _new_target(name="dns-tenant-a")
+    target_b = await _new_target(name="dns-tenant-b")
+    await _refresh_each(
+        monkeypatch, target_a.tenant_id, target_a, _runner({_SECRET_CAT: _proc(_SECRET_ZONE)})
+    )
+    refused = _proc("", "cat: /etc/bind/db.secret: Permission denied", 1)
+    await _refresh_each(monkeypatch, target_a.tenant_id, target_a, _runner({_SECRET_CAT: refused}))
+    await _refresh_each(monkeypatch, target_b.tenant_id, target_b, _runner({_SECRET_CAT: refused}))
+
+    node_a = await _node(target_a.tenant_id, _KNOWN)
+    assert node_a.last_seen is not None
+    assert node_a.source_scope == f"target:{target_a.id}"
+    assert node_a.properties["records"] == [
+        {"type": "A", "value": "192.0.2.20", "zone": "secret.example.com"}
+    ]
+    async with get_sessionmaker()() as session:
+        nodes_b = (
+            (
+                await session.execute(
+                    select(GraphNode).where(
+                        GraphNode.tenant_id == target_b.tenant_id, GraphNode.name == _KNOWN
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert nodes_b == []

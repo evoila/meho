@@ -146,9 +146,13 @@ def skipped_zones(nodes: Iterable[NodeHint]) -> frozenset[ZoneKey]:
     for node in nodes:
         if node.kind != "target":
             continue
-        for row in node.properties.get("zones_skipped") or ():
+        raw_skipped = node.properties.get("zones_skipped")
+        if not isinstance(raw_skipped, (list, tuple)):
+            continue
+        for row in raw_skipped:
             if isinstance(row, Mapping) and isinstance(row.get("zone"), str):
-                zones.add((normalise_dns_name(row["zone"]), row.get("view")))
+                view = row.get("view") if isinstance(row.get("view"), str) else None
+                zones.add((normalise_dns_name(row["zone"]), view))
     return frozenset(zones)
 
 
@@ -156,13 +160,19 @@ def records_of_zones(
     properties: Mapping[str, Any] | None, zones: frozenset[ZoneKey]
 ) -> list[dict[str, Any]]:
     """The stored records of a DNS name whose zone and view are in *zones*."""
-    rows = (properties or {}).get("records") or ()
+    rows = (properties or {}).get("records")
+    if not isinstance(rows, (list, tuple)):
+        return []
     return [
         dict(row)
         for row in rows
         if isinstance(row, Mapping)
         and isinstance(row.get("zone"), str)
-        and (normalise_dns_name(row["zone"]), row.get("view")) in zones
+        and (
+            normalise_dns_name(row["zone"]),
+            row.get("view") if isinstance(row.get("view"), str) else None,
+        )
+        in zones
     ]
 
 

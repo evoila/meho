@@ -138,7 +138,7 @@ async def _cat_exit_status(
         target, f"cat {quoted_path} > /dev/null 2>&1; echo $?", operator=operator
     )
     text = proc.stdout.strip() if isinstance(proc.stdout, str) else ""
-    if not text.isdigit():
+    if getattr(proc, "exit_status", None) != 0 or not (text.isascii() and text.isdigit()):
         raise Bind9TopologyReadError(
             f"the exit status of reading {quoted_path} is not known ({text[:40]!r})"
         )

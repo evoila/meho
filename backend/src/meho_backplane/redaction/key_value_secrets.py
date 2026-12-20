@@ -28,9 +28,10 @@ value-shape rules know only a short list of labels.
   after such a word, so ``?password=`` in a logged web address stays as
   it is. The error path (``in_sentences=True``)
   reads the key anywhere in the text, also with spaces around the ``=``
-  (``dbPassword = ...``), but not right after a letter, a digit or one of
-  ``_ . ? & / -``: a query of a web address and a command-line option are
-  left to their own rules.
+  (``dbPassword = ...``), but not right after a letter, a digit, a ``\\``
+  or one of ``_ . ? & / -``: a query of a web address and a command-line
+  option are left to their own rules. After an escaped line break or tab
+  of a JSON text (``\\n``, ``\\r``, ``\\t``) the key is read.
 
 The first word of a line may follow spaces, a list dash, a comment mark
 (``#`` or ``;``) and ``export``. A key is a letter or ``_``, then letters,
@@ -100,21 +101,28 @@ _WORD_VALUE: Final[str] = (
     r"|'(?![\s,:}\]]|$)[^'\r\n]*+'?|\\[^\r\nnr]|[^\s\"'\\;|&])*+)"
 )
 
-#: A ``KEY=value`` word as the first word of a line. A marker of an earlier
-#: rule there (``[REDACTED:api_key]``) stands for such a word, so the
-#: words after it are read too.
+#: A marker of an earlier rule that stands for a ``KEY=value`` word: the
+#: rule may keep the first words of the key (``DB_[REDACTED:api_key]``).
+_MARKED_WORD: Final[str] = r"(?:[A-Za-z_][A-Za-z0-9_.\-]{0,127})?\[REDACTED:[^\]\s]++\](?=[ \t])"
+
+#: A ``KEY=value`` word as the first word of a line. A marker there stands
+#: for such a word, so the words after it are read too.
 _WORD_LINE: Final[re.Pattern[str]] = re.compile(
-    _LINE_START + r"(?:" + _KEY + "=" + _WORD_VALUE + r"|\[REDACTED:[^\]\s]++\](?=[ \t]))"
+    _LINE_START + r"(?:" + _KEY + "=" + _WORD_VALUE + r"|" + _MARKED_WORD + r")"
 )
 
-#: The next ``KEY=value`` word of a line that starts with one, as a shell
-#: writes several (``PGUSER=app PGPASSWORD=... psql``).
-_NEXT_WORD: Final[re.Pattern[str]] = re.compile(r"[ \t]++" + _KEY + "=" + _WORD_VALUE)
+#: The next ``KEY=value`` word (or marker) of a line that starts with one,
+#: as a shell writes several (``PGUSER=app PGPASSWORD=... psql``).
+_NEXT_WORD: Final[re.Pattern[str]] = re.compile(
+    r"[ \t]++(?:" + _KEY + "=" + _WORD_VALUE + r"|" + _MARKED_WORD + r")"
+)
 
 #: In a sentence, the ``=`` may have spaces around it (``dbPassword =
-#: value``), but not a space only after it (``password= is missing``).
+#: value``), but not a space only after it (``password= is missing``). An
+#: escaped line break or tab of a JSON text (``\\n``, ``\\r``, ``\\t``) comes
+#: before a key; its letter is not the first letter of the key.
 _WORD_ANYWHERE: Final[re.Pattern[str]] = re.compile(
-    r"(?<![A-Za-z0-9_.?&/\-])" + _KEY + r"(?:=|[ \t]++=[ \t]*+)" + _WORD_VALUE
+    r"(?:(?<![A-Za-z0-9_.?&/\\\-])|(?<=\\[nrt]))" + _KEY + r"(?:=|[ \t]++=[ \t]*+)" + _WORD_VALUE
 )
 
 

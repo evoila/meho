@@ -542,3 +542,70 @@ def test_the_words_of_one_long_line_are_read_in_time() -> None:
 
     assert _shown(hide_secret_key_values(large)) == []
     assert _grows_in_line(hide_secret_key_values, small, large)
+
+
+# -- Round 4: an unclosed glued quote, a marker before the next key, JSON escapes
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        f'password={_FIRST}"{_SECRET} run',
+        f'DB_PASSWORD="{_FIRST}"\'{_SECRET} run',
+        f"password={_FIRST}'{_SECRET} run",
+    ],
+    ids=["double-quote", "single-after-closed-double", "single-quote"],
+)
+def test_an_unclosed_quote_glued_to_a_value_hides_the_rest_of_the_line(text: str) -> None:
+    assert _shown(_answer(text)) == []
+    assert _shown(redact_error_payload({"m": f"failed: {text}"})["m"]) == []
+
+
+def test_an_unclosed_glued_quote_does_not_take_the_next_line() -> None:
+    text = f'password={_FIRST}"{_SECOND}\nhost=db'
+
+    for shown in (_answer(text), redact_error_payload({"m": text})["m"]):
+        assert _shown(shown) == []
+        assert shown.endswith("\nhost=db")
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            f"DB_PASSWORD={_FIRST} jwtSecret={_SECRET} psql",
+            f"DB_[REDACTED:api_key] jwtSecret={_MARK} psql",
+        ),
+        (
+            f"PGUSER=app password={_FIRST} jwtSecret={_SECRET} psql",
+            f"PGUSER=app [REDACTED:api_key] jwtSecret={_MARK} psql",
+        ),
+    ],
+    ids=["marker-with-key-start", "marker-second-word"],
+)
+def test_the_answer_reads_the_key_value_words_after_a_marker(text: str, expected: str) -> None:
+    assert _answer(text) == expected
+
+
+def test_the_answer_reads_no_key_after_a_marker_and_a_command_word() -> None:
+    text = f"DB_PASSWORD={_FIRST} psql password=keep"
+
+    assert _answer(text).endswith(" psql password=keep")
+
+
+@pytest.mark.parametrize("key", ["encryptionKey", "token", "jwtSecret"])
+@pytest.mark.parametrize("escape", ["\n", "\r", "\t"])
+def test_an_error_reads_a_key_after_an_escaped_line_break_or_tab(key: str, escape: str) -> None:
+    text = json.dumps({"log": f"dbPassword={_FIRST}{escape}{key}={_SECRET}{escape}"})
+
+    shown = redact_error_payload({"m": f"failed: {text}"})["m"]
+
+    assert _shown(shown) == []
+    assert json.loads(shown.removeprefix("failed: "))["log"].startswith("dbPassword=")
+
+
+def test_an_error_keeps_a_key_after_a_plain_backslash() -> None:
+    # Only ``\\n``, ``\\r`` and ``\\t`` stand before a key; a path stays.
+    text = "failed: C:\\napp\\password.txt not found"
+
+    assert redact_error_payload({"m": text})["m"] == text

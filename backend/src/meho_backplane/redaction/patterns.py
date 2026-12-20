@@ -257,8 +257,9 @@ _CLOSING_QUOTE: Final = {
 
 #: A quoted part glued to a value. A quote followed by a space, ``,``,
 #: ``:``, ``}``, ``]`` or the end of the line ends a JSON or Python string
-#: around the value; it is not the start of a part.
-_GLUED_QUOTE: Final[str] = r"""(?:"(?![\s,:}\]]|$)(?:[^"\\]|\\.)*+"|'(?![\s,:}\]]|$)[^']*+')"""
+#: around the value; it is not the start of a part. A part with no closing
+#: quote runs to the end of the line.
+_GLUED_QUOTE: Final[str] = r"""(?:"(?![\s,:}\]]|$)(?:[^"\\]|\\.)*+"?|'(?![\s,:}\]]|$)[^']*+'?)"""
 
 #: The value as one shell word: plain, escaped and quoted parts glued
 #: together (``"first"second``, ``first\\ second``, ``first'second'``). A

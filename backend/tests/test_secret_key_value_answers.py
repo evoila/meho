@@ -85,6 +85,10 @@ _FORMS: Final[dict[str, str]] = {
     "single quote after a backslash": f"password='{_FIRST}\\' jwtSecret='{_SECRET}'\n",
     "leading comma": f"dbPassword=,{_SECRET}\n",
     "literal tab escape": f"dbPassword=\\t{_SECRET}\n",
+    "unclosed quote glued to a value": f'password={_FIRST}"{_SECRET} run\n',
+    "unclosed single quote glued": f'DB_PASSWORD="{_FIRST}"\'{_SECRET} run\n',
+    "second key after DB_PASSWORD": f"DB_PASSWORD={_FIRST} jwtSecret={_SECRET} psql\n",
+    "second key after a hidden word": f"PGUSER=app password={_FIRST} jwtSecret={_SECRET} psql\n",
 }
 
 #: The text of the made-up read, set by each test.
@@ -305,5 +309,24 @@ async def test_an_error_sentence_with_a_secret_named_pair_hides_only_the_value(
         assert _shown(answer) == [], answer
         # The rest of the sentence stays readable, and the key with it.
         assert f"could not apply the file: {shown} host=db-1" in answer
+    assert _shown(json.dumps(logs, default=str)) == []
+    await _assert_audit_rows_hold_no_secret(_FAIL_OP)
+
+
+@_DOORS
+@pytest.mark.parametrize("key", ["encryptionKey", "token"])
+@pytest.mark.usefixtures("ops")
+async def test_an_error_with_a_json_text_hides_the_key_after_an_escaped_line_break(
+    client: TestClient, door: Any, key: str
+) -> None:
+    # The error holds a JSON text; its line break is the two characters ``\\n``.
+    _ERROR_PAIR[0] = json.dumps({"log": f"dbPassword={_FIRST}\n{key}={_SECRET}\n"})
+    with capture_logs() as logs:
+        answers = _call_for_each_tenant(client, door, _FAIL_OP)
+
+    for answer in answers:
+        assert '"error"' in answer, answer
+        assert _shown(answer) == [], answer
+        assert key in answer
     assert _shown(json.dumps(logs, default=str)) == []
     await _assert_audit_rows_hold_no_secret(_FAIL_OP)

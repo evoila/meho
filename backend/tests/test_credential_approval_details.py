@@ -513,3 +513,102 @@ async def test_allowlisted_value_preserves_secret_pair_context_before_extraction
         assert "name" not in echo
         assert "name" not in echo["entry"]
         assert echo["items"][1] == {"value": "eu-central-1"}
+
+
+async def test_list_entries_preserve_positions_and_malformed_rows_fail_closed() -> None:
+    """Object-list extraction never silently drops unmarked or malformed rows."""
+    desc = EndpointDescriptor(
+        id=uuid.uuid4(),
+        tenant_id=None,
+        product="demo7878",
+        version="1.x",
+        impl_id="demo7878",
+        op_id="demo.credential_write.list_rows",
+        description="List rows credential write",
+        parameter_schema={
+            "type": "object",
+            "properties": {
+                "entries": {
+                    "type": "array",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "name": {"type": "string", APPROVAL_DETAIL_MARKER: True},
+                            "payload": {"type": "string"},
+                        },
+                    },
+                },
+                "tags": {
+                    "type": "array",
+                    "items": {"type": "string", APPROVAL_DETAIL_MARKER: True},
+                },
+            },
+        },
+        response_schema={"type": "object"},
+        safety_level="dangerous",
+        requires_approval=True,
+        source_kind="typed",
+        op_class="credential_write",
+        handler_ref=f"{__name__}._fake_cred_handler",
+        is_enabled=True,
+    )
+
+    # 1. Valid two-entry list where the second row has only unmarked fields preserves
+    #    exact row count and positions without leaking opaque payloads.
+    mixed = await build_proposed_effect(
+        PreviewContext(
+            descriptor=desc,
+            connector_instance=None,
+            operator=_op(_TENANT_A),
+            connector_id="demo7878-1.x",
+            target=None,
+            params={
+                "entries": [
+                    {"name": "alice", "payload": "madeUpOpaqueRowA"},
+                    {"payload": "madeUpOpaqueRowB"},
+                ]
+            },
+        )
+    )
+    assert mixed is not None
+    assert mixed["params_echo"] == {"entries": [{"name": "alice"}, {}]}
+    assert "madeUpOpaqueRowA" not in json.dumps(mixed)
+    assert "madeUpOpaqueRowB" not in json.dumps(mixed)
+
+    # 2. All-unmarked object list fails closed to unavailable preview (never [{}]).
+    only_unmarked = await build_proposed_effect(
+        PreviewContext(
+            descriptor=desc,
+            connector_instance=None,
+            operator=_op(_TENANT_A),
+            connector_id="demo7878-1.x",
+            target=None,
+            params={"entries": [{"payload": "madeUpOpaqueRowA"}, {"payload": "madeUpOpaqueRowB"}]},
+        )
+    )
+    assert only_unmarked is None
+    assert describe_preview_provenance(
+        only_unmarked, op_id=desc.op_id, stored_op_class="credential_write"
+    ) == (False, "credential_write_redacted")
+
+    # 3. Malformed rows (non-mapping element, wrong-typed marked field, or malformed
+    #    scalar-list element) fail closed to unavailable preview instead of dropping rows.
+    for bad_params in (
+        {"entries": [{"name": "alice"}, "not-a-dict"]},
+        {"entries": [{"name": "alice"}, {"name": {"nested": "unexpected"}}]},
+        {"tags": ["ok", {"nested": "unexpected"}]},
+    ):
+        built = await build_proposed_effect(
+            PreviewContext(
+                descriptor=desc,
+                connector_instance=None,
+                operator=_op(_TENANT_A),
+                connector_id="demo7878-1.x",
+                target=None,
+                params=bad_params,
+            )
+        )
+        assert built is None, f"expected fail-closed None for {bad_params!r}, got {built!r}"
+        assert describe_preview_provenance(
+            built, op_id=desc.op_id, stored_op_class="credential_write"
+        ) == (False, "credential_write_redacted")

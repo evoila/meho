@@ -243,13 +243,30 @@ def _validated_inputs_for_schema_text(op_id: str, schema_text: str) -> frozenset
         return None
 
 
+class _MalformedValueError(Exception):
+    """Raised when a runtime value violates the marked schema shape (fail closed)."""
+
+
+def _has_visible_detail(value: Any) -> bool:
+    """Return True when *value* contains at least one concrete non-placeholder detail."""
+    if isinstance(value, dict):
+        return any(_has_visible_detail(v) for v in value.values())
+    if isinstance(value, list):
+        return any(_has_visible_detail(item) for item in value)
+    return True
+
+
 def _extract_value(
     prop_schema: Mapping[str, Any],
     value: Any,
     *,
     in_snmp: bool,
 ) -> tuple[bool, Any]:
-    """Extract only marked scalar/nested values from *value*; return ``(present, extracted)``."""
+    """Extract only marked scalar/nested values from *value*; return ``(present, extracted)``.
+
+    Raises :class:`_MalformedValueError` whenever a value violates the marked
+    schema shape so callers fail closed instead of silently dropping entries.
+    """
     mark = prop_schema.get(APPROVAL_DETAIL_MARKER) is True
     if mark:
         if isinstance(value, _SCALAR_TYPES):
@@ -258,14 +275,17 @@ def _extract_value(
             scalars = [item for item in value if isinstance(item, _SCALAR_TYPES)]
             if len(scalars) == len(value):
                 return True, scalars
-        return False, None
+            raise _MalformedValueError
+        raise _MalformedValueError
 
     nested_props = prop_schema.get("properties")
-    if isinstance(value, Mapping) and isinstance(nested_props, Mapping):
+    if isinstance(nested_props, Mapping):
+        if not isinstance(value, Mapping):
+            raise _MalformedValueError
         out: dict[str, Any] = {}
         for key, item in value.items():
             if not isinstance(key, str):
-                continue
+                raise _MalformedValueError
             child_schema = nested_props.get(key)
             if not isinstance(child_schema, Mapping):
                 continue
@@ -279,22 +299,28 @@ def _extract_value(
         return (bool(out), out) if out else (False, None)
 
     items_schema = prop_schema.get("items")
-    if isinstance(value, list) and isinstance(items_schema, Mapping):
+    if isinstance(items_schema, Mapping):
+        if not isinstance(value, list):
+            raise _MalformedValueError
         if items_schema.get(APPROVAL_DETAIL_MARKER) is True:
             scalars = [item for item in value if isinstance(item, _SCALAR_TYPES)]
             if len(scalars) == len(value):
                 return True, scalars
-            return False, None
+            raise _MalformedValueError
         item_props = items_schema.get("properties")
         if isinstance(item_props, Mapping):
             rows: list[dict[str, Any]] = []
             for elem in value:
                 if not isinstance(elem, Mapping):
-                    continue
+                    raise _MalformedValueError
                 ok, extracted = _extract_value(items_schema, elem, in_snmp=in_snmp)
                 if ok and isinstance(extracted, dict):
                     rows.append(extracted)
-            return (bool(rows), rows) if rows else (False, None)
+                else:
+                    # Preserve every valid row's position even when only unmarked
+                    # fields were supplied so the approver sees the true count.
+                    rows.append({})
+            return (True, rows) if rows else (False, None)
     return False, None
 
 
@@ -324,15 +350,18 @@ def extract_approval_details(
     if not isinstance(properties, Mapping):
         return {}
     out: dict[str, Any] = {}
-    for name in sorted(marked):
-        if name not in params:
-            continue
-        if is_secret_param_name(name) or is_snmp_community_key(params, name, in_snmp=False):
-            continue
-        prop_schema = properties.get(name)
-        if not isinstance(prop_schema, Mapping):
-            continue
-        ok, extracted = _extract_value(prop_schema, params[name], in_snmp=has_snmp_word(name))
-        if ok:
-            out[name] = extracted
-    return out
+    try:
+        for name in sorted(marked):
+            if name not in params:
+                continue
+            if is_secret_param_name(name) or is_snmp_community_key(params, name, in_snmp=False):
+                continue
+            prop_schema = properties.get(name)
+            if not isinstance(prop_schema, Mapping):
+                continue
+            ok, extracted = _extract_value(prop_schema, params[name], in_snmp=has_snmp_word(name))
+            if ok:
+                out[name] = extracted
+    except _MalformedValueError:
+        return {}
+    return out if _has_visible_detail(out) else {}

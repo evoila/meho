@@ -352,6 +352,10 @@ async def test_an_ingest_locks_the_row_and_warns_when_another_writer_saved_a_sec
         await _remove(row_id)
 
 
+async def _dummy_typed_handler(_ctx: Any) -> dict[str, Any]:
+    return {}
+
+
 @pytest.mark.asyncio
 async def test_a_tenant_import_waits_for_concurrent_builtin_registration_and_refuses(
     pg_engine: None,
@@ -379,17 +383,15 @@ async def test_a_tenant_import_waits_for_concurrent_builtin_registration_and_ref
                 version="1.0",
                 impl_id=impl_id,
                 op_id=f"{product}.items.list",
-                method="GET",
-                path="/v1/items",
-                handler_ref="meho_backplane.connectors.harbor.ops:list_robots",
+                handler=_dummy_typed_handler,
                 summary="List items",
                 description="List items",
+                when_to_use=None,
                 tags=["items"],
                 parameter_schema={"type": "object"},
                 safety_level="safe",
                 requires_approval=False,
                 session=reg_session,
-                commit=False,
                 embedding_service=embedder,
             )
             async with get_sessionmaker()() as ingest_session:

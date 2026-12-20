@@ -147,15 +147,22 @@ def caller_view_of(operator: Operator) -> TargetView:
     """
     # Imported here: the operations package imports the target resolver.
     from meho_backplane.auth.agent_admission import is_agent_caller
-    from meho_backplane.operations.secondary_target_policy import target_viewer
+    from meho_backplane.operations.secondary_target_policy import (
+        approved_agent_requester,
+        target_viewer,
+    )
 
     viewer = target_viewer(operator)
     if viewer is None:
-        return TargetView("caller", sees_nothing=True, hide_secret_ref=is_agent_caller(operator))
+        return TargetView("caller", sees_nothing=True, hide_secret_ref=True)
     return TargetView(
         "caller",
         profile=viewer.mcp_tool_profile,
-        hide_secret_ref=is_agent_caller(operator) or is_agent_caller(viewer),
+        hide_secret_ref=(
+            is_agent_caller(operator)
+            or is_agent_caller(viewer)
+            or approved_agent_requester() is not None
+        ),
     )
 
 
@@ -192,16 +199,19 @@ def asker_view(request: ApprovalRequest) -> Iterator[None]:
     # Imported here: the operations package imports the target resolver.
     from meho_backplane.auth.agent_admission import is_agent_caller
     from meho_backplane.operations._target_connector_limit import restored_connector_limit
+    from meho_backplane.operations.approval_queue import requester_of
     from meho_backplane.operations.secondary_target_policy import request_asker
 
     asker = request_asker(request)
+    saved = requester_of(request)
+    hosted_agent = bool(saved.act)
     view = (
         TargetView("asker", sees_nothing=True, hide_secret_ref=True)
         if asker is None
         else TargetView(
             "asker",
             profile=asker.mcp_tool_profile,
-            hide_secret_ref=is_agent_caller(asker),
+            hide_secret_ref=is_agent_caller(asker) or hosted_agent,
         )
     )
     with bound_target_view(view), restored_connector_limit(request.allowed_connectors):

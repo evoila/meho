@@ -29,6 +29,8 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretNotFoundError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
+from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
 from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._errors.connector import result_vault_credentials_read_error
@@ -524,3 +526,198 @@ async def test_rest_targets_hides_secret_ref_for_agents_and_shows_for_people(
     )
     assert p_get.status_code == 200
     assert p_get.json()["secret_ref"] == derived_a
+
+
+# ---------------------------------------------------------------------------
+# 4. Approved resume: agent / hosted-run requester still hides secret_ref
+#    even though the human approver runs the resumed dispatch
+# ---------------------------------------------------------------------------
+
+
+class _FailingSecretConnector(Connector):
+    product = "dummyauth"
+    version = "1.0"
+    impl_id = "dummyauth-test"
+    supported_version_range = None
+    version_range_reason = "test connector accepts any version"
+
+    async def fingerprint(self, target: Any) -> FingerprintResult:
+        return FingerprintResult(product="dummyauth", version="1.0")
+
+    async def probe(self, target: Any) -> ProbeResult:
+        return ProbeResult(reachable=True)
+
+    async def fail_secret(self, target: Any, params: dict[str, Any]) -> dict[str, Any]:
+        if params.get("kind") == "auth":
+            raise ConnectorAuthError(
+                f"401 for {_CANARY_PATH_A}",
+                status_code=401,
+                target=target,
+                remediation=f"Restage {_CANARY_PATH_A} now.",
+            )
+        raise TargetSecretNotFoundError(target_name=target.name, secret_ref=_CANARY_PATH_A)
+
+
+@pytest.mark.asyncio
+async def test_approved_resume_hides_secret_ref_when_agent_or_hosted_run_requested() -> None:
+    """Agent -> human approval -> secret/auth failure -> result hides secret_ref."""
+    from types import SimpleNamespace
+
+    from meho_backplane.connectors.registry import clear_registry, register_connector_v2
+    from meho_backplane.db.models import ApprovalRequest, EndpointDescriptor
+    from meho_backplane.operations import dispatch, reset_dispatcher_caches
+    from meho_backplane.operations.approval_queue import (
+        approve_request,
+        resume_dispatch_after_approval,
+    )
+    from meho_backplane.operations.secondary_target_policy import act_binding
+    from meho_backplane.targets.caller_view import asker_view, current_view
+    from tests._agent_grants import give_read_everything
+
+    tenant_a = uuid.UUID(DEFAULT_TENANT_ID)
+    await give_read_everything(tenant_a, "agent-sub-1", "hosted-agent-1")
+    target = await _insert_target(
+        tenant_id=tenant_a,
+        name="prod-approved-01",
+        product="dummyauth",
+        host="dummyauth.example.test",
+        secret_ref=_CANARY_PATH_A,
+    )
+
+    reset_dispatcher_caches()
+    clear_registry()
+    try:
+        register_connector_v2(
+            product="dummyauth",
+            version="1.0",
+            impl_id="dummyauth-test",
+            cls=_FailingSecretConnector,
+        )
+        async with get_sessionmaker()() as session:
+            session.add(
+                EndpointDescriptor(
+                    id=uuid.uuid4(),
+                    tenant_id=None,
+                    product="dummyauth",
+                    version="1.0",
+                    impl_id="dummyauth-test",
+                    op_id="dummyauth.secret.write",
+                    description="Test dangerous op that fails on secret read",
+                    parameter_schema={
+                        "type": "object",
+                        "properties": {"kind": {"type": "string"}},
+                        "additionalProperties": False,
+                    },
+                    response_schema={"type": "object"},
+                    safety_level="dangerous",
+                    requires_approval=True,
+                    source_kind="typed",
+                    handler_ref=(
+                        f"{_FailingSecretConnector.__module__}."
+                        f"{_FailingSecretConnector.__qualname__}.fail_secret"
+                    ),
+                    is_enabled=True,
+                )
+            )
+            await session.commit()
+
+        human_approver = _person_operator(tenant_a).model_copy(
+            update={"sub": "approver-admin", "tenant_role": TenantRole.TENANT_ADMIN}
+        )
+        fake_target = SimpleNamespace(
+            id=target.id,
+            tenant_id=tenant_a,
+            name=target.name,
+            product="dummyauth",
+            host=target.host,
+            port=443,
+            secret_ref=_CANARY_PATH_A,
+            preferred_impl_id=None,
+            properties={},
+            fingerprint=SimpleNamespace(version="1.0"),
+            is_high_risk=False,
+        )
+
+        async def _park_approve_resume(
+            requester: Operator, kind: str
+        ) -> tuple[Any, ApprovalRequest]:
+            parked = await dispatch(
+                operator=requester,
+                connector_id="dummyauth-test-1.0",
+                op_id="dummyauth.secret.write",
+                target=fake_target,
+                params={"kind": kind},
+            )
+            assert parked.status == "awaiting_approval", (parked.status, parked.error)
+            req_id = uuid.UUID(str(parked.extras["approval_request_id"]))
+            async with get_sessionmaker()() as session:
+                approved = await approve_request(
+                    session, req_id, operator=human_approver, params={"kind": kind}
+                )
+                await session.commit()
+            resumed = await resume_dispatch_after_approval(
+                operator=human_approver,
+                request=approved,
+                params={"kind": kind},
+            )
+            async with get_sessionmaker()() as session:
+                stored = await session.get(ApprovalRequest, req_id)
+                assert stored is not None
+            return resumed, stored
+
+        # Case A: Agent-token requester -> human approves -> secret_ref hidden in answer & result
+        agent_op = _agent_token_operator(tenant_a).model_copy(update={"sub": "agent-sub-1"})
+        for kind in ("missing", "auth"):
+            res, stored = await _park_approve_resume(agent_op, kind)
+            assert res.status == "error", res.error
+            _assert_no_canary(res.model_dump(mode="json"), _CANARY_PATH_A)
+            assert "secret_ref" not in res.extras
+            _assert_no_canary(stored.resume_result, _CANARY_PATH_A)
+
+        # Case B: Hosted agent run started by a human -> human approves -> secret_ref hidden
+        run_tok = current_agent_run_id_var.set(uuid.uuid4())
+        try:
+            with act_binding("hosted-agent-1"):
+                parked_hosted = await dispatch(
+                    operator=_person_operator(tenant_a),
+                    connector_id="dummyauth-test-1.0",
+                    op_id="dummyauth.secret.write",
+                    target=fake_target,
+                    params={"kind": "missing"},
+                )
+        finally:
+            current_agent_run_id_var.reset(run_tok)
+        assert parked_hosted.status == "awaiting_approval", (
+            parked_hosted.status,
+            parked_hosted.error,
+        )
+        hosted_req_id = uuid.UUID(str(parked_hosted.extras["approval_request_id"]))
+        async with get_sessionmaker()() as session:
+            approved_hosted = await approve_request(
+                session, hosted_req_id, operator=human_approver, params={"kind": "missing"}
+            )
+            await session.commit()
+        res_hosted = await resume_dispatch_after_approval(
+            operator=human_approver,
+            request=approved_hosted,
+            params={"kind": "missing"},
+        )
+        assert res_hosted.status == "error", res_hosted.error
+        _assert_no_canary(res_hosted.model_dump(mode="json"), _CANARY_PATH_A)
+        assert "secret_ref" not in res_hosted.extras
+        async with get_sessionmaker()() as session:
+            stored_hosted = await session.get(ApprovalRequest, hosted_req_id)
+            assert stored_hosted is not None
+        _assert_no_canary(stored_hosted.resume_result, _CANARY_PATH_A)
+        with asker_view(stored_hosted):
+            assert current_view().hide_secret_ref is True
+
+        # Case C: Human requester (no hosted run) -> human approves -> secret_ref still shown
+        res_human, stored_human = await _park_approve_resume(_person_operator(tenant_a), "missing")
+        assert res_human.status == "error", res_human.error
+        assert res_human.extras["secret_ref"] == _CANARY_PATH_A
+        assert stored_human.resume_result is not None
+        assert stored_human.resume_result["extras"]["secret_ref"] == _CANARY_PATH_A
+    finally:
+        reset_dispatcher_caches()
+        clear_registry()

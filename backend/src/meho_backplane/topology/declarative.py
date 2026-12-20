@@ -157,6 +157,37 @@ def _render_template(
     return rendered
 
 
+def _render_template_many(
+    template: str,
+    item: Mapping[str, Any],
+    target_name: str,
+    root_payload: Any = None,
+) -> list[str]:
+    """Render *template*, expanding any ``[*]`` wildcard token across scalar values."""
+    wildcard_tokens = [
+        m.group(1).strip() for m in _TEMPLATE_TOKEN_RE.finditer(template) if "[*]" in m.group(1)
+    ]
+    if not wildcard_tokens:
+        single = _render_template(template, item, target_name, root_payload)
+        return [single] if single else []
+    wild = wildcard_tokens[0]
+    src = root_payload if wild.startswith("$root.") else item
+    path = wild[len("$root.") :] if wild.startswith("$root.") else wild
+    raw_vals = extract_values(src, path)
+    expanded: list[str] = []
+    for raw in raw_vals:
+        candidates = raw if isinstance(raw, list) else [raw]
+        for cand in candidates:
+            scalar = _as_scalar_text(cand)
+            if scalar is None:
+                continue
+            sub_template = template.replace(f"{{{wild}}}", scalar)
+            rendered = _render_template(sub_template, item, target_name, root_payload)
+            if rendered:
+                expanded.append(rendered)
+    return expanded
+
+
 def _resolve_items(
     payload: Any,
     items_path: str,
@@ -407,22 +438,24 @@ def project_payload_with_rule(
             if edge_spec.to_target_root:
                 peer_names = [target_name] if target_name else []
                 peer_kind = "target"
-            elif edge_spec.to_name_template:
-                rendered = _render_template(edge_spec.to_name_template, item, target_name, payload)
-                peer_names = [rendered] if rendered else []
-                peer_kind = edge_spec.to_kind
             else:
-                raw_peers = extract_values(item, edge_spec.to_name_path or "")
-                peer_names = []
-                for rp in raw_peers:
-                    if isinstance(rp, list):
-                        peer_names.extend(
-                            str(x).strip()
-                            for x in rp
-                            if isinstance(x, (str, int)) and str(x).strip()
-                        )
-                    elif isinstance(rp, (str, int)) and str(rp).strip():
-                        peer_names.append(str(rp).strip())
+                peer_names = (
+                    _render_template_many(edge_spec.to_name_template, item, target_name, payload)
+                    if edge_spec.to_name_template
+                    else []
+                )
+                if not peer_names and edge_spec.to_name_path:
+                    raw_peers = extract_values(item, edge_spec.to_name_path)
+                    for rp in raw_peers:
+                        if isinstance(rp, list):
+                            for elem in rp:
+                                text = _as_scalar_text(elem)
+                                if text is not None:
+                                    peer_names.append(text)
+                        else:
+                            text = _as_scalar_text(rp)
+                            if text is not None:
+                                peer_names.append(text)
                 peer_kind = edge_spec.to_kind
 
             for peer_name in peer_names:

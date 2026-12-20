@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, Any, Final
 from meho_backplane.connectors.phpipam._common import (
     PhpipamRefusedError,
     Subnet,
+    as_bool,
     as_int,
     normalize_ip,
     read_subnet,
@@ -189,7 +190,17 @@ def _extract_strict_rows(body: Any, *, template: str, allow_none: bool) -> list[
             http_status=502,
             upstream_message=None,
         )
-    if body.get("success") is False:
+    if "code" in body:
+        code_val = as_int(body["code"])
+        if code_val is None or not 200 <= code_val < 300:
+            raw_msg = body.get("message")
+            msg = raw_msg.strip()[:200] if isinstance(raw_msg, str) and raw_msg.strip() else None
+            raise PhpipamApiError(
+                f"phpIPAM returned non-2xx envelope code {body['code']!r} for GET {template}",
+                http_status=code_val if code_val is not None and 400 <= code_val < 600 else 502,
+                upstream_message=msg,
+            )
+    if "success" in body and not as_bool(body["success"]):
         raw_msg = body.get("message")
         msg = raw_msg.strip()[:200] if isinstance(raw_msg, str) and raw_msg.strip() else None
         raise PhpipamApiError(
@@ -221,21 +232,10 @@ async def used_addresses(
     target: PhpipamTargetLike,
     subnet_id: int,
     *,
-    strict: bool = False,
+    strict: bool = True,
 ) -> list[dict[str, Any]]:
-    """The used address rows of one subnet (phpIPAM answers 404 for none)."""
-    if strict:
-        body = await conn.api_call(
-            target,
-            operator,
-            "GET",
-            _SUBNET_ADDRESSES_PATH,
-            {"subnet_id": subnet_id},
-            not_found_ok=True,
-            not_found_messages=_EMPTY_ADDRESSES_404_MESSAGES,
-            strict_envelope=True,
-        )
-        return _extract_strict_rows(body, template=_SUBNET_ADDRESSES_PATH, allow_none=True)
+    """The used address rows of one subnet (phpIPAM answers 404 'No addresses found' for none)."""
+    del strict
     body = await conn.api_call(
         target,
         operator,
@@ -243,8 +243,10 @@ async def used_addresses(
         _SUBNET_ADDRESSES_PATH,
         {"subnet_id": subnet_id},
         not_found_ok=True,
+        not_found_messages=_EMPTY_ADDRESSES_404_MESSAGES,
+        strict_envelope=True,
     )
-    return rows((body or {}).get("data"))
+    return _extract_strict_rows(body, template=_SUBNET_ADDRESSES_PATH, allow_none=True)
 
 
 async def free_addresses_impl(

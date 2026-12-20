@@ -451,8 +451,45 @@ def test_azure_topology_rules() -> None:
     vm_idents = extract_node_identities(_find_node(vm_show, "vm", "rg-app/vm-web-01"))
     assert ("bios-uuid", bios) in vm_idents
     assert ("fqdn", "vm-web-01.example.test") in vm_idents
-    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "vm-web-01-osdisk") in _edge_set(vm_show)
-    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "vm-web-01-data0") in _edge_set(vm_show)
+    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "rg-app/vm-web-01-osdisk") in _edge_set(
+        vm_show
+    )
+    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "rg-app/vm-web-01-data0") in _edge_set(
+        vm_show
+    )
+
+    # Identical disk names in two resource groups stay distinct volume nodes
+    vm_show_b = project_payload_with_rule(
+        _rule(AZURE_RULES, "azure.vm.show"),
+        target,
+        {
+            "name": "vm-web-01",
+            "id": (
+                "/subscriptions/sub1/resourceGroups/rg-other"
+                "/providers/Microsoft.Compute/virtualMachines/vm-web-01"
+            ),
+            "vm_id": "22222222-3333-4444-5555-666666666666",
+            "resource_group": "rg-other",
+            "os_disk": {"name": "vm-web-01-osdisk"},
+            "data_disks": [{"name": "vm-web-01-data0"}],
+        },
+        discovered_at=_NOW,
+    )
+    assert vm_show_b is not None
+    assert (
+        "vm",
+        "rg-other/vm-web-01",
+        "mounts",
+        "volume",
+        "rg-other/vm-web-01-osdisk",
+    ) in _edge_set(vm_show_b)
+    assert (
+        "vm",
+        "rg-other/vm-web-01",
+        "mounts",
+        "volume",
+        "rg-other/vm-web-01-data0",
+    ) in _edge_set(vm_show_b)
 
     aks_arm_id = (
         "/subscriptions/sub1/resourceGroups/rg-k8s"
@@ -950,7 +987,23 @@ async def test_phpipam_freeipa_vault_and_prometheus_rules(
     )
     assert ipam_sub is not None
     assert_valid_topology_hints(ipam_sub, require_target_root=True)
-    assert ("network", "10.80.10.0/24") in _node_set(ipam_sub)
+    assert ("network", "subnet-10:10.80.10.0/24") in _node_set(ipam_sub)
+
+    # Passive harvest keeps overlapping CIDRs across sections distinct
+    ipam_overlap = project_payload_with_rule(
+        _rule(PHPIPAM_RULES, "phpipam.subnet.list"),
+        ipam_target,
+        {
+            "subnets": [
+                {"id": 10, "section_id": 1, "cidr": "10.0.0.0/24"},
+                {"id": 11, "section_id": 2, "cidr": "10.0.0.0/24"},
+            ]
+        },
+        discovered_at=_NOW,
+    )
+    assert ipam_overlap is not None
+    assert ("network", "subnet-10:10.0.0.0/24") in _node_set(ipam_overlap)
+    assert ("network", "subnet-11:10.0.0.0/24") in _node_set(ipam_overlap)
 
     ipam_free = project_payload_with_rule(
         _rule(PHPIPAM_RULES, "phpipam.subnet.free_addresses"),
@@ -960,6 +1013,7 @@ async def test_phpipam_freeipa_vault_and_prometheus_rules(
     )
     assert ipam_free is not None
     assert_valid_topology_hints(ipam_free, require_target_root=True)
+    assert ("network", "subnet-10:10.80.10.0/24") in _node_set(ipam_free)
 
     subnet = Subnet.from_row({"id": 10, "subnet": "10.80.10.0", "mask": "24", "description": "App"})
     assert subnet is not None
@@ -1529,13 +1583,16 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
     ipam_target = _target("phpipam-strict", "phpipam", "ipam.example.test")
     ipam_target.extras = {"app_id": "meho"}
 
-    # 1. Malformed 200 envelopes on /subnets/ must fail closed
+    # 1. Malformed 200 envelopes & malformed rows on /subnets/ must fail closed
     for bad_body in (
         None,
         {},
         {"success": False, "message": "denied"},
+        {"code": 403, "success": 0, "data": []},
         {"data": "corrupt"},
         {"data": [123]},
+        {"data": [{}]},
+        {"data": [{"id": 10, "subnet": "not-an-ip", "mask": "24"}]},
     ):
         conn = PhpipamConnector()
 
@@ -1549,12 +1606,14 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
         finally:
             await conn.aclose()
 
-    # 2. Malformed 200 envelopes on /subnets/{id}/addresses/ must fail closed
+    # 2. Malformed 200 envelopes & malformed rows on /subnets/{id}/addresses/ must fail closed
     for bad_addr_body in (
         {},
         {"success": False, "message": "err"},
+        {"code": 500, "success": 0, "data": []},
         {"data": "corrupt"},
         {"data": ["bad"]},
+        {"data": [{"hostname": "missing-ip.example.test"}]},
     ):
         conn = PhpipamConnector()
 
@@ -1580,9 +1639,11 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
         finally:
             await conn.aclose()
 
-    # 3. Documented phpIPAM 404 ("No addresses found") returns empty; proxy/other 404 raises
+    # 3. Documented phpIPAM 404 ("No addresses found", success=false) returns empty;
+    #    contradictory success=true, invalid controller, and proxy HTML 404 all raise.
     for status_json, should_succeed in (
         ({"code": 404, "success": False, "message": "No addresses found"}, True),
+        ({"code": 404, "success": True, "message": "No addresses found"}, False),
         ({"code": 404, "success": False, "message": "Invalid controller"}, False),
         (None, False),  # e.g. reverse-proxy HTML 404
     ):
@@ -1616,6 +1677,53 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
                 assert exc_info.value.http_status == 404
         finally:
             await conn.aclose()
+
+    # 4. free_addresses_impl also fails closed on invalid-controller 404 (never reports all free)
+    from meho_backplane.connectors.phpipam.reads import free_addresses_impl
+
+    fa_conn = PhpipamConnector()
+
+    async def _fa_get_json(_target: Any, path: str, *, operator: Any = None) -> Any:
+        del operator
+        req = httpx.Request("GET", f"https://ipam.example.test{path}")
+        if path.endswith("/slaves/"):
+            resp = httpx.Response(
+                404,
+                json={"code": 404, "success": False, "message": "No slaves"},
+                request=req,
+            )
+            raise httpx.HTTPStatusError("404", request=req, response=resp)
+        if path.endswith("/addresses/"):
+            resp = httpx.Response(
+                404,
+                json={"code": 404, "success": False, "message": "Invalid controller"},
+                request=req,
+            )
+            raise httpx.HTTPStatusError("404", request=req, response=resp)
+        return {
+            "code": 200,
+            "success": True,
+            "data": {"id": 10, "subnet": "10.80.10.0", "mask": "24", "masterSubnetId": "0"},
+        }
+
+    monkeypatch.setattr(fa_conn, "_get_json", _fa_get_json)
+    try:
+        with pytest.raises(PhpipamApiError) as exc_info:
+            await free_addresses_impl(
+                fa_conn,
+                Operator(
+                    sub="op",
+                    raw_jwt="tok",
+                    tenant_id=uuid.uuid4(),
+                    tenant_role=TenantRole.OPERATOR,
+                    in_code_kind="person",
+                ),
+                ipam_target,
+                {"subnet_id": 10},
+            )
+        assert exc_info.value.http_status == 404
+    finally:
+        await fa_conn.aclose()
 
 
 def test_declarative_bad_inputs_non_scalars_bools_and_trailing_dot_exclusions() -> None:
@@ -1671,6 +1779,80 @@ def test_declarative_bad_inputs_non_scalars_bools_and_trailing_dot_exclusions() 
     assert ("fqdn", "k8s-prod.example.test") in idents
     assert ("fqdn", "kubernetes.default.svc") not in idents
     assert all(val != "true" for _, val in idents)
+
+    # Boolean edge destinations must never create phantom "True"/"False" nodes
+    argo_bad_edges = project_payload_with_rule(
+        _rule(ARGOCD_RULES, "argocd.app.list"),
+        _target("argo-prod", "argocd"),
+        {
+            "items": [
+                {
+                    "metadata": {"name": "app-bool-edges"},
+                    "spec": {
+                        "project": False,
+                        "source": {"repoURL": True},
+                        "destination": {"server": True, "namespace": False},
+                    },
+                }
+            ]
+        },
+        discovered_at=_NOW,
+    )
+    assert argo_bad_edges is not None
+    assert ("application", "app-bool-edges") in _node_set(argo_bad_edges)
+    node_names = {n.name for n in argo_bad_edges.nodes}
+    assert "True" not in node_names
+    assert "False" not in node_names
+
+
+@pytest.mark.asyncio
+async def test_passive_observe_flags_truncation_above_node_cap() -> None:
+    """Passive harvesting surfaces truncated=True & dropped_nodes when >500 nodes arrive."""
+    from meho_backplane.topology.observe import _MAX_OBSERVED_NODES, upsert_observed_topology
+
+    tenant_id = uuid.uuid4()
+    target_id = uuid.uuid4()
+    gcp_target = Target(
+        id=target_id,
+        tenant_id=tenant_id,
+        name="gcp-big",
+        product="gcloud",
+        host="googleapis.com",
+        port=443,
+        secret_ref="vault:secret/data/gcp-big",
+        auth_model="shared_service_account",
+    )
+    hints = project_payload_with_rule(
+        _rule(GCLOUD_RULES, "gcloud.compute.instances.list"),
+        gcp_target,
+        {
+            "rows": [
+                {
+                    "zone": "europe-west3-a",
+                    "name": f"vm-{idx:04d}",
+                    "internal_ips": [f"10.90.{idx // 250}.{idx % 250 + 1}"],
+                }
+                for idx in range(_MAX_OBSERVED_NODES + 5)
+            ]
+        },
+        discovered_at=_NOW,
+    )
+    assert hints is not None
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(Tenant(id=tenant_id, slug="obs-cap", name="Observe Cap"))
+        await session.flush()
+        session.add(gcp_target)
+        await session.flush()
+        result = await upsert_observed_topology(
+            session,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            discovered_by="gcloud",
+            hints=hints,
+            audit_id=uuid.uuid4(),
+        )
+    assert result.truncated is True
+    assert result.dropped_nodes >= 5
 
 
 @pytest.mark.asyncio
@@ -1826,7 +2008,7 @@ async def test_passive_harvest_scrubs_secrets_in_observe_path() -> None:
                 select(GraphNode).where(
                     GraphNode.tenant_id == tenant_id,
                     GraphNode.kind == "network",
-                    GraphNode.name == "10.99.0.0/24",
+                    GraphNode.name == "subnet-55:10.99.0.0/24",
                 )
             )
         ).scalar_one()

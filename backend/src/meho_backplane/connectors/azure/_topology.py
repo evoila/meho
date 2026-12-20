@@ -96,12 +96,14 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
                 EdgeProjectionSpec(
                     kind="mounts",
                     to_kind="volume",
+                    to_name_template="{resource_group}/{os_disk.name}",
                     to_name_path="os_disk.name",
                     emit_stub_peer=True,
                 ),
                 EdgeProjectionSpec(
                     kind="mounts",
                     to_kind="volume",
+                    to_name_template="{resource_group}/{data_disks[*].name}",
                     to_name_path="data_disks[*].name",
                     emit_stub_peer=True,
                 ),

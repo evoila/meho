@@ -33,6 +33,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Final
 
 from meho_backplane.connectors.phpipam._common import Subnet, as_int, as_text, normalize_ip
+from meho_backplane.connectors.phpipam._errors import PhpipamApiError
 from meho_backplane.connectors.phpipam._paths import _SUBNETS_PATH
 from meho_backplane.connectors.phpipam.reads import (
     _USAGE_CONCURRENCY,
@@ -82,6 +83,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="subnets",
         node=NodeProjectionSpec(
             kind="network",
+            name_template="subnet-{id}:{cidr}",
             name_path="cidr",
             properties={
                 "subnet_id": "id",
@@ -103,6 +105,7 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="",
         node=NodeProjectionSpec(
             kind="network",
+            name_template="subnet-{subnet_id}:{cidr}",
             name_path="cidr",
             properties={
                 "subnet_id": "subnet_id",
@@ -115,6 +118,44 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         ),
     ),
 )
+
+
+def _subnet_node_name(subnet: Subnet, cidr_counts: Counter[str]) -> str:
+    assert subnet.cidr is not None
+    if cidr_counts[subnet.cidr] <= 1:
+        return subnet.cidr
+    if subnet.section_id is not None:
+        return f"section-{subnet.section_id}/subnet-{subnet.id}:{subnet.cidr}"
+    return f"subnet-{subnet.id}:{subnet.cidr}"
+
+
+def _build_allocation_hint(
+    entry: dict[str, Any],
+    *,
+    subnet: Subnet,
+    net_name: str,
+    ip_counts: Counter[str],
+) -> tuple[str, dict[str, Any], tuple[IdentityHint, ...]] | None:
+    ip = normalize_ip(entry.get("ip"))
+    if not ip:
+        return None
+    hostname = as_text(entry.get("hostname")) or ""
+    mac = as_text(entry.get("mac")) or ""
+    desc = _scrub_description(as_text(entry.get("description")))
+    node_name = f"{net_name}/{ip}" if ip_counts[ip] > 1 else ip
+    props: dict[str, Any] = {"ip": ip, "subnet_cidr": subnet.cidr, "subnet_id": subnet.id}
+    if hostname:
+        props["hostname"] = hostname
+    if mac:
+        props["mac"] = mac
+    if desc:
+        props["description"] = desc
+    idents: list[IdentityHint] = [IdentityHint(key_type="ip", key_value=ip)]
+    if hostname:
+        idents.append(IdentityHint(key_type="fqdn", key_value=hostname))
+    if mac:
+        idents.append(IdentityHint(key_type="mac", key_value=mac))
+    return node_name, props, tuple(idents)
 
 
 def build_phpipam_topology_hints(
@@ -163,22 +204,15 @@ def build_phpipam_topology_hints(
 
     valid_subnets = [s for s in subnets if not s.is_folder and s.cidr]
     cidr_counts: Counter[str] = Counter(s.cidr for s in valid_subnets if s.cidr is not None)
-    ip_counts: Counter[str] = Counter()
-    for subnet in valid_subnets:
-        for entry in (addresses_by_subnet or {}).get(subnet.id, ()):
-            ip = normalize_ip(entry.get("ip"))
-            if ip:
-                ip_counts[ip] += 1
+    ip_counts: Counter[str] = Counter(
+        ip
+        for subnet in valid_subnets
+        for entry in (addresses_by_subnet or {}).get(subnet.id, ())
+        if (ip := normalize_ip(entry.get("ip")))
+    )
 
     for subnet in valid_subnets:
-        assert subnet.cidr is not None
-        if cidr_counts[subnet.cidr] > 1:
-            if subnet.section_id is not None:
-                net_name = f"section-{subnet.section_id}/subnet-{subnet.id}:{subnet.cidr}"
-            else:
-                net_name = f"subnet-{subnet.id}:{subnet.cidr}"
-        else:
-            net_name = subnet.cidr
+        net_name = _subnet_node_name(subnet, cidr_counts)
         sub_props: dict[str, Any] = {
             "subnet_id": subnet.id,
             "cidr": subnet.cidr,
@@ -193,26 +227,13 @@ def build_phpipam_topology_hints(
         add_edge("network", net_name, "belongs-to", "target", target_name)
 
         for entry in (addresses_by_subnet or {}).get(subnet.id, ()):
-            ip = normalize_ip(entry.get("ip"))
-            if not ip:
+            alloc = _build_allocation_hint(
+                entry, subnet=subnet, net_name=net_name, ip_counts=ip_counts
+            )
+            if alloc is None:
                 continue
-            hostname = as_text(entry.get("hostname")) or ""
-            mac = as_text(entry.get("mac")) or ""
-            desc = _scrub_description(as_text(entry.get("description")))
-            node_name = f"{net_name}/{ip}" if ip_counts[ip] > 1 else ip
-            props: dict[str, Any] = {"ip": ip, "subnet_cidr": subnet.cidr, "subnet_id": subnet.id}
-            if hostname:
-                props["hostname"] = hostname
-            if mac:
-                props["mac"] = mac
-            if desc:
-                props["description"] = desc
-            idents: list[IdentityHint] = [IdentityHint(key_type="ip", key_value=ip)]
-            if hostname:
-                idents.append(IdentityHint(key_type="fqdn", key_value=hostname))
-            if mac:
-                idents.append(IdentityHint(key_type="mac", key_value=mac))
-            add_node("ip-allocation", node_name, props, tuple(idents))
+            node_name, props, idents = alloc
+            add_node("ip-allocation", node_name, props, idents)
             add_edge("ip-allocation", node_name, "belongs-to", "network", net_name)
 
     return TopologyHints(
@@ -220,6 +241,29 @@ def build_phpipam_topology_hints(
         edges=tuple(edges.values()),
         discovered_at=discovered_at,
     )
+
+
+def _parse_discovery_subnets(raw_rows: list[dict[str, Any]]) -> list[Subnet]:
+    """Parse phpIPAM subnet rows strictly, failing closed on malformed rows."""
+    subnets: list[Subnet] = []
+    for row in raw_rows:
+        parsed = Subnet.from_row(row)
+        if parsed is None:
+            raise PhpipamApiError(
+                "phpIPAM returned a malformed subnet row missing a valid id",
+                http_status=502,
+                upstream_message=None,
+            )
+        if parsed.is_folder:
+            continue
+        if parsed.network is None:
+            raise PhpipamApiError(
+                f"phpIPAM subnet {parsed.id} returned an invalid subnet/mask",
+                http_status=502,
+                upstream_message=None,
+            )
+        subnets.append(parsed)
+    return subnets
 
 
 async def discover_phpipam_topology(
@@ -237,11 +281,7 @@ async def discover_phpipam_topology(
         for row in raw_rows
         if (master_id := as_int(row.get("masterSubnetId"))) is not None and master_id > 0
     }
-    subnets = [
-        subnet
-        for subnet in (Subnet.from_row(row) for row in raw_rows)
-        if subnet is not None and not subnet.is_folder and subnet.network is not None
-    ]
+    subnets = _parse_discovery_subnets(raw_rows)
     leaf_subnets = [subnet for subnet in subnets if subnet.id not in parent_ids]
     if len(leaf_subnets) > _MAX_DISCOVERY_SUBNETS:
         raise RuntimeError(
@@ -254,9 +294,15 @@ async def discover_phpipam_topology(
 
     async def _fetch_addresses(subnet_id: int) -> tuple[int, list[dict[str, Any]]]:
         async with gate:
-            return subnet_id, await used_addresses(
-                connector, operator, target, subnet_id, strict=True
-            )
+            addr_rows = await used_addresses(connector, operator, target, subnet_id, strict=True)
+        for entry in addr_rows:
+            if normalize_ip(entry.get("ip")) is None:
+                raise PhpipamApiError(
+                    f"phpIPAM subnet {subnet_id} returned a malformed address row missing valid ip",
+                    http_status=502,
+                    upstream_message=None,
+                )
+        return subnet_id, addr_rows
 
     address_pairs = await asyncio.gather(*(_fetch_addresses(subnet.id) for subnet in leaf_subnets))
     addresses_by_subnet: dict[int, list[dict[str, Any]]] = dict(address_pairs)

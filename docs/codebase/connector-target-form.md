@@ -163,8 +163,8 @@ read, `code` and `reason` are `null`. When not, `code` is one of these, and
 | `cannot_run` | A call is refused for another reason before the policy gate. |
 
 The answer shows no stored value: no risk level text from a row, no override
-reason, no tenant id and no reason string from the gate. The console button
-shows the fixed sentence.
+reason, no tenant id and no reason string from the gate. Callers that show
+the readiness check display the fixed sentence directly.
 
 The answer holds what the classes declare: names,
 labels, help texts, kinds, choices and the declared defaults of target

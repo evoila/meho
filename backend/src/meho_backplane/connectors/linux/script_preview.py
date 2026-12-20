@@ -71,6 +71,7 @@ __all__ = [
     "arguments_have_secret_shape",
     "has_secret_shape",
     "quote_word",
+    "redact_script_ref",
     "script_matches_expected",
     "script_page_fields",
     "script_preview_fields",
@@ -276,6 +277,18 @@ def script_page_fields(script: str, page: int = 1) -> dict[str, Any]:
     return shown_script_page_fields(shown_script(script), page)
 
 
+def redact_script_ref(script_ref: str) -> str:
+    """Return *script_ref* with URL credentials, secret query values, and secrets hidden.
+
+    Fails closed to a fixed placeholder if redaction raises.
+    """
+    try:
+        shown, _hidden = _hide_secret_values(script_ref)
+    except Exception:
+        return "[REDACTED:script_ref]"
+    return shown
+
+
 def script_preview_fields(params: dict[str, Any]) -> dict[str, Any]:
     """The script fields of the ``linux.script.run`` approval preview.
 
@@ -288,7 +301,7 @@ def script_preview_fields(params: dict[str, Any]) -> dict[str, Any]:
         fields["script_truncated"] = True
     script_ref = params.get("script_ref")
     if isinstance(script_ref, str) and script_ref:
-        fields["script_ref"] = script_ref
+        fields["script_ref"] = redact_script_ref(script_ref)
     matches = script_matches_expected(script, params.get("expected_sha256"))
     if matches is not None:
         fields["script_check"] = SCRIPT_CHECK_MATCHES if matches else SCRIPT_CHECK_MISMATCH

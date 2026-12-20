@@ -1094,7 +1094,13 @@ async def _render_script_page(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     preview = (row.proposed_effect or {}).get("preview")
     if isinstance(preview, dict):
-        fields.update({k: v for k, v in preview.items() if k in ("script_ref", "script_check")})
+        if "script_check" in preview:
+            fields["script_check"] = preview["script_check"]
+        raw_script_ref = preview.get("script_ref")
+        if isinstance(raw_script_ref, str) and raw_script_ref:
+            from meho_backplane.connectors.linux.script_preview import redact_script_ref
+
+            fields["script_ref"] = redact_script_ref(raw_script_ref)
     fields.update(page_fields)
     fields["script_page"] = page
     return get_templates().TemplateResponse(

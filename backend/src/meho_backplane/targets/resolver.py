@@ -156,7 +156,7 @@ async def _not_found(session: AsyncSession, tenant_id: UUID, query: str) -> Targ
     _log.info(
         "target_not_found",
         tenant_id=str(tenant_id),
-        query=query,
+        query_len=len(query),
         near_misses=[s.name for s in summaries],
     )
     return TargetNotFoundError(query, summaries)
@@ -184,7 +184,7 @@ async def _pick_one(
     _log.warning(
         event,
         tenant_id=str(tenant_id),
-        query=query,
+        query_len=len(query),
         matches=[s.name for s in summaries],
     )
     raise AmbiguousTargetError(query, summaries)

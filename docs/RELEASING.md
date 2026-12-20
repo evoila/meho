@@ -45,9 +45,11 @@ older release, or the newest release after a failed run), run
 `docs-site.yml` on **`main`** and pass that tag in the `release_tag`
 input (`vMAJOR.MINOR` or `vMAJOR.MINOR.PATCH`; Actions → docs-site → Run
 workflow → branch `main` → `release_tag`). Running on `main` uses
-`main`'s publish script: an older tag publishes only its own version
-pages and leaves `latest` and the default page alone; the newest tag
-updates `latest`.
+`main`'s publish script: an older minor's newest patch publishes only
+its own version pages and leaves `latest` and the default page alone;
+the newest tag updates `latest`; an older patch of a minor that already
+has a newer patch is refused so the minor folder (and `latest`) never
+moves backward.
 
 The form-2 download is the sixth artefact. After its `release` job,
 `cli-release.yml` calls `linux-download.yml`. That workflow waits until

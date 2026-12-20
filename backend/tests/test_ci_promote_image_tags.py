@@ -57,11 +57,17 @@ def _image_json(rev_amd64: str, rev_arm64: str | None = None) -> str:
 class _FakeRegistry:
     """In-memory tag->(digest, revision) registry backed by a real git runner."""
 
-    def __init__(self, *, inspect_error: tuple[int, str] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        raw_error: tuple[int, str] | None = None,
+        config_error: tuple[int, str] | None = None,
+    ) -> None:
         self.tags: dict[str, tuple[str, str]] = {}
         self.inspect_calls: list[list[str]] = []
         self.create_calls: list[list[str]] = []
-        self.inspect_error = inspect_error
+        self.raw_error = raw_error
+        self.config_error = config_error
         self.create_error: tuple[int, str] | None = None
         self.digest_revisions: dict[str, str] = {}
 
@@ -73,14 +79,23 @@ class _FakeRegistry:
         args = list(cmd)
         if args[:4] == ["docker", "buildx", "imagetools", "inspect"]:
             self.inspect_calls.append(args)
-            if self.inspect_error is not None:
-                rc, err = self.inspect_error
+            if "--raw" in args:
+                if self.raw_error is not None:
+                    rc, err = self.raw_error
+                    return subprocess.CompletedProcess(args, rc, "", err)
+                ref = args[args.index("--raw") + 1]
+                if ref not in self.tags:
+                    return subprocess.CompletedProcess(
+                        args, 1, "", f"ERROR: {ref}: manifest unknown"
+                    )
+                return subprocess.CompletedProcess(args, 0, '{"schemaVersion": 2}', "")
+
+            if self.config_error is not None:
+                rc, err = self.config_error
                 return subprocess.CompletedProcess(args, rc, "", err)
             ref = args[4]
             if ref not in self.tags:
-                return subprocess.CompletedProcess(
-                    args, 1, "", f"ERROR: {ref}: not found (manifest unknown)"
-                )
+                return subprocess.CompletedProcess(args, 1, "", f"ERROR: {ref}: manifest unknown")
             _, rev = self.tags[ref]
             return subprocess.CompletedProcess(args, 0, _image_json(rev), "")
 
@@ -164,6 +179,27 @@ def test_out_of_order_runs_keep_main_on_newer_commit(
     assert reg.tags[f"{_IMAGE}:main"] == (_DIGEST_B, shas["b"])
 
 
+def test_only_main_mode_skips_create_for_older_commit(
+    git_repo: tuple[Path, Path, dict[str, str]],
+) -> None:
+    _, work, shas = git_repo
+    reg = _FakeRegistry()
+    reg.set_tag(f"{_IMAGE}:main", _DIGEST_B, shas["b"])
+    reg.digest_revisions[_DIGEST_A] = shas["a"]
+
+    promoted = _MOD.promote_digest(
+        image=_IMAGE,
+        digest=_DIGEST_A,
+        commit=shas["a"],
+        tags=[f"{_IMAGE}:main"],
+        repo_dir=work,
+        run=reg.run,
+    )
+    assert promoted == []
+    assert reg.create_calls == []
+    assert reg.tags[f"{_IMAGE}:main"] == (_DIGEST_B, shas["b"])
+
+
 def test_out_of_order_old_clone_fetches_newer_commit_before_deciding(
     tmp_path: Path, git_repo: tuple[Path, Path, dict[str, str]]
 ) -> None:
@@ -172,7 +208,6 @@ def test_out_of_order_old_clone_fetches_newer_commit_before_deciding(
     old_clone = tmp_path / "old-clone"
     _git(tmp_path, "clone", "-q", "--single-branch", "-b", "main", str(origin), str(old_clone))
     _git(old_clone, "reset", "--hard", "-q", shas["a"])
-    # Prune commits b and c from old_clone so it must fetch origin main to see b.
     _git(old_clone, "update-ref", "refs/remotes/origin/main", shas["a"])
     _git(old_clone, "reflog", "expire", "--expire=now", "--all")
     _git(old_clone, "gc", "--prune=now", "-q")
@@ -193,6 +228,39 @@ def test_out_of_order_old_clone_fetches_newer_commit_before_deciding(
     assert reg.tags[f"{_IMAGE}:main"] == (_DIGEST_B, shas["b"])
 
 
+def test_shallow_clone_unshallows_for_forward_promotion(
+    tmp_path: Path, git_repo: tuple[Path, Path, dict[str, str]]
+) -> None:
+    origin, _work, shas = git_repo
+    shallow_clone = tmp_path / "shallow"
+    _git(
+        tmp_path,
+        "clone",
+        "-q",
+        "--depth",
+        "1",
+        "--no-local",
+        f"file://{origin}",
+        str(shallow_clone),
+    )
+    assert _git(shallow_clone, "rev-parse", "--is-shallow-repository") == "true"
+
+    reg = _FakeRegistry()
+    reg.set_tag(f"{_IMAGE}:main", _DIGEST_A, shas["a"])
+    reg.digest_revisions[_DIGEST_B] = shas["c"]
+
+    promoted = _MOD.promote_digest(
+        image=_IMAGE,
+        digest=_DIGEST_B,
+        commit=shas["c"],
+        tags=[f"{_IMAGE}:main"],
+        repo_dir=shallow_clone,
+        run=reg.run,
+    )
+    assert promoted == [f"{_IMAGE}:main"]
+    assert reg.tags[f"{_IMAGE}:main"] == (_DIGEST_B, shas["c"])
+
+
 def test_forward_commit_and_idempotent_rerun_move_main(
     git_repo: tuple[Path, Path, dict[str, str]],
 ) -> None:
@@ -201,7 +269,6 @@ def test_forward_commit_and_idempotent_rerun_move_main(
     reg.set_tag(f"{_IMAGE}:main", _DIGEST_A, shas["a"])
     reg.digest_revisions[_DIGEST_B] = shas["b"]
 
-    # Forward a -> b moves :main.
     promoted = _MOD.promote_digest(
         image=_IMAGE,
         digest=_DIGEST_B,
@@ -213,7 +280,6 @@ def test_forward_commit_and_idempotent_rerun_move_main(
     assert promoted == [f"{_IMAGE}:sha-{shas['b']}", f"{_IMAGE}:main"]
     assert reg.tags[f"{_IMAGE}:main"] == (_DIGEST_B, shas["b"])
 
-    # Idempotent re-run on b keeps :main promoted.
     promoted_again = _MOD.promote_digest(
         image=_IMAGE,
         digest=_DIGEST_B,
@@ -249,7 +315,7 @@ def test_release_tag_push_without_main_skips_inspection(
     git_repo: tuple[Path, Path, dict[str, str]],
 ) -> None:
     _, work, shas = git_repo
-    reg = _FakeRegistry(inspect_error=(1, "500 internal server error"))
+    reg = _FakeRegistry(raw_error=(1, "500 internal server error"))
     reg.digest_revisions[_DIGEST_B] = shas["b"]
 
     promoted = _MOD.promote_digest(
@@ -264,39 +330,62 @@ def test_release_tag_push_without_main_skips_inspection(
     assert reg.inspect_calls == []
 
 
-def test_fail_closed_on_registry_or_label_errors(
+def test_fail_closed_on_registry_proxy_404_config_404_or_label_errors(
     git_repo: tuple[Path, Path, dict[str, str]],
 ) -> None:
     _, work, shas = git_repo
-    reg = _FakeRegistry(inspect_error=(1, "503 service unavailable"))
-    reg.digest_revisions[_DIGEST_B] = shas["b"]
 
-    with pytest.raises(_MOD.PromoteError, match="failed to inspect existing"):
+    # 503 during raw manifest check fails closed.
+    reg_503 = _FakeRegistry(raw_error=(1, "503 service unavailable"))
+    reg_503.digest_revisions[_DIGEST_B] = shas["b"]
+    with pytest.raises(_MOD.PromoteError, match="failed to inspect manifest"):
         _MOD.promote_digest(
             image=_IMAGE,
             digest=_DIGEST_B,
             commit=shas["b"],
-            tags=[f"{_IMAGE}:sha-{shas['b']}", f"{_IMAGE}:main"],
+            tags=[f"{_IMAGE}:main"],
             repo_dir=work,
-            run=reg.run,
+            run=reg_503.run,
         )
-    assert reg.create_calls == []
+    assert reg_503.create_calls == []
 
-    # Platform revision mismatch fails closed.
+    # Generic intermediary 404 / "not found" without manifest unknown fails closed.
+    reg_proxy = _FakeRegistry(raw_error=(1, "HTTP 404 not found from gateway"))
+    with pytest.raises(_MOD.PromoteError, match="failed to inspect manifest"):
+        _MOD.promote_digest(
+            image=_IMAGE,
+            digest=_DIGEST_B,
+            commit=shas["b"],
+            tags=[f"{_IMAGE}:main"],
+            repo_dir=work,
+            run=reg_proxy.run,
+        )
+    assert reg_proxy.create_calls == []
+
+    # Manifest exists (--raw succeeds), but config blob fetch returns 404 -> fails closed!
+    reg_blob_404 = _FakeRegistry(config_error=(1, "blob sha256:deadbeef: not found (404)"))
+    reg_blob_404.set_tag(f"{_IMAGE}:main", _DIGEST_B, shas["b"])
+    with pytest.raises(_MOD.PromoteError, match="config inspection failed"):
+        _MOD.promote_digest(
+            image=_IMAGE,
+            digest=_DIGEST_A,
+            commit=shas["a"],
+            tags=[f"{_IMAGE}:main"],
+            repo_dir=work,
+            run=reg_blob_404.run,
+        )
+    assert reg_blob_404.create_calls == []
+    assert reg_blob_404.tags[f"{_IMAGE}:main"] == (_DIGEST_B, shas["b"])
+
+    # Platform revision mismatch, missing revision, malformed JSON, bad inputs all fail closed.
     with pytest.raises(_MOD.PromoteError, match="disagree"):
         _MOD.extract_revision_from_image_json(_image_json(shas["a"], shas["b"]))
-
-    # Missing revision fails closed.
     with pytest.raises(_MOD.PromoteError, match="invalid or missing"):
         _MOD.extract_revision_from_image_json(
             json.dumps({"linux/amd64": {"config": {"Labels": {}}}})
         )
-
-    # Malformed JSON fails closed.
     with pytest.raises(_MOD.PromoteError, match="failed to parse"):
         _MOD.extract_revision_from_image_json("{not-json")
-
-    # Bad digest / bad commit / bad tags JSON fail closed.
     with pytest.raises(_MOD.PromoteError, match="invalid sha256"):
         _MOD.promote_digest(
             image=_IMAGE,
@@ -304,7 +393,7 @@ def test_fail_closed_on_registry_or_label_errors(
             commit=shas["b"],
             tags=[f"{_IMAGE}:main"],
             repo_dir=work,
-            run=reg.run,
+            run=reg_503.run,
         )
     with pytest.raises(_MOD.PromoteError, match="invalid 40-char"):
         _MOD.select_tags_to_promote(
@@ -312,13 +401,19 @@ def test_fail_closed_on_registry_or_label_errors(
             commit="not-a-sha",
             tags=[f"{_IMAGE}:main"],
             repo_dir=work,
-            run=reg.run,
+            run=reg_503.run,
         )
     with pytest.raises(_MOD.PromoteError, match="empty 'tags'"):
         _MOD.parse_tags_json(json.dumps({"tags": []}))
 
 
-def test_image_workflow_wires_forward_only_promoter() -> None:
+def test_image_workflow_wires_serialized_promote_main_job() -> None:
     text = _IMAGE_WORKFLOW.read_text(encoding="utf-8")
     assert "scripts/ci/promote_image_tags.py" in text
-    assert "fetch-depth: ${{ github.ref == 'refs/heads/main' && 0 || 1 }}" in text
+    assert "--skip-main" in text
+    assert "--only-main" in text
+    assert "promote-main:" in text
+    assert "group: image-promote-main" in text
+    assert "cancel-in-progress: false" in text
+    assert "fetch-depth: 0" in text
+    assert "&& 0 || 1" not in text

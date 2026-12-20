@@ -4,25 +4,29 @@
 
 """Promote a scanned OCI image digest to its release tags, moving ``:main`` forward only.
 
-Used by ``.github/workflows/image.yml`` after the vulnerability scan passes.
-Every non-``:main`` tag (``:sha-<commit>``, ``:vX.Y.Z``, ``:vX.Y.Z-rc.N``) is
-always promoted to the scanned digest.
+Used by ``.github/workflows/image.yml`` after the vulnerability scan passes:
 
-When the tag list includes ``<image>:main``, this script reads the commit SHA
-currently published under ``<image>:main`` from its OCI image config label
-``org.opencontainers.image.revision`` (without pulling any layers, via
-``docker buildx imagetools inspect --format '{{json .Image}}'``) and checks git
-ancestry:
+- The ``build`` job promotes immutable / non-``:main`` tags (``:sha-<commit>``,
+  ``:vX.Y.Z``, ``:vX.Y.Z-rc.N``) via ``--skip-main``.
+- The serialized ``promote-main`` job (``concurrency: group: image-promote-main,
+  cancel-in-progress: false``) moves ``<image>:main`` forward only via
+  ``--only-main`` so inspection and tag update never race across concurrent
+  ``main`` builds.
 
-- If ``<image>:main`` does not exist yet in the registry (not found / manifest
-  unknown), ``:main`` is promoted.
-- If the currently published commit is an ancestor of (or equal to) ``--commit``,
-  ``:main`` moves forward to ``--digest``.
-- If ``--commit`` is older than (or not a descendant of) the currently published
-  commit, ``:main`` is left untouched and only the remaining tags (such as
-  ``:sha-<commit>``) are promoted.
-- On any unexpected inspection, parse, or git failure, the script fails closed
-  (non-zero exit, no ``:main`` overwrite).
+For ``<image>:main`` promotion:
+
+1. Check manifest existence specifically via ``docker buildx imagetools inspect --raw
+   <image>:main``. Only a registry manifest/name-unknown response for that exact
+   tag proves ``:main`` does not exist yet. Any other error fails closed.
+2. When ``:main`` exists, read ``org.opencontainers.image.revision`` across every
+   platform config via ``docker buildx imagetools inspect <image>:main --format
+   '{{json .Image}}'`` (no layer pulls). Any error here — including a missing
+   config blob — fails closed.
+3. Verify git ancestry (unshallowing / fetching ``origin main`` if needed):
+   - If the existing ``:main`` commit is an ancestor of (or equal to) ``--commit``,
+     move ``:main`` forward to ``--digest``.
+   - Otherwise leave ``:main`` untouched and exit 0 (leaving ``:sha-<commit>``
+     published).
 """
 
 from __future__ import annotations
@@ -39,12 +43,6 @@ from typing import Any
 _SHA_RE = re.compile(r"^[0-9a-f]{40}$")
 _DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 _REVISION_LABEL = "org.opencontainers.image.revision"
-_NOT_FOUND_MARKERS = (
-    "not found",
-    "manifest unknown",
-    "name unknown",
-    "404",
-)
 
 
 class PromoteError(RuntimeError):
@@ -64,6 +62,19 @@ def _default_run(
         text=True,
         check=False,
     )
+
+
+def _is_manifest_absent_error(tag_ref: str, stderr: str, stdout: str) -> bool:
+    """Return True only when ``imagetools inspect --raw`` proves ``tag_ref`` is absent.
+
+    Avoids matching generic ``404`` or ``not found`` strings from proxies,
+    intermediaries, or downstream config-blob reads.
+    """
+    combined = f"{stderr}\n{stdout}".lower()
+    ref_lower = tag_ref.lower()
+    if "manifest unknown" in combined or "name unknown" in combined:
+        return True
+    return f"{ref_lower}: not found" in combined
 
 
 def extract_revision_from_image_json(raw_json: str) -> str:
@@ -118,8 +129,26 @@ def inspect_published_revision(
     *,
     run: CommandRunner = _default_run,
 ) -> str | None:
-    """Inspect ``tag_ref`` without pulling blobs; return 40-char SHA or ``None`` if absent."""
-    proc = run(
+    """Inspect ``tag_ref`` without pulling blobs; return 40-char SHA or ``None`` if absent.
+
+    Step 1 probes manifest presence with ``--raw`` so only an explicit
+    manifest-absent response for ``tag_ref`` returns ``None``.
+    Step 2 reads config labels with ``--format '{{json .Image}}'``; any error in
+    Step 2 (including a missing config blob) fails closed.
+    """
+    raw_proc = run(
+        ["docker", "buildx", "imagetools", "inspect", "--raw", tag_ref],
+        None,
+    )
+    if raw_proc.returncode != 0:
+        if _is_manifest_absent_error(tag_ref, raw_proc.stderr, raw_proc.stdout):
+            return None
+        raise PromoteError(
+            f"failed to inspect manifest {tag_ref} (exit {raw_proc.returncode}): "
+            f"{(raw_proc.stderr or raw_proc.stdout).strip()}"
+        )
+
+    img_proc = run(
         [
             "docker",
             "buildx",
@@ -131,20 +160,39 @@ def inspect_published_revision(
         ],
         None,
     )
-    if proc.returncode != 0:
-        combined = f"{proc.stderr}\n{proc.stdout}".lower()
-        if any(marker in combined for marker in _NOT_FOUND_MARKERS):
-            return None
+    if img_proc.returncode != 0:
         raise PromoteError(
-            f"failed to inspect existing {tag_ref} (exit {proc.returncode}): "
-            f"{(proc.stderr or proc.stdout).strip()}"
+            f"manifest {tag_ref} exists but config inspection failed "
+            f"(exit {img_proc.returncode}): {(img_proc.stderr or img_proc.stdout).strip()}"
         )
-    return extract_revision_from_image_json(proc.stdout)
+    return extract_revision_from_image_json(img_proc.stdout)
 
 
 def _git_commit_exists(sha: str, repo_dir: Path, run: CommandRunner) -> bool:
     proc = run(["git", "cat-file", "-e", f"{sha}^{{commit}}"], repo_dir)
     return proc.returncode == 0
+
+
+def _ensure_unshallow(
+    repo_dir: Path, remote: str, branch: str, run: CommandRunner
+) -> None:
+    """If ``repo_dir`` is a shallow clone, unshallow it or fail closed."""
+    shallow = run(["git", "rev-parse", "--is-shallow-repository"], repo_dir)
+    if shallow.returncode != 0:
+        raise PromoteError(
+            f"git rev-parse --is-shallow-repository failed (exit {shallow.returncode}): "
+            f"{(shallow.stderr or shallow.stdout).strip()}"
+        )
+    if shallow.stdout.strip().lower() == "true":
+        unshallow = run(
+            ["git", "fetch", "--unshallow", "--no-tags", remote, branch],
+            repo_dir,
+        )
+        if unshallow.returncode != 0:
+            raise PromoteError(
+                f"git fetch --unshallow {remote} {branch} failed "
+                f"(exit {unshallow.returncode}): {(unshallow.stderr or unshallow.stdout).strip()}"
+            )
 
 
 def is_descendant_commit(
@@ -158,12 +206,14 @@ def is_descendant_commit(
 ) -> bool:
     """Return True iff ``existing_sha`` is an ancestor of (or equal to) ``candidate_sha``.
 
-    When ``existing_sha`` is not yet in the local clone (e.g. a newer merge finished
-    building after this workflow checked out), fetches ``<remote> <branch>`` once.
-    Fails closed if git fetch or merge-base encounters an unexpected error.
+    Unshallows shallow clones and fetches ``<remote> <branch>`` if ``existing_sha``
+    is not yet present locally (e.g., a newer merge finished building after this
+    workflow started). Fails closed on any git error.
     """
     if existing_sha == candidate_sha:
         return True
+
+    _ensure_unshallow(repo_dir, remote, branch, run)
 
     if not _git_commit_exists(candidate_sha, repo_dir, run):
         raise PromoteError(
@@ -205,7 +255,9 @@ def select_tags_to_promote(
 ) -> tuple[list[str], str]:
     """Filter ``tags`` so ``<image>:main`` only moves forward.
 
-    Returns ``(selected_tags, reason_message)``.
+    Returns ``(selected_tags, reason_message)``. ``selected_tags`` may be empty
+    when ``tags`` contains only ``<image>:main`` and ``:main`` is already at a
+    newer (or non-ancestor) commit.
     """
     if not _SHA_RE.match(commit):
         raise PromoteError(f"invalid 40-char git commit SHA: {commit!r}")
@@ -237,9 +289,12 @@ def select_tags_to_promote(
 
     kept = [t for t in cleaned if t != main_tag]
     if not kept:
-        raise PromoteError(
-            f"skipping {main_tag} (already at {existing_sha[:12]}, not an ancestor of "
-            f"{commit[:12]}) left no tags to promote"
+        return (
+            [],
+            (
+                f"keeping {main_tag} at {existing_sha[:12]} (not an ancestor of {commit[:12]}); "
+                "nothing to move"
+            ),
         )
     return (
         kept,
@@ -275,6 +330,8 @@ def promote_digest(
         run=run,
     )
     print(message)
+    if not selected:
+        return []
     cmd = ["docker", "buildx", "imagetools", "create"]
     for tag in selected:
         cmd.extend(["--tag", tag])
@@ -314,10 +371,20 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--commit", required=True, help="40-char git commit SHA being promoted"
     )
-    parser.add_argument(
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument(
         "--tags-json",
-        required=True,
         help="Raw JSON string from docker/metadata-action (DOCKER_METADATA_OUTPUT_JSON)",
+    )
+    mode.add_argument(
+        "--only-main",
+        action="store_true",
+        help="Promote only <image>:main (for the serialized promote-main job)",
+    )
+    parser.add_argument(
+        "--skip-main",
+        action="store_true",
+        help="Drop <image>:main from --tags-json (when promote-main handles :main)",
     )
     parser.add_argument(
         "--repo-dir", type=Path, default=Path("."), help="Git repository directory"
@@ -331,7 +398,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     try:
-        tags = parse_tags_json(args.tags_json)
+        if args.only_main:
+            tags = [f"{args.image}:main"]
+        else:
+            tags = parse_tags_json(args.tags_json)
+            if args.skip_main:
+                main_tag = f"{args.image}:main"
+                tags = [t for t in tags if t != main_tag]
         promote_digest(
             image=args.image,
             digest=args.digest,

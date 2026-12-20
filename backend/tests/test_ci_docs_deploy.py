@@ -536,6 +536,94 @@ def test_manual_release_tag_refuses_invalid_inputs(site: Path, bad_tag: str) -> 
     assert _git(site, "ls-remote", "--heads", "origin", "gh-pages") == ""
 
 
+def test_manual_older_patch_of_same_minor_is_refused_and_latest_stays_intact(
+    site: Path,
+) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _deploy(site, "v1.0.3").returncode == 0
+    assert _shows(_published(site), "latest", "v1.0.3")
+    head = _pages_head(site)
+
+    # Publishing older patch v1.0.0 must be refused so 1.0/ and latest/ never regress.
+    (site / "docs" / "index.md").write_text("Docs of v1.0.0-stale end.\n")
+    result = _run(site, _MIKE, str(_SCRIPT), "--manual-release-tag", "v1.0.0")
+    assert result.returncode == 1
+    assert "newer patch 'v1.0.3'" in result.stderr
+    assert _output_version(site) == ""
+    assert _pages_head(site) == head
+    pages = _published(site)
+    assert _shows(pages, "1.0", "v1.0.3")
+    assert _shows(pages, "latest", "v1.0.3")
+
+
+def test_final_tag_missing_from_origin_fails_closed(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    head = _pages_head(site)
+
+    # Tag v0.9.0 does not exist on origin: must fail closed and leave gh-pages untouched.
+    result = _run(site, _MIKE, str(_SCRIPT), "--manual-release-tag", "v0.9.0")
+    assert result.returncode == 1
+    assert "not found on origin" in result.stderr
+    assert _output_version(site) == ""
+    assert _pages_head(site) == head
+
+
+def test_malformed_or_empty_remote_tag_listing_fails_closed(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    head = _pages_head(site)
+
+    real_git = shutil.which("git")
+    assert real_git is not None
+    fake_bin = site.parent / "fake-git-bin"
+    fake_bin.mkdir()
+    fake_git = fake_bin / "git"
+
+    # Case 1: git ls-remote --tags succeeds with empty stdout.
+    fake_git.write_text(
+        f"#!/usr/bin/env bash\n"
+        f'if [ "$1" = "ls-remote" ] && [ "$2" = "--tags" ]; then exit 0; fi\n'
+        f'exec "{real_git}" "$@"\n'
+    )
+    fake_git.chmod(0o755)
+    output = site / "github_output"
+    output.write_text("")
+    env = {
+        **_GIT_ENV,
+        "PATH": f"{fake_bin}:{_GIT_ENV['PATH']}",
+        "MIKE": str(_MIKE),
+        "GITHUB_OUTPUT": str(output),
+    }
+    res_empty = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(_SCRIPT), "v0.9.0"],
+        cwd=site,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_empty.returncode == 1
+    assert "empty" in res_empty.stderr
+    assert _pages_head(site) == head
+
+    # Case 2: git ls-remote --tags returns malformed output.
+    fake_git.write_text(
+        f"#!/usr/bin/env bash\n"
+        f'if [ "$1" = "ls-remote" ] && [ "$2" = "--tags" ]; then echo "garbage-line"; exit 0; fi\n'
+        f'exec "{real_git}" "$@"\n'
+    )
+    res_bad = subprocess.run(
+        ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(_SCRIPT), "v0.9.0"],
+        cwd=site,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert res_bad.returncode == 1
+    assert "Malformed" in res_bad.stderr
+    assert _pages_head(site) == head
+
+
 def test_docs_site_workflow_wires_manual_release_tag_dispatch() -> None:
     wf = (_REPO_ROOT / ".github" / "workflows" / "docs-site.yml").read_text(encoding="utf-8")
     assert "release_tag:" in wf

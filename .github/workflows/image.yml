@@ -219,13 +219,11 @@ jobs:
       id-token: write          # cosign keyless OIDC (Task #34, #35)
       security-events: write   # upload trivy SARIF to the Security tab (Task #35)
     timeout-minutes: 45  # arm64 emulation under QEMU is 3-5x slower than native
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
-        with:
-          # Full history on main pushes so promote_image_tags.py can prove
-          # forward-only ancestry before moving the :main alias.
-          fetch-depth: ${{ github.ref == 'refs/heads/main' && 0 || 1 }}
 
       - name: Set up Python for the advisory ledger check
         if: startsWith(github.ref, 'refs/tags/v')
@@ -491,7 +489,8 @@ jobs:
             --image ghcr.io/evoila/meho \
             --digest "${DIGEST}" \
             --commit "${COMMIT}" \
-            --tags-json "${DOCKER_METADATA_OUTPUT_JSON}"
+            --tags-json "${DOCKER_METADATA_OUTPUT_JSON}" \
+            --skip-main
 
       - name: Ensure envsubst (gettext-base) — cosign-installer dep
         # See chart.yml for context.
@@ -616,3 +615,48 @@ jobs:
             --predicate sbom.spdx.json \
             --type spdxjson \
             "ghcr.io/evoila/meho@${DIGEST}"
+
+  promote-main:
+    name: Move :main image alias forward (serialized)
+    # Serialized across all main pushes so inspection of :main and tag
+    # promotion are atomic with respect to other main builds. The immutable
+    # :sha-<commit> tag and cosign signature/SBOM attestation were already
+    # published by the build job above.
+    needs: build
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: meho-runners-ci
+    permissions:
+      contents: read
+      packages: write
+    concurrency:
+      group: image-promote-main
+      cancel-in-progress: false
+    timeout-minutes: 10
+    steps:
+      - name: Checkout (full history for ancestry check)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4.4.1
+
+      - name: Log in to GHCR
+        uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote :main alias forward only
+        env:
+          DIGEST: ${{ needs.build.outputs.digest }}
+          COMMIT: ${{ github.sha }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/promote_image_tags.py \
+            --image ghcr.io/evoila/meho \
+            --digest "${DIGEST}" \
+            --commit "${COMMIT}" \
+            --only-main

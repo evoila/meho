@@ -23,9 +23,10 @@ from typing import TYPE_CHECKING
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.linux.ops import confine_read_path
 from meho_backplane.connectors.linux.ops_file import (
+    LinuxFileReadError,
     ReadOutput,
     _opened_file_command,
-    _read_opened_file,
+    _read_file,
 )
 from meho_backplane.connectors.linux.ops_inspect import LinuxInspectError
 from meho_backplane.connectors.log_read import (
@@ -137,7 +138,10 @@ async def read_log_file(
     """Read at most *rows* lines from the end of the file, or raise."""
     confined = confine_read_path(path)
     cmd = build_log_file_command(confined, rows)
-    output = await _read_opened_file(connector, target, cmd, confined, operator)
+    try:
+        output = await _read_file(connector, target, cmd, confined, operator)
+    except LinuxFileReadError as exc:
+        raise LinuxInspectError(f"log file {confined!r} could not be opened: {exc}") from exc
     _check_file_was_read(output, confined)
     read = parse_log_file_content(output.content, confined)
     if not read.lines and read.cut:

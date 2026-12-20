@@ -617,7 +617,18 @@ governed by approval, not an interactive shell. It exists so the aborted
 first-boot script can be re-run (or a multi-step fix applied) *through* the
 backplane rather than around it. It returns `stdout` as a list of lines so
 a large output spills to a `result_query` handle through the JSONFlux
-reducer rather than flooding agent context; `stderr` is capped inline.
+reducer rather than flooding agent context; `stderr` is capped inline. If
+the SSH connection drops or the remote process ends by a signal without an
+integer exit code, `script.run` fails closed (`LinuxWriteOwnMessageError`
+marked `execution_outcome: uncertain`, never `status: ok` with
+`exit_code: null`), and pooled SSH connections send keepalives every 30 s
+so long silent scripts up to `timeout_seconds` stay open.
+
+`linux.log.tail` and `linux.logs.read` open the target file first using the
+same error-classifying command as `linux.file.read`, so a file the login
+cannot read or a file under an unsearchable folder raises a
+`permission_denied` error instead of returning empty rows or reporting the
+file as missing.
 When an agent starts `linux.script.run` over MCP with `async: true` and a
 person approves it, polling `call_operation` again with the same `run_id`
 returns the approved run's redacted output or `result_query` handle without

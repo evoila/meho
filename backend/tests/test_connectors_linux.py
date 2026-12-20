@@ -632,12 +632,13 @@ async def test_file_read_of_a_link_to_a_folder_outside_the_roots_is_refused() ->
 
 @pytest.mark.asyncio
 async def test_log_tail_of_a_link_to_a_folder_outside_the_roots_is_refused() -> None:
+    """The reported path is checked before the folder answer."""
     connector = LinuxSshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
-        mock_cmd.return_value = _opened("/root/.ssh", "", 4096)
+        opened = _opened("/root/.ssh", "", 4096)
+        mock_cmd.return_value = _proc(stdout=opened.stdout, exit_status=20)
         with pytest.raises(PathConfinementError):
             await connector.log_tail(_TARGET, {"path": "/var/log/link"})
-    assert "[ -d" not in _cmd_of(mock_cmd)
 
 
 @pytest.mark.asyncio

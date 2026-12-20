@@ -828,3 +828,165 @@ async def test_mixed_page_import_audits_clean_writes_and_sanitizes_secret_paths(
     assert len(refusals) == 1
     assert _GITHUB_TOKEN not in str(refusals[0].payload)
     assert any(r.payload.get("op_id") == "kb.import" for r in executions)
+
+
+async def test_page_import_audit_failure_propagates_instead_of_claiming_nothing_stored(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When write_entry commits and audit_kb_write_execution fails, raise loudly."""
+    from meho_backplane.kb import page_import as page_import_mod
+    from meho_backplane.kb.page_import import KbImportPage, KbImportRequest, import_pages
+
+    async def _fail_audit(**_kwargs: Any) -> uuid.UUID:
+        raise RuntimeError("audit-db-down")
+
+    monkeypatch.setattr(page_import_mod, "audit_kb_write_execution", _fail_audit)
+    clean_page = KbImportPage(
+        path="products/demo/audit-fail.md",
+        content=(
+            "---\n"
+            "type: fact\n"
+            "applies_to: tenant\n"
+            "status: confirmed\n"
+            "title: Audit Fail Guide\n"
+            "---\n\n"
+            "Clean body.\n"
+        ),
+    )
+    with pytest.raises(RuntimeError, match="audit-db-down"):
+        await import_pages(
+            KbImportRequest(pages=[clean_page], dry_run=False),
+            tenant_id=_TENANT_A,
+            actor_sub="import-admin",
+        )
+
+
+def test_snmp_metadata_and_json_or_command_body_secrets_are_refused() -> None:
+    """Nested/sibling SNMP communities, JSON quoted credentials, and sshpass flags are refused."""
+    canary = "CANARY_KB_AUDIT_" + "123456"  # gitleaks:allow -- synthetic
+
+    # Nested and sibling SNMP community metadata.
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(
+            slug="snmp-nested",
+            body="Safe guide.",
+            metadata={"snmp": {"community": canary}},
+        )
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(
+            slug="snmp-sibling",
+            body="Safe guide.",
+            metadata={"snmp_version": "2c", "community": canary},
+        )
+    # Non-SNMP community key and placeholder SNMP community stay allowed.
+    check_entry_for_secrets(
+        slug="non-snmp",
+        body="Safe guide.",
+        metadata={"forum": {"community": "public-operators"}},
+    )
+    check_entry_for_secrets(
+        slug="snmp-placeholder",
+        body="Safe guide.",
+        metadata={"snmp": {"community": "<community>"}},
+    )
+
+    # Quoted JSON credential pair and command-line secret in body.
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(
+            slug="json-body",
+            body=f'{{"password": "{canary}"}}',
+        )
+    with pytest.raises(KbSecretDetectedError):
+        check_entry_for_secrets(
+            slug="cmd-body",
+            body=f"sshpass -p {canary} ssh example.test",
+        )
+    # Placeholder equivalents stay allowed.
+    check_entry_for_secrets(
+        slug="json-placeholder",
+        body='{"password": "<password>"}',
+    )
+    check_entry_for_secrets(
+        slug="cmd-placeholder",
+        body="sshpass -p <password> ssh example.test",
+    )
+
+
+async def test_upload_secret_filename_refused_before_similarity_and_sanitized_on_early_errors(
+    kb_db: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A secret-bearing filename is checked before similarity match and never echoed."""
+    from meho_backplane.kb import similar as similar_mod
+    from meho_backplane.kb.similar import KbSimilarCheck, KbSimilarEntry
+
+    allow_ui_operator_role(monkeypatch)
+    op = _make_operator(tenant_id=_TENANT_A, sub="upload-filename-admin")
+    async with get_sessionmaker()() as db_sess:
+        session_obj = await create_session(
+            db_sess,
+            operator_sub=op.sub,
+            tenant_id=op.tenant_id,
+            access_token="access-token-plaintext",
+            refresh_token="refresh-token-plaintext",
+            lifetime=timedelta(hours=1),
+        )
+        await db_sess.commit()
+    session_id_str = str(session_obj.id)
+    csrf = mint_csrf_token(session_id_str)
+    app = _build_ui_app()
+    orig_check = similar_mod.check_new_entry
+
+    async def _always_similar(*args: Any, **kwargs: Any) -> KbSimilarCheck | None:
+        # Must still invoke the real secret check before returning a similar match.
+        await orig_check(*args, **kwargs)
+        return KbSimilarCheck(
+            similar=[
+                KbSimilarEntry(
+                    slug="existing-guide",
+                    title="Existing",
+                    excerpt="Existing guide",
+                    score=0.95,
+                )
+            ]
+        )
+
+    monkeypatch.setattr("meho_backplane.ui.routes.kb.routes.check_new_entry", _always_similar)
+
+    with (
+        patch(
+            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        patch(
+            "meho_backplane.ui.auth.refresh.verify_access_token_with_refresh",
+            return_value=(session_obj, op),
+        ),
+        TestClient(app) as client,
+    ):
+        cookies = {SESSION_COOKIE_NAME: session_id_str, CSRF_COOKIE_NAME: csrf}
+        headers = {CSRF_HEADER_NAME: csrf}
+        # 1. Secret filename with clean slug override must be refused before similarity echo.
+        resp = client.post(
+            "/ui/kb/upload",
+            files={"file": (f"leak-{_GITHUB_TOKEN}.md", b"Clean guide body.", "text/markdown")},
+            data={"slug": "clean-slug", "csrf_token": csrf},
+            cookies=cookies,
+            headers=headers,
+        )
+        assert resp.status_code == 200
+        assert _GITHUB_TOKEN not in resp.text
+        assert "[REDACTED:secret_detected]" in resp.text
+
+        # 2. Early non-.md error must also sanitize a secret-bearing filename.
+        resp_txt = client.post(
+            "/ui/kb/upload",
+            files={"file": (f"leak-{_GITHUB_TOKEN}.txt", b"Clean body.", "text/plain")},
+            data={"slug": "clean-slug", "csrf_token": csrf},
+            cookies=cookies,
+            headers=headers,
+        )
+        assert resp_txt.status_code == 200
+        assert _GITHUB_TOKEN not in resp_txt.text
+        assert "[REDACTED:secret_detected]" in resp_txt.text

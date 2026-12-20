@@ -37,8 +37,10 @@ from typing import Any, Final
 import structlog
 
 from meho_backplane.broadcast.events import (
+    has_snmp_word,
     is_secret_name_value_pair,
     is_secret_param_name,
+    is_snmp_community_key,
     number_name_is_secret,
 )
 from meho_backplane.db.engine import get_sessionmaker
@@ -62,8 +64,16 @@ __all__ = [
 SECRET_PATTERNS: Final[tuple[str, ...]] = listed_patterns(
     {
         "kubeconfig": "product pages show config shapes all the time",
-        "command_line_secret": "product pages show example commands",
     }
+)
+
+#: Quoted JSON-like credential pairs (e.g. ``{"password": "secret"}``) that the
+#: plain ``api_key`` label regex does not match because of the closing quote.
+_QUOTED_KEY_STR_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(["'])([^\r\n]{1,512}?)\3"""
+)
+_QUOTED_KEY_NUM_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(-?\d+(?:\.\d+)?)"""
 )
 
 #: A value that is one placeholder, with at most quotes around it and
@@ -100,6 +110,20 @@ def find_secret(text: str) -> str | None:
                 continue
             line = text.count("\n", 0, start) + 1
             return f"{name} on line {line}"
+    for match in _QUOTED_KEY_STR_RE.finditer(text):
+        key_name, raw_val = match.group(2), match.group(4)
+        if not is_secret_param_name(key_name):
+            continue
+        if not raw_val.strip() or _is_placeholder_value(raw_val):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        return f"secret_param_name on line {line}"
+    for match in _QUOTED_KEY_NUM_RE.finditer(text):
+        key_name = match.group(2)
+        if not number_name_is_secret(key_name):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        return f"secret_param_name on line {line}"
     return None
 
 
@@ -187,7 +211,9 @@ def _is_allowed_secret_field_value(
     return False
 
 
-def _scan_metadata_value(value: Any, *, field_path: str, depth: int = 0) -> None:
+def _scan_metadata_value(
+    value: Any, *, field_path: str, depth: int = 0, in_snmp: bool = False
+) -> None:
     """Recursively scan every string key and string value inside *value*."""
     if depth > 16:
         raise KbSecretDetectedError(field=field_path, location="nesting_depth_exceeded")
@@ -219,7 +245,10 @@ def _scan_metadata_value(value: Any, *, field_path: str, depth: int = 0) -> None
                         location=key_hit,
                     )
                 safe_key = k if _SAFE_KEY_RE.fullmatch(k) else f"<key {idx}>"
-                if is_secret_param_name(k) and not _is_allowed_secret_field_value(
+                is_secret_key = is_secret_param_name(k) or is_snmp_community_key(
+                    value, k, in_snmp=in_snmp
+                )
+                if is_secret_key and not _is_allowed_secret_field_value(
                     v,
                     key_name=k,
                     field_path=f"{field_path}.{safe_key}",
@@ -229,13 +258,25 @@ def _scan_metadata_value(value: Any, *, field_path: str, depth: int = 0) -> None
                         field=f"{field_path}.{safe_key}",
                         location="secret_param_name",
                     )
+                child_in_snmp = in_snmp or has_snmp_word(k)
             else:
                 safe_key = f"<key {idx}>"
-            _scan_metadata_value(v, field_path=f"{field_path}.{safe_key}", depth=depth + 1)
+                child_in_snmp = in_snmp
+            _scan_metadata_value(
+                v,
+                field_path=f"{field_path}.{safe_key}",
+                depth=depth + 1,
+                in_snmp=child_in_snmp,
+            )
         return
     if isinstance(value, list | tuple):
         for idx, item in enumerate(value):
-            _scan_metadata_value(item, field_path=f"{field_path}[{idx}]", depth=depth + 1)
+            _scan_metadata_value(
+                item,
+                field_path=f"{field_path}[{idx}]",
+                depth=depth + 1,
+                in_snmp=in_snmp,
+            )
 
 
 def check_entry_for_secrets(

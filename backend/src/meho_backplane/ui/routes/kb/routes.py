@@ -373,8 +373,8 @@ def _similar_upload_row(
     full (``_similar_entries.html``) and the operator can choose.
     """
     return {
-        "filename": filename,
-        "slug": slug,
+        "filename": safe_kb_refusal_label(filename),
+        "slug": safe_kb_refusal_label(slug),
         "status": "error",
         "message": (
             "Similar entries exist: "
@@ -912,7 +912,7 @@ def build_kb_router() -> APIRouter:
             if not filename.lower().endswith(".md"):
                 rows.append(
                     {
-                        "filename": filename,
+                        "filename": safe_kb_refusal_label(filename),
                         "slug": "",
                         "status": "error",
                         "message": "Only .md files are accepted",
@@ -926,7 +926,7 @@ def build_kb_router() -> APIRouter:
             if len(raw) > _MAX_UPLOAD_BYTES:
                 rows.append(
                     {
-                        "filename": filename,
+                        "filename": safe_kb_refusal_label(filename),
                         "slug": "",
                         "status": "error",
                         "message": f"File exceeds {_MAX_UPLOAD_BYTES // 1024} KiB limit",
@@ -940,7 +940,7 @@ def build_kb_router() -> APIRouter:
             except UnicodeDecodeError:
                 rows.append(
                     {
-                        "filename": filename,
+                        "filename": safe_kb_refusal_label(filename),
                         "slug": "",
                         "status": "error",
                         "message": "File is not valid UTF-8",
@@ -955,8 +955,8 @@ def build_kb_router() -> APIRouter:
             if not effective_slug:
                 rows.append(
                     {
-                        "filename": filename,
-                        "slug": effective_slug,
+                        "filename": safe_kb_refusal_label(filename),
+                        "slug": safe_kb_refusal_label(effective_slug),
                         "status": "error",
                         "message": "Could not derive a valid slug from filename",
                         "entry": None,
@@ -970,14 +970,14 @@ def build_kb_router() -> APIRouter:
                 audit_op_id="kb.ui_upload",
                 audit_op_class="write",
                 row_is_audit_query=False,
-                audit_slug=effective_slug,
+                audit_slug=safe_kb_refusal_label(effective_slug),
             )
             try:
                 check = await check_new_entry(
                     tenant_id,  # type: ignore[arg-type]
                     effective_slug,
                     body,
-                    None,
+                    {"source_filename": filename},
                     actor_sub=actor_sub,
                     may_change_any=True,
                     create_anyway=create_anyway,
@@ -1029,8 +1029,8 @@ def build_kb_router() -> APIRouter:
             except (InvalidKbSlugError, KbSharedSlugError) as exc:
                 rows.append(
                     {
-                        "filename": filename,
-                        "slug": effective_slug,
+                        "filename": safe_kb_refusal_label(filename),
+                        "slug": safe_kb_refusal_label(effective_slug),
                         "status": "error",
                         "message": str(exc),
                         "entry": None,

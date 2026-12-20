@@ -356,6 +356,7 @@ async def _import_one(
     dry_run: bool,
 ) -> KbImportPageResult:
     """Compare *page* with the stored entry, then write it unless *dry_run*."""
+    wrote = False
     try:
         await refuse_shared_slug(tenant_id, page.slug)
         action = await _classify(page, tenant_id, actor_sub, now)
@@ -366,15 +367,7 @@ async def _import_one(
                 body=page.body,
                 metadata_for=lambda existing: _stored_metadata(page, existing, actor_sub, now),
             )
-            await audit_kb_write_execution(
-                tenant_id=tenant_id,
-                actor_sub=actor_sub,
-                op_id="kb.import",
-                slug=page.slug,
-                surface="import",
-                created=action == "create",
-                method="POST",
-            )
+            wrote = True
     except KbSharedSlugError as exc:
         return _skipped(page.path, page.slug, str(exc))
     except Exception as exc:
@@ -383,6 +376,18 @@ async def _import_one(
         )
         return _skipped(
             page.path, page.slug, f"the write failed ({type(exc).__name__}); nothing was stored"
+        )
+    if wrote:
+        # Run outside the per-page write catch so a failed synchronous audit
+        # commit propagates loudly instead of falsely claiming nothing was stored.
+        await audit_kb_write_execution(
+            tenant_id=tenant_id,
+            actor_sub=actor_sub,
+            op_id="kb.import",
+            slug=page.slug,
+            surface="import",
+            created=action == "create",
+            method="POST",
         )
     return KbImportPageResult(path=page.path, slug=page.slug, action=action)
 

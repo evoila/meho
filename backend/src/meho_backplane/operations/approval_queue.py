@@ -1066,16 +1066,8 @@ async def _reuse_for_key_retry(
     reused: ApprovalRequest,
     params: dict[str, Any],
 ) -> ApprovalRequest:
-    """Give a retry with the same key its own audit row when the switch is on.
-
-    Needs ``APPROVAL_RETRY_OWN_AUDIT_ROW``. The row is the same
-    ``approval.reuse`` row that the same-call path writes. With the switch
-    off, the retry writes no row and the answer is the first call's.
-    """
-    from meho_backplane.settings import get_settings
-
-    if get_settings().approval_retry_own_audit_row:
-        await _write_reuse_audit_row(session, operator, reused, params, say_state=True)
+    """Give a retry with the same key its own ``approval.reuse`` audit row."""
+    await _write_reuse_audit_row(session, operator, reused, params, say_state=True)
     return reused
 
 
@@ -1110,21 +1102,16 @@ def _same_call_reuse_applies(
 ) -> bool:
     """True when a direct call may get the waiting request of the same call.
 
-    Needs the switch ``APPROVAL_SAME_CALL_REUSE``. A call inside an agent
-    run, a step of a multi-step operation (one sent through
-    ``dispatch_child``, or one saved to restart after approval), a step
+    A call inside an agent run, a step of a multi-step operation (one sent
+    through ``dispatch_child``, or one saved to restart after approval), a step
     checked by ``enforce_subop_policy`` (*allow_same_call_reuse* false), or a
     re-run for an earlier requester always gets its own request.
     """
-    from meho_backplane.settings import get_settings
-
     if not allow_same_call_reuse:
         return False
     if run_id is not None or resume_parent is not None or requester is not None:
         return False
-    if _is_composite_step():
-        return False
-    return get_settings().approval_same_call_reuse
+    return not _is_composite_step()
 
 
 async def _own_people_behind(
@@ -1158,7 +1145,7 @@ async def _find_same_call_pending_request(
 ) -> ApprovalRequest | None:
     """Return the waiting request of this login for the same call, or ``None``.
 
-    Used only with ``APPROVAL_SAME_CALL_REUSE`` on. Scoped to the tenant and
+    Scoped to the tenant and
     the login, so a caller never learns about the request of another person.
     Only a ``pending`` request inside its deadline counts: an approved one
     may have run, and an overdue one can no longer be approved. Nothing is
@@ -1524,8 +1511,7 @@ def _policy_rule_fields() -> dict[str, Any]:
 
 #: Audit path of a call that gets an existing request. The call writes this
 #: row, not a second ``approval.request`` row. Two calls write it: a call that
-#: gets the waiting request of the same call (``APPROVAL_SAME_CALL_REUSE``),
-#: and a retry with the same key (``APPROVAL_RETRY_OWN_AUDIT_ROW``).
+#: gets the waiting request of the same call, and a retry with the same key.
 _REUSE_PATH = "approval.reuse"
 
 #: Audit paths written on the task of the call that waits.
@@ -1870,9 +1856,7 @@ async def create_pending_request(
             request is returned instead of
             a new one, with no new request row. Otherwise the call gets its
             own request, and the key is kept for it in
-            ``approval_request_key``. When
-            ``APPROVAL_RETRY_OWN_AUDIT_ROW`` is off, the retry writes no
-            audit row. When it is on, the retry writes one
+            ``approval_request_key``. The retry writes one
             ``approval.reuse`` audit row and the request carries its id as
             ``_reuse_audit_id`` (see ``_reuse_for_key_retry``). The
             returned row carries the transient attr ``_reused = True`` (and
@@ -1905,8 +1889,7 @@ async def create_pending_request(
 
         allow_same_call_reuse: ``False`` for the check of a step of a
             multi-step operation (``enforce_subop_policy``): the step then
-            always gets its own request, whatever ``APPROVAL_SAME_CALL_REUSE``
-            says.
+            always gets its own request.
         op_class: The class of the run row of the operation
             (:func:`~meho_backplane.operations.op_class_of.descriptor_op_class`).
             Used when *proposed_effect* is ``None`` (the effect could not be

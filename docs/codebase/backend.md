@@ -1338,8 +1338,7 @@ agent-facing switch by env name, sorted, with its current value:
   Decide if the setting changes what the AI sees. If yes, mark it and
   put it in the agent-facing group. If no, put it in the other group.
 - The list is not on `meho_status`, `tools/list` or any tool text.
-- Ten agent-facing switches are on by default since release 0.50:
-  `APPROVAL_RETRY_OWN_AUDIT_ROW`, `APPROVAL_SAME_CALL_REUSE`,
+- Eight agent-facing switches are on by default:
   `AUDIT_SECRET_READ_AS`, `EMBEDDING_MODEL_HEALTH_CHECK`,
   `K8S_APPLY_ONE_APPROVAL_HINT`, `K8S_APPLY_PREVIEW_DRY_RUN`,
   `KB_SEARCH_PLAIN_SENTENCES`, `KB_SEARCH_WORD_HINT`,

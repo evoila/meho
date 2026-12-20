@@ -36,10 +36,8 @@ _SWITCHES = [
     ("kbWikiInterleave", "KB_WIKI_INTERLEAVE", "kb_wiki_interleave"),
 ]
 
-#: The other seven switches that are on by default. The chart has no value for them.
+#: The other switches that are on by default. The chart has no value for them.
 _CODE_DEFAULT_SWITCHES = [
-    "APPROVAL_RETRY_OWN_AUDIT_ROW",
-    "APPROVAL_SAME_CALL_REUSE",
     "AUDIT_SECRET_READ_AS",
     "EMBEDDING_MODEL_HEALTH_CHECK",
     "K8S_APPLY_ONE_APPROVAL_HINT",

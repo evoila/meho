@@ -43,7 +43,6 @@ from ._oidc_jwt_helpers import APPROVAL_CLIENT_ID as _APPROVAL_CLIENT
 from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
 from ._oidc_jwt_helpers import ISSUER as _ISSUER
 from ._oidc_jwt_helpers import make_rsa_keypair, mint_token, mock_discovery_and_jwks, public_jwks
-from ._switches_off import same_call_reuse_off  # noqa: F401 — pytest-discovered fixture
 
 _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 _PARAMS: dict[str, Any] = {"disk_gb": 40}
@@ -82,7 +81,9 @@ def _fake_resume(monkeypatch: pytest.MonkeyPatch) -> list[uuid.UUID]:
     return resumed
 
 
-async def _park(*, destructive: bool = False, no_level: bool = False) -> uuid.UUID:
+async def _park(
+    *, destructive: bool = False, no_level: bool = False, allow_same_call_reuse: bool = True
+) -> uuid.UUID:
     """Park one request by another person and return its id.
 
     The request is ``caution``, or ``destructive``, or with *no_level* it
@@ -114,6 +115,7 @@ async def _park(*, destructive: bool = False, no_level: bool = False) -> uuid.UU
                 }
             ),
             preview_hash="preview-hash" if destructive else None,
+            allow_same_call_reuse=allow_same_call_reuse,
         )
         await session.commit()
         return request.id
@@ -246,7 +248,6 @@ async def test_a_token_without_a_sign_in_time_or_credentials_mark_approves(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("same_call_reuse_off")
 @pytest.mark.parametrize("second_route", ["approve", "decide"])
 async def test_one_sign_in_approves_two_destructive_requests(
     second_route: str,
@@ -254,7 +255,8 @@ async def test_one_sign_in_approves_two_destructive_requests(
     _fake_resume: list[uuid.UUID],
 ) -> None:
     ac, key = _client
-    first, second = await _park(destructive=True), await _park(destructive=True)
+    first = await _park(destructive=True)
+    second = await _park(destructive=True, allow_same_call_reuse=False)
     token = _token(key, auth_time=int(time.time()) - _TWO_HOURS, sid="s-two")
 
     assert (await _approve(ac, "decide", first, token)).status_code == 200
@@ -268,13 +270,13 @@ async def test_one_sign_in_approves_two_destructive_requests(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("same_call_reuse_off")
 async def test_a_request_without_a_stored_level_is_approved_like_every_other(
     _client: tuple[httpx.AsyncClient, Any],
     _fake_resume: list[uuid.UUID],
 ) -> None:
     ac, key = _client
-    first, second = await _park(), await _park(no_level=True)
+    first = await _park()
+    second = await _park(no_level=True, allow_same_call_reuse=False)
     token = _token(key, auth_time=int(time.time()) - _TWO_HOURS, sid="s-no-level")
 
     assert (await _approve(ac, "decide", first, token)).status_code == 200

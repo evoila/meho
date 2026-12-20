@@ -70,7 +70,6 @@ from meho_backplane.operations.typed_register import (
 )
 from meho_backplane.policy.fixed_rules import fixed_rule_for
 from meho_backplane.settings import get_settings
-from tests._switches_off import same_call_reuse_off  # noqa: F401 — pytest-discovered fixture
 
 from . import _install_limits_helpers as h
 from ._install_limits_helpers import (
@@ -951,7 +950,6 @@ async def test_a_copy_that_goes_after_the_run_starts_is_refused_in_the_write(
 
 @pytest.mark.asyncio
 @pytest.mark.usefixtures("switch_on")
-@pytest.mark.usefixtures("same_call_reuse_off")
 async def test_the_second_of_two_waiting_removals_is_refused_as_changed(
     client: TestClient, embedding: AsyncMock
 ) -> None:
@@ -961,7 +959,9 @@ async def test_the_second_of_two_waiting_removals_is_refused_as_changed(
     with respx.mock as r:
         mock_discovery_and_jwks(r, public_jwks(key))
         first = _waits(_delete(client, _token(key), _RESTART, tenant_id=str(h.TENANT)))
-        second = _waits(_delete(client, _token(key), _RESTART, tenant_id=str(h.TENANT)))
+        second = _waits(
+            _delete(client, _token(key, sub="admin-a-2"), _RESTART, tenant_id=str(h.TENANT))
+        )
         clicked = await h.console_approve(client, key, first, sub="admin-b", platform_admin=False)
         assert clicked.status_code == 200, clicked.text
         assert await _overrides(_RESTART) == []

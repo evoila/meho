@@ -42,7 +42,6 @@ from meho_backplane.operations.grant_approval import (
 )
 from meho_backplane.ui.routes.approvals.render import project_request_to_view
 from tests._fresh_sign_in_proof import fresh_proof
-from tests._switches_off import same_call_reuse_off  # noqa: F401 — pytest-discovered fixture
 from tests.test_api_v1_approvals_fresh_sign_in import (
     _TENANT_A,
     _client,  # noqa: F401 -- fixture: the REST test client and its signing key
@@ -100,6 +99,7 @@ async def _park(
     op_id: str = "demo.change",
     effect: dict[str, Any] | None = None,
     requester: str = _REQUESTER,
+    allow_same_call_reuse: bool = True,
 ) -> uuid.UUID:
     proposed = (
         effect
@@ -118,6 +118,7 @@ async def _park(
             proposed_effect=proposed,
             preview_hash="preview-hash" if level == "destructive" else None,
             rights_change=rights_change,
+            allow_same_call_reuse=allow_same_call_reuse,
         )
         await session.commit()
         return request.id
@@ -386,10 +387,9 @@ def test_an_unmarked_row_is_not_a_rights_change_and_the_views_say_so() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("same_call_reuse_off")
 async def test_the_rest_and_web_views_show_the_mark() -> None:
     marked = await _row(await _park())
-    plain = await _row(await _park(rights_change=False))
+    plain = await _row(await _park(rights_change=False, allow_same_call_reuse=False))
 
     assert _view(marked, operator=_person(_REQUESTER)).rights_change is True
     assert _view(plain, operator=_person(_REQUESTER)).rights_change is False

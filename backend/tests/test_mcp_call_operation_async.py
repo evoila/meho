@@ -349,15 +349,13 @@ async def _insert_request(*, sub: str, tenant_id: uuid.UUID = OPERATOR_TENANT_ID
         return request.id
 
 
-@pytest.mark.parametrize("own_request_status", [False, True])
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
 async def test_own_approval_request_id_as_run_id_names_the_way_to_read_it(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
-    own_request_status: bool,
 ) -> None:
     """An agent sent its approval request id as ``run_id`` (#7623): the answer names the read."""
-    monkeypatch.setenv("MCP_OWN_REQUEST_STATUS", "true" if own_request_status else "false")
+    monkeypatch.setenv("MCP_OWN_REQUEST_STATUS", "false")
     get_settings.cache_clear()
     client, operator = client_with_operator
     request_id = await _insert_request(sub=operator.sub)
@@ -367,11 +365,7 @@ async def test_own_approval_request_id_as_run_id_names_the_way_to_read_it(
     assert _invalid_params_reason(response) == "run_id_is_approval_request"
     message = response.json()["error"]["message"]
     assert "is the id of your approval request, not of an async run" in message
-    if own_request_status:
-        assert f"`approval_request_id: {request_id}`" in message
-    else:
-        assert f"`meho approvals result {request_id}`" in message
-        assert f"`GET /api/v1/approvals/{request_id}/result`" in message
+    assert f"`approval_request_id: {request_id}`" in message
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)

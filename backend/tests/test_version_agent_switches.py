@@ -41,8 +41,6 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "agent_operation_tools_from_mcp",
         "agent_reads_custom_description",
         "agent_target_high_risk",
-        "approval_retry_own_audit_row",
-        "approval_same_call_reuse",
         "audit_secret_read_as",
         "audit_session_links",
         "checks_agent_events",
@@ -63,9 +61,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "kb_wiki_interleave",
         "keycloak_rights_change_cards",
         "knowledge_upkeep_enabled",
-        "mcp_approval_exit_code",
         "mcp_call_flow_guide",
-        "mcp_own_request_status",
         "mcp_profile_connector_lists",
         "mcp_run_approved_request",
         "mcp_short_tool_texts",
@@ -88,12 +84,10 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-#: The ten agent-facing switches that are on when nothing sets them
-#: (release 0.50). Every other agent-facing switch is off.
+#: The eight agent-facing switches that are on when nothing sets them.
+#: Every other agent-facing switch is off.
 ON_BY_DEFAULT: frozenset[str] = frozenset(
     {
-        "approval_retry_own_audit_row",
-        "approval_same_call_reuse",
         "audit_secret_read_as",
         "embedding_model_health_check",
         "k8s_apply_one_approval_hint",
@@ -415,7 +409,7 @@ def test_version_lists_each_switch_at_its_default(
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 10
+    assert len(ON_BY_DEFAULT) == 8
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 

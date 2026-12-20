@@ -295,7 +295,8 @@ CALL_OPERATION_SHORT: Final = ShortText(
         "with `result_query`; the operation already ran, do not call it again. "
         'For a long call pass `async: true`: you get `status="pending"` and '
         "`extras.run_id`; check it with the same `connector_id`, `op_id`, that "
-        "`run_id` and `wait_seconds`."
+        "`run_id` and `wait_seconds`. To follow your own waiting approval, call "
+        "again with `connector_id`, `op_id` and `extras.approval_request_id`."
     ),
     inputs={
         "op_id": "Operation id from `search_operations`.",
@@ -314,6 +315,10 @@ CALL_OPERATION_SHORT: Final = ShortText(
         "async": "Run in the background.",
         "run_id": "Check an `async` call. Nothing runs again.",
         "wait_seconds": "With `run_id`: wait up to this many seconds for the end.",
+        "approval_request_id": (
+            "Follow your own approval request (`extras.approval_request_id`). "
+            "Send only `connector_id`, `op_id` and this. Nothing runs."
+        ),
     },
 )
 

@@ -74,9 +74,9 @@ What it does:
 
   The script never approves or decides a request. Its one approve call is
   the service login's attempt in check 6, which MEHO must refuse. MEHO gives
-  back a request that already waits (extras.approval_request_reused) only
-  for a call with the same work reference while APPROVAL_SAME_CALL_REUSE is
-  on, and for a retry with the same idempotency_key. The script sends no
+  back a request that already waits (extras.approval_request_reused) for a
+  call with the same work reference and for a retry with the same
+  idempotency_key. The script sends no
   idempotency_key, on REST, MCP or the meho command line. Each request of a
   run is sent with a work reference of its own. A request given back that
   is on this run's list is this run's. One that is not on the list waited
@@ -564,9 +564,8 @@ on_list() {
 # call_op STEP PATH TOKEN_NAME OP_VAR [PREVIEW_HASH]
 # PATH is rest, mcp or cli. Sets CALL_STATUS, CALL_CODE, CALL_AUDIT,
 # CALL_REQUEST and CALL_REUSED. MEHO gives back a request that already waits
-# (extras.approval_request_reused) for a second identical call while
-# APPROVAL_SAME_CALL_REUSE is on, and for a retry with the same
-# idempotency_key, which the script never sends (op_body has no such key, and
+# (extras.approval_request_reused) for a second identical call and for a retry
+# with the same idempotency_key, which the script never sends (op_body has no such key, and
 # the meho command line gets none). A request given back that is on this run's
 # list is this run's. Any other one waited before this run: CALL_REUSED names
 # it, CALL_REQUEST stays empty, and the script never withdraws it.

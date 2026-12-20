@@ -254,46 +254,6 @@ async def test_a_secret_request_is_refused_in_every_state(
 
 @pytest.mark.usefixtures("vault_read")
 @pytest.mark.parametrize("removed", [None, "true", "false"], ids=["unset", "on", "off"])
-async def test_status_switch_off_lists_nothing_and_refuses_the_input(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, removed: str | None
-) -> None:
-    _switch(monkeypatch, status=False, removed=removed)
-    listed = _listed_call_operation(client)
-    assert "approval_request_id" not in str(listed)
-
-    request_id = await approved_reveal(_REQUESTER)
-    response = _call(client, request_id)
-
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["error"]["code"] == -32602, body
-    assert "approval_request_id" in body["error"]["message"]
-    assert SECRET_VALUE not in response.text
-    await _value_still_there(request_id)
-
-
-@pytest.mark.usefixtures("vault_read")
-@pytest.mark.parametrize("state", _STATES)
-async def test_status_switch_off_refuses_the_input_in_every_state_and_reads_no_request(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, state: str
-) -> None:
-    """The tool has no such input, so the call is bad input before any request is read."""
-    _switch(monkeypatch, status=False)
-    request_id = await _secret_request_in(state)
-
-    response = _call(client, request_id)
-
-    assert response.status_code == 200, response.text
-    body = response.json()
-    assert body["error"]["code"] == -32602, body
-    assert "approval_request_id" in body["error"]["message"]
-    assert SECRET_VALUE not in response.text
-    assert await _audit_outcomes("approval.status", request_id) == []
-    assert await _audit_outcomes("approval.result", request_id) == []
-
-
-@pytest.mark.usefixtures("vault_read")
-@pytest.mark.parametrize("removed", [None, "true", "false"], ids=["unset", "on", "off"])
 async def test_an_approved_secret_request_is_refused_and_uses_up_nothing(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, removed: str | None
 ) -> None:

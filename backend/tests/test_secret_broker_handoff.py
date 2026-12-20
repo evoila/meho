@@ -1029,31 +1029,22 @@ async def _outcomes(path: str) -> list[str]:
     return sorted(str(row.payload["outcome"]) for row in await _audit_rows(path))
 
 
-@pytest.mark.parametrize("status_on", [False, True])
 async def test_a_status_call_on_an_approved_export_runs_nothing(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
     monkeypatch: pytest.MonkeyPatch,
-    status_on: bool,
 ) -> None:
-    _switches(monkeypatch, status=status_on)
+    _switches(monkeypatch, status=False)
     instances.on_a()
     request_id = await _approve_export_request()
     asker = _operator(_TENANT_A)
 
-    # approval_request_id keeps the meaning of its switch. It never runs the call.
-    try:
-        answer = await _call_operation_handler(
-            asker, {**_CALL, "approval_request_id": str(request_id)}
-        )
-    except McpInvalidParamsError:
-        assert not status_on
-    else:
-        assert status_on
-        assert answer["status"] == "pending", answer
-        assert "this tool cannot collect its answer" in answer["extras"]["next_step"]
-        assert "run_approved_request" in answer["extras"]["next_step"]
+    # approval_request_id is always on and never runs the call.
+    answer = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert answer["status"] == "pending", answer
+    assert "this tool cannot collect its answer" in answer["extras"]["next_step"]
+    assert "run_approved_request" in answer["extras"]["next_step"]
     assert instances.store_a.handoffs == {}
     assert await _still_usable(request_id)
 
@@ -1238,15 +1229,13 @@ def test_the_mcp_text_of_run_approved_request_has_the_words_of_the_rest_field() 
     assert "second person" not in _PROPERTY["description"]
 
 
-@pytest.mark.parametrize("status_on", [False, True])
 async def test_an_export_asked_with_reveal_gives_the_token_only_on_the_value_page(
     instances: _Instances,
     store_target: None,
     _registered_ops: None,
     monkeypatch: pytest.MonkeyPatch,
-    status_on: bool,
 ) -> None:
-    _switches(monkeypatch, status=status_on, run=True)
+    _switches(monkeypatch, status=False, run=True)
     instances.on_a()
     request_id = await _approve_export_request(reveal=True)
     asker = _operator(_TENANT_A)
@@ -1256,19 +1245,11 @@ async def test_an_export_asked_with_reveal_gives_the_token_only_on_the_value_pag
     assert refused["extras"]["error_code"] == "is_a_reveal"
     assert await _still_usable(request_id)
 
-    # The MCP input is refused: as bad input, or with the console-only answer
-    # while the status switch is on.
-    try:
-        answer = await _call_operation_handler(
-            asker, {**_CALL, "approval_request_id": str(request_id)}
-        )
-    except McpInvalidParamsError:
-        assert not status_on
-    else:
-        assert status_on
-        assert answer["status"] == "denied", answer
-        assert answer["extras"]["error_code"] == "reveal_console_only", answer
-        assert reveal_refusal_text() in answer["error"]
+    # The MCP status input is refused with the console-only answer.
+    answer = await _call_operation_handler(asker, {**_CALL, "approval_request_id": str(request_id)})
+    assert answer["status"] == "denied", answer
+    assert answer["extras"]["error_code"] == "reveal_console_only", answer
+    assert reveal_refusal_text() in answer["error"]
     assert instances.store_a.handoffs == {}
     assert await _still_usable(request_id)
 

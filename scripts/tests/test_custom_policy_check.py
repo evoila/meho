@@ -1922,7 +1922,6 @@ class HelpAndDocsTest(unittest.TestCase):
         for sentence in (
             "exit code 3, or 1 when a check also failed",
             "Each request of a run has its own work reference.",
-            "APPROVAL_SAME_CALL_REUSE",
             "CHECKS_EVIDENCE_RETENTION_DAYS=0",
             "PER_ACTION_SIGN_IN_MAX_AGE_SECONDS",
             "limits: personal_agent: dangerous service_agent: dangerous",

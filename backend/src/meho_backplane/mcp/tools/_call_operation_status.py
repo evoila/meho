@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""An MCP caller reads the state of its own approval request (``MCP_OWN_REQUEST_STATUS``).
+"""An MCP caller reads the state of its own approval request.
 
 A call that waits for approval answers ``awaiting_approval`` with an
 ``extras.approval_request_id``. On the working surface there was no way to
@@ -9,9 +9,7 @@ follow that request. This module adds one:
 
 ``call_operation(connector_id, op_id, approval_request_id)``
 
-* Only with the switch ``MCP_OWN_REQUEST_STATUS`` on (off by default). With
-  it off, :func:`status_for_settings` leaves the input and its text out of
-  ``call_operation``, so the input check refuses it.
+* ``call_operation`` exposes ``approval_request_id`` directly in its schema.
 * Only ``connector_id``, ``op_id`` and ``approval_request_id`` may be sent.
   Any other input is refused as bad input (``-32602``). This is the first
   check of this module, so the request is not read for the answer and no
@@ -82,7 +80,6 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus, AuditEventClass
 from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.profiles import TOOL_PROFILES
-from meho_backplane.mcp.registry import ToolDefinition
 from meho_backplane.mcp.server import McpInvalidParamsError
 from meho_backplane.mcp_profile_config import is_profile_name
 from meho_backplane.operations._errors import result_awaiting_approval
@@ -118,7 +115,6 @@ __all__ = [
     "APPROVAL_REQUEST_ID",
     "read_own_request_over_mcp",
     "request_visible_to_profile",
-    "status_for_settings",
 ]
 
 #: The ``call_operation`` input that names the caller's own approval request.
@@ -156,39 +152,6 @@ _DENIED_MESSAGES: Final[dict[str, str]] = {
         f"The request was taken back. Nothing ran. {_ASK_AGAIN}"
     ),
 }
-
-_PROPERTY_TEXT: Final[str] = (
-    "To follow your own approval request: its `extras.approval_request_id`. "
-    "Send only `connector_id`, `op_id` and this. MEHO runs nothing and makes "
-    "no new request. It answers with the state of the request."
-)
-
-_TOOL_TEXT: Final[str] = (
-    "\n\nA call that waits for approval gives `extras.approval_request_id`. To "
-    "see the state of that request, call again with the same `connector_id` and "
-    "`op_id` and `approval_request_id`. Nothing runs. This works only for your "
-    "own requests."
-)
-
-
-def status_for_settings(definition: ToolDefinition) -> ToolDefinition:
-    """Return ``call_operation`` with the status input and its text while the switch is on.
-
-    With ``MCP_OWN_REQUEST_STATUS`` off, *definition* comes back unchanged.
-    """
-    if not get_settings().mcp_own_request_status:
-        return definition
-    schema = definition.inputSchema
-    properties = {
-        **schema.get("properties", {}),
-        APPROVAL_REQUEST_ID: {"type": "string", "format": "uuid", "description": _PROPERTY_TEXT},
-    }
-    return definition.model_copy(
-        update={
-            "description": definition.description + _TOOL_TEXT,
-            "inputSchema": {**schema, "properties": properties},
-        }
-    )
 
 
 class _UnreadableResultError(Exception):
@@ -426,11 +389,6 @@ async def read_own_request_over_mcp(
     The caller's own request stored with ``reveal_secret`` gets no state:
     the call is refused, in every state of the request.
     """
-    if not get_settings().mcp_own_request_status:
-        raise McpInvalidParamsError(
-            "`approval_request_id` is not an input of call_operation here",
-            data={"reason": "own_request_status_off"},
-        )
     extra = sorted(set(arguments) - _STATUS_INPUTS)
     if extra:
         raise McpInvalidParamsError(

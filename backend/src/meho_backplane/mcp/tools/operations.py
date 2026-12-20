@@ -75,7 +75,6 @@ from meho_backplane.mcp.tools._call_operation_run_approved import (
 from meho_backplane.mcp.tools._call_operation_status import (
     APPROVAL_REQUEST_ID,
     read_own_request_over_mcp,
-    status_for_settings,
 )
 from meho_backplane.mcp.tools._group_operations import (
     GROUP_INPUT_PROPERTY,
@@ -253,9 +252,9 @@ async def _call_operation_handler(
     (:mod:`meho_backplane.mcp.tools._operation_recall`), also when it
     starts in the background with ``async: true``. A check of a run with
     ``run_id`` does not. Each call (not a check) writes one call record
-    (:mod:`meho_backplane.operation_picks`). With ``MCP_OWN_REQUEST_STATUS``
-    on, ``approval_request_id`` reads the state of the caller's own request
-    (:mod:`._call_operation_status`); nothing runs, and it writes no call
+    (:mod:`meho_backplane.operation_picks`). ``approval_request_id`` reads
+    the state of the caller's own request (:mod:`._call_operation_status`);
+    nothing runs, and it writes no call
     record. It gives no secret value: for a request stored with
     ``reveal_secret``, in every state of the request, the call is refused
     with the fixed sentence and the console address. With
@@ -806,13 +805,10 @@ _call_operation_short_text = with_short_text(CALL_OPERATION_SHORT, then=recall_s
 def _call_operation_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
     """``call_operation`` as shown under the current settings.
 
-    The status text of ``MCP_OWN_REQUEST_STATUS`` and the run text of
-    ``MCP_RUN_APPROVED_REQUEST`` are added last, so the short text of
-    ``MCP_SHORT_TOOL_TEXTS`` does not replace them.
+    The run text of ``MCP_RUN_APPROVED_REQUEST`` is added last, so the short
+    text of ``MCP_SHORT_TOOL_TEXTS`` does not replace it.
     """
-    return run_approved_for_settings(
-        status_for_settings(_call_operation_short_text(definition, operator))
-    )
+    return run_approved_for_settings(_call_operation_short_text(definition, operator))
 
 
 register_mcp_tool(
@@ -838,7 +834,11 @@ register_mcp_tool(
             "`extras.run_id`; call again with the same `connector_id`, "
             "`op_id` and that `run_id` to check it. Add `wait_seconds` to "
             "the check so it waits for the call to end instead of checking "
-            "again and again."
+            "again and again.\n\n"
+            "A call that waits for approval gives `extras.approval_request_id`. To "
+            "see the state of that request, call again with the same `connector_id` and "
+            "`op_id` and `approval_request_id`. Nothing runs. This works only for your "
+            "own requests."
         ),
         inputSchema={
             "type": "object",
@@ -929,6 +929,15 @@ register_mcp_tool(
                         "Only with `run_id`. Wait up to this many seconds for "
                         "the call to end, then answer. The answer comes as "
                         "soon as the call ends. 0 answers at once."
+                    ),
+                },
+                APPROVAL_REQUEST_ID: {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": (
+                        "To follow your own approval request: its `extras.approval_request_id`. "
+                        "Send only `connector_id`, `op_id` and this. MEHO runs nothing and makes "
+                        "no new request. It answers with the state of the request."
                     ),
                 },
             },

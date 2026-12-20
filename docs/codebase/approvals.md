@@ -2271,7 +2271,7 @@ under the policy lock: the run calls the named checks
 (`import_named_refusal`), then `apply_policy` compares that plan with the
 card (`check_plan`) and saves that same plan; a different plan is refused
 with the same sentence before the first change.
-With `APPROVAL_SAME_CALL_REUSE` on, a waiting request whose card does not
+A waiting request whose card does not
 match the plan of now is not given out again: the same call gets a new request
 with a new card. The old request waits until its time limit ends it; every
 approve click on it is refused, and a reject clears it. The store and the
@@ -3583,7 +3583,7 @@ for the paired add-on that requested the approval
 approved?"; the `/result` surface answers "what did the approved re-dispatch
 produce?" — complementary, not a duplicate.
 
-On MCP, with `MCP_OWN_REQUEST_STATUS` on (off by default), the owner makes
+On MCP, the owner makes
 the same read with `call_operation(connector_id, op_id, approval_request_id)`.
 The owner is the same login. The read checks no agent grant.
 It uses `read_approval_result` too, so the owner check and the
@@ -3604,13 +3604,12 @@ hidden as in a direct call.
 |---|---|
 | REST | `GET /api/v1/approvals/{id}/result` (`result` is the stored answer) |
 | Command line | `meho approvals result <id>` |
-| MCP | `call_operation(connector_id, op_id, approval_request_id)`, with `MCP_OWN_REQUEST_STATUS` on |
+| MCP | `call_operation(connector_id, op_id, approval_request_id)` |
 | Web console | the request's page shows the summary (`resume_outcome`) |
 
 An agent on MCP that sends the request id as `run_id` gets a `-32602` error
 with `data.reason="run_id_is_approval_request"` and a text that names the
-way to read it: `approval_request_id` with `MCP_OWN_REQUEST_STATUS` on, the
-command line and REST with it off. Only the caller's own request in its
+way to read it (`approval_request_id`). Only the caller's own request in its
 tenant gets this text. A request of another person or another tenant gets the
 usual `unknown_run` (`_unknown_run_for` in `mcp/tools/_call_operation_async.py`).
 
@@ -3702,8 +3701,7 @@ for approval.
   `extras.approval_request_id` and `extras.approval_request_reused: true`.
   No new row, no new `approval.request` audit row, no second
   `approval.pending` event. The first row's audit record stands.
-  With the switch `APPROVAL_RETRY_OWN_AUDIT_ROW` on (on by default), the
-  retry writes one `approval.reuse` audit row of its own, in the same
+  The retry writes one `approval.reuse` audit row of its own, in the same
   transaction (`_reuse_for_key_retry`, the same row the same-call path
   writes). It names the reused `approval_request_id`, the `params_hash`
   of the retry's params and the retry's own agent session, and the
@@ -3780,11 +3778,10 @@ for approval.
   to the way the call was asked (see "Asked the same way"). Two requesters,
   two logins with one `principal_sub` but other people behind them, two
   acting agents, two agent runs, or two runs with different `work_ref`
-  values, never share one request. With the switch `APPROVAL_SAME_CALL_REUSE` off,
-  a call with no key makes a new request every time. With it on (the default), see
-  "The same call without the same key" below.
+  values, never share one request. See "The same call without the same key"
+  below.
 
-### The same call without the same key (`APPROVAL_SAME_CALL_REUSE`, on by default)
+### The same call without the same key
 
 Two agent sessions can ask for the same change with no key, or with keys
 that differ. Without the switch, each call makes its own request and the
@@ -3841,7 +3838,7 @@ second `approval.request` row:
   retry with the same key can have 200 instead: the table below says which
   status code goes with each state (200 for an approved request).
 - `payload.approval_request_id` names the reused request.
-- The row of a retry with the same key (`APPROVAL_RETRY_OWN_AUDIT_ROW`) also
+- The row of a retry with the same key also
   has `payload.request_state`, the state of the request it found, and a
   status code that fits it:
 
@@ -3864,7 +3861,7 @@ second `approval.request` row:
   nothing.
 
   The row of a call that gets the waiting request of the same call
-  (`APPROVAL_SAME_CALL_REUSE`) is always for a waiting request. It has no
+  is always for a waiting request. It has no
   `request_state` and its status code is 202. It reads `pending`, and the
   console shows "Awaiting approval". Its "what happened" line in the drawer
   (`_build_what_happened`) is: "<who> asked again for <operation> on
@@ -3876,10 +3873,7 @@ second `approval.request` row:
   first call. `parent_audit_id` is the first call's `approval.request` row.
 - The answer's `audit_id` is the id of this new row.
 
-With `APPROVAL_RETRY_OWN_AUDIT_ROW` off, a retry with the same
-key writes no such row, and its `audit_id` is the first call's
-`approval.request` row. With `APPROVAL_RETRY_OWN_AUDIT_ROW` on (the default), a retry with
-the same key also writes this row, and its `audit_id` is this row.
+A retry with the same key also writes this row, and its `audit_id` is this row.
 A key that is different from the key of the waiting request does
 not matter. MEHO keeps that other key in the table `approval_request_key`
 (one row per key, linked to the request; migration `0183`). The key lookup
@@ -4232,7 +4226,7 @@ example a Vault write that Vault refused). `result_state` already tells
 | `error_code` | `extras.error_code` of a failed run, for example `connector_error`. |
 | `audit_id` | The audit row the dispatcher wrote for the run. |
 | `execution_outcome` | `uncertain` when MEHO does not know if the change happened (#5025). `null` for any other run. |
-| `exit_code` | The exit code of a finished command or script, when the `ok` result body has an integer `exit_code` (for example `linux.script.run`). `result_status` stays `ok` because MEHO ran the script, so read this field for the script's own result. A non-zero code shows in `meho approvals show` ("the script ran, but it failed"), in the console card after Approve and in the dialog. `null` when the result has no exit code. The MCP tools `meho_approvals_list` and `meho_approvals_get` send this field only with the switch `MCP_APPROVAL_EXIT_CODE` on (off by default); with it off their answer is the same as before. |
+| `exit_code` | The exit code of a finished command or script, when the `ok` result body has an integer `exit_code` (for example `linux.script.run`). `result_status` stays `ok` because MEHO ran the script, so read this field for the script's own result. A non-zero code shows in `meho approvals show` ("the script ran, but it failed"), in the console card after Approve and in the dialog. `null` when the result has no exit code. The MCP tools `meho_approvals_list` and `meho_approvals_get` always include this field. |
 | `guidance` | The next step a failed multi-step operation names (#5377), for example "The VM waits on question _vmx1: show it to the user and answer it with vmware.vm.question.answer." For an `uncertain` run without such a stamp, MEHO's fixed advice: "MEHO does not know if the change happened. Do not run it again. Check the target first." `null` for any other run. |
 
 `resume_outcome` is `null` for a request that is not approved, and before

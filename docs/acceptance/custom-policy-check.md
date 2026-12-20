@@ -107,8 +107,8 @@ The logins of a run:
   service login's attempt in check 6, which MEHO must refuse. Every
   approval is a person's click in the web console.
 - MEHO gives back a request that already waits
-  (`extras.approval_request_reused: true`) only for a call with the same
-  work reference while `APPROVAL_SAME_CALL_REUSE` is on, and for a retry
+  (`extras.approval_request_reused: true`) for a call with the same
+  work reference and for a retry
   with the same `idempotency_key`. The script sends no idempotency_key, on
   REST, MCP or the meho command line. Each request of a run is sent with a
   work reference of its own. A request given back that is on this run's

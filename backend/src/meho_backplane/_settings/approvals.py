@@ -84,16 +84,6 @@ class ApprovalSettings(BaseModel):
         (``YOLO_MODE_ROBOT_SUB``): a person-like Keycloak user that a robot
         uses in the web console. MEHO refuses to start when
         :attr:`yolo_mode` is on and this is empty.
-    mcp_own_request_status:
-        Off by default. When on, ``call_operation`` on MCP takes an
-        ``approval_request_id`` of the caller's own approval request and
-        answers with the state of that request (waiting, approved and
-        running, the stored result, or why it did not run). It runs nothing
-        and makes no new request
-        (:mod:`meho_backplane.mcp.tools._call_operation_status`). When off,
-        the tool has no text about this and refuses the input. The
-        measurement that must come before it goes on is tracked in
-        evoila/meho#6803. Env ``MCP_OWN_REQUEST_STATUS``.
     mcp_run_approved_request:
         Off by default. When on, ``call_operation`` on MCP takes
         ``run_approved_request``: the one who asked for an operation whose
@@ -104,43 +94,6 @@ class ApprovalSettings(BaseModel):
         answer of such a call names the command line and REST ways. The
         issue "measure the MCP input that runs an approved call, then decide
         its default" tracks the measurement. Env ``MCP_RUN_APPROVED_REQUEST``.
-    mcp_approval_exit_code:
-        Off by default. When on, the ``resume_outcome`` of an approval on the
-        MCP tools ``meho_approvals_list`` and ``meho_approvals_get`` also has
-        ``exit_code``: the exit code of an approved script run. When off, the
-        MCP answer is the same as before. REST, the command line and the
-        console always show it. It stays off until model tests show it helps.
-        Env ``MCP_APPROVAL_EXIT_CODE``.
-    approval_same_call_reuse:
-        On by default. When on, a call that must wait for approval gets the
-        request that already waits when the same login in the same tenant
-        already has one for the same call (same operation, connector, target,
-        params, ``preview_hash``, ``work_ref`` and ``reveal_secret`` choice,
-        the same kind of login, the same people behind the login, and the
-        same MCP profile of the session).
-        The answer has that request's id and ``approval_request_reused: true``.
-        The call writes its own ``approval.reuse`` audit row with the caller's
-        session, and the answer's ``audit_id`` is that row. It works with
-        no ``idempotency_key`` and with a different key. Only a waiting
-        request inside its deadline is reused. A call inside an agent run,
-        a step of a multi-step operation (one sent through
-        ``dispatch_child``, or one saved to restart after approval) and a
-        re-run for an earlier requester always get their own request, and
-        a direct call never gets the request of such a step.
-        The acting agent must be the same too (none for a direct call).
-        The check of a step of a multi-step operation never uses the reuse.
-        When off, every such call makes a new request. A retry key that was
-        linked to a request while the switch was on keeps finding that
-        request after it is turned off. Env ``APPROVAL_SAME_CALL_REUSE``.
-    approval_retry_own_audit_row:
-        On by default. When on, a retry that gets the waiting (or approved)
-        request through the same ``idempotency_key`` writes its own
-        ``approval.reuse`` audit row, in the same transaction. The row names
-        the reused request and the retry's own session. The answer's
-        ``audit_id`` is that row, not the row of the first call. There is
-        still no second ``approval.pending`` event. When off, the retry
-        writes no audit row and the answer's ``audit_id`` is the first
-        call's. Env ``APPROVAL_RETRY_OWN_AUDIT_ROW``.
     redirect_on_change_result:
         Off by default. It decides only the answer of a change (PUT, POST,
         PATCH, DELETE) that ends on a redirect MEHO does not follow, and the
@@ -205,11 +158,7 @@ class ApprovalSettings(BaseModel):
     # the value, once, and only within this many seconds after the approval
     # (``operations.approved_reveal``).
     approval_reveal_fetch_window_seconds: int = Field(default=900, ge=60, le=86400)
-    mcp_own_request_status: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_run_approved_request: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    mcp_approval_exit_code: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    approval_same_call_reuse: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    approval_retry_own_audit_row: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     redirect_on_change_result: bool = Field(default=False, json_schema_extra=AGENT_FACING)
 
     @field_validator("approval_presence_touch")
@@ -270,20 +219,8 @@ def approval_env() -> dict[str, Any]:
         approval_outcome_unknown_after_minutes=int(
             os.environ.get("APPROVAL_OUTCOME_UNKNOWN_AFTER_MINUTES", "15"),
         ),
-        mcp_own_request_status=parse_bool_env(
-            os.environ.get("MCP_OWN_REQUEST_STATUS"),
-        ),
         mcp_run_approved_request=parse_bool_env(
             os.environ.get("MCP_RUN_APPROVED_REQUEST"),
-        ),
-        mcp_approval_exit_code=parse_bool_env(
-            os.environ.get("MCP_APPROVAL_EXIT_CODE"),
-        ),
-        approval_same_call_reuse=parse_bool_env(
-            os.environ.get("APPROVAL_SAME_CALL_REUSE", "true"),
-        ),
-        approval_retry_own_audit_row=parse_bool_env(
-            os.environ.get("APPROVAL_RETRY_OWN_AUDIT_ROW", "true"),
         ),
         redirect_on_change_result=parse_bool_env(
             os.environ.get("REDIRECT_ON_CHANGE_RESULT"),

@@ -181,18 +181,43 @@ def _listed_call_operation(client: TestClient) -> dict[str, Any]:
     return tools["call_operation"]
 
 
-async def test_switch_off_lists_nothing_and_refuses_the_input(
+async def test_own_request_status_is_always_on_even_when_old_switch_is_false(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, status=False)
-    assert "approval_request_id" not in str(_listed_call_operation(client))
+    listed = _listed_call_operation(client)
+    assert "approval_request_id" in listed["inputSchema"]["properties"]
+    assert "see the state of that request" in listed["description"]
     request_id = await _park()
-    before = await _result_rows()
 
-    response = _call(client, request_id)
+    answer = _answer(_call(client, request_id))
 
-    assert response.json()["error"]["code"] == -32602, response.text
-    assert await _result_rows() == before
+    assert answer["status"] == "awaiting_approval"
+    assert answer["extras"]["approval_request_id"] == str(request_id)
+
+
+def test_retired_approval_answer_switches_do_not_appear_in_backend_src() -> None:
+    """Guard: none of the four retired switches appear anywhere under backend/src/."""
+    from pathlib import Path
+
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "APPROVAL_RETRY_OWN_AUDIT_ROW",
+        "APPROVAL_SAME_CALL_REUSE",
+        "MCP_APPROVAL_EXIT_CODE",
+        "MCP_OWN_REQUEST_STATUS",
+        "approval_retry_own_audit_row",
+        "approval_same_call_reuse",
+        "mcp_approval_exit_code",
+        "mcp_own_request_status",
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for token in retired:
+            if token in text:
+                hits.append(f"{path.relative_to(src_root)}:{token}")
+    assert hits == []
 
 
 async def test_switch_on_lists_the_input_and_its_text(

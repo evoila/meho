@@ -67,7 +67,6 @@ from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import WHOLE_TENANT, bound_target_view
 from meho_backplane.targets.resolver import resolve_target
 from tests._keycloak_access_guard_helpers import platform_admins_not_counted
-from tests._switches_off import same_call_reuse_off  # noqa: F401 — pytest-discovered fixture
 
 #: Writes in MEHO's login realm count the platform admins; these tests are about other checks.
 pytestmark = pytest.mark.usefixtures(platform_admins_not_counted.__name__)
@@ -479,9 +478,9 @@ async def test_write_waits_for_approval_and_the_card_shows_the_change(
 _OTHER_UUID = "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
 
 
-async def _park(params: dict[str, Any]) -> uuid.UUID:
+async def _park(params: dict[str, Any], *, requester: str = "kc-otp-requester") -> uuid.UUID:
     call = await call_operation(
-        _operator("kc-otp-requester"),
+        _operator(requester),
         {"connector_id": _CONNECTOR_ID, "op_id": _OP_ID, "target": _TARGET_NAME, "params": params},
     )
     assert call["status"] == "awaiting_approval", call
@@ -606,7 +605,6 @@ async def test_id_and_username_of_the_same_user_waits_for_approval(
     assert put.call_count == 1
 
 
-@pytest.mark.usefixtures("same_call_reuse_off")
 async def test_card_says_a_passkey_can_be_added_in_the_sign_in_realm(
     kc: KeycloakConnector, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -616,7 +614,7 @@ async def test_card_says_a_passkey_can_be_added_in_the_sign_in_realm(
         login_realm = await _park(params)
         monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/other")
         get_settings.cache_clear()
-        other_realm = await _park(params)
+        other_realm = await _park(params, requester="kc-otp-requester-2")
         async with get_sessionmaker()() as session:
             cards = [
                 (await session.get(ApprovalRequest, request_id)).proposed_effect["preview"]  # type: ignore[union-attr]

@@ -75,10 +75,6 @@ from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import create_session, reset_fernet_cache_for_testing
 from meho_backplane.ui.templating import reset_templating_for_testing
-from tests._switches_off import (
-    retry_own_row_off,  # noqa: F401 — pytest-discovered fixture
-    same_call_reuse_off,  # noqa: F401 — pytest-discovered fixture
-)
 from tests.test_destructive_preview_binding import (
     _CONNECTOR_ID,
     _OP_ID,
@@ -143,6 +139,7 @@ async def _park_direct(
     tenant_id: uuid.UUID = _TENANT,
     key: str | None = _KEY,
     params: dict[str, Any] | None = None,
+    allow_same_call_reuse: bool = True,
 ) -> ApprovalRequest:
     """Park a non-destructive request straight through ``create_pending_request``."""
     operator = _operator(sub=sub)
@@ -159,6 +156,7 @@ async def _park_direct(
             params_hash=compute_params_hash(call_params),
             idempotency_key=key,
             proposed_effect={"safety_level": "caution", "registered_level": "caution"},
+            allow_same_call_reuse=allow_same_call_reuse,
         )
         await s.commit()
     return request
@@ -260,16 +258,6 @@ async def test_call_with_a_key_held_by_another_call_is_refused(embedding: list[f
 # ---------------------------------------------------------------------------
 # Scope of the key
 # ---------------------------------------------------------------------------
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("same_call_reuse_off")
-async def test_without_a_key_each_submit_parks_again() -> None:
-    """With ``APPROVAL_SAME_CALL_REUSE`` off and no key: same params, two requests."""
-    a = await _park_direct(key=None)
-    b = await _park_direct(key=None)
-    assert a.id != b.id
-    assert await _approval_row_count() == 2
 
 
 @pytest.mark.asyncio
@@ -472,15 +460,12 @@ async def test_pending_request_within_its_deadline_is_still_reused() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("same_call_reuse_off")
 async def test_racing_insert_returns_the_winner(monkeypatch: pytest.MonkeyPatch) -> None:
     """The losing insert of a race returns the row the winner committed.
 
     The first lookup is forced to miss, as if the other request committed
     between this request's lookup and its insert. The partial unique index
     then refuses the insert, and the winner's row comes back.
-    ``APPROVAL_SAME_CALL_REUSE`` is off here: with it on, the same-call
-    lookup finds the winner before the insert, so the insert never races.
     """
     winner = await _park_direct()
 
@@ -494,7 +479,7 @@ async def test_racing_insert_returns_the_winner(monkeypatch: pytest.MonkeyPatch)
         return await real_find(*args, **kwargs)
 
     monkeypatch.setattr(approval_queue_module, "_find_idempotent_request", _miss_once)
-    loser = await _park_direct()
+    loser = await _park_direct(allow_same_call_reuse=False)
 
     assert loser.id == winner.id
     assert calls["n"] == 2
@@ -1136,12 +1121,16 @@ async def test_the_same_login_as_the_same_kind_gets_the_waiting_request(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("same_call_reuse_off")
-async def test_same_call_without_a_key_parks_again_with_the_switch_off() -> None:
+async def test_same_call_without_a_key_reuses_even_when_old_switch_is_false(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("APPROVAL_SAME_CALL_REUSE", "false")
+    get_settings.cache_clear()
     a = await _park_same_call()
     b = await _park_same_call()
-    assert a.id != b.id
-    assert await _approval_row_count() == 2
+    assert b.id == a.id
+    assert getattr(b, "_reused", False) is True
+    assert await _approval_row_count() == 1
 
 
 @pytest.mark.asyncio
@@ -1700,16 +1689,18 @@ async def test_a_retry_with_the_same_key_writes_its_own_audit_row(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("retry_own_row_off")
-async def test_a_retry_with_the_same_key_writes_no_row_with_the_switch_off(
+async def test_a_retry_with_the_same_key_writes_own_row_even_when_old_switch_is_false(
     embedding: list[float], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setenv("APPROVAL_RETRY_OWN_AUDIT_ROW", "false")
+    get_settings.cache_clear()
     first, second, events, _ = await _call_twice_with_one_key(embedding, monkeypatch)
 
     assert second["extras"]["approval_request_id"] == first["extras"]["approval_request_id"]
     rows = await _approval_audit_rows()
-    assert [row.path for row in rows] == ["approval.request"]
-    assert second["audit_id"] == first["audit_id"] == str(rows[0].id)
+    assert [row.path for row in rows] == ["approval.request", "approval.reuse"]
+    assert second["audit_id"] == str(rows[1].id)
+    assert second["audit_id"] != first["audit_id"]
     assert events == ["pending"]
 
 
@@ -1863,7 +1854,7 @@ async def test_the_retry_row_says_the_state_of_an_approved_request(
 
 
 @pytest.mark.asyncio
-@pytest.mark.usefixtures("retry_own_row_on", "same_call_reuse_off")
+@pytest.mark.usefixtures("retry_own_row_on")
 async def test_a_retry_that_loses_the_insert_race_writes_one_reuse_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1879,7 +1870,7 @@ async def test_a_retry_that_loses_the_insert_race_writes_one_reuse_row(
     session = uuid.uuid4()
     token = agent_session_id_var.set(session)
     try:
-        loser = await _park_direct(key="race-key")
+        loser = await _park_direct(key="race-key", allow_same_call_reuse=False)
     finally:
         agent_session_id_var.reset(token)
 
@@ -1891,20 +1882,6 @@ async def test_a_retry_that_loses_the_insert_race_writes_one_reuse_row(
     assert rows[1].payload["request_state"] == "waiting"
     assert rows[1].status_code == 202
     assert rows[1].agent_session_id == session
-
-
-@pytest.mark.asyncio
-@pytest.mark.usefixtures("same_call_reuse_off", "retry_own_row_off")
-async def test_with_both_reuse_switches_off_a_retry_writes_no_row_and_keeps_the_first_receipt(
-    embedding: list[float],
-) -> None:
-    first, retry = await _approved_request_after_a_call(embedding, None)
-
-    rows = [r for r in await _approval_audit_rows() if r.path != "approval.decision"]
-    assert [row.path for row in rows] == ["approval.request"]
-    assert retry["audit_id"] == first["audit_id"] == str(rows[0].id)
-    assert rows[0].status_code == 202
-    assert "request_state" not in rows[0].payload
 
 
 @pytest.mark.asyncio

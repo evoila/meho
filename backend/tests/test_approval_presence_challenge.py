@@ -62,7 +62,6 @@ from meho_backplane.operations.approval_queue import (
     create_pending_request,
 )
 from meho_backplane.settings import get_settings
-from tests._switches_off import same_call_reuse_off  # noqa: F401 — pytest-discovered fixture
 
 _MODULE = "meho_backplane.operations.approval_presence"
 
@@ -112,7 +111,7 @@ async def _seed_tenant() -> uuid.UUID:
     return tenant_id
 
 
-async def _park(tenant_id: uuid.UUID) -> uuid.UUID:
+async def _park(tenant_id: uuid.UUID, *, allow_same_call_reuse: bool = True) -> uuid.UUID:
     async with get_sessionmaker()() as session:
         request = await create_pending_request(
             session,
@@ -123,6 +122,7 @@ async def _park(tenant_id: uuid.UUID) -> uuid.UUID:
             params=dict(_PARAMS),
             params_hash=compute_params_hash(_PARAMS),
             proposed_effect={"safety_level": "destructive", "params_echo": dict(_PARAMS)},
+            allow_same_call_reuse=allow_same_call_reuse,
         )
         await session.commit()
         return request.id
@@ -486,11 +486,10 @@ async def test_use_touch_refuses_a_request_that_changed(change: dict[str, Any]) 
     assert await _used_at(challenge.id) is None
 
 
-@pytest.mark.usefixtures("same_call_reuse_off")
 async def test_use_touch_covers_every_request_of_a_list() -> None:
     tenant_id = await _seed_tenant()
     first = await _park(tenant_id)
-    second = await _park(tenant_id)
+    second = await _park(tenant_id, allow_same_call_reuse=False)
     challenge = await _start(tenant_id, [first, second])
     async with get_sessionmaker()() as session:
         await session.execute(

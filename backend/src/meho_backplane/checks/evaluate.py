@@ -211,8 +211,10 @@ def _filter_rows(rows: list[Any], where: WhereSpec) -> tuple[list[Any], str | No
 def _aggregate(values: list[Any], aggregate: str) -> tuple[Any, str | None]:
     """Reduce *values* by *aggregate*.
 
-    Empty-list identity: ``count`` -> 0, ``sum`` -> 0, ``any`` -> False,
-    ``all`` -> True; ``max`` / ``min`` on an empty list are ``unknown``.
+    Empty list: ``count`` -> 0 and ``sum`` -> 0; ``max`` / ``min`` are
+    ``unknown``. ``any`` / ``all`` are ``unknown`` with reason
+    ``empty_selection``: a wrong name in the params, a filter that matches
+    nothing or an empty inventory must not read as a pass.
     """
     if aggregate == "count":
         return len(values), None
@@ -239,6 +241,8 @@ def _aggregate(values: list[Any], aggregate: str) -> tuple[Any, str | None]:
             return None, f"aggregate {aggregate!r} is undefined on an empty list"
         return (max(values) if aggregate == "max" else min(values)), None
     # any / all: strictly boolean elements, no truthiness coercion
+    if not values:
+        return None, f"empty_selection: aggregate {aggregate!r} selected no rows to check"
     for element in values:
         if not isinstance(element, bool):
             return None, f"aggregate {aggregate!r} requires booleans, found {_typename(element)}"

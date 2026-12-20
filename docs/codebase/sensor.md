@@ -368,6 +368,18 @@ evidence dict every surface already renders — the latest-result projection, th
 per-tick `sensor_results` rows, the sensor detail view, notification mails
 (clipped), and the investigator briefing — so no consumer needed a change.
 
+### An empty selection (`any` / `all`)
+
+When the path selects no rows, `any` and `all` give `unknown` with a reason
+that starts with `empty_selection`. Python's own answer (`all` of nothing is
+true, `any` of nothing is false) would read as a pass on a rule like "all
+hosts are connected" or "no host is down", although the rule checked nothing:
+the list can be empty because of a wrong name in the params, a filter that
+matches nothing, or an empty inventory. We chose this over an optional
+`min_count` field because it needs no new field and closes the false pass for
+every existing rule. `count` and `sum` of nothing stay `0`, so a "zero failed
+hosts" rule keeps working; `max` and `min` of nothing stay `unknown`.
+
 ### Count only the matching rows (`where`)
 
 `select.where` (`checks.assertions.WhereSpec`) filters the selected rows

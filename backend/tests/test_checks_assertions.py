@@ -191,7 +191,7 @@ def test_root_selection() -> None:
 
 
 def test_aggregate_empty_list_semantics() -> None:
-    # count -> 0, sum -> 0, any -> False, all -> True (Python identity elements).
+    # count -> 0 and sum -> 0, so a "zero failed hosts" rule keeps working.
     count = _eval(
         {"path": "$.xs[*].v", "aggregate": "count"},
         {"type": "threshold", "op": "gt", "critical": 100},
@@ -204,14 +204,16 @@ def test_aggregate_empty_list_semantics() -> None:
         {"xs": []},
     )
     assert (total.state, total.value) == ("ok", 0)
-    any_ = _eval(
-        {"path": "$.xs[*]", "aggregate": "any"}, {"type": "bool", "expect": False}, {"xs": []}
-    )
-    assert (any_.state, any_.value) == ("ok", False)
-    all_ = _eval(
-        {"path": "$.xs[*]", "aggregate": "all"}, {"type": "bool", "expect": True}, {"xs": []}
-    )
-    assert (all_.state, all_.value) == ("ok", True)
+    # any / all over nothing checked nothing: unknown, never a pass or a fail.
+    for agg in ("any", "all"):
+        for expect in (True, False):
+            out = _eval(
+                {"path": "$.xs[*]", "aggregate": agg},
+                {"type": "bool", "expect": expect},
+                {"xs": []},
+            )
+            assert out.state == "unknown", (agg, expect)
+            assert out.evidence["reason"].startswith("empty_selection"), (agg, expect)
     # max / min on an empty list are undefined -> unknown.
     for agg in ("max", "min"):
         out = _eval(

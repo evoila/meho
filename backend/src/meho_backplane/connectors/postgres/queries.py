@@ -86,9 +86,10 @@ def _hide_secret_setting_row(row: dict[str, Any]) -> dict[str, Any]:
     if not isinstance(raw_name, str):
         return row
     name = raw_name.lower()
-    if name not in SECRET_TEXT_SETTINGS:
+    is_custom_setting = "." in name
+    if name not in SECRET_TEXT_SETTINGS and not is_custom_setting:
         return row
-    always_hide = name in COMMAND_TEXT_SETTINGS
+    always_hide = name in COMMAND_TEXT_SETTINGS or is_custom_setting
     mark = connection_text_mark(name)
     updated = dict(row)
     for col in _SETTING_VALUE_COLUMNS:

@@ -171,6 +171,37 @@ async def test_command_settings_always_hide_non_empty_values_in_all_columns(
     assert value not in str(out)
 
 
+@pytest.mark.parametrize(
+    ("setting_name", "value"),
+    [
+        ("http.curlopt_userpwd", f"svc:{_SYNTHETIC_SECRET}"),
+        ("pgrst.jwt_secret", _SYNTHETIC_SECRET),
+        ("custom.api_key", "plain-custom-value"),
+    ],
+)
+async def test_custom_dotted_settings_always_hide_non_empty_values(
+    setting_name: str, value: str
+) -> None:
+    """Extension/custom dotted settings hide non-empty values in every value column."""
+    conn = _fake_conn(
+        [
+            _setting_row(setting_name, value, boot_val=value, reset_val=value),
+            _setting_row("custom.empty_setting", "", boot_val=None, reset_val=""),
+        ]
+    )
+    out = await fetch_settings(conn, [setting_name, "custom.empty_setting"])
+    assert out["complete"] is True
+    by_name = {r["name"]: r for r in out["settings"]}
+    mark = connection_text_mark(setting_name)
+    assert by_name[setting_name]["setting"] == mark
+    assert by_name[setting_name]["boot_val"] == mark
+    assert by_name[setting_name]["reset_val"] == mark
+    assert value not in str(out)
+    assert by_name["custom.empty_setting"]["setting"] == ""
+    assert by_name["custom.empty_setting"]["boot_val"] is None
+    assert by_name["custom.empty_setting"]["reset_val"] == ""
+
+
 @pytest.mark.parametrize("setting_name", sorted(COMMAND_TEXT_SETTINGS))
 async def test_command_settings_keep_empty_and_none_values(setting_name: str) -> None:
     conn = _fake_conn(

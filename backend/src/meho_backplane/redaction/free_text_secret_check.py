@@ -377,7 +377,7 @@ def _scan_metadata(
                 )
             ):
                 pair_name = raw_pair_name
-        elif "key" in value and "value" in value:
+        if pair_name is None and "key" in value and "value" in value:
             raw_pair_key = value.get("key")
             if isinstance(raw_pair_key, str) and (
                 is_secret_param_name(raw_pair_key)

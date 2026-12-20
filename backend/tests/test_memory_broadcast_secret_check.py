@@ -1297,3 +1297,42 @@ async def test_snmp_key_and_name_value_pairs_refused_in_metadata_and_json(
     with pytest.raises(FreeTextSecretDetectedError) as e_body:
         await svc.remember(op, MemoryScope.USER, _json.dumps(pair_obj), slug="snmp-b")
     assert "canary-community" not in str(e_body.value)
+
+
+@pytest.mark.parametrize("harmless_name", ["setting", None, 42])
+async def test_key_value_secret_pair_with_harmless_name_still_refused(
+    mem_bcast_db: None,
+    harmless_name: object,
+) -> None:
+    """A harmless 'name' field alongside {key,value} never bypasses the key/value check."""
+    import json as _json
+
+    from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+    from meho_backplane.redaction.free_text_secret_check import FreeTextSecretDetectedError
+
+    canary = "auditcanary123"
+    payload: dict[str, Any] = {"name": harmless_name, "key": "password", "value": canary}
+    encoded = _json.dumps(payload)
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="name-key-pair-op", role=TenantRole.OPERATOR)
+    svc = MemoryService()
+
+    with pytest.raises(FreeTextSecretDetectedError) as e_meta:
+        await svc.remember(op, MemoryScope.USER, "Clean.", slug="nk-meta", metadata=payload)
+    assert canary not in str(e_meta.value)
+
+    with pytest.raises(FreeTextSecretDetectedError) as e_body:
+        await svc.remember(op, MemoryScope.USER, encoded, slug="nk-body")
+    assert canary not in str(e_body.value)
+
+    with pytest.raises(FreeTextSecretDetectedError) as e_bcast:
+        check_announcement_for_secrets(
+            activity=encoded,
+            target=None,
+            targets=[],
+            scope=None,
+            work_ref=None,
+        )
+    assert canary not in str(e_bcast.value)

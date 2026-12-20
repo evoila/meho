@@ -179,15 +179,19 @@ adds three checks:
    `pg_stat_statements`, `pg_stat_statements_info`), raw server setting catalogs
    and readers (`pg_settings`, `pg_file_settings`, `pg_show_all_settings`,
    `pg_show_all_file_settings`, `current_setting`, `pg_db_role_setting`,
-   `pg_roles`, `pg_user`), and sampled column value
+   `pg_roles`, `pg_user`, `pg_proc`, `pg_get_functiondef`,
+   `pg_get_function_sqlbody`, `pg_get_function_arguments`,
+   `pg_get_function_arg_default`, `routines`, `parameters`), and sampled column value
    catalogs (`pg_statistic`, `pg_stats`, `pg_stats_ext`, `pg_stats_ext_exprs`,
-   `pg_statistic_ext_data`). It also refuses `SHOW ALL` and `SHOW <name>` for
+   `pg_statistic_ext_data`). It also refuses `SHOW ALL`, `SHOW <name>` for
    connection-text or command-text settings (`primary_conninfo`,
    `archive_command`, `restore_command`, `archive_cleanup_command`,
-   `recovery_end_command`, `ssl_passphrase_command`). In the curated
+   `recovery_end_command`, `ssl_passphrase_command`), and `SHOW <prefix>.<name>`
+   for custom dotted settings. In the curated
    `postgres.settings` op, `setting`, `boot_val`, and `reset_val` for every
    server command setting (`archive_command`, `restore_command`,
    `archive_cleanup_command`, `recovery_end_command`, `ssl_passphrase_command`)
+   and any custom dotted setting (`<prefix>.<name>`)
    are always replaced with `[REDACTED:postgres_setting:<name>]` whenever
    non-empty; for `primary_conninfo` they are replaced whenever the value
    carries a secret keyword, URI with colon, detected secret shape, strict

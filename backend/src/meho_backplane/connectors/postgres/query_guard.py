@@ -227,6 +227,9 @@ DENIED_RELATIONS: Final[Mapping[str, str]] = MappingProxyType(
             "exposes function default argument expressions that may hold secrets"
         ),
         "routines": "exposes function definitions (routine_definition) that may hold secrets",
+        "parameters": (
+            "exposes function parameter defaults (parameter_default) that may hold secrets"
+        ),
         # Sampled column values.
         "pg_statistic": "exposes sampled column values",
         "pg_stats": "exposes sampled column values",

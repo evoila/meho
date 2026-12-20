@@ -64,6 +64,7 @@ _EXPECTED_DENIED_RELATIONS: tuple[str, ...] = (
     "pg_get_function_arguments",
     "pg_get_function_arg_default",
     "routines",
+    "parameters",
     "pg_statistic",
     "pg_stats",
     "pg_stats_ext",
@@ -214,6 +215,7 @@ def test_plain_reads_and_safe_show_pass_secret_catalog_guard(sql: str) -> None:
         "SELECT pg_get_function_arguments('public.demo(text)'::regprocedure)",
         "SELECT pg_get_function_arg_default('public.demo(text)'::regprocedure, 1)",
         "SELECT routine_definition FROM information_schema.routines",
+        "SELECT parameter_default FROM information_schema.parameters",
         "SELECT table_to_xml('orders', true, false, '')",
     ],
 )

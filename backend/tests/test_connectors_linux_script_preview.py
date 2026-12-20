@@ -162,6 +162,11 @@ def test_values_that_look_like_secrets_are_hidden_and_no_hash_is_shown(line: str
         f"mytool --password \\\n  {_FAKE_VALUE} run",
         f"sshpass -p \\\n  {_FAKE_VALUE} ssh deploy@host uptime",
         f"mysql -u app \\\n  -p \\\n  {_FAKE_VALUE} appdb",
+        # A glued flag in quotes: the shell passes the same flag.
+        f"mysql -u app '-p{_FAKE_VALUE}!' appdb",
+        f'sshpass "-p{_FAKE_VALUE}" ssh deploy@host uptime',
+        f"curl '-u{_USER}:{_FAKE_VALUE}!' https://example.invalid/api",
+        f"curl '-u{_USER}:My'\"'\"'{_FAKE_VALUE}' https://example.invalid/api",
     ],
 )
 def test_shell_command_secrets_are_hidden_and_no_hash_is_shown(line: str) -> None:
@@ -186,6 +191,8 @@ def test_common_short_flags_keep_the_script_as_it_is() -> None:
         "mysql -u app -p\n"
         "mkdir -p /tmp/other\n"
         "mkdir -p \\\n  /tmp/next\n"
+        "mkdir '-p/tmp/quoted'\n"
+        "mysql -u app -e 'select 1'; mkdir '-p/tmp/after'\n"
     )
     fields = script_preview_fields({"script": script})
     assert fields["script"] == script
@@ -433,6 +440,43 @@ def test_a_secret_after_a_line_break_or_an_operator_is_hidden_in_the_preview(
 
 @pytest.mark.parametrize("arguments", ["--mode fast", "a;b 'c' \"d\" x&&y", "--flag\n--other"])
 def test_plain_argument_words_are_shown_as_they_are(arguments: str) -> None:
+    fields = argument_preview_fields(arguments)
+    assert "arguments_values_hidden" not in fields
+    assert fields["arguments"] == " ".join(quote_word(word) for word in argument_words(arguments))
+
+
+#: A password glued to ``-p`` or ``-u`` with a character the shell must
+#: quote. The card quotes the word, and the quoted word still counts as the
+#: flag and its value.
+_GLUED_ARGUMENTS = [
+    f"mysql -u root -p{_FAKE_VALUE}!",
+    f"sshpass -p{_FAKE_VALUE}! ssh host",
+    f"docker login -u alice -p{_FAKE_VALUE}!",
+    f"curl -u{_USER}:My'{_FAKE_VALUE}",
+    f"-u{_USER}:My'{_FAKE_VALUE}",
+]
+
+
+@pytest.mark.parametrize("arguments", _GLUED_ARGUMENTS)
+def test_a_glued_secret_that_needs_quotes_is_hidden_in_the_preview(arguments: str) -> None:
+    fields = argument_preview_fields(arguments)
+    assert fields["arguments_values_hidden"] is True
+    assert "***REDACTED***" in fields["arguments"]
+    assert _FAKE_VALUE not in repr(fields)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("arguments", _GLUED_ARGUMENTS)
+async def test_a_glued_secret_that_needs_quotes_is_refused_before_the_call_waits(
+    arguments: str,
+) -> None:
+    refused = await _refuse_before_wait(_ctx({"script": _SCRIPT, "arguments": arguments}))
+    assert refused is not None
+    assert _FAKE_VALUE not in refused
+
+
+@pytest.mark.parametrize("arguments", ["mkdir -p /tmp/x!", "ssh -p 22! host", "-u admin!"])
+def test_a_quoted_short_flag_without_a_secret_is_shown(arguments: str) -> None:
     fields = argument_preview_fields(arguments)
     assert "arguments_values_hidden" not in fields
     assert fields["arguments"] == " ".join(quote_word(word) for word in argument_words(arguments))

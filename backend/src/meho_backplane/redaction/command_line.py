@@ -412,8 +412,16 @@ def _hide_word(
     after_c = reads_shell_script(prior)
     quoted_assignment = assignment is not None and assignment.start() == 1 and not after_c
     if shell and not quoted_assignment and _QUOTED_STRING.fullmatch(word):
+        # The quoted text is a new command after ``-c`` or as a script; else it
+        # is one more argument of this command, so ``-p`` keeps its reading:
+        # ``mysql '-pVALUE'`` hides the value as ``mysql -pVALUE`` does.
         inner, waiting = hide_command_text(
-            word[1:-1], None, shell=after_c, p_programs=p_programs, at_start=script
+            word[1:-1],
+            None,
+            shell=after_c,
+            p_programs=p_programs,
+            p_program_before=p_rule == _P_GLUED and not (after_c or script),
+            at_start=script,
         )
         return f"{word[0]}{inner}{word[0]}", waiting
     if assignment is not None:
@@ -436,11 +444,15 @@ def _hide_glued_value(word: str, *, p_rule: str, script_mode: bool) -> str | Non
 
     ``-pVALUE`` when *p_rule* allows a glued ``-p``. In a shell script also
     ``-uuser:password`` (``curl -uuser:password``): the password is hidden.
+    The word is read as written and as the shell passes it
+    (:func:`~.shell_words.unquote`), so a quoted flag (``'-pMy!Pass'``,
+    ``'-uuser:My'"'"'Pass'``) counts too.
     """
-    if p_rule == _P_GLUED and word.startswith("-p") and len(word) > 2:
-        return f"-p{HIDDEN}"
-    if script_mode and word.startswith("-u") and ":" in word:
-        return f"-u{_hide_user_password(word[2:])}"
+    for form in (word, unquote(word)[0]):
+        if p_rule == _P_GLUED and form.startswith("-p") and len(form) > 2:
+            return f"-p{HIDDEN}"
+        if script_mode and form.startswith("-u") and ":" in form:
+            return f"-u{_hide_user_password(form[2:])}"
     return None
 
 

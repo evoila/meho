@@ -120,13 +120,17 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
     idx = 0
     length = len(text)
     scanned = 0
-    while idx < length and scanned < 64:
+    while idx < length:
         next_obj = text.find("{", idx)
         next_arr = text.find("[", idx)
         candidates = [pos for pos in (next_obj, next_arr) if pos != -1]
         if not candidates:
             break
         pos = min(candidates)
+        if scanned >= 64:
+            # Fail closed: never accept unchecked embedded JSON beyond the scan cap.
+            line = text.count("\n", 0, pos) + 1
+            return f"json_scan_limit on line {line}"
         try:
             parsed, end = decoder.raw_decode(text, pos)
         except json.JSONDecodeError:

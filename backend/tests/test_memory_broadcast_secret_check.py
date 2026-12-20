@@ -804,3 +804,32 @@ async def test_broadcast_rest_audits_secret_refusal_from_hosted_inherited_work_r
     assert len(refusals) == 1
     assert refusals[0].status_code == 422
     assert hosted_secret not in str(refusals[0].payload)
+
+
+def test_embedded_json_scan_limit_fails_closed() -> None:
+    """64 clean embedded JSON objects pass; unchecked objects beyond the cap fail closed."""
+    from meho_backplane.redaction.free_text_secret_check import (
+        FreeTextSecretDetectedError,
+        check_free_text_fields,
+    )
+
+    clean_64 = "{} " * 64
+    check_free_text_fields(
+        surface_label="Memory note",
+        fields={"body": clean_64},
+    )
+
+    overflow_with_secret = "{} " * 64 + '{"key":"password","value":"canary12345678"}'
+    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+        check_free_text_fields(
+            surface_label="Memory note",
+            fields={"body": overflow_with_secret},
+        )
+    assert "canary12345678" not in str(exc_info.value)
+
+    overflow_plain = "{} " * 65
+    with pytest.raises(FreeTextSecretDetectedError):
+        check_free_text_fields(
+            surface_label="Broadcast announcement",
+            fields={"activity": overflow_plain},
+        )

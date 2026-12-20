@@ -2914,7 +2914,7 @@ async def _retry_after_expired_session_answer(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -2931,7 +2931,7 @@ async def _retry_after_expired_session_answer(
     except httpx.HTTPStatusError as retry_exc:
         mark_session_relogin(
             rejected_status,
-            resent=not is_login(retry_exc.request),
+            resent=op_sent[0] or not is_login(retry_exc.request),
             result_unknown=False,
         )
         duration_ms = _elapsed_ms(started)
@@ -2957,7 +2957,7 @@ async def _retry_after_expired_session_answer(
                 op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
             )
     except ConnectorAuthError as retry_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The fresh sign-in was refused, so the read was never sent again. Drop
         # the kept credential too, so a restage is read on the next call.
         await _evict_connector_credentials(connector_instance, target)
@@ -2969,13 +2969,12 @@ async def _retry_after_expired_session_answer(
             relogin="attempted_failed",
         )
     except httpx.ConnectError as retry_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = await _connect_error_result(
             op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
         )
     except Exception as retry_exc:
-        resent = op_sent[0] and not isinstance(retry_exc, httpx.ConnectTimeout)
-        mark_session_relogin(rejected_status, resent=resent, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
         mark_session_relogin(rejected_status, resent=True, result_unknown=False)
@@ -3056,7 +3055,7 @@ async def _retry_after_session_invalidation(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -3073,7 +3072,7 @@ async def _retry_after_session_invalidation(
     except httpx.HTTPStatusError as retry_exc:
         mark_session_relogin(
             rejected_status,
-            resent=not is_login(retry_exc.request),
+            resent=op_sent[0] or not is_login(retry_exc.request),
             result_unknown=False,
         )
         duration_ms = _elapsed_ms(started)
@@ -3101,7 +3100,7 @@ async def _retry_after_session_invalidation(
             change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # #2329 convergence with #2067: the one-shot re-dispatch forces a
         # cold-cache re-establish; if that re-login is itself rejected with a
         # 401/403, the establish site raises ``ConnectorAuthError``. Classify
@@ -3132,7 +3131,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except httpx.ConnectError as retry_exc:
-        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
@@ -3145,8 +3144,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except Exception as retry_exc:
-        resent = op_sent[0] and not isinstance(retry_exc, httpx.ConnectTimeout)
-        mark_session_relogin(rejected_status, resent=resent, result_unknown=False)
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_connector_error(op_id, retry_exc, duration_ms),

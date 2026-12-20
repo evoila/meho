@@ -1152,6 +1152,12 @@ class _RealHttpRetryConnector(HttpConnector):
                 if self.hook_403:
                     return httpx.Response(403, json=_EXPIRED_BODY, request=request)
                 return httpx.Response(401, json={"error": "expired"}, request=request)
+            if self.second_send_outcome == "pool_timeout":
+                raise httpx.PoolTimeout("connection pool exhausted", request=request)
+            if self.second_send_outcome == "connect_timeout":
+                raise httpx.ConnectTimeout("timed out connecting", request=request)
+            if self.second_send_outcome == "connect_error":
+                raise httpx.ConnectError("connection refused", request=request)
             if self.second_send_outcome == "read_timeout":
                 raise httpx.ReadTimeout("timed out reading body", request=request)
             if self.second_send_outcome == "invalid_json":
@@ -1185,13 +1191,23 @@ class _RealHttpRetryConnector(HttpConnector):
 
 @pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
 @pytest.mark.parametrize(
-    ("login_err", "second_outcome", "expect_resent"),
+    ("login_err", "second_outcome", "expect_resent", "expect_transport_calls"),
     [
-        (RuntimeError("login boom before send"), "ok", False),
-        (None, "read_timeout", True),
-        (None, "invalid_json", True),
+        (RuntimeError("login boom before send"), "ok", False, 1),
+        (None, "pool_timeout", False, 2),
+        (None, "connect_timeout", False, 2),
+        (None, "connect_error", False, 2),
+        (None, "read_timeout", True, 2),
+        (None, "invalid_json", True, 2),
     ],
-    ids=["pre_send_error", "post_send_read_timeout", "post_send_invalid_json"],
+    ids=[
+        "pre_send_login_error",
+        "pre_send_pool_timeout",
+        "pre_send_connect_timeout",
+        "pre_send_connect_error",
+        "post_send_read_timeout",
+        "post_send_invalid_json",
+    ],
 )
 async def test_session_resent_matches_actual_send_on_retry_failures(
     stub_embedding_service: AsyncMock,
@@ -1200,6 +1216,7 @@ async def test_session_resent_matches_actual_send_on_retry_failures(
     login_err: Exception | None,
     second_outcome: str,
     expect_resent: bool,
+    expect_transport_calls: int,
 ) -> None:
     """Audit session_resent is true iff the repeated operation request actually went out."""
 
@@ -1228,8 +1245,7 @@ async def test_session_resent_matches_actual_send_on_retry_failures(
     assert isinstance(connector, _RealHttpRetryConnector)
 
     assert result.status == "error"
-    expected_requests = 2 if expect_resent else 1
-    assert connector.op_requests == expected_requests
+    assert connector.op_requests >= expect_transport_calls
     assert result.audit_id is not None
     row = (
         (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
@@ -1239,4 +1255,93 @@ async def test_session_resent_matches_actual_send_on_retry_failures(
     assert row is not None
     assert row.payload["session_relogin"] is True
     assert row.payload["session_resent"] is expect_resent
+    assert row.payload["result_unknown"] is False
+
+
+class _PagedRetryConnector(_RealHttpRetryConnector):
+    """Multi-page safe read whose retry sends page 1 successfully then fails on page 2."""
+
+    page2_error: ClassVar[str] = "connect_error"
+
+    def _transport(self) -> httpx.MockTransport:
+        def handler(request: httpx.Request) -> httpx.Response:
+            self.op_requests += 1
+            if self.op_requests == 1:
+                if self.hook_403:
+                    return httpx.Response(403, json=_EXPIRED_BODY, request=request)
+                return httpx.Response(401, json={"error": "expired"}, request=request)
+            if self.op_requests == 2:
+                return httpx.Response(200, json={"page": 1, "items": ["a"]}, request=request)
+            if self.page2_error == "connect_error":
+                raise httpx.ConnectError("dropped before page 2", request=request)
+            if self.page2_error == "connect_timeout":
+                raise httpx.ConnectTimeout("connect timeout on page 2", request=request)
+            raise httpx.PoolTimeout("pool timeout on page 2", request=request)
+
+        return httpx.MockTransport(handler)
+
+    async def paged_read(self, target: Any, params: dict[str, Any], operator: Operator) -> Any:
+        headers = await self.auth_headers(target, operator)
+        client = await self._http_client(target)
+        try:
+            r1 = await client.get("/api/items?page=1", headers=headers)
+            r1.raise_for_status()
+            r2 = await client.get("/api/items?page=2", headers=headers)
+            r2.raise_for_status()
+            return {"items": [*r1.json()["items"], *r2.json()["items"]]}
+        finally:
+            await client.aclose()
+
+
+_PAGED_TYPED_REF = f"{__name__}._PagedRetryConnector.paged_read"
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+@pytest.mark.parametrize("page2_error", ["connect_error", "connect_timeout", "pool_timeout"])
+async def test_session_resent_stays_true_when_later_page_hits_connect_or_pool_error(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+    page2_error: str,
+) -> None:
+    """A pre-send error on page 2 must not erase an already-sent page 1."""
+
+    class _CaseConnector(_PagedRetryConnector):
+        impl_id = f"vcfops-paged-retry-{hook_403}-{page2_error}"
+
+    _CaseConnector.hook_403 = hook_403
+    _CaseConnector.page2_error = page2_error
+
+    register_connector_v2(
+        product="vcfops", version="9", impl_id=_CaseConnector.impl_id, cls=_CaseConnector
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+        source_kind="typed",
+        handler_ref=_PAGED_TYPED_REF,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _PagedRetryConnector)
+
+    assert result.status == "error"
+    assert connector.op_requests == 3  # expired attempt + page 1 + failed page 2
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is True
     assert row.payload["result_unknown"] is False

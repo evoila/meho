@@ -424,34 +424,30 @@ def test_github_issue_list_hint_example_is_a_complete_next_call() -> None:
 
 @pytest.mark.asyncio
 async def test_list_without_hint_reports_native_pagination_unavailable() -> None:
-    """Without a hint the envelope keeps the curated unavailable rationale."""
-    from meho_backplane.operations.jsonflux_reducer import (
-        _NATIVE_PAGINATION_UNAVAILABLE_RATIONALE,
-    )
-
+    """Without a hint native paging is unavailable; the answer-ready line is the only text."""
     handle, _valkey = await _reduce_issue_page({})
 
     native = handle.fetch_more.native_pagination
     assert native.available is False
-    assert native.rationale == _NATIVE_PAGINATION_UNAVAILABLE_RATIONALE
+    assert native.rationale is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("answer_ready", ["false", "true"])
+@pytest.mark.parametrize("old_switch", ["false", "true"])
 async def test_reduced_page_is_never_labeled_source_complete(
-    answer_ready: str, monkeypatch: pytest.MonkeyPatch
+    old_switch: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """A hint says how to page; it does not make the stored page source-complete.
 
-    Checked with the short answer-ready reply off and on
-    (``JSONFLUX_ANSWER_READY``): both must say the vendor may hold more rows.
+    Checked with the gone switch ``JSONFLUX_ANSWER_READY`` set either way: the
+    line must say the vendor may hold more rows.
     """
     import msgspec
 
     from meho_backplane.connectors.github.pagination_hints import GH_ISSUE_LIST_PAGINATION_HINT
     from meho_backplane.connectors.result_handle_store import _StoredPayload
 
-    monkeypatch.setenv("JSONFLUX_ANSWER_READY", answer_ready)
+    monkeypatch.setenv("JSONFLUX_ANSWER_READY", old_switch)
     get_settings.cache_clear()
     handle, valkey = await _reduce_issue_page({"pagination_hint": GH_ISSUE_LIST_PAGINATION_HINT})
 

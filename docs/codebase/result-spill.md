@@ -75,17 +75,13 @@ The handle itself is minted **unconditionally** on every reduce — a
 skipped spill never suppresses the handle, it only flips the drill-in
 branch to `available=false`.
 
-### Answer-ready replies (`JSONFLUX_ANSWER_READY`, off by default)
+### Answer-ready replies
 
-A setting that is off by default changes the reduced reply so a model can
-answer most questions without a second call. It stays off until model
-tests show that a small open model does better and Claude does not do
-worse. Turning it on by default is a separate change.
+A reduced list reply is shaped so a model can answer most questions
+without a second call (`operations/answer_ready.py`, called from
+`JsonFluxReducer.reduce`):
 
-With `JSONFLUX_ANSWER_READY=true`, a reduced list reply changes like this
-(`operations/answer_ready.py`, called from `JsonFluxReducer.reduce`):
-
-- Today's summary keys stay.
+- The other summary keys stay.
 - `counts`: for each short column with 10 or fewer different values and at
   least one repeated value, how many rows have each value, for example
   `{"power_state": {"POWERED_ON": 46, "POWERED_OFF": 23}}`. A missing value
@@ -96,7 +92,7 @@ With `JSONFLUX_ANSWER_READY=true`, a reduced list reply changes like this
   rows or none, so a cut table never looks like the whole list. With
   `items`, the sample rows are dropped (`handle.sample_rows` is null and
   `sample_rows_returned` is 0), because the table already has those rows.
-  Without `items`, the sample stays as today.
+  Without `items`, the sample stays.
 - The two long texts on the handle are replaced by one line in
   `fetch_more.drill_in.rationale`, for example "Showing all 69 rows this
   call returned in items (name). The counts cover all 69 rows. For other
@@ -107,7 +103,7 @@ With `JSONFLUX_ANSWER_READY=true`, a reduced list reply changes like this
   the whole source (#3676). The note on parts kept out of the summary
   (`parts_note`) stays in the summary only, not in this line.
   `native_pagination.rationale` is null when the operation has no paging
-  hint; a paging hint still ships as today.
+  hint; a paging hint still ships.
 
 How the columns are picked. A short column holds only text of 64
 characters or less, numbers, bools and nulls. The first column is the
@@ -120,7 +116,7 @@ counted columns with more than one value.
 store kept only the first rows. A summary key with the same name (a part
 called `counts`) is never replaced; that block is left out. Credential-class
 operations, reduces without an `op_id`, and results over the admission
-work limit keep today's reply.
+work limit keep the sample and the two long texts.
 
 When the whole reply is over the response limit and the rows can still be
 read through the handle, `query_topology` drops `items` and `counts` first

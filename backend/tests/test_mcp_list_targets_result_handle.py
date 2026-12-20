@@ -162,7 +162,9 @@ async def test_default_page_over_threshold_returns_handle_not_inline_rows(
     assert payload["next_cursor"] is None
     handle = payload["handle"]
     assert handle["total_rows"] == _FIELD_TEST_TARGETS
-    assert 0 < len(handle["sample_rows"]) <= 5
+    # 89 rows fit the answer-ready table, so it takes the place of the sample.
+    assert handle["sample_rows"] is None
+    assert len(payload["items"]) == _FIELD_TEST_TARGETS
     assert handle["fetch_more"]["drill_in"]["available"] is True
     assert handle["fetch_more"]["drill_in"]["mcp_tool"] == "result_query"
     assert handle["fetch_more"]["native_pagination"]["example_next_call"]["tool"] == "list_targets"

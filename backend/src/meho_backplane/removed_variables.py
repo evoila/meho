@@ -92,6 +92,7 @@ REMOVED_VARIABLES: Final[Mapping[str, str]] = {
     "AGENT_GRANT_REQUIRED": (
         "an agent needs a matching grant on every install; nothing replaces this variable"
     ),
+    "JSONFLUX_ANSWER_READY": "a large answer always has items, counts and one read-more line",
 }
 
 #: The names that stop the start when set to a true value, with what

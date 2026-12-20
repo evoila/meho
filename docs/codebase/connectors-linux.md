@@ -607,6 +607,10 @@ first-boot script can be re-run (or a multi-step fix applied) *through* the
 backplane rather than around it. It returns `stdout` as a list of lines so
 a large output spills to a `result_query` handle through the JSONFlux
 reducer rather than flooding agent context; `stderr` is capped inline.
+When an agent starts `linux.script.run` over MCP with `async: true` and a
+person approves it, polling `call_operation` again with the same `run_id`
+returns the approved run's redacted output or `result_query` handle without
+running the script a second time (see [mcp.md](mcp.md#long-calls-call_operation-async-mode-3695)).
 
 `script.run` sends a fixed command over SSH, and that command holds no
 value. Without sudo it is always `bash -s`; with sudo it is the fixed

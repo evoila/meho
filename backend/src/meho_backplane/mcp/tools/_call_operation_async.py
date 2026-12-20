@@ -35,7 +35,10 @@ from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import OperationRun, OperationRunStatus
 from meho_backplane.mcp.server import McpInvalidParamsError
-from meho_backplane.mcp.tools._call_operation_status import request_visible_to_profile
+from meho_backplane.mcp.tools._call_operation_status import (
+    read_own_request_by_id,
+    request_visible_to_profile,
+)
 from meho_backplane.operations.approval_queue import ApprovalNotFoundError, get_request
 from meho_backplane.operations.delivery_budget import bound_complete_response
 from meho_backplane.operations.operation_run import OperationRunNotFoundError
@@ -98,6 +101,70 @@ def _envelope(
         "handle": None,
         "extras": extras,
     }
+
+
+def _approval_run_status(answer: dict[str, Any]) -> str:
+    """Accurate ``extras.run_status`` for an async run that parked for approval.
+
+    Never reports ``succeeded`` while a request is still waiting, denied,
+    or failed (#7673).
+    """
+    status = answer.get("status")
+    answer_extras = answer.get("extras")
+    result_state = answer_extras.get("result_state") if isinstance(answer_extras, dict) else None
+    if status == "awaiting_approval":
+        return "awaiting_approval"
+    if status == "pending":
+        return OperationRunStatus.RUNNING
+    if status == "ok":
+        return OperationRunStatus.SUCCEEDED
+    if status == "denied":
+        return "denied"
+    if result_state == "uncertain":
+        return OperationRunStatus.UNCERTAIN
+    return OperationRunStatus.FAILED
+
+
+def _parse_parked_request_id(stored: dict[str, Any]) -> uuid.UUID | None:
+    """Return the ``approval_request_id`` UUID from a parked run result, or ``None``."""
+    stored_extras = stored.get("extras")
+    if not isinstance(stored_extras, dict):
+        return None
+    raw = stored_extras.get("approval_request_id")
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError:
+        return None
+
+
+async def _poll_parked_approval(
+    operator: Operator,
+    row: OperationRun,
+    stored: dict[str, Any],
+    extras: dict[str, Any],
+) -> dict[str, Any]:
+    """Resolve an async run whose initial dispatch parked for approval (#7673).
+
+    Delegates to :func:`read_own_request_by_id` so ownership, tenant, MCP
+    profile, agent connector-list, ``reveal_secret`` refusal, synchronous
+    audit logging, and wire-size bounding all run on the single shared path.
+    """
+    req_id = _parse_parked_request_id(stored)
+    if req_id is None:
+        return _stored_result_with_run_details(
+            stored, {**extras, "run_status": "awaiting_approval"}
+        )
+    answer = await read_own_request_by_id(
+        operator,
+        connector_id=row.connector_id,
+        op_id=row.op_id,
+        request_id=req_id,
+    )
+    return _stored_result_with_run_details(
+        answer, {**extras, "run_status": _approval_run_status(answer)}
+    )
 
 
 def _stored_result_with_run_details(
@@ -230,6 +297,8 @@ async def poll_call(
 
     extras = _run_extras(row)
     if row.status == OperationRunStatus.SUCCEEDED and isinstance(row.result, dict):
+        if row.result.get("status") == "awaiting_approval":
+            return await _poll_parked_approval(operator, row, row.result, extras)
         return _stored_result_with_run_details(row.result, extras)
 
     since = _aware(row.started_at) or _aware(row.created_at)

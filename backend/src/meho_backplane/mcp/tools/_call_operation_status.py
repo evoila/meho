@@ -116,6 +116,7 @@ from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = [
     "APPROVAL_REQUEST_ID",
+    "read_own_request_by_id",
     "read_own_request_over_mcp",
     "request_visible_to_profile",
     "status_for_settings",
@@ -195,40 +196,34 @@ class _UnreadableResultError(Exception):
     """The stored result of an approved request is not an operation result."""
 
 
-def _denied(op_id: str, request_id: uuid.UUID, error_code: str, message: str) -> dict[str, Any]:
-    """An answer with no state of a request: nothing ran, nothing was read."""
-    return with_data_notice(
-        OperationResult(
-            status="denied",
-            op_id=op_id,
-            error=f"{error_code}: {message}",
-            duration_ms=0.0,
-            extras={"error_code": error_code, "approval_request_id": str(request_id)},
-        ).model_dump(mode="json")
-    )
+def _denied_envelope(
+    op_id: str, request_id: uuid.UUID, error_code: str, message: str
+) -> dict[str, Any]:
+    """An ``OperationResult`` dict with no state of a request: nothing ran, nothing was read."""
+    return OperationResult(
+        status="denied",
+        op_id=op_id,
+        error=f"{error_code}: {message}",
+        duration_ms=0.0,
+        extras={"error_code": error_code, "approval_request_id": str(request_id)},
+    ).model_dump(mode="json")
 
 
-def _unreadable(op_id: str, request_id: uuid.UUID) -> dict[str, Any]:
-    """The answer for an approved request whose stored result cannot be read.
-
-    The operation may have run, so this is ``error`` with an ``uncertain``
-    result, not ``denied``: ``denied`` means that nothing ran.
-    """
-    return with_data_notice(
-        OperationResult(
-            status="error",
-            op_id=op_id,
-            error=f"{_RESULT_UNREADABLE}: {_UNREADABLE_MESSAGE}",
-            duration_ms=0.0,
-            extras={
-                "error_code": _RESULT_UNREADABLE,
-                "approval_request_id": str(request_id),
-                "approval_status": ApprovalRequestStatus.APPROVED.value,
-                "result_state": ApprovalResultState.UNCERTAIN.value,
-                "retry": False,
-            },
-        ).model_dump(mode="json")
-    )
+def _unreadable_envelope(op_id: str, request_id: uuid.UUID) -> dict[str, Any]:
+    """The ``OperationResult`` dict for an approved request whose stored result cannot be read."""
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"{_RESULT_UNREADABLE}: {_UNREADABLE_MESSAGE}",
+        duration_ms=0.0,
+        extras={
+            "error_code": _RESULT_UNREADABLE,
+            "approval_request_id": str(request_id),
+            "approval_status": ApprovalRequestStatus.APPROVED.value,
+            "result_state": ApprovalResultState.UNCERTAIN.value,
+            "retry": False,
+        },
+    ).model_dump(mode="json")
 
 
 def _parse_request_id(raw: Any) -> uuid.UUID:
@@ -336,23 +331,21 @@ async def _not_found(operator: Operator, op_id: str, request_id: uuid.UUID) -> d
         payload={"outcome": _NOT_FOUND, "asked_request_id": str(request_id)},
         audit_query=False,
     )
-    return _denied(op_id, request_id, _NOT_FOUND, _NOT_FOUND_MESSAGE)
+    return _denied_envelope(op_id, request_id, _NOT_FOUND, _NOT_FOUND_MESSAGE)
 
 
 async def _answer_for(row: ApprovalRequest) -> dict[str, Any]:
-    """The answer for the state of *row*."""
+    """The ``OperationResult`` dict for the state of *row* (without ``data_notice``)."""
     request_id = row.id
     if row.status == ApprovalRequestStatus.PENDING.value:
         # The same answer as the first call: its audit row and its note.
-        return with_data_notice(
-            result_awaiting_approval(
-                row.op_id,
-                request_id,
-                0.0,
-                audit_id=row.request_audit_id,
-                note=await rights_change_note(row),
-            ).model_dump(mode="json")
-        )
+        return result_awaiting_approval(
+            row.op_id,
+            request_id,
+            0.0,
+            audit_id=row.request_audit_id,
+            note=await rights_change_note(row),
+        ).model_dump(mode="json")
     if row.status == ApprovalRequestStatus.APPROVED.value:
         return _approved_answer(row)
     if row.status == ApprovalRequestStatus.EXPIRED.value:
@@ -360,16 +353,16 @@ async def _answer_for(row: ApprovalRequest) -> dict[str, Any]:
         message = EXPIRED_REASON_MESSAGES[reason]
     else:
         message = _DENIED_MESSAGES[row.status]
-    return _denied(row.op_id, request_id, f"approval_request_{row.status}", message)
+    return _denied_envelope(row.op_id, request_id, f"approval_request_{row.status}", message)
 
 
 def _stored_result_answer(envelope: dict[str, Any], extras: dict[str, Any]) -> dict[str, Any]:
     """The stored result with the approval fields added, inside the response size limit.
 
     The added fields make the stored result larger, so the limit is checked
-    on the answer that is sent. The limiter also counts ``data_notice``.
-    The stored result is checked as it is stored, before the fields are
-    added, so a wrong field in it is never hidden by the added ones.
+    on the answer that is sent. The stored result is checked as it is stored,
+    before the fields are added, so a wrong field in it is never hidden by
+    the added ones.
     """
     try:
         stored = OperationResult.model_validate(envelope)
@@ -379,7 +372,7 @@ def _stored_result_answer(envelope: dict[str, Any], extras: dict[str, Any]) -> d
     bounded = bound_complete_response(
         stored, get_settings().result_complete_response_wire_max_bytes
     )
-    return with_data_notice(bounded.model_dump(mode="json"))
+    return bounded.model_dump(mode="json")
 
 
 def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
@@ -407,15 +400,68 @@ def _approved_answer(row: ApprovalRequest) -> dict[str, Any]:
         next_step = f"Approved. The operation did not run. {mcp_step(row.id)}"
     else:
         next_step = "Approved. The operation is running. Call again later to read the result."
-    return with_data_notice(
-        OperationResult(
-            status="pending",
-            op_id=row.op_id,
-            error=None,
-            duration_ms=0.0,
-            extras={**extras, "next_step": next_step},
-        ).model_dump(mode="json")
-    )
+    return OperationResult(
+        status="pending",
+        op_id=row.op_id,
+        error=None,
+        duration_ms=0.0,
+        extras={**extras, "next_step": next_step},
+    ).model_dump(mode="json")
+
+
+async def read_own_request_by_id(
+    operator: Operator,
+    *,
+    connector_id: str,
+    op_id: str,
+    request_id: uuid.UUID,
+) -> dict[str, Any]:
+    """Read the caller's own approval request and return an ``OperationResult`` dict.
+
+    Enforces tenant, caller, MCP profile, agent connector-list, operation
+    match, and ``reveal_secret`` checks, and writes the synchronous
+    ``approval.result`` or ``approval.status`` audit row. Used by both
+    ``approval_request_id`` status reads and ``run_id`` polling of an async
+    call that parked for approval (#7673).
+    """
+    owned = await _owned_request(operator, request_id)
+    if owned is None:
+        return await _not_found(operator, op_id, request_id)
+    # Before the wrong-operation check: that answer names the request's
+    # connector, and a refusal under a list names no connector outside it.
+    if await stored_request_outside_limit(operator, owned):
+        await _audit_refusal(operator, owned, CONNECTOR_NOT_ALLOWED, _REFUSED_STATUS_CODE)
+        return _denied_envelope(
+            op_id,
+            request_id,
+            CONNECTOR_NOT_ALLOWED,
+            "The request is not for a target of this agent's allowed connectors.",
+        )
+    if owned.connector_id != connector_id or owned.op_id != op_id:
+        await _audit_refusal(operator, owned, _WRONG_OPERATION, _REFUSED_STATUS_CODE)
+        return _denied_envelope(
+            op_id,
+            request_id,
+            _WRONG_OPERATION,
+            f"The request is for `{owned.op_id}` on `{owned.connector_id}`. Send those.",
+        )
+    if is_secret_reveal(owned):
+        # It runs once, on its value page in the web console. The answer is
+        # the same in every state of the request and tells none of it.
+        error_code, message = reveal_refusal(operator)
+        await _audit_refusal(operator, owned, error_code, _REFUSED_STATUS_CODE)
+        return _denied_envelope(op_id, request_id, error_code, message)
+    try:
+        async with get_sessionmaker()() as session:
+            row = await read_approval_result(session, operator=operator, request_id=request_id)
+            await session.commit()
+    except (ApprovalNotFoundError, ResultAccessForbiddenError):
+        return await _not_found(operator, op_id, request_id)
+    try:
+        return await _answer_for(row)
+    except _UnreadableResultError:
+        await _audit_refusal(operator, row, _RESULT_UNREADABLE, _UNREADABLE_STATUS_CODE)
+        return _unreadable_envelope(row.op_id, request_id)
 
 
 async def read_own_request_over_mcp(
@@ -441,41 +487,8 @@ async def read_own_request_over_mcp(
     request_id = _parse_request_id(arguments[APPROVAL_REQUEST_ID])
     connector_id = str(arguments.get("connector_id", ""))
     op_id = str(arguments.get("op_id", ""))
-    owned = await _owned_request(operator, request_id)
-    if owned is None:
-        return await _not_found(operator, op_id, request_id)
-    # Before the wrong-operation check: that answer names the request's
-    # connector, and a refusal under a list names no connector outside it.
-    if await stored_request_outside_limit(operator, owned):
-        await _audit_refusal(operator, owned, CONNECTOR_NOT_ALLOWED, _REFUSED_STATUS_CODE)
-        return _denied(
-            op_id,
-            request_id,
-            CONNECTOR_NOT_ALLOWED,
-            "The request is not for a target of this agent's allowed connectors.",
+    return with_data_notice(
+        await read_own_request_by_id(
+            operator, connector_id=connector_id, op_id=op_id, request_id=request_id
         )
-    if owned.connector_id != connector_id or owned.op_id != op_id:
-        await _audit_refusal(operator, owned, _WRONG_OPERATION, _REFUSED_STATUS_CODE)
-        return _denied(
-            op_id,
-            request_id,
-            _WRONG_OPERATION,
-            f"The request is for `{owned.op_id}` on `{owned.connector_id}`. Send those.",
-        )
-    if is_secret_reveal(owned):
-        # It runs once, on its value page in the web console. The answer is
-        # the same in every state of the request and tells none of it.
-        error_code, message = reveal_refusal(operator)
-        await _audit_refusal(operator, owned, error_code, _REFUSED_STATUS_CODE)
-        return _denied(op_id, request_id, error_code, message)
-    try:
-        async with get_sessionmaker()() as session:
-            row = await read_approval_result(session, operator=operator, request_id=request_id)
-            await session.commit()
-    except (ApprovalNotFoundError, ResultAccessForbiddenError):
-        return await _not_found(operator, op_id, request_id)
-    try:
-        return await _answer_for(row)
-    except _UnreadableResultError:
-        await _audit_refusal(operator, row, _RESULT_UNREADABLE, _UNREADABLE_STATUS_CODE)
-        return _unreadable(row.op_id, request_id)
+    )

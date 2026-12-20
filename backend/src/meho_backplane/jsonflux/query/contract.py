@@ -122,10 +122,10 @@ _NOT_QUERYABLE_REASONS: dict[str, str] = {
 #: injection attempt via the operator slot is not expressible.
 FilterOperator = Literal["=", "!=", "<", "<=", ">", ">=", "IN", "IS NULL"]
 
-#: The operators of the small form (``RESULT_QUERY_SMALL_FORM``): the list
-#: above plus ``contains``, a text match that ignores upper and lower case.
-#: Only :class:`SmallFormQuerySpec` accepts it, so the REST body and the MCP
-#: tool with the switch off keep the list above.
+#: The operators of the small form of the MCP tool: the list above plus
+#: ``contains``, a text match that ignores upper and lower case. Only
+#: :class:`SmallFormQuerySpec` accepts it, so the REST body keeps the list
+#: above.
 SmallFormFilterOperator = Literal["=", "!=", "<", "<=", ">", ">=", "IN", "IS NULL", "contains"]
 
 #: Aggregate functions the compiler will emit. Fixed allow-list, same
@@ -353,7 +353,7 @@ class ResultQuerySpec(BaseModel):
 
 
 class SmallFormFilterPredicate(FilterPredicate):
-    """A filter term that may also use ``contains`` (``RESULT_QUERY_SMALL_FORM``)."""
+    """A filter term that may also use ``contains`` (the MCP tool's small form)."""
 
     op: SmallFormFilterOperator = Field(  # type: ignore[assignment]
         description="Comparison operator (fixed allow-list, with `contains`)."
@@ -363,7 +363,7 @@ class SmallFormFilterPredicate(FilterPredicate):
 class SmallFormQuerySpec(ResultQuerySpec):
     """A :class:`ResultQuerySpec` whose filter terms may use ``contains``.
 
-    The MCP tool uses it only while ``RESULT_QUERY_SMALL_FORM`` is on.
+    The MCP ``result_query`` tool uses it; the REST route does not.
     """
 
     filter: list[SmallFormFilterPredicate] = Field(  # type: ignore[assignment]

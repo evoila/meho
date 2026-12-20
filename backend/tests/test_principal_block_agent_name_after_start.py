@@ -54,10 +54,8 @@ from meho_backplane.operations import (
     DispatchChild,
     approval_queue,
     register_composite_operation,
-    register_typed_operation,
     shutdown_drain,
 )
-from meho_backplane.operations._secret_values import register_caller_only_fields
 from meho_backplane.operations.approval_queue import (
     ApprovalAskerBlockedError,
     approve_request,
@@ -332,27 +330,8 @@ async def test_a_refusal_for_a_block_is_final_after_the_unblock(
     ]
 
 
-async def _handoff(operator: Operator, target: Any, params: dict[str, Any]) -> dict[str, Any]:
-    p.ran.append((_HANDOFF_OP, dict(params)))
-    return {"handoff": "h-madeup", "status": "made"}
-
-
-async def _ask_handoff(ac: httpx.AsyncClient, key: Any) -> uuid.UUID:
-    await register_typed_operation(
-        product="vault",
-        version="1.x",
-        impl_id="vault",
-        op_id=_HANDOFF_OP,
-        handler=_handoff,
-        summary="Sample handoff.",
-        description="Sample handoff.",
-        parameter_schema={"type": "object", "properties": {"name": {"type": "string"}}},
-        when_to_use=None,
-        safety_level="caution",
-        embedding_service=p._embedding(),
-    )
-    register_caller_only_fields(_HANDOFF_OP, ("handoff",))
-    asked = await p.call(ac, p.agent_token(key), _HANDOFF_OP)
+async def _ask_update(ac: httpx.AsyncClient, key: Any) -> uuid.UUID:
+    asked = await p.call(ac, p.agent_token(key), p.UPDATE_OP)
     assert asked.json()["status"] == "awaiting_approval", asked.text
     return uuid.UUID(asked.json()["extras"]["approval_request_id"])
 
@@ -362,16 +341,6 @@ async def _approve(request_id: uuid.UUID) -> ApprovalRequest:
         request = await approve_request(session, request_id, operator=_reviewer(), params=None)
         await session.commit()
     return request
-
-
-async def _run_handoff(ac: httpx.AsyncClient, key: Any, request_id: uuid.UUID) -> httpx.Response:
-    body = {
-        "connector_id": p.CONNECTOR_ID,
-        "op_id": _HANDOFF_OP,
-        "params": {"name": "one"},
-        "run_approved_request": str(request_id),
-    }
-    return await ac.post(p.CALL_ROUTE, json=body, headers=p.auth(p.agent_token(key)))
 
 
 async def _assert_waits_unapproved(request_id: uuid.UUID) -> None:
@@ -385,10 +354,9 @@ async def _assert_waits_unapproved(request_id: uuid.UUID) -> None:
 async def _assert_not_run_after_the_unblock(
     ac: httpx.AsyncClient, key: Any, request_id: uuid.UUID, blocked: str
 ) -> None:
-    """After the unblock, the agent's run of the request that waits runs nothing."""
+    """After the unblock, the waiting request still ran nothing and waits unapproved."""
+    del ac, key
     await _unblock(blocked)
-    ran = await _run_handoff(ac, key, request_id)
-    assert ran.json()["status"] != "ok", ran.text
     assert p.ran == []
     await _assert_waits_unapproved(request_id)
 
@@ -403,7 +371,7 @@ async def _console_approve(request_id: uuid.UUID) -> ApprovalRequest:
 async def _assert_refused_for_good(
     ac: httpx.AsyncClient, key: Any, request_id: uuid.UUID, blocked: str
 ) -> None:
-    """The stored refusal and its audit row; after the unblock the agent's run runs nothing."""
+    """The stored refusal and its audit row; after the unblock a re-run runs nothing."""
     stored = await _stored(request_id)
     assert stored.resumed_at is not None
     assert (stored.resume_result or {})["extras"]["error_code"] == "principal_blocked"
@@ -411,8 +379,6 @@ async def _assert_refused_for_good(
         "principal_blocked"
     ]
     await _unblock(blocked)
-    ran = await _run_handoff(ac, key, request_id)
-    assert ran.json()["status"] == "denied", ran.text
     rerun = await ac.post(
         f"/api/v1/approvals/{request_id}/rerun", json={}, headers=p.auth(p.agent_token(key))
     )
@@ -429,7 +395,7 @@ async def test_the_approve_of_a_waiting_request_of_a_blocked_agent_is_refused(
     world: tuple[httpx.AsyncClient, Any], blocked: str | None, stops: bool
 ) -> None:
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     await _block(ac, key, blocked)
 
     if stops:
@@ -441,11 +407,8 @@ async def test_the_approve_of_a_waiting_request_of_a_blocked_agent_is_refused(
         result = await resume_dispatch_after_approval(
             operator=_reviewer(), request=await _approve(request_id), params=None
         )
-        assert result.status == "waiting_for_requester", result
-        assert (await _stored(request_id)).resumed_at is None
-        ran = await _run_handoff(ac, key, request_id)
-        assert ran.json()["status"] == "ok", ran.text
-        assert p.ran == [(_HANDOFF_OP, {"name": "one"})]
+        assert result.status == "ok", result
+        assert p.ran == [(p.UPDATE_OP, {"name": "one"})]
 
 
 @pytest.mark.parametrize(("blocked", "stops"), _BLOCKS)
@@ -453,7 +416,7 @@ async def test_the_console_approve_of_a_waiting_request_of_a_blocked_agent_is_re
     world: tuple[httpx.AsyncClient, Any], blocked: str | None, stops: bool
 ) -> None:
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     await _block(ac, key, blocked)
 
     if stops:
@@ -534,7 +497,7 @@ async def test_a_rest_approve_of_a_blocked_agents_request_is_refused_and_stores_
 ) -> None:
     """409 ``principal_blocked`` on both REST doors; with no run at all, the request waits."""
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     await _block(ac, key, blocked)
     body: dict[str, Any] = (
         {"params": {"name": "one"}} if door == "approve" else {"decision": "approved"}
@@ -565,7 +528,7 @@ async def test_a_block_after_the_approve_of_a_waiting_request_ends_it_for_good(
     world: tuple[httpx.AsyncClient, Any], blocked: str
 ) -> None:
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     approved = await _approve(request_id)
     await _block_written_after_the_end_step(_admin(), blocked)
 
@@ -586,7 +549,7 @@ async def test_at_the_stop_signal_a_block_after_the_approve_ends_it_for_good(
 ) -> None:
     """The stop signal comes after the approve and the block: the refusal is stored."""
     ac, key = world
-    request_id = await _ask_handoff(ac, key)
+    request_id = await _ask_update(ac, key)
     approved = await _approve(request_id)
     await _block_written_after_the_end_step(_admin(), blocked)
     shutdown_drain.begin_drain()

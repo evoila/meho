@@ -26,7 +26,6 @@ from meho_backplane.connectors.phpipam._common import (
     as_int,
     normalize_ip,
     read_subnet,
-    rows,
 )
 from meho_backplane.connectors.phpipam._errors import PhpipamApiError
 from meho_backplane.connectors.phpipam._paths import (
@@ -130,14 +129,31 @@ async def subnet_list_impl(
             _SUBNET_CIDR_PATH,
             {"subnet": str(network.network_address), "mask": network.prefixlen},
             not_found_ok=True,
+            not_found_messages=_EMPTY_SUBNETS_404_MESSAGES,
+            strict_envelope=True,
         )
+        raw_rows = _extract_strict_rows(body, template=_SUBNET_CIDR_PATH, allow_none=True)
     else:
-        body = await conn.api_call(target, operator, "GET", _SUBNETS_PATH)
-    subnets = [
-        subnet
-        for subnet in (Subnet.from_row(row) for row in rows((body or {}).get("data")))
-        if subnet is not None and not subnet.is_folder and subnet.network is not None
-    ]
+        body = await conn.api_call(target, operator, "GET", _SUBNETS_PATH, strict_envelope=True)
+        raw_rows = _extract_strict_rows(body, template=_SUBNETS_PATH, allow_none=False)
+    subnets: list[Subnet] = []
+    for row in raw_rows:
+        parsed = Subnet.from_row(row)
+        if parsed is None:
+            raise PhpipamApiError(
+                "phpIPAM returned a malformed subnet row missing a valid id",
+                http_status=502,
+                upstream_message=None,
+            )
+        if parsed.is_folder:
+            continue
+        if parsed.network is None:
+            raise PhpipamApiError(
+                f"phpIPAM subnet {parsed.id} returned an invalid subnet/mask",
+                http_status=502,
+                upstream_message=None,
+            )
+        subnets.append(parsed)
     shown = subnets[:limit]
     gate = asyncio.Semaphore(_USAGE_CONCURRENCY)
     with_usage = shown[:USAGE_ROWS_CAP]
@@ -159,9 +175,17 @@ async def _refuse_parent_subnet(
 ) -> None:
     """Refuse a subnet that holds child subnets: its addresses live in the children."""
     body = await conn.api_call(
-        target, operator, "GET", _SUBNET_SLAVES_PATH, {"subnet_id": subnet.id}, not_found_ok=True
+        target,
+        operator,
+        "GET",
+        _SUBNET_SLAVES_PATH,
+        {"subnet_id": subnet.id},
+        not_found_ok=True,
+        not_found_messages=_EMPTY_SLAVES_404_MESSAGES,
+        strict_envelope=True,
     )
-    children = [as_int(row.get("id")) for row in rows((body or {}).get("data"))]
+    slave_rows = _extract_strict_rows(body, template=_SUBNET_SLAVES_PATH, allow_none=True)
+    children = [as_int(row.get("id")) for row in slave_rows]
     children = [child for child in children if child is not None]
     if children:
         raise PhpipamRefusedError(
@@ -171,6 +195,8 @@ async def _refuse_parent_subnet(
         )
 
 
+_EMPTY_SUBNETS_404_MESSAGES: Final[frozenset[str]] = frozenset({"no subnets found"})
+_EMPTY_SLAVES_404_MESSAGES: Final[frozenset[str]] = frozenset({"no slaves", "subnet has no slaves"})
 _EMPTY_ADDRESSES_404_MESSAGES: Final[frozenset[str]] = frozenset({"no addresses found"})
 
 
@@ -246,7 +272,15 @@ async def used_addresses(
         not_found_messages=_EMPTY_ADDRESSES_404_MESSAGES,
         strict_envelope=True,
     )
-    return _extract_strict_rows(body, template=_SUBNET_ADDRESSES_PATH, allow_none=True)
+    addr_rows = _extract_strict_rows(body, template=_SUBNET_ADDRESSES_PATH, allow_none=True)
+    for entry in addr_rows:
+        if normalize_ip(entry.get("ip")) is None:
+            raise PhpipamApiError(
+                f"phpIPAM subnet {subnet_id} returned a malformed address row missing valid ip",
+                http_status=502,
+                upstream_message=None,
+            )
+    return addr_rows
 
 
 async def free_addresses_impl(

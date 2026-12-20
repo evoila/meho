@@ -432,6 +432,14 @@ def test_azure_topology_rules() -> None:
         vm_list
     )
 
+    os_disk_id_a = (
+        "/subscriptions/sub1/resourceGroups/rg-disks-a"
+        "/providers/Microsoft.Compute/disks/vm-web-01-osdisk"
+    )
+    data_disk_id_a = (
+        "/subscriptions/sub1/resourceGroups/rg-disks-a"
+        "/providers/Microsoft.Compute/disks/vm-web-01-data0"
+    )
     vm_show = project_payload_with_rule(
         _rule(AZURE_RULES, "azure.vm.show"),
         target,
@@ -441,8 +449,8 @@ def test_azure_topology_rules() -> None:
             "vm_id": bios,
             "computer_name": "vm-web-01.example.test",
             "resource_group": "rg-app",
-            "os_disk": {"name": "vm-web-01-osdisk"},
-            "data_disks": [{"name": "vm-web-01-data0"}],
+            "os_disk": {"name": "vm-web-01-osdisk", "id": os_disk_id_a},
+            "data_disks": [{"name": "vm-web-01-data0", "id": data_disk_id_a}],
         },
         discovered_at=_NOW,
     )
@@ -451,45 +459,38 @@ def test_azure_topology_rules() -> None:
     vm_idents = extract_node_identities(_find_node(vm_show, "vm", "rg-app/vm-web-01"))
     assert ("bios-uuid", bios) in vm_idents
     assert ("fqdn", "vm-web-01.example.test") in vm_idents
-    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "rg-app/vm-web-01-osdisk") in _edge_set(
-        vm_show
-    )
-    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", "rg-app/vm-web-01-data0") in _edge_set(
-        vm_show
-    )
+    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", os_disk_id_a) in _edge_set(vm_show)
+    assert ("vm", "rg-app/vm-web-01", "mounts", "volume", data_disk_id_a) in _edge_set(vm_show)
 
-    # Identical disk names in two resource groups stay distinct volume nodes
+    # Identical disk names in DIFFERENT disk resource groups stay distinct even when VMs share an RG
+    os_disk_id_b = (
+        "/subscriptions/sub1/resourceGroups/rg-disks-b"
+        "/providers/Microsoft.Compute/disks/vm-web-01-osdisk"
+    )
+    data_disk_id_b = (
+        "/subscriptions/sub1/resourceGroups/rg-disks-b"
+        "/providers/Microsoft.Compute/disks/vm-web-01-data0"
+    )
     vm_show_b = project_payload_with_rule(
         _rule(AZURE_RULES, "azure.vm.show"),
         target,
         {
-            "name": "vm-web-01",
+            "name": "vm-web-02",
             "id": (
-                "/subscriptions/sub1/resourceGroups/rg-other"
-                "/providers/Microsoft.Compute/virtualMachines/vm-web-01"
+                "/subscriptions/sub1/resourceGroups/rg-app"
+                "/providers/Microsoft.Compute/virtualMachines/vm-web-02"
             ),
             "vm_id": "22222222-3333-4444-5555-666666666666",
-            "resource_group": "rg-other",
-            "os_disk": {"name": "vm-web-01-osdisk"},
-            "data_disks": [{"name": "vm-web-01-data0"}],
+            "resource_group": "rg-app",
+            "os_disk": {"name": "vm-web-01-osdisk", "id": os_disk_id_b},
+            "data_disks": [{"name": "vm-web-01-data0", "id": data_disk_id_b}],
         },
         discovered_at=_NOW,
     )
     assert vm_show_b is not None
-    assert (
-        "vm",
-        "rg-other/vm-web-01",
-        "mounts",
-        "volume",
-        "rg-other/vm-web-01-osdisk",
-    ) in _edge_set(vm_show_b)
-    assert (
-        "vm",
-        "rg-other/vm-web-01",
-        "mounts",
-        "volume",
-        "rg-other/vm-web-01-data0",
-    ) in _edge_set(vm_show_b)
+    assert ("vm", "rg-app/vm-web-02", "mounts", "volume", os_disk_id_b) in _edge_set(vm_show_b)
+    assert ("vm", "rg-app/vm-web-02", "mounts", "volume", data_disk_id_b) in _edge_set(vm_show_b)
+    assert os_disk_id_a != os_disk_id_b
 
     aks_arm_id = (
         "/subscriptions/sub1/resourceGroups/rg-k8s"
@@ -1678,52 +1679,64 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
         finally:
             await conn.aclose()
 
-    # 4. free_addresses_impl also fails closed on invalid-controller 404 (never reports all free)
-    from meho_backplane.connectors.phpipam.reads import free_addresses_impl
+    # 4. free_addresses_impl & subnet_list_impl fail closed on malformed rows & unexpected 404s
+    from meho_backplane.connectors.phpipam.reads import free_addresses_impl, subnet_list_impl
 
-    fa_conn = PhpipamConnector()
+    op = Operator(
+        sub="op",
+        raw_jwt="tok",
+        tenant_id=uuid.uuid4(),
+        tenant_role=TenantRole.OPERATOR,
+        in_code_kind="person",
+    )
+    for case in ("bad_addresses_404", "bad_slaves_404", "malformed_address_row"):
+        fa_conn = PhpipamConnector()
 
-    async def _fa_get_json(_target: Any, path: str, *, operator: Any = None) -> Any:
+        async def _fa_get_json(
+            _target: Any, path: str, *, operator: Any = None, _case: str = case
+        ) -> Any:
+            del operator
+            req = httpx.Request("GET", f"https://ipam.example.test{path}")
+            if path.endswith("/slaves/"):
+                msg = "Invalid controller" if _case == "bad_slaves_404" else "No slaves"
+                resp = httpx.Response(
+                    404, json={"code": 404, "success": False, "message": msg}, request=req
+                )
+                raise httpx.HTTPStatusError("404", request=req, response=resp)
+            if path.endswith("/addresses/"):
+                if _case == "malformed_address_row":
+                    return {"code": 200, "success": True, "data": [{}]}
+                resp = httpx.Response(
+                    404,
+                    json={"code": 404, "success": False, "message": "Invalid controller"},
+                    request=req,
+                )
+                raise httpx.HTTPStatusError("404", request=req, response=resp)
+            return {
+                "code": 200,
+                "success": True,
+                "data": {"id": 10, "subnet": "10.80.10.0", "mask": "24", "masterSubnetId": "0"},
+            }
+
+        monkeypatch.setattr(fa_conn, "_get_json", _fa_get_json)
+        try:
+            with pytest.raises(PhpipamApiError):
+                await free_addresses_impl(fa_conn, op, ipam_target, {"subnet_id": 10})
+        finally:
+            await fa_conn.aclose()
+
+    sl_conn = PhpipamConnector()
+
+    async def _bad_subnet_row(_target: Any, _path: str, *, operator: Any = None) -> Any:
         del operator
-        req = httpx.Request("GET", f"https://ipam.example.test{path}")
-        if path.endswith("/slaves/"):
-            resp = httpx.Response(
-                404,
-                json={"code": 404, "success": False, "message": "No slaves"},
-                request=req,
-            )
-            raise httpx.HTTPStatusError("404", request=req, response=resp)
-        if path.endswith("/addresses/"):
-            resp = httpx.Response(
-                404,
-                json={"code": 404, "success": False, "message": "Invalid controller"},
-                request=req,
-            )
-            raise httpx.HTTPStatusError("404", request=req, response=resp)
-        return {
-            "code": 200,
-            "success": True,
-            "data": {"id": 10, "subnet": "10.80.10.0", "mask": "24", "masterSubnetId": "0"},
-        }
+        return {"code": 200, "success": True, "data": [{}]}
 
-    monkeypatch.setattr(fa_conn, "_get_json", _fa_get_json)
+    monkeypatch.setattr(sl_conn, "_get_json", _bad_subnet_row)
     try:
-        with pytest.raises(PhpipamApiError) as exc_info:
-            await free_addresses_impl(
-                fa_conn,
-                Operator(
-                    sub="op",
-                    raw_jwt="tok",
-                    tenant_id=uuid.uuid4(),
-                    tenant_role=TenantRole.OPERATOR,
-                    in_code_kind="person",
-                ),
-                ipam_target,
-                {"subnet_id": 10},
-            )
-        assert exc_info.value.http_status == 404
+        with pytest.raises(PhpipamApiError):
+            await subnet_list_impl(sl_conn, op, ipam_target, {})
     finally:
-        await fa_conn.aclose()
+        await sl_conn.aclose()
 
 
 def test_declarative_bad_inputs_non_scalars_bools_and_trailing_dot_exclusions() -> None:

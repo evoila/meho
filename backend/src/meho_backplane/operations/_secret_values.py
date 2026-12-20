@@ -48,10 +48,11 @@ import json
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any, Final
 
-from meho_backplane.broadcast.events import scrub_secret_named_values
+from meho_backplane.broadcast.events import is_secret_name_value_pair, scrub_secret_named_values
 from meho_backplane.operations._audit import reveal_secret_var
 from meho_backplane.operations._validate import compute_audit_digest_hash
 from meho_backplane.operations.reveal_console_only import REVEAL_RULE_TEXT
+from meho_backplane.redaction.secret_fields import SECRET_FIELD_MARKER
 from meho_backplane.redaction.secret_text import hide_secret_text_leaves
 
 __all__ = [
@@ -354,14 +355,46 @@ def hide_secret_values(op_id: str, answer: Any, *, raw: Any = None) -> Any:
     *answer* is the redacted answer. *raw* is the answer as the connector
     returned it; the guest environment read takes the variable names from
     it, because a free-text rule may have replaced a whole ``NAME=value``
-    entry in *answer*.
+    entry in *answer*. A name/value pair is read by its name in *raw* too:
+    a rule may have written over the name in *answer*, and the value of a
+    secret name stays hidden (:func:`_hide_pairs_named_in_raw`).
     """
     hide = _VALUE_HIDING_OPS.get(op_id)
     if hide is not None:
         return hide(answer, raw)
     plain_names = plain_fields_of(op_id)
     shown, _ = scrub_secret_named_values(answer, hide_numbers=True, plain_names=plain_names)
+    if raw is not None and raw is not answer:
+        shown = _hide_pairs_named_in_raw(shown, raw, plain_names)
     return hide_secret_text_leaves(shown, plain_names=plain_names)
+
+
+def _hide_pairs_named_in_raw(shown: Any, raw: Any, plain_names: frozenset[str]) -> Any:
+    """*shown* with the ``value`` of each pair whose name in *raw* is a secret name hidden.
+
+    *shown* and *raw* have one shape: the redaction keeps every key and the
+    length of every list. A value that is ``None`` or a boolean stays, as
+    under a secret-named key.
+    """
+    if isinstance(shown, Mapping) and isinstance(raw, Mapping):
+        out = {
+            key: _hide_pairs_named_in_raw(value, raw.get(key, _MISSING), plain_names)
+            for key, value in shown.items()
+        }
+        value = out.get("value")
+        if (
+            isinstance(value, (str, int, float))
+            and not isinstance(value, bool)
+            and is_secret_name_value_pair(raw, plain_names=plain_names)
+        ):
+            out["value"] = SECRET_FIELD_MARKER
+        return out
+    if isinstance(shown, list) and isinstance(raw, list) and len(shown) == len(raw):
+        return [
+            _hide_pairs_named_in_raw(item, raw_item, plain_names)
+            for item, raw_item in zip(shown, raw, strict=True)
+        ]
+    return shown
 
 
 def reveal_hidden_values(raw: Any, redacted: Any, shown: Any) -> Any:

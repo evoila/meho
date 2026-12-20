@@ -12,7 +12,9 @@ as for a list of texts, and a span found either way is hidden.
 
 * A whole key block inside one inner list (``BEGIN`` to ``END``) is taken
   out of the column scan, so its ``BEGIN`` line does not open a block that
-  runs down the column into the rows below.
+  runs down the column into the rows below. Only the text of the block is
+  taken out: a second key that starts after it in the same text still
+  runs down the column.
 * A part of a key inside one inner list (a ``BEGIN`` line with no ``END``
   line after it in the row, or the other way round) is hidden in the row,
   unless one of its texts is in a whole key block of its column. Then the
@@ -27,7 +29,7 @@ from collections.abc import Mapping, Sequence
 
 from meho_backplane.redaction.patterns import ends_with_key_end, get_pattern, secret_spans
 
-__all__ = ["cell_spans", "merge_spans", "row_key_spans"]
+__all__ = ["cell_spans", "column_key_cells", "merge_spans", "row_key_spans", "without_spans"]
 
 #: The rule whose spans are the key blocks, ``BEGIN`` to ``END``.
 _WHOLE_BLOCK_RULE = "pem_private_key"
@@ -74,22 +76,24 @@ def row_key_spans(
     *,
     time_key: object,
     order: Sequence[int],
-) -> tuple[dict[Cell, list[Span]], set[Cell]]:
+) -> tuple[dict[Cell, list[Span]], dict[Cell, list[Span]]]:
     """Run one key rule over the texts of each inner list, joined in position order.
 
-    Returns the spans per ``(row index, position)`` and the cells of the
-    whole key blocks inside one row, which the column scan leaves out.
-    *order* is the order of the rows in the column scan.
+    Returns the spans per ``(row index, position)`` and, per cell, the
+    spans of the whole key blocks inside one row, which the column scan
+    leaves out (:func:`without_spans`). *order* is the order of the rows
+    in the column scan.
     """
     rows = [_row_texts(item, time_key) for item in items]
     block = get_pattern(_WHOLE_BLOCK_RULE)
-    whole: set[Cell] = set()
+    whole: dict[Cell, list[Span]] = {}
     for index, (keys, texts, joined) in enumerate(rows):
         closed = [
             span for span in secret_spans(block, joined) if ends_with_key_end(joined, span[1])
         ]
-        whole.update((index, keys[row]) for row, _ in cell_spans(texts, closed))
-    in_column_key = _column_key_cells(items, order, whole)
+        for row, parts in cell_spans(texts, closed):
+            whole[(index, keys[row])] = parts
+    in_column_key = column_key_cells(items, order, whole)
     pattern = get_pattern(pattern_name)
     found: dict[Cell, list[Span]] = {}
     for index, (keys, texts, joined) in enumerate(rows):
@@ -112,15 +116,31 @@ def _row_texts(
     return keys, texts, "\n".join(texts)
 
 
-def _column_key_cells(
-    items: Sequence[Mapping[object, object]], order: Sequence[int], whole: set[Cell]
+def without_spans(text: str, spans: Sequence[Span]) -> str:
+    """*text* with each of *spans* written over with spaces, so every other offset stays."""
+    if not spans:
+        return text
+    parts: list[str] = []
+    cursor = 0
+    for start, stop in spans:
+        parts.append(text[cursor:start])
+        parts.append(" " * (stop - start))
+        cursor = stop
+    parts.append(text[cursor:])
+    return "".join(parts)
+
+
+def column_key_cells(
+    items: Sequence[Mapping[object, object]],
+    order: Sequence[int],
+    whole: Mapping[Cell, list[Span]],
 ) -> set[Cell]:
-    """Return the cells in a whole key block of their column, the *whole* cells left out."""
+    """Return the cells in a whole key block of their column, the *whole* blocks left out."""
     columns: dict[object, list[tuple[int, str]]] = {}
     for index in order:
         for key, value in items[index].items():
             if isinstance(value, str):
-                text = "" if (index, key) in whole else value
+                text = without_spans(value, whole.get((index, key), ()))
                 columns.setdefault(key, []).append((index, text))
     block = get_pattern(_WHOLE_BLOCK_RULE)
     cells: set[Cell] = set()

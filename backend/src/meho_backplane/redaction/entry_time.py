@@ -33,6 +33,7 @@ from typing import Final
 __all__ = [
     "declare_entry_time",
     "entry_time_key",
+    "tie_order",
     "time_order",
 ]
 
@@ -53,19 +54,63 @@ def entry_time_key(op: str | None) -> str | int | None:
     return _TIME_KEYS.get(op)
 
 
-def time_order(items: Sequence[Mapping[object, object]], key: object) -> list[int] | None:
+def time_order(items: Sequence[object], key: object) -> list[int] | None:
     """Return the indexes of *items* oldest first, or ``None`` to keep the list order.
 
     A time is a whole number, a decimal number, or a text of digits (Loki
-    gives nanoseconds as text). When an entry has no such time, or a text
-    of digits too long to read as a number, the list order is kept. A
+    gives nanoseconds as text). When an entry has no such time (an entry
+    that is not an object has none), or a text of digits too long to read
+    as a number, the list order is kept. A
     list that goes from newest to oldest is reversed, so entries with the
     same time keep their order relative to the others; any other order is
     sorted by time, and entries with the same time keep the list order.
     """
+    times = _times(items, key)
+    if times is None:
+        return None
+    pairs = list(pairwise(times))
+    if all(earlier <= later for earlier, later in pairs):
+        return None
+    if all(earlier >= later for earlier, later in pairs):
+        return list(range(len(items) - 1, -1, -1))
+    return sorted(range(len(items)), key=times.__getitem__)
+
+
+def tie_order(
+    items: Sequence[object], key: object, order: list[int] | None
+) -> tuple[list[int], frozenset[int]] | None:
+    """Return *order* with each run of entries of one time turned round, and those entries.
+
+    Entries with the same time can come in either order: the time does not
+    say which one is older. *order* (:func:`time_order`, ``None`` for the
+    list order) reads them one way; the key rules also read them the other
+    way, and hide what either way finds in these entries. Returns ``None``
+    when no two neighbours in *order* have the same time, or an entry has
+    no time.
+    """
+    times = _times(items, key)
+    if times is None:
+        return None
+    first = list(range(len(items))) if order is None else order
+    turned: list[int] = []
+    tied: set[int] = set()
+    run: list[int] = []
+    for index in [*first, None]:
+        if run and (index is None or times[run[-1]] != times[index]):
+            turned.extend(reversed(run))
+            if len(run) > 1:
+                tied.update(run)
+            run = []
+        if index is not None:
+            run.append(index)
+    return (turned, frozenset(tied)) if tied else None
+
+
+def _times(items: Sequence[object], key: object) -> list[int | float] | None:
+    """The time of each entry of *items*, or ``None`` when one has no time."""
     times: list[int | float] = []
     for item in items:
-        value = item.get(key)
+        value = item.get(key) if isinstance(item, Mapping) else None
         if isinstance(value, str) and value.isascii() and value.isdigit():
             try:
                 times.append(int(value))
@@ -75,9 +120,4 @@ def time_order(items: Sequence[Mapping[object, object]], key: object) -> list[in
             times.append(value)
         else:
             return None
-    pairs = list(pairwise(times))
-    if all(earlier <= later for earlier, later in pairs):
-        return None
-    if all(earlier >= later for earlier, later in pairs):
-        return list(range(len(items) - 1, -1, -1))
-    return sorted(range(len(items)), key=times.__getitem__)
+    return times

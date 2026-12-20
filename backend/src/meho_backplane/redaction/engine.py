@@ -80,8 +80,14 @@ from typing import Final
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from meho_backplane.redaction.entry_time import entry_time_key, time_order
-from meho_backplane.redaction.key_rows import cell_spans, merge_spans, row_key_spans
+from meho_backplane.redaction.entry_time import entry_time_key, tie_order, time_order
+from meho_backplane.redaction.key_rows import (
+    cell_spans,
+    column_key_cells,
+    merge_spans,
+    row_key_spans,
+    without_spans,
+)
 from meho_backplane.redaction.patterns import get_pattern, secret_spans
 from meho_backplane.redaction.policy import RedactionPolicy, RedactionRule
 
@@ -290,7 +296,7 @@ def _walk_and_apply(
             for rule, manifest in zip(rules, manifests, strict=True):
                 rows = _apply_to_rows(rows, rule, manifest, path=path, plain=plain)
             return rows
-        if rules and len(node) > 1 and all(isinstance(item, Mapping) for item in node):
+        if rules and _holds_objects(node):
             return _apply_to_objects(
                 node, rules, manifests, path=path, time_key=time_key, plain=plain
             )
@@ -324,11 +330,26 @@ def _has_new_read(node: object, time_key: object) -> bool:
     if not isinstance(node, Sequence) or isinstance(node, (str, bytes, bytearray)):
         return False
     if len(node) > 1 and (
-        _same_length_lists(node)
-        or (time_key is not None and all(isinstance(item, Mapping) for item in node))
+        _same_length_lists(node) or (time_key is not None and _holds_objects(node))
     ):
         return True
     return any(_has_new_read(item, time_key) for item in node)
+
+
+def _holds_objects(node: Sequence[object]) -> bool:
+    """Return whether the list *node* holds two objects or more.
+
+    The key rules read the objects of such a list together. Its other
+    entries (``None``, a number, a text, a list) are walked on their own
+    and keep their places.
+    """
+    count = 0
+    for item in node:
+        if isinstance(item, Mapping):
+            count += 1
+            if count > 1:
+                return True
+    return False
 
 
 def _add_other_read(
@@ -516,7 +537,7 @@ def _apply_to_rows(
 
 
 def _apply_to_objects(
-    items: Sequence[Mapping[object, object]],
+    items: Sequence[object],
     rules: tuple[RedactionRule, ...],
     manifests: list[list[RedactionManifestEntry]],
     *,
@@ -550,20 +571,43 @@ def _apply_to_objects(
     two key rules also run over each inner list (:mod:`.key_rows`), and
     every other rule reads each inner list as one text, as for a list of
     texts, so a label in one position and its value in the next are found.
+    An entry that is not an object is walked on its own with the rules of
+    each run and keeps its place; the key block scan of the objects goes
+    on over it. Entries with the same time are read in both orders
+    (:func:`.entry_time.tie_order`).
     """
-    out = [dict(item) for item in items]
+    out: list[object] = [dict(item) if isinstance(item, Mapping) else item for item in items]
     order = None if time_key is None or plain else time_order(out, time_key)
+    ties = None if time_key is None or plain else tie_order(out, time_key, order)
+    objects = [item if isinstance(item, dict) else {} for item in out]
     for start, stop in _rule_runs(rules):
         key_block = rules[start].pattern in _KEY_BLOCK_PATTERNS
         joined = (
             _scan_key_block(
-                out, rules[start], path=path, order=order, rows=rows, time_key=time_key, plain=plain
+                objects,
+                rules[start],
+                path=path,
+                order=order,
+                ties=ties,
+                rows=rows,
+                time_key=time_key,
+                plain=plain,
             )
             if key_block
             else {}
         )
         for index, item in enumerate(out):
             item_path = _join_path(path, str(index))
+            if not isinstance(item, dict):
+                out[index] = _walk_and_apply(
+                    item,
+                    rules[start:stop],
+                    manifests[start:stop],
+                    path=item_path,
+                    time_key=time_key,
+                    plain=plain,
+                )
+                continue
             if rows and not key_block:
                 values = _walk_and_apply(
                     list(item.values()),
@@ -572,7 +616,7 @@ def _apply_to_objects(
                     path=item_path,
                     time_key=time_key,
                 )
-                out[index] = dict(enumerate(values))  # type: ignore[arg-type]
+                out[index] = objects[index] = dict(enumerate(values))  # type: ignore[arg-type]
                 continue
             for key, value in list(item.items()):
                 hit = joined.get((index, key))
@@ -588,7 +632,7 @@ def _apply_to_objects(
                         time_key=time_key,
                         plain=plain,
                     )
-    return out
+    return out  # type: ignore[return-value]
 
 
 def _rule_runs(rules: tuple[RedactionRule, ...]) -> list[tuple[int, int]]:
@@ -616,6 +660,7 @@ def _scan_key_block(
     *,
     path: str,
     order: list[int] | None,
+    ties: tuple[list[int], frozenset[int]] | None = None,
     rows: bool = False,
     time_key: object = None,
     plain: bool = False,
@@ -623,27 +668,34 @@ def _scan_key_block(
     """Run one key block rule over the joined text values of each field.
 
     The values are joined in *order* (object indexes, oldest entry first),
-    or in list order when *order* is ``None``. With *rows* the rule also
+    or in list order when *order* is ``None``. With *ties* (the order with
+    each run of entries of one time turned round, and those entries) the
+    values are joined that way too, and a span found in one of those
+    entries is hidden as well, unless the entry is in a whole key block
+    read in *order*: that block is hidden as it is. With *rows* the rule also
     runs over the texts of each object, and a span found either way is
-    hidden (:func:`.key_rows.row_key_spans`). Returns, for each
+    hidden (:func:`.key_rows.row_key_spans`); a whole key block inside one
+    object is left out of the joined values, the rest of its text is not.
+    Returns, for each
     ``(object index, key)`` that a key block touches, the new text and the
     manifest entry.
     """
     found: dict[tuple[int, object], list[tuple[int, int]]] = {}
-    whole: set[tuple[int, object]] = set()
+    whole: dict[tuple[int, object], list[tuple[int, int]]] = {}
     if rows:
         scan_order = range(len(items)) if order is None else order
         found, whole = row_key_spans(items, rule.pattern, time_key=time_key, order=scan_order)
-    fields: dict[object, list[tuple[int, str]]] = {}
-    for index in range(len(items)) if order is None else order:
-        for key, value in items[index].items():
-            if isinstance(value, str):
-                text = "" if (index, key) in whole else value
-                fields.setdefault(key, []).append((index, text))
-    for key, cells in fields.items():
-        for row, row_spans in _row_hits([text for _, text in cells], rule):
-            cell = (cells[row][0], key)
-            found[cell] = merge_spans(found[cell], row_spans) if cell in found else row_spans
+    reads: list[tuple[Sequence[int], frozenset[int] | None]] = [
+        (range(len(items)) if order is None else order, None)
+    ]
+    closed: set[tuple[int, object]] = set()
+    if ties is not None:
+        reads.append(ties)
+        closed = column_key_cells(items, reads[0][0], whole)
+    for read_order, only in reads:
+        for cell, spans in _column_hits(items, rule, read_order, whole).items():
+            if only is None or (cell[0] in only and cell not in closed):
+                found[cell] = merge_spans(found[cell], spans) if cell in found else spans
     touched: dict[tuple[int, object], tuple[str, RedactionManifestEntry]] = {}
     for (index, key), spans in found.items():
         entry_path = _join_path(_join_path(path, str(index)), str(key))
@@ -652,6 +704,26 @@ def _scan_key_block(
             _row_entry(rule, spans, entry_path),
         )
     return touched
+
+
+def _column_hits(
+    items: list[dict[object, object]],
+    rule: RedactionRule,
+    order: Sequence[int],
+    whole: Mapping[tuple[int, object], list[tuple[int, int]]],
+) -> dict[tuple[int, object], list[tuple[int, int]]]:
+    """The spans of *rule* in the text values of each field, joined in *order*."""
+    fields: dict[object, list[tuple[int, str]]] = {}
+    for index in order:
+        for key, value in items[index].items():
+            if isinstance(value, str):
+                text = without_spans(value, whole.get((index, key), ()))
+                fields.setdefault(key, []).append((index, text))
+    found: dict[tuple[int, object], list[tuple[int, int]]] = {}
+    for key, cells in fields.items():
+        for row, row_spans in _row_hits([text for _, text in cells], rule):
+            found[(cells[row][0], key)] = row_spans
+    return found
 
 
 def _row_hits(rows: list[str], rule: RedactionRule) -> list[tuple[int, list[tuple[int, int]]]]:

@@ -1398,6 +1398,7 @@
   "tests/test_redaction_engine_one_walk.py": 0.11,
   "tests/test_redaction_hash_action.py": 0.42,
   "tests/test_redaction_log_entries.py": 4.16,
+  "tests/test_redaction_list_key_reads.py": 2.5,
   "tests/test_redaction_log_pairs.py": 13.11,
   "tests/test_redaction_middleware.py": 1.65,
   "tests/test_redaction_patterns.py": 10.56,

@@ -141,20 +141,10 @@ _ERROR_CATEGORIES: frozenset[str] = frozenset(
     ]
 )
 
-#: Non-running ``ServiceControllerStatus`` names (plus ``missing``) for
-#: ``winsrv.storage.iscsi.list``. ``Running`` is excluded because a running
-#: service must return ``rows`` from ``Get-IscsiTarget``, never an empty list.
-_NON_RUNNING_SERVICE_STATES: frozenset[str] = frozenset(
-    [
-        "Stopped",
-        "StartPending",
-        "StopPending",
-        "ContinuePending",
-        "PausePending",
-        "Paused",
-        "missing",
-    ]
-)
+#: ``ServiceControllerStatus`` states (plus ``missing``) that definitively prove
+#: ``MSiSCSI`` is not running. Pending and ``Paused`` states fail closed with
+#: :class:`WinsrvReadError` instead of returning an empty list.
+_NON_RUNNING_SERVICE_STATES: frozenset[str] = frozenset({"Stopped", "missing"})
 
 #: Allowed cmdlet names in a ``winsrv.storage.iscsi.list`` failure payload.
 _ISCSI_ERROR_CMDLETS: frozenset[str] = frozenset({"Get-Service", "Get-IscsiTarget"})

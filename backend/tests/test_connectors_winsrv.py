@@ -833,7 +833,7 @@ async def test_storage_read_non_object_rows_fail_closed(
         await handler(connector, _TARGET, {})
 
 
-@pytest.mark.parametrize("state", ["Stopped", "missing", "Paused"])
+@pytest.mark.parametrize("state", ["Stopped", "missing"])
 async def test_iscsi_list_service_not_running_gives_empty_list_and_note(state: str) -> None:
     connector = WinsrvConnector()
     run_mock = _run(json.dumps({"ok": True, "service_state": state}))
@@ -876,6 +876,11 @@ async def test_iscsi_list_disallowed_error_cmdlet_falls_back_to_get_iscsi_target
     "body",
     [
         '{"ok":true,"service_state":"Running"}',
+        '{"ok":true,"service_state":"StartPending"}',
+        '{"ok":true,"service_state":"StopPending"}',
+        '{"ok":true,"service_state":"ContinuePending"}',
+        '{"ok":true,"service_state":"PausePending"}',
+        '{"ok":true,"service_state":"Paused"}',
         '{"ok":true,"service_state":"Weird"}',
         '{"ok":true,"service_state":7}',
         '{"ok":true,"service_state":null}',

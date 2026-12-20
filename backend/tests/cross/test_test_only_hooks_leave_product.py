@@ -19,7 +19,7 @@ from meho_backplane.operations import embed, typed_register
 from meho_backplane.settings import Settings, get_settings
 from tests.mcp_test_fixtures import required_settings_env  # noqa: F401 — used by name
 
-_SRC = Path(__file__).resolve().parents[1] / "src" / "meho_backplane"
+_SRC = Path(__file__).resolve().parents[2] / "src" / "meho_backplane"
 
 _GONE_VARIABLES = (
     "MEHO_ENABLE_RBAC_TEST_ROUTE",

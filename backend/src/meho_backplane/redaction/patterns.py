@@ -151,7 +151,8 @@ _JWT = re.compile(
 #   ``secret(?:[_-]?(?:key|id))?``, ``private[_-]?key``,
 #   ``password``, ``passwd``, ``pwd``, ``pw`` (``pw: ...``, ``DB_PW=...``),
 #   ``client[_-]?secret``,
-#   and ``bindpw`` / ``rootpw`` as the first word of a line (see below)
+#   and ``bindpw`` / ``rootpw`` / ``olcRootPW:`` and the netrc
+#   ``password`` as the first word of a line (see below)
 #
 # More-specific ``*_token`` / ``secret[_-]?id`` / ``private[_-]?key``
 # members are listed before the broad bare ``token`` member so that the
@@ -196,18 +197,41 @@ _NOT_A_PLACEHOLDER: Final[str] = r"(?!\[REDACTED:[^\]\s'\"]+\](?!" + _VALUE_CHAR
 # that is mask characters to its end is skipped: ``****abc123`` goes on
 # after the masks and is redacted whole.
 _NOT_A_MASK: Final[str] = r"(?![" + MASK_CHARS + "]+(?!" + _VALUE_CHARS + "))"
-# A second form has no ``=`` or ``:``: the nslcd ``bindpw`` and the slapd
-# ``rootpw`` settings write the label, a space and the value. Only a line
-# whose first word (after spaces) is one of these labels matches, and the
-# rest of the line is the value, so a value with a space is hidden whole.
+# A second form is read by line. The nslcd ``bindpw`` and the slapd
+# ``rootpw`` settings write the label, a space and the value; the slapd
+# LDIF config writes ``olcRootPW:`` (``olcRootPW::`` for a base64 value)
+# and the value. Only a line whose first word (after spaces) is one of
+# these labels matches, and the rest of the line is the value, so a value
+# with a space is hidden whole. An ``olcRootPW`` value goes on over the
+# lines after it that start with one space (an LDIF line that is too long
+# is folded that way). A line starts at the start of the text, after a
+# byte order mark there, and after a new line or a carriage return alone.
 # The label in the middle of a sentence does not match. A value that is a
 # placeholder or only mask characters to the end of the line is left
 # alone, like above.
+#
+# A netrc file (``machine <host> login <user> password <value>``, also
+# over more lines) writes the label ``password``, a space and the value.
+# A line that starts with ``machine``, ``default``, ``login`` or
+# ``password`` and holds the word ``password`` hides the word after it,
+# or the quoted text after it. These netrc words are lower case.
+_LINE_START: Final[str] = r"(?<![^\n\r\ufeff])[ \t]*"
+_LINE_END: Final[str] = r"[ \t]*(?=[\r\n]|\Z)"
+_NOT_HIDDEN_YET: Final[str] = (
+    r"(?!\[REDACTED:[^\]\s'\"]+\]" + _LINE_END + ")"
+    r"(?![" + MASK_CHARS + r"]+" + _LINE_END + ")"
+)
 _LINE_LABEL_SECRET: Final[str] = (
-    r"(?m:^)[ \t]*(?:bindpw|rootpw)[ \t]+"
-    r"(?!\[REDACTED:[^\]\s'\"]+\][ \t]*\r?(?m:$))"
-    r"(?![" + MASK_CHARS + r"]+[ \t]*\r?(?m:$))"
-    r"\S[^\r\n]*"
+    _LINE_START
+    + r"(?:(?:bindpw|rootpw)[ \t]+"
+    + _NOT_HIDDEN_YET
+    + r"\S[^\r\n]*"
+    + r"|olcRootPW::?[ \t]*"
+    + _NOT_HIDDEN_YET
+    + r"\S[^\r\n]*(?:\r?\n [^\r\n]*)*"
+    + r"|(?-i:(?:(?:machine|default|login)[ \t][^\r\n]*?[ \t])?password)[ \t]+"
+    + _NOT_HIDDEN_YET
+    + r"""(?:"[^"\r\n]*"?|[^\s"]\S*))"""
 )
 _API_KEY = re.compile(
     r"(?<![A-Za-z0-9])(?:"
@@ -226,9 +250,7 @@ _API_KEY = re.compile(
     + _NOT_A_PLACEHOLDER
     + _NOT_A_MASK
     + _VALUE_CHARS
-    + "{8,"
-    + str(_VALUE_MAX)
-    + r"}['\"]?"
+    + r"{8,}['\"]?"
     + "|"
     + _LINE_LABEL_SECRET,
     re.IGNORECASE,

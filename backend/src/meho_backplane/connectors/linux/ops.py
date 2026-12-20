@@ -187,6 +187,9 @@ LINUX_READ_DENY: tuple[str, ...] = (
     # Container runtime specs: they hold the environment of each container.
     "/run/containerd/io.containerd.runtime.v2.task/*/config.json",
     "/run/k3s/containerd/*/config.json",
+    # The same specs of the containerd that dockerd starts itself
+    # (<exec-root>/containerd/daemon, exec-root /var/run/docker).
+    "/run/docker/containerd/daemon/io.containerd.runtime.v2.task/*/config.json",
     # APT repository logins.
     "/etc/apt/auth.conf",
     "/etc/apt/auth.conf.d/*",

@@ -6,8 +6,11 @@ command and answers like a host. The checks:
 
 * a refused path gives ``status: error`` before any command is sent;
 * a symlink to a refused file gives ``status: error`` and no content;
-* a ``bindpw`` or ``rootpw`` line comes back hidden, in the answer and in
-  the audit row.
+* a ``bindpw``, ``rootpw`` or ``olcRootPW`` line and a netrc password come
+  back hidden, in the answer and in the audit row, also at the start of a
+  file with a byte order mark, in a file with carriage returns alone as
+  line ends, and for a value longer than 4,096 characters;
+* harmless files come back as they are.
 
 All values are made up.
 """
@@ -15,6 +18,7 @@ All values are made up.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import Iterator
 from typing import Any
@@ -46,6 +50,7 @@ _REFUSED_PATHS: list[str] = [
     "/etc/mysql/debian.cnf",
     "/run/containerd/io.containerd.runtime.v2.task/k8s.io/abc123/config.json",
     "/run/k3s/containerd/io.containerd.runtime.v2.task/k8s.io/abc123/config.json",
+    "/run/docker/containerd/daemon/io.containerd.runtime.v2.task/moby/abc123/config.json",
     "/etc/apt/auth.conf",
     "/etc/apt/auth.conf.d/vendor.conf",
     "/etc/credstore/db.password",
@@ -221,3 +226,112 @@ async def test_read_ops_hide_a_long_root_password_line_to_its_end(op_id: str) ->
     rows = await _audit_rows(op_id)
     assert len(rows) == 1
     assert "TAIL7Qx" not in json.dumps(rows[0].payload, default=str)
+
+
+#: A file of each line form, with the made-up value and a line that must stay.
+_LINE_FORMS: dict[str, str] = {
+    "ldif root password": (
+        f"dn: olcDatabase={{1}}mdb,cn=config\nolcRootPW: {_BIND_VALUE}\nolcSuffix: dc=x\n"
+    ),
+    "ldif base64 root password": f"olcRootPW:: {_BIND_VALUE}=\nolcSuffix: dc=x\n",
+    "ldif hashed root password": f"olcRootPW: {{SSHA}}{_BIND_VALUE}\nolcSuffix: dc=x\n",
+    "ldif folded root password": (
+        f"olcRootPW: {_BIND_VALUE[:6]}\n {_BIND_VALUE[6:]}\nolcSuffix: dc=x\n"
+    ),
+    "byte order mark": f"\ufeffbindpw {_BIND_VALUE}\nolcSuffix: dc=x\n",
+    "carriage returns alone": f"uri ldap://h/\rrootpw {_BIND_VALUE}\rolcSuffix: dc=x\r",
+    "netrc on one line": (
+        f"machine repo.test.invalid login reader password {_BIND_VALUE}\nolcSuffix: dc=x\n"
+    ),
+    "netrc over lines": (
+        f"machine repo.test.invalid\n  login reader\n  password {_BIND_VALUE}\nolcSuffix: dc=x\n"
+    ),
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("op_id", ["linux.file.read", "linux.log.tail"])
+@pytest.mark.parametrize("form", list(_LINE_FORMS))
+async def test_read_ops_hide_each_line_form_in_the_answer_and_audit(op_id: str, form: str) -> None:
+    answer = _opened("/etc/app/slapd.ldif", _LINE_FORMS[form])
+    result, _ = await _run(op_id, {"path": "/etc/app/slapd.ldif"}, answer)
+
+    assert result.status == "ok", result
+    dumped = json.dumps(result.model_dump(mode="json"))
+    assert _BIND_VALUE[:6] not in dumped
+    assert _BIND_VALUE[6:] not in dumped
+    assert "olcSuffix: dc=x" in dumped
+    rows = await _audit_rows(op_id)
+    assert len(rows) == 1
+    assert _BIND_VALUE[6:] not in json.dumps(rows[0].payload, default=str)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("length", [4096, 4097, 100_000])
+@pytest.mark.parametrize("op_id", ["linux.file.read", "linux.log.tail"])
+async def test_read_ops_hide_a_long_password_value_to_its_end(op_id: str, length: int) -> None:
+    value = "x" * (length - 7) + "TAIL7Qx"
+    answer = _opened("/var/log/app/app.log", f"db password={value}\nready\n")
+    result, _ = await _run(op_id, {"path": "/var/log/app/app.log"}, answer)
+
+    assert result.status == "ok", result
+    dumped = json.dumps(result.model_dump(mode="json"))
+    assert "TAIL7Qx" not in dumped
+    assert "x" * 64 not in dumped
+    assert "]x" not in dumped
+    assert "ready" in dumped
+
+
+def test_the_scan_time_of_a_long_password_value_grows_in_step_with_its_length() -> None:
+    from meho_backplane.redaction import get_default_policy, redact
+
+    policy = get_default_policy()
+
+    def seconds(length: int) -> float:
+        text = {"content": "password=" + "x" * length + "\nready\n"}
+        best = float("inf")
+        for _ in range(3):
+            start = time.perf_counter()
+            redact(text, policy)
+            best = min(best, time.perf_counter() - start)
+        return best
+
+    small, large = seconds(20_000), seconds(200_000)
+    # Ten times the length: well under a hundred times the time.
+    assert large < small * 30 + 0.05
+
+
+@pytest.mark.asyncio
+async def test_log_tail_keeps_a_line_with_a_form_feed_in_one_row() -> None:
+    content = f"start\r\nbindpw {_BIND_VALUE[:6]}\x0c{_BIND_VALUE[6:]}\r\nready\n"
+    answer = _opened("/var/log/app/app.log", content)
+    result, _ = await _run("linux.log.tail", {"path": "/var/log/app/app.log"}, answer)
+
+    assert result.status == "ok", result
+    assert result.result["total"] == 3
+    dumped = json.dumps(result.model_dump(mode="json"))
+    assert _BIND_VALUE[6:] not in dumped
+    assert "start" in dumped
+    assert "ready" in dumped
+
+
+#: Harmless files: read back as they are.
+_HARMLESS_FILES: dict[str, str] = {
+    "/etc/ssh/sshd_config": "PasswordAuthentication no\nPermitEmptyPasswords no\n",
+    "/etc/login.defs": "PASS_MAX_DAYS 99999\nPASS_MIN_DAYS 0\n",
+    "/etc/app/ldap.conf": "# set the bind password with bindpw\nbase dc=x\n",
+    "/etc/app/slapd.ldif": "olcRootDN: cn=admin,dc=x\nolcSuffix: dc=x\n",
+    "/etc/app/notes.txt": "Password reset is done in the console.\nlogin works\n",
+    "/run/docker/containerd/containerd.toml": "version = 2\n",
+    "/var/log/app/app.log": "\ufeffstarted\rready\r",
+}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("path", list(_HARMLESS_FILES))
+async def test_file_read_returns_a_harmless_file_as_it_is(path: str) -> None:
+    content = _HARMLESS_FILES[path]
+    result, _ = await _run("linux.file.read", {"path": path}, _opened(path, content))
+
+    assert result.status == "ok", result
+    assert result.result["content"] == content

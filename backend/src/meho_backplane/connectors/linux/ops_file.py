@@ -440,7 +440,22 @@ async def linux_log_tail(
     lines = _bounded_lines(params.get("lines"))
     cmd = build_log_tail_command(confined, lines)
     output = await _read_opened_file(connector, target, cmd, confined, operator)
-    return {**normalise_json_rows(output.content.splitlines()), "path": confined}
+    return {**normalise_json_rows(_log_rows(output.content)), "path": confined}
+
+
+def _log_rows(content: str) -> list[str]:
+    """The lines of *content* as ``tail`` counts them: split at each new line only.
+
+    A carriage return right before a new line is taken off. Any other
+    line mark (a carriage return alone, a form feed, a Unicode line mark)
+    stays inside its row, so a value that holds one is not cut in two
+    rows; the line rule of the redaction reads a carriage return alone as
+    the start of a line.
+    """
+    rows = content.split("\n")
+    if rows[-1] == "":
+        rows.pop()
+    return [row[:-1] if row.endswith("\r") else row for row in rows]
 
 
 _FILE_READ_OP = LinuxOp(

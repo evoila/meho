@@ -101,9 +101,9 @@ def parse_drift_window(
         return token, ref_now - DRIFT_PRESET_WINDOWS[token]
     try:
         parsed = datetime.fromisoformat(token.replace("Z", "+00:00"))
-    except ValueError:
+        parsed = _as_utc(parsed)
+    except (ValueError, OverflowError):
         return "", None
-    parsed = _as_utc(parsed)
     if parsed > ref_now:
         return "", None
     min_since = ref_now - _MAX_DRIFT_LOOKBACK
@@ -153,6 +153,36 @@ def _is_legacy_snapshot(part: dict[str, Any] | None) -> bool:
         return False
     scope = part.get("source_scope")
     return isinstance(scope, str) and scope.startswith("legacy:")
+
+
+async def _fetch_legacy_node_ids(
+    db_session: AsyncSession,
+    *,
+    tenant_id: uuid.UUID,
+    candidate_ids: set[uuid.UUID],
+) -> set[uuid.UUID]:
+    """Return subset of *candidate_ids* that carry a ``legacy:*`` scope in ``graph_node``."""
+    if not candidate_ids:
+        return set()
+    legacy: set[uuid.UUID] = set()
+    id_list = sorted(candidate_ids)
+    for offset in range(0, len(id_list), _LIVE_CHECK_BATCH):
+        batch = id_list[offset : offset + _LIVE_CHECK_BATCH]
+        found = (
+            (
+                await db_session.execute(
+                    select(GraphNode.id).where(
+                        GraphNode.tenant_id == tenant_id,
+                        GraphNode.id.in_(batch),
+                        GraphNode.source_scope.like("legacy:%"),
+                    )
+                )
+            )
+            .scalars()
+            .all()
+        )
+        legacy.update(found)
+    return legacy
 
 
 async def _fetch_live_ids(
@@ -464,6 +494,7 @@ def _fold_live_node_history(
     first_before_by_node: dict[uuid.UUID, dict[str, Any] | None] = {}
     last_after_by_node: dict[uuid.UUID, dict[str, Any] | None] = {}
     saw_created_node: set[uuid.UUID] = set()
+    saw_null_before_node: set[uuid.UUID] = set()
 
     for hrow in rows:
         snap: dict[str, Any] = dict(hrow.snapshot) if isinstance(hrow.snapshot, dict) else {}
@@ -472,14 +503,22 @@ def _fold_live_node_history(
             continue
         raw_before = snap.get("before")
         raw_after = snap.get("after")
+        before_is_explicit_null = "before" in snap and raw_before is None
         before: dict[str, Any] | None = dict(raw_before) if isinstance(raw_before, dict) else None
         after: dict[str, Any] | None = dict(raw_after) if isinstance(raw_after, dict) else None
         if _is_legacy_snapshot(after) or _is_legacy_snapshot(before):
             continue
+        is_created = hrow.change_kind == GraphHistoryChangeKind.CREATED.value
+        # Ignore malformed UPDATED rows where before is non-dict (never misclassify as added).
+        if not is_created and before is None and not before_is_explicit_null:
+            continue
         if nid not in first_before_by_node:
             first_before_by_node[nid] = before
-        last_after_by_node[nid] = after
-        if hrow.change_kind == GraphHistoryChangeKind.CREATED.value:
+            if before_is_explicit_null:
+                saw_null_before_node.add(nid)
+        if after is not None:
+            last_after_by_node[nid] = after
+        if is_created:
             saw_created_node.add(nid)
 
     node_status: dict[uuid.UUID, str] = {}
@@ -489,9 +528,9 @@ def _fold_live_node_history(
             continue
         first_before = first_before_by_node[nid]
         last_after = last_after_by_node.get(nid)
-        if first_before is None or nid in saw_created_node:
+        if nid in saw_created_node or (first_before is None and nid in saw_null_before_node):
             node_status[nid] = "added"
-        else:
+        elif first_before is not None and last_after is not None:
             keys = _meaningful_changed_keys(first_before, last_after)
             if keys:
                 node_status[nid] = "modified"
@@ -583,24 +622,33 @@ def _fold_live_edge_history(
 ) -> dict[uuid.UUID, str]:
     first_before_by_edge: dict[uuid.UUID, dict[str, Any] | None] = {}
     saw_created_edge: set[uuid.UUID] = set()
+    saw_null_before_edge: set[uuid.UUID] = set()
     for erow in rows:
         esnap: dict[str, Any] = dict(erow.snapshot) if isinstance(erow.snapshot, dict) else {}
         eid = erow.edge_id or _extract_snapshot_id(esnap)
         if eid is None:
             continue
         raw_ebefore = esnap.get("before")
+        ebefore_is_explicit_null = "before" in esnap and raw_ebefore is None
         ebefore: dict[str, Any] | None = (
             dict(raw_ebefore) if isinstance(raw_ebefore, dict) else None
         )
+        is_created = erow.change_kind == GraphHistoryChangeKind.CREATED.value
+        if not is_created and ebefore is None and not ebefore_is_explicit_null:
+            continue
         if eid not in first_before_by_edge:
             first_before_by_edge[eid] = ebefore
-        if erow.change_kind == GraphHistoryChangeKind.CREATED.value:
+            if ebefore_is_explicit_null:
+                saw_null_before_edge.add(eid)
+        if is_created:
             saw_created_edge.add(eid)
 
     edge_status: dict[uuid.UUID, str] = {}
     for eid in live_edge_ids:
         if eid in saw_created_edge or (
-            eid in first_before_by_edge and first_before_by_edge[eid] is None
+            eid in first_before_by_edge
+            and first_before_by_edge[eid] is None
+            and eid in saw_null_before_edge
         ):
             edge_status[eid] = "added"
     return edge_status
@@ -622,7 +670,7 @@ def _collect_candidate_removed_edges(
         ebefore: dict[str, Any] | None = (
             dict(raw_ebefore) if isinstance(raw_ebefore, dict) else None
         )
-        if ebefore is None:
+        if ebefore is None or _is_legacy_snapshot(ebefore):
             continue
         try:
             src_id = uuid.UUID(str(ebefore.get("from_node_id")))
@@ -759,6 +807,10 @@ async def compute_graph_drift(
     name_contains: str | None = None,
 ) -> DriftOverlay:
     """Compute node/edge drift status and ghost elements since *since*."""
+    legacy_live_ids = await _fetch_legacy_node_ids(
+        db_session, tenant_id=tenant_id, candidate_ids=live_node_ids
+    )
+    effective_live_ids = live_node_ids - legacy_live_ids
     (
         node_status,
         node_changed_keys,
@@ -768,17 +820,21 @@ async def compute_graph_drift(
     ) = await _compute_node_drift(
         db_session,
         tenant_id=tenant_id,
-        live_node_ids=live_node_ids,
+        live_node_ids=effective_live_ids,
         since=since,
         target_group_by_id=target_group_by_id,
         kind=kind,
         name_contains=name_contains,
     )
+    legacy_ghost_ids = await _fetch_legacy_node_ids(
+        db_session, tenant_id=tenant_id, candidate_ids=ghost_node_ids
+    )
+    visible_non_legacy = (effective_live_ids | ghost_node_ids) - legacy_ghost_ids
     edge_status, removed_edges, trunc_edges = await _compute_edge_drift(
         db_session,
         tenant_id=tenant_id,
         live_edge_ids=live_edge_ids,
-        all_visible_node_ids=live_node_ids | ghost_node_ids,
+        all_visible_node_ids=visible_non_legacy,
         since=since,
     )
     added_cnt = sum(1 for v in node_status.values() if v == "added")

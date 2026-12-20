@@ -158,11 +158,11 @@
       <span class="font-medium">
         Visual drift ({{ drift_presets.get(_dw, _dw) }}):
       </span>
-      <span class="badge badge-success badge-sm font-mono">+{{ _ds.added }} added</span>
-      <span class="badge badge-warning badge-sm font-mono">~{{ _ds.modified }} modified</span>
-      <span class="badge badge-error badge-sm font-mono">&minus;{{ _ds.removed }} removed</span>
+      <span id="topology-drift-added" class="badge badge-success badge-sm font-mono">+{{ _ds.added }} added</span>
+      <span id="topology-drift-modified" class="badge badge-warning badge-sm font-mono">~{{ _ds.modified }} modified</span>
+      <span id="topology-drift-removed" class="badge badge-error badge-sm font-mono">&minus;{{ _ds.removed }} removed</span>
       {% if _ds.edges_added or _ds.edges_removed %}
-        <span class="text-xs text-muted font-mono">
+        <span id="topology-drift-edges" class="text-xs text-muted font-mono">
           (edges: +{{ _ds.edges_added }} / &minus;{{ _ds.edges_removed }})
         </span>
       {% endif %}

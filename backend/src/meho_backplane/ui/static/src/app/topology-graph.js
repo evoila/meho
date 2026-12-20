@@ -888,7 +888,7 @@
       clearFocusClasses();
 
       const normalizedHops = typeof maxHops === "number" && !isNaN(maxHops) ? maxHops : 2;
-      const depthCap = normalizedHops > 0 ? normalizedHops : 99;
+      const depthCap = normalizedHops > 0 ? normalizedHops : Infinity;
       const keepNodes = new Set([targetId]);
       const keepEdges = new Set();
       let frontier = [targetId];
@@ -959,7 +959,7 @@
         const cur = downQueue.shift();
         const curNode = cy.getElementById(cur);
         curNode.connectedEdges().forEach(function (edge) {
-          if (edge.data("superseded")) return;
+          if (edge.data("superseded") || edge.data("drift") === "removed") return;
           const kind = edge.data("kind");
           const src = edge.data("source");
           const tgt = edge.data("target");
@@ -985,7 +985,7 @@
         const cur = upQueue.shift();
         const curNode = cy.getElementById(cur);
         curNode.connectedEdges().forEach(function (edge) {
-          if (edge.data("superseded")) return;
+          if (edge.data("superseded") || edge.data("drift") === "removed") return;
           const kind = edge.data("kind");
           const src = edge.data("source");
           const tgt = edge.data("target");
@@ -1512,8 +1512,62 @@
       // Re-apply the path highlight if the new payload carries one.
       const newPathNodes = readJsonIsland("topology-graph-path-nodes") || [];
       highlightPathNodes(cy, newPathNodes);
-      // Refresh KPI bar counts + lens badges from the newly swapped island.
+      // Refresh KPI bar counts, drift banner counts/cap badges, and lens badges from the swapped island.
       updateHealthSummaryFromIsland();
+      updateDriftSummaryFromIsland();
+    }
+
+    function updateDriftSummaryFromIsland() {
+      const wrapper = document.getElementById("topology-graph-data-wrapper");
+      const banner = document.querySelector('[data-test="drift-status"]');
+      if (!wrapper || !banner) return;
+      const added = wrapper.getAttribute("data-drift-added") || "0";
+      const modified = wrapper.getAttribute("data-drift-modified") || "0";
+      const removed = wrapper.getAttribute("data-drift-removed") || "0";
+      const edgesAdded = parseInt(wrapper.getAttribute("data-drift-edges-added") || "0", 10) || 0;
+      const edgesRemoved = parseInt(wrapper.getAttribute("data-drift-edges-removed") || "0", 10) || 0;
+      const driftTruncated = wrapper.getAttribute("data-drift-truncated") === "true";
+      const scopeCapped = wrapper.getAttribute("data-drift-scope-capped") === "true";
+      const nodeCap = wrapper.getAttribute("data-graph-node-cap") || "500";
+
+      const addedEl = document.getElementById("topology-drift-added");
+      if (addedEl) addedEl.textContent = "+" + added + " added";
+      const modEl = document.getElementById("topology-drift-modified");
+      if (modEl) modEl.textContent = "~" + modified + " modified";
+      const remEl = document.getElementById("topology-drift-removed");
+      if (remEl) remEl.textContent = "\u2212" + removed + " removed";
+
+      const clearLink = banner.querySelector("a");
+      let edgesEl = document.getElementById("topology-drift-edges");
+      if (edgesAdded > 0 || edgesRemoved > 0) {
+        if (!edgesEl) {
+          edgesEl = document.createElement("span");
+          edgesEl.id = "topology-drift-edges";
+          edgesEl.className = "text-xs text-muted font-mono";
+          banner.insertBefore(edgesEl, clearLink);
+        }
+        edgesEl.textContent = "(edges: +" + edgesAdded + " / \u2212" + edgesRemoved + ")";
+      } else if (edgesEl) {
+        edgesEl.remove();
+      }
+
+      function syncCapBadge(testAttr, active, label) {
+        let badge = banner.querySelector('[data-test="' + testAttr + '"]');
+        if (active) {
+          if (!badge) {
+            badge = document.createElement("span");
+            badge.className = "badge badge-ghost badge-xs font-mono";
+            badge.setAttribute("data-test", testAttr);
+            banner.insertBefore(badge, clearLink);
+          }
+          badge.textContent = label;
+        } else if (badge) {
+          badge.remove();
+        }
+      }
+
+      syncCapBadge("drift-truncated", driftTruncated, "(window capped)");
+      syncCapBadge("drift-scope-capped", scopeCapped, "(shown " + nodeCap + " nodes only)");
     }
 
     document.body.addEventListener("htmx:afterSwap", function (event) {

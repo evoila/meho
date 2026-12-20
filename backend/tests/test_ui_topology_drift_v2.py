@@ -1345,14 +1345,14 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Resurrected nodes/edges are never missed as ghosts even when churn exceeds scan cap."""
-    monkeypatch.setattr(drift_mod, "_MAX_HISTORY_SCAN", 2)
+    monkeypatch.setattr(drift_mod, "_MAX_HISTORY_SCAN", 3)
     now = datetime.now(UTC)
     nid_later = uuid.uuid4()
     nid_same_ts = uuid.uuid4()
     nid_still_gone = uuid.uuid4()
     ep_a = uuid.uuid4()
     ep_b = uuid.uuid4()
-    eid_resurrected = uuid.uuid4()
+    eid_tie_resurrected = uuid.uuid4()
     same_ts = now - timedelta(hours=2)
 
     async with get_sessionmaker()() as session, session.begin():
@@ -1385,7 +1385,7 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
             ]
         )
         await session.flush()
-        # Removed rows
+        # Exactly 3 removed nodes (<= _MAX_HISTORY_SCAN=3) so ALL 3 enter resurrection check!
         session.add(
             GraphNodeHistory(
                 tenant_id=_TENANT_A,
@@ -1425,12 +1425,12 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
         session.add(
             GraphEdgeHistory(
                 tenant_id=_TENANT_A,
-                edge_id=eid_resurrected,
+                edge_id=eid_tie_resurrected,
                 change_kind=GraphHistoryChangeKind.REMOVED.value,
                 valid_from=same_ts,
                 snapshot={
                     "before": {
-                        "id": str(eid_resurrected),
+                        "id": str(eid_tie_resurrected),
                         "from_node_id": str(ep_a),
                         "to_node_id": str(ep_b),
                         "kind": "depends-on",
@@ -1441,8 +1441,10 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
         )
         await session.flush()
 
-        # High churn (> _MAX_HISTORY_SCAN=2) on nid_later plus exact same-ts higher history_id
-        for idx in range(5):
+        # 6 non-removed churn rows on nid_later (> _MAX_HISTORY_SCAN=3) plus an exact same-ts
+        # tie on nid_same_ts whose timestamp is older than nid_later's churn so a flat LIMIT 4
+        # scan would miss nid_same_ts and wrongly render it as a ghost.
+        for idx in range(6):
             session.add(
                 GraphNodeHistory(
                     tenant_id=_TENANT_A,
@@ -1467,16 +1469,16 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
                 },
             )
         )
-        for idx in range(4):
-            session.add(
-                GraphEdgeHistory(
-                    tenant_id=_TENANT_A,
-                    edge_id=eid_resurrected,
-                    change_kind=GraphHistoryChangeKind.CREATED.value,
-                    valid_from=same_ts if idx == 0 else now - timedelta(minutes=20 - idx),
-                    snapshot={"before": None, "after": {"id": str(eid_resurrected)}},
-                )
+        # Edge resurrection tested purely via exact same_ts higher history_id (no later updates)
+        session.add(
+            GraphEdgeHistory(
+                tenant_id=_TENANT_A,
+                edge_id=eid_tie_resurrected,
+                change_kind=GraphHistoryChangeKind.CREATED.value,
+                valid_from=same_ts,
+                snapshot={"before": None, "after": {"id": str(eid_tie_resurrected)}},
             )
+        )
 
     async with get_sessionmaker()() as session:
         overlay = await compute_graph_drift(
@@ -1490,9 +1492,7 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
         )
 
     ghost_ids = {str(el["data"]["id"]) for el in overlay.removed_nodes}
-    assert str(nid_still_gone) in ghost_ids
-    assert str(nid_later) not in ghost_ids
-    assert str(nid_same_ts) not in ghost_ids
+    assert ghost_ids == {str(nid_still_gone)}
     assert overlay.removed_edges == []
 
 
@@ -1620,3 +1620,159 @@ def test_http_drift_malformed_snapshots_and_secret_canary_non_leakage(
         assert by_id[str(valid_ghost_id)]["drift"] == "removed"
         assert "properties" not in by_id[str(valid_ghost_id)]
         assert "group_label" not in by_id[str(valid_ghost_id)]
+
+
+def test_drift_extreme_iso_timestamps_malformed_updated_legacy_edges_and_polling_attrs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Extreme ISO dates, malformed UPDATED rows, legacy edges, and polling drift attributes."""
+    allow_ui_operator_role(monkeypatch)
+    now = datetime.now(UTC)
+    assert parse_drift_window("0001-01-01T00:00:00+01:00", now=now) == ("", None)
+    assert parse_drift_window("9999-12-31T23:59:59-01:00", now=now) == ("", None)
+
+    malformed_live_id = uuid.uuid4()
+    legacy_node_id = uuid.uuid4()
+    normal_node_id = uuid.uuid4()
+    malformed_edge_id = uuid.uuid4()
+    legacy_edge_id = uuid.uuid4()
+
+    async def _seed() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(Tenant(id=_TENANT_A, slug="edge-a", name="Edge Cases Tenant"))
+            await session.flush()
+            session.add_all(
+                [
+                    GraphNode(
+                        id=malformed_live_id,
+                        tenant_id=_TENANT_A,
+                        kind="vm",
+                        name="vm-malformed-update",
+                        source="auto",
+                        properties={},
+                        discovered_by="vmware",
+                        first_seen=now - timedelta(days=2),
+                        last_seen=now,
+                    ),
+                    GraphNode(
+                        id=normal_node_id,
+                        tenant_id=_TENANT_A,
+                        kind="vm",
+                        name="vm-normal",
+                        source="auto",
+                        properties={},
+                        discovered_by="vmware",
+                        first_seen=now - timedelta(days=2),
+                        last_seen=now,
+                    ),
+                    GraphNode(
+                        id=legacy_node_id,
+                        tenant_id=_TENANT_A,
+                        kind="vm",
+                        name="vm-legacy-retained",
+                        source="auto",
+                        source_scope=f"legacy:{legacy_node_id}",
+                        properties={},
+                        discovered_by="vmware",
+                        first_seen=now - timedelta(days=2),
+                        last_seen=now,
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add(
+                GraphEdge(
+                    id=malformed_edge_id,
+                    tenant_id=_TENANT_A,
+                    from_node_id=malformed_live_id,
+                    to_node_id=normal_node_id,
+                    kind="depends-on",
+                    source="auto",
+                    properties={},
+                    discovered_by="vmware",
+                    first_seen=now - timedelta(days=2),
+                    last_seen=now,
+                )
+            )
+            await session.flush()
+            # Malformed UPDATED rows (non-dict before) must NOT be misclassified as added
+            session.add(
+                GraphNodeHistory(
+                    tenant_id=_TENANT_A,
+                    node_id=malformed_live_id,
+                    change_kind=GraphHistoryChangeKind.UPDATED.value,
+                    valid_from=now - timedelta(hours=1),
+                    snapshot={"before": "not-a-dict", "after": {"id": str(malformed_live_id)}},
+                )
+            )
+            session.add(
+                GraphEdgeHistory(
+                    tenant_id=_TENANT_A,
+                    edge_id=malformed_edge_id,
+                    change_kind=GraphHistoryChangeKind.UPDATED.value,
+                    valid_from=now - timedelta(hours=1),
+                    snapshot={"before": "not-a-dict", "after": {"id": str(malformed_edge_id)}},
+                )
+            )
+            # Removed edge pointing to a legacy node must NEVER reappear as a ghost
+            session.add(
+                GraphEdgeHistory(
+                    tenant_id=_TENANT_A,
+                    edge_id=legacy_edge_id,
+                    change_kind=GraphHistoryChangeKind.REMOVED.value,
+                    valid_from=now - timedelta(hours=1),
+                    snapshot={
+                        "before": {
+                            "id": str(legacy_edge_id),
+                            "from_node_id": str(legacy_node_id),
+                            "to_node_id": str(normal_node_id),
+                            "kind": "runs-on",
+                        },
+                        "after": None,
+                    },
+                )
+            )
+
+    asyncio.run(_seed())
+
+    # Direct compute_graph_drift check even when caller includes legacy_node_id in live_node_ids
+    async def _direct_drift() -> Any:
+        async with get_sessionmaker()() as session:
+            return await compute_graph_drift(
+                session,
+                tenant_id=_TENANT_A,
+                live_node_ids={malformed_live_id, normal_node_id, legacy_node_id},
+                live_edge_ids={malformed_edge_id},
+                window="24h",
+                since=now - timedelta(hours=24),
+                target_group_by_id={},
+            )
+
+    overlay = asyncio.run(_direct_drift())
+    assert malformed_live_id not in overlay.node_status
+    assert malformed_edge_id not in overlay.edge_status
+    assert overlay.removed_edges == []
+
+    # HTTP + HTMX data-island fragment exposes fresh drift counts & cap attrs for polling
+    session_a = _seed_session_sync(tenant_id=_TENANT_A)
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_a)
+        for flag in ("false", "true"):
+            monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", flag)
+            get_settings.cache_clear()
+            frag = client.get(
+                "/ui/topology?view=graph&drift=24h",
+                headers={"HX-Request": "true"},
+            )
+            assert frag.status_code == 200, frag.text
+            assert 'data-drift-added="0"' in frag.text
+            assert 'data-drift-removed="0"' in frag.text
+            assert 'data-drift-truncated="false"' in frag.text
+            assert 'data-drift-scope-capped="false"' in frag.text
+            assert str(legacy_edge_id) not in frag.text
+
+    # JS contract checks: All-hops uses Infinity, impact skips removed edges, polling updates drift
+    js_src = (static_root_dir() / "src" / "app" / "topology-graph.js").read_text(encoding="utf-8")
+    assert "normalizedHops > 0 ? normalizedHops : Infinity" in js_src
+    assert 'edge.data("drift") === "removed"' in js_src
+    assert "updateDriftSummaryFromIsland();" in js_src

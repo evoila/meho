@@ -240,11 +240,11 @@ interactive controls for larger multi-target estates and visual drift:
   high-resolution (`2x`) snapshot of the canvas.
 - **Visual drift overlay (`?drift=`):** Pick a lookback preset (`1h`, `24h`,
   `7d`, `30d`) or pass an ISO-8601 timestamp (clamped to a 30-day lookback) to
-  highlight **added** (green halo), **modified** (amber dashed halo, ignoring
-  heartbeat-only `last_seen` bumps), and **removed** (red dashed ghost) nodes
-  and edges. A ghost is a faded copy of a removed node or edge, so you can see
-  what is gone. Active `?kind=` and `?q=` filters apply to removed ghost nodes as
-  well.
+  highlight **added** (green halo), **modified** (amber dashed halo on nodes,
+  ignoring heartbeat-only `last_seen` bumps), and **removed** (red dashed ghost)
+  nodes and edges. A ghost is a faded copy of a removed node or edge, so you can
+  see what is gone. Active `?kind=` and `?q=` filters apply to removed ghost
+  nodes as well.
 
 ## Getting resources into the graph
 

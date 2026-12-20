@@ -28,14 +28,15 @@ from meho_backplane.operations._errors.common import _sanitize_free_text
 #: HTTP methods with which hvac changes a secret.
 _VAULT_WRITE_METHODS = frozenset({"PUT", "POST", "PATCH", "DELETE"})
 
-#: Pattern matching a tenant UUID segment inside a Vault KV path.
+#: Pattern matching a tenant UUID segment inside a Vault KV path (with or without scheme).
 _TENANT_PATH_UUID_RE = re.compile(
-    r"(?:^|/)(?:tenants/|tenant-)"
+    r"(?:^|[:/])(?:tenants/|tenant-)"
     r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:/|$)"
 )
 
-#: Pattern matching a HashiCorp Vault / OpenBao token embedded in a path string.
-_VAULT_TOKEN_RE = re.compile(r"(?:^|[^A-Za-z0-9_])(?:hvs|hvb|hvr)\.[A-Za-z0-9_-]{16,}")
+#: Pattern matching modern (``hvs.``/``hvb.``/``hvr.``) and legacy (``s.``/``b.``/``r.``)
+#: HashiCorp Vault / OpenBao tokens embedded in a path string.
+_VAULT_TOKEN_RE = re.compile(r"(?:^|[^A-Za-z0-9_])(?:hv[sbr]|[sbr])\.[A-Za-z0-9_-]{16,}")
 
 
 def _tenant_id_from_expected_ref(expected_secret_ref: str | None) -> UUID | None:
@@ -58,7 +59,9 @@ def _is_other_tenant_path(
     refused_by_tenant_scope: bool,
 ) -> bool:
     """Return True when *path* names a tenant UUID other than *caller_tenant_id*."""
-    matches = list(_TENANT_PATH_UUID_RE.finditer(path))
+    # Strip any leading credential scheme (e.g. ``vault:tenants/...``) before matching.
+    bare_path = path.split(":", 1)[1] if ":" in path.split("/", 1)[0] else path
+    matches = list(_TENANT_PATH_UUID_RE.finditer(bare_path))
     if not matches:
         return False
     if caller_tenant_id is None:

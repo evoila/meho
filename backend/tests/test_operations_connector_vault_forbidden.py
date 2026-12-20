@@ -676,24 +676,50 @@ def test_builder_scrubs_other_tenant_full_path_and_tokens_in_both_causes() -> No
     assert str(other_tenant) not in second_out.error
     assert second_out.extras["refused_path"] is None
 
-    # Token-shaped path is scrubbed too.
-    token_err = TargetSecretForbiddenError(
-        target_name="vcf-prod",
-        secret_ref=f"custom/{fake_token}/cred",
-        refused_by="vault",
-        check_runner=False,
-    )
-    token_err.__cause__ = _make_forbidden(f"custom/{fake_token}/cred")
-    out_token = result_connector_vault_forbidden(
-        "GET:/api/v1/events",
-        token_err,
-        _FakeTarget(secret_ref=f"custom/{fake_token}/cred"),
-        duration_ms=1.0,
-        tenant_id=_TENANT,
-    )
-    assert out_token.error is not None
-    assert fake_token not in out_token.error
-    assert fake_token not in str(out_token.extras)
+    # Explicit vault: scheme carrying another tenant's path (both folder formats).
+    for schemed_other in (
+        f"vault:tenants/{other_tenant}/prod-db",
+        f"vault:tenant-{other_tenant}/prod-db",
+    ):
+        schemed_err = TargetSecretForbiddenError(
+            target_name="vcf-prod",
+            secret_ref=schemed_other,
+            refused_by="vault",
+            check_runner=False,
+        )
+        schemed_err.__cause__ = _make_forbidden(schemed_other)
+        out_schemed = result_connector_vault_forbidden(
+            "GET:/api/v1/events",
+            schemed_err,
+            _FakeTarget(secret_ref=schemed_other),
+            duration_ms=1.0,
+            tenant_id=_TENANT,
+        )
+        assert out_schemed.error is not None
+        assert str(other_tenant) not in out_schemed.error
+        assert str(other_tenant) not in str(out_schemed.extras)
+        assert out_schemed.extras["secret_ref"] is None
+
+    # Modern (hvs.) and legacy (s.) Vault tokens in path are scrubbed too.
+    for tok in (fake_token, "s." + "A1b2C3d4" * 4):
+        token_err = TargetSecretForbiddenError(
+            target_name="vcf-prod",
+            secret_ref=f"custom/{tok}/cred",
+            refused_by="vault",
+            check_runner=False,
+        )
+        token_err.__cause__ = _make_forbidden(f"custom/{tok}/cred")
+        out_token = result_connector_vault_forbidden(
+            "GET:/api/v1/events",
+            token_err,
+            _FakeTarget(secret_ref=f"custom/{tok}/cred"),
+            duration_ms=1.0,
+            tenant_id=_TENANT,
+        )
+        assert out_token.error is not None
+        assert tok not in out_token.error
+        assert tok not in str(out_token.extras)
+        assert out_token.extras["secret_ref"] is None
 
 
 def test_builder_never_passes_on_an_oversized_store_message() -> None:

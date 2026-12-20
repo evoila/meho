@@ -1500,6 +1500,8 @@ async def test_tilde_and_unclosed_fenced_yaml_secrets_refused_before_embed_or_st
         "Notes\n\n- name: DB_PASSWORD\n\n  value: testpw7\n",
         "Notes\n\n- value: testpw7\n  name: DB_PASSWORD\n",
         "Notes\n\n- name: DB_PASSWORD\n  # one\n  # two\n  # three\n  value: testpw7\n",
+        'Use this config.\n- "name": DB_PASSWORD\n  "value": testpw7\n',
+        "Use this config.\n- name: DB_PASSWORD\n  value:\n    testpw7\n",
     ],
 )
 async def test_indented_blockquoted_and_inline_yaml_name_value_secrets_refused(
@@ -1526,11 +1528,23 @@ async def test_indented_blockquoted_and_inline_yaml_name_value_secrets_refused(
         await svc.create_entry(_TENANT_A, "indented-yaml-secret", body)
 
     assert "testpw7" not in str(exc_info.value)
+    assert ("ghp_" + "A" * 36) not in str(exc_info.value)
     assert embed_mock.embed.await_count == 0
     assert embed_mock.embed_batch.await_count == 0
     async with get_sessionmaker()() as db:
         docs = (await db.execute(select(Document))).scalars().all()
     assert docs == []
+
+
+def test_yaml_block_placeholder_allowed_and_real_block_secret_refused() -> None:
+    """YAML block scalar placeholders are allowed; real block scalar secrets are refused."""
+    from meho_backplane.kb.secret_check import find_secret
+
+    assert find_secret("password: |\n  <password>\n") is None
+    assert find_secret("password: >-\n  ${DB_PASSWORD}\n") is None
+    assert find_secret("env:\n  - name: DB_PASSWORD\n    value: |\n      <password>\n") is None
+    assert find_secret("password: |\n  realpass99\n") is not None
+    assert find_secret("password: |\n  <password>\n  realpass99\n") is not None
 
 
 def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:

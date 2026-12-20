@@ -152,6 +152,34 @@ _LABEL_PREFIX: Final[dict[str, re.Pattern[str]]] = {
 _NEVER_A_PLACEHOLDER: Final[frozenset[str]] = frozenset({"pem_private_key"})
 
 
+#: YAML block scalar indicator (``|``, ``>``, ``|-``, ``>-``, ``|+``, ``>+``, ``|2``).
+_YAML_BLOCK_SCALAR_INDICATOR_RE: Final[re.Pattern[str]] = re.compile(r"^[|>][+-]?[0-9]*$")
+
+
+def _is_placeholder_only_yaml_block(text: str, match_start: int, match_end: int) -> bool:
+    """Return True if a YAML block scalar after ``match_end`` holds only placeholders."""
+    line_start = text.rfind("\n", 0, match_start) + 1
+    key_indent = len(text[line_start:match_start]) - len(text[line_start:match_start].lstrip(" \t"))
+    eol = text.find("\n", match_end)
+    if eol == -1:
+        return False
+    rest_of_line = text[match_end:eol].strip()
+    if rest_of_line and not rest_of_line.startswith("#"):
+        return False
+    found_content = False
+    for raw_line in text[eol + 1 :].splitlines():
+        stripped = raw_line.strip()
+        if not stripped:
+            continue
+        indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+        if indent <= key_indent:
+            break
+        found_content = True
+        if not _is_placeholder_value(stripped):
+            return False
+    return found_content
+
+
 def _find_secret_in_text(text: str) -> str | None:
     """Scan a single text representation for secret shapes and labelled secrets."""
     for name in SECRET_PATTERNS:
@@ -185,6 +213,12 @@ def _find_secret_in_text(text: str) -> str | None:
         if not stripped or _is_placeholder_value(stripped):
             continue
         if quoted_val is None and stripped.casefold() in _NON_SECRET_LITERAL_VALUES:
+            continue
+        if (
+            quoted_val is None
+            and _YAML_BLOCK_SCALAR_INDICATOR_RE.fullmatch(stripped) is not None
+            and _is_placeholder_only_yaml_block(text, match.start(), match.end())
+        ):
             continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
@@ -311,12 +345,12 @@ def _iter_indented_and_quoted_blocks(text: str) -> list[tuple[int, str]]:
 
 
 _YAML_NAME_LINE_RE: Final[re.Pattern[str]] = re.compile(
-    r"""^[ \t]*(?:-[ \t]+)?(?:name|key)[ \t]*:[ \t]*"""
+    r"""^[ \t]*(?:-[ \t]+)?["']?(?:name|key)["']?[ \t]*:[ \t]*"""
     r"""["']?([A-Za-z0-9_.-]{1,128})["']?[ \t]*(?:#.*)?$""",
     re.IGNORECASE,
 )
 _YAML_VALUE_LINE_RE: Final[re.Pattern[str]] = re.compile(
-    r"""^[ \t]*(?:-[ \t]+)?value[ \t]*:[ \t]*(.+?)[ \t]*$""",
+    r"""^[ \t]*(?:-[ \t]+)?["']?value["']?[ \t]*:[ \t]*(.*?)[ \t]*$""",
     re.IGNORECASE,
 )
 
@@ -351,11 +385,25 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
     has_secret_name = False
     secret_val_line: int | None = None
     mapping_indent: int | None = None
+    pending_value_indent: int | None = None
     for lineno, raw in enumerate(lines, start=1):
         stripped = raw.strip()
         if not stripped or stripped.startswith("#"):
             continue
         indent = len(raw) - len(raw.lstrip(" \t"))
+        if pending_value_indent is not None:
+            if indent > pending_value_indent:
+                unquoted = stripped.strip("\"'`").strip()
+                if (
+                    unquoted
+                    and unquoted.lower() not in {"null", "~", "none", "true", "false"}
+                    and not _is_placeholder_value(unquoted)
+                ):
+                    secret_val_line = lineno
+                    if has_secret_name:
+                        return lineno
+                continue
+            pending_value_indent = None
         if stripped.startswith("- "):
             has_secret_name = False
             secret_val_line = None
@@ -385,6 +433,9 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
             # Strip trailing inline YAML comment outside quotes.
             if val and val[0] not in "\"'`" and " #" in val:
                 val = val.split(" #", 1)[0].strip()
+            if not val or _YAML_BLOCK_SCALAR_INDICATOR_RE.fullmatch(val) is not None:
+                pending_value_indent = indent
+                continue
             unquoted = val.strip("\"'`").strip()
             if (
                 unquoted
@@ -398,6 +449,60 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
     return None
 
 
+_YAML_BLOCK_HEADER_RE: Final[re.Pattern[str]] = re.compile(
+    r"""^([ \t]*(?:-[ \t]+)?[^:\r\n]+:[ \t]*)[|>][+-]?[0-9]*[ \t]*(?:#.*)?$"""
+)
+
+
+def _collapse_placeholder_yaml_blocks(text: str) -> str:
+    """Collapse placeholder-only YAML block scalars to single-line quoted placeholders.
+
+    Preserves 1-based line numbers by leaving blank lines where block body lines stood.
+    Any block scalar containing a non-placeholder line is left untouched so YAML
+    redaction detects and refuses it.
+    """
+    if _PLACEHOLDER_TOKEN not in text or (":" not in text):
+        return text
+    lines = text.splitlines(keepends=True)
+    n = len(lines)
+    out = list(lines)
+    i = 0
+    while i < n:
+        raw = lines[i].rstrip("\r\n")
+        m = _YAML_BLOCK_HEADER_RE.match(raw)
+        if m is None:
+            i += 1
+            continue
+        base_indent = len(raw) - len(raw.lstrip(" \t"))
+        j = i + 1
+        last_content = -1
+        all_placeholders = True
+        while j < n:
+            body_raw = lines[j].rstrip("\r\n")
+            stripped = body_raw.strip()
+            if not stripped:
+                j += 1
+                continue
+            indent = len(body_raw) - len(body_raw.lstrip(" \t"))
+            if indent <= base_indent:
+                break
+            if stripped != _PLACEHOLDER_TOKEN:
+                all_placeholders = False
+                break
+            last_content = j
+            j += 1
+        if all_placeholders and last_content != -1:
+            eol = lines[i][len(raw) :]
+            out[i] = f'{m.group(1)}"{_PLACEHOLDER_TOKEN}"{eol}'
+            for k in range(i + 1, last_content + 1):
+                k_raw = lines[k].rstrip("\r\n")
+                out[k] = lines[k][len(k_raw) :]
+            i = last_content + 1
+        else:
+            i += 1
+    return "".join(out)
+
+
 def _mask_placeholders_for_structured_scan(text: str) -> str:
     """Replace standalone placeholders with tokens that structured redactors leave untouched."""
     masked = _STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
@@ -405,6 +510,9 @@ def _mask_placeholders_for_structured_scan(text: str) -> str:
     # Collapse placeholder-only arrays (e.g. ``["[REDACTED:placeholder]"]``) to ``null``
     # because ``scrub_secret_fields_in_text`` redacts non-empty secret arrays as a whole.
     masked = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
+    # Collapse placeholder-only YAML block scalars (``password: |\n  [REDACTED:placeholder]``)
+    # so trailing newlines from ``|`` do not defeat placeholder detection in ``_hide_yaml_body``.
+    masked = _collapse_placeholder_yaml_blocks(masked)
     # Quote bare ``[REDACTED:placeholder]`` after ``:`` so YAML parses it as a scalar string
     # rather than a 1-element flow sequence ``["REDACTED:placeholder"]``.
     return _quote_bare_placeholders(masked)

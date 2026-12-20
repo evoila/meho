@@ -24,7 +24,10 @@ sets ``allow_removal`` for that case too.
 from __future__ import annotations
 
 import base64
+import hashlib
+import posixpath
 import shlex
+from collections import deque
 from typing import TYPE_CHECKING, Any
 
 from meho_backplane.connectors.bind9._atomic import (
@@ -136,11 +139,79 @@ def view_and_acl_names(text: str, *, strict: bool = False) -> set[str]:
 
     Comments (``#``, ``//``, ``/* */``) are skipped, keywords are matched
     case-insensitively at top-level brace depth 0, and text inside a string is
-    never read as a block. When *strict* is True, unclosed comments or strings
+    never read as a block. When *strict* is True, unclosed comments or strings,
+    unbalanced braces, or incomplete top-level ``view``/``acl`` declarations
     raise :class:`ViewGuardReadError`.
     """
     tokens = _scan_tokens(text, strict=strict)
     found: set[str] = set()
+    depth = 0
+    stmt_start = True
+    idx = 0
+    total = len(tokens)
+    while idx < total:
+        kind, val = tokens[idx]
+        if kind == "punct":
+            if val == "{":
+                depth += 1
+                stmt_start = False
+            elif val == "}":
+                if depth == 0:
+                    if strict:
+                        raise ViewGuardReadError(
+                            "a live config file has an unmatched closing brace, so MEHO cannot "
+                            "safely list its views and ACLs; nothing was written"
+                        )
+                else:
+                    depth -= 1
+                if depth == 0:
+                    stmt_start = True
+            elif val == ";" and depth == 0:
+                stmt_start = True
+            idx += 1
+            continue
+        if depth == 0 and stmt_start and kind == "word" and val.lower() in ("acl", "view"):
+            kw = val.lower()
+            pos = idx + 1
+            matched = False
+            if pos < total and tokens[pos][0] in ("string", "word"):
+                name = tokens[pos][1]
+                pos += 1
+                if (
+                    kw == "view"
+                    and pos < total
+                    and tokens[pos][0] == "word"
+                    and tokens[pos][1].isalpha()
+                ):
+                    pos += 1
+                if pos < total and tokens[pos] == ("punct", "{"):
+                    found.add(f'{kw} "{name}"')
+                    depth = 1
+                    stmt_start = False
+                    idx = pos + 1
+                    matched = True
+            if matched:
+                continue
+            if strict:
+                raise ViewGuardReadError(
+                    "a live config file has an incomplete view or ACL block, so MEHO cannot "
+                    "safely list its views and ACLs; nothing was written"
+                )
+        if depth == 0:
+            stmt_start = False
+        idx += 1
+    if strict and depth != 0:
+        raise ViewGuardReadError(
+            "a live config file has an unclosed brace, so MEHO cannot "
+            "safely list its views and ACLs; nothing was written"
+        )
+    return found
+
+
+def _included_config_paths(text: str, *, bind_root: str) -> set[str]:
+    """Return normalized target paths of top-level ``include "..."`` statements in *text*."""
+    tokens = _scan_tokens(text, strict=False)
+    included: set[str] = set()
     depth = 0
     stmt_start = True
     idx = 0
@@ -160,29 +231,29 @@ def view_and_acl_names(text: str, *, strict: bool = False) -> set[str]:
                 stmt_start = True
             idx += 1
             continue
-        if depth == 0 and stmt_start and kind == "word" and val.lower() in ("acl", "view"):
-            kw = val.lower()
-            pos = idx + 1
-            if pos < total and tokens[pos][0] in ("string", "word"):
-                name = tokens[pos][1]
-                pos += 1
-                if (
-                    kw == "view"
-                    and pos < total
-                    and tokens[pos][0] == "word"
-                    and tokens[pos][1].isalpha()
-                ):
-                    pos += 1
-                if pos < total and tokens[pos] == ("punct", "{"):
-                    found.add(f'{kw} "{name}"')
-                    depth = 1
-                    stmt_start = False
-                    idx = pos + 1
-                    continue
+        if (
+            depth == 0
+            and stmt_start
+            and kind == "word"
+            and val.lower() == "include"
+            and idx + 1 < total
+            and tokens[idx + 1][0] == "string"
+        ):
+            raw_target = tokens[idx + 1][1]
+            if raw_target:
+                resolved = (
+                    posixpath.normpath(raw_target)
+                    if raw_target.startswith("/")
+                    else posixpath.normpath(posixpath.join(bind_root, raw_target))
+                )
+                included.add(resolved)
+            stmt_start = False
+            idx += 2
+            continue
         if depth == 0:
             stmt_start = False
         idx += 1
-    return found
+    return included
 
 
 def _build_read_script(paths: list[str], *, bind_root: str) -> str:
@@ -225,7 +296,7 @@ async def _read_current_files(
     bind_root: str,
     operator: Operator | None,
     sudo_password: str,
-) -> list[str | None]:
+) -> list[tuple[str | None, str]]:
     proc = await connector._remote_bash_with_sudo(
         target,
         _build_read_script(paths, bind_root=bind_root),
@@ -244,15 +315,19 @@ async def _read_current_files(
             "could not read the current config files to check for removed views "
             "and ACLs; nothing was written"
         )
+    results: list[tuple[str | None, str]] = []
     try:
-        return [
-            None if line == "-" else base64.b64decode(line[1:], validate=True).decode("utf-8")
-            for line in lines
-        ]
+        for line in lines:
+            if line == "-":
+                results.append((None, "missing"))
+            else:
+                raw = base64.b64decode(line[1:], validate=True)
+                results.append((raw.decode("utf-8"), hashlib.sha256(raw).hexdigest()))
     except ValueError as exc:
         raise ViewGuardReadError(
             "the current config files came back in a shape MEHO cannot read; nothing was written"
         ) from exc
+    return results
 
 
 async def ensure_no_view_removed(
@@ -263,14 +338,19 @@ async def ensure_no_view_removed(
     bind_root: str,
     operator: Operator | None,
     sudo_password: str,
-) -> None:
+) -> dict[str, str]:
     """Raise :class:`ViewRemovalRefusedError` when *config_files* drop a live view or ACL.
 
     *config_files* maps the absolute path of each staged config file to
     its new content. Zone files are left out by the caller.
+
+    Returns a mapping from each guarded path to its observed raw-byte
+    SHA-256 hex digest (or ``"missing"`` when absent) so the subsequent
+    exclusive-lock apply can verify none of the guarded files changed
+    between the read and the write.
     """
     if not config_files:
-        return
+        return {}
     paths = sorted(config_files)
     current = await _read_current_files(
         connector,
@@ -280,14 +360,37 @@ async def ensure_no_view_removed(
         operator=operator,
         sudo_password=sudo_password,
     )
-    new_names: set[str] = set()
-    for content in config_files.values():
-        new_names |= view_and_acl_names(content)
+    observed_hashes = {path: digest for path, (_, digest) in zip(paths, current, strict=True)}
+    staged_set = set(config_files)
+    existing_paths = {
+        path for path, (text, _) in zip(paths, current, strict=True) if text is not None
+    }
+    includes_by_path = {
+        path: (_included_config_paths(content, bind_root=bind_root) & staged_set) - {path}
+        for path, content in config_files.items()
+    }
+    reachable: set[str] = set(existing_paths)
+    queue: deque[str] = deque(existing_paths)
+    while queue:
+        src = queue.popleft()
+        for dest in includes_by_path.get(src, ()):
+            if dest not in reachable:
+                reachable.add(dest)
+                queue.append(dest)
+
+    new_names_by_path = {
+        path: view_and_acl_names(content) for path, content in config_files.items()
+    }
+    reachable_new_names: set[str] = set()
+    for dest in reachable:
+        reachable_new_names |= new_names_by_path[dest]
+
     removed: list[str] = []
-    for path, text in zip(paths, current, strict=True):
+    for path, (text, _) in zip(paths, current, strict=True):
         if text is None:
             continue
-        for name in sorted(view_and_acl_names(text, strict=True) - new_names):
+        allowed_names = new_names_by_path[path] | reachable_new_names
+        for name in sorted(view_and_acl_names(text, strict=True) - allowed_names):
             removed.append(f"{name} in {path}")
     if removed:
         raise ViewRemovalRefusedError(
@@ -297,3 +400,4 @@ async def ensure_no_view_removed(
             "written. Put them in the new files, or set allow_removal to true to remove "
             "them on purpose."
         )
+    return observed_hashes

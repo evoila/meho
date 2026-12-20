@@ -14,6 +14,7 @@ call with nothing written, unless ``allow_removal`` is true.
 from __future__ import annotations
 
 import base64
+import hashlib
 import os
 import shlex
 import time
@@ -27,7 +28,11 @@ import pytest
 
 import meho_backplane.connectors.bind9  # noqa: F401 -- registers connector at import
 from meho_backplane.connectors.bind9 import Bind9Connector
-from meho_backplane.connectors.bind9._atomic import AtomicApplyResult
+from meho_backplane.connectors.bind9._atomic import (
+    AtomicApplyResult,
+    _build_pipeline_script,
+    _compose_full_script,
+)
 from meho_backplane.connectors.bind9._view_guard import (
     ViewGuardReadError,
     ViewRemovalRefusedError,
@@ -214,9 +219,13 @@ class TestNames:
         [
             '/* unclosed comment\nview "default" { };',
             'view "unclosed string\nview "default" { };',
+            'options { view "default" { };',
+            '}; view "default" { };',
+            'view "default"',
+            'acl "vpn-users"',
         ],
     )
-    def test_strict_mode_fails_closed_on_unclosed_comment_or_string(self, bad_live: str) -> None:
+    def test_strict_mode_fails_closed_on_malformed_live_config(self, bad_live: str) -> None:
         with pytest.raises(ViewGuardReadError, match="nothing was written"):
             view_and_acl_names(bad_live, strict=True)
 
@@ -315,6 +324,49 @@ class TestApplyViewsGuard:
         assert not isinstance(outcome, Exception)
         assert atomic.await_count == 1
 
+    async def test_a_view_moved_to_an_unincluded_staged_file_is_refused(self) -> None:
+        default_view = 'view "default" { match-clients { any; }; };\n'
+        _, atomic, outcome = await _apply(
+            {
+                "files": {
+                    "named.conf.local": _BLOCK_ONLY,
+                    "unused.conf": default_view + 'acl "vpn-users" { any; };\n',
+                }
+            },
+            # Sorted paths: /etc/bind/named.conf.local, /etc/bind/unused.conf.
+            _answer(_LIVE_LOCAL, None),
+        )
+        assert isinstance(outcome, ViewRemovalRefusedError)
+        assert 'view "default" in /etc/bind/named.conf.local' in str(outcome)
+        assert atomic.await_count == 0
+
+    async def test_observed_file_hashes_are_passed_to_atomic_apply(self) -> None:
+        default_view = 'view "default" { match-clients { any; }; };\n'
+        _, atomic, outcome = await _apply(
+            {
+                "files": {
+                    "named.conf.local": 'include "views.conf";\n',
+                    "views.conf": _BLOCK_ONLY + default_view + 'acl "vpn-users" { any; };\n',
+                }
+            },
+            _answer(_LIVE_LOCAL, None),
+        )
+        assert not isinstance(outcome, Exception)
+        assert atomic.await_count == 1
+        expected_map = atomic.await_args.kwargs["expected_sha256_by_path"]
+        assert expected_map == {
+            "/etc/bind/named.conf.local": hashlib.sha256(_LIVE_LOCAL.encode()).hexdigest(),
+            "/etc/bind/views.conf": "missing",
+        }
+
+    async def test_unbalanced_live_config_refuses_write_fail_closed(self) -> None:
+        _, atomic, outcome = await _apply(
+            {"files": {"named.conf.local": _BLOCK_ONLY}},
+            _answer('options { view "default" { };\n'),
+        )
+        assert isinstance(outcome, ViewGuardReadError)
+        assert atomic.await_count == 0
+
     async def test_a_view_moved_to_an_unstaged_file_is_refused(self) -> None:
         _, atomic, outcome = await _apply(
             {"files": {"named.conf.local": _BLOCK_ONLY}}, _answer(_LIVE_LOCAL)
@@ -383,3 +435,38 @@ def test_schema_offers_allow_removal_as_a_boolean() -> None:
     assert (
         "whole" in BIND9_CONFIG_APPLY_VIEWS_PARAMETER_SCHEMA["properties"]["files"]["description"]
     )
+
+
+def test_atomic_apply_script_checks_expected_sha256_by_path_map() -> None:
+    digest = hashlib.sha256(_LIVE_LOCAL.encode()).hexdigest()
+    pipeline = _build_pipeline_script(
+        snapshot_path="/tmp/snap.tar.gz",
+        audit_slice_path="/etc/bind/named.conf.local",
+        zone_name="",
+        bind_root="/etc/bind",
+        check_real_paths=True,
+    )
+    script = _compose_full_script(
+        staged_bytes=None,
+        staged_tar_bytes=b"tar",
+        validate_command="named-checkconf -p > /dev/null",
+        verify_command="named-checkconf > /dev/null",
+        pipeline_script=pipeline,
+        expected_sha256_by_path={
+            "/etc/bind/named.conf.local": digest,
+            "/etc/bind/views.conf": "missing",
+        },
+    )
+    assert "BIND9_EXPECTED_SHA256_MAP=" in script
+    assert f"{digest} /etc/bind/named.conf.local" in script
+    assert "missing /etc/bind/views.conf" in script
+    assert "a guarded config file changed after it was read; nothing was written" in script
+    with pytest.raises(ValueError, match="expected_sha256_by_path"):
+        _compose_full_script(
+            staged_bytes=None,
+            staged_tar_bytes=b"tar",
+            validate_command="true",
+            verify_command="true",
+            pipeline_script=pipeline,
+            expected_sha256_by_path={"/etc/bind/named.conf.local": "not-a-hex-digest"},
+        )

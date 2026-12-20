@@ -901,8 +901,9 @@ async def bind9_config_apply_views(
     staged_is_zone = {path: is_zone_file(path, content) for path, content in staged.items()}
     # Each staged file replaces the whole live file, so a view or an ACL
     # that lives only in the old version would disappear.
+    expected_config_hashes: dict[str, str] | None = None
     if allow_removal is not True:
-        await ensure_no_view_removed(
+        expected_config_hashes = await ensure_no_view_removed(
             connector,
             target,
             {path: content for path, content in staged.items() if not staged_is_zone[path]},
@@ -945,6 +946,7 @@ async def bind9_config_apply_views(
         validate_command="named-checkconf -p > /dev/null",
         verify_command=verify_cmd,
         bind_root=bind_root,
+        expected_sha256_by_path=expected_config_hashes,
     )
 
     # Chassis audit enrichment — see bind9_config_apply_file for rationale.

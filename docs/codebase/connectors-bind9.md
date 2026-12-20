@@ -671,9 +671,10 @@ that fails, or answers in a shape MEHO cannot read, raises
 `ViewGuardReadError` and nothing is written.
 
 `allow_removal: true` (CLI `--allow-removal`) skips the check, to remove
-views or ACLs on purpose. Any other value keeps the check. The check
-runs before the write lock of the apply, so a view that another writer
-adds in the short time between the two is not seen.
+views or ACLs on purpose. Any other value keeps the check. The guard
+records the SHA-256 hash (or missing state) of every checked file and
+passes it to the exclusive-lock write step, which aborts with nothing
+written if any guarded file changed between the read and the write.
 
 ## DNS name rule
 

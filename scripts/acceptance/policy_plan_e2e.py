@@ -580,9 +580,16 @@ class Call:
         A sent call is closed by a clear answer (it ran, or it was refused), by
         a known role limit, or by its request, once a read shows it as this run's.
         A console call from ``--console-done`` was already sent in the browser, so
-        it stays open until verified closed or its request is collected.
+        it stays open until verified closed or its request is collected (only a
+        console entry blocked by ``may_run: false``, marked DONE on ``check``, was
+        never submitted).
         """
-        if (not self.sent and (self.way != "console" or bool(self.steps["check"].why))) or self.request is not None:
+        if self.request is not None:
+            return False
+        if self.way == "console":
+            if self.steps["check"].state == DONE and bool(self.steps["check"].why):
+                return False
+        elif not self.sent:
             return False
         word = answer_word(self.reply.get("status"))
         clear = _good(self.answer, _GOOD_CALL) and word in ("run", "refused")
@@ -1417,10 +1424,10 @@ class Runner:
             return record
         expected_sub = self._subs.get(login.name)
         if expected_sub is None:
-            record.no(
+            record.fail(
                 "check",
-                f"not covered: the health answer of {login.name} names no login ID (sub), "
-                "so the console audit row cannot be verified",
+                f"the health answer of {login.name} names no login ID (sub), "
+                "so the submitted console call cannot be verified",
             )
             return record
         found = self._read(
@@ -1432,8 +1439,17 @@ class Runner:
         )
         if not found.ok:
             return record
+        if found.body.get("next_cursor") or found.body.get("truncated") is True:
+            record.fail(
+                "audit",
+                "console audit lookup returned an incomplete page (next_cursor present), "
+                "so uniqueness cannot be verified",
+            )
+            return record
         rows = found.body.get("rows")
-        rows = rows if isinstance(rows, list) else []
+        if not isinstance(rows, list):
+            record.fail("audit", "console audit lookup returned no rows list")
+            return record
         matches = [
             r
             for r in rows
@@ -1449,6 +1465,10 @@ class Runner:
             record.fail("audit", "more than one audit row found for the console work reference")
             return record
         row = matches[0]
+        row_tenant = row.get("tenant_id")
+        if not isinstance(row_tenant, str) or row_tenant != self.install.tenant:
+            record.fail("audit", "console audit row tenant_id does not match the run tenant")
+            return record
         caller_kind = row.get("caller_kind")
         if caller_kind != "person":
             record.fail(
@@ -1466,8 +1486,17 @@ class Runner:
         if not isinstance(principal_sub, str) or principal_sub != expected_sub:
             record.fail("audit", f"console audit row principal_sub does not match {login.name}")
             return record
-        if op.target and row.get("target_name") is not None and row.get("target_name") != op.target:
-            record.fail("audit", "console audit row target_name does not match the stand-in target")
+        row_target = row.get("target_name")
+        if op.target:
+            if row_target != op.target:
+                record.fail(
+                    "audit", "console audit row target_name does not match the stand-in target"
+                )
+                return record
+        elif row_target not in (None, ""):
+            record.fail(
+                "audit", "console audit row names a target for a target-less stand-in operation"
+            )
             return record
         decision_word = answer_word(row.get("policy_decision"))
         mapped_status = {"run": "ok", "wait": "awaiting_approval", "refused": "denied"}.get(
@@ -1480,15 +1509,53 @@ class Runner:
                 f"({shape(row.get('policy_decision'), ('auto-execute', 'needs-approval', 'deny', 'run', 'wait', 'refused'))})",
             )
             return record
+        status_code = row.get("status_code")
+        result_status = row.get("result_status")
+        if decision_word == "run":
+            code_ok = (
+                isinstance(status_code, int)
+                and not isinstance(status_code, bool)
+                and 200 <= status_code < 300
+            )
+            if not code_ok or result_status != "ok":
+                record.fail(
+                    "audit",
+                    "console audit row did not record a successful execution "
+                    f"(status_code={shape(status_code)}, "
+                    f"result_status={shape(result_status, ('ok', 'pending', 'denied', 'error', 'withdrawn'))})",
+                )
+                return record
+        elif decision_word == "wait":
+            if result_status is not None and result_status not in ("pending", "awaiting_approval", "ok"):
+                record.fail(
+                    "audit",
+                    "console audit row recorded an unexpected outcome for a waiting call "
+                    f"(result_status={shape(result_status, ('ok', 'pending', 'denied', 'error', 'withdrawn'))})",
+                )
+                return record
         record.done("audit", row)
         raw_id = row.get("id")
         audit_id = raw_id if isinstance(raw_id, str) and _UUID.fullmatch(raw_id) else None
         record.done("send", Reply(200, {"status": mapped_status, "audit_id": audit_id}))
-        self._collect_console_request(record, login, expects_request=(decision_word == "wait"))
+        self._collect_console_request(
+            record,
+            login,
+            op,
+            expected_sub=expected_sub,
+            row=row,
+            expects_request=(decision_word == "wait"),
+        )
         return record
 
     def _collect_console_request(
-        self, record: Call, login: Login, *, expects_request: bool
+        self,
+        record: Call,
+        login: Login,
+        op: Operation,
+        *,
+        expected_sub: str,
+        row: Mapping[str, Any],
+        expects_request: bool,
     ) -> None:
         """Look up and verify the approval request for a console call's ``work_ref``."""
         self._own.add("request")
@@ -1523,6 +1590,55 @@ class Runner:
         rid = req.get("id")
         if not isinstance(rid, str) or not _UUID.fullmatch(rid):
             record.fail("request", "the console approval request shows no valid id")
+            return
+        req_tenant = req.get("tenant_id")
+        if not isinstance(req_tenant, str) or req_tenant != self.install.tenant:
+            record.fail("request", "the console approval request tenant_id does not match the run tenant")
+            return
+        req_sub = req.get("principal_sub")
+        if not isinstance(req_sub, str) or req_sub != expected_sub:
+            record.fail(
+                "request", f"the console approval request principal_sub does not match {login.name}"
+            )
+            return
+        if req.get("op_id") != op.op_id:
+            record.fail("request", "the console approval request op_id does not match the stand-in operation")
+            return
+        if op.connector and req.get("connector_id") != op.connector:
+            record.fail(
+                "request",
+                "the console approval request connector_id does not match the stand-in connector",
+            )
+            return
+        req_target_name = req.get("target_name")
+        req_target_id = req.get("target_id")
+        row_target_id = row.get("target_id")
+        if op.target:
+            if req_target_name is not None:
+                if req_target_name != op.target:
+                    record.fail(
+                        "request",
+                        "the console approval request target_name does not match the stand-in target",
+                    )
+                    return
+            elif row_target_id is not None:
+                if req_target_id != row_target_id:
+                    record.fail(
+                        "request",
+                        "the console approval request target_id does not match the audit row target_id",
+                    )
+                    return
+            elif req_target_id is None:
+                record.fail(
+                    "request",
+                    "the console approval request carries no target binding for a targeted operation",
+                )
+                return
+        elif req_target_name not in (None, "") or req_target_id is not None:
+            record.fail(
+                "request",
+                "the console approval request names a target for a target-less stand-in operation",
+            )
             return
         record.done("request", req)
         record.request = rid

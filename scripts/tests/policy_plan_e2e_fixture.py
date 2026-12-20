@@ -406,6 +406,8 @@ class FakeInstall:
         self.mcp_preview_status = ""
         #: The lookup at the end shows the requests without their id.
         self.lookup_without_id = False
+        #: Optional next_cursor returned on /api/v1/audit/by-work-ref/.
+        self.audit_next_cursor: str | None = None
         #: Fields put over each answer: "preview", "call", "row" (audit) or "approval".
         self.override: dict[str, dict[str, Any]] = {}
         #: (code, body) of every reject; and a reject whose answer breaks off.
@@ -684,10 +686,13 @@ class FakeInstall:
         row_id = str(uuid.uuid4())
         self.rows[row_id] = {
             "id": row_id,
+            "tenant_id": TENANT,
             "op_id": body["op_id"],
             "work_ref": ref,
             "principal_sub": login,
             "target_name": body.get("target_name") or body.get("target"),
+            "status_code": 200 if answer == "run" else 202,
+            "result_status": "ok" if answer == "run" else "pending",
             "policy_decision": answer,
             "policy_rule": "model:wrong" if self.wrong_rule == (row, resolved_column) else rule,
             "caller_kind": self.row_kinds.get(login, resolved_column),
@@ -701,6 +706,11 @@ class FakeInstall:
             request = str(uuid.uuid4())
             self.requests[request] = {
                 "id": request,
+                "tenant_id": TENANT,
+                "principal_sub": login,
+                "connector_id": body.get("connector_id"),
+                "op_id": body["op_id"],
+                "target_name": body.get("target_name") or body.get("target"),
                 "status": "pending",
                 "level": facts["level"],
                 "login": login,
@@ -805,10 +815,13 @@ class FakeInstall:
         row_id = str(uuid.uuid4())
         self.rows[row_id] = {
             "id": row_id,
+            "tenant_id": TENANT,
             "op_id": body["op_id"],
             "work_ref": ref,
             "principal_sub": login,
             "target_name": body.get("target_name") or body.get("target"),
+            "status_code": 200 if answer == "run" else 202,
+            "result_status": "ok" if answer == "run" else "pending",
             "policy_decision": answer,
             "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
             "caller_kind": self.row_kinds.get(login, column),
@@ -824,6 +837,11 @@ class FakeInstall:
             request = str(uuid.uuid4())
             self.requests[request] = {
                 "id": request,
+                "tenant_id": TENANT,
+                "principal_sub": login,
+                "connector_id": body.get("connector_id"),
+                "op_id": body["op_id"],
+                "target_name": body.get("target_name") or body.get("target"),
                 "status": "pending",
                 "level": level,
                 "login": login,
@@ -1076,7 +1094,12 @@ class FakeInstall:
             return (200, row) if row else (404, {})
         if path.startswith("/api/v1/audit/by-work-ref/"):
             wanted = unquote(path.removeprefix("/api/v1/audit/by-work-ref/"))
-            return 200, {"rows": [r for r in self.rows.values() if r["work_ref"] == wanted]}
+            body_out: dict[str, Any] = {
+                "rows": [r for r in self.rows.values() if r["work_ref"] == wanted]
+            }
+            if self.audit_next_cursor is not None:
+                body_out["next_cursor"] = self.audit_next_cursor
+            return 200, body_out
         if path == "/api/v1/service-principals/grants":
             self.grant_reads.append(query)
             if self.end_grants_after and len(self.grant_reads) > self.end_grants_after[0]:

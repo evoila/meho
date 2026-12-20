@@ -215,6 +215,10 @@ DENIED_RELATIONS: Final[Mapping[str, str]] = MappingProxyType(
         "pg_db_role_setting": "exposes per-database and per-role settings that may hold secrets",
         "pg_roles": "exposes per-role settings (rolconfig) that may hold secrets",
         "pg_user": "exposes per-user settings (useconfig) that may hold secrets",
+        "pg_proc": "exposes function-local configuration (proconfig) that may hold secrets",
+        "pg_get_functiondef": (
+            "exposes function definitions and function-local settings that may hold secrets"
+        ),
         # Sampled column values.
         "pg_statistic": "exposes sampled column values",
         "pg_stats": "exposes sampled column values",
@@ -313,9 +317,14 @@ def denied_relation_in(sql: str) -> str | None:
 
 
 def _refuse_show_of_secret_settings(sql: str) -> None:
-    """Refuse ``SHOW ALL`` and ``SHOW <secret setting>``; direct callers to settings op."""
+    """Refuse ``SHOW ALL``, ``SHOW <secret setting>``, and custom dotted ``SHOW`` settings."""
     if first_significant_keyword(sql) != "SHOW":
         return
+    if "." in sql:
+        raise PostgresReadOnlyError(
+            "postgres.query refuses SHOW of custom extension settings: custom settings "
+            "may hold secrets. Use postgres.settings instead."
+        )
     for match in _IDENTIFIER_RE.finditer(sql):
         word = match.group(0).lower()
         if word == "all" or word in SECRET_TEXT_SETTINGS:

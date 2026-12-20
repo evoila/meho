@@ -58,6 +58,8 @@ _EXPECTED_DENIED_RELATIONS: tuple[str, ...] = (
     "pg_db_role_setting",
     "pg_roles",
     "pg_user",
+    "pg_proc",
+    "pg_get_functiondef",
     "pg_statistic",
     "pg_stats",
     "pg_stats_ext",
@@ -156,6 +158,8 @@ def test_new_secret_adjacent_functions_and_prefixes_are_refused(sql: str, name: 
         ("SHOW recovery_end_command", "recovery_end_command"),
         ("SHOW ssl_passphrase_command", "ssl_passphrase_command"),
         ('/* c */ SHOW "primary_conninfo"', "primary_conninfo"),
+        ("SHOW pgrst.jwt_secret", "custom extension settings"),
+        ('SHOW "pgrst"."jwt_secret"', "custom extension settings"),
     ],
 )
 def test_show_all_and_secret_settings_are_refused(sql: str, expected: str) -> None:
@@ -199,6 +203,9 @@ def test_plain_reads_and_safe_show_pass_secret_catalog_guard(sql: str) -> None:
         "SELECT current_setting('primary_conninfo')",
         "SHOW ALL",
         "SHOW primary_conninfo",
+        "SHOW pgrst.jwt_secret",
+        "SELECT proconfig FROM pg_catalog.pg_proc",
+        "SELECT pg_get_functiondef('public.demo()'::regprocedure)",
         "SELECT table_to_xml('orders', true, false, '')",
     ],
 )

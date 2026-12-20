@@ -170,7 +170,10 @@ test("an unfinished connect stops at the time limit with the Claude Desktop mess
       });
     `,
   });
-  const run = startLauncher(bundle, [STUB_URL], { MEHO_MCP_LOGIN_TIMEOUT: "1" });
+  const run = startLauncher(bundle, [STUB_URL], {
+    MEHO_MCP_LOGIN_TIMEOUT: "1",
+    MEHO_MCP_CLIENT_ID: "meho-mcp-stub",
+  });
   const port = Number(await waitFor(() => run.stderr.match(/PORT (\d+)/)?.[1], "stub port"));
   const { code, ms } = await run.exited;
   assert.equal(code, 1);
@@ -199,7 +202,7 @@ test("an expired login answer gets the Claude Desktop message; mcp-remote never 
       setInterval(() => {}, 1000);
     `,
   });
-  const run = startLauncher(bundle, [STUB_URL]);
+  const run = startLauncher(bundle, [STUB_URL], { MEHO_MCP_CLIENT_ID: "meho-mcp-stub" });
   const { code, ms } = await run.exited;
   assert.equal(code, 1);
   assert.ok(ms < 8000, `took ${ms} ms`);
@@ -276,6 +279,9 @@ async function startFakeMeho(mode, tls) {
         res.writeHead(status, { "content-type": "application/json", ...headers });
         res.end(JSON.stringify(obj));
       };
+      if (path === "/api/v1/auth/config") {
+        return json(200, { mcp_clients: {}, mcp_clients_status: "ok" });
+      }
       if (path.startsWith("/.well-known/oauth-protected-resource")) {
         return json(200, {
           resource: `${base}/mcp`,

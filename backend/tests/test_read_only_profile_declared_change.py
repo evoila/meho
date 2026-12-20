@@ -364,7 +364,27 @@ def _mcp(
     path = "/mcp" if profile is None else f"/mcp?profile={profile}"
     with respx.mock(assert_all_called=False) as router:
         _mock_jwks(router, public_jwks(_KEY))
-        response = TestClient(main_app).post(
+        client = TestClient(main_app)
+        headers = {"Authorization": f"Bearer {signed_login}"}
+        init_resp = client.post(
+            path,
+            json={
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "t", "version": "1"},
+                },
+            },
+            headers=headers,
+        )
+        assert init_resp.status_code == 200, init_resp.text
+        session_id = init_resp.headers.get("Mcp-Session-Id")
+        if session_id:
+            headers["Mcp-Session-Id"] = session_id
+        response = client.post(
             path,
             json={
                 "jsonrpc": "2.0",
@@ -372,7 +392,7 @@ def _mcp(
                 "method": "tools/call",
                 "params": {"name": tool, "arguments": _arguments(op_id, target, extra)},
             },
-            headers={"Authorization": f"Bearer {signed_login}"},
+            headers=headers,
         )
     assert response.status_code == 200, response.text
     body: dict[str, Any] = response.json()

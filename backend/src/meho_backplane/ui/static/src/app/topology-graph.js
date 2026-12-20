@@ -739,22 +739,30 @@
             liveCount: 0,
             removedCount: 0,
             stitched: false,
-            drift: "",
+            hasAdded: false,
           });
         }
         const agg = summaryEdges.get(pairKey);
         if (el.data.drift === "removed") agg.removedCount += 1;
         else agg.liveCount += 1;
         if (el.data.stitched) agg.stitched = true;
-        if (el.data.drift && (!agg.drift || el.data.drift === "added")) {
-          agg.drift = el.data.drift;
-        }
+        if (el.data.drift === "added") agg.hasAdded = true;
       });
 
       summaryEdges.forEach(function (agg, pairKey) {
+        // Only mark a collapsed bundle as "removed" when zero live edges remain,
+        // so live impact traversal still follows active connections across targets.
+        let effectiveDrift = "";
+        if (agg.liveCount === 0 && agg.removedCount > 0) {
+          effectiveDrift = "removed";
+        } else if (agg.hasAdded) {
+          effectiveDrift = "added";
+        } else if (agg.removedCount > 0) {
+          effectiveDrift = "modified";
+        }
         const classes = ["summary-edge"];
         if (agg.stitched) classes.push("stitched");
-        if (agg.drift) classes.push("drift-" + agg.drift);
+        if (effectiveDrift) classes.push("drift-" + effectiveDrift);
         const labelParts = [];
         if (agg.liveCount > 0) {
           labelParts.push(agg.liveCount + (agg.liveCount === 1 ? " link" : " links"));
@@ -773,7 +781,8 @@
             target: agg.target,
             kind: agg.stitched ? "stitched" : "links",
             stitched: agg.stitched,
-            drift: agg.drift,
+            drift: effectiveDrift,
+            live_count: agg.liveCount,
             summary_label: labelParts.join(" · "),
           },
           classes: classes.join(" "),

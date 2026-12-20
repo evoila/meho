@@ -1695,14 +1695,14 @@ def test_drift_extreme_iso_timestamps_malformed_updated_legacy_edges_and_polling
                 )
             )
             await session.flush()
-            # Malformed UPDATED rows (non-dict before) must NOT be misclassified as added
+            # Malformed UPDATED rows (non-dict OR explicit null before) must NOT count as added
             session.add(
                 GraphNodeHistory(
                     tenant_id=_TENANT_A,
                     node_id=malformed_live_id,
                     change_kind=GraphHistoryChangeKind.UPDATED.value,
                     valid_from=now - timedelta(hours=1),
-                    snapshot={"before": "not-a-dict", "after": {"id": str(malformed_live_id)}},
+                    snapshot={"before": None, "after": {"id": str(malformed_live_id)}},
                 )
             )
             session.add(
@@ -1711,7 +1711,39 @@ def test_drift_extreme_iso_timestamps_malformed_updated_legacy_edges_and_polling
                     edge_id=malformed_edge_id,
                     change_kind=GraphHistoryChangeKind.UPDATED.value,
                     valid_from=now - timedelta(hours=1),
-                    snapshot={"before": "not-a-dict", "after": {"id": str(malformed_edge_id)}},
+                    snapshot={"before": None, "after": {"id": str(malformed_edge_id)}},
+                )
+            )
+            # Soft-deleted legacy node must NOT appear as a ghost node or bump removed counts
+            legacy_soft_del_id = uuid.uuid4()
+            session.add(
+                GraphNode(
+                    id=legacy_soft_del_id,
+                    tenant_id=_TENANT_A,
+                    kind="vm",
+                    name="vm-legacy-soft-deleted",
+                    source="auto",
+                    source_scope=f"legacy:{legacy_soft_del_id}",
+                    properties={},
+                    discovered_by="vmware",
+                    first_seen=now - timedelta(days=2),
+                    last_seen=None,
+                )
+            )
+            session.add(
+                GraphNodeHistory(
+                    tenant_id=_TENANT_A,
+                    node_id=legacy_soft_del_id,
+                    change_kind=GraphHistoryChangeKind.REMOVED.value,
+                    valid_from=now - timedelta(hours=1),
+                    snapshot={
+                        "before": {
+                            "id": str(legacy_soft_del_id),
+                            "name": "vm-legacy",
+                            "kind": "vm",
+                        },
+                        "after": None,
+                    },
                 )
             )
             # Removed edge pointing to a legacy node must NEVER reappear as a ghost

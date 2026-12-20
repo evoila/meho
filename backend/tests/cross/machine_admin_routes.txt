@@ -1,0 +1,24 @@
+# Admin routes that change data and that machine logins (agent, service,
+# runner) with the tenant_admin role may still call. One "METHOD path" per
+# line, under a "## reason" line that says why.
+#
+# The default for an admin route that changes data is
+# Depends(require_human_admin): a person only. Adding a route here is an
+# opt-out that the pull request review must accept.
+# tests/cross/test_admin_routes_human_only.py checks this list against the app.
+
+## Open to machine logins before the human-only default came in (December 2026). Some refuse them in the endpoint for some requests. Moving one to require_human_admin is its own reviewed change.
+DELETE /api/v1/agents/grants/{grant_id}
+DELETE /api/v1/agents/{name}
+DELETE /api/v1/connectors/{connector_id}/operation-overrides/{op_id:path}
+DELETE /api/v1/scheduler/triggers/{trigger_id}
+PATCH /api/v1/agents/{name}
+PATCH /api/v1/connectors/{connector_id}/classification
+PATCH /api/v1/tenants/flight-recorder-policy
+PATCH /api/v1/tenants/mail-recipient-policy
+PATCH /api/v1/tenants/model-prices
+POST /api/v1/agents
+POST /api/v1/connectors/{connector_id}/enable-reads
+POST /api/v1/policy/classification
+POST /api/v1/policy/classification/preview
+POST /api/v1/scheduler/triggers

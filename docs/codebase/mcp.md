@@ -739,6 +739,17 @@ dispatcher:
   While it runs: `status="pending"` or `"running"`, with
   `extras.started_at` and `duration_ms` counted from the start. When it is
   done: the stored `OperationResult` of the call, with `extras.run_id` added.
+  When the background call waited for approval (`status="awaiting_approval"`),
+  checking `run_id` reads the caller's own approval request on the same
+  ownership, tenant, profile, connector-list, `reveal_secret`, and audit-row
+  path as `approval_request_id` (#7673): while it still waits, `status` is
+  `awaiting_approval` and `extras.run_status` is `awaiting_approval` (never
+  `succeeded`); after a person approves and MEHO runs it, checking `run_id`
+  returns the approved run's redacted result or `result_query` handle with
+  `extras.result_state` and `extras.run_status` (`succeeded`, `failed`, or
+  `uncertain`); if the request was rejected, expired, or withdrawn, checking
+  `run_id` returns `status="denied"` with `extras.run_status="denied"` and
+  the plain-word reason.
   The answer is checked against the wire limit again after the run details
   are added, like a normal call: a result that no longer fits keeps
   `status="ok"` and its `audit_id` and gets `delivery="partial"` or

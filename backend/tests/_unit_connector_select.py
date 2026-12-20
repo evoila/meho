@@ -76,6 +76,8 @@ NOT_CONNECTORS = frozenset({"adapters", "profiles"})
 CONTRACT_TESTS: tuple[str, ...] = (
     # The app starts and imports every connector folder.
     "tests/cross/test_app_starts.py",
+    # Every admin route rejects non-human callers.
+    "tests/cross/test_admin_routes_human_only.py",
     # Connector registry, old and new tables.
     "tests/cross/test_connectors_registry.py",
     "tests/cross/test_connectors_registry_v2.py",

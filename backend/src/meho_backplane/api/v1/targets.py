@@ -172,6 +172,7 @@ from meho_backplane.api.v1._wait_for_approval import (
     dispatch_rest_write,
     runs_at_once,
 )
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.operator import Operator, TenantRole, is_human_principal
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
 from meho_backplane.auth.store_errors import (
@@ -493,7 +494,7 @@ def _canonicalise_and_validate_product(supplied: str) -> str:
     return supplied
 
 
-def _to_full(t: TargetORM) -> Target:
+def _to_full(t: TargetORM, *, hide_secret_ref: bool = False) -> Target:
     high_risk, high_risk_source = high_risk_view(t)
     return Target(
         id=t.id,
@@ -505,7 +506,7 @@ def _to_full(t: TargetORM) -> Target:
         host=t.host,
         port=t.port,
         fqdn=t.fqdn,
-        secret_ref=t.secret_ref,
+        secret_ref=None if hide_secret_ref else t.secret_ref,
         secret_ref_derived=is_derived_secret_ref(
             t.secret_ref, tenant_id=t.tenant_id, target_name=t.name
         ),
@@ -1454,7 +1455,8 @@ async def list_targets(
     fetched = list(result.scalars().all())
     has_more = len(fetched) > limit
     rows = fetched[:limit]
-    summaries = [project_target_to_summary(t) for t in rows]
+    hide_secret_ref = is_agent_caller(operator)
+    summaries = [project_target_to_summary(t, hide_secret_ref=hide_secret_ref) for t in rows]
     next_cursor = rows[-1].name if has_more else None
     return TargetListResponse(items=summaries, next_cursor=next_cursor)
 
@@ -1593,7 +1595,7 @@ async def describe_target(
     when nothing matches.
     """
     t = await resolve_route_target(session, operator.tenant_id, name)
-    return _to_full(t)
+    return _to_full(t, hide_secret_ref=is_agent_caller(operator))
 
 
 class FingerprintFailed(HTTPException):
@@ -1663,7 +1665,9 @@ def _raise_target_secret_error(
     the target, the ref, whether MEHO built the ref from the target name,
     and the fix. It has no Vault text and no Vault address.
     """
-    detail = target_secret_error_detail(exc, tenant_id=operator.tenant_id)
+    detail = target_secret_error_detail(
+        exc, tenant_id=operator.tenant_id, hide_secret_ref=is_agent_caller(operator)
+    )
     _log.warning(
         "target_probe_secret_unreadable",
         target_name=exc.target_name,
@@ -2302,7 +2306,7 @@ async def apply_target_update(
         )
     await mark_after_write(session, t)
     await _drop_kept_logins_on_connection_change(session, t, updates)
-    return _to_full(t)
+    return _to_full(t, hide_secret_ref=is_agent_caller(operator))
 
 
 async def delete_target(

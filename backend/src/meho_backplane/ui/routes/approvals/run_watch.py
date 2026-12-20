@@ -46,6 +46,7 @@ from meho_backplane.operations.approval_outcome_check import (
     outcome_unknown_after,
     run_started_at,
 )
+from meho_backplane.operations.approval_parent_check import is_step
 from meho_backplane.operations.approval_queue import (
     ApprovalNotFoundError,
     ApprovalResultState,
@@ -151,7 +152,7 @@ def live_run(row: ApprovalRequest, run: OperationRun | None) -> dict[str, Any] |
     if state == ApprovalResultState.NOT_STARTED and waits_for_requester(row):
         return _waiting_for_requester(row)
     if state in _FINAL_ROW_STATES:
-        outcome = project_outcome(resume_outcome(row))
+        outcome = project_outcome(resume_outcome(row), step=is_step(row))
         live = _state(console_result_state(state.value, outcome) or state.value, run, polling=False)
         live["outcome"] = outcome
         return live
@@ -199,6 +200,7 @@ def _from_own_run(row: ApprovalRequest, run: OperationRun) -> dict[str, Any] | N
             envelope,
             parked_op_id=row.op_id,
             parked_op_class=request_op_class(row.op_id, row.proposed_effect),
+            step=is_step(row),
         )
         live = _state(projected["result_state"], run, polling=False)
         live["outcome"] = projected["outcome"]

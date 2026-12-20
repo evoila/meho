@@ -36,6 +36,8 @@ from typing import Any, Final
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors import OperationResult, resolve_connector_or_label
 from meho_backplane.connectors.base import Connector
+from meho_backplane.connectors.registry import get_connector_v2
+from meho_backplane.connectors.resolver import resolve_target_version
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations._audit import audit_rejection_safe, with_audit_receipt
 from meho_backplane.operations._handler_resolve import import_handler, is_unbound_method
@@ -107,12 +109,46 @@ def _message(
             f"with product {op_product}, or pick an operation of kind {target_product} "
             f"(search_operations on connector {target_connector_id})."
         )
+    out_of_range = _version_outside_preferred_range(descriptor, target)
+    if out_of_range is not None:
+        version, version_range = out_of_range
+        return (
+            f"{target_label} runs on connector {target_connector_id}. Its preferred_impl_id "
+            f"already names {descriptor.impl_id}, but the target's version {version} is "
+            f"outside that connector's range {version_range}, so {descriptor.impl_id} is "
+            f"not picked. Set the target's version to one inside {version_range}."
+        )
     return (
         f"{target_label} runs on connector {target_connector_id}. {op_id} belongs to "
         f"connector {operation_connector_id} and does not run there. Set the target's "
         f"preferred_impl_id to {descriptor.impl_id}, or pick an operation of connector "
         f"{target_connector_id} (search_operations)."
     )
+
+
+def _version_outside_preferred_range(
+    descriptor: EndpointDescriptor, target: Any
+) -> tuple[str, str] | None:
+    """``(version, range)`` when the target already prefers the op's connector.
+
+    ``preferred_impl_id`` only breaks a tie between connectors whose range
+    holds the target's version, so advice to set it again cannot help when
+    the version is outside that connector's range. ``None`` in every other
+    case, and the usual advice stays.
+    """
+    preferred = getattr(target, "preferred_impl_id", None)
+    impl_id = descriptor.impl_id
+    if not isinstance(preferred, str) or preferred not in (
+        impl_id,
+        f"{impl_id}-{descriptor.version}",
+    ):
+        return None
+    cls = get_connector_v2(descriptor.product, descriptor.version, impl_id)
+    version_range = getattr(cls, "supported_version_range", None)
+    version = resolve_target_version(target)
+    if not version_range or not version:
+        return None
+    return version, version_range
 
 
 def target_connector_mismatch(

@@ -1494,6 +1494,8 @@ async def test_tilde_and_unclosed_fenced_yaml_secrets_refused_before_embed_or_st
         "Notes\n\n    env:\n      - name: DB_PASSWORD\n        value: testpw7\n\nDone.",
         "Notes\n\n> env:\n>   - name: DB_PASSWORD\n>     value: testpw7\n",
         "Notes\n\n- name: DB_PASSWORD\n  value: testpw7\n",
+        "Notes\n\n- value: testpw7\n  name: DB_PASSWORD\n",
+        "Notes\n\n- name: DB_PASSWORD\n  # one\n  # two\n  # three\n  value: testpw7\n",
     ],
 )
 async def test_indented_blockquoted_and_inline_yaml_name_value_secrets_refused(

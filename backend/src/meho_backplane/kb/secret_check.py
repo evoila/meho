@@ -306,36 +306,69 @@ _YAML_VALUE_LINE_RE: Final[re.Pattern[str]] = re.compile(
 )
 
 
+def _iter_paragraph_blocks(text: str) -> list[tuple[int, str]]:
+    """Return ``(1-based start line, dedented paragraph)`` for non-blank paragraphs with ``:``."""
+    import textwrap
+
+    blocks: list[tuple[int, str]] = []
+    lines = text.splitlines()
+    i = 0
+    n = len(lines)
+    while i < n:
+        if not lines[i].strip():
+            i += 1
+            continue
+        start = i + 1
+        buf: list[str] = []
+        while i < n and lines[i].strip():
+            buf.append(lines[i])
+            i += 1
+        chunk = "\n".join(buf)
+        if ":" in chunk and _MAY_HOLD_SECRET_NAME.search(chunk):
+            blocks.append((start, textwrap.dedent(chunk)))
+    return blocks
+
+
 def _find_yaml_name_value_pair_line(block: str) -> int | None:
-    """Linear fallback for multi-line YAML ``name``/``value`` secret pairs inside prose."""
+    """Linear fallback for YAML ``name``/``value`` secret pairs in any order or with comments."""
     lines = block.splitlines()
-    pending_secret_line: int | None = None
-    distance = 0
+    # Group lines into YAML-like mapping items separated by blank lines or list dashes (``- ``).
+    has_secret_name = False
+    secret_val_line: int | None = None
     for lineno, raw in enumerate(lines, start=1):
+        stripped = raw.strip()
+        if not stripped:
+            has_secret_name = False
+            secret_val_line = None
+            continue
+        if stripped.startswith("#"):
+            continue
+        if stripped.startswith("- "):
+            has_secret_name = False
+            secret_val_line = None
         name_m = _YAML_NAME_LINE_RE.match(raw)
         if name_m is not None:
             if is_secret_param_name(name_m.group(1)):
-                pending_secret_line = lineno
-                distance = 0
-            else:
-                pending_secret_line = None
+                has_secret_name = True
+                if secret_val_line is not None:
+                    return secret_val_line
             continue
-        if pending_secret_line is not None:
-            distance += 1
-            val_m = _YAML_VALUE_LINE_RE.match(raw)
-            if val_m is not None:
-                val = val_m.group(1).strip()
-                unquoted = val.strip("\"'`").strip()
-                if (
-                    unquoted
-                    and unquoted.lower() not in {"null", "~", "none", "true", "false"}
-                    and unquoted != _PLACEHOLDER_TOKEN
-                    and not _is_placeholder_value(val)
-                ):
+        val_m = _YAML_VALUE_LINE_RE.match(raw)
+        if val_m is not None:
+            val = val_m.group(1).strip()
+            # Strip trailing inline YAML comment outside quotes.
+            if val and val[0] not in "\"'`" and " #" in val:
+                val = val.split(" #", 1)[0].strip()
+            unquoted = val.strip("\"'`").strip()
+            if (
+                unquoted
+                and unquoted.lower() not in {"null", "~", "none", "true", "false"}
+                and unquoted != _PLACEHOLDER_TOKEN
+                and not _is_placeholder_value(val)
+            ):
+                secret_val_line = lineno
+                if has_secret_name:
                     return lineno
-                pending_secret_line = None
-            elif distance >= 3 or not raw.strip():
-                pending_secret_line = None
     return None
 
 
@@ -423,10 +456,11 @@ def _find_secret_in_structured_text(text: str) -> str | None:
     if yaml_line is not None:
         return f"secret_param_name on line {yaml_line}"
 
-    # 3. Fenced, indented, and blockquoted code blocks inside markdown prose.
+    # 3. Fenced, indented, blockquoted, and paragraph-level YAML blocks inside markdown prose.
     for start_line, block in (
         *_iter_fenced_blocks(placeholder_safe),
         *_iter_indented_and_quoted_blocks(placeholder_safe),
+        *_iter_paragraph_blocks(placeholder_safe),
     ):
         block_line = _scan_yaml_block(block)
         if block_line is not None:

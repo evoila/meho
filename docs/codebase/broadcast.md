@@ -23,10 +23,16 @@ was closed as not planned).
 1. **Writer side.** Only `publish_agent_announcement`
    (`broadcast/publisher.py`), reached through `meho_broadcast_announce`
    / `POST /api/v1/broadcast/announce`, and only for a trusted agent
-   identity (#3736). It stores the row first (**fail-loud**), then writes
-   one `XADD meho:feed:{tenant_id}` entry, `MAXLEN ~ 10_000`
-   (**fail-soft**: a failed write returns `delivery_pending=true` and
-   counts on `broadcast_publish_errors_total`).
+   identity (#3736). Before persisting or publishing, every free-text field
+   (`activity`, `target`, `targets[]`, `scope`, `work_ref`) runs the shared
+   secret-shape check (`broadcast/agent_events.py::check_announcement_for_secrets`
+   via `redaction/free_text_secret_check.py`); matching secrets are refused
+   (HTTP 422 / JSON-RPC `-32602`, `code="secret_detected"`) with zero secret
+   echo and one synchronous `policy_decision` audit row
+   (`policy_rule="secret_check:broadcast"`). Clean announcements store the
+   row first (**fail-loud**), then write one `XADD meho:feed:{tenant_id}`
+   entry, `MAXLEN ~ 10_000` (**fail-soft**: a failed write returns
+   `delivery_pending=true` and counts on `broadcast_publish_errors_total`).
 
 2. **Fanout side.** There is no fanout worker. Readers scan the archive
    and use `XREAD BLOCK` on the stream only as a wake-up; when Valkey

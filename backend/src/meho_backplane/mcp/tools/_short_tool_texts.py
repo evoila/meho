@@ -327,7 +327,8 @@ BROADCAST_ANNOUNCE_SHORT: Final = ShortText(
         "`completion` need that `claim_id` and an `idempotency_key`. A claim "
         "locks nothing. Do not send owner, actor or run_id.\n"
         "If `delivery_pending` is true, retry with the same `idempotency_key`. "
-        "At most 10 posts per minute: post real changes, not a loop."
+        "At most 10 posts per minute: post real changes, not a loop. "
+        "Announcements with secrets are refused."
     ),
     inputs={
         "activity": "What you plan, do or finished.",

@@ -279,6 +279,11 @@ async def test_approved_run_of_a_stored_credential_mint_keeps_no_copy(
     tenant_id = await _tenant_with_recorder_on()
     await ingest(stub_embedding_service, {GET_CLIENTS: stored} if stored else {}, approval=True)
     parked = await call(operator(tenant_id=tenant_id), GET_CLIENTS, {})
+    if stored == "credential_mint":
+        assert parked.status == "denied", (parked.status, parked.error)
+        assert parked.extras.get("reason_code") == "ingested_credential_mint_refused"
+        assert Clients.calls == []
+        return
     assert parked.status == "awaiting_approval", (parked.status, parked.error)
     async with get_sessionmaker()() as session:
         (request,) = (await session.execute(select(ApprovalRequest))).scalars().all()

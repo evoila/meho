@@ -14,7 +14,9 @@ child call (:func:`~meho_backplane.operations.run_step_rules.run_step_wait_reaso
   target, the step waits for its own approval, and its stored reason names
   the rule ``not_on_the_recorded_target``;
 * a run approved with no target covers a step with no target only;
-* when the run re-enters a recorded parent, the parent's recorded target counts too.
+* when the run re-enters a recorded parent, a step still goes ahead only on
+  the target the person approved on the request, not a different parent target
+  or a broken target record.
 
 All names and values are made up.
 """
@@ -185,7 +187,7 @@ async def test_a_run_with_no_target_covers_only_a_step_with_no_target() -> None:
     await _assert_waits(await _step_on(run, await _target("demo-a")))
 
 
-async def test_the_recorded_target_of_a_re_entered_parent_counts_too() -> None:
+async def test_a_re_entered_parent_target_does_not_cover_steps_on_another_target() -> None:
     step_target = await _target("demo-a")
     parent_target = await _target("demo-p")
     run = await _approved_run_on(step_target)
@@ -199,8 +201,31 @@ async def test_the_recorded_target_of_a_re_entered_parent_counts_too() -> None:
         },
     }
 
-    assert await _step_on(run, parent_target, parent) is None
-    await _assert_waits(await _step_on(run, await _target("demo-b"), parent))
+    assert await _step_on(run, step_target, parent) is None
+    await _assert_waits(await _step_on(run, parent_target, parent))
+    other_result = await _step_on(run, await _target("demo-b"), parent)
+    assert other_result is not None
+    assert other_result.status == "awaiting_approval"
+
+
+async def test_broken_request_target_stops_step_even_when_parent_is_recorded() -> None:
+    parent_target = await _target("demo-p")
+    run = await _approved_run_on(await _target("demo-a"))
+    # Remove target_hash while keeping target_id so recorded_target parses as BROKEN.
+    broken_effect = dict(run.proposed_effect or {})
+    broken_effect.pop("target_hash", None)
+    run.proposed_effect = broken_effect
+    parent = {
+        "op_id": _RUN,
+        "params": _PARAMS,
+        "target": {
+            "id": str(parent_target.id),
+            "fqdn": None,
+            "hash": target_hash_of(parent_target),
+        },
+    }
+
+    await _assert_waits(await _step_on(run, parent_target, parent))
 
 
 @pytest.mark.parametrize(("other", "why"), [(False, None), (True, _RULE)])

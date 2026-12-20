@@ -456,7 +456,7 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
       the run); a later call like it does not go ahead, also as a step the
       card lists;
     * any other call is a step the card lists, on the recorded target of
-      the request, or of the parent the run re-enters (:func:`_on_record`);
+      the request (:func:`_on_record`);
     * the level did not rise above the card, or the rule for a rise covers
       it (:func:`_rise_covered`);
     * the person who approved: the recorded role is there, and the one
@@ -480,7 +480,7 @@ async def may_go_ahead(call: CallUnderApproval) -> Stop | None:
         return Stop(APPROVED_CALL_USED, "the approval of this call was used in this run")
     if not exact and not listed:
         return Stop(NOT_ON_THE_APPROVAL_CARD, "the call is not on the approval card")
-    if not exact and not _on_a_recorded_target(run, call.target):
+    if not exact and not _on_record(run.target, call.target):
         why = "the step is not on the target the person approved"
         return Stop(NOT_ON_THE_RECORDED_TARGET, why)
     return await _rise_stop(run, call, exact=exact) or await _approver_stop(run, call, exact=exact)
@@ -532,13 +532,6 @@ def _on_record(record: TargetShape, target: Any) -> bool:
             target_changed_since_record(target, record)
         )
     return False
-
-
-def _on_a_recorded_target(run: ApprovedRun, target: Any) -> bool:
-    """True when a step's *target* is the recorded target of the request, or of its parent."""
-    if _on_record(run.target, target):
-        return True
-    return run.parent is not None and _on_record(run.parent[2], target)
 
 
 def _claim(run: ApprovedRun) -> bool:

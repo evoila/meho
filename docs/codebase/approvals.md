@@ -1301,9 +1301,8 @@ when, in addition:
   no other step of the run;
 - it is on the recorded target of the request: the same target id, with
   the same connection settings and host as at the approval (or no target,
-  when the request had none). When the run re-enters a recorded parent,
-  the parent's recorded target counts too. A step on any other target,
-  also one found by a name in the params, waits for its own approval
+  when the request had none). A step on any other target, also one found
+  by a name in the params, waits for its own approval
   (`not_on_the_recorded_target`);
 - its level is not above the card's level, or the rule for a level that
   rose covers it (`_rise_covered` in `operations/approved_run_rights.py`,

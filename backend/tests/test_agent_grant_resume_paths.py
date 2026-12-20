@@ -421,6 +421,13 @@ async def test_approved_step_is_checked_for_the_agent_before_it_clears(
     assert denied.payload["error"]["reason_code"] == AGENT_GRANT_DENIED
 
 
+async def _failing_multi_step(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    del operator, target, params
+    raise RuntimeError("upstream timed out during first run")
+
+
 async def test_rerun_checks_the_steps_before_it_takes_the_run(
     stub_embedding_service: AsyncMock,
 ) -> None:
@@ -431,13 +438,13 @@ async def test_rerun_checks_the_steps_before_it_takes_the_run(
         rerun_failed_request,
     )
 
-    await _register(stub_embedding_service)
+    await _register(stub_embedding_service, handler=_failing_multi_step)
     await _grant(_OP, "needs-approval")
     await _grant(_WRITE_STEP, "auto-execute")
     request_id = await _park(_operator())
-    await _deny_the_write_step()
     first = await _resume(request_id, _reviewer())
-    assert first.status == "denied", first
+    assert first.status == "error", first
+    await _deny_the_write_step()
 
     with pytest.raises(RerunRightsRefusedError) as refused:
         await rerun_failed_request(operator=_operator(), request_id=request_id)

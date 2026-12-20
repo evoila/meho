@@ -185,14 +185,15 @@ adds three checks:
    connection-text or command-text settings (`primary_conninfo`,
    `archive_command`, `restore_command`, `archive_cleanup_command`,
    `recovery_end_command`, `ssl_passphrase_command`). In the curated
-   `postgres.settings` op, `setting`, `boot_val`, and `reset_val` for
-   `ssl_passphrase_command` are always replaced with
-   `[REDACTED:postgres_setting:ssl_passphrase_command]` whenever non-empty; for
-   `primary_conninfo` and the other command-text settings they are replaced with
-   `[REDACTED:postgres_setting:<name>]` whenever the value carries a secret
-   keyword, URI with colon, shell token, detected secret shape, strict quoting/
-   escape character (`@`, `%`, `\`, `'`, `"`), or non-string value; clean values
-   and other settings pass through unchanged.
+   `postgres.settings` op, `setting`, `boot_val`, and `reset_val` for every
+   server command setting (`archive_command`, `restore_command`,
+   `archive_cleanup_command`, `recovery_end_command`, `ssl_passphrase_command`)
+   are always replaced with `[REDACTED:postgres_setting:<name>]` whenever
+   non-empty; for `primary_conninfo` they are replaced whenever the value
+   carries a secret keyword, URI with colon, detected secret shape, strict
+   quoting/escape character (`@`, `%`, `\`, `'`, `"`), or non-string value;
+   clean `primary_conninfo` values, empty strings, and other settings pass
+   through unchanged.
 3. **No superuser role** — `assert_not_superuser` runs on the open connection
    before the statement. It reads `pg_roles.rolsuper` for `current_user` and
    lets the query run only on a clear `false`; a `true`, a missing row or an

@@ -27,11 +27,10 @@ from typing import Any
 import asyncpg
 
 from meho_backplane.connectors.postgres.query_guard import (
+    COMMAND_TEXT_SETTINGS,
     CONNECTION_TEXT_SECRET_KEYWORDS,
-    CONNECTION_TEXT_SETTINGS,
     SECRET_TEXT_SETTINGS,
 )
-from meho_backplane.redaction.command_line import hide_shell_script
 from meho_backplane.redaction.secret_shapes import secret_shape
 
 __all__ = [
@@ -49,7 +48,6 @@ __all__ = [
 ]
 
 _SETTING_VALUE_COLUMNS: tuple[str, ...] = ("setting", "boot_val", "reset_val")
-_ALWAYS_HIDE_SETTINGS: frozenset[str] = frozenset({"ssl_passphrase_command"})
 _PG_URI_PREFIXES: tuple[str, ...] = ("postgresql://", "postgres://")
 _STRICT_SETTING_CHARS: tuple[str, ...] = ("@", "%", "\\", "'", '"')
 
@@ -75,36 +73,29 @@ def _connection_text_needs_mark(value: str) -> bool:
     return secret_shape(value) is not None
 
 
-def _command_text_needs_mark(value: str) -> bool:
-    """True when a command setting value may hold a secret (strict fail-closed rule)."""
-    if not value:
-        return False
-    if _connection_text_needs_mark(value):
-        return True
-    return hide_shell_script(value) != value
-
-
 def _hide_secret_setting_row(row: dict[str, Any]) -> dict[str, Any]:
-    """Replace connection/command setting values whole with one fixed mark when needed."""
+    """Replace connection/command setting values whole with one fixed mark when needed.
+
+    Every non-empty value of a server command setting (``COMMAND_TEXT_SETTINGS``)
+    is hidden unconditionally because shell commands can pass secrets through
+    stdin pipes, environment variables, or command arguments. Connection-string
+    settings hide values matching secret keywords, URIs, strict characters, or
+    secret shapes.
+    """
     raw_name = row.get("name")
     if not isinstance(raw_name, str):
         return row
     name = raw_name.lower()
     if name not in SECRET_TEXT_SETTINGS:
         return row
-    always_hide = name in _ALWAYS_HIDE_SETTINGS
-    checker = (
-        _connection_text_needs_mark
-        if name in CONNECTION_TEXT_SETTINGS
-        else _command_text_needs_mark
-    )
+    always_hide = name in COMMAND_TEXT_SETTINGS
     mark = connection_text_mark(name)
     updated = dict(row)
     for col in _SETTING_VALUE_COLUMNS:
         val = updated.get(col)
         if val is None or val == "":
             continue
-        if always_hide or not isinstance(val, str) or checker(val):
+        if always_hide or not isinstance(val, str) or _connection_text_needs_mark(val):
             updated[col] = mark
     return updated
 

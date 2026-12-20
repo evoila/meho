@@ -134,6 +134,14 @@ def _key(line: str) -> str | None:
             name = inner.split(maxsplit=1)[0].rstrip(quote) if inner.split() else ""
             if name in _ONE_VALUE:
                 return name
+    parts = line.split(maxsplit=1)
+    if len(parts) == 2 and parts[0].lower() == "push":
+        rest = parts[1].lstrip()
+        # Unquoted OpenVPN push directive with backslash-escaped space, e.g.
+        # ``push route-gateway\ 192.0.2.1`` or ``push topology\ subnet``.
+        name = re.split(r"(?:\\?\s)+", rest, maxsplit=1)[0]
+        if name in _ONE_VALUE:
+            return name
     return None
 
 

@@ -204,6 +204,17 @@ def test_existing_entry_with_the_same_values_is_unchanged() -> None:
             {"custom_options": ['push "topology subnet"']},
             "option_conflict",
         ),
+        # Unquoted OpenVPN escaped-space push syntax must also conflict.
+        (
+            _csc_x("guest-1", "198.51.100.5/24", custom=r"push route-gateway\ 198.51.100.254"),
+            {"custom_options": ['push "route-gateway 198.51.100.1"']},
+            "option_conflict",
+        ),
+        (
+            _csc_x("guest-1", "198.51.100.5/24", custom=r"push topology\ net30"),
+            {"custom_options": ['push "topology subnet"']},
+            "option_conflict",
+        ),
     ],
 )
 def test_a_different_value_already_there_is_refused(

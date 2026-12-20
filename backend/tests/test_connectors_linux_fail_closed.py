@@ -187,9 +187,43 @@ async def test_logs_read_unreadable_file_names_permission_denied() -> None:
         with pytest.raises(LinuxInspectError) as raised:
             await read_log_file(connector, target, "/var/log/locked/app.log", 50, None)
     msg = str(raised.value)
-    assert "could not be opened" in msg
+    assert "could not be read" in msg
     assert "permission_denied" in msg
     assert "does not exist" not in msg
+
+
+@pytest.mark.asyncio
+async def test_logs_read_pipeline_failure_raises_read_failed_without_partial_logs() -> None:
+    connector = LinuxSshConnector()
+    target = _FakeTarget()
+    with patch.object(connector, "_run_command", new_callable=AsyncMock) as mock_cmd:
+        mock_cmd.return_value = _proc(
+            stdout=_opened_stdout("/var/log/app.log", "MEHO_LOG_LINES 0 0\npartial-line\n", 1024),
+            stderr="tail: error reading 'standard input': Input/output error\n",
+            exit_status=21,
+        )
+        with pytest.raises(LinuxInspectError) as raised:
+            await read_log_file(connector, target, "/var/log/app.log", 50, None)
+    msg = str(raised.value)
+    assert "could not be read" in msg
+    assert "read_failed" in msg
+    assert "partial-line" not in msg
+
+
+@pytest.mark.parametrize("shell", ["bash", "sh"])
+def test_log_file_pipeline_propagates_upstream_stage_failure(shell: str) -> None:
+    """Upstream failure in tail | tail | awk must fail the compound reader (exit 21)."""
+    cmd = build_log_file_command("/var/log/app.log", 5)
+    assert "[ \"$s\" = '0:0:0:' ]" in cmd
+    # Exercise the exact pipeline status-check structure with a failing first stage.
+    probe = (
+        "{ exec 4>&1; s=$({ { printf 'partial\\n'; exit 1; printf '%s:' $? >&5; } "
+        "| { cat; printf '%s:' $? >&5; } "
+        "| { cat >&4; printf '%s:' $? >&5; }; } 5>&1); exec 4>&-; "
+        "[ \"$s\" = '0:0:0:' ]; } || exit 21"
+    )
+    done = subprocess.run([shell, "-c", probe], capture_output=True, text=True, check=False)
+    assert done.returncode == 21
 
 
 def test_log_tail_and_logs_read_commands_open_before_checking_missing() -> None:
@@ -279,10 +313,15 @@ async def test_script_run_missing_exit_status_raises_own_message_error(use_sudo:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "exit_signal",
-    [("KILL", False, f"killed {_FAKE_SECRET}", ""), "TERM"],
+    ("exit_status", "exit_signal"),
+    [
+        (-1, ("KILL", False, f"killed {_FAKE_SECRET}", "")),
+        (-1, "TERM"),
+        (None, ("KILL", False, f"killed {_FAKE_SECRET}", "")),
+    ],
 )
 async def test_script_run_killed_by_signal_raises_without_leaking_text(
+    exit_status: Any,
     exit_signal: Any,
 ) -> None:
     connector = LinuxSshConnector()
@@ -290,7 +329,7 @@ async def test_script_run_killed_by_signal_raises_without_leaking_text(
     killed_proc = _proc(
         stdout=f"out {_FAKE_SECRET}\n",
         stderr=f"err {_FAKE_SECRET}\n",
-        exit_status=None,
+        exit_status=exit_status,
         exit_signal=exit_signal,
     )
     with (
@@ -304,8 +343,10 @@ async def test_script_run_killed_by_signal_raises_without_leaking_text(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("bad_exit_status", [True, False, "0"])
-async def test_script_run_non_int_exit_status_fails_closed(bad_exit_status: Any) -> None:
+@pytest.mark.parametrize("bad_exit_status", [-1, True, False, "0"])
+async def test_script_run_non_int_or_negative_exit_status_fails_closed(
+    bad_exit_status: Any,
+) -> None:
     connector = LinuxSshConnector()
     target = _FakeTarget()
     weird_proc = _proc(stdout="ok\n", exit_status=bad_exit_status)
@@ -380,5 +421,7 @@ async def test_ssh_connect_pinned_sets_keepalive_for_long_running_commands() -> 
     with patch("asyncssh.connect", side_effect=_fake_connect):
         await _dial(target, auth)
 
+    assert captured["keepalive_interval"] == 30.0
+    assert captured["keepalive_count_max"] == 4
     assert captured["keepalive_interval"] == _KEEPALIVE_INTERVAL_S
     assert captured["keepalive_count_max"] == _KEEPALIVE_COUNT_MAX

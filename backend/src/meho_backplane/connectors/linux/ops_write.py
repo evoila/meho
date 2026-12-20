@@ -1484,12 +1484,16 @@ async def linux_script_run(
         )
 
     exit_code = getattr(proc, "exit_status", None)
-    if not isinstance(exit_code, int) or isinstance(exit_code, bool):
-        exit_signal = getattr(proc, "exit_signal", None)
-        ended_by_signal = bool(exit_signal) and (
-            isinstance(exit_signal, str)
-            or (isinstance(exit_signal, tuple) and bool(exit_signal[0]))
-        )
+    exit_signal = getattr(proc, "exit_signal", None)
+    ended_by_signal = bool(exit_signal) and (
+        isinstance(exit_signal, str) or (isinstance(exit_signal, tuple) and bool(exit_signal[0]))
+    )
+    if (
+        ended_by_signal
+        or not isinstance(exit_code, int)
+        or isinstance(exit_code, bool)
+        or exit_code < 0
+    ):
         raise LinuxWriteOwnMessageError(
             _SCRIPT_ENDED_BY_SIGNAL_SENTENCE if ended_by_signal else _SCRIPT_NO_EXIT_CODE_SENTENCE,
             remediation=_SCRIPT_INTERRUPTED_REMEDIATION,

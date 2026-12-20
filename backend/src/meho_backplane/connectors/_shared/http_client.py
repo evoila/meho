@@ -29,7 +29,8 @@ from meho_backplane.connectors._shared.login_mark import (
 
 __all__ = ["build_http_client"]
 
-#: httpx errors raised before any bytes of the request reach the peer.
+#: httpx errors raised before any bytes of the request reach the peer
+#: (unless an httpcore trace event already confirmed headers were sent).
 _PRE_SEND_TRANSPORT_ERRORS = (
     httpx.ConnectError,
     httpx.ConnectTimeout,
@@ -40,6 +41,20 @@ _PRE_SEND_TRANSPORT_ERRORS = (
     httpx.LocalProtocolError,
 )
 
+#: httpcore trace events confirming request headers were written to the wire.
+_POST_SEND_TRACE_EVENTS = frozenset(
+    {
+        "http11.send_request_headers.complete",
+        "http11.send_request_body.started",
+        "http11.send_request_body.complete",
+        "http11.receive_response_headers.started",
+        "http2.send_request_headers.complete",
+        "http2.send_request_body.started",
+        "http2.send_request_body.complete",
+        "http2.receive_response_headers.started",
+    }
+)
+
 
 class _TrackedHttpClient(httpx.AsyncClient):
     """``httpx.AsyncClient`` that marks non-login operation requests as sent.
@@ -48,7 +63,10 @@ class _TrackedHttpClient(httpx.AsyncClient):
     builds any follow-up redirect request) ensures that post-send transport
     errors and unreadable redirect ``Location`` headers still record that the
     server received the request, while pre-send errors (connect / pool / URL)
-    and login requests do not.
+    and login requests do not. An httpcore ``trace`` hook additionally catches
+    post-send ``LocalProtocolError`` (e.g. malformed HTTP/2 response frames
+    arriving after headers were sent) while keeping pre-send header errors
+    unmarked.
     """
 
     def _is_login_for_send_tracking(self, request: httpx.Request) -> bool:
@@ -62,16 +80,32 @@ class _TrackedHttpClient(httpx.AsyncClient):
         is_login_req = self._is_login_for_send_tracking(request)
         if is_login_req:
             mark_as_login(request)
+            return await super()._send_single_request(request)
+
+        extensions = request.extensions
+        had_trace = "trace" in extensions
+        orig_trace = extensions.get("trace")
+
+        async def _send_trace(event_name: str, info: dict[str, Any]) -> None:
+            if event_name in _POST_SEND_TRACE_EVENTS:
+                mark_operation_sent()
+            if orig_trace is not None:
+                await orig_trace(event_name, info)
+
+        extensions["trace"] = _send_trace
         try:
             response = await super()._send_single_request(request)
         except (*_PRE_SEND_TRANSPORT_ERRORS, PrincipalBlockedStepError):
             raise
         except Exception:
-            if not is_login_req:
-                mark_operation_sent()
-            raise
-        if not is_login_req:
             mark_operation_sent()
+            raise
+        finally:
+            if had_trace:
+                extensions["trace"] = orig_trace
+            else:
+                extensions.pop("trace", None)
+        mark_operation_sent()
         return response
 
 

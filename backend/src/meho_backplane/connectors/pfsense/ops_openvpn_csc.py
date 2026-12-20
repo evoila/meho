@@ -86,7 +86,7 @@ from meho_backplane.connectors.pfsense.openvpn_config import (
     used_addresses,
 )
 from meho_backplane.connectors.pfsense.openvpn_csc_extras import (
-    option_lines,
+    ordered_option_lines,
     php_trim_sha256,
     plan_extras,
     validate_custom_options,
@@ -728,9 +728,9 @@ def _verify_sync(before: str, after: str, plan: list[dict[str, Any]]) -> None:
         ]
         prev = before_entries.get((row["name"], (row["server_vpnid"],)))
         wanted_routes = {_canonical_route(r) for r in row["routes"]}
-        wanted_options = (option_lines(prev.custom_options) if prev is not None else set()) | set(
-            row["custom_options_added"]
-        )
+        wanted_options = (
+            ordered_option_lines(prev.custom_options) if prev is not None else []
+        ) + list(row["custom_options_added"])
         wanted_dns = (
             row["_set"]["dns"].split(",")
             if row["_set"]["dns"]
@@ -742,7 +742,7 @@ def _verify_sync(before: str, after: str, plan: list[dict[str, Any]]) -> None:
             or not wanted_routes <= {_canonical_route(r) for r in hits[0].routes}
             or hits[0].dns_servers != wanted_dns
             or hits[0].push_reset != row["push_reset"]
-            or option_lines(hits[0].custom_options) != wanted_options
+            or ordered_option_lines(hits[0].custom_options) != wanted_options
         ):
             raise RuntimeError(
                 f"openvpn.csc.sync verification failed for {row['name']!r} on server "

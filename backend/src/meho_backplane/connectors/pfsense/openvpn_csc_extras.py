@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 __all__ = [
     "option_lines",
+    "ordered_option_lines",
     "php_trim_sha256",
     "plan_extras",
     "validate_custom_options",
@@ -140,9 +141,14 @@ def _current_lines(raw: str) -> list[str]:
     return [part.strip() for part in re.split(r"[;\n]", raw) if part.strip()]
 
 
+def ordered_option_lines(raw: str) -> list[str]:
+    """Return the normalized lines of an override's option text, preserving order."""
+    return [_canonical_option(line) or line for line in _current_lines(raw)]
+
+
 def option_lines(raw: str) -> set[str]:
     """Return the lines of an override's option text, allowed lines in their plain form."""
-    return {_canonical_option(line) or line for line in _current_lines(raw)}
+    return set(ordered_option_lines(raw))
 
 
 def php_trim_sha256(raw: str) -> str:

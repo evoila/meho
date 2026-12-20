@@ -544,3 +544,26 @@ async def test_sync_fails_when_read_back_has_unexpected_conflicting_option() -> 
                 )
             ],
         )
+
+
+async def test_sync_fails_when_read_back_reorders_custom_options() -> None:
+    users = _users("guest-1")
+    before = _config(
+        users=users,
+        csc=_csc_x("guest-1", "198.51.100.9/24", custom="push-reset"),
+    )
+    after = _after_config(
+        _csc_x("guest-1", "198.51.100.9/24", custom='push "register-dns";push-reset'),
+        users=users,
+    )
+    fake = _Fake([before, after])
+    with pytest.raises(RuntimeError, match="verification failed"):
+        await _sync(
+            fake,
+            [
+                _entry(
+                    tunnel_address="198.51.100.9",
+                    custom_options=['push "register-dns"'],
+                )
+            ],
+        )

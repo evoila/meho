@@ -48,8 +48,16 @@ from fastapi.responses import RedirectResponse
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.main import app
+from meho_backplane.operations import embed
 from meho_backplane.ui.auth.session_cookie import SESSION_COOKIE_NAME
 from meho_backplane.ui.auth.session_store import create_session
+
+# Skip computing embeddings for the built-in operations at start-up. Without
+# it, start-up loads the embedding model from /opt/meho/model-cache (where
+# the container image keeps it) and fails. Operation search ranks
+# meaninglessly with it on, which does not matter for console work. The
+# start-up warning `embedding_preload_failed` is expected.
+embed.STUB_DEFAULT_EMBEDDING = True
 
 DEV_OPERATOR_SUB = "dev-operator"
 DEV_DISPLAY_NAME = "Dev Operator"

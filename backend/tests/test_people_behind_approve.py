@@ -458,6 +458,7 @@ async def test_a_runbook_step_counts_who_started_and_handed_over_the_run() -> No
             approve_right(_login(person), await _load(request_id), policy=ApprovePolicy()).reason
             is ApproveRightReason.OWN_CHANGE
         )
+    assert await _surfaces_agree(request_id, _login(_OTHER))
 
 
 async def test_a_service_login_counts_the_giver_of_its_standing_grant() -> None:

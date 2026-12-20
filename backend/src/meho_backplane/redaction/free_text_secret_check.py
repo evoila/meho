@@ -139,9 +139,22 @@ def _is_placeholder_match(name: str, found: str) -> bool:
     return _matches_placeholder_value(found.rstrip(" \t"))
 
 
+class _DuplicateJsonKeyError(ValueError):
+    """Raised when an embedded JSON object repeats a key (hides earlier values)."""
+
+
+def _reject_duplicate_json_keys(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+    out: dict[str, Any] = {}
+    for k, v in pairs:
+        if k in out:
+            raise _DuplicateJsonKeyError("duplicate key")
+        out[k] = v
+    return out
+
+
 def _find_secret_in_embedded_json(text: str) -> str | None:
     """Scan JSON objects/arrays embedded in free text using structured metadata rules."""
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(object_pairs_hook=_reject_duplicate_json_keys)
     idx = 0
     length = len(text)
     # Bound cumulative characters scanned on failed parses so pathological inputs
@@ -188,6 +201,9 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
                 return f"json_scan_limit on line {line}"
             idx = pos + 1
             continue
+        except _DuplicateJsonKeyError:
+            line = text.count("\n", 0, pos) + 1
+            return f"duplicate_json_key on line {line}"
         except RecursionError:
             line = text.count("\n", 0, pos) + 1
             return f"json_scan_limit on line {line}"
@@ -236,20 +252,32 @@ def _find_secret_in_text(text: str, *, scan_json: bool = True) -> str | None:
             continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
-    for match in _LABELLED_SECRET_RE.finditer(text):
-        key_name = match.group(1)
+    scan_pos = 0
+    while (label_match := _LABELLED_SECRET_RE.search(text, scan_pos)) is not None:
+        key_name = label_match.group(1)
         if not is_secret_param_name(key_name):
+            scan_pos = label_match.end(1) + 1
             continue
         quoted_val = next(
-            (g for g in (match.group(2), match.group(3), match.group(4)) if g is not None),
+            (
+                g
+                for g in (
+                    label_match.group(2),
+                    label_match.group(3),
+                    label_match.group(4),
+                )
+                if g is not None
+            ),
             None,
         )
-        raw_val = quoted_val if quoted_val is not None else match.group(5)
+        raw_val = quoted_val if quoted_val is not None else label_match.group(5)
         if raw_val is None or not raw_val.strip() or _is_placeholder_value(raw_val):
+            scan_pos = label_match.end()
             continue
         if quoted_val is None and raw_val.strip().lower() in _NON_SECRET_UNQUOTED_LITERALS:
+            scan_pos = label_match.end()
             continue
-        line = text.count("\n", 0, match.start()) + 1
+        line = text.count("\n", 0, label_match.start()) + 1
         return f"secret_param_name on line {line}"
     if scan_json and ("{" in text or "[" in text):
         return _find_secret_in_embedded_json(text)

@@ -1203,3 +1203,48 @@ async def test_persist_finding_returns_scrubbed_finding_for_email_notification(
     rendered_mail = _finding_body(notice)
     assert canary not in rendered_mail
     assert "[REDACTED:secret_detected]" in rendered_mail
+
+
+@pytest.mark.parametrize(
+    "sample",
+    [
+        "Note: password=abc12",
+        "Result: pin=1234",
+        '{"key":"password","value":"canary12345678","value":null}',
+    ],
+)
+async def test_overlapping_labels_and_duplicate_json_keys_refused_across_surfaces(
+    mem_bcast_db: None,
+    sample: str,
+) -> None:
+    """Prefixed labels and duplicate JSON object keys cannot hide secrets across surfaces."""
+    from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+    from meho_backplane.redaction.free_text_secret_check import FreeTextSecretDetectedError
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="overlap-op", role=TenantRole.OPERATOR)
+    svc = MemoryService()
+
+    with pytest.raises(FreeTextSecretDetectedError) as e_body:
+        await svc.remember(op, MemoryScope.USER, sample, slug="ov-body")
+    assert "abc12" not in str(e_body.value)
+    assert "canary12345678" not in str(e_body.value)
+
+    with pytest.raises(FreeTextSecretDetectedError) as e_meta:
+        await svc.remember(
+            op, MemoryScope.USER, "Clean body.", slug="ov-meta", metadata={"note": sample}
+        )
+    assert "abc12" not in str(e_meta.value)
+    assert "canary12345678" not in str(e_meta.value)
+
+    with pytest.raises(FreeTextSecretDetectedError) as e_bcast:
+        check_announcement_for_secrets(
+            activity=sample,
+            target=None,
+            targets=[],
+            scope=None,
+            work_ref=None,
+        )
+    assert "abc12" not in str(e_bcast.value)
+    assert "canary12345678" not in str(e_bcast.value)

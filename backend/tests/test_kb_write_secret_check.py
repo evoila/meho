@@ -1772,15 +1772,17 @@ def test_r30_markdown_fallback_and_yaml_scalar_checks_stay_linear() -> None:
         "markdown fallback on 4000 repeated numeric name/value lines",
     )
 
-    large_yaml = "password_max_age_days: 90\n" + "".join(
-        f"k{i}: plain-note-value-{i}\n" for i in range(2_000)
+    large_yaml = (
+        "  \npassword_max_age_days: 90\n"
+        + "".join(f"k{i}: plain-note-value-{i}\n" for i in range(4_000))
+        + "\n  "
     )
     started = time.monotonic()
     assert find_secret(large_yaml) is None
     check_time_limit(
         (time.monotonic() - started) * 1000.0,
-        1500.0,
-        "yaml AST scalar scan on 2000 plain scalars",
+        2000.0,
+        "yaml AST scalar scan on 4000 plain scalars with boundary whitespace",
     )
 
 

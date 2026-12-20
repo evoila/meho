@@ -865,6 +865,7 @@ def _find_secret_in_yaml_node(
     node: Any,
     *,
     source_block: str,
+    source_block_stripped: str,
     in_snmp: bool,
     ast_depth: int,
     text_depth: int,
@@ -939,6 +940,7 @@ def _find_secret_in_yaml_node(
                 hit = _find_secret_in_yaml_node(
                     val_node,
                     source_block=source_block,
+                    source_block_stripped=source_block_stripped,
                     in_snmp=child_snmp,
                     ast_depth=ast_depth + 1,
                     text_depth=text_depth,
@@ -953,6 +955,7 @@ def _find_secret_in_yaml_node(
             hit = _find_secret_in_yaml_node(
                 extra,
                 source_block=source_block,
+                source_block_stripped=source_block_stripped,
                 in_snmp=in_snmp,
                 ast_depth=ast_depth + 1,
                 text_depth=text_depth,
@@ -970,6 +973,7 @@ def _find_secret_in_yaml_node(
             hit = _find_secret_in_yaml_node(
                 item,
                 source_block=source_block,
+                source_block_stripped=source_block_stripped,
                 in_snmp=in_snmp,
                 ast_depth=ast_depth + 1,
                 text_depth=text_depth,
@@ -986,7 +990,10 @@ def _find_secret_in_yaml_node(
         isinstance(node, yaml.ScalarNode)
         and node.tag == "tag:yaml.org,2002:str"
         and isinstance(node.value, str)
-        and node.value.strip() != source_block.strip()
+        and (
+            len(node.value) < len(source_block_stripped)
+            or node.value.strip() != source_block_stripped
+        )
     ):
         start_idx = getattr(getattr(node, "start_mark", None), "index", None)
         end_idx = getattr(getattr(node, "end_mark", None), "index", None)
@@ -1082,11 +1089,13 @@ def _scan_yaml_block(block: str, *, text_depth: int = 0) -> int | None:
         int, tuple[dict[str, Any], list[tuple[str | None, Any, int]], list[Any], int]
     ] = {}
     budget = [_MAX_YAML_NODE_VISITS]
+    block_stripped = block.strip()
     for doc in structured_docs:
         try:
             hit = _find_secret_in_yaml_node(
                 doc,
                 source_block=block,
+                source_block_stripped=block_stripped,
                 in_snmp=False,
                 ast_depth=0,
                 text_depth=text_depth,

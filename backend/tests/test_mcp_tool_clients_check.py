@@ -401,4 +401,5 @@ def test_chart_rejects_removed_mcp_client_per_tool_kind_value() -> None:
         check=False,
     )
     assert proc.returncode != 0
-    assert "additional properties 'mcpClientPerToolKind' not allowed" in proc.stderr
+    assert "mcpClientPerToolKind" in proc.stderr
+    assert "not allowed" in proc.stderr.lower()

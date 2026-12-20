@@ -20,6 +20,7 @@ from scripts.write_policy_plan_tables import (
     COMMAND,
     DEFAULT_POLICY,
     HIGH_RISK,
+    HOSTED_RUN,
     IMPORTED_LEVEL,
     IMPORTED_NO_PREVIEW,
     MISSING_ATTRIBUTE,
@@ -108,6 +109,7 @@ _KEY_COLUMNS = {
     IMPORTED_NO_PREVIEW: 2,
     MISSING_ATTRIBUTE: 1,
     STEP_NO_STORED_ROW: 1,
+    HOSTED_RUN: 1,
 }
 
 
@@ -376,8 +378,21 @@ def _check_shape(plan: dict[str, Any]) -> None:
     _check_imported_no_preview(plan["imported_no_preview"]["rows"])
 
     _check_step_no_stored_row(plan["step_no_stored_row"])
+    _check_hosted_run(plan["hosted_run"])
 
     _check_missing_attribute(plan)
+
+
+def _check_hosted_run(part: dict[str, Any]) -> None:
+    """One row for each starter; the agent's column is always asked; each cell is an answer."""
+    assert set(part) == {"text", "rows"}, sorted(part)
+    starters = [row["started_by"] for row in part["rows"]]
+    _assert_once(starters, ["person", "personal_agent", "unknown", "no_person"], "hosted runs")
+    for row in part["rows"]:
+        assert row["columns"][0] == "service_agent", row["started_by"]
+        assert set(row["columns"]) <= set(_CALLERS), row["started_by"]
+        for policy in ("default", "service_agents_run", "personal_agents_run"):
+            assert row[policy] in ("run", "wait"), (row["started_by"], policy)
 
 
 def _check_step_no_stored_row(part: dict[str, Any]) -> None:

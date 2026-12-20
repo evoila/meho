@@ -764,7 +764,13 @@ What `decide_call` reads, in this order:
    that keeps a grant and a run approval from covering the call.
 
 A hosted agent run asks twice, once for the caller and once for the run's
-agent in the `service_agent` column. The stricter answer wins.
+agent in the `service_agent` column. The stricter answer wins. For a run
+that a person started, the caller's column is the person's own kind of
+session (`person` for the web console, `personal_agent` for a token). The
+approval request keeps it in `proposed_effect["starter_caller_kind"]`, apart
+from the run's agent, and the run after the approval reads it back. With no
+readable value MEHO asks both columns of a person. See the table "A hosted
+agent run" below.
 
 **An open row.** A typed or multi-step operation that leaves out one of
 the nine facts (`is_open_row`, `leaves_out_a_fact`). For an open row,
@@ -1367,6 +1373,24 @@ marked "an admin may change it" is one that an admin may set to `run`.
 The hard limit: `destructive` always waits for a person, for every caller.
 
 <!-- end policy-plan:default-policy -->
+
+**A hosted agent run.** MEHO asks the rule of the run's agent (the
+service agent column) and the rule of the one who started the run; the
+stricter answer counts: `wait` before `run`. A person who started the run
+counts with their own kind of session: the web console or a token.
+
+<!-- policy-plan:hosted-run -->
+
+| Who started the hosted run | Columns MEHO asks | `caution` by default | `caution` when service agents run it | `caution` when personal agents run it |
+| --- | --- | --- | --- | --- |
+| A person in the web console | a service agent, a person in the web console | `wait` | `run` | `wait` |
+| A person with a token | a service agent, a personal agent | `wait` | `wait` | `wait` |
+| A person, with no readable record of the kind of session | a service agent, a person in the web console, a personal agent | `wait` | `wait` | `wait` |
+| No person (an agent login, a service login, a schedule) | a service agent | `wait` | `run` | `wait` |
+
+In the run after an approval, the request's record gives the kind of session of the person who started the run. A request with no readable record of it asks both columns of a person.
+
+<!-- end policy-plan:hosted-run -->
 
 **Who approves.** The role by risk level, for each kind of request. A
 request with nobody known behind it counts as `destructive`. An admin may

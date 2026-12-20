@@ -366,7 +366,7 @@ async def test_linux_file_refuses_since_and_until() -> None:
 async def test_linux_file_outside_allow_list_is_refused_before_any_command() -> None:
     connector = LinuxSshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as run:
-        with pytest.raises(Exception, match=r"allow|root|under"):
+        with pytest.raises(Exception, match=r"allow|root|under|outside the folders"):
             await connector.logs_read(_LINUX_TARGET, {"source": "/etc/shadow-copy/../../root/x"})
         run.assert_not_awaited()
 

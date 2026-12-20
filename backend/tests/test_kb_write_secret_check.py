@@ -1756,6 +1756,35 @@ def test_r29_escaped_scalars_metadata_key_pairs_and_markdown_numeric_settings() 
 
 
 @pytest.mark.slow_runner_tolerant
+def test_r30_markdown_fallback_and_yaml_scalar_checks_stay_linear() -> None:
+    """R30: repeated name/value lines and large scalar YAML blocks scan in linear O(n) time."""
+    import time
+
+    from meho_backplane.kb.secret_check import _find_yaml_name_value_pair_line, find_secret
+    from tests._time_limits import check_time_limit
+
+    repeated_pairs = "Notes\n\n" + ("name: password_max_age_days\nvalue: 90\n" * 4_000)
+    started = time.monotonic()
+    assert _find_yaml_name_value_pair_line(repeated_pairs) is None
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0,
+        1000.0,
+        "markdown fallback on 4000 repeated numeric name/value lines",
+    )
+
+    large_yaml = "password_max_age_days: 90\n" + "".join(
+        f"k{i}: plain-note-value-{i}\n" for i in range(2_000)
+    )
+    started = time.monotonic()
+    assert find_secret(large_yaml) is None
+    check_time_limit(
+        (time.monotonic() - started) * 1000.0,
+        1500.0,
+        "yaml AST scalar scan on 2000 plain scalars",
+    )
+
+
+@pytest.mark.slow_runner_tolerant
 def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:
     """Long underscore runs scan in linear time; wrapped/prefixed tokens are refused safely."""
     import time

@@ -431,20 +431,16 @@ def _iter_paragraph_blocks(text: str) -> list[tuple[int, str]]:
 
 
 def _find_yaml_name_value_pair_line(block: str) -> int | None:
-    """Linear fallback for YAML ``name``/``key`` + ``value`` secret pairs in any order."""
+    """Linear O(n) fallback for YAML ``name``/``key`` + ``value`` secret pairs in any order."""
     lines = block.splitlines()
     # Group lines into YAML-like mapping items; blank lines are allowed inside a YAML mapping.
-    secret_names: list[str] = []
-    val_candidates: list[tuple[int, bool]] = []
+    # Track O(1) classification flags and earliest candidate lines so worst-case work stays O(n).
+    has_any_secret_name = False
+    has_numeric_secret_name = False
+    first_non_numeric_val_line: int | None = None
+    first_numeric_val_line: int | None = None
     mapping_indent: int | None = None
     pending_value_indent: int | None = None
-
-    def _matches_secret(names: list[str], *, is_numeric: bool) -> bool:
-        if not names:
-            return False
-        if not is_numeric:
-            return True
-        return any(number_name_is_secret(n) for n in names)
 
     for lineno, raw in enumerate(lines, start=1):
         stripped = raw.strip()
@@ -459,20 +455,25 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
                     and unquoted.lower() not in {"null", "~", "none", "true", "false"}
                     and not _is_placeholder_value(unquoted)
                 ):
-                    val_candidates.append((lineno, False))
-                    if _matches_secret(secret_names, is_numeric=False):
+                    if first_non_numeric_val_line is None:
+                        first_non_numeric_val_line = lineno
+                    if has_any_secret_name:
                         return lineno
                 continue
             pending_value_indent = None
         if stripped.startswith("- "):
-            secret_names = []
-            val_candidates = []
+            has_any_secret_name = False
+            has_numeric_secret_name = False
+            first_non_numeric_val_line = None
+            first_numeric_val_line = None
             # For "- name: ...", the mapping keys align after "- ".
             after_dash = raw.lstrip(" \t")[2:]
             mapping_indent = indent + 2 + (len(after_dash) - len(after_dash.lstrip(" \t")))
         elif ":" not in stripped or (mapping_indent is not None and indent < mapping_indent):
-            secret_names = []
-            val_candidates = []
+            has_any_secret_name = False
+            has_numeric_secret_name = False
+            first_non_numeric_val_line = None
+            first_numeric_val_line = None
             mapping_indent = None
             if ":" not in stripped:
                 continue
@@ -482,10 +483,13 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
                 mapping_indent = indent
             candidate_name = name_m.group(1)
             if is_secret_param_name(candidate_name):
-                secret_names.append(candidate_name)
-                for v_line, v_is_num in val_candidates:
-                    if _matches_secret(secret_names, is_numeric=v_is_num):
-                        return v_line
+                has_any_secret_name = True
+                if not has_numeric_secret_name and number_name_is_secret(candidate_name):
+                    has_numeric_secret_name = True
+                if first_non_numeric_val_line is not None:
+                    return first_non_numeric_val_line
+                if has_numeric_secret_name and first_numeric_val_line is not None:
+                    return first_numeric_val_line
             continue
         val_m = _YAML_VALUE_LINE_RE.match(raw)
         if val_m is not None:
@@ -508,12 +512,18 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
                 is_numeric = val[0] not in "\"'`" and (
                     _YAML_NUMERIC_SCALAR_RE.fullmatch(val) is not None
                 )
-                val_candidates.append((lineno, is_numeric))
-                if _matches_secret(secret_names, is_numeric=is_numeric):
-                    return lineno
                 if is_numeric:
+                    if first_numeric_val_line is None:
+                        first_numeric_val_line = lineno
+                    if has_numeric_secret_name:
+                        return lineno
                     # Watch for plain-scalar continuation lines that turn a number into text.
                     pending_value_indent = indent
+                else:
+                    if first_non_numeric_val_line is None:
+                        first_non_numeric_val_line = lineno
+                    if has_any_secret_name:
+                        return lineno
     return None
 
 
@@ -978,7 +988,16 @@ def _find_secret_in_yaml_node(
         and isinstance(node.value, str)
         and node.value.strip() != source_block.strip()
     ):
-        decoded_differs = node.value not in source_block
+        start_idx = getattr(getattr(node, "start_mark", None), "index", None)
+        end_idx = getattr(getattr(node, "end_mark", None), "index", None)
+        raw_slice = (
+            source_block[start_idx:end_idx]
+            if isinstance(start_idx, int)
+            and isinstance(end_idx, int)
+            and 0 <= start_idx <= end_idx <= len(source_block)
+            else None
+        )
+        decoded_differs = raw_slice is None or node.value not in raw_slice
         if decoded_differs and _find_secret_patterns_in_text(node.value) is not None:
             return line
         if (

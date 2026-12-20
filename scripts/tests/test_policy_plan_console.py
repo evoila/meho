@@ -1,0 +1,652 @@
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+
+"""Tests for the web-console path (``--console-plan`` / ``--console-done``, #7715)."""
+
+from __future__ import annotations
+
+import contextlib
+import io
+import json
+import sys
+import tempfile
+import unittest
+import uuid
+from pathlib import Path
+from typing import Any
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "acceptance"))
+
+import policy_plan_cases as cases_module
+import policy_plan_console as console_module
+import policy_plan_e2e as runner_module
+from policy_plan_e2e_fixture import (
+    FakeInstall,
+    LEVEL_OPS,
+    LOGINS,
+    MISSING_OPS,
+    SECRET,
+    stand_in_env,
+    stand_in_text,
+    write_cli,
+)
+from policy_plan_install import Hider
+from policy_plan_standin import load_stand_in
+
+
+def _make_cases_file(folder: Path) -> tuple[Path, dict[str, Any]]:
+    cases = cases_module.generate(cases_module.load_plan(cases_module.PLAN))
+    path = folder / "cases.json"
+    path.write_text(json.dumps(cases), encoding="utf-8")
+    return path, cases
+
+
+def _make_stand_in_file(
+    folder: Path,
+    url: str,
+    cli: str | None = None,
+    edit: Any = None,
+) -> Path:
+    data = json.loads(stand_in_text(url, cli))
+    data["requesters"]["other_person"] = "admin"
+    if edit is not None:
+        edit(data)
+    path = folder / "stand-in.yaml"
+    path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+    return path
+
+
+def _execute_console_plan(fake: FakeInstall, plan: dict[str, Any]) -> dict[str, Any]:
+    """Simulate the external test kit executing every call in *plan* through the web console."""
+    done: list[dict[str, Any]] = []
+    for call in plan["calls"]:
+        body: dict[str, Any] = {
+            "connector_id": call["connector"],
+            "op_id": call["op_id"],
+            "params": call.get("params", {}),
+        }
+        if call.get("target"):
+            body["target_name"] = call["target"]
+        fake.call(body, call["login"], call["work_ref"], "person", "console")
+        done.append(
+            {
+                "work_ref": call["work_ref"],
+                "login": call["login"],
+                "connector": call["connector"],
+                "op_id": call["op_id"],
+                "target": call.get("target"),
+                "params": call.get("params", {}),
+            }
+        )
+    return {"run_ref": plan["run_ref"], "done": done}
+
+
+def _run_cli(
+    argv: list[str], env: dict[str, str]
+) -> tuple[int, str, str]:
+    stdout, stderr = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+        code = runner_module.main(argv, env=env)
+    return code, stdout.getvalue(), stderr.getvalue()
+
+
+class TestConsolePlanAndDoneParsing(unittest.TestCase):
+    """Offline tests for ``--console-plan`` generation and ``load_console_done`` validation."""
+
+    def test_console_plan_filters_may_run_and_skips_runs_at_once(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, cases = _make_cases_file(folder)
+
+            def disable_safe(data: dict[str, Any]) -> None:
+                data["levels"]["safe"]["may_run"] = False
+
+            stand_in_path = _make_stand_in_file(folder, "http://127.0.0.1:1", edit=disable_safe)
+            plan_path = folder / "console-plan.json"
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            self.assertEqual(out, "")
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            self.assertRegex(plan["run_ref"], r"^policy-plan-e2e-[0-9a-f]{8}$")
+            calls = plan["calls"]
+            self.assertTrue(calls)
+            # Safe op had may_run: false -> never emitted.
+            op_ids = {c["op_id"] for c in calls}
+            self.assertNotIn(LEVEL_OPS["safe"], op_ids)
+            # Caution, dangerous, destructive and missing_attribute ops ARE emitted.
+            self.assertIn(LEVEL_OPS["caution"], op_ids)
+            self.assertIn(LEVEL_OPS["dangerous"], op_ids)
+            self.assertIn(LEVEL_OPS["destructive"], op_ids)
+            for op_id in MISSING_OPS.values():
+                self.assertIn(op_id, op_ids)
+            # No approve cell whose request runs_at_once (e.g. caution/safe own/other_person) appears.
+            all_cells = {cell for c in calls for cell in c["cells"]}
+            for case in cases["cases"]:
+                if case["table"] == "approve" and case["expect"].get("request", "waits") != "waits":
+                    self.assertNotIn(case["id"], all_cells)
+            # Every work_ref matches strict run_ref:console:<n> format and is unique.
+            refs = [c["work_ref"] for c in calls]
+            self.assertEqual(len(refs), len(set(refs)))
+            for idx, ref in enumerate(refs, start=1):
+                self.assertEqual(ref, f"{plan['run_ref']}:console:{idx}")
+            # Secret never appears in the plan file.
+            self.assertNotIn(SECRET, plan_path.read_text(encoding="utf-8"))
+
+    def test_console_plan_and_done_together_refused(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, "http://127.0.0.1:1")
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(folder / "p.json"),
+                    "--console-done",
+                    str(folder / "d.json"),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 2)
+            self.assertIn("--console-plan and --console-done", err)
+
+    def test_load_console_done_fails_closed_without_echoing_secrets(self) -> None:
+        made_up_secret = "super-secret-console-token-987654321"
+        bad_payloads: list[tuple[str, Any]] = [
+            ("not_json", f"{{{made_up_secret}"),
+            ("not_object", [made_up_secret]),
+            ("bad_run_ref", {"run_ref": f"bad-{made_up_secret}", "done": []}),
+            ("done_not_list", {"run_ref": "policy-plan-e2e-deadbeef", "done": made_up_secret}),
+            ("entry_not_dict", {"run_ref": "policy-plan-e2e-deadbeef", "done": [made_up_secret]}),
+            (
+                "bad_work_ref_prefix",
+                {
+                    "run_ref": "policy-plan-e2e-deadbeef",
+                    "done": [
+                        {
+                            "work_ref": f"other-ref-{made_up_secret}:console:1",
+                            "login": "operator",
+                            "connector": "demo-1.0",
+                            "op_id": "demo.caution",
+                        }
+                    ],
+                },
+            ),
+            (
+                "work_ref_zero_index",
+                {
+                    "run_ref": "policy-plan-e2e-deadbeef",
+                    "done": [
+                        {
+                            "work_ref": "policy-plan-e2e-deadbeef:console:0",
+                            "login": "operator",
+                            "connector": "demo-1.0",
+                            "op_id": "demo.caution",
+                        }
+                    ],
+                },
+            ),
+            (
+                "duplicate_work_ref",
+                {
+                    "run_ref": "policy-plan-e2e-deadbeef",
+                    "done": [
+                        {
+                            "work_ref": "policy-plan-e2e-deadbeef:console:1",
+                            "login": "operator",
+                            "connector": "demo-1.0",
+                            "op_id": "demo.caution",
+                        },
+                        {
+                            "work_ref": "policy-plan-e2e-deadbeef:console:1",
+                            "login": "admin",
+                            "connector": "demo-1.0",
+                            "op_id": "demo.dangerous",
+                        },
+                    ],
+                },
+            ),
+            (
+                "duplicate_call_key",
+                {
+                    "run_ref": "policy-plan-e2e-deadbeef",
+                    "done": [
+                        {
+                            "work_ref": "policy-plan-e2e-deadbeef:console:1",
+                            "login": "operator",
+                            "connector": "demo-1.0",
+                            "op_id": "demo.caution",
+                            "target": "demo-a",
+                            "params": {"a": 1},
+                        },
+                        {
+                            "work_ref": "policy-plan-e2e-deadbeef:console:2",
+                            "login": "operator",
+                            "connector": "demo-1.0",
+                            "op_id": "demo.caution",
+                            "target": "demo-a",
+                            "params": {"a": 1},
+                        },
+                    ],
+                },
+            ),
+            (
+                "missing_fields",
+                {
+                    "run_ref": "policy-plan-e2e-deadbeef",
+                    "done": [
+                        {
+                            "work_ref": "policy-plan-e2e-deadbeef:console:1",
+                            "login": "",
+                            "connector": "demo-1.0",
+                            "op_id": made_up_secret,
+                        }
+                    ],
+                },
+            ),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            # Missing file
+            with self.assertRaises(console_module.ConsoleDoneError) as ctx:
+                console_module.load_console_done(folder / f"missing-{made_up_secret}.json")
+            self.assertNotIn(made_up_secret, str(ctx.exception))
+
+            for label, payload in bad_payloads:
+                with self.subTest(label=label):
+                    p = folder / f"{label}.json"
+                    if isinstance(payload, str):
+                        p.write_text(payload, encoding="utf-8")
+                    else:
+                        p.write_text(json.dumps(payload), encoding="utf-8")
+                    with self.assertRaises(console_module.ConsoleDoneError) as ctx:
+                        console_module.load_console_done(p)
+                    self.assertNotIn(made_up_secret, str(ctx.exception))
+
+    def test_stand_in_rejects_non_person_other_person_requester(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases = cases_module.generate(cases_module.load_plan(cases_module.PLAN))
+            rules = [c["rule"] for c in cases["cases"] if c["table"] == "rule_table"]
+            missing = [c["row"] for c in cases["cases"] if c["table"] == "missing_attribute"]
+            stand_in_path = _make_stand_in_file(
+                folder,
+                "http://127.0.0.1:1",
+                edit=lambda d: d["requesters"].update({"other_person": "agent"}),
+            )
+            with self.assertRaises(runner_module.StandInError):
+                load_stand_in(
+                    stand_in_path,
+                    stand_in_env(),
+                    Hider(),
+                    cases["levels"],
+                    rules,
+                    list(dict.fromkeys(missing)),
+                )
+
+
+class TestConsoleWayEndToEnd(unittest.TestCase):
+    """End-to-end verification of console calls against ``FakeInstall``."""
+
+    def test_full_console_run_passes_and_cleans_only_own_requests(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cli = str(write_cli(folder))
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url, cli=cli)
+            plan_path = folder / "console-plan.json"
+            done_path = folder / "console-done.json"
+            out_path = folder / "results.jsonl"
+
+            # Add an unrelated pending request that must NEVER be touched by cleanup.
+            unrelated_id = str(uuid.uuid4())
+            fake.requests[unrelated_id] = {
+                "id": unrelated_id,
+                "status": "pending",
+                "level": "dangerous",
+                "login": "admin",
+                "via": "console",
+                "column": "person",
+                "work_ref": "unrelated-ticket-42",
+            }
+
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, f"stdout:\n{out}\nstderr:\n{err}")
+
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            console_lines = [line for line in lines if line["way"] == "console"]
+            self.assertTrue(console_lines)
+            for line in console_lines:
+                self.assertEqual(line["result"], "pass", line)
+                self.assertEqual(line["got"]["caller_kind"], "person")
+
+            # Approve cells for own and other_person (where request waits) all pass.
+            own_or_other = [
+                line
+                for line in lines
+                if line["cell"].startswith("approve:")
+                and line["cell"].endswith((":own", ":other_person"))
+                and line["expected"].get("request", "waits") == "waits"
+            ]
+            self.assertTrue(own_or_other)
+            for line in own_or_other:
+                self.assertEqual(line["result"], "pass", line)
+
+            # All console requests created in this run were rejected; unrelated request untouched.
+            for rid, req in fake.requests.items():
+                if rid == unrelated_id:
+                    self.assertEqual(req["status"], "pending")
+                else:
+                    self.assertEqual(req["status"], "rejected", req)
+
+            # Zero secrets leaked anywhere.
+            combined = out + err + out_path.read_text(encoding="utf-8")
+            self.assertNotIn(SECRET, combined)
+
+    def test_without_console_done_keeps_console_way_not_covered(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cli = str(write_cli(folder))
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url, cli=cli)
+            out_path = folder / "results.jsonl"
+
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, f"stdout:\n{out}\nstderr:\n{err}")
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            console_lines = [line for line in lines if line["way"] == "console"]
+            self.assertTrue(console_lines)
+            for line in console_lines:
+                self.assertEqual(line["result"], "not covered")
+                self.assertEqual(line["note"], runner_module.CONSOLE_WAY)
+
+    def test_fail_closed_when_caller_kind_is_not_person(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            _run_cli(
+                ["--cases", str(cases_path), "--stand-in", str(stand_in_path), "--console-plan", str(plan_path)],
+                stand_in_env(),
+            )
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            # Pretend the kit called REST instead of console -> caller_kind == personal_agent.
+            fake.row_kinds["operator"] = "personal_agent"
+            done_path.write_text(json.dumps(_execute_console_plan(fake, plan)), encoding="utf-8")
+
+            code, _, _ = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 1)
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            caution_console = next(
+                line for line in lines if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+            )
+            self.assertEqual(caution_console["result"], "fail")
+            self.assertIn("caller_kind", caution_console["note"])
+
+    def test_fail_closed_when_principal_sub_mismatches_or_actor_sub_present(self) -> None:
+        for mode in ("wrong_sub", "actor_sub"):
+            with self.subTest(mode=mode), FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+                folder = Path(tmp)
+                cases_path, _ = _make_cases_file(folder)
+                stand_in_path = _make_stand_in_file(folder, fake.url)
+                plan_path = folder / "plan.json"
+                done_path = folder / "done.json"
+                out_path = folder / "out.jsonl"
+
+                _run_cli(
+                    ["--cases", str(cases_path), "--stand-in", str(stand_in_path), "--console-plan", str(plan_path)],
+                    stand_in_env(),
+                )
+                plan = json.loads(plan_path.read_text(encoding="utf-8"))
+                done = _execute_console_plan(fake, plan)
+                for row in fake.rows.values():
+                    if row["op_id"] == LEVEL_OPS["caution"]:
+                        if mode == "wrong_sub":
+                            row["principal_sub"] = "someone-else"
+                        else:
+                            row["actor_sub"] = "agent:bot"
+                done_path.write_text(json.dumps(done), encoding="utf-8")
+
+                code, _, _ = _run_cli(
+                    [
+                        "--cases",
+                        str(cases_path),
+                        "--stand-in",
+                        str(stand_in_path),
+                        "--console-done",
+                        str(done_path),
+                        "--out",
+                        str(out_path),
+                    ],
+                    stand_in_env(),
+                )
+                self.assertEqual(code, 1)
+                lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+                caution_console = next(
+                    line
+                    for line in lines
+                    if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+                )
+                self.assertEqual(caution_console["result"], "fail")
+                expected_hint = "principal_sub" if mode == "wrong_sub" else "actor_sub"
+                self.assertIn(expected_hint, caution_console["note"])
+
+    def test_fail_closed_when_audit_row_or_approval_request_missing_or_mismatched(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            _run_cli(
+                ["--cases", str(cases_path), "--stand-in", str(stand_in_path), "--console-plan", str(plan_path)],
+                stand_in_env(),
+            )
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+            # Delete audit row for caution and tamper work_ref on dangerous request.
+            for rid, row in list(fake.rows.items()):
+                if row["op_id"] == LEVEL_OPS["caution"]:
+                    del fake.rows[rid]
+            tampered_id = None
+            for rid, req in fake.requests.items():
+                if req["level"] == "dangerous" and req["login"] == "operator":
+                    req["work_ref"] = "different-work-ref"
+                    tampered_id = rid
+                    break
+            self.assertIsNotNone(tampered_id)
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+
+            code, out, _ = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 1)
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            caution_console = next(
+                line for line in lines if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+            )
+            self.assertEqual(caution_console["result"], "fail")
+            self.assertIn("no audit row found", caution_console["note"])
+            dangerous_console = next(
+                line for line in lines if line["cell"] == "default_policy:dangerous:person" and line["way"] == "console"
+            )
+            self.assertEqual(dangerous_console["result"], "fail")
+            self.assertIn("no approval request found", dangerous_console["note"])
+            # Tampered request whose work_ref did not match was NEVER rejected.
+            self.assertEqual(fake.requests[tampered_id]["status"], "pending")
+            self.assertIn("[left]", out)
+
+    def test_missing_done_entry_and_may_run_false_stay_not_covered(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+
+            def disable_safe(data: dict[str, Any]) -> None:
+                data["levels"]["safe"]["may_run"] = False
+
+            stand_in_path = _make_stand_in_file(folder, fake.url, edit=disable_safe)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            _run_cli(
+                ["--cases", str(cases_path), "--stand-in", str(stand_in_path), "--console-plan", str(plan_path)],
+                stand_in_env(),
+            )
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+            # Drop caution entry from done file to test graceful partial coverage.
+            done["done"] = [d for d in done["done"] if d["op_id"] != LEVEL_OPS["caution"]]
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, f"stdout:\n{out}\nstderr:\n{err}")
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            caution_console = next(
+                line for line in lines if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+            )
+            self.assertEqual(caution_console["result"], "not covered")
+            self.assertIn("--console-done", caution_console["note"])
+            safe_console = next(
+                line for line in lines if line["cell"] == "default_policy:safe:person" and line["way"] == "console"
+            )
+            self.assertEqual(safe_console["result"], "not covered")
+            self.assertIn("does not let", safe_console["note"])
+
+    def test_missing_health_sub_fails_closed_as_not_covered(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            # Reader gets 403 insufficient_role on /api/v1/health so has no verified sub.
+            stand_in_path = _make_stand_in_file(
+                folder,
+                fake.url,
+                edit=lambda d: d["callers"].update({"person": "reader"}),
+            )
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            code, _, err = _run_cli(
+                ["--cases", str(cases_path), "--stand-in", str(stand_in_path), "--console-plan", str(plan_path)],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done_path.write_text(json.dumps(_execute_console_plan(fake, plan)), encoding="utf-8")
+
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, f"stdout:\n{out}\nstderr:\n{err}")
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            caution_console = next(
+                line for line in lines if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+            )
+            self.assertEqual(caution_console["result"], "not covered")
+            self.assertIn("names no login ID (sub)", caution_console["note"])
+
+
+if __name__ == "__main__":
+    unittest.main()

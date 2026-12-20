@@ -670,22 +670,31 @@ class FakeInstall:
         return {**reply, **self.override.get("preview", {})}
 
     def _missing_call(
-        self, row: str, facts: dict[str, Any], body: dict[str, Any], login: str, ref: str
+        self,
+        row: str,
+        facts: dict[str, Any],
+        body: dict[str, Any],
+        login: str,
+        ref: str,
+        column: str | None = None,
+        way: str = "rest",
     ) -> dict[str, Any]:
-        column = self.column_of(login)
-        answer, rule = facts["cells"][column]
+        resolved_column = self.column_of(login) if column is None else column
+        answer, rule = facts["cells"][resolved_column]
         row_id = str(uuid.uuid4())
         self.rows[row_id] = {
             "id": row_id,
             "op_id": body["op_id"],
             "work_ref": ref,
+            "principal_sub": login,
+            "target_name": body.get("target_name") or body.get("target"),
             "policy_decision": answer,
-            "policy_rule": "model:wrong" if self.wrong_rule == (row, column) else rule,
-            "caller_kind": self.row_kinds.get(login, column),
+            "policy_rule": "model:wrong" if self.wrong_rule == (row, resolved_column) else rule,
+            "caller_kind": self.row_kinds.get(login, resolved_column),
             **self.override.get("row", {}),
         }
         reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
-        reply["audit_id"] = row_id
+        reply["audit_id"] = row_id if way != "console" else None
         if answer == "wait" and self.call_gives_request:
             reply["extras"] = {"approval_request_id": self.call_gives_request}
         elif answer == "wait":
@@ -695,8 +704,8 @@ class FakeInstall:
                 "status": "pending",
                 "level": facts["level"],
                 "login": login,
-                "via": "token",
-                "column": column,
+                "via": "console" if way == "console" else "token",
+                "column": resolved_column,
                 "work_ref": ref,
             }
             reply["extras"] = {"approval_request_id": request}
@@ -783,7 +792,7 @@ class FakeInstall:
     ) -> dict[str, Any]:
         missing = self.missing_of(body.get("op_id", ""))
         if missing is not None:
-            return self._missing_call(*missing, body, login, ref)
+            return self._missing_call(*missing, body, login, ref, column=column, way=way)
         level = self.level_of(body.get("op_id", ""))
         if level is None:
             return {"status": "error", "extras": {"error_code": "unknown_op"}}
@@ -798,6 +807,8 @@ class FakeInstall:
             "id": row_id,
             "op_id": body["op_id"],
             "work_ref": ref,
+            "principal_sub": login,
+            "target_name": body.get("target_name") or body.get("target"),
             "policy_decision": answer,
             "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
             "caller_kind": self.row_kinds.get(login, column),

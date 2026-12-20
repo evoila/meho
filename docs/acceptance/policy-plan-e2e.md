@@ -231,19 +231,37 @@ The ways in, for each kind of caller:
 
 | Kind of caller | Ways in |
 | --- | --- |
-| a person | `meho policy explain` (the console way is Task #7715) |
+| a person | web console (via `--console-plan` and `--console-done`); `meho policy explain` |
 | a personal agent (a person's token) | REST; MCP `call_operation`; MCP `preview_operation`; `meho policy explain` |
 | a service agent (an agent or service login) | REST; MCP `call_operation`; MCP `preview_operation`; `meho policy explain` |
 
 Only the web console makes a person. A person's token used by REST, MCP
 or the command line is a personal agent.
 
-The runner uses REST and MCP. The console way is Task #7715. So every
-console line is "not covered", with the note "not covered: the console
-way is Task #7715". So is a "who approves" case whose request a person
-makes in the console (own request, another person's request), when that
-request can wait. When it can never wait, the case is "proven by test"
-(see "Proven by test").
+The runner uses REST and MCP directly, and covers the web console way
+through two flags ("the kit clicks, the runner checks"):
+
+1. `--console-plan <file>` writes a JSON list of the web-console calls the
+   test install's own kit should run in the console's run window, each
+   tagged with a strict work reference (`policy-plan-e2e-<8 hex>:console:<n>`).
+   It emits only operations marked `may_run: true`, and skips "who approves"
+   cells whose request runs at once or never waits. For `other_person`
+   approve cells it picks a person login distinct from the approver from
+   `callers.person`, `requesters.other_person`, or `requesters.other_person_2`.
+2. `--console-done <file>` loads the completed call list from the kit. The
+   runner verifies each console call back over REST via
+   `GET /api/v1/audit/by-work-ref/<work_ref>` and counts it only when the
+   audit row proves `caller_kind == "person"`, no `actor_sub` is set, and
+   `principal_sub` matches that login's verified `sub` from `/api/v1/health`.
+   Waiting console requests are verified by `work_ref` via
+   `GET /api/v1/approvals?status=all&work_ref=<work_ref>`, checked by the
+   `own` and `other_person` "who approves" cases, and rejected cleanly at
+   the end of the run.
+
+Without `--console-done`, every console line and every console-made "who
+approves" cell stays "not covered", with the note "not covered: the console
+way is Task #7715". When a request can never wait, the case is "proven by
+test" (see "Proven by test").
 The hard-limit cases with an agent rule or a standing grant count only
 after the runner proves the rule or the grant: see "The agent-rule and
 standing-grant cases" below.

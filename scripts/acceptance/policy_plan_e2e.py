@@ -23,8 +23,9 @@ and that carries that call's work reference; a read afterwards must show
 it rejected. Anything else (a call with no clear answer, a reject that is
 not confirmed) is a ``[left]`` line and exit code 1.
 
-It uses REST and MCP. The console way is Task #7715: its lines are "not
-covered".
+It uses REST and MCP directly, and covers the web console way (#7715) with
+``--console-plan`` and ``--console-done`` ("the kit clicks, the runner checks").
+Without ``--console-done``, console lines stay "not covered".
 
 Before the first case it proves what the agent-rule and standing-grant
 cases need. An agent-rule case counts only when a call of the login with
@@ -145,6 +146,13 @@ from typing import Any
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from policy_plan_cases import COVER_PROOF, GROUP_OF_ROLE, REQUESTER_KINDS
+from policy_plan_console import (
+    ConsoleDone,
+    ConsoleDoneError,
+    build_console_plan,
+    load_console_done,
+)
+from policy_plan_console import pick_other_person
 from policy_plan_covers import grant_covers, read_grants
 from policy_plan_install import (
     Hider,
@@ -571,8 +579,10 @@ class Call:
 
         A sent call is closed by a clear answer (it ran, or it was refused), by
         a known role limit, or by its request, once a read shows it as this run's.
+        A console call from ``--console-done`` was already sent in the browser, so
+        it stays open until verified closed or its request is collected.
         """
-        if not self.sent or self.request is not None:
+        if (not self.sent and (self.way != "console" or bool(self.steps["check"].why))) or self.request is not None:
             return False
         word = answer_word(self.reply.get("status"))
         clear = _good(self.answer, _GOOD_CALL) and word in ("run", "refused")
@@ -640,6 +650,7 @@ class Runner:
         cases: dict[str, Any],
         stand_in: StandIn,
         install: Install,
+        console_done: ConsoleDone | None = None,
     ) -> None:
         self.levels: list[str] = cases["levels"]
         self.cases: list[dict[str, Any]] = cases["cases"]
@@ -647,6 +658,8 @@ class Runner:
         self.unavailable_ok: dict[str, bool] = cases.get("preview_may_be_unavailable", {})
         self.s = stand_in
         self.install = install
+        self.console_done = console_done
+        self._console_records: dict[str, Call] = {}
         self.lines: list[Line] = []
         #: request id -> login name: only requests that this run may reject.
         self.requests: dict[str, str] = {}
@@ -1303,7 +1316,7 @@ class Runner:
         op = self.s.levels.get(case["level"])
         for way in case["ways"]:
             line = self._line = Line(case["id"], way, _expected_of(case["expect"], way))
-            if way == "console":
+            if way == "console" and self.console_done is None:
                 # Decided first: no login, operation or setup result counts here.
                 line.not_covered(CONSOLE_WAY)
             elif login is None:
@@ -1353,7 +1366,7 @@ class Runner:
             return "the stand-in file names no meho command line (cli)"
         if way == "explain" and op.params:
             return EXPLAIN_PARAMS
-        if way in ("rest", "mcp_call") and not op.may_run:
+        if way in ("rest", "mcp_call", "console") and not op.may_run:
             return f"not sent: the stand-in file does not let {op.op_id} run"
         return None
 
@@ -1366,7 +1379,156 @@ class Runner:
             return self._explain(line, case["caller"], login, op)
         if way == "mcp_preview":
             return self._mcp_preview(line, login, op)
+        if way == "console":
+            return self._console_way(line, case["level"], login, op)
         return self._real_call(line, case["level"], login, op, way)
+
+    def _console_way(self, line: Line, level: str, login: Login, op: Operation) -> Line:
+        """Check one console-way line by verifying its audit row and request over REST."""
+        record = self._console_call(login, op)
+        if record is None:
+            return line.not_covered(
+                f"not covered: no console call for {login.name} on {op.op_id} in --console-done"
+            )
+        return self._check_call(line, level, login, record)
+
+    def _console_call(self, login: Login, op: Operation) -> Call | None:
+        """Verify a completed console call from ``--console-done`` via REST audit/approval APIs.
+
+        Counts only when the audit row for ``work_ref`` proves ``caller_kind == "person"``,
+        no ``actor_sub`` acted on the person's behalf, and ``principal_sub`` matches
+        ``login``'s verified ``sub`` from ``/api/v1/health``.
+        """
+        if self.console_done is None:
+            return None
+        entry = self.console_done.find(login, op)
+        if entry is None:
+            return None
+        cached = self._console_records.get(entry.work_ref)
+        if cached is not None:
+            self._used[cached.ref] = cached
+            return cached
+        record = Call(entry.work_ref, login.name, way="console")
+        self.calls.append(record)
+        self._used[record.ref] = record
+        self._console_records[entry.work_ref] = record
+        if not op.may_run:
+            record.no("check", f"not sent: the stand-in file does not let {op.op_id} run")
+            return record
+        expected_sub = self._subs.get(login.name)
+        if expected_sub is None:
+            record.no(
+                "check",
+                f"not covered: the health answer of {login.name} names no login ID (sub), "
+                "so the console audit row cannot be verified",
+            )
+            return record
+        found = self._read(
+            record,
+            "audit",
+            "the audit rows of the console call could not be looked up",
+            "/api/v1/audit/by-work-ref/" + quote(entry.work_ref),
+            self.s.admin.key,
+        )
+        if not found.ok:
+            return record
+        rows = found.body.get("rows")
+        rows = rows if isinstance(rows, list) else []
+        matches = [
+            r
+            for r in rows
+            if isinstance(r, dict)
+            and r.get("work_ref") == entry.work_ref
+            and r.get("op_id") == op.op_id
+            and r.get("policy_decision")
+        ]
+        if not matches:
+            record.fail("audit", "no audit row found for the console call")
+            return record
+        if len(matches) > 1:
+            record.fail("audit", "more than one audit row found for the console work reference")
+            return record
+        row = matches[0]
+        caller_kind = row.get("caller_kind")
+        if caller_kind != "person":
+            record.fail(
+                "audit",
+                f"console audit row caller_kind is {shape(caller_kind, _KINDS)}, expected person",
+            )
+            return record
+        if row.get("actor_sub"):
+            record.fail(
+                "audit",
+                "console audit row names an actor_sub, so an agent acted instead of a person",
+            )
+            return record
+        principal_sub = row.get("principal_sub")
+        if not isinstance(principal_sub, str) or principal_sub != expected_sub:
+            record.fail("audit", f"console audit row principal_sub does not match {login.name}")
+            return record
+        if op.target and row.get("target_name") is not None and row.get("target_name") != op.target:
+            record.fail("audit", "console audit row target_name does not match the stand-in target")
+            return record
+        decision_word = answer_word(row.get("policy_decision"))
+        mapped_status = {"run": "ok", "wait": "awaiting_approval", "refused": "denied"}.get(
+            decision_word
+        )
+        if mapped_status is None:
+            record.fail(
+                "audit",
+                "console audit row has unknown policy_decision "
+                f"({shape(row.get('policy_decision'), ('auto-execute', 'needs-approval', 'deny', 'run', 'wait', 'refused'))})",
+            )
+            return record
+        record.done("audit", row)
+        raw_id = row.get("id")
+        audit_id = raw_id if isinstance(raw_id, str) and _UUID.fullmatch(raw_id) else None
+        record.done("send", Reply(200, {"status": mapped_status, "audit_id": audit_id}))
+        self._collect_console_request(record, login, expects_request=(decision_word == "wait"))
+        return record
+
+    def _collect_console_request(
+        self, record: Call, login: Login, *, expects_request: bool
+    ) -> None:
+        """Look up and verify the approval request for a console call's ``work_ref``."""
+        self._own.add("request")
+        what = "the request of the console call could not be read"
+        path = f"/api/v1/approvals?status=all&work_ref={quote(record.ref)}"
+        try:
+            found = self.install.rest("GET", path, self.s.admin.key)
+        except RenewalError as exc:
+            record.fail("request", f"{what} ({exc})")
+            raise
+        if _limit(found):
+            record.no("request", _unread(what, found))
+            return
+        if found.code != 200 or not isinstance(found.body, list):
+            record.fail("request", _unread(what, found))
+            return
+        matching = [
+            r for r in found.body if isinstance(r, dict) and r.get("work_ref") == record.ref
+        ]
+        if len(matching) > 1:
+            record.fail(
+                "request", "more than one approval request found for the console work reference"
+            )
+            return
+        if not matching:
+            if expects_request:
+                record.fail("request", "no approval request found for the waiting console call")
+            else:
+                record.done("request", None)
+            return
+        req = matching[0]
+        rid = req.get("id")
+        if not isinstance(rid, str) or not _UUID.fullmatch(rid):
+            record.fail("request", "the console approval request shows no valid id")
+            return
+        record.done("request", req)
+        record.request = rid
+        self.requests[rid] = login.name
+        self.people_known[rid] = req.get("people_behind_known")
+        self._kinds[login.name] = req.get("principal_kind")
 
     def _mcp_preview(
         self, line: Line, login: Login, op: Operation, counts: BeforeSend | None = None
@@ -1502,7 +1664,10 @@ class Runner:
         and sends no call of its own (:meth:`_made_request`).
         """
         if record.sent:
-            self._made.setdefault((login.name, "token", level), []).append(record)
+            how = "console" if record.way == "console" else "token"
+            bucket = self._made.setdefault((login.name, how, level), [])
+            if record not in bucket:
+                bucket.append(record)
 
     def _explain(self, line: Line, caller: str, login: Login, op: Operation) -> Line:
         # No command line, or params: decided before, in _never_tested.
@@ -1534,11 +1699,17 @@ class Runner:
         # The shortcut counts only when the case's requester is named: else
         # the case is "not covered", with that reason, below.
         named = (
-            who == "reader" or self.s.requesters.get(who.removeprefix("requesters.")) is not None
+            who == "reader"
+            or (
+                who == "person"
+                and reader is not None
+                and pick_other_person(self.s, reader) is not None
+            )
+            or self.s.requesters.get(who.removeprefix("requesters.")) is not None
         )
         refused = (
             self._refused_approvals(reader)
-            if reader is not None and way != "console" and named
+            if reader is not None and (way != "console" or self.console_done is not None) and named
             else False
         )
         if isinstance(refused, _Failed):
@@ -1613,9 +1784,19 @@ class Runner:
             return f"the runner knows no requester for the relation {case['relation']}"
         who, how = _REQUESTER[case["relation"]]
         if how == "console":
-            return CONSOLE_WAY
-        if who == "reader":
-            requester: Login | None = reader
+            if self.console_done is None:
+                return CONSOLE_WAY
+            if who == "reader":
+                requester: Login | None = reader
+            else:
+                requester = pick_other_person(self.s, reader)
+                if requester is None:
+                    return (
+                        "the stand-in file names no other person login "
+                        "(callers.person, requesters.other_person, or requesters.other_person_2)"
+                    )
+        elif who == "reader":
+            requester = reader
         else:
             requester = self.s.requesters.get(who.removeprefix("requesters."))
         if requester is None:
@@ -1626,7 +1807,7 @@ class Runner:
         if op is None:
             return f"the stand-in file names no operation for {case['level']}"
         # Decided from the stand-in file alone, before any setup result.
-        never = self._never_tested("rest", op)
+        never = self._never_tested("console" if how == "console" else "rest", op)
         if never is not None:
             return never
         if case["level"] in self._level_problem:
@@ -1650,8 +1831,17 @@ class Runner:
         """
         key = (login.name, how, level)
         if key not in self._made:
-            # No call went out yet: the request alone is needed, not the audit row.
-            self._made[key] = [self.call(login, op, "rest", audit=False)]
+            if how == "console":
+                record = self._console_call(login, op)
+                if record is None:
+                    return (
+                        f"not covered: no console call for {login.name} on {op.op_id} "
+                        "in --console-done"
+                    )
+                self._made[key] = [record]
+            else:
+                # No call went out yet: the request alone is needed, not the audit row.
+                self._made[key] = [self.call(login, op, "rest", audit=False)]
         records = self._made[key]
         failed = [record for record in records if record.failures()]
         clean = [record for record in records if not record.failures()]
@@ -1715,7 +1905,7 @@ class Runner:
         op = self.s.missing_attribute.get(case["row"])
         for way in case["ways"]:
             line = self._line = Line(case["id"], way, _expected_of(case["expect"], way))
-            if way == "console":
+            if way == "console" and self.console_done is None:
                 line.not_covered(CONSOLE_WAY)
             elif login is None:
                 line.not_covered(f"the stand-in file names no login for callers.{key}")
@@ -1727,6 +1917,8 @@ class Runner:
                 self._explain(line, case["caller"], login, op)
             elif way == "mcp_preview":
                 self._mcp_preview(line, login, op)
+            elif way == "console":
+                self._console_way(line, case["id"], login, op)
             else:
                 # Its own key: no "who approves" case reads the request of this call.
                 self._real_call(line, case["id"], login, op, way)
@@ -1857,7 +2049,7 @@ class Runner:
 
 def _named(record: Call) -> str:
     """How a note names the call of *record* next to another call: its way in and work reference."""
-    way = {"rest": "REST", "mcp": "MCP"}[record.way]
+    way = {"rest": "REST", "mcp": "MCP", "console": "console"}[record.way]
     return f"the {way} call (work reference {record.ref})"
 
 
@@ -2244,8 +2436,23 @@ def main(
     )
     parser.add_argument("--stand-in", type=Path, required=True, help="the stand-in file (YAML)")
     parser.add_argument("--out", type=Path, default=Path("policy-plan-e2e-results.jsonl"))
+    parser.add_argument(
+        "--console-plan",
+        type=Path,
+        default=None,
+        help="write the list of web-console calls for the install's kit and exit",
+    )
+    parser.add_argument(
+        "--console-done",
+        type=Path,
+        default=None,
+        help="verify completed web-console calls from this JSON file over REST",
+    )
     args = parser.parse_args(argv)
     hider = Hider()
+    if args.console_plan is not None and args.console_done is not None:
+        _say(hider, "cannot use --console-plan and --console-done together")
+        return 2
     cases = json.loads(args.cases.read_text(encoding="utf-8"))
     old = _without_proof(cases)
     if old is not None:
@@ -2278,10 +2485,25 @@ def main(
         _say(hider, str(exc))
         return 2
     run_ref = f"policy-plan-e2e-{uuid.uuid4().hex[:8]}"
+    if args.console_plan is not None:
+        plan = build_console_plan(cases, stand_in, run_ref)
+        plan_text = json.dumps(hider.hide(plan), indent=2) + "\n"
+        if not _out(hider, plan_text, args.console_plan):
+            _say(hider, "nothing written: a secret value is still in the console plan")
+            return 1
+        return 0
+    console_done: ConsoleDone | None = None
+    if args.console_done is not None:
+        try:
+            console_done = load_console_done(args.console_done)
+        except ConsoleDoneError as exc:
+            _say(hider, str(exc))
+            return 2
+        run_ref = console_done.run_ref
     install = Install(
         stand_in.install, hider, run_ref, stand_in.cli, stand_in.tenant, stand_in.ca_file
     )
-    runner = Runner(cases, stand_in, install)
+    runner = Runner(cases, stand_in, install, console_done=console_done)
     try:
         code = runner.run()
     except RefusedError as exc:

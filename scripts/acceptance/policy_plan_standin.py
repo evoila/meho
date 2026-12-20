@@ -47,9 +47,11 @@ CALLER_KEYS = (
 AGENT_ROLES = ("Reader", "Operator")
 
 #: The keys of ``requesters``: how an approver is related to the request of
-#: an agent or service login. The person who writes the stand-in file knows
-#: whether MEHO knows the people behind that login; the runner does not.
-REQUESTER_KEYS = ("any_agent", "unknown_requester")
+#: an agent, service, or other person login. The person who writes the stand-in
+#: file knows whether MEHO knows the people behind an agent login; the runner
+#: does not.
+REQUESTER_KEYS = ("any_agent", "unknown_requester", "other_person", "other_person_2")
+_PERSON_REQUESTERS = frozenset({"other_person", "other_person_2"})
 
 #: The only hosts the install address may name with plain http.
 LOOPBACK_HOSTS = ("127.0.0.1", "localhost")
@@ -242,7 +244,10 @@ def _check_callers(callers: dict[str, Login]) -> None:
 def _requesters(logins: dict[str, Login], data: Any) -> dict[str, Login]:
     requesters = _pick(logins, data, "requesters", REQUESTER_KEYS)
     for key, login in requesters.items():
-        if login.kind == "person":
+        if key in _PERSON_REQUESTERS:
+            if login.kind != "person":
+                raise StandInError(f"requesters.{key}: a person's login")
+        elif login.kind == "person":
             raise StandInError(f"requesters.{key}: an agent or service login")
     return requesters
 

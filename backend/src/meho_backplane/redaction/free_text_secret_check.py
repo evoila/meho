@@ -45,6 +45,29 @@ _QUOTED_KEY_STR_RE: Final[re.Pattern[str]] = re.compile(
 _QUOTED_KEY_NUM_RE: Final[re.Pattern[str]] = re.compile(
     r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(-?\d+(?:\.\d+)?)"""
 )
+_LABELLED_SECRET_RE: Final[re.Pattern[str]] = re.compile(
+    r"""(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{1,63})[ \t]*[:=][ \t]*"""
+    r"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|([^\s,;'"`]+))"""
+)
+_NON_SECRET_UNQUOTED_LITERALS: Final[frozenset[str]] = frozenset(
+    {
+        "true",
+        "false",
+        "null",
+        "none",
+        "n/a",
+        "na",
+        "unset",
+        "empty",
+        "required",
+        "optional",
+        "redacted",
+        "hidden",
+        "masked",
+        "omitted",
+        "withheld",
+    }
+)
 _PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
     r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
 )
@@ -114,6 +137,18 @@ def _find_secret_in_text(text: str) -> str | None:
     for match in _QUOTED_KEY_NUM_RE.finditer(text):
         key_name = match.group(2)
         if not number_name_is_secret(key_name):
+            continue
+        line = text.count("\n", 0, match.start()) + 1
+        return f"secret_param_name on line {line}"
+    for match in _LABELLED_SECRET_RE.finditer(text):
+        key_name = match.group(1)
+        if not is_secret_param_name(key_name):
+            continue
+        quoted_val = match.group(2) if match.group(2) is not None else match.group(3)
+        raw_val = quoted_val if quoted_val is not None else match.group(4)
+        if raw_val is None or not raw_val.strip() or _is_placeholder_value(raw_val):
+            continue
+        if quoted_val is None and raw_val.strip().lower() in _NON_SECRET_UNQUOTED_LITERALS:
             continue
         line = text.count("\n", 0, match.start()) + 1
         return f"secret_param_name on line {line}"
@@ -199,8 +234,14 @@ def _scan_metadata(
             is_snmp_community_key,
         )
 
+        pair_name: str | None = None
         if is_secret_name_value_pair(value):
             pair_name = str(value.get("name", ""))
+        elif "key" in value and "value" in value:
+            raw_pair_key = value.get("key")
+            if isinstance(raw_pair_key, str) and is_secret_param_name(raw_pair_key):
+                pair_name = raw_pair_key
+        if pair_name is not None:
             pair_val = value.get("value")
             if not _is_allowed_secret_field_value(
                 pair_val,

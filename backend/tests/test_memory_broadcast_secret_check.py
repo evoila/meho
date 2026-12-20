@@ -525,3 +525,151 @@ def test_structural_guard_memory_writes_enforce_secret_check() -> None:
     assert index_callers <= checked_files, (
         f"Memory writer missing check_free_text_fields: {sorted(index_callers - checked_files)}"
     )
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: abc123",
+        "password: 'one two three four'",
+        'api_key="short1"',
+        "secret=s3cr",
+    ],
+)
+def test_labelled_short_and_quoted_multiword_secrets_are_refused(text: str) -> None:
+    """Explicit secret labels refuse short and quoted multi-word values."""
+    with pytest.raises(FreeTextSecretDetectedError):
+        check_free_text_fields(surface_label="Memory entry", fields={"body": text})
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password: <password>",
+        "password: ${DB_PASSWORD}",
+        "password: [REDACTED:secret]",
+        "password: ********",
+        "password: none",
+        "password: null",
+    ],
+)
+def test_labelled_placeholders_and_non_secret_literals_stay_allowed(text: str) -> None:
+    """Placeholders and non-secret literals under secret labels remain allowed."""
+    check_free_text_fields(surface_label="Memory entry", fields={"body": text})
+
+
+@pytest.mark.parametrize(
+    ("metadata", "should_refuse"),
+    [
+        ({"items": [{"key": "password", "value": "canary12345678"}]}, True),
+        ({"items": [{"key": "pin", "value": 9876}]}, True),
+        ({"items": [{"key": "api_key", "value": ["nested-secret-val"]}]}, True),
+        ({"items": [{"key": "password", "value": "<password>"}]}, False),
+        ({"items": [{"name": "password", "value": "canary12345678"}]}, True),
+        ({"items": [{"name": "password", "value": "[REDACTED]"}]}, False),
+    ],
+)
+def test_metadata_key_value_and_name_value_pairs_checked(
+    metadata: dict[str, Any], should_refuse: bool
+) -> None:
+    """Both key/value and name/value metadata pairs enforce the same secret rule."""
+    if should_refuse:
+        with pytest.raises(FreeTextSecretDetectedError):
+            check_free_text_fields(
+                surface_label="Memory entry", fields={"body": "Safe note"}, metadata=metadata
+            )
+    else:
+        check_free_text_fields(
+            surface_label="Memory entry", fields={"body": "Safe note"}, metadata=metadata
+        )
+
+
+@pytest.mark.parametrize("retired", ["false", "true"])
+async def test_console_memory_promote_secret_refusal_writes_audit_row(
+    mem_bcast_db: None,
+    monkeypatch: pytest.MonkeyPatch,
+    retired: str,
+) -> None:
+    """Console promote of a legacy secret-bearing note refuses with 422 and 1 refusal audit row."""
+    from fastapi import HTTPException
+    from sqlalchemy import update
+    from starlette.requests import Request as StarletteRequest
+
+    from meho_backplane.db.models import Document
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.ui.auth.middleware import UISessionContext
+    from meho_backplane.ui.routes.memory.promote import promote_entry
+
+    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", retired)
+    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    get_settings.cache_clear()
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="promote-admin", role=TenantRole.TENANT_ADMIN)
+    # Create a real user-scope note, then inject a legacy secret body directly in DB.
+    with TestClient(_build_api_app(op)) as client:
+        ok = client.post(
+            "/api/v1/memory",
+            json={
+                "scope": "user",
+                "slug": "legacy-secret-note",
+                "body": "Clean before legacy injection.",
+            },
+        )
+        assert ok.status_code == 201, ok.text
+    async with get_sessionmaker()() as s:
+        await s.execute(
+            update(Document)
+            .where(Document.tenant_id == _TENANT_A, Document.source == "memory")
+            .values(body=f"Stored before scanner: {_LABELLED_PASSWORD}")
+        )
+        await s.commit()
+
+    session_ctx = UISessionContext(
+        session_id=uuid.uuid4(),
+        operator_sub=op.sub,
+        tenant_id=_TENANT_A,
+    )
+    req = StarletteRequest(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/ui/memory/user/legacy-secret-note/promote",
+            "headers": [],
+        }
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        await promote_entry(
+            req,
+            session_ctx,
+            op,
+            source_scope=MemoryScope.USER,
+            source_slug="legacy-secret-note",
+            target_scope=MemoryScope.USER_TENANT,
+            target_name=None,
+        )
+    assert exc_info.value.status_code == 422
+    assert _PASSWORD_SECRET not in str(exc_info.value.detail)
+
+    # Target user-tenant note must NOT have been written.
+    async with get_sessionmaker()() as s:
+        promoted = (
+            (
+                await s.execute(
+                    select(Document).where(
+                        Document.tenant_id == _TENANT_A,
+                        Document.source == "memory",
+                        Document.kind == "memory-user-tenant",
+                    )
+                )
+            )
+            .scalars()
+            .first()
+        )
+    assert promoted is None
+
+    # Exactly one synchronous refusal audit row committed, with no secret value.
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:memory"]
+    assert len(refusals) == 1
+    assert _PASSWORD_SECRET not in str(refusals[0].payload)

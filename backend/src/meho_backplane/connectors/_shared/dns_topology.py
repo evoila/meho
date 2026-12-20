@@ -26,8 +26,8 @@ only fill the history.
 A zone the server has but MEHO could not read is in the target's
 ``zones_skipped``. The refresh keeps the records it knew from such a zone
 (:func:`skipped_zones`, :func:`records_of_zones` and
-:func:`with_kept_records`, used by ``topology/refresh.py``): a zone that
-was not read never looks like a zone with no records.
+:func:`with_kept_records`, used by ``topology/refresh_dns.py``): a zone
+that was not read never looks like a zone with no records.
 """
 
 from __future__ import annotations
@@ -53,6 +53,7 @@ __all__ = [
     "DnsRecord",
     "DnsZoneSkip",
     "build_dns_topology_hints",
+    "dns_records_of",
     "normalise_dns_name",
     "records_of_zones",
     "skipped_zones",
@@ -165,14 +166,64 @@ def records_of_zones(
     ]
 
 
-def with_kept_records(hint: NodeHint, kept: list[dict[str, Any]]) -> NodeHint:
-    """*hint* with the *kept* records of skipped zones added to the records it read."""
-    if not kept:
-        return hint
-    rows = {tuple(sorted(row.items())) for row in hint.properties.get("records") or ()}
-    rows.update(tuple(sorted(row.items())) for row in kept)
-    records = sorted((dict(row) for row in rows), key=_sort_key)
-    return hint.model_copy(update={"properties": {**hint.properties, "records": records}})
+def dns_records_of(name: str, rows: Iterable[Mapping[str, Any]]) -> list[DnsRecord]:
+    """The stored record *rows* of the DNS name *name* as :class:`DnsRecord` values.
+
+    A row without a text type, value and zone is left out.
+    """
+    return [
+        DnsRecord(
+            name=name,
+            type=row["type"],
+            value=row["value"],
+            zone=row["zone"],
+            view=row.get("view") if isinstance(row.get("view"), str) else None,
+        )
+        for row in rows
+        if all(isinstance(row.get(key), str) for key in ("type", "value", "zone"))
+    ]
+
+
+def with_kept_records(hints: TopologyHints, kept: list[DnsRecord]) -> TopologyHints:
+    """*hints* with the *kept* records of skipped zones added to the DNS names it read.
+
+    The DNS names, their edges and their links are built again from the
+    records the snapshot read plus *kept*, so an alias or an address of a
+    skipped zone keeps its edge or link. Other nodes, edges and links stay.
+    """
+    target = next((n for n in hints.nodes if n.kind == "target"), None)
+    if not kept or target is None:
+        return hints
+    read = [
+        record
+        for node in hints.nodes
+        if node.kind == DNS_RECORD_KIND
+        for record in dns_records_of(node.name, node.properties.get("records") or ())
+    ]
+    rebuilt = build_dns_topology_hints(
+        target_name=target.name,
+        source=str(target.properties.get("dns_source") or ""),
+        records=read + kept,
+        zones_read=[],
+        zones_skipped=[],
+        now=hints.discovered_at,
+    )
+    return hints.model_copy(
+        update={
+            "nodes": (
+                *(n for n in hints.nodes if n.kind != DNS_RECORD_KIND),
+                *(n for n in rebuilt.nodes if n.kind == DNS_RECORD_KIND),
+            ),
+            "edges": (
+                *(e for e in hints.edges if e.from_kind != DNS_RECORD_KIND),
+                *rebuilt.edges,
+            ),
+            "links": (
+                *(link for link in hints.links if link.from_kind != DNS_RECORD_KIND),
+                *rebuilt.links,
+            ),
+        }
+    )
 
 
 def _links_for(name: str, records: list[DnsRecord]) -> list[LinkHint]:

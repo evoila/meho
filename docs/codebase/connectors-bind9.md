@@ -743,11 +743,14 @@ zone. Only reads run; no sudo (see
   to `/dev/null`): `0` gives `not_text`, any other status `read_failed`.
 - **Failed.** A failed `named-checkconf -p`, any other `cat` error or an
   SSH error raises. The refresh then stores nothing.
-- **Known records of a skipped zone stay.** The refresh keeps every
-  `dns-record` node of this target that has a record of a zone in
-  `zones_skipped` (same zone and view): it is not marked as removed, and
-  it and its edges are left as they are. A name that the refresh read in
-  another zone or view keeps the records of the skipped one too. So a
+- **Known records of a skipped zone stay** (`topology/refresh_dns.py`).
+  Only live `dns-record` nodes of this target count. A node with a
+  record of a zone in `zones_skipped` (same zone and view) that the
+  snapshot does not hold is kept: it is not marked as removed, and its
+  "last seen" time, edges and links stay as they are. Its records of a
+  zone that was read are dropped (not for a node a person promoted). A
+  name that the refresh read in another zone or view keeps the records
+  of the skipped one, with the alias edges and links they give. So a
   zone that was not read never looks like a zone with no records. A zone
   that was read and has lost a name, and a zone that is gone from the
   configuration, lose their names.

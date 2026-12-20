@@ -27,15 +27,17 @@ from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 from sqlalchemy import select
 
+from meho_backplane.connectors._shared.dns_topology import DnsRecord, dns_records_of
 from meho_backplane.connectors.bind9.connector import Bind9Connector
 from meho_backplane.connectors.bind9.topology import Bind9TopologyReadError
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import GraphEdge, GraphNode
+from meho_backplane.db.models import GraphEdge, GraphNode, Target
 from meho_backplane.settings import get_settings
 from meho_backplane.topology.refresh import refresh_target_topology
 from tests.test_connectors_dns_topology import _CHECKCONF, _ZONEFILE, _bind9_runner, _proc
@@ -226,4 +228,201 @@ async def test_a_name_in_two_views_keeps_the_records_of_the_view_that_was_not_re
     assert node.properties["records"] == [
         {"type": "A", "value": "10.0.0.10", "zone": "example.com", "view": "internal"},
         {"type": "A", "value": "192.0.2.10", "zone": "example.com", "view": "external"},
+    ]
+
+
+# The review findings of pull request 8060: each case below lost or invented
+# a record, edge or link before the refresh read live rows of this target only.
+_IN = "cat '/etc/bind/internal/db.example.com'"
+_EX = "cat '/etc/bind/external/db.example.com'"
+_HEAD = "$TTL 300\n@ IN SOA ns1 hostmaster 1 3600 600 86400 300\n"
+_IN_REC = {"type": "A", "value": "10.0.0.10", "zone": "example.com", "view": "internal"}
+_EX_REC = {"type": "A", "value": "192.0.2.10", "zone": "example.com", "view": "external"}
+
+
+def _views(internal: Any, external: Any) -> Any:
+    """The SSH stand-in of a server with two views; a ``str`` is a zone file."""
+
+    def answer(path: str, zone: Any) -> Any:
+        if zone is None:
+            return _proc("", f"cat: {path}: Permission denied", 1)
+        return _proc(_HEAD + zone)
+
+    return _bind9_runner(
+        {
+            "named-checkconf -p": _proc(_VIEWS),
+            _IN: answer("/etc/bind/internal/db.example.com", internal),
+            _EX: answer("/etc/bind/external/db.example.com", external),
+        }
+    )
+
+
+async def _refresh_each(
+    monkeypatch: pytest.MonkeyPatch, tenant_id: uuid.UUID, target: Any, *runners: Any
+) -> None:
+    connector = Bind9Connector()
+    with _refresh_with(Bind9Connector, connector):
+        for runner in runners:
+            monkeypatch.setattr(connector, "_run_command", runner)
+            await refresh_target_topology(target, _op(tenant_id))
+
+
+async def _new_target(tenant_id: uuid.UUID | None = None, name: str = "dns-test") -> Any:
+    """A bind9 target; a new tenant unless *tenant_id* is given."""
+    fields: dict[str, Any] = {"name": name, "product": "bind9", "host": "192.0.2.53"}
+    if tenant_id is None:
+        return await _seed_target(uuid.uuid4(), **fields)
+    target = Target(
+        id=uuid.uuid4(),
+        tenant_id=tenant_id,
+        port=443,
+        secret_ref="vault:secret/data/topology-refresh",
+        auth_model="shared_service_account",
+        **fields,
+    )
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(target)
+    return target
+
+
+async def _node(tenant_id: uuid.UUID, name: str) -> GraphNode:
+    async with get_sessionmaker()() as session:
+        return (
+            await session.execute(
+                select(GraphNode).where(GraphNode.tenant_id == tenant_id, GraphNode.name == name)
+            )
+        ).scalar_one()
+
+
+async def _edge(tenant_id: uuid.UUID, from_name: str, to_name: str) -> GraphEdge:
+    from_node, to_node = await _node(tenant_id, from_name), await _node(tenant_id, to_name)
+    async with get_sessionmaker()() as session:
+        return (
+            await session.execute(
+                select(GraphEdge).where(
+                    GraphEdge.from_node_id == from_node.id, GraphEdge.to_node_id == to_node.id
+                )
+            )
+        ).scalar_one()
+
+
+async def test_a_kept_name_keeps_its_link_to_a_vm_and_when_both_were_last_seen(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = await _new_target()
+    tenant_id = target.tenant_id
+    async with get_sessionmaker()() as session, session.begin():
+        session.add(
+            GraphNode(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                kind="vm",
+                name="vault",
+                properties={},
+                discovered_by="test",
+                last_seen=datetime.now(UTC),
+            )
+        )
+    await _refresh_each(monkeypatch, tenant_id, target, _runner({_SECRET_CAT: _proc(_SECRET_ZONE)}))
+    link = await _edge(tenant_id, _KNOWN, "vault")
+    seen = (await _node(tenant_id, _KNOWN)).last_seen
+    refused = _proc("", "cat: /etc/bind/db.secret: Permission denied", 1)
+
+    await _refresh_each(monkeypatch, tenant_id, target, _runner({_SECRET_CAT: refused}))
+
+    after = await _edge(tenant_id, _KNOWN, "vault")
+    assert after.last_seen is not None
+    assert after.last_seen == link.last_seen
+    assert (await _node(tenant_id, _KNOWN)).last_seen == seen
+
+
+async def test_a_kept_name_drops_the_record_of_the_view_that_was_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = await _new_target()
+    first = _views("web01 IN A 10.0.0.10\n", "web01 IN A 192.0.2.10\n")
+
+    await _refresh_each(monkeypatch, target.tenant_id, target, first, _views(None, ""))
+
+    node = await _node(target.tenant_id, "web01.example.com")
+    assert node.last_seen is not None
+    assert node.properties["records"] == [_IN_REC]
+
+
+async def test_a_name_removed_earlier_does_not_bring_back_its_old_record(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = await _new_target()
+    runners = (
+        _views("web01 IN A 10.0.0.10\n", ""),
+        _views("", ""),
+        _views(None, "web01 IN A 192.0.2.10\n"),
+    )
+
+    await _refresh_each(monkeypatch, target.tenant_id, target, *runners)
+
+    node = await _node(target.tenant_id, "web01.example.com")
+    assert node.properties["records"] == [_EX_REC]
+
+
+async def test_a_name_never_gets_a_record_of_another_dns_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server_a = await _new_target(name="dns-a")
+    server_b = await _new_target(server_a.tenant_id, name="dns-b")
+    both = _views("web01 IN A 10.0.0.10\n", "web01 IN A 192.0.2.10\n")
+
+    await _refresh_each(monkeypatch, server_a.tenant_id, server_a, both)
+    await _refresh_each(
+        monkeypatch, server_a.tenant_id, server_b, _views(None, "web01 IN A 192.0.2.10\n")
+    )
+
+    node = await _node(server_a.tenant_id, "web01.example.com")
+    assert node.properties["records"] == [_EX_REC]
+
+
+async def test_an_alias_of_the_skipped_view_keeps_its_edge(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = await _new_target()
+    names = "web01 IN A 10.0.0.10\ndb IN A 10.0.0.20\n"
+    first = _views(names + "www IN CNAME web01\n", names + "www IN CNAME db\n")
+
+    await _refresh_each(
+        monkeypatch, target.tenant_id, target, first, _views(None, names + "www IN CNAME db\n")
+    )
+
+    for alias_target in ("web01.example.com", "db.example.com"):
+        edge = await _edge(target.tenant_id, "www.example.com", alias_target)
+        assert edge.last_seen is not None, alias_target
+
+
+async def test_a_name_a_person_promoted_keeps_its_edge_to_the_dns_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = await _new_target()
+    tenant_id = target.tenant_id
+    await _refresh_each(monkeypatch, tenant_id, target, _runner({_SECRET_CAT: _proc(_SECRET_ZONE)}))
+    async with get_sessionmaker()() as session, session.begin():
+        (await session.get(GraphNode, (await _node(tenant_id, _KNOWN)).id)).source = "curated"
+    refused = _proc("", "cat: /etc/bind/db.secret: Permission denied", 1)
+
+    await _refresh_each(monkeypatch, tenant_id, target, _runner({_SECRET_CAT: refused}))
+
+    assert (await _edge(tenant_id, _KNOWN, "dns-test")).last_seen is not None
+    assert (await _node(tenant_id, _KNOWN)).properties["records"] == [
+        {"type": "A", "value": "192.0.2.20", "zone": "secret.example.com"}
+    ]
+
+
+def test_a_stored_record_with_a_missing_or_wrong_field_is_left_out() -> None:
+    rows = [
+        {"type": "A", "value": "192.0.2.10", "zone": "example.com", "view": 7},
+        {"type": "A", "value": None, "zone": "example.com"},
+        {"type": "A", "zone": "example.com"},
+        {},
+    ]
+
+    assert dns_records_of("web01.example.com", rows) == [
+        DnsRecord(name="web01.example.com", type="A", value="192.0.2.10", zone="example.com")
     ]

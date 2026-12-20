@@ -50,6 +50,7 @@ from __future__ import annotations
 import inspect
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -61,12 +62,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.operator import Operator
-from meho_backplane.connectors._shared.dns_topology import (
-    DNS_RECORD_KIND,
-    records_of_zones,
-    skipped_zones,
-    with_kept_records,
-)
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import all_connectors_v2
 from meho_backplane.connectors.resolver import resolve_connector
@@ -93,6 +88,7 @@ from meho_backplane.topology.history import (
     record_node_change,
 )
 from meho_backplane.topology.identity_mode import read_identity_mode, scope_for_discovered_node
+from meho_backplane.topology.refresh_dns import keep_skipped_zone_records
 
 __all__ = ["RefreshResult", "refresh_target_topology"]
 
@@ -551,59 +547,12 @@ def _soft_remove_node(
     )
 
 
-def _kept_skipped_zone_nodes(
-    existing_by_key: dict[tuple[str, str], GraphNode],
-    discovered_by_key: dict[tuple[str, str], NodeHint],
-    *,
-    target_id: uuid.UUID,
-    scoped: bool,
-) -> set[tuple[str, str]]:
-    """The DNS names this target's snapshot could not read, kept as they are.
-
-    A DNS server's snapshot lists the zones it could not read on its target
-    node (``zones_skipped``). A ``dns-record`` row of this target that the
-    snapshot does not hold, with a record of such a zone, is kept: the
-    refresh does not mark it as removed and does not touch it or its edges.
-    A row that the snapshot holds gets the records of the skipped zones
-    added to the records it read (:func:`_with_skipped_zone_records`).
-    """
-    zones = skipped_zones(discovered_by_key.values())
-    if not zones:
-        return set()
-    return {
-        key
-        for key, row in existing_by_key.items()
-        if key not in discovered_by_key
-        and row.kind == DNS_RECORD_KIND
-        and row.source != "curated"
-        and _owned_by_target(row, target_id, scoped=scoped)
-        and records_of_zones(row.properties, zones)
-    }
-
-
-def _with_skipped_zone_records(
-    discovered_by_key: dict[tuple[str, str], NodeHint],
-    existing_by_key: dict[tuple[str, str], GraphNode],
-) -> dict[tuple[str, str], NodeHint]:
-    """The snapshot's DNS names with the records they had in a zone it could not read."""
-    zones = skipped_zones(discovered_by_key.values())
-    if not zones:
-        return discovered_by_key
-    out = dict(discovered_by_key)
-    for key, hint in discovered_by_key.items():
-        row = existing_by_key.get(key)
-        if hint.kind != DNS_RECORD_KIND or row is None:
-            continue
-        out[key] = with_kept_records(hint, records_of_zones(row.properties, zones))
-    return out
-
-
 def _soft_delete_missing_nodes(
     session: AsyncSession,
     *,
     existing_by_key: dict[tuple[str, str], GraphNode],
     discovered_by_key: dict[tuple[str, str], NodeHint],
-    kept: set[tuple[str, str]],
+    kept: Mapping[tuple[str, str], uuid.UUID],
     tenant_id: uuid.UUID,
     target_id: uuid.UUID,
     now: datetime,
@@ -629,7 +578,7 @@ def _soft_delete_missing_nodes(
     * rows already soft-deleted on a prior refresh (not a fresh
       removal);
     * *kept* rows: DNS names of a zone the snapshot could not read
-      (:func:`_kept_skipped_zone_nodes`).
+      (:func:`~meho_backplane.topology.refresh_dns.keep_skipped_zone_records`).
     """
     removed = 0
     for key, row in existing_by_key.items():
@@ -662,6 +611,7 @@ async def _reconcile_nodes(
     now: datetime,
     audit_id: uuid.UUID,
     scoped: bool = False,
+    kept: Mapping[tuple[str, str], uuid.UUID] | None = None,
 ) -> tuple[
     int,
     int,
@@ -687,12 +637,8 @@ async def _reconcile_nodes(
     )
     existing_by_key = {_node_key(r.kind, r.name): r for r in existing_rows}
 
-    discovered_by_key = _with_skipped_zone_records(
-        {_node_key(n.kind, n.name): n for n in nodes}, existing_by_key
-    )
-    kept = _kept_skipped_zone_nodes(
-        existing_by_key, discovered_by_key, target_id=target_id, scoped=scoped
-    )
+    discovered_by_key = {_node_key(n.kind, n.name): n for n in nodes}
+    kept = kept or {}
     added = updated = 0
     live_key_to_id: dict[tuple[str, str], uuid.UUID] = {}
     all_key_to_id: dict[tuple[str, str], uuid.UUID] = {
@@ -1147,6 +1093,16 @@ async def _apply_reconcile(
         # cut-over cannot switch modes while this reconcile runs.
         scoped = await read_identity_mode(session, lock=True) == "scoped"
         now = datetime.now(UTC)
+        dns = await keep_skipped_zone_records(
+            session,
+            hints,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            scoped=scoped,
+            now=now,
+            audit_id=audit_id,
+        )
+        hints = dns.hints
         (
             added_nodes,
             updated_nodes,
@@ -1162,7 +1118,9 @@ async def _apply_reconcile(
             now=now,
             audit_id=audit_id,
             scoped=scoped,
+            kept=dns.kept,
         )
+        updated_nodes += dns.updated
         added_edges, updated_edges, removed_edges = await _reconcile_edges(
             session,
             tenant_id=tenant_id,
@@ -1184,6 +1142,7 @@ async def _apply_reconcile(
             links=hints.links,
             live_node_key_to_id=live_key_to_id,
             all_node_key_to_id=all_key_to_id,
+            kept_node_ids=frozenset(dns.kept.values()),
             now=now,
             audit_id=audit_id,
         )

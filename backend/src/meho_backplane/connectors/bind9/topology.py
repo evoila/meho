@@ -168,12 +168,12 @@ async def _read_zone(
         return DnsZoneSkip(zone=zone_name, view=view, reason=reason)
     exit_status = getattr(proc, "exit_status", None)
     if exit_status != 0:
-        reason = _skip_reason(str(getattr(proc, "stderr", "") or ""))
-        if reason is None:
+        skip_reason = _skip_reason(str(getattr(proc, "stderr", "") or ""))
+        if skip_reason is None:
             raise Bind9TopologyReadError(
                 f"reading the file of zone {zone_name!r} failed with exit status {exit_status!r}"
             )
-        return DnsZoneSkip(zone=zone_name, view=view, reason=reason)
+        return DnsZoneSkip(zone=zone_name, view=view, reason=skip_reason)
     text = proc.stdout if isinstance(proc.stdout, str) else ""
     origin = zone_name if zone_name.endswith(".") else zone_name + "."
     try:

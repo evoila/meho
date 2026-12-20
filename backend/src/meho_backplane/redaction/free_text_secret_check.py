@@ -98,6 +98,54 @@ def _find_secret_in_text(text: str) -> str | None:
     return None
 
 
+def _is_allowed_secret_field_value(
+    value: Any,
+    *,
+    key_name: str,
+    surface_label: str,
+    field_path: str,
+    depth: int,
+) -> bool:
+    """Return True only when *value* under a secret-named key holds no secret data."""
+    if depth > 16:
+        raise FreeTextSecretDetectedError(
+            surface_label=surface_label,
+            field=field_path,
+            location="nesting_depth_exceeded",
+        )
+    if value is None or isinstance(value, bool):
+        return True
+    if isinstance(value, str):
+        return not value.strip() or _is_placeholder_value(value)
+    if isinstance(value, (int, float)):
+        from meho_backplane.broadcast.events import number_name_is_secret
+
+        return not number_name_is_secret(key_name)
+    if isinstance(value, (list, tuple)):
+        return all(
+            _is_allowed_secret_field_value(
+                item,
+                key_name=key_name,
+                surface_label=surface_label,
+                field_path=f"{field_path}[{i}]",
+                depth=depth + 1,
+            )
+            for i, item in enumerate(value)
+        )
+    if isinstance(value, Mapping):
+        return all(
+            _is_allowed_secret_field_value(
+                mv,
+                key_name=key_name,
+                surface_label=surface_label,
+                field_path=f"{field_path}.{mk}",
+                depth=depth + 1,
+            )
+            for mk, mv in value.items()
+        )
+    return False
+
+
 def _scan_metadata(
     value: Any,
     *,
@@ -127,11 +175,14 @@ def _scan_metadata(
         )
 
         if is_secret_name_value_pair(value):
+            pair_name = str(value.get("name", ""))
             pair_val = value.get("value")
-            if (
-                isinstance(pair_val, str)
-                and pair_val.strip()
-                and not _is_placeholder_value(pair_val)
+            if not _is_allowed_secret_field_value(
+                pair_val,
+                key_name=pair_name,
+                surface_label=surface_label,
+                field_path=f"{field_path}.value",
+                depth=depth + 1,
             ):
                 raise FreeTextSecretDetectedError(
                     surface_label=surface_label,
@@ -148,11 +199,12 @@ def _scan_metadata(
                         location=key_hit,
                     )
                 safe_key = k if _SAFE_KEY_RE.fullmatch(k) else f"<key {idx}>"
-                if (
-                    is_secret_param_name(k)
-                    and isinstance(v, str)
-                    and v.strip()
-                    and not _is_placeholder_value(v)
+                if is_secret_param_name(k) and not _is_allowed_secret_field_value(
+                    v,
+                    key_name=k,
+                    surface_label=surface_label,
+                    field_path=f"{field_path}.{safe_key}",
+                    depth=depth + 1,
                 ):
                     raise FreeTextSecretDetectedError(
                         surface_label=surface_label,
@@ -223,7 +275,10 @@ async def audit_free_text_secret_refusal(
     Never stores the entry body, announcement text, metadata values, or any
     matched secret.
     """
+    from meho_backplane.operations._audit import resolve_audit_session_id
+
     audit_id = uuid.uuid4()
+    session_id = resolve_audit_session_id()
     payload: dict[str, Any] = {
         "op_id": op_id,
         "op_class": "write",
@@ -233,6 +288,8 @@ async def audit_free_text_secret_refusal(
         "field": error.field,
         "secret_kind": error.secret_kind,
     }
+    if session_id is not None:
+        payload["agent_session_id"] = str(session_id)
     safe_id = _safe_identifier(identifier)
     if safe_id is not None:
         payload["identifier"] = safe_id
@@ -242,6 +299,7 @@ async def audit_free_text_secret_refusal(
             occurred_at=datetime.now(UTC),
             operator_sub=(actor_sub or "unknown").replace("\x00", "")[:256],
             tenant_id=tenant_id,
+            agent_session_id=session_id,
             event_class=AuditEventClass.POLICY_DECISION,
             audit_query=False,
             method=method,

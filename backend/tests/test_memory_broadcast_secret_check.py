@@ -393,6 +393,38 @@ async def test_broadcast_rest_and_mcp_refuse_secrets_in_every_field(
     for r in refusals:
         assert r.tenant_id == _TENANT_A
         assert canary not in str(r.payload)
+    mcp_refusal = [r for r in refusals if r.payload.get("surface") == "mcp"]
+    assert len(mcp_refusal) == 1
+    assert str(mcp_refusal[0].agent_session_id) == session_id
+    assert mcp_refusal[0].payload.get("agent_session_id") == session_id
+
+
+def test_memory_metadata_rejects_numeric_and_container_secret_values() -> None:
+    """Numeric and container values under secret-named keys or pairs are rejected."""
+    for bad_meta in (
+        {"password": 123456},
+        {"password": ["test-only-example-value"]},
+        {"password": {"raw": "test-only-example-value"}},
+        {"items": [{"name": "password", "value": 123456}]},
+        {"items": [{"name": "password", "value": ["test-only-example-value"]}]},
+    ):
+        with pytest.raises(FreeTextSecretDetectedError):
+            check_free_text_fields(
+                surface_label="Memory entry",
+                fields={"body": "Clean memory text."},
+                metadata=bad_meta,
+            )
+
+    check_free_text_fields(
+        surface_label="Memory entry",
+        fields={"body": "Clean memory text."},
+        metadata={
+            "password_max_age_days": 90,
+            "password_required": True,
+            "password": ["<password>", "********"],
+            "items": [{"name": "password", "value": ["<password>"]}],
+        },
+    )
 
 
 async def test_broadcast_publish_sink_enforces_secret_check_directly(mem_bcast_db: None) -> None:

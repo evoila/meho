@@ -27,6 +27,7 @@ Safety rules enforced here:
 
 from __future__ import annotations
 
+import hashlib
 import re
 import uuid
 from collections.abc import Mapping
@@ -81,6 +82,23 @@ MAX_REFUSAL_TEXT_LENGTH: Final[int] = 160
 _MAX_CODE_LENGTH: Final[int] = 80
 #: Control characters stripped from untrusted caller text before storing.
 _CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
+#: Whitespace control characters normalized to spaces between redaction passes.
+_WS_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\t\n\r\x0b\x0c]")
+
+
+def _invalid_identity_marker(value: str) -> str:
+    """Return an explicitly marked, collision-resistant ASCII marker for an invalid identity."""
+    digest = hashlib.sha256(value.encode("utf-8", errors="surrogateescape")).hexdigest()[:32]
+    return f"invalid-id:sha256:{digest}"
+
+
+def _is_valid_audit_identity(value: Any) -> bool:
+    """Return True when *value* is a DB-safe, control-char-free, bounded audit identity."""
+    if not is_db_safe_identifier(value):
+        return False
+    if _CONTROL_RE.search(value) is not None:
+        return False
+    return len(value.encode("utf-8")) <= INDEX_TEXT_MAX_BYTES
 
 
 def is_db_safe_identifier(value: Any) -> bool:
@@ -107,15 +125,23 @@ def _sanitize_db_text(value: str, *, max_bytes: int | None = None) -> str:
 
 
 def bound_refusal_text(value: Any, limit: int = MAX_REFUSAL_TEXT_LENGTH) -> str:
-    """Convert caller text to a redacted, bounded, UTF-8-safe, control-char-free string."""
+    """Convert caller text to a redacted, bounded, UTF-8-safe, control-char-free string.
+
+    Redacts before and after control-character cleanup so tab-, newline-, or
+    NUL-separated secrets cannot survive control-character removal.
+    """
     if not isinstance(value, str):
         return ""
+    policy = get_default_policy()
     safe = value.encode("utf-8", errors="replace").decode("utf-8")
-    cleaned = _CONTROL_RE.sub("", safe).strip()
+    first_pass = str(redact(safe, policy).redacted)
+    ws_normalized = _WS_CONTROL_RE.sub(" ", first_pass)
+    second_pass = str(redact(ws_normalized, policy).redacted)
+    cleaned = _CONTROL_RE.sub("", second_pass).strip()
     if not cleaned:
         return ""
-    redacted = str(redact(cleaned, get_default_policy()).redacted)
-    return redacted[:limit]
+    third_pass = str(redact(cleaned, policy).redacted)
+    return third_pass[:limit]
 
 
 _bound_text = bound_refusal_text
@@ -256,16 +282,12 @@ async def audit_pre_policy_refusal(
 
     safe_hash = _safe_params_hash(params_hash)
     operator_updates: dict[str, Any] = {}
-    if not is_db_safe_identifier(operator.sub) or (
-        len(operator.sub.encode("utf-8")) > INDEX_TEXT_MAX_BYTES
-    ):
-        operator_updates["sub"] = (
-            _sanitize_db_text(operator.sub, max_bytes=INDEX_TEXT_MAX_BYTES) or "unknown"
-        )
-    if isinstance(operator.name, str) and not is_db_safe_identifier(operator.name):
-        operator_updates["name"] = _sanitize_db_text(operator.name) or None
-    if isinstance(operator.client_id, str) and not is_db_safe_identifier(operator.client_id):
-        operator_updates["client_id"] = _sanitize_db_text(operator.client_id) or None
+    if not _is_valid_audit_identity(operator.sub):
+        operator_updates["sub"] = _invalid_identity_marker(str(operator.sub))
+    if isinstance(operator.name, str) and not _is_valid_audit_identity(operator.name):
+        operator_updates["name"] = bound_refusal_text(operator.name) or None
+    if isinstance(operator.client_id, str) and not _is_valid_audit_identity(operator.client_id):
+        operator_updates["client_id"] = _invalid_identity_marker(operator.client_id)
     audit_operator = operator.model_copy(update=operator_updates) if operator_updates else operator
 
     error_extras = _build_refusal_extras(
@@ -304,15 +326,8 @@ async def audit_pre_policy_refusal(
 
         with ExitStack() as stack:
             current_actor = resolve_actor_sub()
-            if current_actor is not None and (
-                not is_db_safe_identifier(current_actor)
-                or len(current_actor.encode("utf-8")) > INDEX_TEXT_MAX_BYTES
-            ):
-                stack.enter_context(
-                    act_binding(
-                        _sanitize_db_text(current_actor, max_bytes=INDEX_TEXT_MAX_BYTES) or None
-                    )
-                )
+            if current_actor is not None and not _is_valid_audit_identity(current_actor):
+                stack.enter_context(act_binding(_invalid_identity_marker(str(current_actor))))
 
             audit_descriptor = descriptor
             if (

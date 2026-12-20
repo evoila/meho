@@ -798,13 +798,19 @@ async def test_nul_identifiers_rejected_before_sql_lookup_and_audited(
 
 
 @pytest.mark.usefixtures("stub_ops")
+@pytest.mark.parametrize(
+    "separator",
+    [" ", "\t", "\n", "\r\n"],
+    ids=["space", "tab", "newline", "crlf"],
+)
 async def test_secret_in_identifier_fields_is_redacted_in_refusal_audit_row(
     seeded_target: Target,
+    separator: str,
 ) -> None:
-    """Bearer/token secrets stuffed into op_id, connector_id, or target name are redacted."""
+    """Bearer/token secrets (including tab/newline-separated) in identifiers are redacted."""
     op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
     secret_token = "tok_canary_identifier_secret_88776655443322"
-    bearer = f"Bearer {secret_token}"
+    bearer = f"Bearer{separator}{secret_token}"
 
     res = await dispatch(
         operator=op,
@@ -862,7 +868,61 @@ async def test_malformed_operator_sub_uses_model_copy_and_commits_refusal_row(
     assert len(rows) == 1
     assert rows[0].policy_decision == "deny"
     assert rows[0].policy_rule == "pre_policy:audit_row_invalid"
+    assert rows[0].operator_sub.startswith("invalid-id:sha256:")
     assert "\x00" not in rows[0].operator_sub
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_invalid_principal_and_actor_ids_never_collide_with_valid_or_each_other(
+    seeded_target: Target,
+) -> None:
+    """NUL-suffixed or distinct oversized principal/actor IDs keep distinct non-spoofing markers."""
+    from meho_backplane.operations.secondary_target_policy import act_binding
+
+    base_op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+
+    # 1. Principal sub: 'alice\x00' must not collapse to 'alice'; oversized subs must differ.
+    op_nul = base_op.model_copy(update={"sub": "alice\x00"})
+    op_long_a = base_op.model_copy(update={"sub": ("a" * 3000) + "-1"})
+    op_long_b = base_op.model_copy(update={"sub": ("a" * 3000) + "-2"})
+    for bad_op in (op_nul, op_long_a, op_long_b):
+        res = await dispatch(
+            operator=bad_op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_WITH_PARAM,
+            target=seeded_target,
+            params={"count": 1},
+        )
+        assert res.extras["error_code"] == "audit_row_invalid"
+        assert res.audit_id is not None
+
+    rows = await _audit_rows()
+    assert len(rows) == 3
+    subs = [r.operator_sub for r in rows]
+    assert all(s.startswith("invalid-id:sha256:") for s in subs)
+    assert "alice" not in subs
+    assert len(set(subs)) == 3
+
+    # 2. Actor sub: 'bob\x00' must NOT collapse to 'bob', and two oversized actors must differ.
+    actor_ids: list[str | None] = []
+    for bad_actor in ("bob\x00", ("b" * 3000) + "-1", ("b" * 3000) + "-2"):
+        with act_binding(bad_actor):
+            res = await dispatch(
+                operator=base_op,
+                connector_id=_CONNECTOR,
+                op_id=_OP_WITH_PARAM,
+                target=seeded_target,
+                params={"count": 1},
+            )
+            assert res.extras["error_code"] == "audit_row_invalid"
+            assert res.audit_id is not None
+
+    all_rows = await _audit_rows()
+    assert len(all_rows) == 6
+    actor_ids = [r.actor_sub for r in all_rows[3:]]
+    assert all(isinstance(a, str) and a.startswith("invalid-id:sha256:") for a in actor_ids)
+    assert "bob" not in actor_ids
+    assert len(set(actor_ids)) == 3
 
 
 @pytest.mark.usefixtures("stub_ops")

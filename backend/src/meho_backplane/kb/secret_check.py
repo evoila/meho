@@ -377,7 +377,7 @@ _YAML_NAME_LINE_RE: Final[re.Pattern[str]] = re.compile(
     re.IGNORECASE,
 )
 _YAML_VALUE_LINE_RE: Final[re.Pattern[str]] = re.compile(
-    r"""^[ \t]*(?:-[ \t]+)?["']?value["']?[ \t]*:[ \t]*(.*?)[ \t]*$""",
+    r"""^[ \t]*(?:-[ \t]+)?["']?value["']?[ \t]*:[ \t]*(.*)$""",
     re.IGNORECASE,
 )
 

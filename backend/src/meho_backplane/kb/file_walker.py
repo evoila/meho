@@ -171,6 +171,10 @@ _HEADER_MAX_DEPTH = 32
 _HEADER_MAX_NODES = 2000
 
 
+class _HeaderLimitError(yaml.YAMLError):  # type: ignore[misc]
+    """Static safe limit/anchor refusal raised by :class:`_HeaderYamlLoader` (never echoes text)."""
+
+
 class _HeaderYamlLoader(yaml.SafeLoader):  # type: ignore[misc]
     """Header loader that keeps dates and decimal numbers as the author's text.
 
@@ -201,15 +205,15 @@ class _HeaderYamlLoader(yaml.SafeLoader):  # type: ignore[misc]
         event = self.peek_event()
         line = event.start_mark.line + 1
         if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
-            raise yaml.YAMLError(
+            raise _HeaderLimitError(
                 f"anchors (`&`) and aliases (`*`) are not accepted (line {line}); "
                 "write each value out"
             )
         self._header_nodes += 1
         if self._header_nodes > _HEADER_MAX_NODES:
-            raise yaml.YAMLError(f"the header has more than {_HEADER_MAX_NODES} values")
+            raise _HeaderLimitError(f"the header has more than {_HEADER_MAX_NODES} values")
         if self._header_depth >= _HEADER_MAX_DEPTH:
-            raise yaml.YAMLError(
+            raise _HeaderLimitError(
                 f"the header is nested more than {_HEADER_MAX_DEPTH} levels deep (line {line})"
             )
         self._header_depth += 1
@@ -228,7 +232,7 @@ class _HeaderYamlHandler(YAMLHandler):
 
     def load(self, fm: str, **kwargs: object) -> Any:
         if len(fm.encode("utf-8")) > _HEADER_MAX_BYTES:
-            raise yaml.YAMLError(f"the header is larger than {_HEADER_MAX_BYTES} bytes")
+            raise _HeaderLimitError(f"the header is larger than {_HEADER_MAX_BYTES} bytes")
         kwargs.setdefault("Loader", _HeaderYamlLoader)
         return yaml.load(fm, **kwargs)
 
@@ -592,6 +596,8 @@ def parse_front_matter(raw: str, rel: str) -> tuple[dict[str, object], str]:
     # text, raises TypeError there. frontmatter.parse returns the pair.
     try:
         header, body = frontmatter.parse(raw, handler=handler)
+    except _HeaderLimitError as exc:
+        raise KbFileParseError(f"front-matter parse error in {rel}: {exc}") from exc
     except yaml.YAMLError as exc:
         mark = getattr(exc, "problem_mark", None)
         if mark is not None:

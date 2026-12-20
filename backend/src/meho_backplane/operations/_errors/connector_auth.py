@@ -606,12 +606,18 @@ def result_connector_auth_failed(
         stage = exc.stage
         status_code = exc.status_code
         cause = exc.cause
-        raw_message: str | None = _sanitize_free_text(str(exc))
         target_name = exc.target_name or getattr(target, "name", None)
         host = exc.host or getattr(target, "host", None) or "the target host"
         secret_ref = (
             exc.secret_ref if exc.secret_ref is not None else getattr(target, "secret_ref", None)
         )
+        secret_ref_to_hide = (
+            secret_ref if (hide_secret_ref and isinstance(secret_ref, str) and secret_ref) else None
+        )
+        raw_text = str(exc)
+        if secret_ref_to_hide is not None:
+            raw_text = raw_text.replace(secret_ref_to_hide, "the target's secret")
+        raw_message: str | None = _sanitize_free_text(raw_text)
         # The underlying transport error (chained via ``raise ... from``)
         # may carry a useful upstream body message; read it opportunistically.
         underlying = exc.__cause__
@@ -625,6 +631,9 @@ def result_connector_auth_failed(
         target_name = getattr(target, "name", None)
         host = getattr(target, "host", None) or "the target host"
         secret_ref = getattr(target, "secret_ref", None)
+        secret_ref_to_hide = (
+            secret_ref if (hide_secret_ref and isinstance(secret_ref, str) and secret_ref) else None
+        )
         # #2400: the HTTPStatusError branch is stage-aware on ``relogin``.
         # ``reestablished`` -- the dispatcher forced a re-login that SUCCEEDED
         # and the fresh session was still rejected (keep the ``session_``
@@ -638,7 +647,9 @@ def result_connector_auth_failed(
             stage = "dispatch"
             cause = f"dispatch_{status_code}"
     upstream_message = (
-        _http_upstream_message(upstream_response) if upstream_response is not None else None
+        _http_upstream_message(upstream_response, redact_literal=secret_ref_to_hide)
+        if upstream_response is not None
+        else None
     )
     missing_right = (
         stage == "establish"
@@ -649,8 +660,8 @@ def result_connector_auth_failed(
         # The connector named a more specific fix than the stage default
         # (#3865, #3566).
         remediation = exc.remediation
-        if hide_secret_ref and isinstance(secret_ref, str) and secret_ref:
-            remediation = remediation.replace(secret_ref, "the target's secret")
+        if secret_ref_to_hide is not None:
+            remediation = remediation.replace(secret_ref_to_hide, "the target's secret")
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
     elif missing_right:
@@ -659,8 +670,6 @@ def result_connector_auth_failed(
         remediation = _auth_restage_remediation(
             target_name, None if hide_secret_ref else secret_ref, hide_secret_ref=hide_secret_ref
         )
-    if hide_secret_ref and raw_message is not None and isinstance(secret_ref, str) and secret_ref:
-        raw_message = raw_message.replace(secret_ref, "the target's secret")
     uncertain = changes_target and stage != "establish"
     if uncertain:
         remediation = _without_retry_advice(remediation)
@@ -695,8 +704,8 @@ def result_connector_auth_failed(
     if not hide_secret_ref:
         extras["secret_ref"] = secret_ref
     if upstream_response is not None:
-        _add_upstream_fault(extras, upstream_response)
-    _add_attached_upstream_fault(extras, exc)
+        _add_upstream_fault(extras, upstream_response, redact_literal=secret_ref_to_hide)
+    _add_attached_upstream_fault(extras, exc, redact_literal=secret_ref_to_hide)
     if uncertain:
         extras["execution_outcome"] = UNCERTAIN_OUTCOME
         extras["retry"] = False

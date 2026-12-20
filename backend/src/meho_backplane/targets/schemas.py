@@ -205,7 +205,6 @@ class TargetSummary(BaseModel):
     port: int | None
     fqdn: str | None
     secret_ref: str | None = Field(
-        default=None,
         description=(
             "Credential store path for the target's secret. Shown to people; "
             "omitted (null) for agent callers (agent tokens and hosted agent runs)."
@@ -336,7 +335,6 @@ class Target(BaseModel):
     port: int | None
     fqdn: str | None
     secret_ref: str | None = Field(
-        default=None,
         description=(
             "Credential store path for the target's secret. Shown to people; "
             "omitted (null) for agent callers (agent tokens and hosted agent runs)."

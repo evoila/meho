@@ -552,7 +552,10 @@ class _FailingSecretConnector(Connector):
             raise ConnectorAuthError(
                 f"401 for {_CANARY_PATH_A}",
                 status_code=401,
-                target=target,
+                cause="session_establish_401",
+                target_name=target.name,
+                host=target.host,
+                secret_ref=_CANARY_PATH_A,
                 remediation=f"Restage {_CANARY_PATH_A} now.",
             )
         raise TargetSecretNotFoundError(target_name=target.name, secret_ref=_CANARY_PATH_A)
@@ -667,11 +670,18 @@ async def test_approved_resume_hides_secret_ref_when_agent_or_hosted_run_request
 
         # Case A: Agent-token requester -> human approves -> secret_ref hidden in answer & result
         agent_op = _agent_token_operator(tenant_a).model_copy(update={"sub": "agent-sub-1"})
-        for kind in ("missing", "auth"):
+        expected_codes = {
+            "missing": "target_secret_not_found",
+            "auth": "connector_auth_failed",
+        }
+        for kind, expected_code in expected_codes.items():
             res, stored = await _park_approve_resume(agent_op, kind)
             assert res.status == "error", res.error
+            assert res.extras["error_code"] == expected_code
             _assert_no_canary(res.model_dump(mode="json"), _CANARY_PATH_A)
             assert "secret_ref" not in res.extras
+            assert stored.resume_result is not None
+            assert stored.resume_result["extras"]["error_code"] == expected_code
             _assert_no_canary(stored.resume_result, _CANARY_PATH_A)
 
         # Case B: Hosted agent run started by a human -> human approves -> secret_ref hidden
@@ -721,3 +731,77 @@ async def test_approved_resume_hides_secret_ref_when_agent_or_hosted_run_request
     finally:
         reset_dispatcher_caches()
         clear_registry()
+
+
+def test_connector_auth_failed_hides_secret_ref_in_upstream_fault_and_before_truncation() -> None:
+    """secret_ref is hidden in upstream_message, upstream_fault, and long raw_message."""
+    import httpx
+
+    from meho_backplane.connectors._shared.soap_fault import SoapFault, attach_soap_fault
+    from meho_backplane.operations._errors import result_connector_auth_failed
+
+    req = httpx.Request("POST", "https://vc.example.test/api/session")
+    fault_body = (
+        f'{{"_typeName": "InvalidLogin", '
+        f'"faultstring": "Login failed using {_CANARY_PATH_A} for svc"}}'
+    )
+    resp = httpx.Response(401, request=req, text=fault_body)
+    http_err = httpx.HTTPStatusError("401 Unauthorized", request=req, response=resp)
+
+    # Put _CANARY_PATH_A straddling the 2048-char truncation boundary in raw_message
+    long_msg = ("x" * 2040) + _CANARY_PATH_A + " trailing"
+    exc = ConnectorAuthError(
+        long_msg,
+        status_code=401,
+        cause="session_establish_401",
+        target_name="vc-prod",
+        host="vc.example.test",
+        secret_ref=_CANARY_PATH_A,
+    )
+    exc.__cause__ = http_err
+
+    agent_res = result_connector_auth_failed(
+        "vmware.vm.list", exc, None, 12.0, hide_secret_ref=True
+    )
+    agent_dump = agent_res.model_dump(mode="json")
+    assert agent_res.extras["error_code"] == "connector_auth_failed"
+    _assert_no_canary(agent_dump, _CANARY_PATH_A)
+    # No partial prefix of the canary path may survive truncation
+    assert _CANARY_PATH_A[:16] not in (agent_res.extras.get("raw_message") or "")
+    assert "the target's secret" in (agent_res.extras.get("upstream_message") or "")
+    assert "the target's secret" in (
+        (agent_res.extras.get("upstream_fault") or {}).get("faultstring") or ""
+    )
+
+    # Attached SOAP fault path (no HTTPStatusError cause)
+    soap_exc = ConnectorAuthError(
+        f"ESXi auth failed for {_CANARY_PATH_A}",
+        status_code=401,
+        cause="session_establish_401",
+        target_name="esxi-01",
+        host="esxi-01.example.test",
+        secret_ref=_CANARY_PATH_A,
+    )
+    attach_soap_fault(
+        soap_exc,
+        SoapFault(
+            faultcode="ServerFaultCode",
+            fault_type="InvalidLogin",
+            faultstring=f"Bad secret {_CANARY_PATH_A}",
+        ),
+    )
+    soap_res = result_connector_auth_failed(
+        "vmware.host.info", soap_exc, None, 8.0, hide_secret_ref=True
+    )
+    _assert_no_canary(soap_res.model_dump(mode="json"), _CANARY_PATH_A)
+    assert "the target's secret" in (
+        (soap_res.extras.get("upstream_fault") or {}).get("faultstring") or ""
+    )
+
+    # Person view still keeps the path intact
+    person_res = result_connector_auth_failed(
+        "vmware.host.info", soap_exc, None, 8.0, hide_secret_ref=False
+    )
+    assert _CANARY_PATH_A in (
+        (person_res.extras.get("upstream_fault") or {}).get("faultstring") or ""
+    )

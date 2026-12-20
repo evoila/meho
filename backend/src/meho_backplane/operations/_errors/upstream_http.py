@@ -36,7 +36,15 @@ _HTTP_403_ECHOED_HEADERS: tuple[str, ...] = (
 )
 
 
-def _http_upstream_message(response: httpx.Response) -> str | None:
+def _replace_literal(text: str, literal: str | None) -> str:
+    if literal:
+        return text.replace(literal, "the target's secret")
+    return text
+
+
+def _http_upstream_message(
+    response: httpx.Response, *, redact_literal: str | None = None
+) -> str | None:
     """Best-effort extraction of the upstream's human error message.
 
     GitHub (and most REST APIs that bother) returns a JSON body with a
@@ -73,14 +81,16 @@ def _http_upstream_message(response: httpx.Response) -> str | None:
     if isinstance(body, dict):
         message = body.get("message")
         if isinstance(message, str) and message.strip():
-            return _sanitize_free_text(message, cap=_UPSTREAM_MESSAGE_CAP)
+            return _sanitize_free_text(
+                _replace_literal(message, redact_literal), cap=_UPSTREAM_MESSAGE_CAP
+            )
     try:
         text = (response.text or "").strip()
     except httpx.StreamError:
         return None
     if not text:
         return None
-    return _sanitize_free_text(text, cap=_UPSTREAM_MESSAGE_CAP)
+    return _sanitize_free_text(_replace_literal(text, redact_literal), cap=_UPSTREAM_MESSAGE_CAP)
 
 
 def _vi_json_fault(response: httpx.Response) -> tuple[str, str | None] | None:
@@ -118,7 +128,9 @@ def _soap_fault(text: str) -> tuple[str | None, str | None] | None:
     return fault.fault_type, fault.faultstring
 
 
-def _http_upstream_fault(response: httpx.Response) -> dict[str, str | None] | None:
+def _http_upstream_fault(
+    response: httpx.Response, *, redact_literal: str | None = None
+) -> dict[str, str | None] | None:
     """Structured ``{type, faultstring}`` of an upstream vim fault body (#3567).
 
     Two body shapes are recognised: a VI/JSON fault from vCenter
@@ -140,35 +152,54 @@ def _http_upstream_fault(response: httpx.Response) -> dict[str, str | None] | No
     parsed = _soap_fault(text) if text.startswith("<") else _vi_json_fault(response)
     if parsed is None:
         return None
-    return _upstream_fault_fields(*parsed)
+    return _upstream_fault_fields(*parsed, redact_literal=redact_literal)
 
 
 def _upstream_fault_fields(
-    fault_type: str | None, faultstring: str | None
+    fault_type: str | None,
+    faultstring: str | None,
+    *,
+    redact_literal: str | None = None,
 ) -> dict[str, str | None]:
     """Redact, then cap, the two ``upstream_fault`` fields (type at 256, text at 2 KB)."""
     return {
-        "type": _sanitize_free_text(fault_type) if fault_type is not None else None,
+        "type": (
+            _sanitize_free_text(_replace_literal(fault_type, redact_literal))
+            if fault_type is not None
+            else None
+        ),
         "faultstring": (
-            _sanitize_free_text(faultstring, cap=_UPSTREAM_MESSAGE_CAP)
+            _sanitize_free_text(
+                _replace_literal(faultstring, redact_literal), cap=_UPSTREAM_MESSAGE_CAP
+            )
             if faultstring is not None
             else None
         ),
     }
 
 
-def _add_upstream_fault(extras: dict[str, Any], response: httpx.Response) -> None:
+def _add_upstream_fault(
+    extras: dict[str, Any],
+    response: httpx.Response,
+    *,
+    redact_literal: str | None = None,
+) -> None:
     """Set ``extras["upstream_fault"]`` when the upstream body is a vim fault.
 
     The key is added only when a fault was found, so envelopes from other
     upstreams keep their exact shape.
     """
-    fault = _http_upstream_fault(response)
+    fault = _http_upstream_fault(response, redact_literal=redact_literal)
     if fault is not None:
         extras["upstream_fault"] = fault
 
 
-def _add_attached_upstream_fault(extras: dict[str, Any], exc: BaseException) -> None:
+def _add_attached_upstream_fault(
+    extras: dict[str, Any],
+    exc: BaseException,
+    *,
+    redact_literal: str | None = None,
+) -> None:
     """Set ``extras["upstream_fault"]`` from a SOAP fault stored on *exc* (#3567).
 
     On the ESXi SOAP path the connector parses the fault itself and raises a
@@ -183,7 +214,9 @@ def _add_attached_upstream_fault(extras: dict[str, Any], exc: BaseException) -> 
     fault = soap_fault_of(exc)
     if fault is None or (fault.fault_type is None and fault.faultstring is None):
         return
-    extras["upstream_fault"] = _upstream_fault_fields(fault.fault_type, fault.faultstring)
+    extras["upstream_fault"] = _upstream_fault_fields(
+        fault.fault_type, fault.faultstring, redact_literal=redact_literal
+    )
 
 
 def _http_validation_errors(response: httpx.Response) -> list[Any]:

@@ -5520,6 +5520,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Two switches are gone and their behaviour is now always on: <code>CONNECTOR_LIST_PRODUCT_ALIASES</code> (the <code>product</code> filter of <code>meho_connector_list</code> ignores case, also matches other names of a product, for example <code>vcenter</code> for the VMware connectors, and says which name matched) and <code>RESULT_QUERY_SMALL_FORM</code> (the MCP tool <code>result_query</code> names the place of a wrong input, adds <code>no_match</code> with real values when a filter matches no row, and takes the filter operator <code>contains</code>; the REST route does not change). MEHO no longer reads them; at start it writes one <code>removed_install_variable</code> warning for each one that is still set.</td>
+<td>Remove them from <code>extraEnv</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A step of an approved multi-step run goes ahead under that approval only on the target recorded with the request: the same target, with the same connection settings and host as at the approval. A step on any other target, also one found by a name in the params, waits for its own approval with the rule <code>not_on_the_recorded_target</code>.</td>
 <td>None.</td>
 </tr>

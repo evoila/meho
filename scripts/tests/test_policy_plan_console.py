@@ -164,20 +164,20 @@ class TestConsolePlanAndDoneParsing(unittest.TestCase):
             self.assertIn("--console-plan and --console-done", err)
 
     def test_load_console_done_fails_closed_without_echoing_secrets(self) -> None:
-        made_up_secret = "super-secret-console-token-987654321"
+        made_up_marker = "super-secret-console-token-987654321"
         bad_payloads: list[tuple[str, Any]] = [
-            ("not_json", f"{{{made_up_secret}"),
-            ("not_object", [made_up_secret]),
-            ("bad_run_ref", {"run_ref": f"bad-{made_up_secret}", "done": []}),
-            ("done_not_list", {"run_ref": "policy-plan-e2e-deadbeef", "done": made_up_secret}),
-            ("entry_not_dict", {"run_ref": "policy-plan-e2e-deadbeef", "done": [made_up_secret]}),
+            ("not_json", f"{{{made_up_marker}"),
+            ("not_object", [made_up_marker]),
+            ("bad_run_ref", {"run_ref": f"bad-{made_up_marker}", "done": []}),
+            ("done_not_list", {"run_ref": "policy-plan-e2e-deadbeef", "done": made_up_marker}),
+            ("entry_not_dict", {"run_ref": "policy-plan-e2e-deadbeef", "done": [made_up_marker]}),
             (
                 "bad_work_ref_prefix",
                 {
                     "run_ref": "policy-plan-e2e-deadbeef",
                     "done": [
                         {
-                            "work_ref": f"other-ref-{made_up_secret}:console:1",
+                            "work_ref": f"other-ref-{made_up_marker}:console:1",
                             "login": "operator",
                             "connector": "demo-1.0",
                             "op_id": "demo.caution",
@@ -252,7 +252,7 @@ class TestConsolePlanAndDoneParsing(unittest.TestCase):
                             "work_ref": "policy-plan-e2e-deadbeef:console:1",
                             "login": "",
                             "connector": "demo-1.0",
-                            "op_id": made_up_secret,
+                            "op_id": made_up_marker,
                         }
                     ],
                 },
@@ -262,8 +262,8 @@ class TestConsolePlanAndDoneParsing(unittest.TestCase):
             folder = Path(tmp)
             # Missing file
             with self.assertRaises(console_module.ConsoleDoneError) as ctx:
-                console_module.load_console_done(folder / f"missing-{made_up_secret}.json")
-            self.assertNotIn(made_up_secret, str(ctx.exception))
+                console_module.load_console_done(folder / f"missing-{made_up_marker}.json")
+            self.assertNotIn(made_up_marker, str(ctx.exception))
 
             for label, payload in bad_payloads:
                 with self.subTest(label=label):
@@ -274,7 +274,7 @@ class TestConsolePlanAndDoneParsing(unittest.TestCase):
                         p.write_text(json.dumps(payload), encoding="utf-8")
                     with self.assertRaises(console_module.ConsoleDoneError) as ctx:
                         console_module.load_console_done(p)
-                    self.assertNotIn(made_up_secret, str(ctx.exception))
+                    self.assertNotIn(made_up_marker, str(ctx.exception))
 
     def test_stand_in_rejects_non_person_other_person_requester(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -1023,12 +1023,12 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             self.assertEqual(code, 0, err)
             plan = json.loads(plan_path.read_text(encoding="utf-8"))
             done = _execute_console_plan(fake, plan)
-            leaked_secret = "CANARY_UNTRUSTED_LOGIN_SECRET_9944"
+            leaked_marker = "CANARY_UNTRUSTED_LOGIN_SECRET_9944"
             unmatched_ref = f"{plan['run_ref']}:console:999"
             done["done"].append(
                 {
                     "work_ref": unmatched_ref,
-                    "login": leaked_secret,
+                    "login": leaked_marker,
                     "connector": "demo-1.0",
                     "op_id": LEVEL_OPS["dangerous"],
                     "target": "demo-a",
@@ -1054,30 +1054,30 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             self.assertIn("[left]", out)
             self.assertIn(unmatched_ref, out)
             combined = out + err + out_path.read_text(encoding="utf-8")
-            self.assertNotIn(leaked_secret, combined)
+            self.assertNotIn(leaked_marker, combined)
 
     def test_console_plan_refuses_secret_named_params_without_writing_file(self) -> None:
-        secret_val = "CANARY_PLAN_PASSWORD_4411"
+        canary_val = "CANARY_PLAN_PASSWORD_4411"
         cases_params: list[tuple[str, dict[str, Any]]] = [
-            ("top_level_password", {"name": "x", "password": secret_val}),
-            ("nested_api_key", {"cfg": {"api_key": secret_val}}),
-            ("name_value_pair", {"items": [{"name": "TOKEN", "value": secret_val}]}),
-            ("key_value_pair", {"items": [{"key": "password", "value": secret_val}]}),
-            ("url_password", {"endpoint": f"https://admin:{secret_val}@host.example.test/api"}),
-            ("bearer_in_note", {"metadata": {"note": f"Use Bearer {secret_val} here"}}),
+            ("top_level_password", {"name": "x", "password": canary_val}),
+            ("nested_api_key", {"cfg": {"api_key": canary_val}}),
+            ("name_value_pair", {"items": [{"name": "TOKEN", "value": canary_val}]}),
+            ("key_value_pair", {"items": [{"key": "password", "value": canary_val}]}),
+            ("url_password", {"endpoint": f"https://admin:{canary_val}@host.example.test/api"}),
+            ("bearer_in_note", {"metadata": {"note": f"Use Bearer {canary_val} here"}}),
         ]
         for label, bad_params in cases_params:
             with self.subTest(label=label), tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 cases_path, _ = _make_cases_file(folder)
 
-                def add_secret_param(
+                def add_canary_param(
                     data: dict[str, Any], params: dict[str, Any] = bad_params
                 ) -> None:
                     data["levels"]["caution"]["params"] = dict(params)
 
                 stand_in_path = _make_stand_in_file(
-                    folder, "http://127.0.0.1:1", edit=add_secret_param
+                    folder, "http://127.0.0.1:1", edit=add_canary_param
                 )
                 plan_path = folder / "plan.json"
                 code, out, err = _run_cli(
@@ -1093,7 +1093,7 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
                 )
                 self.assertEqual(code, 2, f"stdout:\n{out}\nstderr:\n{err}")
                 self.assertFalse(plan_path.exists())
-                self.assertNotIn(secret_val, out + err)
+                self.assertNotIn(canary_val, out + err)
 
     def test_secret_named_params_pass_waiting_and_run_with_real_backend_hashes(self) -> None:
         from unittest.mock import patch
@@ -1103,13 +1103,13 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             compute_params_hash,
         )
 
-        secret_params = {"name": "x", "password": "CANARY_PARAM_PASSWORD_7788"}
+        canary_params = {"name": "x", "password": "CANARY_PARAM_PASSWORD_7788"}
         with patch(
             "meho_backplane.operations._validate._params_hash_key",
             return_value=b"test-params-hash-key-32-bytes-ok",
         ):
-            real_audit_hash = compute_audit_params_hash(secret_params)
-            real_approval_hash = compute_params_hash(secret_params)
+            real_audit_hash = compute_audit_params_hash(canary_params)
+            real_approval_hash = compute_params_hash(canary_params)
         self.assertNotEqual(real_audit_hash, real_approval_hash)
 
         with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
@@ -1117,7 +1117,7 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             cases_path, _ = _make_cases_file(folder)
 
             # Generate a clean base plan (no secret params) to get the exact call list,
-            # then supply secret_params in the stand-in & done manifest directly
+            # then supply canary_params in the stand-in & done manifest directly
             # (--console-plan itself refuses secret-named params).
             base_stand_in_path = _make_stand_in_file(folder, fake.url)
             base_plan_path = folder / "base-plan.json"
@@ -1136,13 +1136,13 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
             plan = json.loads(base_plan_path.read_text(encoding="utf-8"))
             for call in plan["calls"]:
                 if call["op_id"] in (LEVEL_OPS["caution"], LEVEL_OPS["dangerous"]):
-                    call["params"] = dict(secret_params)
+                    call["params"] = dict(canary_params)
 
-            def add_secret_param(data: dict[str, Any]) -> None:
-                data["levels"]["caution"]["params"] = dict(secret_params)
-                data["levels"]["dangerous"]["params"] = dict(secret_params)
+            def add_canary_param(data: dict[str, Any]) -> None:
+                data["levels"]["caution"]["params"] = dict(canary_params)
+                data["levels"]["dangerous"]["params"] = dict(canary_params)
 
-            stand_in_path = _make_stand_in_file(folder, fake.url, edit=add_secret_param)
+            stand_in_path = _make_stand_in_file(folder, fake.url, edit=add_canary_param)
             done_path = folder / "done.json"
             out_path = folder / "out.jsonl"
             done = _execute_console_plan(fake, plan)
@@ -1152,7 +1152,7 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
 
             def preview_with_real_hashes(body: dict[str, Any], login: str) -> dict[str, Any]:
                 reply = orig_preview(body, login)
-                if body.get("params") == secret_params:
+                if body.get("params") == canary_params:
                     reply["params_hash"] = real_audit_hash
                     reply["approval_params_hash"] = real_approval_hash
                 return reply

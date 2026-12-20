@@ -47,7 +47,8 @@ _QUOTED_KEY_NUM_RE: Final[re.Pattern[str]] = re.compile(
     r"""(["'])([A-Za-z0-9_.-]{1,64})\1\s*:\s*(-?\d+(?:\.\d+)?)"""
 )
 _LABELLED_SECRET_RE: Final[re.Pattern[str]] = re.compile(
-    r"""(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{1,63})[ \t]*[:=][ \t]*"""
+    r"""(?<![A-Za-z0-9_.-])([A-Za-z][A-Za-z0-9_.-]{1,63})"""
+    r"""[ \t]*[:=](?:[ \t]*(?:\r?\n[ \t]+)?|[ \t]+)"""
     r"""(?:"([^"\r\n]+)"|'([^'\r\n]+)'|`([^`\r\n]+)`|([^\s,;'"`]+))"""
 )
 _NON_SECRET_UNQUOTED_LITERALS: Final[frozenset[str]] = frozenset(
@@ -367,9 +368,23 @@ def _scan_metadata(
         pair_name: str | None = None
         if is_secret_name_value_pair(value):
             pair_name = str(value.get("name", ""))
+        elif "name" in value and "value" in value:
+            raw_pair_name = value.get("name")
+            if isinstance(raw_pair_name, str) and (
+                is_secret_param_name(raw_pair_name)
+                or is_snmp_community_key(
+                    {raw_pair_name: value.get("value")}, raw_pair_name, in_snmp=in_snmp
+                )
+            ):
+                pair_name = raw_pair_name
         elif "key" in value and "value" in value:
             raw_pair_key = value.get("key")
-            if isinstance(raw_pair_key, str) and is_secret_param_name(raw_pair_key):
+            if isinstance(raw_pair_key, str) and (
+                is_secret_param_name(raw_pair_key)
+                or is_snmp_community_key(
+                    {raw_pair_key: value.get("value")}, raw_pair_key, in_snmp=in_snmp
+                )
+            ):
                 pair_name = raw_pair_key
         if pair_name is not None:
             pair_val = value.get("value")

@@ -1248,3 +1248,52 @@ async def test_overlapping_labels_and_duplicate_json_keys_refused_across_surface
         )
     assert "abc12" not in str(e_bcast.value)
     assert "canary12345678" not in str(e_bcast.value)
+
+
+@pytest.mark.parametrize("sample", ["password:\n  abc12", "pin:\n  1234"])
+async def test_multiline_labelled_short_secrets_refused(
+    mem_bcast_db: None,
+    sample: str,
+) -> None:
+    """Short passwords/PINs placed after a line break are refused in memory and broadcast."""
+    from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+    from meho_backplane.redaction.free_text_secret_check import FreeTextSecretDetectedError
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="multiline-op", role=TenantRole.OPERATOR)
+    svc = MemoryService()
+    with pytest.raises(FreeTextSecretDetectedError):
+        await svc.remember(op, MemoryScope.USER, sample, slug="ml-body")
+    with pytest.raises(FreeTextSecretDetectedError):
+        check_announcement_for_secrets(
+            activity=sample, target=None, targets=[], scope=None, work_ref=None
+        )
+
+
+@pytest.mark.parametrize(
+    "pair_obj",
+    [
+        {"snmp": {"key": "community", "value": "canary-community"}},
+        {"snmp": {"name": "community", "value": "canary-community"}},
+    ],
+)
+async def test_snmp_key_and_name_value_pairs_refused_in_metadata_and_json(
+    mem_bcast_db: None,
+    pair_obj: dict[str, Any],
+) -> None:
+    """SNMP community values in {key,value} and {name,value} pairs are refused."""
+    import json as _json
+
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+    from meho_backplane.redaction.free_text_secret_check import FreeTextSecretDetectedError
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="snmp-pair-op", role=TenantRole.OPERATOR)
+    svc = MemoryService()
+    with pytest.raises(FreeTextSecretDetectedError) as e_meta:
+        await svc.remember(op, MemoryScope.USER, "Clean.", slug="snmp-m", metadata=pair_obj)
+    assert "canary-community" not in str(e_meta.value)
+    with pytest.raises(FreeTextSecretDetectedError) as e_body:
+        await svc.remember(op, MemoryScope.USER, _json.dumps(pair_obj), slug="snmp-b")
+    assert "canary-community" not in str(e_body.value)

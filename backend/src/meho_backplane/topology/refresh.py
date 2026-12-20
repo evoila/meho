@@ -50,6 +50,7 @@ from __future__ import annotations
 import inspect
 import time
 import uuid
+from collections.abc import Mapping
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
@@ -87,6 +88,7 @@ from meho_backplane.topology.history import (
     record_node_change,
 )
 from meho_backplane.topology.identity_mode import read_identity_mode, scope_for_discovered_node
+from meho_backplane.topology.refresh_dns import keep_skipped_zone_records
 
 __all__ = ["RefreshResult", "refresh_target_topology"]
 
@@ -550,6 +552,7 @@ def _soft_delete_missing_nodes(
     *,
     existing_by_key: dict[tuple[str, str], GraphNode],
     discovered_by_key: dict[tuple[str, str], NodeHint],
+    kept: Mapping[tuple[str, str], uuid.UUID],
     tenant_id: uuid.UUID,
     target_id: uuid.UUID,
     now: datetime,
@@ -573,11 +576,13 @@ def _soft_delete_missing_nodes(
       absence from *this* target's snapshot is expected, not a
       removal; the owning target's own refresh decides their fate;
     * rows already soft-deleted on a prior refresh (not a fresh
-      removal).
+      removal);
+    * *kept* rows: DNS names of a zone the snapshot could not read
+      (:func:`~meho_backplane.topology.refresh_dns.keep_skipped_zone_records`).
     """
     removed = 0
     for key, row in existing_by_key.items():
-        if key in discovered_by_key:
+        if key in discovered_by_key or key in kept:
             continue
         if row.source == "curated":
             continue
@@ -606,6 +611,7 @@ async def _reconcile_nodes(
     now: datetime,
     audit_id: uuid.UUID,
     scoped: bool = False,
+    kept: Mapping[tuple[str, str], uuid.UUID] | None = None,
 ) -> tuple[
     int,
     int,
@@ -632,6 +638,7 @@ async def _reconcile_nodes(
     existing_by_key = {_node_key(r.kind, r.name): r for r in existing_rows}
 
     discovered_by_key = {_node_key(n.kind, n.name): n for n in nodes}
+    kept = kept or {}
     added = updated = 0
     live_key_to_id: dict[tuple[str, str], uuid.UUID] = {}
     all_key_to_id: dict[tuple[str, str], uuid.UUID] = {
@@ -686,6 +693,7 @@ async def _reconcile_nodes(
         session,
         existing_by_key=existing_by_key,
         discovered_by_key=discovered_by_key,
+        kept=kept,
         tenant_id=tenant_id,
         target_id=target_id,
         now=now,
@@ -693,6 +701,10 @@ async def _reconcile_nodes(
         scoped=scoped,
     )
 
+    # The edge and link passes look only at edges whose two ends are in
+    # this map, so a kept DNS name keeps its edges as they are.
+    for key in kept:
+        all_key_to_id.pop(key, None)
     return added, updated, removed, live_key_to_id, all_key_to_id
 
 
@@ -1081,6 +1093,16 @@ async def _apply_reconcile(
         # cut-over cannot switch modes while this reconcile runs.
         scoped = await read_identity_mode(session, lock=True) == "scoped"
         now = datetime.now(UTC)
+        dns = await keep_skipped_zone_records(
+            session,
+            hints,
+            tenant_id=tenant_id,
+            target_id=target_id,
+            scoped=scoped,
+            now=now,
+            audit_id=audit_id,
+        )
+        hints = dns.hints
         (
             added_nodes,
             updated_nodes,
@@ -1096,7 +1118,9 @@ async def _apply_reconcile(
             now=now,
             audit_id=audit_id,
             scoped=scoped,
+            kept=dns.kept,
         )
+        updated_nodes += dns.updated
         added_edges, updated_edges, removed_edges = await _reconcile_edges(
             session,
             tenant_id=tenant_id,
@@ -1118,6 +1142,7 @@ async def _apply_reconcile(
             links=hints.links,
             live_node_key_to_id=live_key_to_id,
             all_node_key_to_id=all_key_to_id,
+            kept_node_ids=frozenset(dns.kept.values()),
             now=now,
             audit_id=audit_id,
         )

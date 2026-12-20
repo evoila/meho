@@ -53,6 +53,21 @@ hard_limit:
   callers: [person, personal_agent, service_agent]
   text: "`destructive` always waits for a person, for every caller."
 
+# 2b. A hosted agent run: MEHO asks the rule of the run's agent (the
+# service agent column) and the rule of the one who started the run, and the
+# stricter answer counts. Each row names who started the run and the
+# columns MEHO asks; the cells are the answer for a `caution` call by
+# default, in a tenant whose service agents run `caution` at once, and in a
+# tenant whose personal agents run `caution` at once.
+# tests/test_hosted_run_two_rules.py runs each row through the policy gate.
+hosted_run:
+  text: "In the run after an approval, the request's record gives the kind of session of the person who started the run. A request with no readable record of it asks both columns of a person."
+  rows:
+    - {started_by: person, columns: [service_agent, person], default: wait, service_agents_run: run, personal_agents_run: wait}
+    - {started_by: personal_agent, columns: [service_agent, personal_agent], default: wait, service_agents_run: wait, personal_agents_run: wait}
+    - {started_by: unknown, columns: [service_agent, person, personal_agent], default: wait, service_agents_run: wait, personal_agents_run: wait}
+    - {started_by: no_person, columns: [service_agent], default: wait, service_agents_run: run, personal_agents_run: wait}
+
 # 3. Who approves: role by risk level, for each relation between the
 # approver and the request. An admin may make it stricter, never looser.
 roles: [Reader, Operator, Admin, Platform Admin]

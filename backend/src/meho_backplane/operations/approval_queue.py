@@ -99,6 +99,7 @@ from meho_backplane.auth.approval_sign_in import ApprovalAuth, approval_method
 from meho_backplane.auth.caller_kind import caller_kind
 from meho_backplane.auth.caller_record import (
     CALLER_KIND_KEY,
+    STARTER_KIND_KEY,
     apply_caller_block,
     caller_columns,
     caller_record_on,
@@ -1768,6 +1769,10 @@ class ResumeRequester(NamedTuple):
     #: (``proposed_effect["caller_kind"]``). ``None`` when the
     #: request has none.
     caller_kind: str | None = None
+    #: The kind of session of the person who started the hosted agent run
+    #: that asked (``proposed_effect["starter_caller_kind"]``). ``None`` when
+    #: the request has none.
+    starter_kind: str | None = None
 
 
 #: Where the card keeps the requester record (#3898, #6314).
@@ -4555,6 +4560,7 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
     client = effect.get(CLIENT_PAYLOAD_KEY)
     subject = effect.get(REQUESTER_RECORD_KEY)
     kind = effect.get(CALLER_KIND_KEY)
+    starter = effect.get(STARTER_KIND_KEY)
     if not isinstance(subject, dict):
         subject = effect.get(AGENT_REQUESTER_RECORD_KEY)
     if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
@@ -4568,6 +4574,7 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         subject if isinstance(subject, dict) else None,
         request.people_behind,
         kind if isinstance(kind, str) else None,
+        starter if isinstance(starter, str) else None,
     )
 
 
@@ -4606,16 +4613,36 @@ def _with_caller_kind(
     after the approval, the steps and child calls are judged as the
     requester with this kind
     (:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`).
+    A hosted agent run that a person started is a ``service_agent``; the
+    person's own kind of session (the web console or a token) is kept apart
+    under :data:`STARTER_KIND_KEY`, so that run is judged by both rules again.
     """
+    # Only MEHO's own record counts: a card handed in keeps neither key.
+    own_keys = (CALLER_KIND_KEY, STARTER_KIND_KEY)
+    proposed_effect = {k: v for k, v in proposed_effect.items() if k not in own_keys}
     if not caller_record_on():
         return proposed_effect
     if requester is not None:
-        kind = requester.caller_kind
+        kind, starter = requester.caller_kind, requester.starter_kind
     else:
-        kind = caller_kind(operator, resolve_actor_sub())
+        kind, starter = caller_kind(operator, resolve_actor_sub()), _starter_kind(operator)
     if kind is None:
         return proposed_effect
-    return {**proposed_effect, CALLER_KIND_KEY: kind}
+    if starter is None:
+        return {**proposed_effect, CALLER_KIND_KEY: kind}
+    return {**proposed_effect, CALLER_KIND_KEY: kind, STARTER_KIND_KEY: starter}
+
+
+def _starter_kind(operator: Operator) -> str | None:
+    """The kind of session of the person who started this hosted agent run, else ``None``.
+
+    ``None`` outside a hosted run, for a run that no person started, and when
+    the person's login has neither a web console session nor a checked token.
+    """
+    if resolve_actor_sub() is None or operator.principal_kind is not PrincipalKind.USER:
+        return None
+    kind = caller_kind(operator, None)
+    return kind if kind in ("person", "personal_agent") else None
 
 
 def _with_requester_record(

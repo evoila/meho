@@ -259,6 +259,48 @@ async def test_preexisting_approved_handoff_request_refuses_agent_replay() -> No
         assert hosted_exc.value.code == AGENT_HANDOFF_REFUSED
     finally:
         current_agent_run_id_var.reset(tok)
+    # Same refusal for a service account (PrincipalKind.SERVICE) at dispatch and replay
+    svc_op = _op(_TENANT_A, sub="svc-account-1", kind=PrincipalKind.SERVICE)
+    svc_dispatch = await dispatch(
+        operator=svc_op,
+        connector_id="secret-broker-1.x",
+        op_id="secret.handoff.export",
+        target=None,
+        params={"from": "vault:tenants/a/db#password"},
+    )
+    assert svc_dispatch.status == "denied", (svc_dispatch.status, svc_dispatch.error)
+    assert svc_dispatch.extras.get("reason_code") == AGENT_HANDOFF_REFUSED
+
+    svc_req_id = uuid.uuid4()
+    async with get_sessionmaker()() as session:
+        session.add(
+            ApprovalRequest(
+                id=svc_req_id,
+                tenant_id=_TENANT_A,
+                principal_sub="svc-account-1",
+                principal_name="svc-account",
+                principal_kind=PrincipalKind.SERVICE.value,
+                connector_id="secret-broker-1.x",
+                op_id="secret.handoff.export",
+                target_id=None,
+                params_hash="0" * 64,
+                proposed_effect={"action": "secret.handoff.export"},
+                status=ApprovalRequestStatus.APPROVED,
+                created_at=now - timedelta(minutes=2),
+                expires_at=now + timedelta(minutes=10),
+                decided_at=now - timedelta(minutes=1),
+                reviewed_by="human-admin",
+            )
+        )
+        await session.commit()
+    with pytest.raises(RevealFetchRefusedError) as svc_exc:
+        await run_once_for_requester(
+            svc_op,
+            svc_req_id,
+            way="call",
+            call=("secret-broker-1.x", "secret.handoff.export"),
+        )
+    assert svc_exc.value.code == AGENT_HANDOFF_REFUSED
     assert _FAKE_HANDOFF_CALLS == []
 
 
@@ -275,6 +317,45 @@ async def test_human_can_still_request_secret_handoff_export() -> None:
     )
     assert res.status == "awaiting_approval", (res.status, res.error)
     assert _FAKE_HANDOFF_CALLS == []
+
+
+async def _fake_typed_mint(target: Any, params: dict[str, Any]) -> dict[str, Any]:
+    return {"stored_at": "vault:tenants/a/minted"}
+
+
+@pytest.mark.asyncio
+async def test_typed_credential_mint_is_not_blocked_by_ingested_guard() -> None:
+    """Typed credential_mint ops with Vault-storing handlers are not blocked as ingested."""
+    async with get_sessionmaker()() as session:
+        session.add(
+            EndpointDescriptor(
+                id=uuid.uuid4(),
+                tenant_id=None,
+                product="typedmint",
+                version="1.x",
+                impl_id="typedmint",
+                op_id="typedmint.token.create",
+                description="Typed credential mint storing result in Vault",
+                parameter_schema={"type": "object", "properties": {}, "additionalProperties": True},
+                response_schema={"type": "object"},
+                safety_level="dangerous",
+                requires_approval=True,
+                source_kind="typed",
+                op_class="credential_mint",
+                handler_ref=f"{__name__}._fake_typed_mint",
+                is_enabled=True,
+            )
+        )
+        await session.commit()
+    res = await dispatch(
+        operator=_op(_TENANT_A, sub="human-op", kind=PrincipalKind.USER),
+        connector_id="typedmint-1.x",
+        op_id="typedmint.token.create",
+        target=None,
+        params={},
+    )
+    assert res.status == "awaiting_approval", (res.status, res.error)
+    assert res.extras.get("reason_code") != INGESTED_CREDENTIAL_MINT_REFUSED
 
 
 @pytest.mark.asyncio

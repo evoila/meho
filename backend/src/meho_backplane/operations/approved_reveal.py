@@ -72,6 +72,7 @@ from typing import TYPE_CHECKING, Any, Final, Literal
 import structlog
 
 from meho_backplane.auth.agent_admission import is_agent_caller
+from meho_backplane.auth.operator import PrincipalKind, is_human_principal
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.no_store import mark_answer_holds_secret
 from meho_backplane.operations._secret_values import has_caller_only_fields
@@ -520,7 +521,11 @@ async def run_once_for_requester(
             raise _outside_console(operator, way)
         if way == "call" and is_secret_reveal(request):
             raise RevealFetchRefusedError("is_a_reveal", _is_a_reveal_text(request))
-        if has_caller_only_fields(request.op_id) and is_agent_caller(operator):
+        if has_caller_only_fields(request.op_id) and (
+            not is_human_principal(operator)
+            or is_agent_caller(operator)
+            or request.principal_kind != PrincipalKind.USER.value
+        ):
             raise RevealFetchRefusedError(
                 AGENT_HANDOFF_REFUSED,
                 "Only a person can export a secret handoff token.",

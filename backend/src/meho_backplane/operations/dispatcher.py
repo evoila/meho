@@ -310,7 +310,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.auth.principal_block import (
     PrincipalBlockedStepError,
     PrincipalBlockUnavailableError,
@@ -4803,7 +4803,9 @@ async def _dispatch_now(
                 params_hash=params_hash,
             )
         if has_caller_only_fields(op_id) and (
-            is_agent_caller(operator) or approved_agent_requester() is not None
+            not is_human_principal(operator)
+            or is_agent_caller(operator)
+            or approved_agent_requester() is not None
         ):
             denied = result_denied(
                 op_id,

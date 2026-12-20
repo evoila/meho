@@ -95,11 +95,29 @@ _LABELLED_SECRET_RE: Final[re.Pattern[str]] = re.compile(
 _NON_SECRET_LITERAL_VALUES: Final[frozenset[str]] = frozenset(
     {"null", "none", "true", "false", "nil", "empty", "unset", "n/a", "na"}
 )
-#: Underscore-prefixed or underscore-joined token prefixes in identifiers (e.g.
+#: Single underscore before a known vendor token prefix in identifiers (e.g.
 #: ``_ghp_...``, ``backup__ghp_...``) where ``_`` is a word char defeating ``\b``.
-_UNDERSCORE_TOKEN_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(
-    r"_+(?=(?:gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|sk-|xox[baprs]-|hvs\.))"
+#: Uses a single ``_`` (never ``_+``) so scanning arbitrary underscore runs stays O(n).
+_UNDERSCORE_TOKEN_PREFIX_RE: Final[re.Pattern[str]] = re.compile(
+    r"_(?=(?:gh[pousr]_|github_pat_|glpat-|AKIA|ASIA|"
+    r"sk-|sk_(?:live|test)_|rk_(?:live|test)_|xox[baprsd]-|hvs\.))"
 )
+#: Vendor token embedded inside an identifier with non-alphanumeric boundaries
+#: (including leading and/or trailing underscores such as ``_ghp_..._``).
+_EMBEDDED_TOKEN_RE: Final[re.Pattern[str]] = re.compile(
+    r"(?:^|[^A-Za-z0-9])("
+    r"gh[pousr]_[A-Za-z0-9]{36}"
+    r"|github_pat_[A-Za-z0-9]{22}_[A-Za-z0-9]{59}"
+    r"|glpat-[A-Za-z0-9-]{20,}"
+    r"|(?:AKIA|ASIA)[0-9A-Z]{16}"
+    r"|(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"
+    r"|sk-[A-Za-z0-9]{20,}"
+    r"|xox[baprsd]-[A-Za-z0-9-]{10,}"
+    r"|hvs\.[A-Za-z0-9-]{20,}"
+    r")(?=$|[^A-Za-z0-9])"
+)
+#: One or more nested Markdown blockquote markers (``>``, ``> >``, ``>>>``).
+_BLOCKQUOTE_PREFIX_RE: Final[re.Pattern[str]] = re.compile(r"^(?:[ \t]*>[ ]?)+")
 
 #: A value that is one placeholder, with at most quotes around it and
 #: punctuation after it: ``<password>``, ``${TOKEN}``, ``********``, or
@@ -273,7 +291,7 @@ def _iter_indented_and_quoted_blocks(text: str) -> list[tuple[int, str]]:
         else:
             i += 1
 
-    # Blockquoted Markdown sections (lines starting with ">").
+    # Blockquoted Markdown sections (lines starting with one or more ">").
     i = 0
     while i < n:
         stripped = lines[i].lstrip(" \t")
@@ -281,10 +299,7 @@ def _iter_indented_and_quoted_blocks(text: str) -> list[tuple[int, str]]:
             start = i + 1
             qbuf: list[str] = []
             while i < n and lines[i].lstrip(" \t").startswith(">"):
-                q = lines[i].lstrip(" \t")[1:]
-                if q.startswith(" "):
-                    q = q[1:]
-                qbuf.append(q)
+                qbuf.append(_BLOCKQUOTE_PREFIX_RE.sub("", lines[i]))
                 i += 1
             qtext = "\n".join(qbuf)
             blocks.append((start, qtext))
@@ -332,22 +347,31 @@ def _iter_paragraph_blocks(text: str) -> list[tuple[int, str]]:
 def _find_yaml_name_value_pair_line(block: str) -> int | None:
     """Linear fallback for YAML ``name``/``value`` secret pairs in any order or with comments."""
     lines = block.splitlines()
-    # Group lines into YAML-like mapping items separated by blank lines or list dashes (``- ``).
+    # Group lines into YAML-like mapping items; blank lines are allowed inside a YAML mapping.
     has_secret_name = False
     secret_val_line: int | None = None
+    mapping_indent: int | None = None
     for lineno, raw in enumerate(lines, start=1):
         stripped = raw.strip()
-        if not stripped:
-            has_secret_name = False
-            secret_val_line = None
+        if not stripped or stripped.startswith("#"):
             continue
-        if stripped.startswith("#"):
-            continue
+        indent = len(raw) - len(raw.lstrip(" \t"))
         if stripped.startswith("- "):
             has_secret_name = False
             secret_val_line = None
+            # For "- name: ...", the mapping keys align after "- ".
+            after_dash = raw.lstrip(" \t")[2:]
+            mapping_indent = indent + 2 + (len(after_dash) - len(after_dash.lstrip(" \t")))
+        elif ":" not in stripped or (mapping_indent is not None and indent < mapping_indent):
+            has_secret_name = False
+            secret_val_line = None
+            mapping_indent = None
+            if ":" not in stripped:
+                continue
         name_m = _YAML_NAME_LINE_RE.match(raw)
         if name_m is not None:
+            if mapping_indent is None:
+                mapping_indent = indent
             if is_secret_param_name(name_m.group(1)):
                 has_secret_name = True
                 if secret_val_line is not None:
@@ -355,6 +379,8 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
             continue
         val_m = _YAML_VALUE_LINE_RE.match(raw)
         if val_m is not None:
+            if mapping_indent is None:
+                mapping_indent = indent
             val = val_m.group(1).strip()
             # Strip trailing inline YAML comment outside quotes.
             if val and val[0] not in "\"'`" and " #" in val:
@@ -488,7 +514,9 @@ def find_secret_in_identifier(text: str) -> str | None:
     hit = _find_secret_in_text(text)
     if hit is not None:
         return hit
-    normalized = _UNDERSCORE_TOKEN_BOUNDARY_RE.sub(" ", text)
+    if _EMBEDDED_TOKEN_RE.search(text) is not None:
+        return "embedded_token on line 1"
+    normalized = _UNDERSCORE_TOKEN_PREFIX_RE.sub(" ", text).strip("_")
     if normalized != text:
         return _find_secret_in_text(normalized)
     return None

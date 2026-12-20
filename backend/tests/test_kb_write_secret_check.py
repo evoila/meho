@@ -1495,7 +1495,9 @@ async def test_tilde_and_unclosed_fenced_yaml_secrets_refused_before_embed_or_st
     [
         "Notes\n\n    env:\n      - name: DB_PASSWORD\n        value: testpw7\n\nDone.",
         "Notes\n\n> env:\n>   - name: DB_PASSWORD\n>     value: testpw7\n",
+        "Notes\n\n> > env:\n> >   - name: DB_PASSWORD\n> >     value: testpw7\n",
         "Notes\n\n- name: DB_PASSWORD\n  value: testpw7\n",
+        "Notes\n\n- name: DB_PASSWORD\n\n  value: testpw7\n",
         "Notes\n\n- value: testpw7\n  name: DB_PASSWORD\n",
         "Notes\n\n- name: DB_PASSWORD\n  # one\n  # two\n  # three\n  value: testpw7\n",
     ],
@@ -1529,3 +1531,36 @@ async def test_indented_blockquoted_and_inline_yaml_name_value_secrets_refused(
     async with get_sessionmaker()() as db:
         docs = (await db.execute(select(Document))).scalars().all()
     assert docs == []
+
+
+def test_identifier_underscore_scan_linear_and_catches_wrapped_tokens() -> None:
+    """Long underscore runs scan in linear time; wrapped/prefixed tokens are refused safely."""
+    import time
+
+    from meho_backplane.kb.secret_check import (
+        KbSecretDetectedError,
+        check_entry_for_secrets,
+        find_secret_in_identifier,
+    )
+
+    started = time.monotonic()
+    assert find_secret_in_identifier("_" * 32_000) is None
+    assert time.monotonic() - started < 0.5
+
+    wrapped_ghp = "_" + "ghp_" + "A" * 36 + "_"
+    tokens = [
+        wrapped_ghp,
+        "_sk_live_" + "a" * 24,
+        "_rk_live_" + "b" * 24,
+        "_xoxd-1234567890-abcdef123456",
+    ]
+    for tok in tokens:
+        assert find_secret_in_identifier(tok) is not None, tok
+        with pytest.raises(KbSecretDetectedError) as exc_info:
+            check_entry_for_secrets(
+                slug="safe-slug",
+                body="Safe body.",
+                metadata={tok: {"password": "nested-value-99"}},
+            )
+        assert tok not in str(exc_info.value)
+        assert tok not in exc_info.value.field

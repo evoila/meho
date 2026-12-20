@@ -1271,3 +1271,46 @@ async def test_dispatch_tenant_check_refusal_stops_before_vault_and_hides_other_
     assert other_path not in result.error
     assert str(other_tenant) not in str(result.extras)
     assert result.extras["secret_ref"] is None
+
+
+def test_target_name_containing_vault_token_is_scrubbed_from_errors_and_probe() -> None:
+    """A Vault token embedded in target_name never leaks into error text, extras, or probe."""
+    from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
+    from meho_backplane.connectors.vault.tenant_scope import (
+        REASON_OUTSIDE_TENANT,
+        TargetSecretTenantScopeError,
+    )
+    from meho_backplane.operations._errors_target_secret import target_secret_error_detail
+
+    tok_modern = "hvs." + "A1b2C3d4" * 4  # gitleaks:allow -- synthetic Vault token
+    tok_legacy = "s." + "Z9y8X7w6" * 4  # gitleaks:allow -- synthetic legacy Vault token
+    for tok in (tok_modern, tok_legacy):
+        expected = tenant_secret_ref(_TENANT, tok)
+        for exc in (
+            TargetSecretForbiddenError(
+                target_name=tok,
+                secret_ref=f"outside/{tok}",
+            ),
+            TargetSecretTenantScopeError(
+                target_name=tok,
+                secret_ref=f"outside/{tok}",
+                reason=REASON_OUTSIDE_TENANT,
+            ),
+        ):
+            res = result_connector_vault_forbidden(
+                "targets.probe",
+                exc,
+                None,
+                0.0,
+                expected_secret_ref=expected,
+                tenant_id=_TENANT,
+            )
+            assert res.error is not None
+            assert tok not in res.error
+            assert res.extras["secret_ref"] is None
+            assert res.extras["expected_secret_ref"] is None
+            assert tok not in str(res.extras)
+
+            detail = target_secret_error_detail(exc, tenant_id=_TENANT)
+            assert tok not in str(detail)
+            assert detail["target"] == "[REDACTED:secret]"

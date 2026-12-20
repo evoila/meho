@@ -25,6 +25,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretNotFoundError,
 )
 from meho_backplane.operations._errors import result_connector_vault_forbidden
+from meho_backplane.operations._errors.vault_access import safe_target_name_for_output
 
 __all__ = [
     "result_target_secret_not_found",
@@ -128,6 +129,10 @@ def target_secret_error_detail(
     extras = dict(result.extras or {})
     detail: dict[str, Any] = {"error": extras.pop("error_code"), "message": result.error}
     detail.update(extras)
-    detail["target"] = exc.target_name
+    detail["target"] = (
+        safe_target_name_for_output(exc.target_name)
+        if isinstance(exc, TargetSecretForbiddenError)
+        else exc.target_name
+    )
     detail["docs"] = "docs/codebase/error-message-shape.md"
     return detail

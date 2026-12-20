@@ -93,33 +93,36 @@ def _replace_literal(text: str, literal: str | None) -> str:
             slash_pattern is not None and slash_pattern.search(candidate) is not None
         )
 
+    def _decode_once(value: str) -> str:
+        if r"\u" in value:
+            value = re.sub(
+                r"\\u([0-9a-fA-F]{4})",
+                lambda m: chr(int(m.group(1), 16)),
+                value,
+            )
+        if "&" in value:
+            value = html.unescape(value)
+        if "%" in value:
+            value = url_unquote(value)
+        return value
+
     out = _strip_variants(text)
-    # Defence in depth for JSON \uXXXX unicode escapes that decode to the literal path.
-    if r"\u" in out:
-        unescaped_u = re.sub(
-            r"\\u([0-9a-fA-F]{4})",
-            lambda m: chr(int(m.group(1), 16)),
-            out,
-        )
-        if _contains_literal(unescaped_u):
-            out = _strip_variants(unescaped_u)
-    # Defence in depth for numeric HTML/XML entities (e.g. &#38; / &#x26;)
-    # that still decode to the literal path.
-    if "&" in out and _contains_literal(html.unescape(out)):
-        out = _strip_variants(html.unescape(out))
-    # Defence in depth for lowercase, partial, mixed, or multi-level URL-encoded
-    # paths (e.g. both %2f and %252f in one message). Continue all bounded passes
-    # so a match on pass 1 never leaves a deeper-encoded copy behind.
-    if "%" in out:
-        decoded = out
-        for _ in range(3):
-            step = url_unquote(decoded)
-            if step == decoded:
-                break
-            decoded = step
-            if _contains_literal(decoded):
-                out = _strip_variants(decoded)
-                decoded = out
+    # Normalize combined JSON \uXXXX, HTML/XML entity, and URL-encoding layers
+    # iteratively until fixed point (e.g. double HTML-escaped &amp;amp; or
+    # URL-encoded HTML entities %26amp%3B). Fail closed if normalization does
+    # not converge within the bounded pass limit.
+    decoded = out
+    for _ in range(5):
+        step = _decode_once(decoded)
+        if step == decoded:
+            break
+        decoded = step
+        if _contains_literal(decoded):
+            out = _strip_variants(decoded)
+            decoded = out
+    else:
+        if _decode_once(decoded) != decoded:
+            return "the target's secret"
     return out
 
 

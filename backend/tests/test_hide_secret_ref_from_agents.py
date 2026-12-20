@@ -860,12 +860,16 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
     assert escaped_slash not in dump_json
     assert "canary-secret-ref-alpha" not in dump_json
 
-    # SOAP/XML entity-escaped paths (named &amp; and numeric &#38; / &#x26;) must not leak
+    # SOAP/XML entity-escaped paths (named, numeric, double HTML-escaped,
+    # URL-encoded HTML entities, and excessive nested encoding fail-closed) must not leak.
     xml_ref = "tenants/t1/db&canary-78"
     for escaped in (
         "tenants/t1/db&amp;canary-78",
         "tenants/t1/db&#38;canary-78",
         "tenants/t1/db&#x26;canary-78",
+        "tenants/t1/db&amp;amp;canary-78",
+        "tenants%2Ft1%2Fdb%26amp%3Bcanary-78",
+        "tenants/t1/db&amp;amp;amp;amp;amp;amp;amp;canary-78",
     ):
         soap_body = (
             '<?xml version="1.0"?><soapenv:Envelope><soapenv:Body><soapenv:Fault>'
@@ -877,12 +881,13 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
             "500 Internal Server Error", request=req, response=soap_resp
         )
         exc_xml = ConnectorAuthError(
-            "SOAP auth failed",
+            f"SOAP auth failed for {escaped}",
             status_code=500,
             cause="session_establish_401",
             target_name="vc-prod",
             host="vc.example.test",
             secret_ref=xml_ref,
+            remediation=f"Restage {escaped} and retry.",
         )
         exc_xml.__cause__ = soap_http_err
         xml_res = result_connector_auth_failed(
@@ -893,6 +898,8 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
         assert xml_ref not in xml_dump
         assert escaped not in xml_dump
         assert "the target's secret" in (xml_res.extras.get("upstream_message") or "")
+        assert "the target's secret" in (xml_res.extras.get("raw_message") or "")
+        assert "the target's secret" in (xml_res.extras.get("remediation") or "")
 
     # Lowercase, partial, double, mixed URL-encoded, mixed escaped-slash,
     # and JSON unicode-escaped paths must not leak.

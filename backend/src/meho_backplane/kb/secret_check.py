@@ -167,16 +167,23 @@ def _is_placeholder_only_yaml_block(text: str, match_start: int, match_end: int)
     if rest_of_line and not rest_of_line.startswith("#"):
         return False
     found_content = False
-    for raw_line in text[eol + 1 :].splitlines():
+    pos = eol + 1
+    length = len(text)
+    while pos < length:
+        nl = text.find("\n", pos)
+        line_end = length if nl == -1 else nl
+        raw_line = text[pos:line_end].rstrip("\r")
         stripped = raw_line.strip()
-        if not stripped:
-            continue
-        indent = len(raw_line) - len(raw_line.lstrip(" \t"))
-        if indent <= key_indent:
+        if stripped:
+            indent = len(raw_line) - len(raw_line.lstrip(" \t"))
+            if indent <= key_indent:
+                break
+            found_content = True
+            if not _is_placeholder_value(stripped):
+                return False
+        if nl == -1:
             break
-        found_content = True
-        if not _is_placeholder_value(stripped):
-            return False
+        pos = nl + 1
     return found_content
 
 
@@ -283,6 +290,11 @@ def _quote_bare_placeholders(text: str) -> str:
         out.append(text[pos:idx])
         if preceded_by_sep and followed_by_end and not has_multiline_continuation:
             out.append(f'"{_PLACEHOLDER_TOKEN}"')
+        elif has_multiline_continuation:
+            # Bare placeholder followed by a more-indented YAML continuation line is a
+            # mixed scalar value, not a standalone placeholder; emit a plain word (no
+            # leading ``[``) so YAML parses the full scalar cleanly and redacts the secret.
+            out.append("placeholder")
         else:
             out.append(_PLACEHOLDER_TOKEN)
         pos = idx + token_len
@@ -405,19 +417,31 @@ def _iter_paragraph_blocks(text: str) -> list[tuple[int, str]]:
         chunk = "\n".join(buf)
         if ":" in chunk and _MAY_HOLD_SECRET_NAME.search(chunk):
             blocks.append((start, textwrap.dedent(chunk)))
-            first_colon = next((k for k, ln in enumerate(buf) if ":" in ln), 0)
-            last_yaml = len(buf)
-            while last_yaml > first_colon:
-                tail = buf[last_yaml - 1]
-                tail_indent = len(tail) - len(tail.lstrip(" \t"))
-                if tail_indent == 0 and ":" not in tail and not tail.lstrip(" \t").startswith("-"):
-                    last_yaml -= 1
+            # Split around indent-0 prose lines (no ``:`` and not a YAML list item) so
+            # prose like ``Note: ... \n These are the settings. \n snmp:\n  community: ...``
+            # does not poison YAML parsing of the adjacent config block.
+            run_start = 0
+            run: list[str] = []
+            for idx_in_buf, ln in enumerate(buf):
+                ln_indent = len(ln) - len(ln.lstrip(" \t"))
+                is_prose_barrier = (
+                    ln_indent == 0 and ":" not in ln and not ln.lstrip(" \t").startswith("-")
+                )
+                if is_prose_barrier:
+                    if run and len(run) < len(buf):
+                        sub = "\n".join(run)
+                        if ":" in sub and _MAY_HOLD_SECRET_NAME.search(sub):
+                            blocks.append((start + run_start, textwrap.dedent(sub)))
+                    run = []
+                    run_start = idx_in_buf + 1
                 else:
-                    break
-            if (first_colon > 0 or last_yaml < len(buf)) and first_colon < last_yaml:
-                sub = "\n".join(buf[first_colon:last_yaml])
+                    if not run:
+                        run_start = idx_in_buf
+                    run.append(ln)
+            if run and len(run) < len(buf):
+                sub = "\n".join(run)
                 if ":" in sub and _MAY_HOLD_SECRET_NAME.search(sub):
-                    blocks.append((start + first_colon, textwrap.dedent(sub)))
+                    blocks.append((start + run_start, textwrap.dedent(sub)))
     return blocks
 
 

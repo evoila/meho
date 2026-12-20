@@ -172,6 +172,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_reveal_secret_texts.py",
     # Topology populators, declarative rules and the fail-closed discovery guard.
     "tests/cross/test_topology_populator_and_rule_guards.py",
+    # Every topology discovery function, run against each kind of failed read.
+    "tests/cross/test_topology_discovery_fails_closed.py",
     # Places that let a call go ahead under an approval, read from every module in the package.
     "tests/cross/test_go_ahead_under_an_approval.py",
     # The approve rule and the policy part read from every module in the package.

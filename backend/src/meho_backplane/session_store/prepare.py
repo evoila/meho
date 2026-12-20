@@ -96,13 +96,12 @@ def prepare_upload(
     for path, (offset, tail) in plan.tails.items():
         # The upload holds the whole file, so a key that starts in an
         # earlier upload is seen in the stored part before the tail.
-        part = check_part(
-            tail, open_keys=open_private_keys(files[path], offset), stored_before=offset > 0
-        )
+        prior_open = open_private_keys(files[path], offset)
+        part = check_part(tail, open_keys=prior_open, stored_before=offset > 0)
         checked[path] = part.content
         redactions += sum(part.redactions.values())
         unclear = unclear or part.unclear
-        if part.key_before:
+        if offset > 0 and (part.key_before or prior_open):
             key_starts[path] = key_start_before(files[path], offset)
         meta[path] = {"offset": offset, "added": len(tail), **plan.states[path].as_json()}
         if path.endswith(".jsonl"):

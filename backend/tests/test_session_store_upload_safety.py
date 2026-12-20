@@ -336,7 +336,7 @@ async def test_a_key_end_line_puts_every_earlier_upload_of_its_file_in_quarantin
 
 
 @pytest.mark.asyncio
-async def test_earlier_uploads_go_to_quarantine_back_to_the_key_mark_before() -> None:
+async def test_earlier_uploads_all_go_to_quarantine_even_with_interleaved_json_marks() -> None:
     store = _Store()
     mark_line = b'{"type":"tool_result","content":"' + _BEGIN + b'"}\n'
     content = _LINE_1
@@ -349,10 +349,36 @@ async def test_earlier_uploads_go_to_quarantine_back_to_the_key_mark_before() ->
     await _upload(store, content)
 
     rows = await _upload_rows()
-    assert [row.quarantined for row in rows] == [False, True, True, True]
-    assert _tail(store.objects[rows[0].object_key]) == _LINE_1
+    assert [row.quarantined for row in rows] == [True, True, True, True]
     assert b"MadeUpKeyMaterial" not in _readable(store)
-    assert (await _earlier_seqs())[-1] == [2, 3]
+    assert (await _earlier_seqs())[-1] == [1, 2, 3]
+
+
+@pytest.mark.asyncio
+async def test_non_utf8_and_json_end_lines_and_resumed_open_keys_quarantine_earlier() -> None:
+    store = _Store()
+    content = _LINE_1 + _BODY_1
+    await _upload(store, content)
+    content += b"\xff" + _END
+    await _upload(store, content)
+    rows = await _upload_rows()
+    assert [row.quarantined for row in rows] == [True, True]
+    assert b"MadeUpKeyMaterial" not in _readable(store)
+
+
+@pytest.mark.asyncio
+async def test_resumed_upload_after_open_begin_quarantines_unquarantined_earlier() -> None:
+    store = _Store()
+    # Upload 1 holds clean lines; upload 2 splits an open BEGIN header; upload 3 continues body.
+    content = _LINE_1
+    await _upload(store, content)
+    content += _BEGIN + b"\n"
+    await _upload(store, content)
+    content += _BODY_1
+    await _upload(store, content)
+    rows = await _upload_rows()
+    assert [row.quarantined for row in rows] == [True, True, True]
+    assert b"MadeUpKeyMaterial" not in _readable(store)
 
 
 @pytest.mark.asyncio
@@ -405,3 +431,88 @@ async def test_a_failed_move_to_quarantine_stores_nothing_new(
     rows = await _upload_rows()
     assert [(row.seq, row.quarantined) for row in rows] == [(1, False)]
     assert store.objects == before
+
+
+@pytest.mark.asyncio
+async def test_partial_quarantine_put_failure_cleans_up_all_new_objects(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    await _upload(store, _LINE_1 + _BODY_1)
+    await _upload(store, _LINE_1 + _BODY_1 + _BODY_2)
+    before = dict(store.objects)
+
+    real_put = store.put
+    puts = 0
+
+    async def _fail_on_third_put(key: str, data: bytes) -> None:
+        nonlocal puts
+        puts += 1
+        if puts == 3:
+            raise OSError("put failed mid-quarantine")
+        await real_put(key, data)
+
+    monkeypatch.setattr(store, "put", _fail_on_third_put)
+    with pytest.raises(OSError, match="put failed mid-quarantine"):
+        await _upload(store, _LINE_1 + _BODY_1 + _BODY_2 + _END)
+
+    rows = await _upload_rows()
+    assert [(row.seq, row.quarantined) for row in rows] == [(1, False), (2, False)]
+    assert store.objects == before
+
+
+@pytest.mark.asyncio
+async def test_post_store_link_failure_cleans_up_new_archive_and_quarantine_copies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = _Store()
+    await _upload(store, _LINE_1 + _BODY_1)
+    before = dict(store.objects)
+
+    monkeypatch.setattr("meho_backplane.session_store.upload.session_links_on", lambda: True)
+
+    async def _boom(*_args: object, **_kwargs: object) -> int:
+        raise RuntimeError("link db error")
+
+    monkeypatch.setattr("meho_backplane.session_store.upload.link_mcp_sessions", _boom)
+    with pytest.raises(RuntimeError, match="link db error"):
+        await _upload(store, _LINE_1 + _BODY_1 + _END)
+
+    rows = await _upload_rows()
+    assert [(row.seq, row.quarantined) for row in rows] == [(1, False)]
+    assert store.objects == before
+
+
+@pytest.mark.asyncio
+async def test_s3_object_store_copy_many_reuses_single_client() -> None:
+    from unittest.mock import MagicMock
+
+    from meho_backplane.session_store.config import SessionStoreConfig
+    from meho_backplane.session_store.object_store import S3ObjectStore
+
+    cred_calls = 0
+    client = MagicMock()
+
+    async def _creds() -> tuple[str, str]:
+        nonlocal cred_calls
+        cred_calls += 1
+        return "ak", "sk"
+
+    cfg = SessionStoreConfig(
+        endpoint="http://127.0.0.1:9000",
+        bucket="sessions",
+        region="us-east-1",
+        credentials_vault_path="meho/test/s3",
+        retention_days_default=30,
+        max_upload_bytes=10_000_000,
+        max_unpacked_bytes=50_000_000,
+        max_files=64,
+        cleanup_enabled=False,
+        cleanup_interval_seconds=3600,
+    )
+    s3 = S3ObjectStore(cfg, credentials=_creds, client_factory=lambda _a, _s: client)
+    copied: list[str] = []
+    await s3.copy_many([("a/1", "quarantine/a/1"), ("a/2", "quarantine/a/2")], copied=copied)
+    assert cred_calls == 1
+    assert copied == ["quarantine/a/1", "quarantine/a/2"]
+    assert client.copy_object.call_count == 2

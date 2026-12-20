@@ -179,8 +179,11 @@ class _JsonWalk:
     def __init__(self) -> None:
         self.counts: dict[str, int] = {}
         self.unclear = False
+        self.key_before = False
 
     def text(self, value: str) -> str:
+        if _KEY_MARK.search(value) is not None and _key_spans(value, {}).from_start:
+            self.key_before = True
         cleaned, counts = _replace_known(value)
         for name, count in counts.items():
             self.counts[name] = self.counts.get(name, 0) + count
@@ -315,46 +318,46 @@ def open_private_keys(data: bytes, end: int) -> dict[str, int]:
 
 
 def key_start_before(data: bytes, end: int) -> int:
-    """Where a key that ends after ``data[:end]`` can start in it.
+    """Return the earliest offset of *data[:end]* that must be quarantined.
 
-    A key's body holds no ``BEGIN`` or ``END`` line, so the key starts after
-    the last one in ``data[:end]``, in plain text or in a JSON line. That
-    line itself counts too. With no such line, the key can start at 0.
+    A split or interleaved private key can span earlier uploads across plain
+    text or JSON lines, so MEHO fails closed and quarantines from offset 0.
     """
-    start = 0
-    for mark in _KEY_MARK_BYTES.finditer(data, 0, end):
-        start = mark.start()
-    return start
+    del data, end
+    return 0
 
 
-def _check_line(line: str, counts: dict[str, int]) -> tuple[str, bool]:
+def _check_line(line: str, counts: dict[str, int]) -> tuple[str, bool, bool]:
     body = line.rstrip("\r\n")
     ending = line[len(body) :]
     parsed = _json_value(body)
+    key_before = False
     if parsed is None:
         cleaned, found = _replace_known(body)
         unclear = _has_unclear_secret(cleaned)
     else:
         walker = _JsonWalk()
         checked = walker.walk(parsed)
-        found, unclear = walker.counts, walker.unclear
+        found, unclear, key_before = walker.counts, walker.unclear, walker.key_before
         cleaned = (
             body if not found else json.dumps(checked, ensure_ascii=False, separators=(",", ":"))
         )
     for name, count in found.items():
         counts[name] = counts.get(name, 0) + count
-    return cleaned + ending, unclear
+    return cleaned + ending, unclear, key_before
 
 
-def _check_lines(text: str, counts: dict[str, int]) -> tuple[str, bool]:
+def _check_lines(text: str, counts: dict[str, int]) -> tuple[str, bool, bool]:
     """Check each line of *text*; the first and the last line can be parts of a line."""
     unclear = False
+    key_before = False
     pieces: list[str] = []
     for line in _LINE.findall(text):
-        cleaned, line_unclear = _check_line(line, counts)
+        cleaned, line_unclear, line_key_before = _check_line(line, counts)
         pieces.append(cleaned)
         unclear = unclear or line_unclear
-    return "".join(pieces), unclear
+        key_before = key_before or line_key_before
+    return "".join(pieces), unclear, key_before
 
 
 def check_part(
@@ -373,33 +376,43 @@ def check_part(
     part starts (:func:`open_private_keys`): then the part starts inside a
     block. *stored_before* says that an earlier upload stored the start of
     the file. A block that starts or ends outside this part sends the part
-    to quarantine. So does an ``END`` line with no ``BEGIN`` line when the
-    start of the file is stored before: the key can start in that part,
-    and *key_before* of the result is set.
+    to quarantine. So does an ``END`` line with no ``BEGIN`` line (in plain
+    text, in a decoded JSON string, or in non-UTF-8 bytes) when the start of
+    the file is stored before: *key_before* of the result is set so every
+    earlier upload of the file moves to quarantine too.
     """
     try:
         text = raw.decode("utf-8")
     except UnicodeDecodeError:
-        return CheckedPart(content=raw, unclear_reasons=("not_utf8_text",))
+        non_utf8_key_before = stored_before and (
+            bool(open_keys) or _KEY_MARK_BYTES.search(raw) is not None
+        )
+        reasons_raw: tuple[str, ...] = ("not_utf8_text",)
+        if non_utf8_key_before:
+            reasons_raw += ("split_private_key",)
+        return CheckedPart(content=raw, unclear_reasons=reasons_raw, key_before=non_utf8_key_before)
     found = _key_spans(text, open_keys or {})
     counts: dict[str, int] = {}
     unclear = False
+    json_key_before = False
     pieces: list[str] = []
     last = 0
     for start, end in found.spans:
-        cleaned, piece_unclear = _check_lines(text[last:start], counts)
+        cleaned, piece_unclear, piece_key_before = _check_lines(text[last:start], counts)
         pieces += [cleaned, _KEY_MARKER]
         unclear = unclear or piece_unclear
+        json_key_before = json_key_before or piece_key_before
         last = end
-    cleaned, piece_unclear = _check_lines(text[last:], counts)
+    cleaned, piece_unclear, piece_key_before = _check_lines(text[last:], counts)
     pieces.append(cleaned)
     unclear = unclear or piece_unclear
+    json_key_before = json_key_before or piece_key_before
     if found.spans:
         counts["pem_private_key"] = counts.get("pem_private_key", 0) + len(found.spans)
     reasons: tuple[str, ...] = ()
     if unclear:
         reasons += ("possible_secret",)
-    key_before = found.from_start and stored_before
+    key_before = (found.from_start or json_key_before) and stored_before
     if open_keys or found.open_keys or key_before:
         reasons += ("split_private_key",)
     return CheckedPart(

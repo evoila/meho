@@ -231,12 +231,13 @@ replacement never breaks the JSON. Other lines are checked as text.
   list; a list or object under such a name counts when any text inside
   it is a value), or when a private key starts or
   ends in another upload. An `END` line with no `BEGIN` line in a later
-  upload counts as a key that starts in another upload. Then the earlier
-  uploads of that file go to quarantine too, back to the one that holds
-  the last `BEGIN` or `END` line before the new part (all earlier uploads
-  of the file when there is none). Each one gets a new key under
-  `quarantine/` in the same transaction as the new upload; the old object
-  is deleted after the commit. The audit row lists their `seq` numbers in
+  upload counts as a key that starts in another upload. Then every
+  earlier upload of that file goes to quarantine too (fail closed, so
+  interleaved keys, JSON-embedded markers, non-UTF-8 prefixes, or split
+  resumed uploads cannot leave unquarantined fragments). Each one gets a
+  new key under `quarantine/` in the same transaction as the new upload
+  (via server-side copy where supported); the old objects are deleted in
+  one batch after the commit. The audit row lists their `seq` numbers in
   `quarantined_earlier`. Variables (`${X}`), placeholders (`<x>`), short
   values, markers and values made only of mask characters (`*`, `•`, `●`,
   `·`) do not count.

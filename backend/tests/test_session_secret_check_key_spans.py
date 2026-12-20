@@ -176,11 +176,11 @@ def test_session_sent_by_the_older_tool_with_a_key_block_gets_a_conflict() -> No
     [
         (b"", 0, 0),
         (b"plain text\nmore\n", 16, 0),
-        (b"\xff\xfe not utf-8\n-----END " + b"EC PRIVATE KEY-----\nbody\n", 50, 13),
+        (b"\xff\xfe not utf-8\n-----END " + b"EC PRIVATE KEY-----\nbody\n", 50, 0),
         (b"a\n-----BEGIN " + b"RSA PRIVATE KEY-----\nbody\n", 2, 0),
     ],
 )
-def test_key_start_before_is_the_last_key_mark_before_the_end(
+def test_key_start_before_always_fails_closed_to_file_start(
     data: bytes, end: int, expected: int
 ) -> None:
     assert key_start_before(data, end) == expected
@@ -191,3 +191,12 @@ def test_a_lone_end_line_after_a_stored_start_says_the_key_starts_before() -> No
     assert check_part(lone_end, stored_before=True).key_before
     assert not check_part(lone_end, stored_before=False).key_before
     assert not check_part(b"no key here\n", stored_before=True).key_before
+
+    # Non-UTF-8 prefix before an ASCII END line still flags key_before (fail closed).
+    assert check_part(b"\xff" + lone_end, stored_before=True).key_before
+    assert not check_part(b"\xff" + lone_end, stored_before=False).key_before
+
+    # Unmatched END line inside a decoded JSON string also flags key_before.
+    json_end = b'{"output":"body\\n-----END ' + b'RSA PRIVATE KEY-----\\n"}\n'
+    assert check_part(json_end, stored_before=True).key_before
+    assert not check_part(json_end, stored_before=False).key_before

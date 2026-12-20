@@ -435,15 +435,19 @@ async def test_cross_tenant_isolation() -> None:
     await _register_principals(tenant_b, "sub-b")
 
     service = AgentGrantService()
-    await service.grant(tenant_a, "admin-a", _grant_body(principal_sub="sub-a", op_pattern="*"))
-    await service.grant(tenant_b, "admin-b", _grant_body(principal_sub="sub-b", op_pattern="*"))
+    grant_a = await service.grant(
+        tenant_a, "admin-a", _grant_body(principal_sub="sub-a", op_pattern="*")
+    )
+    grant_b = await service.grant(
+        tenant_b, "admin-b", _grant_body(principal_sub="sub-b", op_pattern="*")
+    )
 
     a_grants = await service.list_(tenant_a)
     b_grants = await service.list_(tenant_b)
 
-    a_ids = {g.id for g in a_grants}
-    b_ids = {g.id for g in b_grants}
-    assert a_ids.isdisjoint(b_ids), "grants from different tenants must not overlap"
+    # Each tenant sees exactly its own grant: two empty lists must not pass.
+    assert {g.id for g in a_grants} == {grant_a.id}
+    assert {g.id for g in b_grants} == {grant_b.id}
 
 
 @pytest.mark.asyncio

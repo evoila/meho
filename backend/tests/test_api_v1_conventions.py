@@ -788,7 +788,14 @@ async def test_show_cross_tenant_returns_404(client: TestClient) -> None:
             "keys": [public_jwks(key_a)["keys"][0], public_jwks(key_b)["keys"][0]],
         }
         mock_discovery_and_jwks(r, combined_jwks)
-        _post_convention(client, token_a, slug="cross-tenant-secret")
+        created = _post_convention(client, token_a, slug="cross-tenant-secret")
+        assert created.status_code == 201, created.text
+        # The owner reads its own row, so tenant B's 404 is the tenant check.
+        own = client.get(
+            "/api/v1/conventions/cross-tenant-secret",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        assert own.status_code == 200, own.text
         resp = client.get(
             "/api/v1/conventions/cross-tenant-secret",
             headers={"Authorization": f"Bearer {token_b}"},
@@ -869,7 +876,14 @@ async def test_history_cross_tenant_returns_404(client: TestClient) -> None:
             "keys": [public_jwks(key_a)["keys"][0], public_jwks(key_b)["keys"][0]],
         }
         mock_discovery_and_jwks(r, combined_jwks)
-        _post_convention(client, token_a, slug="cross-hist")
+        created = _post_convention(client, token_a, slug="cross-hist")
+        assert created.status_code == 201, created.text
+        # The owner reads its own row, so tenant B's 404 is the tenant check.
+        own = client.get(
+            "/api/v1/conventions/cross-hist/history",
+            headers={"Authorization": f"Bearer {token_a}"},
+        )
+        assert own.status_code == 200, own.text
         resp = client.get(
             "/api/v1/conventions/cross-hist/history",
             headers={"Authorization": f"Bearer {token_b}"},

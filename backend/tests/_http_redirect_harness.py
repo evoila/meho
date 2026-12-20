@@ -29,7 +29,6 @@ from uuid import UUID
 import pytest
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from structlog.testing import capture_logs
 
 import meho_backplane.flight_recorder.agent_read as agent_read_mod
 import meho_backplane.logging as meho_logging
@@ -45,7 +44,7 @@ from meho_backplane.operations import dispatch, register_typed_operation, reset_
 from meho_backplane.operations._handler_resolve import reset_handler_cache
 from meho_backplane.settings import get_settings
 from tests._time_limits import wallclock_limit
-from tests.conftest import MehoLogs
+from tests.conftest import MehoLogs, keep_log_events
 
 _TENANT_ID = UUID("00000000-0000-0000-0000-00000000d302")
 _PRODUCT = "redirdemo"
@@ -401,7 +400,7 @@ async def _run(
     server = await _within("start the local server", _start_server(routes, **server_options))
     meho_logs.caplog.set_level(logging.DEBUG)
     try:
-        with capture_logs() as events:
+        with keep_log_events() as events:
             result = await _within(
                 f"dispatch of {_OP_ID}",
                 dispatch(

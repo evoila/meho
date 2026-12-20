@@ -45,6 +45,7 @@ import sys
 import time
 import warnings
 from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Final
@@ -945,6 +946,7 @@ class MehoLogs:
         self.caplog = caplog
         self._printed = printed
         self._reads: list[str] = []
+        self._records = _KeptLogLines(caplog.handler.formatter)
 
     def output(self) -> str:
         """Return what this test wrote to stdout and stderr so far, as one text.
@@ -958,8 +960,52 @@ class MehoLogs:
         return "\n".join([*self._reads, *self._printed])
 
     def text(self) -> str:
-        """Return all log output of this test so far: :meth:`output` and ``caplog``."""
-        return "\n".join([self.output(), self.caplog.text])
+        """Return all log output of this test so far: :meth:`output` and every ``logging`` line.
+
+        The ``logging`` lines come from the helper's own copy, so a
+        ``caplog.clear()`` in the test does not remove them.
+        """
+        return "\n".join([self.output(), self.caplog.text, *self._records.lines])
+
+
+class _KeptLogLines(logging.Handler):
+    """Keep a copy of each standard ``logging`` line, next to ``caplog``'s own."""
+
+    def __init__(self, formatter: logging.Formatter | None) -> None:
+        super().__init__(level=logging.NOTSET)
+        self.setFormatter(formatter)
+        self.lines: list[str] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        self.lines.append(self.format(record))
+
+
+@contextmanager
+def keep_log_events() -> Iterator[list[dict[str, Any]]]:
+    """Keep each structlog event while MEHO's own log processors still run.
+
+    Use this, not ``structlog.testing.capture_logs()``, around a call whose
+    log lines a "not in the logs" check reads. ``capture_logs()`` turns
+    every processor off, so a value bound in the request's log context
+    reaches no line and the check passes for the wrong reason. Here a copy
+    of each event (in the shape ``capture_logs()`` gives) is kept first, and
+    then the event goes through the configured processors as usual. The
+    processor list is changed in place, as ``capture_logs()`` does, so a
+    module logger that cached its processors also reports here.
+    """
+    events: list[dict[str, Any]] = []
+
+    def _keep(_logger: Any, method_name: str, event_dict: Any) -> Any:
+        level = {"warn": "warning", "exception": "error"}.get(method_name, method_name)
+        events.append({**event_dict, "log_level": level})
+        return event_dict
+
+    processors = structlog.get_config()["processors"]
+    processors.insert(0, _keep)
+    try:
+        yield events
+    finally:
+        processors.remove(_keep)
 
 
 @pytest.fixture
@@ -968,12 +1014,18 @@ def meho_logs(
     capfd: pytest.CaptureFixture[str],
     caplog: pytest.LogCaptureFixture,
     monkeypatch: pytest.MonkeyPatch,
-) -> MehoLogs:
+) -> Iterator[MehoLogs]:
     """Give the test everything MEHO logged in it (see :class:`MehoLogs`).
 
     Asks for the leak sweep first, so a read here is also seen by the sweep.
     """
-    return MehoLogs(capfd, caplog, _record_structlog_prints(monkeypatch))
+    logs = MehoLogs(capfd, caplog, _record_structlog_prints(monkeypatch))
+    root = logging.getLogger()
+    root.addHandler(logs._records)
+    try:
+        yield logs
+    finally:
+        root.removeHandler(logs._records)
 
 
 # ---------------------------------------------------------------------------

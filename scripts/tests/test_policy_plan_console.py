@@ -652,13 +652,76 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
         self,
     ) -> None:
         cases_to_test = [
-            ("exec_error", lambda fake, row: row.update({"status_code": 500, "result_status": "error"}), "successful execution"),
-            ("missing_outcome", lambda fake, row: row.pop("result_status", None), "successful execution"),
-            ("missing_target", lambda fake, row: row.update({"target_name": None}), "target_name"),
-            ("foreign_tenant", lambda fake, row: row.update({"tenant_id": str(uuid.uuid4())}), "tenant_id"),
-            ("next_cursor", lambda fake, row: setattr(fake, "audit_next_cursor", "opaque-page-2"), "incomplete page"),
+            (
+                "exec_error",
+                "caution",
+                lambda fake, row: row.update({"status_code": 500, "result_status": "error"}),
+                "successful execution",
+            ),
+            (
+                "missing_outcome",
+                "caution",
+                lambda fake, row: row.pop("result_status", None),
+                "successful execution",
+            ),
+            (
+                "missing_target",
+                "caution",
+                lambda fake, row: row.update({"target_name": None}),
+                "target_name",
+            ),
+            (
+                "foreign_tenant",
+                "caution",
+                lambda fake, row: row.update({"tenant_id": str(uuid.uuid4())}),
+                "tenant_id",
+            ),
+            (
+                "next_cursor",
+                "caution",
+                lambda fake, row: setattr(fake, "audit_next_cursor", "opaque-page-2"),
+                "incomplete page",
+            ),
+            (
+                "missing_connector",
+                "caution",
+                lambda fake, row: row.update({"payload": {"op_id": row["op_id"]}}),
+                "connector",
+            ),
+            (
+                "wrong_connector",
+                "caution",
+                lambda fake, row: row["payload"].update(
+                    {"connector_impl_id": "other", "connector_version": "9.9"}
+                ),
+                "connector",
+            ),
+            (
+                "waiting_http_500_missing_status",
+                "dangerous",
+                lambda fake, row: row.update({"status_code": 500, "result_status": None}),
+                "valid waiting outcome",
+            ),
+            (
+                "waiting_missing_status",
+                "dangerous",
+                lambda fake, row: row.pop("result_status", None),
+                "valid waiting outcome",
+            ),
+            (
+                "waiting_error_status",
+                "dangerous",
+                lambda fake, row: row.update({"status_code": 202, "result_status": "error"}),
+                "valid waiting outcome",
+            ),
+            (
+                "waiting_missing_approval_id",
+                "dangerous",
+                lambda fake, row: row["payload"].pop("approval_request_id", None),
+                "approval_request_id",
+            ),
         ]
-        for label, mutate, expected_msg in cases_to_test:
+        for label, level, mutate, expected_msg in cases_to_test:
             with self.subTest(case=label), FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 cases_path, _ = _make_cases_file(folder)
@@ -674,7 +737,7 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
                 plan = json.loads(plan_path.read_text(encoding="utf-8"))
                 done = _execute_console_plan(fake, plan)
                 for row in fake.rows.values():
-                    if row["op_id"] == LEVEL_OPS["caution"]:
+                    if row["op_id"] == LEVEL_OPS[level] and row["principal_sub"] == "operator":
                         mutate(fake, row)
                         break
                 done_path.write_text(json.dumps(done), encoding="utf-8")
@@ -694,23 +757,43 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
                 )
                 self.assertEqual(code, 1)
                 lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
-                caution_console = next(
+                target_cell = f"default_policy:{level}:person"
+                checked = next(
                     line
                     for line in lines
-                    if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+                    if line["cell"] == target_cell and line["way"] == "console"
                 )
-                self.assertEqual(caution_console["result"], "fail")
-                self.assertIn(expected_msg, caution_console["note"])
+                self.assertEqual(checked["result"], "fail")
+                self.assertIn(expected_msg, checked["note"])
 
     def test_fail_closed_on_mismatched_approval_request_fields_and_never_rejects_it(self) -> None:
-        mismatches = [
-            ("wrong_requester", {"principal_sub": "unrelated-person"}, "principal_sub"),
-            ("foreign_tenant", {"tenant_id": str(uuid.uuid4())}, "tenant_id"),
-            ("wrong_op", {"op_id": "other.op"}, "op_id"),
-            ("wrong_connector", {"connector_id": "other-1.0"}, "connector_id"),
-            ("wrong_target", {"target_name": "other-target"}, "target_name"),
+        mismatches: list[tuple[str, Any, str]] = [
+            ("wrong_requester", lambda row, req: req.update({"principal_sub": "unrelated-person"}), "principal_sub"),
+            ("foreign_tenant", lambda row, req: req.update({"tenant_id": str(uuid.uuid4())}), "tenant_id"),
+            ("wrong_op", lambda row, req: req.update({"op_id": "other.op"}), "op_id"),
+            ("wrong_connector", lambda row, req: req.update({"connector_id": "other-1.0"}), "connector_id"),
+            (
+                "wrong_approval_request_id",
+                lambda row, req: row["payload"].update({"approval_request_id": str(uuid.uuid4())}),
+                "approval_request_id",
+            ),
+            (
+                "wrong_target_id",
+                lambda row, req: req.update({"target_id": str(uuid.uuid4())}),
+                "target_id",
+            ),
+            (
+                "missing_audit_target_id",
+                lambda row, req: row.update({"target_id": None}),
+                "target_id",
+            ),
+            (
+                "missing_req_target_id",
+                lambda row, req: req.update({"target_id": None}),
+                "target_id",
+            ),
         ]
-        for label, patch_fields, expected_msg in mismatches:
+        for label, mutate, expected_msg in mismatches:
             with self.subTest(case=label), FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
                 folder = Path(tmp)
                 cases_path, _ = _make_cases_file(folder)
@@ -728,7 +811,10 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
                 tampered_id = None
                 for rid, req in fake.requests.items():
                     if req["level"] == "dangerous" and req["login"] == "operator":
-                        req.update(patch_fields)
+                        matching_row = next(
+                            r for r in fake.rows.values() if r["work_ref"] == req["work_ref"]
+                        )
+                        mutate(matching_row, req)
                         tampered_id = rid
                         break
                 self.assertIsNotNone(tampered_id)

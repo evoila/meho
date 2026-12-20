@@ -243,6 +243,30 @@ _LEVELS = ("safe", "caution", "dangerous", "destructive")
 #: The ways whose answer is a preview: it shows ``safety_level`` and ``registered_level``.
 _PREVIEW_WAYS = ("rest_preview", "mcp_preview")
 _SOURCE_KINDS = ("typed", "ingested", "composite")
+
+
+def _audit_connector_id(payload: Mapping[str, Any]) -> str | None:
+    """Return the connector ID recorded on a console audit payload, or ``None``."""
+    direct = payload.get("connector_id")
+    if isinstance(direct, str) and direct:
+        return direct
+    impl_id = payload.get("connector_impl_id")
+    if isinstance(impl_id, str) and impl_id:
+        version = payload.get("connector_version")
+        if isinstance(version, str) and version:
+            return f"{impl_id}-{version}"
+        return impl_id
+    return None
+
+
+def _audit_approval_request_id(payload: Mapping[str, Any]) -> str | None:
+    """Return the approval request UUID recorded on a waiting audit payload, or ``None``."""
+    raw = payload.get("approval_request_id")
+    if raw is None:
+        err = payload.get("error")
+        if isinstance(err, Mapping):
+            raw = err.get("approval_request_id")
+    return raw if isinstance(raw, str) and _UUID.fullmatch(raw) else None
 _EXTERNAL_RAISES = frozenset(
     {
         "high_risk_target",
@@ -1469,6 +1493,17 @@ class Runner:
         if not isinstance(row_tenant, str) or row_tenant != self.install.tenant:
             record.fail("audit", "console audit row tenant_id does not match the run tenant")
             return record
+        payload = row.get("payload")
+        if not isinstance(payload, Mapping):
+            record.fail("audit", "console audit row carries no payload object")
+            return record
+        row_connector = _audit_connector_id(payload)
+        if not row_connector or row_connector != op.connector:
+            record.fail(
+                "audit",
+                "console audit row connector does not match the stand-in connector",
+            )
+            return record
         caller_kind = row.get("caller_kind")
         if caller_kind != "person":
             record.fail(
@@ -1511,6 +1546,7 @@ class Runner:
             return record
         status_code = row.get("status_code")
         result_status = row.get("result_status")
+        expected_request_id: str | None = None
         if decision_word == "run":
             code_ok = (
                 isinstance(status_code, int)
@@ -1522,15 +1558,42 @@ class Runner:
                     "audit",
                     "console audit row did not record a successful execution "
                     f"(status_code={shape(status_code)}, "
-                    f"result_status={shape(result_status, ('ok', 'pending', 'denied', 'error', 'withdrawn'))})",
+                    f"result_status={shape(result_status, ('ok', 'request', 'pending', 'awaiting_approval', 'denied', 'error', 'withdrawn'))})",
                 )
                 return record
         elif decision_word == "wait":
-            if result_status is not None and result_status not in ("pending", "awaiting_approval", "ok"):
+            code_ok = (
+                isinstance(status_code, int)
+                and not isinstance(status_code, bool)
+                and status_code == 202
+            )
+            if not code_ok or result_status not in ("request", "pending", "awaiting_approval"):
                 record.fail(
                     "audit",
-                    "console audit row recorded an unexpected outcome for a waiting call "
-                    f"(result_status={shape(result_status, ('ok', 'pending', 'denied', 'error', 'withdrawn'))})",
+                    "console audit row did not record a valid waiting outcome "
+                    f"(status_code={shape(status_code)}, "
+                    f"result_status={shape(result_status, ('request', 'pending', 'awaiting_approval', 'ok', 'denied', 'error', 'withdrawn'))})",
+                )
+                return record
+            expected_request_id = _audit_approval_request_id(payload)
+            if expected_request_id is None:
+                record.fail(
+                    "audit",
+                    "waiting console audit row carries no valid approval_request_id",
+                )
+                return record
+        elif decision_word == "refused":
+            code_ok = (
+                isinstance(status_code, int)
+                and not isinstance(status_code, bool)
+                and status_code == 403
+            )
+            if not code_ok or result_status != "denied":
+                record.fail(
+                    "audit",
+                    "console audit row did not record a valid refusal outcome "
+                    f"(status_code={shape(status_code)}, "
+                    f"result_status={shape(result_status, ('denied', 'ok', 'request', 'pending', 'awaiting_approval', 'error', 'withdrawn'))})",
                 )
                 return record
         record.done("audit", row)
@@ -1543,7 +1606,7 @@ class Runner:
             op,
             expected_sub=expected_sub,
             row=row,
-            expects_request=(decision_word == "wait"),
+            expected_request_id=expected_request_id,
         )
         return record
 
@@ -1555,10 +1618,11 @@ class Runner:
         *,
         expected_sub: str,
         row: Mapping[str, Any],
-        expects_request: bool,
+        expected_request_id: str | None,
     ) -> None:
         """Look up and verify the approval request for a console call's ``work_ref``."""
         self._own.add("request")
+        expects_request = expected_request_id is not None
         what = "the request of the console call could not be read"
         path = f"/api/v1/approvals?status=all&work_ref={quote(record.ref)}"
         try:
@@ -1586,10 +1650,19 @@ class Runner:
             else:
                 record.done("request", None)
             return
+        if not expects_request:
+            record.fail("request", "unexpected approval request found for a non-waiting console call")
+            return
         req = matching[0]
         rid = req.get("id")
         if not isinstance(rid, str) or not _UUID.fullmatch(rid):
             record.fail("request", "the console approval request shows no valid id")
+            return
+        if rid != expected_request_id:
+            record.fail(
+                "request",
+                "the console approval request id does not match the audit row approval_request_id",
+            )
             return
         req_tenant = req.get("tenant_id")
         if not isinstance(req_tenant, str) or req_tenant != self.install.tenant:
@@ -1604,7 +1677,7 @@ class Runner:
         if req.get("op_id") != op.op_id:
             record.fail("request", "the console approval request op_id does not match the stand-in operation")
             return
-        if op.connector and req.get("connector_id") != op.connector:
+        if req.get("connector_id") != op.connector:
             record.fail(
                 "request",
                 "the console approval request connector_id does not match the stand-in connector",
@@ -1621,19 +1694,32 @@ class Runner:
                         "the console approval request target_name does not match the stand-in target",
                     )
                     return
-            elif row_target_id is not None:
-                if req_target_id != row_target_id:
+                if req_target_id is not None or row_target_id is not None:
+                    if (
+                        not isinstance(req_target_id, str)
+                        or not _UUID.fullmatch(req_target_id)
+                        or not isinstance(row_target_id, str)
+                        or not _UUID.fullmatch(row_target_id)
+                        or req_target_id != row_target_id
+                    ):
+                        record.fail(
+                            "request",
+                            "the console approval request target_id does not match the audit row target_id",
+                        )
+                        return
+            else:
+                if (
+                    not isinstance(row_target_id, str)
+                    or not _UUID.fullmatch(row_target_id)
+                    or not isinstance(req_target_id, str)
+                    or not _UUID.fullmatch(req_target_id)
+                    or req_target_id != row_target_id
+                ):
                     record.fail(
                         "request",
-                        "the console approval request target_id does not match the audit row target_id",
+                        "the console approval request target_id cannot be verified against the audit row target_id",
                     )
                     return
-            elif req_target_id is None:
-                record.fail(
-                    "request",
-                    "the console approval request carries no target binding for a targeted operation",
-                )
-                return
         elif req_target_name not in (None, "") or req_target_id is not None:
             record.fail(
                 "request",

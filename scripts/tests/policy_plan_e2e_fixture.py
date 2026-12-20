@@ -295,6 +295,46 @@ def with_renewal(url: str) -> Any:
     return edit
 
 
+def _fake_target_id(name: str | None) -> str | None:
+    if not name:
+        return None
+    if name == TARGET["name"]:
+        return TARGET["id"]
+    if name == MARKED_TARGET["name"]:
+        return MARKED_TARGET["id"]
+    return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
+
+
+def _fake_audit_payload(
+    connector_id: str | None,
+    op_id: str,
+    answer: str,
+    request_id: str | None,
+) -> dict[str, Any]:
+    if answer == "wait":
+        payload: dict[str, Any] = {
+            "op_id": op_id,
+            "result_status": "request",
+        }
+        if connector_id:
+            payload["connector_id"] = connector_id
+        if request_id:
+            payload["approval_request_id"] = request_id
+        return payload
+    payload = {
+        "op_id": op_id,
+        "result_status": "ok" if answer == "run" else "denied",
+    }
+    if connector_id:
+        if "-" in connector_id:
+            impl_id, version = connector_id.rsplit("-", 1)
+            payload["connector_impl_id"] = impl_id
+            payload["connector_version"] = version
+        else:
+            payload["connector_impl_id"] = connector_id
+    return payload
+
+
 def _answer(level: str, column: str) -> str:
     row = next(r for r in PLAN["default_policy"] if r["level"] == level)
     return row[column]["answer"]
@@ -684,33 +724,21 @@ class FakeInstall:
         resolved_column = self.column_of(login) if column is None else column
         answer, rule = facts["cells"][resolved_column]
         row_id = str(uuid.uuid4())
-        self.rows[row_id] = {
-            "id": row_id,
-            "tenant_id": TENANT,
-            "op_id": body["op_id"],
-            "work_ref": ref,
-            "principal_sub": login,
-            "target_name": body.get("target_name") or body.get("target"),
-            "status_code": 200 if answer == "run" else 202,
-            "result_status": "ok" if answer == "run" else "pending",
-            "policy_decision": answer,
-            "policy_rule": "model:wrong" if self.wrong_rule == (row, resolved_column) else rule,
-            "caller_kind": self.row_kinds.get(login, resolved_column),
-            **self.override.get("row", {}),
-        }
-        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
-        reply["audit_id"] = row_id if way != "console" else None
+        target_name = body.get("target_name") or body.get("target")
+        target_id = _fake_target_id(target_name)
+        connector_id = body.get("connector_id")
+        request: str | None = None
         if answer == "wait" and self.call_gives_request:
-            reply["extras"] = {"approval_request_id": self.call_gives_request}
+            request = self.call_gives_request
         elif answer == "wait":
             request = str(uuid.uuid4())
             self.requests[request] = {
                 "id": request,
                 "tenant_id": TENANT,
                 "principal_sub": login,
-                "connector_id": body.get("connector_id"),
+                "connector_id": connector_id,
                 "op_id": body["op_id"],
-                "target_name": body.get("target_name") or body.get("target"),
+                "target_id": target_id,
                 "status": "pending",
                 "level": facts["level"],
                 "login": login,
@@ -718,6 +746,25 @@ class FakeInstall:
                 "column": resolved_column,
                 "work_ref": ref,
             }
+        self.rows[row_id] = {
+            "id": row_id,
+            "tenant_id": TENANT,
+            "op_id": body["op_id"],
+            "work_ref": ref,
+            "principal_sub": login,
+            "target_id": target_id,
+            "target_name": target_name,
+            "status_code": 200 if answer == "run" else 202,
+            "result_status": "ok" if answer == "run" else "request",
+            "policy_decision": answer,
+            "policy_rule": "model:wrong" if self.wrong_rule == (row, resolved_column) else rule,
+            "caller_kind": self.row_kinds.get(login, resolved_column),
+            "payload": _fake_audit_payload(connector_id, body["op_id"], answer, request),
+            **self.override.get("row", {}),
+        }
+        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
+        reply["audit_id"] = row_id if way != "console" else None
+        if request is not None:
             reply["extras"] = {"approval_request_id": request}
         return {**reply, **self.override.get("call", {})}
 
@@ -813,35 +860,21 @@ class FakeInstall:
         if wrong:
             answer, rule = ("run", "model:agent_cell_runs") if answer == "wait" else ("wait", "")
         row_id = str(uuid.uuid4())
-        self.rows[row_id] = {
-            "id": row_id,
-            "tenant_id": TENANT,
-            "op_id": body["op_id"],
-            "work_ref": ref,
-            "principal_sub": login,
-            "target_name": body.get("target_name") or body.get("target"),
-            "status_code": 200 if answer == "run" else 202,
-            "result_status": "ok" if answer == "run" else "pending",
-            "policy_decision": answer,
-            "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
-            "caller_kind": self.row_kinds.get(login, column),
-            **self.override.get("row", {}),
-        }
-        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
-        if wrong and self.echo:
-            reply["error"] = self.echo
-        reply["audit_id"] = row_id if way != "console" else None
+        target_name = body.get("target_name") or body.get("target")
+        target_id = _fake_target_id(target_name)
+        connector_id = body.get("connector_id")
+        request: str | None = None
         if answer == "wait" and self.call_gives_request:
-            reply["extras"] = {"approval_request_id": self.call_gives_request}
+            request = self.call_gives_request
         elif answer == "wait":
             request = str(uuid.uuid4())
             self.requests[request] = {
                 "id": request,
                 "tenant_id": TENANT,
                 "principal_sub": login,
-                "connector_id": body.get("connector_id"),
+                "connector_id": connector_id,
                 "op_id": body["op_id"],
-                "target_name": body.get("target_name") or body.get("target"),
+                "target_id": target_id,
                 "status": "pending",
                 "level": level,
                 "login": login,
@@ -849,8 +882,29 @@ class FakeInstall:
                 "column": column,
                 "work_ref": ref,
             }
+        self.rows[row_id] = {
+            "id": row_id,
+            "tenant_id": TENANT,
+            "op_id": body["op_id"],
+            "work_ref": ref,
+            "principal_sub": login,
+            "target_id": target_id,
+            "target_name": target_name,
+            "status_code": 200 if answer == "run" else 202,
+            "result_status": "ok" if answer == "run" else "request",
+            "policy_decision": answer,
+            "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
+            "caller_kind": self.row_kinds.get(login, column),
+            "payload": _fake_audit_payload(connector_id, body["op_id"], answer, request),
+            **self.override.get("row", {}),
+        }
+        reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
+        if wrong and self.echo:
+            reply["error"] = self.echo
+        reply["audit_id"] = row_id if way != "console" else None
+        if request is not None:
             reply["extras"] = {"approval_request_id": request}
-            if self.audit_commit_failed == (level, login):
+            if answer == "wait" and not self.call_gives_request and self.audit_commit_failed == (level, login):
                 # The request is saved, but the call fails after it (MEHO's
                 # ``audit_commit_failed`` answer): the answer still names it.
                 reply = {

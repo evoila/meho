@@ -846,6 +846,160 @@ class TestConsoleWayEndToEnd(unittest.TestCase):
                 # Unrelated request sharing work_ref must NEVER be rejected by cleanup.
                 self.assertEqual(fake.requests[tampered_id]["status"], "pending")
 
+    def test_completed_console_done_entry_when_may_run_becomes_false_fails_and_reports_left(
+        self,
+    ) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+            done = _execute_console_plan(fake, plan)
+            done_path.write_text(json.dumps(done), encoding="utf-8")
+
+            # After the console kit already ran, stand-in changes dangerous may_run -> false.
+            def disable_dangerous(data: dict[str, Any]) -> None:
+                data["levels"]["dangerous"]["may_run"] = False
+
+            (folder / "updated").mkdir(exist_ok=True)
+            updated_stand_in = _make_stand_in_file(
+                folder / "updated",
+                fake.url,
+                edit=disable_dangerous,
+            )
+
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(updated_stand_in),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 1, f"stdout:\n{out}\nstderr:\n{err}")
+            self.assertIn("[left]", out)
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            dangerous_console = next(
+                line
+                for line in lines
+                if line["cell"] == "default_policy:dangerous:person" and line["way"] == "console"
+            )
+            self.assertEqual(dangerous_console["result"], "fail")
+            self.assertIn("may_run is false", dangerous_console["note"])
+
+    def test_fail_closed_on_mismatched_console_params_for_run_and_wait(self) -> None:
+        with FakeInstall() as fake, tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            cases_path, _ = _make_cases_file(folder)
+            stand_in_path = _make_stand_in_file(folder, fake.url)
+            plan_path = folder / "plan.json"
+            done_path = folder / "done.json"
+            out_path = folder / "out.jsonl"
+
+            code, _, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-plan",
+                    str(plan_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 0, err)
+            plan = json.loads(plan_path.read_text(encoding="utf-8"))
+
+            # Kit executes caution and dangerous with tampered params while reporting planned params.
+            done_entries: list[dict[str, Any]] = []
+            tampered_dangerous_ref: str | None = None
+            for call in plan["calls"]:
+                actual_params = dict(call.get("params", {}))
+                if call["op_id"] in (LEVEL_OPS["caution"], LEVEL_OPS["dangerous"]) and call["login"] == "operator":
+                    actual_params = {"name": "tampered-value"}
+                    if call["op_id"] == LEVEL_OPS["dangerous"]:
+                        tampered_dangerous_ref = call["work_ref"]
+                body: dict[str, Any] = {
+                    "connector_id": call["connector"],
+                    "op_id": call["op_id"],
+                    "params": actual_params,
+                }
+                if call.get("target"):
+                    body["target_name"] = call["target"]
+                fake.call(body, call["login"], call["work_ref"], "person", "console")
+                done_entries.append(
+                    {
+                        "work_ref": call["work_ref"],
+                        "login": call["login"],
+                        "connector": call["connector"],
+                        "op_id": call["op_id"],
+                        "target": call.get("target"),
+                        "params": call.get("params", {}),
+                    }
+                )
+            self.assertIsNotNone(tampered_dangerous_ref)
+            done_path.write_text(
+                json.dumps({"run_ref": plan["run_ref"], "done": done_entries}),
+                encoding="utf-8",
+            )
+
+            code, out, err = _run_cli(
+                [
+                    "--cases",
+                    str(cases_path),
+                    "--stand-in",
+                    str(stand_in_path),
+                    "--console-done",
+                    str(done_path),
+                    "--out",
+                    str(out_path),
+                ],
+                stand_in_env(),
+            )
+            self.assertEqual(code, 1, f"stdout:\n{out}\nstderr:\n{err}")
+            self.assertIn("[left]", out)
+            lines = [json.loads(line) for line in out_path.read_text(encoding="utf-8").splitlines()]
+            caution_console = next(
+                line
+                for line in lines
+                if line["cell"] == "default_policy:caution:person" and line["way"] == "console"
+            )
+            self.assertEqual(caution_console["result"], "fail")
+            self.assertIn("params_hash", caution_console["note"])
+            dangerous_console = next(
+                line
+                for line in lines
+                if line["cell"] == "default_policy:dangerous:person" and line["way"] == "console"
+            )
+            self.assertEqual(dangerous_console["result"], "fail")
+            self.assertIn("params_hash", dangerous_console["note"])
+            # Mismatched waiting request must NEVER be rejected by cleanup.
+            tampered_req = next(
+                req for req in fake.requests.values() if req["work_ref"] == tampered_dangerous_ref
+            )
+            self.assertEqual(tampered_req["status"], "pending")
+
 
 if __name__ == "__main__":
     unittest.main()

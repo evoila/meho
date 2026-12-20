@@ -43648,6 +43648,12 @@
             "title": "Preview Hash",
             "description": "Stable SHA-256 over the resolved request (status=ok). Present it as `preview_hash` on the governed call of a destructive-tier op."
           },
+          "params_hash": {
+            "type": "string",
+            "nullable": true,
+            "title": "Params Hash",
+            "description": "Keyed audit hash of the call parameters (secret-named values scrubbed). Matches `payload.params_hash` on the dispatch audit row."
+          },
           "safety_level": {
             "type": "string",
             "nullable": true,

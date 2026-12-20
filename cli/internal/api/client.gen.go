@@ -9760,6 +9760,9 @@ type PreviewOperationResponse struct {
 	// OpId Echo of the requested op id.
 	OpId *string `json:"op_id"`
 
+	// ParamsHash Keyed audit hash of the call parameters (secret-named values scrubbed). Matches `payload.params_hash` on the dispatch audit row.
+	ParamsHash *string `json:"params_hash"`
+
 	// PlanNote Plain reason the plan is not shown (when `plan_shown` is false).
 	PlanNote *string `json:"plan_note"`
 
@@ -16791,6 +16794,14 @@ func (a *PreviewOperationResponse) UnmarshalJSON(b []byte) error {
 		delete(object, "op_id")
 	}
 
+	if raw, found := object["params_hash"]; found {
+		err = json.Unmarshal(raw, &a.ParamsHash)
+		if err != nil {
+			return fmt.Errorf("error reading 'params_hash': %w", err)
+		}
+		delete(object, "params_hash")
+	}
+
 	if raw, found := object["plan_note"]; found {
 		err = json.Unmarshal(raw, &a.PlanNote)
 		if err != nil {
@@ -16969,6 +16980,13 @@ func (a PreviewOperationResponse) MarshalJSON() ([]byte, error) {
 		object["op_id"], err = json.Marshal(a.OpId)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'op_id': %w", err)
+		}
+	}
+
+	if a.ParamsHash != nil {
+		object["params_hash"], err = json.Marshal(a.ParamsHash)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'params_hash': %w", err)
 		}
 	}
 

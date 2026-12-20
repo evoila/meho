@@ -245,6 +245,15 @@ _PREVIEW_WAYS = ("rest_preview", "mcp_preview")
 _SOURCE_KINDS = ("typed", "ingested", "composite")
 
 
+def _op_params_key(op: Operation) -> tuple[str, str, str | None, str]:
+    return (
+        op.connector,
+        op.op_id,
+        op.target,
+        json.dumps(op.params, sort_keys=True, separators=(",", ":")),
+    )
+
+
 def _audit_connector_id(payload: Mapping[str, Any]) -> str | None:
     """Return the connector ID recorded on a console audit payload, or ``None``."""
     direct = payload.get("connector_id")
@@ -691,6 +700,7 @@ class Runner:
         self.install = install
         self.console_done = console_done
         self._console_records: dict[str, Call] = {}
+        self._params_hashes: dict[tuple[str, str, str | None, str], str | None] = {}
         self.lines: list[Line] = []
         #: request id -> login name: only requests that this run may reject.
         self.requests: dict[str, str] = {}
@@ -782,6 +792,10 @@ class Runner:
                     f"the stand-in operation {op.op_id} for {level} has the level "
                     f"{shape(got, self.levels)} here"
                 )
+            if problem is None and isinstance(reply.body, dict):
+                raw_hash = reply.body.get("params_hash")
+                if isinstance(raw_hash, str) and raw_hash:
+                    self._params_hashes[_op_params_key(op)] = raw_hash
 
     def run(self) -> int:
         self.check_reach()
@@ -803,6 +817,7 @@ class Runner:
                 self._save(self._line)
             raise
         finally:
+            self._track_unmatched_console_done()
             self.reject_all()
         failed = any(line.result in (FAIL, DIFFERS) for line in self.lines)
         covered = any(line.result in (PASS, FAIL) for line in self.lines)
@@ -1354,7 +1369,7 @@ class Runner:
                 line.not_covered(f"the stand-in file names no login for callers.{key}")
             elif op is None:
                 line.not_covered(f"the stand-in file names no operation for {case['level']}")
-            elif (never := self._never_tested(way, op)) is not None:
+            elif (never := self._never_tested(way, op, login)) is not None:
                 # Decided from the stand-in file alone, before any setup result.
                 line.not_covered(never)
             elif not self._set_up_failed(case):
@@ -1387,17 +1402,29 @@ class Runner:
         self._used.update({record.ref: record for record in records})
         return bool(self._faults())
 
-    def _never_tested(self, way: str, op: Operation) -> str | None:
+    def _never_tested(
+        self, way: str, op: Operation, login: Login | None = None
+    ) -> str | None:
         """Why the runner can never test this way in for *op*; None when it can.
 
         Only the stand-in file decides it, so it comes before any call or setup
         result: such a line is "not covered" whatever happens afterwards.
+        Exception: if ``--console-done`` already carries a submitted call for
+        ``(login, op)`` while ``may_run`` is false, let ``_console_call`` fail
+        it closed and track cleanup instead of silently ignoring it.
         """
         if way == "explain" and not self.install.cli:
             return "the stand-in file names no meho command line (cli)"
         if way == "explain" and op.params:
             return EXPLAIN_PARAMS
         if way in ("rest", "mcp_call", "console") and not op.may_run:
+            if (
+                way == "console"
+                and self.console_done is not None
+                and login is not None
+                and self.console_done.find(login, op) is not None
+            ):
+                return None
             return f"not sent: the stand-in file does not let {op.op_id} run"
         return None
 
@@ -1423,6 +1450,34 @@ class Runner:
             )
         return self._check_call(line, level, login, record)
 
+    def _track_unmatched_console_done(self) -> None:
+        """Keep every submitted ``--console-done`` entry tracked so none can leave hidden approvals."""
+        if self.console_done is None:
+            return
+        for entry in self.console_done.entries.values():
+            if entry.work_ref in self._console_records:
+                continue
+            record = Call(entry.work_ref, entry.login, way="console")
+            record.fail(
+                "check",
+                "completed console entry was skipped or unmatched (for example may_run became false), "
+                "so its approval request may still wait",
+            )
+            self.calls.append(record)
+            self._console_records[entry.work_ref] = record
+
+    def _expected_params_hash(self, op: Operation) -> str | None:
+        """Fetch and cache the server-computed ``params_hash`` for *op* via ``/operations/preview``."""
+        key = _op_params_key(op)
+        if key in self._params_hashes:
+            return self._params_hashes[key]
+        reply = self.install.rest("POST", "/api/v1/operations/preview", self.s.admin.key, op.body())
+        problem = _preview_problem(reply, self.unavailable_ok)
+        raw_hash = reply.body.get("params_hash") if problem is None and isinstance(reply.body, dict) else None
+        resolved = raw_hash if isinstance(raw_hash, str) and raw_hash else None
+        self._params_hashes[key] = resolved
+        return resolved
+
     def _console_call(self, login: Login, op: Operation) -> Call | None:
         """Verify a completed console call from ``--console-done`` via REST audit/approval APIs.
 
@@ -1444,7 +1499,11 @@ class Runner:
         self._used[record.ref] = record
         self._console_records[entry.work_ref] = record
         if not op.may_run:
-            record.no("check", f"not sent: the stand-in file does not let {op.op_id} run")
+            record.fail(
+                "check",
+                f"completed console entry names {op.op_id} whose may_run is false, "
+                "so its approval request may still wait",
+            )
             return record
         expected_sub = self._subs.get(login.name)
         if expected_sub is None:
@@ -1452,6 +1511,14 @@ class Runner:
                 "check",
                 f"the health answer of {login.name} names no login ID (sub), "
                 "so the submitted console call cannot be verified",
+            )
+            return record
+        expected_params_hash = self._expected_params_hash(op)
+        if expected_params_hash is None:
+            record.fail(
+                "check",
+                f"the preview of {op.op_id} gave no params_hash, "
+                "so the submitted console parameters cannot be verified",
             )
             return record
         found = self._read(
@@ -1561,6 +1628,12 @@ class Runner:
                     f"result_status={shape(result_status, ('ok', 'request', 'pending', 'awaiting_approval', 'denied', 'error', 'withdrawn'))})",
                 )
                 return record
+            if payload.get("params_hash") != expected_params_hash:
+                record.fail(
+                    "audit",
+                    "console audit row params_hash does not match the stand-in parameters",
+                )
+                return record
         elif decision_word == "wait":
             code_ok = (
                 isinstance(status_code, int)
@@ -1596,6 +1669,12 @@ class Runner:
                     f"result_status={shape(result_status, ('denied', 'ok', 'request', 'pending', 'awaiting_approval', 'error', 'withdrawn'))})",
                 )
                 return record
+            if payload.get("params_hash") != expected_params_hash:
+                record.fail(
+                    "audit",
+                    "console audit row params_hash does not match the stand-in parameters",
+                )
+                return record
         record.done("audit", row)
         raw_id = row.get("id")
         audit_id = raw_id if isinstance(raw_id, str) and _UUID.fullmatch(raw_id) else None
@@ -1607,6 +1686,7 @@ class Runner:
             expected_sub=expected_sub,
             row=row,
             expected_request_id=expected_request_id,
+            expected_params_hash=expected_params_hash,
         )
         return record
 
@@ -1619,6 +1699,7 @@ class Runner:
         expected_sub: str,
         row: Mapping[str, Any],
         expected_request_id: str | None,
+        expected_params_hash: str,
     ) -> None:
         """Look up and verify the approval request for a console call's ``work_ref``."""
         self._own.add("request")
@@ -1681,6 +1762,12 @@ class Runner:
             record.fail(
                 "request",
                 "the console approval request connector_id does not match the stand-in connector",
+            )
+            return
+        if req.get("params_hash") != expected_params_hash:
+            record.fail(
+                "request",
+                "the console approval request params_hash does not match the stand-in parameters",
             )
             return
         req_target_name = req.get("target_name")
@@ -2009,7 +2096,7 @@ class Runner:
         if op is None:
             return f"the stand-in file names no operation for {case['level']}"
         # Decided from the stand-in file alone, before any setup result.
-        never = self._never_tested("console" if how == "console" else "rest", op)
+        never = self._never_tested("console" if how == "console" else "rest", op, requester)
         if never is not None:
             return never
         if case["level"] in self._level_problem:
@@ -2113,7 +2200,7 @@ class Runner:
                 line.not_covered(f"the stand-in file names no login for callers.{key}")
             elif op is None:
                 line.not_covered(NO_MISSING_OPERATION.format(row=case["row"]))
-            elif (never := self._never_tested(way, op)) is not None:
+            elif (never := self._never_tested(way, op, login)) is not None:
                 line.not_covered(never)
             elif way == "explain":
                 self._explain(line, case["caller"], login, op)

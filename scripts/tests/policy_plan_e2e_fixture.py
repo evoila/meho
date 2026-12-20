@@ -24,6 +24,7 @@ its own (:func:`make_ca`), as an install with its own CA does.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import ssl
 import subprocess
@@ -305,11 +306,22 @@ def _fake_target_id(name: str | None) -> str | None:
     return str(uuid.uuid5(uuid.NAMESPACE_DNS, name))
 
 
+def _fake_params_hash(params: Any) -> str:
+    canonical = json.dumps(
+        params if isinstance(params, dict) else {},
+        sort_keys=True,
+        separators=(",", ":"),
+        default=str,
+    )
+    return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def _fake_audit_payload(
     connector_id: str | None,
     op_id: str,
     answer: str,
     request_id: str | None,
+    params: Any = None,
 ) -> dict[str, Any]:
     if answer == "wait":
         payload: dict[str, Any] = {
@@ -324,6 +336,7 @@ def _fake_audit_payload(
     payload = {
         "op_id": op_id,
         "result_status": "ok" if answer == "run" else "denied",
+        "params_hash": _fake_params_hash(params),
     }
     if connector_id:
         if "-" in connector_id:
@@ -708,6 +721,7 @@ class FakeInstall:
             "registered_level": facts["shown"],
             "policy_verdict": {"run": "auto-execute", "wait": "needs-approval"}[answer],
             "policy_reason": self._missing_reason(row, facts, column),
+            "params_hash": _fake_params_hash(body.get("params")),
         }
         return {**reply, **self.override.get("preview", {})}
 
@@ -739,6 +753,7 @@ class FakeInstall:
                 "connector_id": connector_id,
                 "op_id": body["op_id"],
                 "target_id": target_id,
+                "params_hash": _fake_params_hash(body.get("params")),
                 "status": "pending",
                 "level": facts["level"],
                 "login": login,
@@ -759,7 +774,9 @@ class FakeInstall:
             "policy_decision": answer,
             "policy_rule": "model:wrong" if self.wrong_rule == (row, resolved_column) else rule,
             "caller_kind": self.row_kinds.get(login, resolved_column),
-            "payload": _fake_audit_payload(connector_id, body["op_id"], answer, request),
+            "payload": _fake_audit_payload(
+                connector_id, body["op_id"], answer, request, body.get("params")
+            ),
             **self.override.get("row", {}),
         }
         reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
@@ -773,7 +790,9 @@ class FakeInstall:
         today = {"verdict": answer, "reason": self._missing_reason(row, facts, column)}
         return {"status": "ok", "answer": answer, "today": today}
 
-    def _raised_preview(self, op_id: str, login: str) -> dict[str, Any] | None:
+    def _raised_preview(
+        self, op_id: str, login: str, params: Any = None
+    ) -> dict[str, Any] | None:
         """The preview of a high-risk or an imported operation; None for any other operation.
 
         It shows the stored level as ``registered_level``, the level in force as
@@ -812,11 +831,12 @@ class FakeInstall:
                 if answer == "wait"
                 else None
             ),
+            "params_hash": _fake_params_hash(params),
         }
         return {**reply, **self.raised.get(op_id, {})}
 
     def preview(self, body: dict[str, Any], login: str) -> dict[str, Any]:
-        raised = self._raised_preview(body.get("op_id", ""), login)
+        raised = self._raised_preview(body.get("op_id", ""), login, body.get("params"))
         if raised is not None:
             return raised
         missing = self.missing_of(body.get("op_id", ""))
@@ -841,6 +861,7 @@ class FakeInstall:
             "registered_level": level,
             "policy_verdict": verdict,
             "preview_hash": f"hash-{level}",
+            "params_hash": _fake_params_hash(body.get("params")),
         }
         return {**reply, **self.override.get("preview", {})}
 
@@ -875,6 +896,7 @@ class FakeInstall:
                 "connector_id": connector_id,
                 "op_id": body["op_id"],
                 "target_id": target_id,
+                "params_hash": _fake_params_hash(body.get("params")),
                 "status": "pending",
                 "level": level,
                 "login": login,
@@ -895,7 +917,9 @@ class FakeInstall:
             "policy_decision": answer,
             "policy_rule": "model:wrong" if self.wrong_rule == (level, column) else rule,
             "caller_kind": self.row_kinds.get(login, column),
-            "payload": _fake_audit_payload(connector_id, body["op_id"], answer, request),
+            "payload": _fake_audit_payload(
+                connector_id, body["op_id"], answer, request, body.get("params")
+            ),
             **self.override.get("row", {}),
         }
         reply: dict[str, Any] = {"status": "ok" if answer == "run" else "awaiting_approval"}
@@ -1234,6 +1258,7 @@ class FakeInstall:
 
 #: The stand-in meho program. It asks the made-up install's explain route.
 CLI_SCRIPT = """#!{python}
+import hashlib
 import json, os, sys, urllib.request
 args = sys.argv[1:]
 def flag(name):

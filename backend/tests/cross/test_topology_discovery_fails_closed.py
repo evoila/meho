@@ -97,6 +97,7 @@ _FAILURES = (
     _Failure("403", 403),
     _Failure("404", 404),
     _Failure("500", 500),
+    _Failure("501", 501),
     _Failure("time-out", error=httpx.ReadTimeout),
     _Failure("dropped connection", error=httpx.RemoteProtocolError),
     _Failure("not UTF-8 text", 200),
@@ -104,7 +105,7 @@ _FAILURES = (
 #: The vendor's "none found" body, sent with every status, not only 404.
 _NONE_FOUND_FAILURES = tuple(
     _Failure(f"{status} with the none-found body", status, none_found_body=True)
-    for status in (401, 403, 404, 500)
+    for status in (401, 403, 404, 500, 501)
 )
 
 
@@ -244,10 +245,15 @@ def _failed_answer(read: _Read, failure: _Failure) -> tuple[Any, str]:
 
 
 def _reports_a_skip(result: Any) -> bool:
-    """Return ``True`` when *result* names a skipped part with a reason."""
+    """Return ``True`` when *result* names a skipped part with a non-blank reason."""
     for node in getattr(result, "nodes", ()):
         skipped = node.properties.get("zones_skipped")
-        if skipped and all(isinstance(s, Mapping) and s.get("reason") for s in skipped):
+        if skipped and all(
+            isinstance(s, Mapping)
+            and isinstance(s.get("reason"), str)
+            and bool(s["reason"].strip())
+            for s in skipped
+        ):
             return True
     return False
 
@@ -269,10 +275,15 @@ async def _finding(
         failed_route.side_effect, body = _failed_answer(read, failure)
         try:
             result = await case.run()
+        except AssertionError:
+            # Never swallow respx AllMockedAssertionError (e.g. unmocked fallback URL)
+            # or real assertion failures as "failed closed".
+            raise
         except Exception:
             # A raise before the failed read would prove nothing.
             assert failed_route.called, f"{case.function} stopped before {request}"
             return None
+    assert failed_route.called, f"{case.function} never reached {request}"
     if _reports_a_skip(result):
         return None
     if _NothingThere(case.connector, case.function, request, failure.status or 0, body) in allowed:
@@ -428,7 +439,7 @@ async def test_catches_a_none_found_check_that_ignores_the_status() -> None:
     assert findings == [
         f"discover: {status} with the none-found body on GET /networks gave a result "
         "with no skip and no error"
-        for status in (401, 403, 500)
+        for status in (401, 403, 500, 501)
     ]
 
 
@@ -440,3 +451,17 @@ async def test_catches_the_second_of_two_handlers_of_the_same_kind() -> None:
 
 async def test_a_nested_helper_that_returns_empty_is_no_false_alarm() -> None:
     assert await _made_up_findings(_nested_helper_returns_empty) == []
+
+
+async def test_unmocked_fallback_url_does_not_pass_as_failed_closed() -> None:
+    """Swallowing a failed read and falling back to an unmocked URL raises AssertionError."""
+
+    async def _falls_back_to_unmocked(get_json: Callable[[str], Awaitable[Any]]) -> list[Any]:
+        try:
+            return list(await get_json("/hosts"))
+        except httpx.HTTPStatusError:
+            return list(await get_json("/unmocked-fallback"))
+
+    case = _made_up_case(_falls_back_to_unmocked)
+    with pytest.raises(AssertionError):
+        await _finding(case, 0, _Failure("501", 501), _MADE_UP_ALLOWED)

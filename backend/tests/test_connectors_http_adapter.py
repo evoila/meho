@@ -1232,6 +1232,33 @@ async def test_capped_read_refuses_two_content_codings_before_reading() -> None:
 
 
 @pytest.mark.asyncio
+async def test_capped_read_does_not_repeat_the_vendor_coding_text() -> None:
+    """The refusal of stacked codings does not repeat the server's header text.
+
+    Callers log the message as it is, so a server could put any text in
+    MEHO's logs through its ``Content-Encoding`` header.
+    """
+    planted = "gzip, x-planted-Secret-7f3a FAKE-LOG-LINE"
+    stream = _CountingChunkStream([b"{}"])
+
+    async with respx.mock(base_url="https://vcenter.example.com") as mock:
+        mock.get("/api/items").respond(
+            200,
+            stream=stream,
+            headers={"content-type": "application/json", "content-encoding": planted},
+        )
+        async with httpx.AsyncClient(base_url="https://vcenter.example.com") as client:
+            with pytest.raises(ResponseTooLargeError) as exc_info:
+                await http_adapter._read_capped_json_response(client, "GET", "/api/items")
+
+    message = str(exc_info.value)
+    assert message == "vendor response names 2 content codings; MEHO accepts at most one"
+    assert "planted" not in message.lower()
+    assert "FAKE-LOG-LINE" not in message
+    assert stream.sent == 0
+
+
+@pytest.mark.asyncio
 async def test_capped_read_keeps_an_unknown_content_coding() -> None:
     """A coding that httpx does not know is not decoded, so its header stays."""
     body = b"\x00\x01opaque"

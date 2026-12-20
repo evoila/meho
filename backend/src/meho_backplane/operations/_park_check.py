@@ -37,7 +37,8 @@ malformed id, a thing that does not exist). The refusal is then the same
 approves a call that can only fail.
 The check is fail-closed: a check that raises refuses the call, with a
 reason that names only the exception class. An expired login during the
-check is renewed once (:func:`_refresh_rejected_session`).
+check is renewed once (:func:`refresh_rejected_session`). A connector
+package imports these names from the connector kit, not from here.
 """
 
 from __future__ import annotations
@@ -65,6 +66,7 @@ __all__ = [
     "ParkCheck",
     "park_check_refusal",
     "park_check_registered",
+    "refresh_rejected_session",
     "register_park_check",
     "run_park_check",
 ]
@@ -94,7 +96,7 @@ def park_check_registered(op_id: str) -> bool:
     return op_id in _PARK_CHECKS
 
 
-async def _refresh_rejected_session(ctx: PreviewContext, exc: httpx.HTTPStatusError) -> bool:
+async def refresh_rejected_session(ctx: PreviewContext, exc: httpx.HTTPStatusError) -> bool:
     """Drop the login the vendor rejected; ``True`` when the check can run again.
 
     A check can read the vendor with the connector's cached login. When
@@ -120,6 +122,11 @@ async def _refresh_rejected_session(ctx: PreviewContext, exc: httpx.HTTPStatusEr
     return True
 
 
+#: The old private name, kept for one release so a connector package pinned
+#: to an older core keeps working. Use :func:`refresh_rejected_session`.
+_refresh_rejected_session = refresh_rejected_session
+
+
 async def run_park_check(ctx: PreviewContext) -> str | ValueError | None:
     """Run the op's check, if one is registered; return the refusal reason.
 
@@ -141,7 +148,7 @@ async def run_park_check(ctx: PreviewContext) -> str | ValueError | None:
         try:
             return await check(ctx)
         except httpx.HTTPStatusError as exc:
-            if not await _refresh_rejected_session(ctx, exc):
+            if not await refresh_rejected_session(ctx, exc):
                 raise
         return await check(ctx)
     except PrincipalBlockUnavailableError:

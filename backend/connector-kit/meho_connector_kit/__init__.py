@@ -56,7 +56,12 @@ from meho_backplane.connectors._shared.vcf_auth import (
     is_acceptable_auth_model,
 )
 from meho_backplane.connectors.adapters.http import HttpConnector, follow_no_redirect
-from meho_backplane.connectors.base import Connector, ConnectorOwnMessage, ConnectorUpstreamError
+from meho_backplane.connectors.base import (
+    Connector,
+    ConnectorInvalidParamsError,
+    ConnectorOwnMessage,
+    ConnectorUpstreamError,
+)
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import (
     AuthModel,
@@ -69,6 +74,11 @@ from meho_backplane.op_classes import (
     declare_op_classes,
     declare_per_call_approval,
     declare_root_shell,
+)
+from meho_backplane.operations._park_check import (
+    ParkCheck,
+    refresh_rejected_session,
+    register_park_check,
 )
 from meho_backplane.operations._preview import (
     PermissionPreflight,
@@ -277,6 +287,7 @@ __all__ = [
     "AuthenticatedTls",
     "Connector",
     "ConnectorAuthError",
+    "ConnectorInvalidParamsError",
     "ConnectorOwnMessage",
     "ConnectorUpstreamError",
     "CredentialField",
@@ -289,6 +300,7 @@ __all__ = [
     "OperationResult",
     "Operator",
     "OperatorTokenRequiredError",
+    "ParkCheck",
     "PermissionPreflight",
     "PreviewBuilder",
     "PreviewContext",
@@ -311,8 +323,10 @@ __all__ = [
     "load_param_secret_data",
     "load_vault_secret_data",
     "login_request",
+    "refresh_rejected_session",
     "register_connector_catalog",
     "register_connector_v2",
+    "register_park_check",
     "register_permission_preflight",
     "register_preview_builder",
     "register_retired_operations",

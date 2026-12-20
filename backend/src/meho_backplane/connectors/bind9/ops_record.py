@@ -96,7 +96,7 @@ import dns.zone
 import structlog.contextvars
 
 from meho_backplane.connectors._shared.vault_creds import strip_credential_value
-from meho_backplane.connectors.base import ConnectorOwnMessage
+from meho_backplane.connectors.base import ConnectorInvalidParamsError, ConnectorOwnMessage
 from meho_backplane.connectors.bind9._atomic import (
     AtomicApplyError,
     AtomicApplyResult,
@@ -429,7 +429,7 @@ BIND9_RECORD_GET_LLM_INSTRUCTIONS: dict[str, Any] = {
 # ---------------------------------------------------------------------------
 
 
-class ZoneResolutionError(ValueError):
+class ZoneResolutionError(ConnectorInvalidParamsError, ValueError):
     """Owning zone could not be resolved for the requested FQDN.
 
     Four flavours:
@@ -449,20 +449,19 @@ class ZoneResolutionError(ValueError):
       declared in it. ``candidates`` carries the views the zone *is*
       declared in.
 
-    The handler raises this **before** any staging, so the dispatcher's
-    ``invalid_params`` envelope reports the rejection with zero side
-    effects on the remote tree. The :class:`ValueError` base lets the
-    dispatcher's ``connector_error`` branch use its standard exception-
-    class extras path without a custom shim. ``str(exc)`` is a
-    human-actionable sentence (not the bare reason code) so the
-    surfaced ``exception_message`` tells the operator what to do next.
+    The handler raises this **before** any staging, so the dispatcher
+    answers ``invalid_params`` and nothing on the remote tree changed.
+    ``str(exc)`` is a sentence that tells the operator what to do next,
+    not the bare reason code. ``param`` names ``view`` for the two view
+    reasons and ``fqdn`` for the others.
     """
 
     def __init__(self, reason: str, fqdn: str, candidates: list[str] | None = None) -> None:
         self.reason: str = reason
         self.fqdn: str = fqdn
         self.candidates: list[str] = candidates or []
-        super().__init__(self._describe())
+        param = "view" if reason in ("ambiguous_view", "view_not_found") else "fqdn"
+        super().__init__(self._describe(), param=param)
 
     def _describe(self) -> str:
         joined = ", ".join(self.candidates)
@@ -692,6 +691,10 @@ class ZoneEditRefusedError(ValueError, ConnectorOwnMessage):
     message_in_summary = True
 
 
+class NameOutsideZoneError(ConnectorInvalidParamsError, ZoneEditRefusedError):
+    """``bind9.record.add`` refuses a name outside the zone: the input does not fit."""
+
+
 #: The refusal when the zone file has no SOA record in the usual form.
 _SOA_NOT_USUAL = (
     "MEHO changes a zone file only when it has one SOA record written in the "
@@ -770,9 +773,10 @@ def _add_record_to_zonefile(
     assert zone_origin is not None, "zone parsed from text must carry an origin"
     name = dns.name.from_text(fqdn if fqdn.endswith(".") else fqdn + ".")
     if not name.is_subdomain(zone_origin):
-        raise ZoneEditRefusedError(
+        raise NameOutsideZoneError(
             "The name is not inside the zone. Give a name that ends with the zone "
-            "name. Nothing was changed."
+            "name. Nothing was changed.",
+            param="fqdn",
         )
     rdtype = dns.rdatatype.from_text(record_type)
     rdata = dns.rdata.from_text(dns.rdataclass.IN, rdtype, ip)

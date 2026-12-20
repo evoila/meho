@@ -1030,6 +1030,32 @@ What the dispatcher does on `True`:
 - The connector needs `invalidate_session` as well; without it the hook is not
   asked. Details: `docs/architecture/connector-auth.md`.
 
+### Wrong input from a handler
+
+A handler raises `kit.ConnectorInvalidParamsError(sentence, param=...)` when
+the input does not fit and nothing changed yet (a read to find that out is
+fine). The dispatcher, and the old run path without it, answer
+`invalid_params`: the `error` text and the one `validation_errors` entry
+(`validator: handler_check`, `path: $.<param>`) hold the sentence, and the
+call's audit row has the same code. Write the sentence yourself, with no
+secret and no vendor text. Every other error keeps its `connector_error`
+answer. `bind9.record.add` and `bind9.record.remove` use it for a name
+outside the zone and for a zone or view they cannot find.
+
+### A check before the wait
+
+`kit.register_park_check(op_id, check)` registers a check that runs before
+a call waits for approval, and in the preview of such a call
+(`operations/_park_check.py`). It may read the target, and it answers with
+the reason it refuses the call, the `ValueError` that the run would raise,
+or `None`. When a read in it gets a login failure (an `httpx` status error),
+it may call `kit.refresh_rejected_session(ctx, exc)` and, on `True`, read
+once more. What it must not do: change the target, name a param value in
+its reason (only a value it first found to have a fixed safe shape), or
+retry more than once. A check that raises refuses the call, and only the
+error's class name is shown. The old name `_refresh_rejected_session` works
+until the next kit version.
+
 ### `Connector.execute`
 
 MEHO never calls `Connector.execute`. The dispatcher runs the handler that

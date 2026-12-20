@@ -28,6 +28,7 @@ from meho_backplane.own_message import ConnectorOwnMessage
 
 __all__ = [
     "Connector",
+    "ConnectorInvalidParamsError",
     "ConnectorOwnMessage",
     "ConnectorResourceNotFoundError",
     "ConnectorUpstreamError",
@@ -52,6 +53,25 @@ class ConnectorResourceNotFoundError(Exception):
     def __init__(self, resource_ids: list[str], message: str) -> None:
         super().__init__(message)
         self.resource_ids = resource_ids
+
+
+class ConnectorInvalidParamsError(Exception):
+    """The handler refuses the call because its input does not fit.
+
+    Raise it only before the call changed anything: nothing was done. A
+    read the handler made to find this out (for example of a config) is fine.
+    ``str(exc)`` is the sentence for the caller: what does not fit and what
+    to send instead. Write it yourself; never put a secret or the vendor's
+    text in it. *param* names the parameter at fault, when there is one.
+    The dispatcher answers ``invalid_params`` with this sentence, the same
+    error code as a call that the params check refuses.
+    """
+
+    param: str | None = None
+
+    def __init__(self, message: str, *, param: str | None = None) -> None:
+        super().__init__(message)
+        self.param = param
 
 
 class ConnectorUpstreamError(Exception):

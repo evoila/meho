@@ -618,6 +618,7 @@ from meho_backplane.redaction import (
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
 )
+from meho_backplane.redaction.call_secrets import call_secrets_scope
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
@@ -1172,6 +1173,7 @@ async def _execute_and_audit(
         # A multi-step run keeps a log of its steps, so its error result is
         # stored as uncertain when a step ended uncertain (_composite_steps).
         with (
+            call_secrets_scope(params),
             track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"),
             # What this operation sent, and the step the block list refused.
             tracking_run(

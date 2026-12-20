@@ -2116,6 +2116,47 @@ be made (a body nested too deep), the agent gets no trace. Tests:
 `test_flight_recorder_k8s_agent_view_reads.py`,
 `test_flight_recorder_k8s_agent_view_same_rules.py`.
 
+## Secret values of a call
+
+For each dispatched call, MEHO keeps an in-memory registry of the secret values
+that the call sent or read from the secret store (`redaction/call_secrets.py`).
+`dispatcher._execute_and_audit` opens a `call_secrets_scope` once per call; a
+nested step of a multi-step operation joins its parent's scope and adds its
+values to the parent's list. Outside a call the active list is empty (`None`).
+
+Which values count is a closed table:
+
+| Place | Counts |
+| --- | --- |
+| A string directly under a secret-named parameter, at any depth | yes |
+| A finite number directly under a secret-named parameter | only when `number_name_is_secret(name)` holds |
+| Each string or qualifying number in a list directly under a secret-named parameter | yes |
+| A mapping under a secret-named parameter, or inside such a list | only its `value` key |
+| Inside any mapping: its own secret-named keys, name/value pairs, or an SNMP community | yes, the same as anywhere |
+| Any other plain key of such a mapping (`name`, `key`, `target`, `namespace`, `type`, ...) | never |
+| `true`, `false`, `null` | never |
+| A value of 1 to 3 characters | never (known limit) |
+| Secret store (`load_basic_credentials`, `load_vault_secret_data`, `load_param_secret_data`): a field under a secret name | yes, both as stored and with outer whitespace stripped |
+| Secret store: `username`, non-secret fields, `true`/`false` | never |
+
+A mapping keyed by arbitrary names under a secret name (for example
+`{"passwords": {"admin": "<value>"}}`) is not collected (known limit of the
+closed table).
+
+For each recorded value, `CallSecrets` searches a closed list of forms in one
+pass (longest form first, overlapping matches merged into `(start, end)` spans):
+
+- the plain value;
+- JSON-escaped (both `ensure_ascii=True` and `ensure_ascii=False`);
+- percent-encoded (`quote` and `quote_plus`), both upper-case and lower-case hex
+  (mixed-case hex, double encoding, and substrings are not searched);
+- standard and URL-safe base64, with and without `=` padding.
+
+A call with no qualifying secret values builds no forms and compiles no regex.
+Values are never written to logs, audit rows, exception text, `repr`/`str`, or
+Python's global `re._cache` (the scanner uses an uncached compile). Error-text
+scrubbing uses this registry in the follow-up step.
+
 ## References
 
 - Parent goal: [#800](https://github.com/evoila/meho/issues/800)

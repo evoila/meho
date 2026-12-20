@@ -128,7 +128,6 @@ from meho_backplane.mcp.tools._connector_policy_edit import request_policy_edit_
 from meho_backplane.mcp.tools._connector_product_filter import (
     LISTED_PRODUCTS_KEY,
     PRODUCT_FILTER_KEY,
-    connector_list_product_aliases,
     filter_by_product,
     keep_allowed_product_filter,
     listed_products,
@@ -259,9 +258,8 @@ async def list_connector_rows(
     Delegates to :func:`list_ingested_connectors` — the same query
     helper the REST route at ``GET /api/v1/connectors`` uses. ``status``
     has already been checked against the tool's JSON Schema. ``product``
-    keeps only rows with exactly that product; empty text means no
-    filter. With the switch ``CONNECTOR_LIST_PRODUCT_ALIASES`` on, the
-    filter also matches other product names and adds a ``product_filter``
+    keeps only rows of that product, case ignored, or of a product with
+    that other name; empty text means no filter. It adds a ``product_filter``
     block (:func:`filter_by_product`) and the products of all listed rows
     (``LISTED_PRODUCTS_KEY``, dropped by :func:`reduce_connector_list`).
     ``detail`` picks short rows (the default) or full rows.
@@ -279,13 +277,13 @@ async def list_connector_rows(
     target_name = (arguments.get("target") or "").strip()
     listed = await list_ingested_connectors(operator=operator, status=status)
     extra: dict[str, Any] = {}
-    if product and connector_list_product_aliases():
+    if product:
         connectors, extra[PRODUCT_FILTER_KEY] = filter_by_product(
             listed, product, operator.tenant_id
         )
         extra[LISTED_PRODUCTS_KEY] = listed_products(listed)
     else:
-        connectors = [item for item in listed if not product or item.product == product]
+        connectors = list(listed)
     if not target_name:
         return {"connectors": [_connector_row(item, detail) for item in connectors], **extra}
     target = await _load_target(operator, target_name)

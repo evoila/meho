@@ -5540,6 +5540,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Agent logins and hosted agent runs can no longer call or replay <code>secret.handoff.export</code> (or any operation with caller-only secret fields); MEHO refuses those calls synchronously with <code>agent_handoff_refused</code>. Imported (<code>ingested</code>) operations classified as <code>credential_mint</code> are also refused before any call is sent (<code>ingested_credential_mint_refused</code>), while built-in typed <code>credential_mint</code> operations that store credentials in Vault are unchanged.</td>
+<td>None required for human operators or built-in typed connectors. If an agent workflow previously called <code>secret.handoff.export</code>, have a human operator perform the handoff instead.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Agent callers (agent tokens and hosted agent runs) no longer see a target's credential store path (<code>secret_ref</code>) in REST target responses (<code>GET /api/v1/targets</code>, <code>GET /api/v1/targets/{name}</code>, <code>PATCH /api/v1/targets/{name}</code>), resolver near-miss/ambiguity errors, target probe secret errors, or operation dispatch secret/auth errors (<code>target_secret_not_found</code>, <code>connector_vault_forbidden</code>, <code>vault_write_identity_forbidden</code>, <code>vault_credentials_read_error</code>, <code>connector_auth_failed</code>). <code>secret_ref_derived</code> stays present (<code>true</code> or <code>false</code>). People still see <code>secret_ref</code> as before.</td>
 <td>No setting is needed; this behavior is always on. Update any agent automation that parsed <code>secret_ref</code> from target responses or secret-store error extras to ask an operator to check or restage the target's credential instead.</td>
 </tr>

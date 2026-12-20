@@ -150,12 +150,21 @@ def test_mentions_secret_undoes_json_inside_json() -> None:
     assert mentions_secret(["a\\\\u0026b"], "a\\u0026b")
 
 
-def test_mentions_secret_stops_after_four_rounds() -> None:
-    """Five URL encodings one inside another are more than the check undoes."""
+def test_mentions_secret_counts_a_text_still_encoded_after_four_rounds_as_holding_it() -> None:
+    """Five URL encodings one inside another are more than the check undoes, so it fails closed."""
     text = "a&b"
     for _ in range(5):
         text = quote(text, safe="")
+    assert mentions_secret([text], "a&b")
+    assert mentions_secret([text], "other secret")
+
+
+def test_mentions_secret_leaves_a_text_fully_undone_in_four_rounds_alone() -> None:
+    text = "made-up&text"
+    for _ in range(4):
+        text = quote(text, safe="")
     assert not mentions_secret([text], "a&b")
+    assert mentions_secret([text], "made-up&text")
 
 
 def test_mentions_secret_counts_a_text_too_long_to_check_as_holding_it() -> None:

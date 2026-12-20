@@ -58,6 +58,10 @@ def echo_forms(secret: str) -> dict[str, str]:
         "html with &apos;": html.escape(secret).replace("&#x27;", "&apos;"),
         "url encoded twice": quote(quote(secret, safe=""), safe=""),
         "form encoded twice": quote_plus(quote_plus(secret, safe=""), safe=""),
+        # More rounds than the check undoes: it must count the text as holding the secret.
+        "url encoded five times": quote(
+            quote(quote(quote(quote(secret, safe=""), safe=""), safe=""), safe=""), safe=""
+        ),
         "html inside json, & as \\u0026": json.dumps(html.escape(secret))[1:-1].replace(
             "&", "\\u0026"
         ),

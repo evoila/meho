@@ -88,40 +88,48 @@ def _json_unescaped(text: str) -> str:
     return joined.encode("utf-16", "surrogatepass").decode("utf-16", "replace")
 
 
-def _decoded(text: str) -> set[str]:
+def _decoded(text: str) -> set[str] | None:
     """*text* as is and with URL, form, HTML and JSON encoding undone, also one inside another.
 
     Undoing the encoding of the text, not encoding the secret, catches every
     way an encoder can differ: lower-case ``%2f``, a ``*`` left as is, a
     ``/`` kept, ``&#39;`` or ``&apos;`` for a quote, ``\\u00E9`` or
     ``\\u0026`` where a JSON encoder would write the letter as is.
+
+    ``None`` when the text still changes after the last round, so it may
+    hold the secret under more encodings than the check undoes.
     """
     seen = {text}
     new = {text}
     # Repeat until nothing new comes out, so a double URL encoding, HTML inside
-    # JSON or HTML inside a form value are undone too.
-    for _ in range(_DECODE_ROUNDS):
+    # JSON or HTML inside a form value are undone too. The extra round only
+    # tells whether the text is fully undone.
+    for _ in range(_DECODE_ROUNDS + 1):
         new = {
             undone(one)
             for one in new
             for undone in (unquote, unquote_plus, html.unescape, _json_unescaped)
         } - seen
         if not new:
-            break
+            return seen
         seen |= new
-    return seen
+    return None
 
 
 def mentions_secret(texts: Iterable[str], secret: str) -> bool:
     """True when any text holds *secret* as is, JSON-escaped, URL-encoded or HTML-escaped.
 
     The encoding is undone on the text (:func:`_decoded`), so the secret is
-    looked for only as it is. A text longer than 4096 characters is not
-    decoded and counts as holding the secret, so the caller drops it.
+    looked for only as it is. A text longer than 4096 characters, or one
+    still encoded after 4 rounds, counts as holding the secret, so the
+    caller drops it.
     """
     if not secret:
         return False
-    return any(
-        len(text) > _MAX_CHECKED_CHARS or any(secret in seen for seen in _decoded(text))
-        for text in texts
-    )
+    for text in texts:
+        if len(text) > _MAX_CHECKED_CHARS:
+            return True
+        decoded = _decoded(text)
+        if decoded is None or any(secret in seen for seen in decoded):
+            return True
+    return False

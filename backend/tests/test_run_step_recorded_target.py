@@ -34,7 +34,11 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, PermissionVerdict, Target
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import approve_request, create_pending_request
-from meho_backplane.operations.approval_resume_checks import target_hash_of
+from meho_backplane.operations.approval_resume_checks import (
+    BROKEN,
+    recorded_request_target,
+    target_hash_of,
+)
 from meho_backplane.operations.approved_run_rights import bind_approved_run
 from meho_backplane.operations.composite import approved_run_var, enforce_subop_policy
 from meho_backplane.operations.run_step_rules import WAIT_REASON_PREFIX, run_step_wait_reason
@@ -209,12 +213,12 @@ async def test_a_re_entered_parent_target_does_not_cover_steps_on_another_target
 
 
 async def test_broken_request_target_stops_step_even_when_parent_is_recorded() -> None:
+    step_target = await _target("demo-a")
     parent_target = await _target("demo-p")
-    run = await _approved_run_on(await _target("demo-a"))
-    # Remove target_hash while keeping target_id so recorded_target parses as BROKEN.
-    broken_effect = dict(run.proposed_effect or {})
-    broken_effect.pop("target_hash", None)
-    run.proposed_effect = broken_effect
+    run = await _approved_run_on(step_target)
+    # Clear target_hash while keeping target_id so recorded_request_target parses as BROKEN.
+    run.target_hash = None
+    assert recorded_request_target(run) is BROKEN
     parent = {
         "op_id": _RUN,
         "params": _PARAMS,
@@ -225,7 +229,10 @@ async def test_broken_request_target_stops_step_even_when_parent_is_recorded() -
         },
     }
 
-    await _assert_waits(await _step_on(run, parent_target, parent))
+    await _assert_waits(await _step_on(run, step_target, parent))
+    parent_result = await _step_on(run, parent_target, parent)
+    assert parent_result is not None
+    assert parent_result.status == "awaiting_approval"
 
 
 @pytest.mark.parametrize(("other", "why"), [(False, None), (True, _RULE)])

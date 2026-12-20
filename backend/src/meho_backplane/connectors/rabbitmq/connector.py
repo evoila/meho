@@ -67,6 +67,7 @@ from meho_backplane.connectors._shared.system_operator import (
 )
 from meho_backplane.connectors._shared.vault_creds import CredentialsReadError
 from meho_backplane.connectors.adapters.http import HttpConnector
+from meho_backplane.connectors.rabbitmq.auth_error import rabbitmq_auth_error
 from meho_backplane.connectors.rabbitmq.ops import (
     RABBITMQ_OPS,
     RABBITMQ_WHEN_TO_USE_BY_GROUP,
@@ -286,6 +287,22 @@ class RabbitMqConnector(HttpConnector):
 
     # Read primitives (GET/HEAD only)
 
+    async def _get_json(
+        self,
+        target: RabbitMqTargetLike,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+    ) -> Any:
+        """The base ``GET``, with a 401 told apart by RabbitMQ's reason."""
+        try:
+            return await super()._get_json(target, path, operator=operator, params=params)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code == 401:
+                raise rabbitmq_auth_error(exc, target=target) from exc
+            raise
+
     async def _read(
         self,
         target: RabbitMqTargetLike,
@@ -339,7 +356,12 @@ class RabbitMqConnector(HttpConnector):
             headers=headers,
             extensions=self._request_extensions(target),
         )
-        resp.raise_for_status()
+        try:
+            resp.raise_for_status()
+        except httpx.HTTPStatusError as exc:
+            if resp.status_code == 401:
+                raise rabbitmq_auth_error(exc, target=target) from exc
+            raise
         return {"status_code": resp.status_code, "headers": dict(resp.headers)}
 
     # Fingerprint / probe

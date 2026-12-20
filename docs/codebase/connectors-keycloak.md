@@ -351,7 +351,10 @@ for these fields. This covers every admin read
 that goes through the recorded `_get_admin_json` path: the curated read
 ops, and the client reads inside `keycloak.client.update`, the client
 delete lookup and the realm delete. An empty answer is recorded as it is; an
-answer that is not JSON is replaced by a fixed marker. A realm answer whose
+answer that is not JSON is replaced by a fixed marker. The marker is a
+`MehoOwnText` (`flight_recorder/capture.py`), so the trace stores it as a JSON
+string whatever content type Keycloak sent: an HTML error page from a proxy
+still counts as safely hidden, and the agent keeps its trace link. A realm answer whose
 name MEHO has not checked yet is replaced by the same marker: the realm name
 check (the read of the realm before the name is compared), and the three
 realm reads of `keycloak.authflow.ensure_passkey_code_skip`. A read is marked

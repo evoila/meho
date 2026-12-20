@@ -82,7 +82,6 @@ References
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -147,6 +146,7 @@ from meho_backplane.connectors.schemas import (
     ProbeResult,
 )
 from meho_backplane.connectors.target_form import CredentialField, CredentialWay, TargetField
+from meho_backplane.flight_recorder.capture import MehoOwnText
 from meho_backplane.targets.keycloak_realm_warnings import REALM_NAME_DIFFERS
 
 __all__ = ["KeycloakAdminTokenError", "KeycloakConnector", "KeycloakWriteResult"]
@@ -174,8 +174,11 @@ _MUTATING_METHODS: frozenset[str] = frozenset({"POST", "PUT", "DELETE"})
 #: What the flight recorder stores in place of an Admin REST answer that is
 #: not JSON, or that the mask could not walk. Keycloak answers JSON on every
 #: recorded call; anything else is left out of the trace rather than stored
-#: unread.
-_TRACE_BODY_WITHHELD: Final[str] = "<response body left out: MEHO could not mask it>"
+#: unread. Marked as MEHO's own text, so the trace stores it as a JSON string
+#: also when Keycloak (or a proxy before it) answered with an HTML page.
+_TRACE_BODY_WITHHELD: Final[MehoOwnText] = MehoOwnText(
+    "<response body left out: MEHO could not mask it>"
+)
 
 
 @dataclass(frozen=True)
@@ -741,8 +744,7 @@ class KeycloakConnector(HttpConnector):
         if not response.content:
             return None
         if realm_answer_unchecked():
-            # JSON text: the trace engine reads it back as the marker string.
-            return json.dumps(_TRACE_BODY_WITHHELD)
+            return _TRACE_BODY_WITHHELD
         try:
             body = response.json()
         except ValueError:

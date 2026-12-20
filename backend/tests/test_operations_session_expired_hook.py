@@ -193,6 +193,30 @@ class _HookLoginMissingRightConnector(_HookConnector):
     )
 
 
+class _HookRefusedAfterSignInConnector(_HookConnector):
+    """The fresh sign-in works; the repeated operation is then refused."""
+
+    impl_id = "vcfops-rest-hook-refused-after-signin"
+    login_error: ClassVar[ConnectorAuthError | None] = ConnectorAuthError(
+        "the operation was refused after the sign-in",
+        status_code=401,
+        cause="session_dispatch_401_after_relogin",
+        target_name="lab-target",
+        stage="after_relogin",
+    )
+
+
+class _HookRefusedCallAfterSignInConnector(_HookConnector):
+    impl_id = "vcfops-rest-hook-refused-call-after-signin"
+    login_error: ClassVar[ConnectorAuthError | None] = ConnectorAuthError(
+        "the call was refused on the fresh session",
+        status_code=403,
+        cause="call_403",
+        target_name="lab-target",
+        stage="call",
+    )
+
+
 class _HookRealForbiddenConnector(_HookConnector):
     """A real 403: the body is not the product's "session ended" body."""
 
@@ -467,6 +491,24 @@ async def test_hook_yes_and_missing_right_sign_in_gets_the_missing_right_advice(
     assert "password is wrong" not in result.error
     assert "password is wrong" not in result.extras["remediation"]
     assert "give the account" in result.extras["remediation"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "cls", [_HookRefusedAfterSignInConnector, _HookRefusedCallAfterSignInConnector]
+)
+async def test_operation_refused_after_a_sign_in_that_worked_gets_no_password_advice(
+    cls: type[_NoHook403Connector], stub_embedding_service: AsyncMock, session: AsyncSession
+) -> None:
+    result, connector = await _run(cls, stub_embedding_service, session)
+
+    assert result.status == "error"
+    assert connector.calls == 2
+    assert result.extras["error_code"] == "connector_auth_failed"
+    assert result.error is not None
+    for text in (result.error, result.extras["remediation"]):
+        assert "password is wrong" not in text
+        assert "refused the sign-in" not in text
 
 
 @pytest.mark.asyncio

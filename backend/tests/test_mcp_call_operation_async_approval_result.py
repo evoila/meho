@@ -761,7 +761,7 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
         assert denied_later["extras"]["retry"] is False
         assert "Nothing ran." not in denied_later["error"]
         assert "Ask again" not in denied_later["error"]
-        assert "earlier approved steps" in denied_later["error"]
+        assert "earlier steps" in denied_later["error"]
 
     # 4. Cycle (A -> B -> A): fails closed as approval_result_unreadable / uncertain
     async with get_sessionmaker()() as session:
@@ -808,3 +808,59 @@ async def test_chained_two_step_approval_follows_to_completion_rejection_and_rej
     assert missing_next["extras"]["result_state"] == "uncertain"
     assert missing_next["extras"]["retry"] is False
     assert missing_next["extras"]["run_status"] == OperationRunStatus.UNCERTAIN
+
+
+@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
+@pytest.mark.parametrize(
+    ("terminal_status", "expected_code"),
+    [
+        (ApprovalRequestStatus.REJECTED, "approval_request_rejected"),
+        (ApprovalRequestStatus.EXPIRED, "approval_request_expired"),
+        (ApprovalRequestStatus.WITHDRAWN, "approval_request_withdrawn"),
+    ],
+)
+async def test_first_composite_step_denial_warns_prior_steps_and_sets_retry_false(
+    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
+    terminal_status: ApprovalRequestStatus,
+    expected_code: str,
+) -> None:
+    """Denying a composite's first waiting step warns about earlier steps and sets retry=False."""
+    client, op = client_with_operator
+    parent_op = "topology.deploy_stack"
+    step_op = "topology.deploy_stack.step_credential"
+    resume_parent = {"op_id": parent_op, "params": {"stack": "edge-02"}}
+    parent_hash = parent_check_value(resume_parent)
+    assert parent_hash is not None
+
+    first_req_id = await _insert_approval_request(
+        status=terminal_status,
+        principal_sub=op.sub,
+        tenant_id=op.tenant_id,
+        connector_id=_CONNECTOR,
+        op_id=step_op,
+    )
+    async with get_sessionmaker()() as session:
+        req = await session.get(ApprovalRequest, first_req_id)
+        assert req is not None
+        req.resume_parent = resume_parent
+        req.resume_parent_params_hash = parent_hash
+        await session.commit()
+
+    run_id = await _insert_parked_run(
+        request_id=first_req_id,
+        tenant_id=op.tenant_id,
+        identity_sub=op.sub,
+        connector_id=_CONNECTOR,
+        op_id=parent_op,
+    )
+    resp = _structured(
+        _call(client, {"connector_id": _CONNECTOR, "op_id": parent_op, "run_id": str(run_id)}),
+        is_error=True,
+    )
+    assert resp["status"] == "denied"
+    assert resp["extras"]["run_status"] == "denied"
+    assert resp["extras"]["error_code"] == expected_code
+    assert resp["extras"]["retry"] is False
+    assert "Nothing ran." not in resp["error"]
+    assert "Ask again" not in resp["error"]
+    assert "earlier steps" in resp["error"]

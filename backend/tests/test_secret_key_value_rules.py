@@ -659,3 +659,11 @@ def test_an_error_with_many_plain_keys_is_read_in_time() -> None:
     assert _grows_in_line(
         lambda text: hide_secret_key_values(text, in_sentences=True), small, large
     )
+
+
+def test_shell_working_folder_stays_while_non_path_or_prefixed_pwd_hides() -> None:
+    assert hide_secret_key_values("PWD=/home/user\nOLDPWD=/srv/app\npwd=/tmp") == (
+        "PWD=/home/user\nOLDPWD=/srv/app\npwd=/tmp"
+    )
+    assert hide_secret_key_values(f"pwd={_SECRET}") == f"pwd={_MARK}"
+    assert hide_secret_key_values("APP_PWD=/tmp") == f"APP_PWD={_MARK}"

@@ -61,6 +61,9 @@ from meho_backplane.redaction.secret_markup import _keeps
 
 __all__ = ["hide_secret_key_value_leaves", "hide_secret_key_values"]
 
+#: The shell's names for the working folder.
+_FOLDER_NAMES: Final[frozenset[str]] = frozenset({"pwd", "oldpwd"})
+
 _KEY: Final[str] = r"(?P<key>[A-Za-z_][A-Za-z0-9_.\-]{0,127})"
 
 #: The start of a line up to its first word: spaces, a list dash, comment
@@ -147,6 +150,8 @@ def _marker(key: str, value: str | None) -> str | None:
     # inside a JSON string still reads the same on a second pass.
     escaped = value[:2] if value[:2] in ('\\"', "\\'") else ""
     core = value[2:-2] if escaped and len(value) >= 4 and value.endswith(escaped) else value
+    if key.lower() in _FOLDER_NAMES and core.startswith("/"):
+        return None
     if _keeps(core):
         return None
     return f"{escaped}{SECRET_FIELD_MARKER}{escaped}"

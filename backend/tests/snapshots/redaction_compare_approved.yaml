@@ -734,10 +734,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.api_key.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.api_key.nested
     path: default_view
     part: text
@@ -752,10 +748,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.api_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.api_key.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.client_secret.bare
@@ -774,10 +766,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.client_secret.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.client_secret.nested
     path: default_view
     part: text
@@ -792,10 +780,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.client_secret.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.client_secret.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.passwd.bare
@@ -814,10 +798,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.passwd.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.passwd.nested
     path: default_view
     part: text
@@ -832,10 +812,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.passwd.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.passwd.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.password.bare
@@ -854,10 +830,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.password.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.password.nested
     path: default_view
     part: text
@@ -872,10 +844,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.password.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.password.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.secret_key.bare
@@ -894,10 +862,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.secret_key.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.secret_key.nested
     path: default_view
     part: text
@@ -912,10 +876,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.secret_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.secret_key.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.token.bare
@@ -934,10 +894,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.token.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.token.nested
     path: default_view
     part: text
@@ -952,10 +908,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.env_prefix.space.token.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.env_prefix.space.token.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.long_eq.space.api_key.bare
@@ -1262,10 +1214,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.api_key.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.api_key.nested
     path: default_view
     part: text
@@ -1280,10 +1228,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.api_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.api_key.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.client_secret.bare
@@ -1302,10 +1246,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.client_secret.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.client_secret.nested
     path: default_view
     part: text
@@ -1320,10 +1260,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.client_secret.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.client_secret.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.passwd.bare
@@ -1342,10 +1278,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.passwd.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.passwd.nested
     path: default_view
     part: text
@@ -1360,10 +1292,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.passwd.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.passwd.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.password.bare
@@ -1382,10 +1310,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.password.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.password.nested
     path: default_view
     part: text
@@ -1400,10 +1324,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.password.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.password.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.secret_key.bare
@@ -1422,10 +1342,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.secret_key.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.secret_key.nested
     path: default_view
     part: text
@@ -1440,10 +1356,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.secret_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.secret_key.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.token.bare
@@ -1462,10 +1374,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.token.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.token.nested
     path: default_view
     part: text
@@ -1480,10 +1388,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.script_export.space.token.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: cmd.script_export.space.token.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: cmd.sh_c.space.api_key.bare
@@ -1934,10 +1838,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.api_key.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.api_key.dict
     path: default_view
     part: text
@@ -1952,10 +1852,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.api_key.dict
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.api_key.dict
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.api_key.json_field
@@ -1978,10 +1874,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.api_key.list
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.api_key.nested
     path: default_view
     part: text
@@ -1996,10 +1888,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.api_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.api_key.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.client_secret.bare
@@ -2018,10 +1906,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.client_secret.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.client_secret.dict
     path: default_view
     part: text
@@ -2036,10 +1920,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.client_secret.dict
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.client_secret.dict
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.client_secret.json_field
@@ -2062,10 +1942,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.client_secret.list
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.client_secret.nested
     path: default_view
     part: text
@@ -2080,10 +1956,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.client_secret.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.client_secret.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.passwd.bare
@@ -2102,10 +1974,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.passwd.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.passwd.dict
     path: default_view
     part: text
@@ -2120,10 +1988,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.passwd.dict
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.passwd.dict
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.passwd.json_field
@@ -2146,10 +2010,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.passwd.list
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.passwd.nested
     path: default_view
     part: text
@@ -2164,10 +2024,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.passwd.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.passwd.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.password.bare
@@ -2186,10 +2042,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.password.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.password.dict
     path: default_view
     part: text
@@ -2204,10 +2056,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.password.dict
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.password.dict
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.password.json_field
@@ -2230,10 +2078,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.password.list
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.password.nested
     path: default_view
     part: text
@@ -2248,10 +2092,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.password.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.password.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.secret_key.bare
@@ -2270,10 +2110,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.secret_key.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.secret_key.dict
     path: default_view
     part: text
@@ -2288,10 +2124,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.secret_key.dict
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.secret_key.dict
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.secret_key.json_field
@@ -2314,10 +2146,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.secret_key.list
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.secret_key.nested
     path: default_view
     part: text
@@ -2332,10 +2160,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.secret_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.secret_key.nested
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.token.bare
@@ -2354,10 +2178,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.token.bare
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.token.dict
     path: default_view
     part: text
@@ -2372,10 +2192,6 @@ approved:
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.token.dict
     path: scrub_broadcast_params
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.token.dict
-    path: scrub_content
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.token.json_field
@@ -2398,10 +2214,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.token.list
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: env.space.token.nested
     path: default_view
     part: text
@@ -2418,10 +2230,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
-  - id: env.space.token.nested
-    path: scrub_content
-    part: text
-    reason: a quoted value with a space is hidden to its closing quote, so no word of it stays
   - id: flag_eq.space.api_key.bare
     path: redact
     part: text
@@ -2818,10 +2626,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.api_key.bare
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.api_key.dict
     path: redact
     part: text
@@ -2832,10 +2636,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.api_key.dict
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.api_key.dict
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.api_key.list
@@ -2850,10 +2650,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.api_key.list
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.api_key.nested
     path: redact
     part: text
@@ -2864,10 +2660,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.api_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.api_key.nested
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.client_secret.bare
@@ -2882,10 +2674,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.client_secret.bare
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.client_secret.dict
     path: redact
     part: text
@@ -2896,10 +2684,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.client_secret.dict
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.client_secret.dict
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.client_secret.list
@@ -2914,10 +2698,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.client_secret.list
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.client_secret.nested
     path: redact
     part: text
@@ -2928,10 +2708,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.client_secret.nested
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.client_secret.nested
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.passwd.bare
@@ -2946,10 +2722,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.passwd.bare
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.passwd.dict
     path: redact
     part: text
@@ -2960,10 +2732,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.passwd.dict
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.passwd.dict
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.passwd.list
@@ -2978,10 +2746,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.passwd.list
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.passwd.nested
     path: redact
     part: text
@@ -2992,10 +2756,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.passwd.nested
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.passwd.nested
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.password.bare
@@ -3010,10 +2770,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.password.bare
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.password.dict
     path: redact
     part: text
@@ -3024,10 +2780,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.password.dict
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.password.dict
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.password.list
@@ -3042,10 +2794,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.password.list
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.password.nested
     path: redact
     part: text
@@ -3056,10 +2804,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.password.nested
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.password.nested
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.secret_key.bare
@@ -3074,10 +2818,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.secret_key.bare
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.secret_key.dict
     path: redact
     part: text
@@ -3088,10 +2828,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.secret_key.dict
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.secret_key.dict
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.secret_key.list
@@ -3106,10 +2842,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.secret_key.list
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.secret_key.nested
     path: redact
     part: text
@@ -3120,10 +2852,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.secret_key.nested
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.secret_key.nested
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.token.bare
@@ -3138,10 +2866,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.token.bare
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.token.dict
     path: redact
     part: text
@@ -3152,10 +2876,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.token.dict
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.token.dict
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.token.list
@@ -3170,10 +2890,6 @@ approved:
     path: scrub_broadcast_params
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.token.list
-    path: scrub_content
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.token.nested
     path: redact
     part: text
@@ -3184,10 +2900,6 @@ approved:
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: yaml_line.space.token.nested
     path: scrub_broadcast_params
-    part: text
-    reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
-  - id: yaml_line.space.token.nested
-    path: scrub_content
     part: text
     reason: the api_key rule takes the rest of a YAML line whose key is a secret label, so no word of a value with a space stays
   - id: assign.double.api_key.bare
@@ -6678,3 +6390,939 @@ approved:
     path: scrub_content
     part: text
     reason: the trace now reads YAML text like the normal answer and hides only the value of the secret-named key
+  - id: assign.double.api_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.api_key.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.client_secret.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.passwd.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.password.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.secret_key.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.double.token.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.api_key.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.client_secret.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.passwd.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.password.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.secret_key.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.plain.token.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.api_key.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.client_secret.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.passwd.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.password.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.secret_key.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.bare
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.dict
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.json_field
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.list
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.single.token.nested
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.api_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.api_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.api_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.api_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.api_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.client_secret.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.client_secret.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.client_secret.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.client_secret.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.client_secret.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.passwd.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.passwd.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.passwd.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.passwd.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.passwd.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.password.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.password.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.password.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.password.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.password.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.secret_key.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.secret_key.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.secret_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.secret_key.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.secret_key.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.token.bare
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.token.dict
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.token.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.token.list
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: assign.space.token.nested
+    path: scrub_content
+    part: p1
+    reason: the trace text step hides the secret-named KEY=value word cleanly and keeps the surrounding plain words readable
+  - id: env.double.api_key.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.api_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.client_secret.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.client_secret.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.passwd.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.passwd.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.password.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.password.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.secret_key.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.secret_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.token.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.double.token.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.single.api_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.single.client_secret.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.single.passwd.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.single.password.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.single.secret_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.single.token.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.api_key.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.api_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.client_secret.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.client_secret.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.passwd.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.passwd.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.password.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.password.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.secret_key.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.secret_key.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.token.json_field
+    path: scrub_content
+    part: p0
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value
+  - id: env.space.token.json_field
+    path: scrub_content
+    part: text
+    reason: the trace text step reads the secret-named export KEY=value line inside the JSON string and hides its value

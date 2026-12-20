@@ -133,8 +133,9 @@ cannot raise it.
 ### Extra guards of `postgres.query` (`query_guard.py`)
 
 A read-only transaction stops writes to tables, but PostgreSQL still allows
-some server admin functions inside it, and what they do depends on the login
-role's rights. So the free-form op adds two checks:
+some server admin functions and credential-bearing system catalogs inside it,
+and what they expose depends on the login role's rights. So the free-form op
+adds three checks:
 
 1. **Admin function deny list** — `assert_no_admin_functions` runs after the
    first-keyword gate and before a connection is opened. It lower-cases every
@@ -143,24 +144,53 @@ role's rights. So the free-form op adds two checks:
    `pg_terminate_backend` / `pg_reload_conf`, `set_config`, server file access
    such as `pg_read_file` / `lo_export`, backup and WAL control such as
    `pg_switch_wal`, recovery control such as `pg_promote`, replication slot
-   and origin functions, statistics resets, `pg_notify`, and the built-ins
+   and origin functions, statistics resets, `pg_notify`, raw page/WAL readers
+   `get_raw_page` and `pg_get_wal_block_info`, and the built-ins
    that run a SQL string given as an argument: `ts_stat`, `ts_rewrite`,
-   `connectby`) or starts with a prefix in `DENIED_FUNCTION_PREFIXES`
+   `connectby`, `xpath_table`) or starts with a prefix in `DENIED_FUNCTION_PREFIXES`
    (`pg_ls_`, `pg_logical_slot_`, `pg_stat_reset`, `pg_sleep`, `dblink`,
-   `postgres_fdw_`, `query_to_xml`, `cursor_to_xml`, `crosstab`). The names
+   `postgres_fdw_`, `query_to_xml`, `cursor_to_xml`, `table_to_xml`,
+   `schema_to_xml`, `database_to_xml`, `crosstab`). The names
    are pinned to the PostgreSQL 16 pages "System Administration Functions",
-   "XML Functions" (mapping tables to XML), "Text Search Functions" and the
-   `tablefunc` extension. The SQL-running functions are on the list because
-   a statement could build a denied name from string pieces (`'pg_' ||
-   'terminate_backend(...)'`), which the word scan cannot see, and hand it
-   to such a function; the server would join and run it. The scan does not
+   "XML Functions" (mapping tables to XML), "Text Search Functions", `pageinspect`,
+   `pg_walinspect`, `xml2` and the `tablefunc` extension. The SQL-running
+   functions are on the list because a statement could build a denied name from
+   string pieces (`'pg_' || 'terminate_backend(...)'`), which the word scan
+   cannot see, and hand it to such a function; the server would join and run it.
+   The `*_to_xml` families are denied so a caller cannot dump a whole table or
+   schema (including denied catalog tables) through XML mapping. The scan does not
    strip comments or string literals first, so an unclosed quote cannot
    hide a later call; a false hit (a column named `pg_sleep`) only gives a
    clear refusal. Unicode-escaped identifiers (`U&"..."`) are refused as a
-   whole. The prefixes cover no catalog view or role name
-   (`pg_file_settings`, `pg_replication_origin_status`, `pg_read_all_data`,
-   `table_to_xml` stay allowed).
-2. **No superuser role** — `assert_not_superuser` runs on the open connection
+   whole. The prefixes cover no allowed catalog view or role name
+   (`pg_replication_origin_status`, `pg_read_all_data` stay allowed).
+2. **Secret catalog and `SHOW` deny list** — `assert_no_secret_catalogs` runs
+   next, still before a connection is opened. It refuses any statement whose raw
+   text contains a catalog, view, or function name in `DENIED_RELATIONS` — role
+   hashes (`pg_authid`, `pg_shadow`), replication subscriptions
+   (`pg_subscription`), foreign server/table/wrapper credentials and options
+   (`pg_user_mapping`, `pg_user_mappings`, `_pg_user_mappings`,
+   `user_mapping_options`, `pg_foreign_server`, `_pg_foreign_servers`,
+   `foreign_server_options`, `pg_foreign_table`, `_pg_foreign_tables`,
+   `foreign_table_options`, `pg_foreign_data_wrapper`,
+   `_pg_foreign_data_wrappers`, `foreign_data_wrapper_options`), client HBA
+   rules (`pg_hba_file_rules`), session and past-statement SQL text
+   (`pg_stat_activity`, `pg_stat_get_activity`, `pg_stat_get_backend_activity`,
+   `pg_stat_statements`, `pg_stat_statements_info`), raw server setting catalogs
+   and readers (`pg_settings`, `pg_file_settings`, `pg_show_all_settings`,
+   `pg_show_all_file_settings`, `current_setting`), and sampled column value
+   catalogs (`pg_statistic`, `pg_stats`, `pg_stats_ext`, `pg_stats_ext_exprs`,
+   `pg_statistic_ext_data`). It also refuses `SHOW ALL` and `SHOW <name>` for
+   connection-text or command-text settings (`primary_conninfo`,
+   `archive_command`, `restore_command`, `archive_cleanup_command`,
+   `recovery_end_command`, `ssl_passphrase_command`). In the curated
+   `postgres.settings` op, `setting`, `boot_val`, and `reset_val` for those
+   connection-text and command-text settings are replaced with
+   `[REDACTED:postgres_setting:<name>]` whenever the value carries a secret
+   keyword, URI with colon, shell token, detected secret shape, strict quoting/
+   escape character (`@`, `%`, `\`, `'`, `"`), or non-string value; clean values
+   and other settings pass through unchanged.
+3. **No superuser role** — `assert_not_superuser` runs on the open connection
    before the statement. It reads `pg_roles.rolsuper` for `current_user` and
    lets the query run only on a clear `false`; a `true`, a missing row or an
    odd value refuses with `PostgresSuperuserError`. A target that sets

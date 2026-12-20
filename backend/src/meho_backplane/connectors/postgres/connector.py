@@ -64,6 +64,7 @@ from meho_backplane.connectors.postgres.ops import PG_OPS, PG_WHEN_TO_USE_BY_GRO
 from meho_backplane.connectors.postgres.query_guard import (
     ALLOW_SUPERUSER_QUERY_EXTRA,
     assert_no_admin_functions,
+    assert_no_secret_catalogs,
     assert_not_superuser,
 )
 from meho_backplane.connectors.postgres.session import (
@@ -120,9 +121,10 @@ def _classify_fingerprint_error(exc: Exception) -> ProbeFailureReason:
 
 
 def _check_statement_text(sql: str) -> None:
-    """Run the first-keyword gate, then the admin function deny list."""
+    """Run the first-keyword gate, admin function deny list, and secret catalog deny list."""
     assert_read_only_sql(sql)
     assert_no_admin_functions(sql)
+    assert_no_secret_catalogs(sql)
 
 
 class PostgresConnector(Connector):

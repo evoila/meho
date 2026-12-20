@@ -193,6 +193,13 @@ def test_denied_function_is_found_in_any_spelling(sql: str, name: str) -> None:
         ),
         ("SELECT cursor_to_xml('c', 10, true, false, '')", "cursor_to_xml"),
         ("SELECT cursor_to_xmlschema('c', true, false, '')", "cursor_to_xmlschema"),
+        ("SELECT table_to_xml('pg_authid', true, false, '')", "table_to_xml"),
+        ("SELECT schema_to_xml('pg_catalog', true, false, '')", "schema_to_xml"),
+        ("SELECT database_to_xml(true, false, '')", "database_to_xml"),
+        (
+            "SELECT * FROM xpath_table('id', 'doc', 't', '/a', 'true') AS x(id int, a text)",
+            "xpath_table",
+        ),
         ("SELECT * FROM ts_stat('SELECT to_tsvector(pg_' || 'reload_conf()::text)')", "ts_stat"),
         ("SELECT ts_rewrite('a'::tsquery, 'SELECT t, s FROM aliases')", "ts_rewrite"),
         ("SELECT * FROM crosstab('SELECT 1, 2, 3') AS ct(a int, b int)", "crosstab"),
@@ -242,8 +249,6 @@ def test_unicode_escaped_identifier_is_refused(sql: str) -> None:
         "SELECT pg_database_size('postgres')",
         "SHOW statement_timeout",
         "EXPLAIN SELECT * FROM orders",
-        # Takes a table name, not SQL text; shares a stem with query_to_xml.
-        "SELECT table_to_xml('orders', true, false, '')",
         "SELECT to_tsvector('english', 'a fat cat'), ts_headline('a fat cat', 'cat'::tsquery)",
     ],
 )

@@ -48,20 +48,31 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from typing import Any
+from types import MappingProxyType
+from typing import Any, Final
 
 import asyncpg
 
-from meho_backplane.connectors.postgres.session import PostgresReadOnlyError
+from meho_backplane.connectors.postgres.session import (
+    PostgresReadOnlyError,
+    first_significant_keyword,
+)
 
 __all__ = [
     "ALLOW_SUPERUSER_QUERY_EXTRA",
+    "COMMAND_TEXT_SETTINGS",
+    "CONNECTION_TEXT_SECRET_KEYWORDS",
+    "CONNECTION_TEXT_SETTINGS",
     "DENIED_FUNCTIONS",
     "DENIED_FUNCTION_PREFIXES",
+    "DENIED_RELATIONS",
+    "SECRET_TEXT_SETTINGS",
     "PostgresSuperuserError",
     "assert_no_admin_functions",
+    "assert_no_secret_catalogs",
     "assert_not_superuser",
     "denied_function_in",
+    "denied_relation_in",
 ]
 
 #: The target ``extras`` key that lets ``postgres.query`` run as a superuser.
@@ -123,6 +134,11 @@ DENIED_FUNCTIONS: frozenset[str] = frozenset(
         "ts_stat",
         "ts_rewrite",
         "connectby",
+        # Raw page/WAL readers and XML query runners that can expose stored
+        # row bytes or run dynamic SQL.
+        "get_raw_page",
+        "pg_get_wal_block_info",
+        "xpath_table",
     }
 )
 
@@ -138,6 +154,98 @@ DENIED_FUNCTION_PREFIXES: tuple[str, ...] = (
     "query_to_xml",  # query_to_xml, query_to_xmlschema, ..._and_xmlschema: run SQL text
     "cursor_to_xml",  # cursor_to_xml, cursor_to_xmlschema: read a cursor
     "crosstab",  # tablefunc crosstab, crosstab2..4, crosstab_N: run SQL text
+    "table_to_xml",  # table_to_xml, table_to_xmlschema, ...: dump raw table contents
+    "schema_to_xml",  # schema_to_xml, schema_to_xmlschema, ...: dump raw schema contents
+    "database_to_xml",  # database_to_xml, database_to_xmlschema, ...: dump raw database contents
+)
+
+#: Catalogs, views, and functions (lower case, no schema) that ``postgres.query``
+#: refuses because they expose password hashes, connection strings, foreign
+#: server/table/wrapper credentials, HBA rules, session/statement SQL text,
+#: runtime settings, or sampled column values.
+DENIED_RELATIONS: Final[Mapping[str, str]] = MappingProxyType(
+    {
+        # Password hashes.
+        "pg_authid": "exposes role password hashes",
+        "pg_shadow": "exposes role password hashes",
+        # Replication connection strings.
+        "pg_subscription": "exposes replication connection strings and credentials",
+        # Foreign server logins.
+        "pg_user_mapping": "exposes foreign server credentials",
+        "pg_user_mappings": "exposes foreign server credentials",
+        "_pg_user_mappings": "exposes foreign server credentials",
+        "user_mapping_options": "exposes foreign server credentials",
+        # Foreign server options.
+        "pg_foreign_server": "exposes foreign server options that may hold credentials",
+        "_pg_foreign_servers": "exposes foreign server options that may hold credentials",
+        "foreign_server_options": "exposes foreign server options that may hold credentials",
+        # Foreign table options.
+        "pg_foreign_table": "exposes foreign table options that may hold credentials",
+        "_pg_foreign_tables": "exposes foreign table options that may hold credentials",
+        "foreign_table_options": "exposes foreign table options that may hold credentials",
+        # Foreign data wrapper options.
+        "pg_foreign_data_wrapper": "exposes foreign data wrapper options that may hold credentials",
+        "_pg_foreign_data_wrappers": (
+            "exposes foreign data wrapper options that may hold credentials"
+        ),
+        "foreign_data_wrapper_options": (
+            "exposes foreign data wrapper options that may hold credentials"
+        ),
+        # Client authentication rules.
+        "pg_hba_file_rules": "exposes pg_hba.conf authentication rules",
+        # SQL text of other sessions (use postgres.activity).
+        "pg_stat_activity": "exposes SQL text of other sessions; use postgres.activity instead",
+        "pg_stat_get_activity": "exposes SQL text of other sessions; use postgres.activity instead",
+        "pg_stat_get_backend_activity": (
+            "exposes SQL text of other sessions; use postgres.activity instead"
+        ),
+        # SQL text of past statements.
+        "pg_stat_statements": "exposes SQL text of past statements",
+        "pg_stat_statements_info": "exposes SQL text metadata of past statements",
+        # Server settings (use postgres.settings).
+        "pg_settings": "exposes raw server settings; use postgres.settings instead",
+        "pg_file_settings": (
+            "exposes raw server config file settings; use postgres.settings instead"
+        ),
+        "pg_show_all_settings": "exposes raw server settings; use postgres.settings instead",
+        "pg_show_all_file_settings": (
+            "exposes raw server config file settings; use postgres.settings instead"
+        ),
+        "current_setting": "exposes raw server settings; use postgres.settings instead",
+        # Sampled column values.
+        "pg_statistic": "exposes sampled column values",
+        "pg_stats": "exposes sampled column values",
+        "pg_stats_ext": "exposes sampled column values",
+        "pg_stats_ext_exprs": "exposes sampled column values",
+        "pg_statistic_ext_data": "exposes sampled column values",
+    }
+)
+
+#: PostgreSQL settings whose value is a libpq connection string that can carry a secret.
+CONNECTION_TEXT_SETTINGS: Final[frozenset[str]] = frozenset({"primary_conninfo"})
+
+#: PostgreSQL 15-18 settings whose value is a shell command that can carry a secret
+#: (docs: Server Configuration §20.3.2 SSL, §20.5.3 Archiving, §20.5.5 Archive Recovery).
+COMMAND_TEXT_SETTINGS: Final[frozenset[str]] = frozenset(
+    {
+        "archive_command",
+        "restore_command",
+        "archive_cleanup_command",
+        "recovery_end_command",
+        "ssl_passphrase_command",
+    }
+)
+
+#: All PostgreSQL settings whose values may hold secrets and are guarded on SHOW and settings reads.
+SECRET_TEXT_SETTINGS: Final[frozenset[str]] = CONNECTION_TEXT_SETTINGS | COMMAND_TEXT_SETTINGS
+
+#: Substrings (case-insensitive) that mark a connection-string setting value as secret-bearing.
+CONNECTION_TEXT_SECRET_KEYWORDS: Final[tuple[str, ...]] = (
+    "password",
+    "sslpassword",
+    "oauth_client_secret",
+    "scram_client_key",
+    "scram_server_key",
 )
 
 _IDENTIFIER_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
@@ -168,16 +276,20 @@ def denied_function_in(sql: str) -> str | None:
     return None
 
 
-def assert_no_admin_functions(sql: str) -> None:
-    """Raise :class:`PostgresReadOnlyError` when *sql* names a denied function.
-
-    Runs before a connection is opened, after the first-keyword gate.
-    """
+def _refuse_unicode_escapes(sql: str) -> None:
     if _UNICODE_ESCAPED_IDENTIFIER_RE.search(sql):
         raise PostgresReadOnlyError(
             'postgres.query does not accept Unicode-escaped identifiers (U&"..."); '
             "write the identifier in plain form."
         )
+
+
+def assert_no_admin_functions(sql: str) -> None:
+    """Raise :class:`PostgresReadOnlyError` when *sql* names a denied function.
+
+    Runs before a connection is opened, after the first-keyword gate.
+    """
+    _refuse_unicode_escapes(sql)
     name = denied_function_in(sql)
     if name is not None:
         raise PostgresReadOnlyError(
@@ -186,6 +298,43 @@ def assert_no_admin_functions(sql: str) -> None:
             "SQL-running function. Only plain reads of tables and catalogs are "
             "accepted."
         )
+
+
+def denied_relation_in(sql: str) -> str | None:
+    """Return the first denied catalog, view, or function name in *sql*, else ``None``."""
+    for match in _IDENTIFIER_RE.finditer(sql):
+        word = match.group(0).lower()
+        if word in DENIED_RELATIONS:
+            return word
+    return None
+
+
+def _refuse_show_of_secret_settings(sql: str) -> None:
+    """Refuse ``SHOW ALL`` and ``SHOW <secret setting>``; direct callers to settings op."""
+    if first_significant_keyword(sql) != "SHOW":
+        return
+    for match in _IDENTIFIER_RE.finditer(sql):
+        word = match.group(0).lower()
+        if word == "all" or word in SECRET_TEXT_SETTINGS:
+            raise PostgresReadOnlyError(
+                f"postgres.query refuses SHOW {word}: raw server settings may hold "
+                "connection strings or commands with secrets. Use postgres.settings instead."
+            )
+
+
+def assert_no_secret_catalogs(sql: str) -> None:
+    """Raise :class:`PostgresReadOnlyError` when *sql* names a denied catalog or secret SHOW.
+
+    Runs before a connection is opened, after the first-keyword and admin-function gates.
+    """
+    _refuse_unicode_escapes(sql)
+    relation = denied_relation_in(sql)
+    if relation is not None:
+        reason = DENIED_RELATIONS[relation]
+        raise PostgresReadOnlyError(
+            f"postgres.query refuses the statement: it names {relation!r} ({reason})."
+        )
+    _refuse_show_of_secret_settings(sql)
 
 
 _IS_SUPERUSER_SQL = "SELECT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user"

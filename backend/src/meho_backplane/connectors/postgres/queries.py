@@ -26,8 +26,17 @@ from typing import Any
 
 import asyncpg
 
+from meho_backplane.connectors.postgres.query_guard import (
+    CONNECTION_TEXT_SECRET_KEYWORDS,
+    CONNECTION_TEXT_SETTINGS,
+    SECRET_TEXT_SETTINGS,
+)
+from meho_backplane.redaction.command_line import hide_shell_script
+from meho_backplane.redaction.secret_shapes import secret_shape
+
 __all__ = [
     "CURATED_SETTINGS",
+    "connection_text_mark",
     "fetch_activity",
     "fetch_databases",
     "fetch_fingerprint",
@@ -38,6 +47,65 @@ __all__ = [
     "fetch_tables",
     "run_select",
 ]
+
+_SETTING_VALUE_COLUMNS: tuple[str, ...] = ("setting", "boot_val", "reset_val")
+_PG_URI_PREFIXES: tuple[str, ...] = ("postgresql://", "postgres://")
+_STRICT_SETTING_CHARS: tuple[str, ...] = ("@", "%", "\\", "'", '"')
+
+
+def connection_text_mark(setting_name: str) -> str:
+    """Return the fixed redaction mark naming *setting_name*."""
+    return f"[REDACTED:postgres_setting:{setting_name}]"
+
+
+def _connection_text_needs_mark(value: str) -> bool:
+    """True when a connection-string setting value may hold a secret (strict fail-closed rule)."""
+    if not value:
+        return False
+    if any(ch in value for ch in _STRICT_SETTING_CHARS):
+        return True
+    lower = value.lower()
+    if any(keyword in lower for keyword in CONNECTION_TEXT_SECRET_KEYWORDS):
+        return True
+    for prefix in _PG_URI_PREFIXES:
+        idx = lower.find(prefix)
+        if idx != -1 and ":" in lower[idx + len(prefix) :]:
+            return True
+    return secret_shape(value) is not None
+
+
+def _command_text_needs_mark(value: str) -> bool:
+    """True when a command setting value may hold a secret (strict fail-closed rule)."""
+    if not value:
+        return False
+    if _connection_text_needs_mark(value):
+        return True
+    return hide_shell_script(value) != value
+
+
+def _hide_secret_setting_row(row: dict[str, Any]) -> dict[str, Any]:
+    """Replace connection/command setting values whole with one fixed mark when needed."""
+    raw_name = row.get("name")
+    if not isinstance(raw_name, str):
+        return row
+    name = raw_name.lower()
+    if name not in SECRET_TEXT_SETTINGS:
+        return row
+    checker = (
+        _connection_text_needs_mark
+        if name in CONNECTION_TEXT_SETTINGS
+        else _command_text_needs_mark
+    )
+    mark = connection_text_mark(name)
+    updated = dict(row)
+    for col in _SETTING_VALUE_COLUMNS:
+        val = updated.get(col)
+        if val is None or val == "":
+            continue
+        if not isinstance(val, str) or checker(val):
+            updated[col] = mark
+    return updated
+
 
 #: The curated runtime settings ``postgres.settings`` returns when the caller
 #: passes no explicit ``names`` filter — the parameters an operator reaches for
@@ -329,7 +397,9 @@ async def fetch_settings(conn: asyncpg.Connection, names: list[str] | None) -> d
     ``complete`` is false then, so a left-out setting is never read as absent.
     """
     wanted = list(dict.fromkeys(names)) if names else list(CURATED_SETTINGS)
-    settings = _rows(await conn.fetch(_SETTINGS_SQL, wanted))
+    settings = [
+        _hide_secret_setting_row(row) for row in _rows(await conn.fetch(_SETTINGS_SQL, wanted))
+    ]
     found = {row.get("name") for row in settings}
     missing = [name for name in wanted if name not in found]
     return {"settings": settings, "missing": missing, "complete": not missing}

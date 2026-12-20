@@ -1299,12 +1299,21 @@ async def test_snmp_key_and_name_value_pairs_refused_in_metadata_and_json(
     assert "canary-community" not in str(e_body.value)
 
 
-@pytest.mark.parametrize("harmless_name", ["setting", None, 42])
+@pytest.mark.parametrize(
+    ("harmless_name", "secret_val"),
+    [
+        ("setting", "auditcanary123"),
+        (None, "auditcanary123"),
+        (42, "auditcanary123"),
+        ("password_length", 123456),
+    ],
+)
 async def test_key_value_secret_pair_with_harmless_name_still_refused(
     mem_bcast_db: None,
     harmless_name: object,
+    secret_val: object,
 ) -> None:
-    """A harmless 'name' field alongside {key,value} never bypasses the key/value check."""
+    """A harmless or numeric-exempt 'name' field alongside {key,value} never bypasses key check."""
     import json as _json
 
     from meho_backplane.broadcast.agent_events import check_announcement_for_secrets
@@ -1312,8 +1321,8 @@ async def test_key_value_secret_pair_with_harmless_name_still_refused(
     from meho_backplane.memory.service import MemoryService
     from meho_backplane.redaction.free_text_secret_check import FreeTextSecretDetectedError
 
-    canary = "auditcanary123"
-    payload: dict[str, Any] = {"name": harmless_name, "key": "password", "value": canary}
+    canary = str(secret_val)
+    payload: dict[str, Any] = {"name": harmless_name, "key": "password", "value": secret_val}
     encoded = _json.dumps(payload)
 
     op = _make_operator(tenant_id=_TENANT_A, sub="name-key-pair-op", role=TenantRole.OPERATOR)

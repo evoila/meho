@@ -365,9 +365,9 @@ def _scan_metadata(
             is_snmp_community_key,
         )
 
-        pair_name: str | None = None
+        pair_names: list[str] = []
         if is_secret_name_value_pair(value):
-            pair_name = str(value.get("name", ""))
+            pair_names.append(str(value.get("name", "")))
         elif "name" in value and "value" in value:
             raw_pair_name = value.get("name")
             if isinstance(raw_pair_name, str) and (
@@ -376,8 +376,8 @@ def _scan_metadata(
                     {raw_pair_name: value.get("value")}, raw_pair_name, in_snmp=in_snmp
                 )
             ):
-                pair_name = raw_pair_name
-        if pair_name is None and "key" in value and "value" in value:
+                pair_names.append(raw_pair_name)
+        if "key" in value and "value" in value:
             raw_pair_key = value.get("key")
             if isinstance(raw_pair_key, str) and (
                 is_secret_param_name(raw_pair_key)
@@ -385,8 +385,8 @@ def _scan_metadata(
                     {raw_pair_key: value.get("value")}, raw_pair_key, in_snmp=in_snmp
                 )
             ):
-                pair_name = raw_pair_key
-        if pair_name is not None:
+                pair_names.append(raw_pair_key)
+        for pair_name in pair_names:
             pair_val = value.get("value")
             if not _is_allowed_secret_field_value(
                 pair_val,

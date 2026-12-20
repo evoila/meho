@@ -1073,7 +1073,7 @@ set).
   inline summary (for example vCenter Supervisor `INVALID_ARGUMENT` with a
   `messages[]` array), `operations/_upstream_error_handle.py` redacts the
   bounded body (up to 128 KiB, also hiding `target.secret_ref` for agent
-  callers and approved agent requesters),
+  callers and approved agent runs),
   spills it as a tenant- and operator-scoped JSONFlux document handle
   (`{http_status, error_code, upstream_error, extracted: {messages, count}}`), attaches `handle`
   and `extras["upstream_error_handle_id"]` (plus

@@ -1627,3 +1627,100 @@ async def test_session_resent_tracked_for_build_http_client(
     assert row.payload["session_relogin"] is True
     assert row.payload["session_resent"] is expect_resent
     assert row.payload["result_unknown"] is False
+
+
+class _RejectedKitLoginConnector(_BuildClientRetryConnector):
+    """Typed safe read whose kit.build_http_client login returns 401 on retry."""
+
+    async def auth_headers(self, target: Any, operator: Operator) -> dict[str, str]:
+        from meho_backplane.connectors._shared.http_client import build_http_client
+        from meho_backplane.connectors._shared.login_mark import login_request
+
+        self.auth_calls += 1
+        status = 401 if self.auth_calls >= 2 else 200
+        with login_request():
+            login_transport = httpx.MockTransport(
+                lambda req: httpx.Response(
+                    status, json={"token": f"tok-{self.auth_calls}"}, request=req
+                )
+            )
+            async with build_http_client(
+                base_url="https://retry-test.invalid",
+                transport=login_transport,
+            ) as login_client:
+                resp = await login_client.post("/api/login")
+                resp.raise_for_status()
+        return {"Authorization": f"Bearer tok-{self.auth_calls}"}
+
+
+_REJECTED_KIT_LOGIN_REF = f"{__name__}._RejectedKitLoginConnector.typed_read"
+
+
+@pytest.mark.parametrize("hook_403", [False, True], ids=["401", "hook_403"])
+async def test_session_resent_false_when_build_http_client_login_is_rejected(
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+    hook_403: bool,
+) -> None:
+    """A rejected login via kit.build_http_client keeps session_resent False."""
+
+    class _CaseConnector(_RejectedKitLoginConnector):
+        impl_id = f"vcfops-rejected-kit-login-{hook_403}"
+
+    _CaseConnector.hook_403 = hook_403
+    register_connector_v2(
+        product="vcfops",
+        version="9",
+        impl_id=_CaseConnector.impl_id,
+        cls=_CaseConnector,
+    )
+    await _insert_descriptor(
+        session,
+        _CaseConnector.impl_id,
+        stub_embedding_service.encode_one.return_value,
+        source_kind="typed",
+        handler_ref=_REJECTED_KIT_LOGIN_REF,
+    )
+    result = await dispatch(
+        operator=_make_operator(),
+        connector_id=f"{_CaseConnector.impl_id}-9",
+        op_id=_OP_ID,
+        target=_FakeTarget(name="lab-target", host="vcfops.example.test"),
+        params={},
+        _approved=False,
+    )
+    connector = get_or_create_connector_instance(_CaseConnector)
+    assert isinstance(connector, _RejectedKitLoginConnector)
+    assert result.status == "error"
+    assert connector.op_requests == 1
+    assert result.audit_id is not None
+    row = (
+        (await session.execute(select(AuditLog).where(AuditLog.id == result.audit_id)))
+        .scalars()
+        .first()
+    )
+    assert row is not None
+    assert row.payload["session_relogin"] is True
+    assert row.payload["session_resent"] is False
+    assert row.payload["result_unknown"] is False
+
+
+async def test_build_http_client_marks_sent_on_non_httpx_transport_error() -> None:
+    """Non-httpx errors escaping after transport starts still mark sent."""
+    from meho_backplane.connectors._shared.http_client import build_http_client
+    from meho_backplane.connectors._shared.login_mark import track_operation_send
+
+    class _PostWriteError(RuntimeError):
+        pass
+
+    def _fail_after_write(request: httpx.Request) -> httpx.Response:
+        raise _PostWriteError("protocol mismatch after writing bytes")
+
+    with track_operation_send() as sent:
+        async with build_http_client(
+            base_url="https://retry-test.invalid",
+            transport=httpx.MockTransport(_fail_after_write),
+        ) as client:
+            with pytest.raises(_PostWriteError):
+                await client.post("/api/op", content=b"x")
+    assert sent[0] is True

@@ -19,10 +19,11 @@ from typing import Any
 
 import httpx
 
-from meho_backplane.auth.principal_block import check_before_send
+from meho_backplane.auth.principal_block import PrincipalBlockedStepError, check_before_send
 from meho_backplane.connectors._shared.login_mark import (
     in_login_request,
     is_login,
+    mark_as_login,
     mark_operation_sent,
 )
 
@@ -55,11 +56,13 @@ class _TrackedHttpClient(httpx.AsyncClient):
 
     async def _send_single_request(self, request: httpx.Request) -> httpx.Response:
         is_login_req = self._is_login_for_send_tracking(request)
+        if is_login_req:
+            mark_as_login(request)
         try:
             response = await super()._send_single_request(request)
-        except _PRE_SEND_TRANSPORT_ERRORS:
+        except (*_PRE_SEND_TRANSPORT_ERRORS, PrincipalBlockedStepError):
             raise
-        except httpx.HTTPError:
+        except Exception:
             if not is_login_req:
                 mark_operation_sent()
             raise

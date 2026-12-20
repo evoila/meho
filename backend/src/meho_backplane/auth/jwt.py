@@ -1050,7 +1050,7 @@ def _is_client_credentials_token(claims: Any) -> bool:
     claim (``azp`` — the authorized party — or the RFC 9068 ``client_id``)
     but no person signed in, so it carries no ``auth_time`` (the time a
     person signed in, OIDC Core §2). A token that names a client counts as a
-    person only when it has a whole-number ``auth_time``. A session id
+    person only when it has a positive whole-number ``auth_time``. A session id
     (``sid``) or ``session_state`` alone does not count: a machine sign-in
     can carry them too (a client option or another sign-in system), and a
     person's sign-in always has the sign-in time (Keycloak puts it in every
@@ -1065,9 +1065,21 @@ def _is_client_credentials_token(claims: Any) -> bool:
     )
     if not has_client_identity:
         return False
+    return _read_auth_time(claims) is None
+
+
+def _read_auth_time(claims: Any) -> int | None:
+    """Read ``auth_time``, the time a person signed in, or ``None``.
+
+    It must be a positive whole number (OIDC Core §2 says NumericDate;
+    Keycloak sends an integer). A bool is not a time, even though Python
+    counts it as an ``int``. Zero or below is never a real sign-in time: it
+    is the empty value some sign-in systems write for "not set".
+    """
     raw_time = claims.get("auth_time")
-    signed_in = isinstance(raw_time, int) and not isinstance(raw_time, bool)
-    return not signed_in
+    if isinstance(raw_time, int) and not isinstance(raw_time, bool) and raw_time > 0:
+        return raw_time
+    return None
 
 
 def _extract_client_id(
@@ -1637,12 +1649,9 @@ def _extract_sign_in_claims(claims: Any) -> tuple[int | None, str | None, str | 
 
     The fresh sign-in check (#4711) and the approve check (#3979) need
     them. A value of the wrong type reads as missing, so the check refuses
-    (fail closed). ``auth_time`` must be a whole number (OIDC Core §2 says
-    NumericDate; Keycloak sends an integer). A bool is not a time, even
-    though Python counts it as an ``int``.
+    (fail closed). ``auth_time`` is read by :func:`_read_auth_time`.
     """
-    raw_time = claims.get("auth_time")
-    auth_time = raw_time if isinstance(raw_time, int) and not isinstance(raw_time, bool) else None
+    auth_time = _read_auth_time(claims)
     acr = claims.get("acr")
     sid = claims.get("sid")
     return (

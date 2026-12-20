@@ -88,7 +88,7 @@ the **absent-claim** case on either of two positive markers:
    `service-account-`, `JWT_SERVICE_ACCOUNT_USERNAME_PREFIX`).
 2. **Token-shape marker (security review S11, `_is_client_credentials_token`).**
    Independent of the username mapper: the token carries a client-identity
-   claim (`azp` or the RFC 9068 `client_id`) and no whole-number
+   claim (`azp` or the RFC 9068 `client_id`) and no positive whole-number
    `auth_time` (the time a person signed in). A session id (`sid` or
    `session_state`) alone does not make a person: a machine sign-in can
    carry one too. Keycloak puts `auth_time` in every token of a person

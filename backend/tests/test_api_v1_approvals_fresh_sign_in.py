@@ -487,6 +487,8 @@ async def test_a_machine_login_never_approves_also_with_the_approval_client(
         ({"auth_time": 1700000000.7}, (None, None, None)),
         ({"auth_time": True, "acr": "", "sid": 5}, (None, None, None)),
         ({"auth_time": "1700000000"}, (None, None, None)),
+        ({"auth_time": 0, "sid": "abc"}, (None, None, "abc")),
+        ({"auth_time": -1}, (None, None, None)),
         ({}, (None, None, None)),
     ],
 )

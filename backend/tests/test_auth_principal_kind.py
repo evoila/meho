@@ -341,7 +341,7 @@ def test_empty_prefix_disables_marker(monkeypatch: pytest.MonkeyPatch) -> None:
 # ``user`` and auto-executes the mutating caution/dangerous ops the #3152
 # gate would park (the S11 fail-open). The fail-close backstop keys on the
 # token *shape*: a client-identity claim (``azp`` / ``client_id``) with no
-# whole-number ``auth_time`` (the time a person signed in). A session id
+# positive whole-number ``auth_time`` (the time a person signed in). A session id
 # (``sid`` / ``session_state``) alone does not make a person.
 
 
@@ -385,7 +385,7 @@ def test_client_credentials_shape_via_client_id_only() -> None:
 
 
 def test_person_token_with_sign_in_time_stays_user() -> None:
-    """A token that names a client and has a whole-number ``auth_time`` stays ``user``.
+    """A token that names a client and has a positive whole-number ``auth_time`` stays ``user``.
 
     A person's sign-in (browser, device, CLI) carries ``azp`` (the client it
     signed in to) and the time the person signed in.
@@ -433,11 +433,11 @@ def test_machine_token_with_session_id_but_no_sign_in_time_is_service(
 
 @pytest.mark.parametrize(
     "bad_auth_time",
-    [None, "1700000000", 1700000000.5, True, [1700000000], {"t": 1}],
-    ids=["null", "string", "float", "bool", "list", "object"],
+    [None, "1700000000", 1700000000.5, True, False, [1700000000], {"t": 1}, 0, -1],
+    ids=["null", "string", "float", "true", "false", "list", "object", "zero", "negative"],
 )
 def test_sign_in_time_of_wrong_type_does_not_make_a_person(bad_auth_time: Any) -> None:
-    """``auth_time`` that is null or not a whole number counts as no sign-in time."""
+    """``auth_time`` that is null, zero or below, or not a whole number is no sign-in time."""
     key = _make_key("kid-bad-auth-time")
     token = _mint(
         key,

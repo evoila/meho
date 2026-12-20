@@ -136,3 +136,51 @@ func TestConfigApplyViewsSendsVerifySource(t *testing.T) {
 		t.Errorf("verify params not sent: %v", params)
 	}
 }
+
+// TestConfigApplyViewsAllowRemovalFlag — `--allow-removal` reaches the
+// call as allow_removal=true; without it the key is not sent, so the
+// server-side default (refuse a removal) holds.
+func TestConfigApplyViewsAllowRemovalFlag(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		extra []string
+		want  any
+	}{
+		{"without the flag", nil, nil},
+		{"with the flag", []string{"--allow-removal"}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var callBody map[string]any
+			srv := mockBackplane(t, map[string]mockHandler{
+				"POST /api/v1/operations/call": func(w http.ResponseWriter, r *http.Request) {
+					callBody = decodeBody(t, r)
+					writeJSON(t, w, 200, map[string]any{"status": "ok", "op_id": "bind9.config.apply_views"})
+				},
+			})
+			defer srv.Close()
+			primeToken(t, srv.URL)
+
+			dir := t.TempDir()
+			viewsConf := filepath.Join(dir, "views.conf")
+			zonesDir := filepath.Join(dir, "zones")
+			if err := os.MkdirAll(zonesDir, 0o755); err != nil {
+				t.Fatalf("mkdir zones: %v", err)
+			}
+			if err := os.WriteFile(viewsConf, []byte("// views\n"), 0o644); err != nil {
+				t.Fatalf("write views: %v", err)
+			}
+			var out bytes.Buffer
+			cmd := newConfigApplyViewsCmd()
+			cmd.SetOut(&out)
+			cmd.SetErr(&out)
+			cmd.SetArgs(append([]string{viewsConf, zonesDir, "--target", "dns", "--backplane", srv.URL}, tc.extra...))
+			if err := cmd.Execute(); err != nil {
+				t.Fatalf("apply-views: %v\n%s", err, out.String())
+			}
+			params, _ := callBody["params"].(map[string]any)
+			if got, ok := params["allow_removal"]; tc.want == nil && ok || tc.want != nil && got != tc.want {
+				t.Errorf("allow_removal = %v (present %v), want %v", got, ok, tc.want)
+			}
+		})
+	}
+}

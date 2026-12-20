@@ -37,14 +37,19 @@ _HTTP_403_ECHOED_HEADERS: tuple[str, ...] = (
 
 
 def _replace_literal(text: str, literal: str | None) -> str:
-    """Replace *literal* and its Python/JSON escaped forms with ``"the target's secret"``."""
-    if not literal:
+    """Replace *literal* and escaped variants with ``"the target's secret"``."""
+    if not literal or not text:
         return text
+    import html
     import json
+    from urllib.parse import quote as url_quote
 
     json_inner = json.dumps(literal)[1:-1]
     repr_full = repr(literal)
     repr_inner = repr_full[1:-1]
+    html_quoted = html.escape(literal, quote=True)
+    html_unquoted = html.escape(literal, quote=False)
+    xml_apos = html_unquoted.replace("'", "&apos;").replace('"', "&quot;")
     variants = sorted(
         {
             literal,
@@ -53,6 +58,11 @@ def _replace_literal(text: str, literal: str | None) -> str:
             json_inner,
             json_inner.replace("/", r"\/"),
             literal.replace("/", r"\/"),
+            html_quoted,
+            html_unquoted,
+            xml_apos,
+            url_quote(literal, safe=""),
+            url_quote(literal, safe="/"),
         },
         key=len,
         reverse=True,
@@ -61,6 +71,13 @@ def _replace_literal(text: str, literal: str | None) -> str:
     for variant in variants:
         if variant:
             out = out.replace(variant, "the target's secret")
+    # Defence in depth for numeric HTML/XML entities (e.g. &#38; / &#x26;)
+    # that still decode to the literal path.
+    if "&" in out and literal in html.unescape(out):
+        out = html.unescape(out)
+        for variant in variants:
+            if variant:
+                out = out.replace(variant, "the target's secret")
     return out
 
 

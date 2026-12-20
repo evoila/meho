@@ -748,8 +748,8 @@ def test_connector_auth_failed_hides_secret_ref_in_upstream_fault_and_before_tru
     resp = httpx.Response(401, request=req, text=fault_body)
     http_err = httpx.HTTPStatusError("401 Unauthorized", request=req, response=resp)
 
-    # Put _CANARY_PATH_A straddling the 2048-char truncation boundary in raw_message
-    long_msg = ("x" * 2040) + _CANARY_PATH_A + " trailing"
+    # Put _CANARY_PATH_A straddling the 256-char raw_message truncation boundary
+    long_msg = ("x" * 245) + _CANARY_PATH_A + " trailing"
     exc = ConnectorAuthError(
         long_msg,
         status_code=401,
@@ -859,3 +859,37 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
     assert _CANARY_PATH_A not in dump_json
     assert escaped_slash not in dump_json
     assert "canary-secret-ref-alpha" not in dump_json
+
+    # SOAP/XML entity-escaped paths (named &amp; and numeric &#38; / &#x26;) must not leak
+    xml_ref = "tenants/t1/db&canary-78"
+    for escaped in (
+        "tenants/t1/db&amp;canary-78",
+        "tenants/t1/db&#38;canary-78",
+        "tenants/t1/db&#x26;canary-78",
+    ):
+        soap_body = (
+            '<?xml version="1.0"?><soapenv:Envelope><soapenv:Body><soapenv:Fault>'
+            f"<faultstring>Login failed reading {escaped} on vCenter</faultstring>"
+            "</soapenv:Fault></soapenv:Body></soapenv:Envelope>"
+        )
+        soap_resp = httpx.Response(500, request=req, text=soap_body)
+        soap_http_err = httpx.HTTPStatusError(
+            "500 Internal Server Error", request=req, response=soap_resp
+        )
+        exc_xml = ConnectorAuthError(
+            "SOAP auth failed",
+            status_code=500,
+            cause="session_establish_401",
+            target_name="vc-prod",
+            host="vc.example.test",
+            secret_ref=xml_ref,
+        )
+        exc_xml.__cause__ = soap_http_err
+        xml_res = result_connector_auth_failed(
+            "vmware.vm.list", exc_xml, None, 5.0, hide_secret_ref=True
+        )
+        xml_dump = json.dumps(xml_res.model_dump(mode="json"))
+        assert "canary-78" not in xml_dump
+        assert xml_ref not in xml_dump
+        assert escaped not in xml_dump
+        assert "the target's secret" in (xml_res.extras.get("upstream_message") or "")

@@ -340,6 +340,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
@@ -444,7 +445,10 @@ from meho_backplane.operations._errors import (
     result_write_capability_denied,
     wrap_ok_result,
 )
-from meho_backplane.operations._errors_target_secret import result_target_secret_not_found
+from meho_backplane.operations._errors_target_secret import (
+    result_target_no_login,
+    result_target_secret_not_found,
+)
 from meho_backplane.operations._handler_resolve import (
     forget_target_if_changed,
     get_or_create_connector_instance,
@@ -2169,6 +2173,24 @@ async def _run_branch_with_error_handling(
                 op_id,
                 ref_exc,
                 duration_ms,
+                hide_secret_ref=_hide_secret_ref(operator),
+            ),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except TargetSecretUnconfiguredError as no_login_exc:
+        # Target has no secret_ref configured; MEHO did not call the secret store.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_target_no_login(
+                op_id,
+                no_login_exc,
+                duration_ms=duration_ms,
                 hide_secret_ref=_hide_secret_ref(operator),
             ),
             audit_id=audit_id,

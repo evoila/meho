@@ -795,3 +795,116 @@ async def test_nul_identifiers_rejected_before_sql_lookup_and_audited(
     assert rows[0].policy_rule == f"pre_policy:{expected_code}"
     assert "\x00" not in rows[0].path
     assert "\x00" not in str(rows[0].payload)
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_secret_in_identifier_fields_is_redacted_in_refusal_audit_row(
+    seeded_target: Target,
+) -> None:
+    """Bearer/token secrets stuffed into op_id, connector_id, or target name are redacted."""
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+    secret_token = "tok_canary_identifier_secret_88776655443322"
+    bearer = f"Bearer {secret_token}"
+
+    res = await dispatch(
+        operator=op,
+        connector_id=f"bad-{bearer}-1.x",
+        op_id=f"op.{bearer}",
+        target=None,
+        params={},
+    )
+    assert res.audit_id is not None
+
+    # Also test target_raw with secret in target name via MCP call_operation
+    from meho_backplane.operations.meta_tools import call_operation
+
+    res_target = await call_operation(
+        op,
+        {
+            "connector_id": _CONNECTOR,
+            "op_id": _OP_WITH_PARAM,
+            "target": f"tgt-{bearer}",
+            "params": {"count": 1},
+        },
+    )
+    assert res_target.get("audit_id") is not None
+
+    rows = await _audit_rows()
+    assert len(rows) == 2
+    for row in rows:
+        serialized = f"{row.path} {row.payload}"
+        assert secret_token not in serialized
+
+
+@pytest.mark.usefixtures("stub_ops")
+@pytest.mark.parametrize("approved", [False, True], ids=["direct", "approved-resume"])
+async def test_malformed_operator_sub_uses_model_copy_and_commits_refusal_row(
+    seeded_target: Target,
+    approved: bool,
+) -> None:
+    """Real Pydantic Operator with NUL or oversized sub commits sanitized refusal row."""
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset()).model_copy(
+        update={"sub": "op\x00approver-" + ("x" * 3000)}
+    )
+    res = await dispatch(
+        operator=op,
+        connector_id=_CONNECTOR,
+        op_id=_OP_WITH_PARAM,
+        target=seeded_target,
+        params={"count": 1},
+        _approved=approved,
+    )
+    assert res.status == "error"
+    assert res.extras["error_code"] == "audit_row_invalid"
+    assert res.audit_id is not None
+
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].policy_decision == "deny"
+    assert rows[0].policy_rule == "pre_policy:audit_row_invalid"
+    assert "\x00" not in rows[0].operator_sub
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_nested_child_refusal_does_not_overwrite_parent_request_receipt(
+    seeded_target: Target,
+) -> None:
+    """A refused child dispatch inside a composite call never hijacks the parent receipt."""
+    from meho_backplane.audit_cutover import (
+        classified_record_id,
+        close_classified_record_scope,
+        open_classified_record_scope,
+    )
+    from meho_backplane.operations.composite import composite_depth_var
+
+    op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+    scope_token = open_classified_record_scope()
+    try:
+        # Nested child call refused before policy gate
+        depth_token = composite_depth_var.set(1)
+        try:
+            child_res = await dispatch(
+                operator=op,
+                connector_id=_CONNECTOR,
+                op_id="stub.does.not.exist",
+                target=seeded_target,
+                params={},
+            )
+        finally:
+            composite_depth_var.reset(depth_token)
+        assert child_res.audit_id is not None
+
+        # Parent call executes and commits its own audit row
+        parent_res = await dispatch(
+            operator=op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_WITH_PARAM,
+            target=seeded_target,
+            params={"count": 1},
+            _approved=True,
+        )
+        assert parent_res.status == "ok"
+        assert parent_res.audit_id is not None
+        assert classified_record_id(op.sub) == parent_res.audit_id
+    finally:
+        close_classified_record_scope(scope_token)

@@ -31,7 +31,6 @@ import re
 import uuid
 from collections.abc import Mapping
 from contextlib import ExitStack
-from dataclasses import replace as dataclass_replace
 from typing import Any, Final
 
 import structlog
@@ -63,6 +62,8 @@ from meho_backplane.operations.dispatch_limits import (
 )
 from meho_backplane.operations.secondary_target_policy import act_binding
 from meho_backplane.policy.stamp import RuleStamp
+from meho_backplane.redaction.engine import redact
+from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -106,12 +107,15 @@ def _sanitize_db_text(value: str, *, max_bytes: int | None = None) -> str:
 
 
 def bound_refusal_text(value: Any, limit: int = MAX_REFUSAL_TEXT_LENGTH) -> str:
-    """Convert caller text to a bounded, UTF-8-safe, control-char-free string."""
+    """Convert caller text to a redacted, bounded, UTF-8-safe, control-char-free string."""
     if not isinstance(value, str):
         return ""
     safe = value.encode("utf-8", errors="replace").decode("utf-8")
     cleaned = _CONTROL_RE.sub("", safe).strip()
-    return cleaned[:limit]
+    if not cleaned:
+        return ""
+    redacted = str(redact(cleaned, get_default_policy()).redacted)
+    return redacted[:limit]
 
 
 _bound_text = bound_refusal_text
@@ -251,14 +255,18 @@ async def audit_pre_policy_refusal(
         return result
 
     safe_hash = _safe_params_hash(params_hash)
-    audit_operator = operator
+    operator_updates: dict[str, Any] = {}
     if not is_db_safe_identifier(operator.sub) or (
         len(operator.sub.encode("utf-8")) > INDEX_TEXT_MAX_BYTES
     ):
-        audit_operator = dataclass_replace(
-            operator,
-            sub=_sanitize_db_text(operator.sub, max_bytes=INDEX_TEXT_MAX_BYTES) or "unknown",
+        operator_updates["sub"] = (
+            _sanitize_db_text(operator.sub, max_bytes=INDEX_TEXT_MAX_BYTES) or "unknown"
         )
+    if isinstance(operator.name, str) and not is_db_safe_identifier(operator.name):
+        operator_updates["name"] = _sanitize_db_text(operator.name) or None
+    if isinstance(operator.client_id, str) and not is_db_safe_identifier(operator.client_id):
+        operator_updates["client_id"] = _sanitize_db_text(operator.client_id) or None
+    audit_operator = operator.model_copy(update=operator_updates) if operator_updates else operator
 
     error_extras = _build_refusal_extras(
         result,
@@ -344,7 +352,8 @@ async def audit_pre_policy_refusal(
             step_id_var.reset(step_id_token)
         policy_decision_var.reset(decision_token)
         policy_rule_var.reset(rule_token)
-    from meho_backplane.audit_cutover import note_request_record
+    if composite_depth_var.get() == COMPOSITE_DEPTH_TOP_LEVEL:
+        from meho_backplane.audit_cutover import note_request_record
 
-    note_request_record(audit_id, refusal=True)
+        note_request_record(audit_id, refusal=True)
     return with_audit_receipt(result, audit_id)

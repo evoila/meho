@@ -70,6 +70,8 @@ from sqlalchemy import Select, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.models import Target as TargetORM
+from meho_backplane.redaction.engine import redact
+from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.targets.caller_view import current_view, rows_in_view, view_hides_rows
 from meho_backplane.targets.high_risk import MARK_KEYS, agent_sees_mark
 from meho_backplane.targets.schemas import TargetSummary, project_target_to_summary
@@ -155,7 +157,7 @@ async def _not_found(session: AsyncSession, tenant_id: UUID, query: str) -> Targ
     _log.info(
         "target_not_found",
         tenant_id=str(tenant_id),
-        query=query,
+        query=str(redact(query, get_default_policy()).redacted),
         near_misses=[s.name for s in summaries],
     )
     return TargetNotFoundError(query, summaries)

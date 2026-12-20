@@ -76,7 +76,7 @@ async def write_entry(
     """
     check_free_text_fields(
         surface_label="Memory entry",
-        fields={"body": body, "source_id": source_id},
+        fields={"body": body},
         metadata=metadata,
     )
     sessionmaker = get_sessionmaker()

@@ -405,7 +405,7 @@ class MemoryService:
 
             check_free_text_fields(
                 surface_label="Memory entry",
-                fields={"body": source_doc.body, "source_id": target_source_id},
+                fields={"body": source_doc.body},
                 metadata=target_metadata,
             )
             target_doc = await index_document(

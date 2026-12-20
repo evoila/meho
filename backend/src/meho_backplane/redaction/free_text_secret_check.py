@@ -71,8 +71,6 @@ _NON_SECRET_UNQUOTED_LITERALS: Final[frozenset[str]] = frozenset(
 )
 #: Hard cap on any single field or metadata string scanned (matches MCP 64 KiB cap).
 _MAX_SCAN_TEXT_CHARS: Final[int] = 65_536
-#: Maximum failed raw_decode attempts before failing closed on embedded JSON scan.
-_MAX_FAILED_JSON_ATTEMPTS: Final[int] = 256
 #: Exact placeholder token after stripping outer quotes/punctuation (bounded for linear matching).
 _INNER_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
     r"^(?:<[^<>\s]{1,128}>|\$\{[^{}\s]{1,128}\}|\*{3,64}|\[REDACTED(?::[^\]\s]{1,64})?\])$"
@@ -146,11 +144,11 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
     decoder = json.JSONDecoder()
     idx = 0
     length = len(text)
-    scanned = 0
-    failed_attempts = 0
-    # Bound cumulative characters scanned and failed decode attempts so
-    # pathological inputs like repeated '{"a":' or '{' stay fast and O(n).
+    # Bound cumulative characters scanned on failed parses so pathological inputs
+    # like repeated '{"a":' stay O(n), while normal markdown checklists, bracketed
+    # logs, footnotes, and template braces are never falsely refused.
     failed_work_budget = max(length * 2, 16_384)
+    window_size = 4_096
     while idx < length:
         next_obj = text.find("{", idx)
         next_arr = text.find("[", idx)
@@ -158,16 +156,28 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
         if not candidates:
             break
         pos = min(candidates)
-        if scanned >= 64:
-            # Fail closed: never accept unchecked embedded JSON beyond the scan cap.
-            line = text.count("\n", 0, pos) + 1
-            return f"json_scan_limit on line {line}"
         try:
-            parsed, end = decoder.raw_decode(text, pos)
+            window = text[pos : pos + window_size]
+            try:
+                parsed, end_rel = decoder.raw_decode(window, 0)
+                end = pos + end_rel
+            except json.JSONDecodeError as exc:
+                # Only retry against the full remainder when the error occurred
+                # at the window boundary (meaning a valid JSON snippet may exceed
+                # window_size). Decoding a local slice keeps JSONDecodeError's
+                # line/column computation O(1) instead of O(pos).
+                if pos + window_size < length and exc.pos >= len(window) - 1:
+                    parsed, end = decoder.raw_decode(text, pos)
+                else:
+                    failed_work_budget -= max(exc.pos, 1)
+                    if failed_work_budget <= 0:
+                        line = text.count("\n", 0, pos) + 1
+                        return f"json_scan_limit on line {line}"
+                    idx = pos + 1
+                    continue
         except json.JSONDecodeError as exc:
-            failed_attempts += 1
             failed_work_budget -= max(exc.pos - pos, 1)
-            if failed_attempts >= _MAX_FAILED_JSON_ATTEMPTS or failed_work_budget <= 0:
+            if failed_work_budget <= 0:
                 line = text.count("\n", 0, pos) + 1
                 return f"json_scan_limit on line {line}"
             idx = pos + 1
@@ -175,7 +185,6 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
         except RecursionError:
             line = text.count("\n", 0, pos) + 1
             return f"json_scan_limit on line {line}"
-        scanned += 1
         if isinstance(parsed, (dict, list)):
             try:
                 _scan_metadata(

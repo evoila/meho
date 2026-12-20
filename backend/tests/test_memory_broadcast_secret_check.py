@@ -827,12 +827,46 @@ def test_embedded_json_scan_limit_fails_closed() -> None:
         )
     assert "canary12345678" not in str(exc_info.value)
 
-    overflow_plain = "{} " * 65
-    with pytest.raises(FreeTextSecretDetectedError):
-        check_free_text_fields(
-            surface_label="Broadcast announcement",
-            fields={"activity": overflow_plain},
-        )
+    # Ordinary prose with >64 empty JSON blocks, markdown checklists, bracketed logs,
+    # or Helm template braces must NOT be falsely refused.
+    check_free_text_fields(
+        surface_label="Broadcast announcement",
+        fields={"activity": "{} " * 65},
+    )
+    check_free_text_fields(
+        surface_label="Memory note",
+        fields={"body": "\n".join(f"- [ ] Step {i}" for i in range(65))},
+    )
+    check_free_text_fields(
+        surface_label="Memory note",
+        fields={"body": "\n".join(f"[2026-12-20] line {i}: healthy" for i in range(300))},
+    )
+    check_free_text_fields(
+        surface_label="Memory note",
+        fields={"body": "\n".join(f"val_{i}: {{{{ .Values.item_{i} }}}}" for i in range(150))},
+    )
+
+
+async def test_memory_target_scoped_write_allows_secret_like_target_name(
+    mem_bcast_db: None,
+) -> None:
+    """A target named 'vault-token' or 'db-secret' must not be falsely refused via source_id."""
+    import structlog.testing
+
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="service-account-vault-token")
+    svc = MemoryService()
+    with structlog.testing.capture_logs():
+        for target_name in ("vault-token", "db-secret", "k8s-api-key"):
+            entry = await svc.remember(
+                op,
+                scope=MemoryScope.TARGET,
+                target_name=target_name,
+                body=f"Health check note for {target_name}.",
+            )
+            assert entry.target_name == target_name
 
 
 def test_deeply_nested_json_brackets_fail_closed_without_recursion_error() -> None:
@@ -940,14 +974,18 @@ async def test_checks_persist_finding_strips_multiline_pem_key_body_completely(
     assert "[REDACTED:secret_detected]" in stored_split.body
 
 
+@pytest.mark.slow_runner_tolerant
 def test_repeated_unclosed_json_prefix_and_braces_fail_closed_fast() -> None:
-    """Pathological '{"a":' and bare '{' * 65536 inputs in body or metadata fail closed fast."""
+    """Pathological '{"a":' fails closed and bare '{' * 65536 scans in linear time."""
+    import time
+
     from meho_backplane.redaction.free_text_secret_check import (
         FreeTextSecretDetectedError,
         check_free_text_fields,
     )
+    from tests._time_limits import check_time_limit
 
-    for payload in ('{"a":' * 13_000, "{" * 65_536):
+    for payload in ('{"a":' * 13_000,):
         with pytest.raises(FreeTextSecretDetectedError) as exc_info:
             check_free_text_fields(surface_label="Memory entry", fields={"body": payload})
         assert exc_info.value.secret_kind == "json_scan_limit"
@@ -959,6 +997,11 @@ def test_repeated_unclosed_json_prefix_and_braces_fail_closed_fast() -> None:
                 metadata={"note": payload},
             )
         assert meta_exc.value.secret_kind == "json_scan_limit"
+
+    start = time.monotonic()
+    check_free_text_fields(surface_label="Memory entry", fields={"body": "{" * 65_536})
+    elapsed_ms = (time.monotonic() - start) * 1000.0
+    check_time_limit(elapsed_ms, 1000.0, "64 KiB repeated open braces scan")
 
     with pytest.raises(FreeTextSecretDetectedError) as oversize_meta:
         check_free_text_fields(
@@ -988,7 +1031,7 @@ async def test_rest_memory_rejects_body_above_64k_cap(mem_bcast_db: None) -> Non
                 "scope": "user",
                 "body": "clean",
                 "slug": "too-large-meta",
-                "metadata": {"note": "{" * 65_536},
+                "metadata": {"note": "x" * 65_537},
             },
         )
         assert meta_resp.status_code == 422

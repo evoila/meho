@@ -685,6 +685,10 @@ def test_show_returns_404_when_substrate_yields_no_rows(client: TestClient) -> N
         )
     assert resp.status_code == 404
     assert resp.status_code != 403
+    # The 404 must come from a lookup scoped to the caller's own tenant.
+    mock_query.assert_awaited_once()
+    assert mock_query.await_args.kwargs["tenant_id"] == _TENANT_A
+    assert mock_query.await_args.args[0].audit_id == cross_tenant_audit_id
 
 
 # ---------------------------------------------------------------------------

@@ -60,6 +60,7 @@ from meho_backplane.operations.attribute_rules import Credential
 __all__ = [
     "API_BASE",
     "API_PATH_PATTERN",
+    "PATH_PART_PATTERN",
     "PROXMOX_READ_OPS",
     "PROXMOX_WHEN_TO_USE_BY_GROUP",
     "READ_METHODS",
@@ -95,6 +96,10 @@ _PATH_CHARS = r"A-Za-z0-9._@:/-"
 #: protocol-relative) and any ``..`` traversal segment; the character class
 #: forbids newlines, so a multi-line injection cannot smuggle a second value.
 API_PATH_PATTERN = rf"\A(?!/)(?!.*\.\.)[{_PATH_CHARS}]+\Z"
+
+#: JSON-schema ``pattern`` for a value that fills one path part (a node name,
+#: a UPID): no ``/``, not ``.``, and no ``..``.
+PATH_PART_PATTERN = r"\A(?!\.\Z)(?!.*\.\.)[A-Za-z0-9._@:-]+\Z"
 
 #: Compiled handler-layer twin of :data:`API_PATH_PATTERN`.
 _API_PATH_RE: re.Pattern[str] = re.compile(API_PATH_PATTERN)
@@ -368,7 +373,8 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
             "when_to_use": _WHEN_TO_USE_IDENTITY,
             "output_shape": (
                 "{vendor, product, version, release, repoid, reachable, "
-                "nodes: [{node, status}, ...]}."
+                "nodes: [{node, status}, ...]}. nodes is null when the node "
+                "answer had the wrong shape (unknown, not 'no nodes')."
             ),
         },
         effect="read",
@@ -457,13 +463,13 @@ PROXMOX_READ_OPS: tuple[ProxmoxOp, ...] = (
                 "node": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": API_PATH_PATTERN,
+                    "pattern": PATH_PART_PATTERN,
                     "description": "The PVE node name the task ran on.",
                 },
                 "upid": {
                     "type": "string",
                     "minLength": 1,
-                    "pattern": API_PATH_PATTERN,
+                    "pattern": PATH_PART_PATTERN,
                     "description": "The task UPID (colon-delimited) from a write op's result.",
                 },
                 "wait": {

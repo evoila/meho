@@ -82,6 +82,10 @@ from meho_backplane.memory.rbac import (
 )
 from meho_backplane.memory.schemas import MemoryScope
 from meho_backplane.memory.service import MemoryService
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 
 __all__: list[str] = []
 
@@ -162,6 +166,25 @@ async def _meho_memory_promote_handler(
         raise McpPermissionDeniedError(f"{_TOOL_NAME}: insufficient_promotion_authority") from None
     except NotImplementedError as exc:
         raise McpInvalidParamsError(f"{_TOOL_NAME}: not_implemented: {exc}") from exc
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id=_TOOL_NAME,
+            policy_rule="secret_check:memory",
+            surface="mcp",
+            error=exc,
+            identifier=source_slug,
+            method="MCP",
+        )
+        raise McpInvalidParamsError(
+            f"{_TOOL_NAME}: {exc}",
+            data={
+                "reason": "secret_detected",
+                "field": exc.field,
+                "secret_kind": exc.secret_kind,
+            },
+        ) from exc
     except ValueError as exc:
         # ``promote_target_conflict`` and ``target_name required``
         # both surface here from the service; INVALID_PARAMS covers

@@ -28,9 +28,13 @@ session boundary.
 Four callers — the REST router under `/api/v1/memory`, the MCP
 `add_to_memory` / `search_memory` meta-tools, the top-level CLI verbs
 `meho remember` / `recall` / `forget` / `list` / `promote` (they call
-REST), and the operator console (`POST /ui/memory/create`) — all use
-the same tenant-scoped
-`MemoryService` that owns the RBAC matrix and the substrate I/O.
+REST), and the operator console (`POST /ui/memory/create`, edit, bulk extend) — all use
+the same tenant-scoped `MemoryService` that owns the RBAC matrix and the substrate I/O.
+Every memory write (`remember`, `promote`, and `memory/revisions.py::write_entry`)
+runs the shared free-text secret-shape check (`redaction/free_text_secret_check.py`)
+before indexing or writing to the database; matching secrets are refused without
+storing or echoing the secret and commit one synchronous `policy_decision` audit row
+(`policy_rule="secret_check:memory"`, `status_code=422`, `reason="secret_detected"`).
 
 ## Key types
 

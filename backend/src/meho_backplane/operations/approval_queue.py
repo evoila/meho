@@ -99,6 +99,7 @@ from meho_backplane.auth.approval_sign_in import ApprovalAuth, approval_method
 from meho_backplane.auth.caller_kind import caller_kind
 from meho_backplane.auth.caller_record import (
     CALLER_KIND_KEY,
+    STARTER_KIND_KEY,
     apply_caller_block,
     caller_columns,
     caller_record_on,
@@ -232,6 +233,8 @@ from meho_backplane.operations.approval_handoff import (
 from meho_backplane.operations.approval_object_check import object_changed_since_request
 from meho_backplane.operations.approval_outcome import with_approval_guidance
 from meho_backplane.operations.approval_parent_check import (
+    earlier_step_sent,
+    is_step,
     parent_can_run,
     parent_check_value,
     row_parent,
@@ -1768,6 +1771,10 @@ class ResumeRequester(NamedTuple):
     #: (``proposed_effect["caller_kind"]``). ``None`` when the
     #: request has none.
     caller_kind: str | None = None
+    #: The kind of session of the person who started the hosted agent run
+    #: that asked (``proposed_effect["starter_caller_kind"]``). ``None`` when
+    #: the request has none.
+    starter_kind: str | None = None
 
 
 #: Where the card keeps the requester record (#3898, #6314).
@@ -2271,6 +2278,24 @@ async def rights_change_note(request: ApprovalRequest) -> str | None:
     except Exception:
         _log().warning("rights_change_note_failed", request_id=str(request.id), exc_info=True)
         return None
+
+
+def with_policy_wait_reason(note: str | None) -> str | None:
+    """*note*, with the reason of the unreadable stored policy when that rule made the call wait.
+
+    The note of :func:`rights_change_note` says who must approve a change of
+    rights, for example in a protected realm. The same call may also wait
+    because the stored policy cannot be read; then the caller reads that
+    reason too, in the text the stored request keeps (the kept rule's text).
+    *note* unchanged when there is no note or the call waits by another rule.
+    """
+    from meho_backplane.operations._audit import policy_rule_var
+    from meho_backplane.policy.model import POLICY_NOT_READABLE_WAITS
+
+    rule = policy_rule_var.get()
+    if not note or rule is None or f"{rule.source}:{rule.rule_id}" != POLICY_NOT_READABLE_WAITS:
+        return note
+    return f"{note} The call also waits because {rule.text}."
 
 
 def _approval_lock_key(scope: str, key: str) -> int:
@@ -3481,12 +3506,11 @@ async def resume_dispatch_after_approval(
 def _log_parent_mismatch(
     request: ApprovalRequest, resume_parent: dict[str, Any] | None, *, from_store: bool
 ) -> None:
-    """Log, without values, that a step's parent is not the one stored with it."""
+    """Log, without any stored parent value, that a step's parent is not the one stored with it."""
     _log().warning(
         "approval_parent_does_not_match",
         approval_request_id=str(request.id),
         op_id=request.op_id,
-        parent_op_id=resume_parent.get("op_id") if resume_parent is not None else None,
         has_parent=resume_parent is not None,
         has_parent_check_value=bool(request.resume_parent_params_hash),
         parent_from_store=from_store,
@@ -3508,16 +3532,17 @@ async def refuse_resume_if_parent_changed(
     one-resumer claim, when the parent the run re-enters is known.
     *resume_parent* is the parent the run re-enters: the one on the row, or
     the one read from the one-time store (*from_store*). ``None`` for a
-    request that is not a step (no *resume_parent* and no stored
-    ``resume_parent_params_hash``) and for a step whose whole parent
-    matches the check value stored with the request
+    request that is not a step (no *resume_parent*, and the row names no
+    parent and keeps no ``resume_parent_params_hash``) and for a step whose
+    whole parent matches the check value stored with the request
     (:func:`~meho_backplane.operations.approval_parent_check.parent_can_run`).
+    A store copy with no parent, for a row that names one, does not run.
     Else the step does not run: the answer
     is the one for stored params that cannot run
     (``approval_resume_params_unavailable``), one audit row records the
     refusal, and the refusal is stored as the run result.
     """
-    if resume_parent is None and not request.resume_parent_params_hash:
+    if resume_parent is None and not is_step(request):
         return None
     if parent_can_run(
         request.resume_parent_params_hash,
@@ -3538,7 +3563,9 @@ async def _store_params_unavailable(
     One audit row records the refusal (it holds no input), and the refusal
     is stored as the run result.
     """
-    refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
+    refusal = result_resume_params_unavailable(
+        request.op_id, approval_request_id=request.id, step=is_step(request)
+    )
     error_code = str((refusal.extras or {}).get("error_code"))
     audit_id = await _audit_resume_refusal(
         operator, request, extra_payload={"result_status": error_code}
@@ -3825,7 +3852,7 @@ async def refusal_if_claim_lost_to_a_block(
         return None
     refusal = blocked_refusal(
         request.op_id,
-        earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+        earlier_sent=earlier_step_sent(request),
     )
     return await _refuse_resume(
         operator, request, refusal, audit_payload={"asker_sub": request.principal_sub}
@@ -3871,7 +3898,7 @@ async def refuse_resume_if_asker_blocked(
         request.principal_sub,
         request.tenant_id,
         # The multi-step operation sent a step before it waited.
-        earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+        earlier_sent=earlier_step_sent(request),
         agent_name=asker_agent_name(request),
         fresh=fresh,
     )
@@ -4017,7 +4044,7 @@ async def _end_for_block(operator: Operator, request: ApprovalRequest) -> None:
 
     refusal = blocked_refusal(
         request.op_id,
-        earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+        earlier_sent=earlier_step_sent(request),
     )
     await _record_refusal(
         # The row goes into the request's tenant; the admin who blocked is the one who acted.
@@ -4271,7 +4298,7 @@ async def refuse_resume_if_preview_changed(
     except PrincipalBlockUnavailableError:
         refusal = unavailable_refusal(
             request.op_id,
-            earlier_sent=(request.resume_parent or {}).get("request_sent") is True,
+            earlier_sent=earlier_step_sent(request),
         )
         return await _store_preview_refusal(operator, request, refusal)
     if preview_changed:
@@ -4528,7 +4555,9 @@ async def _refuse_resume_params_unavailable(
         connector_id=request.connector_id,
         operator_sub=operator.sub,
     )
-    refusal = result_resume_params_unavailable(request.op_id, approval_request_id=request.id)
+    refusal = result_resume_params_unavailable(
+        request.op_id, approval_request_id=request.id, step=is_step(request)
+    )
     return await _refuse_resume(operator, request, refusal, audit_payload={})
 
 
@@ -4555,6 +4584,7 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
     client = effect.get(CLIENT_PAYLOAD_KEY)
     subject = effect.get(REQUESTER_RECORD_KEY)
     kind = effect.get(CALLER_KIND_KEY)
+    starter = effect.get(STARTER_KIND_KEY)
     if not isinstance(subject, dict):
         subject = effect.get(AGENT_REQUESTER_RECORD_KEY)
     if not isinstance(subject, dict) or subject.get("sub") != request.principal_sub:
@@ -4568,6 +4598,7 @@ def requester_of(request: ApprovalRequest) -> ResumeRequester:
         subject if isinstance(subject, dict) else None,
         request.people_behind,
         kind if isinstance(kind, str) else None,
+        starter if isinstance(starter, str) else None,
     )
 
 
@@ -4606,16 +4637,36 @@ def _with_caller_kind(
     after the approval, the steps and child calls are judged as the
     requester with this kind
     (:func:`~meho_backplane.operations.secondary_target_policy.run_step_caller`).
+    A hosted agent run that a person started is a ``service_agent``; the
+    person's own kind of session (the web console or a token) is kept apart
+    under :data:`STARTER_KIND_KEY`, so that run is judged by both rules again.
     """
+    # Only MEHO's own record counts: a card handed in keeps neither key.
+    own_keys = (CALLER_KIND_KEY, STARTER_KIND_KEY)
+    proposed_effect = {k: v for k, v in proposed_effect.items() if k not in own_keys}
     if not caller_record_on():
         return proposed_effect
     if requester is not None:
-        kind = requester.caller_kind
+        kind, starter = requester.caller_kind, requester.starter_kind
     else:
-        kind = caller_kind(operator, resolve_actor_sub())
+        kind, starter = caller_kind(operator, resolve_actor_sub()), _starter_kind(operator)
     if kind is None:
         return proposed_effect
-    return {**proposed_effect, CALLER_KIND_KEY: kind}
+    if starter is None:
+        return {**proposed_effect, CALLER_KIND_KEY: kind}
+    return {**proposed_effect, CALLER_KIND_KEY: kind, STARTER_KIND_KEY: starter}
+
+
+def _starter_kind(operator: Operator) -> str | None:
+    """The kind of session of the person who started this hosted agent run, else ``None``.
+
+    ``None`` outside a hosted run, for a run that no person started, and when
+    the person's login has neither a web console session nor a checked token.
+    """
+    if resolve_actor_sub() is None or operator.principal_kind is not PrincipalKind.USER:
+        return None
+    kind = caller_kind(operator, None)
+    return kind if kind in ("person", "personal_agent") else None
 
 
 def _with_requester_record(
@@ -5092,7 +5143,8 @@ async def rehydrate_run_target(
     (:func:`~meho_backplane.operations.approval_resume_checks.recorded_target`):
     a request whose record of its own target, or for a step of its parent's
     ``target``, is of neither allowed shape is refused with
-    ``target_not_recorded``: the requester sends a new request. The
+    ``target_not_recorded``: the requester sends a new request. A stored
+    parent that is not a map counts as such a record. The
     request's own target is loaded and checked against its own record
     (:func:`rehydrate_resume_target`). A step's parent is loaded by its own
     recorded id, gets its own recorded host only when its call named one,
@@ -5101,9 +5153,12 @@ async def rehydrate_run_target(
     """
     parent = request.resume_parent
     own_record = recorded_request_target(request)
-    record = (
-        recorded_parent_target(parent.get("target", _NO_RECORD)) if parent is not None else None
-    )
+    if parent is None:
+        record = None
+    elif isinstance(parent, dict):
+        record = recorded_parent_target(parent.get("target", _NO_RECORD))
+    else:
+        record = BROKEN
     if own_record is BROKEN or record is BROKEN:
         return None, result_target_not_recorded(request.op_id, approval_request_id=request.id)
     own, denied = await rehydrate_resume_target(operator, request, own_record)

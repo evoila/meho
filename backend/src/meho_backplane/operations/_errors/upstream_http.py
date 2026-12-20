@@ -9,6 +9,7 @@ Part of :mod:`meho_backplane.operations._errors`.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
@@ -36,7 +37,110 @@ _HTTP_403_ECHOED_HEADERS: tuple[str, ...] = (
 )
 
 
-def _http_upstream_message(response: httpx.Response) -> str | None:
+def _replace_literal(text: str, literal: str | None) -> str:
+    """Replace *literal* and escaped variants with ``"the target's secret"``."""
+    if not literal or not text:
+        return text
+    import html
+    import json
+    from urllib.parse import quote as url_quote
+    from urllib.parse import unquote as url_unquote
+
+    json_inner = json.dumps(literal)[1:-1]
+    repr_full = repr(literal)
+    repr_inner = repr_full[1:-1]
+    html_quoted = html.escape(literal, quote=True)
+    html_unquoted = html.escape(literal, quote=False)
+    xml_apos = html_unquoted.replace("'", "&apos;").replace('"', "&quot;")
+    variants = sorted(
+        {
+            literal,
+            repr_full,
+            repr_inner,
+            json_inner,
+            json_inner.replace("/", r"\/"),
+            literal.replace("/", r"\/"),
+            literal.replace("/", r"\u002f"),
+            literal.replace("/", r"\u002F"),
+            html_quoted,
+            html_unquoted,
+            xml_apos,
+            url_quote(literal, safe=""),
+            url_quote(literal, safe="/"),
+        },
+        key=len,
+        reverse=True,
+    )
+
+    # Match any per-slash mix of `/`, `\/` (or `\\/`), and `\u002f`/`\u002F`
+    # so partial escaping (e.g. `tenants\/t1/canary-99`) is never left behind.
+    slash_pattern = (
+        re.compile(r"(?:\\+/|\\u002[fF]|/)".join(re.escape(part) for part in literal.split("/")))
+        if "/" in literal
+        else None
+    )
+
+    def _strip_variants(value: str) -> str:
+        for variant in variants:
+            if variant:
+                value = value.replace(variant, "the target's secret")
+        if slash_pattern is not None:
+            value = slash_pattern.sub("the target's secret", value)
+        return value
+
+    def _contains_literal(candidate: str) -> bool:
+        return literal in candidate or (
+            slash_pattern is not None and slash_pattern.search(candidate) is not None
+        )
+
+    def _decode_once(value: str) -> str:
+        if r"\u" in value:
+            value = re.sub(
+                r"\\u([0-9a-fA-F]{4})",
+                lambda m: chr(int(m.group(1), 16)),
+                value,
+            )
+        if "&" in value:
+            value = html.unescape(value)
+        if "%" in value:
+            value = url_unquote(value)
+        return value
+
+    out = _strip_variants(text)
+    # Normalize combined JSON \uXXXX, HTML/XML entity, and URL-encoding layers
+    # iteratively until fixed point (e.g. double HTML-escaped &amp;amp; or
+    # URL-encoded HTML entities %26amp%3B). Fail closed if normalization does
+    # not converge within the bounded pass limit.
+    decoded = out
+    for _ in range(5):
+        step = _decode_once(decoded)
+        if step == decoded:
+            break
+        decoded = step
+        if _contains_literal(decoded):
+            out = _strip_variants(decoded)
+            decoded = out
+    else:
+        if _decode_once(decoded) != decoded:
+            return "the target's secret"
+    return out
+
+
+def _replace_in_json(obj: Any, literal: str) -> Any:
+    if isinstance(obj, str):
+        return _replace_literal(obj, literal)
+    if isinstance(obj, dict):
+        return {
+            _replace_literal(str(k), literal): _replace_in_json(v, literal) for k, v in obj.items()
+        }
+    if isinstance(obj, list):
+        return [_replace_in_json(item, literal) for item in obj]
+    return obj
+
+
+def _http_upstream_message(
+    response: httpx.Response, *, redact_literal: str | None = None
+) -> str | None:
     """Best-effort extraction of the upstream's human error message.
 
     GitHub (and most REST APIs that bother) returns a JSON body with a
@@ -73,14 +177,23 @@ def _http_upstream_message(response: httpx.Response) -> str | None:
     if isinstance(body, dict):
         message = body.get("message")
         if isinstance(message, str) and message.strip():
-            return _sanitize_free_text(message, cap=_UPSTREAM_MESSAGE_CAP)
+            return _sanitize_free_text(
+                _replace_literal(message, redact_literal), cap=_UPSTREAM_MESSAGE_CAP
+            )
+    if body is not None and redact_literal:
+        import json
+
+        cleaned_body = _replace_in_json(body, redact_literal)
+        return _sanitize_free_text(
+            json.dumps(cleaned_body, ensure_ascii=False), cap=_UPSTREAM_MESSAGE_CAP
+        )
     try:
         text = (response.text or "").strip()
     except httpx.StreamError:
         return None
     if not text:
         return None
-    return _sanitize_free_text(text, cap=_UPSTREAM_MESSAGE_CAP)
+    return _sanitize_free_text(_replace_literal(text, redact_literal), cap=_UPSTREAM_MESSAGE_CAP)
 
 
 def _vi_json_fault(response: httpx.Response) -> tuple[str, str | None] | None:
@@ -118,7 +231,9 @@ def _soap_fault(text: str) -> tuple[str | None, str | None] | None:
     return fault.fault_type, fault.faultstring
 
 
-def _http_upstream_fault(response: httpx.Response) -> dict[str, str | None] | None:
+def _http_upstream_fault(
+    response: httpx.Response, *, redact_literal: str | None = None
+) -> dict[str, str | None] | None:
     """Structured ``{type, faultstring}`` of an upstream vim fault body (#3567).
 
     Two body shapes are recognised: a VI/JSON fault from vCenter
@@ -140,35 +255,54 @@ def _http_upstream_fault(response: httpx.Response) -> dict[str, str | None] | No
     parsed = _soap_fault(text) if text.startswith("<") else _vi_json_fault(response)
     if parsed is None:
         return None
-    return _upstream_fault_fields(*parsed)
+    return _upstream_fault_fields(*parsed, redact_literal=redact_literal)
 
 
 def _upstream_fault_fields(
-    fault_type: str | None, faultstring: str | None
+    fault_type: str | None,
+    faultstring: str | None,
+    *,
+    redact_literal: str | None = None,
 ) -> dict[str, str | None]:
     """Redact, then cap, the two ``upstream_fault`` fields (type at 256, text at 2 KB)."""
     return {
-        "type": _sanitize_free_text(fault_type) if fault_type is not None else None,
+        "type": (
+            _sanitize_free_text(_replace_literal(fault_type, redact_literal))
+            if fault_type is not None
+            else None
+        ),
         "faultstring": (
-            _sanitize_free_text(faultstring, cap=_UPSTREAM_MESSAGE_CAP)
+            _sanitize_free_text(
+                _replace_literal(faultstring, redact_literal), cap=_UPSTREAM_MESSAGE_CAP
+            )
             if faultstring is not None
             else None
         ),
     }
 
 
-def _add_upstream_fault(extras: dict[str, Any], response: httpx.Response) -> None:
+def _add_upstream_fault(
+    extras: dict[str, Any],
+    response: httpx.Response,
+    *,
+    redact_literal: str | None = None,
+) -> None:
     """Set ``extras["upstream_fault"]`` when the upstream body is a vim fault.
 
     The key is added only when a fault was found, so envelopes from other
     upstreams keep their exact shape.
     """
-    fault = _http_upstream_fault(response)
+    fault = _http_upstream_fault(response, redact_literal=redact_literal)
     if fault is not None:
         extras["upstream_fault"] = fault
 
 
-def _add_attached_upstream_fault(extras: dict[str, Any], exc: BaseException) -> None:
+def _add_attached_upstream_fault(
+    extras: dict[str, Any],
+    exc: BaseException,
+    *,
+    redact_literal: str | None = None,
+) -> None:
     """Set ``extras["upstream_fault"]`` from a SOAP fault stored on *exc* (#3567).
 
     On the ESXi SOAP path the connector parses the fault itself and raises a
@@ -183,7 +317,9 @@ def _add_attached_upstream_fault(extras: dict[str, Any], exc: BaseException) -> 
     fault = soap_fault_of(exc)
     if fault is None or (fault.fault_type is None and fault.faultstring is None):
         return
-    extras["upstream_fault"] = _upstream_fault_fields(fault.fault_type, fault.faultstring)
+    extras["upstream_fault"] = _upstream_fault_fields(
+        fault.fault_type, fault.faultstring, redact_literal=redact_literal
+    )
 
 
 def _http_validation_errors(response: httpx.Response) -> list[Any]:

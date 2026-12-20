@@ -271,32 +271,39 @@ def test_basic_malformed_credentials_rejected() -> None:
 
 
 @pytest.mark.parametrize(
-    ("strategy", "secret", "headers", "extras"),
+    ("strategy", "secret", "headers", "extras", "compares"),
     [
         (
             EventSourceAuthStrategy.HMAC_SHA256,
             _SECRET,
             _hmac_headers(),
             {},
+            1,
         ),
         (
             EventSourceAuthStrategy.STATIC_HEADER,
             SecretStr("harbor-token"),
             {"Authorization": "harbor-token"},
             {},
+            1,
         ),
         (
             EventSourceAuthStrategy.BASIC,
             SecretStr("am-password"),
             _basic_header("am", "am-password"),
             {"basic_username": "am"},
+            2,
         ),
     ],
 )
 def test_every_strategy_uses_compare_digest(
-    monkeypatch: pytest.MonkeyPatch, strategy, secret, headers, extras
+    monkeypatch: pytest.MonkeyPatch, strategy, secret, headers, extras, compares
 ) -> None:
-    """Every secret comparison routes through ``hmac.compare_digest``."""
+    """Every secret comparison routes through ``hmac.compare_digest``.
+
+    The count is exact: Basic login compares the user name and the password,
+    so a password check with ``==`` leaves one call and fails the test.
+    """
     calls: list[int] = []
     real = hmac.compare_digest
 
@@ -313,4 +320,4 @@ def test_every_strategy_uses_compare_digest(
         config=resolve_ingest_config(extras),
         now=_NOW,
     )
-    assert calls, "secret comparison must go through hmac.compare_digest"
+    assert len(calls) == compares, "each secret comparison must go through hmac.compare_digest"

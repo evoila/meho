@@ -36,7 +36,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any, Final, cast
 
-from meho_backplane.auth.caller_record import CALLER_KIND_KEY
+from meho_backplane.auth.caller_record import CALLER_KIND_KEY, STARTER_KIND_KEY
 from meho_backplane.auth.client_identity import CLIENT_PAYLOAD_KEY
 from meho_backplane.broadcast.events import HIDDEN_PARAM_MARKER
 from meho_backplane.op_classes import hidden_stored_param
@@ -82,6 +82,7 @@ _OWN_KEYS: Final = frozenset(
         CALLER_KIND_KEY,
         CLIENT_PAYLOAD_KEY,
         REQUESTER_RECORD_KEY,
+        STARTER_KIND_KEY,
     }
 )
 

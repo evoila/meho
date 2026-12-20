@@ -75,17 +75,13 @@ The handle itself is minted **unconditionally** on every reduce — a
 skipped spill never suppresses the handle, it only flips the drill-in
 branch to `available=false`.
 
-### Answer-ready replies (`JSONFLUX_ANSWER_READY`, off by default)
+### Answer-ready replies
 
-A setting that is off by default changes the reduced reply so a model can
-answer most questions without a second call. It stays off until model
-tests show that a small open model does better and Claude does not do
-worse. Turning it on by default is a separate change.
+A reduced list reply is shaped so a model can answer most questions
+without a second call (`operations/answer_ready.py`, called from
+`JsonFluxReducer.reduce`):
 
-With `JSONFLUX_ANSWER_READY=true`, a reduced list reply changes like this
-(`operations/answer_ready.py`, called from `JsonFluxReducer.reduce`):
-
-- Today's summary keys stay.
+- The other summary keys stay.
 - `counts`: for each short column with 10 or fewer different values and at
   least one repeated value, how many rows have each value, for example
   `{"power_state": {"POWERED_ON": 46, "POWERED_OFF": 23}}`. A missing value
@@ -96,7 +92,7 @@ With `JSONFLUX_ANSWER_READY=true`, a reduced list reply changes like this
   rows or none, so a cut table never looks like the whole list. With
   `items`, the sample rows are dropped (`handle.sample_rows` is null and
   `sample_rows_returned` is 0), because the table already has those rows.
-  Without `items`, the sample stays as today.
+  Without `items`, the sample stays.
 - The two long texts on the handle are replaced by one line in
   `fetch_more.drill_in.rationale`, for example "Showing all 69 rows this
   call returned in items (name). The counts cover all 69 rows. For other
@@ -107,7 +103,7 @@ With `JSONFLUX_ANSWER_READY=true`, a reduced list reply changes like this
   the whole source (#3676). The note on parts kept out of the summary
   (`parts_note`) stays in the summary only, not in this line.
   `native_pagination.rationale` is null when the operation has no paging
-  hint; a paging hint still ships as today.
+  hint; a paging hint still ships.
 
 How the columns are picked. A short column holds only text of 64
 characters or less, numbers, bools and nulls. The first column is the
@@ -120,7 +116,7 @@ counted columns with more than one value.
 store kept only the first rows. A summary key with the same name (a part
 called `counts`) is never replaced; that block is left out. Credential-class
 operations, reduces without an `op_id`, and results over the admission
-work limit keep today's reply.
+work limit keep the sample and the two long texts.
 
 When the whole reply is over the response limit and the rows can still be
 read through the handle, `query_topology` drops `items` and `counts` first
@@ -282,24 +278,18 @@ plus a `coverage_note` — so a `COUNT` over a capped spill is labelled as
 covering the stored subset, **never** presented as a whole-inventory
 total.
 
-### Small form of `result_query` (`RESULT_QUERY_SMALL_FORM`, off by default)
+### Small form of `result_query`
 
 Small models call `result_query`, and MEHO accepts the calls, but they
 often ask the wrong thing: a field that is not on the handle, or a value
 that is not in the data. The small form helps them fix the call (#4174).
-It stays off until a benchmark run shows that a small open model does
-better and Claude does not do worse. Turning it on by default is a
-separate change.
-
-With `RESULT_QUERY_SMALL_FORM=true`, the MCP tool changes like this
-(`mcp/tools/_result_query_small_form.py`):
+The MCP tool has it (`mcp/tools/_result_query_small_form.py`):
 
 - **An error names the wrong place** as a path. Examples:
   `query.filter[0].field: unknown field 'state': ...`, `query.path: ...`.
   The compiler keeps the place on `QueryContractError.loc`, beside the
   text, so the REST text does not change. The `tools/call` input check
-  names the path for every tool, with the switch on or off
-  (`input_refusal.py`, see `error-message-shape.md`).
+  names the path for every tool (`input_refusal.py`, see `error-message-shape.md`).
 - **A filter that matches no row** adds `no_match` to the answer:
   `values` has up to 10 values each filter field has in the stored rows,
   in stored order (longer texts cut to 64 characters), and `note` says
@@ -314,12 +304,13 @@ With `RESULT_QUERY_SMALL_FORM=true`, the MCP tool changes like this
   parameter, `%` and `_` are plain characters, and case does not matter.
   It works only on text columns and needs a non-empty text value.
 
-There is no new parameter. `tools/list` shows `contains` in the operator
-list and `no_match` in the output schema only while the switch is on. The
-REST route keeps `ResultQuerySpec`, so its body, its OpenAPI schema and its
-answers do not change. Tests: `tests/test_result_query_small_form_core.py`,
-`tests/test_mcp_result_query_small_form.py` (also the tool text budget with
-the switch on).
+There is no new parameter. Both the registered tool (and so
+`backend/contracts/mcp-tools-list.json` and hosted agents) and
+`tools/list` carry `contains` in the operator list and `no_match` in the
+output schema. The REST route keeps `ResultQuerySpec`, so its body, its
+OpenAPI schema and its answers do not change. Tests:
+`tests/test_result_query_small_form_core.py`,
+`tests/test_mcp_result_query_small_form.py` (also the tool text budget).
 
 ### Source coverage and storage coverage (#3676)
 

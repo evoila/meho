@@ -38,6 +38,7 @@ from meho_backplane.connectors._shared.log_host import (
 from meho_backplane.connectors._shared.login_mark import is_login
 from meho_backplane.connectors.base import (
     ConnectorOwnMessage,
+    ConnectorPathNotAllowedError,
     ConnectorResourceNotFoundError,
     ConnectorUpstreamError,
 )
@@ -344,30 +345,44 @@ def result_vault_credentials_read_error(
     op_id: str,
     exc: SecretRefReadError,
     duration_ms: float,
+    *,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """A secret named in the op params could not be read (#3864).
 
     Example: an approved ``keycloak.user.create`` whose ``password_secret_ref``
     MEHO may not read. The op did not run. The extras carry only the ref cut
     to its prefix and the class of the store error, so the caller and the
-    audit row learn where the read failed without the full path.
+    audit row learn where the read failed without the full path. When
+    *hide_secret_ref* is true (agent callers), ``secret_ref_prefix`` and the
+    store path prefix in the message are omitted.
     """
     log_store_error(exc, op_id=op_id)
-    return OperationResult(
-        status="error",
-        op_id=op_id,
-        error=(
+    extras: dict[str, Any] = {
+        "error_code": "vault_credentials_read_error",
+        "param": exc.param,
+        "cause_class": exc.cause_class,
+    }
+    if hide_secret_ref:
+        error_text = (
+            f"vault_credentials_read_error: MEHO could not read the target's secret "
+            f"for {exc.param} ({exc.cause_class}). The operation did not run. "
+            f"Ask an operator to check that MEHO may read this secret, or point "
+            f"{exc.param} at a path it can read, then request the operation again."
+        )
+    else:
+        extras["secret_ref_prefix"] = exc.ref_prefix
+        error_text = (
             f"vault_credentials_read_error: {exc}. The operation did not run. "
             f"Check that MEHO may read this secret, or point {exc.param} at a "
             "path it can read, then request the operation again."
-        ),
+        )
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=error_text,
         duration_ms=duration_ms,
-        extras={
-            "error_code": "vault_credentials_read_error",
-            "param": exc.param,
-            "secret_ref_prefix": exc.ref_prefix,
-            "cause_class": exc.cause_class,
-        },
+        extras=extras,
     )
 
 
@@ -387,6 +402,33 @@ def result_connector_not_found(
         error=f"not_found: {_sanitize_free_text(str(exc))}",
         duration_ms=duration_ms,
         extras=extras,
+    )
+
+
+def result_connector_path_not_allowed(
+    op_id: str,
+    exc: ConnectorPathNotAllowedError,
+    duration_ms: float,
+) -> OperationResult:
+    """Return the refusal of a path outside the folders the operation may use.
+
+    Nothing reached the target. ``extras`` names the error code, MEHO's own
+    message and the folders the operation may use, so the caller can pick
+    a path in them.
+    """
+    msg = _sanitize_free_text(str(exc))
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"path_not_allowed: {msg}",
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "path_not_allowed",
+            "exception_class": type(exc).__name__,
+            "exception_message": msg,
+            "allowed_folders": list(exc.allowed_folders),
+            MESSAGE_SOURCE_KEY: MESSAGE_SOURCE_MEHO,
+        },
     )
 
 

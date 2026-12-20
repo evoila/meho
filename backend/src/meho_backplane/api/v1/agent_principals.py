@@ -55,6 +55,7 @@ from pydantic import BaseModel, ConfigDict
 
 from meho_backplane.agents.grant_sets import audit_fields, writes_rows
 from meho_backplane.auth.agent_principals import (
+    AGENT_SECRET_STORE_NOT_SET,
     NAME_MAX_LENGTH,
     AgentPrincipalCreate,
     AgentPrincipalExistsError,
@@ -78,6 +79,7 @@ from meho_backplane.operations.grant_touch import refuse_grant_change_without_to
 from meho_backplane.scheduler.vault_credentials import (
     SCHEDULER_VAULT_TOKEN_INVALID_DETAIL,
     SchedulerVaultBrokerError,
+    SchedulerVaultNotConfiguredError,
 )
 
 __all__ = ["router"]
@@ -214,7 +216,9 @@ async def register_agent_principal(
     """Register a new agent principal (creates Keycloak client + DB row).
 
     ``tenant_admin`` only. Returns 409 on duplicate ``(tenant, name)``.
-    Returns 503 when Keycloak admin is not configured. Returns 422 when
+    Returns 503 when Keycloak admin is not configured, and 503
+    ``agent_secret_store_not_set`` when MEHO has no scheduler Vault token
+    to store the new login's secret; nothing is made then. Returns 422 when
     the starting grant pick is missing (``starting_grants_required``) or
     names a target that does not resolve; nothing is created then. With
     ``APPROVAL_PRESENCE_TOUCH=required`` a pick that adds grants gets 401
@@ -243,12 +247,15 @@ async def register_agent_principal(
         ) from exc
     except KeycloakAdminError as exc:
         raise _handle_admin_error(exc) from exc
+    except SchedulerVaultNotConfiguredError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=AGENT_SECRET_STORE_NOT_SET,
+        ) from exc
     except SchedulerVaultBrokerError as exc:
         # ``VAULT_SCHEDULER_TOKEN`` is set but the Vault write failed
         # (unreachable / denied). 502 upstream failure; the just-created
-        # Keycloak client is already rolled back. (An *unset* token is not
-        # an error — the service skips the write and the agent uses the
-        # env-var fallback.) The broker's ``lookup-self`` probe (#2652)
+        # Keycloak client is already rolled back. The broker's ``lookup-self`` probe (#2652)
         # says whether the token is dead — that case gets the
         # gold-standard three-clause detail naming the re-mint, because
         # its remediation *is* knowable; everything else keeps the bare

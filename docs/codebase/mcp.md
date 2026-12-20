@@ -739,6 +739,17 @@ dispatcher:
   While it runs: `status="pending"` or `"running"`, with
   `extras.started_at` and `duration_ms` counted from the start. When it is
   done: the stored `OperationResult` of the call, with `extras.run_id` added.
+  When the background call waited for approval (`status="awaiting_approval"`),
+  checking `run_id` reads the caller's own approval request on the same
+  ownership, tenant, profile, connector-list, `reveal_secret`, and audit-row
+  path as `approval_request_id` (#7673): while it still waits, `status` is
+  `awaiting_approval` and `extras.run_status` is `awaiting_approval` (never
+  `succeeded`); after a person approves and MEHO runs it, checking `run_id`
+  returns the approved run's redacted result or `result_query` handle with
+  `extras.result_state` and `extras.run_status` (`succeeded`, `failed`, or
+  `uncertain`); if the request was rejected, expired, or withdrawn, checking
+  `run_id` returns `status="denied"` with `extras.run_status="denied"` and
+  the plain-word reason.
   The answer is checked against the wire limit again after the run details
   are added, like a normal call: a result that no longer fits keeps
   `status="ok"` and its `audit_id` and gets `delivery="partial"` or
@@ -857,15 +868,9 @@ Code: `connectors_for_target` in `mcp/tools/connector_admin.py`. Tests:
 
 ### The `product` filter and other product names (#6560)
 
-`meho_connector_list` takes an optional `product`. How it filters
-depends on the switch `CONNECTOR_LIST_PRODUCT_ALIASES` (an env setting,
-off by default).
+`meho_connector_list` takes an optional `product`.
 
-- **Switch off (default).** The filter keeps only the rows whose
-  `product` is exactly the given text. Case counts. A filter that matches
-  nothing returns an empty `connectors` list and nothing else. This is
-  the answer MEHO always gave.
-- **Switch on.** The filter ignores case, and it also matches other
+- **Other names.** The filter ignores case, and it also matches other
   names of a product. A connector class declares these names in
   `product_aliases` (for example `("vcenter", "vsphere")` on a VMware
   connector). The names of every class registered for a product count
@@ -877,8 +882,7 @@ off by default).
   alias that is the real product name of another connector is skipped
   too, with the same kind of warning, so it never adds rows to that
   product.
-- **The answer says what matched.** With the switch on, a call with a
-  `product` has a `product_filter` block next to `connectors`:
+- **The answer says what matched.** A call with a `product` has a `product_filter` block next to `connectors`:
   - `query`: the text that was passed;
   - `matches`: one `{product, matched_name}` per product that matched,
     for example `{"product": "vmware", "matched_name": "vcenter"}`;
@@ -903,9 +907,8 @@ off by default).
   `{connector_id: product}` of every listed row under
   `_listed_products` for this; `reduce_connector_list` drops it, so no
   answer shows it.
-- **Why a switch.** Small models filtered by "vcenter" and gave up when
-  the list came back empty. The switch goes on by default only after a
-  benchmark run with it off and on, on the same build and models.
+- **Why.** Small models filtered by "vcenter" and gave up when the list
+  came back empty.
 
 Code: `mcp/tools/_connector_product_filter.py`. Tests:
 `tests/test_connector_list_product_aliases.py`.

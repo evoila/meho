@@ -195,8 +195,9 @@ def _operation_result_audit(name: str, result: dict[str, Any]) -> tuple[int, dic
     ``error`` is ``404`` when the op or connector was not found and
     ``400`` otherwise, ``denied`` is ``403``, ``rate_limited`` is ``429``.
     An ``error`` that carries an ``audit_id`` comes from a call that did
-    run; the dispatcher wrote its own row with ``500``, so the tool-call
-    row says ``500`` too. Every other status, and every other tool, keeps
+    run; the dispatcher wrote its own row with ``500`` (``400`` for a
+    refused input, see :func:`status_code_for_result`), so the tool-call
+    row says the same. Every other status, and every other tool, keeps
     ``200``. The payload fields carry the result status and the
     ``extras.error_code``, so a query can filter on them.
     """
@@ -214,7 +215,7 @@ def _operation_result_audit(name: str, result: dict[str, Any]) -> tuple[int, dic
         return 429, fields
     if status == "error":
         if result.get("audit_id") is not None:
-            return status_code_for_result("error"), fields
+            return status_code_for_result("error", fields.get("error_code")), fields
         return (404 if error_code in _NOT_FOUND_ERROR_CODES else 400), fields
     return 200, fields
 

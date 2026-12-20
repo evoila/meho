@@ -348,8 +348,8 @@ async def _insert_ingested_descriptor(
 # ---------------------------------------------------------------------------
 
 
-def test_builder_shape_with_secret_ref_names_cause_and_convention() -> None:
-    """Credential-resolution shape: ref, convention, expected path, remediation."""
+def test_builder_shape_with_secret_ref_names_vault_and_login_without_folder_guess() -> None:
+    """Vault refusal of target's own ref: names Vault + login kind, no tenant-folder guess."""
     target = _FakeTarget()
     out = result_connector_vault_forbidden(
         "GET:/api/v1/events",
@@ -357,21 +357,23 @@ def test_builder_shape_with_secret_ref_names_cause_and_convention() -> None:
         target,
         duration_ms=1.0,
         expected_secret_ref=f"tenants/{_TENANT}/vcf-prod",
+        tenant_id=_TENANT,
     )
 
     assert out.status == "error"
     assert out.op_id == "GET:/api/v1/events"
     assert out.error is not None
     assert out.error.startswith("connector_vault_forbidden:")
-    # Names the target's secret_ref and the likely out-of-subtree cause.
+    # Names Vault, login kind, and the target's secret_ref — NO folder-rule guess.
+    assert "a person or agent login" in out.error
     assert "'secret/meho/vcf-logs/logmaster'" in out.error
-    assert "outside the operator's readable per-tenant subtree" in out.error
-    # Names the convention + the exact expected path.
-    assert "tenants/<tenant_id>/<name>" in out.error
-    assert f"tenants/{_TENANT}/vcf-prod" in out.error
-    # Remediation imperative + the policy warning + doc references.
+    assert "Vault's policy for that login" in out.error
+    assert "outside the operator's readable per-tenant subtree" not in out.error
+    assert "VAULT_KV_TENANT_SCOPE_PREFIX" not in out.error
+    assert "tenants/<tenant_id>/<name>" not in out.error
+    assert "connectors-vault-tenant-scope.md" not in out.error
+    # Remediation imperative + the policy warning + doc reference.
     assert "Do NOT widen the backplane's Vault policy" in out.error
-    assert "docs/codebase/connectors-vault-tenant-scope.md" in out.error
     assert "docs/codebase/error-message-shape.md" in out.error
     # The raw Vault text and its address are not shown.
     assert "Vault said:" not in out.error
@@ -387,7 +389,7 @@ def test_builder_shape_with_secret_ref_names_cause_and_convention() -> None:
 
 
 def test_builder_derived_ref_says_meho_built_it_and_does_not_advise_storing_there() -> None:
-    """A ref MEHO built from the name: say so, and do not advise the same path."""
+    """A ref MEHO built from the name: say so, name login kind, and do not advise the same path."""
     derived = f"tenants/{_TENANT}/vcf-prod"
     out = result_connector_vault_forbidden(
         "GET:/api/v1/events",
@@ -395,14 +397,19 @@ def test_builder_derived_ref_says_meho_built_it_and_does_not_advise_storing_ther
         _FakeTarget(secret_ref=derived),
         duration_ms=1.0,
         expected_secret_ref=derived,
+        tenant_id=_TENANT,
     )
 
     assert out.error is not None
+    assert "a person or agent login" in out.error
     assert "is the default path MEHO builds from the target name" in out.error
     assert "or a person set the same path" in out.error
     assert "has no secret_ref of its own" not in out.error
+    assert "connectors-vault-tenant-scope.md" not in out.error
     assert "--secret-ref <path>" in out.error
-    assert f"store the credential at another path MEHO may read (not {derived!r})" in out.error
+    assert (
+        f"store the credential at another path that login may read (not {derived!r})" in out.error
+    )
     assert f"stage the credential at {derived!r}" not in out.error
     assert "Vault said:" not in out.error
     assert "http" not in out.error
@@ -500,8 +507,8 @@ def test_builder_shape_without_target_is_generic() -> None:
     assert out.extras["exception_class"] == "Forbidden"
 
 
-def test_builder_shape_without_expected_ref_falls_back_to_convention() -> None:
-    """No derivable expected path: the convention template is named instead."""
+def test_builder_shape_without_expected_ref_omits_folder_rule_for_vault_refusal() -> None:
+    """Vault refusal without expected_secret_ref still avoids guessing a folder rule."""
     out = result_connector_vault_forbidden(
         "GET:/api/v1/events",
         _own_ref_forbidden(),
@@ -510,8 +517,183 @@ def test_builder_shape_without_expected_ref_falls_back_to_convention() -> None:
         expected_secret_ref=None,
     )
     assert out.error is not None
-    assert "'tenants/<tenant_id>/<name>' on the 'secret' mount" in out.error
+    assert "a person or agent login" in out.error
+    assert "tenants/<tenant_id>/<name>" not in out.error
     assert out.extras["expected_secret_ref"] is None
+
+
+def test_builder_check_runner_vault_refusal_names_check_runner_and_no_folder_rule() -> None:
+    """Vault refusal for the check runner names the check runner login and no folder rule."""
+    err = TargetSecretForbiddenError(
+        target_name="vcf-prod",
+        secret_ref="meho/vcf/prod",
+        refused_by="vault",
+        check_runner=True,
+    )
+    err.__cause__ = _make_forbidden("meho/vcf/prod")
+    out = result_connector_vault_forbidden(
+        "GET:/api/v1/events",
+        err,
+        _FakeTarget(secret_ref="meho/vcf/prod"),
+        duration_ms=1.0,
+        expected_secret_ref=f"tenants/{_TENANT}/vcf-prod",
+        tenant_id=_TENANT,
+    )
+    assert out.error is not None
+    assert out.extras["error_code"] == "connector_vault_forbidden"
+    assert "the check runner login" in out.error
+    assert "a person or agent" not in out.error
+    assert "tenant folder" not in out.error.lower()
+    assert "per-tenant subtree" not in out.error
+    assert "VAULT_KV_TENANT_SCOPE_PREFIX" not in out.error
+    assert "connectors-vault-tenant-scope.md" not in out.error
+
+
+def test_builder_tenant_scope_refusal_names_meho_tenant_check() -> None:
+    """MEHO's tenant check refusal names the folder rule and never claims Vault denied it."""
+    from meho_backplane.connectors.vault.tenant_scope import (
+        REASON_OUTSIDE_TENANT,
+        REASON_PATH_COULD_MOVE,
+        TargetSecretTenantScopeError,
+        VaultTenantScopeError,
+    )
+
+    cause = VaultTenantScopeError("outside", reason=REASON_OUTSIDE_TENANT)
+    err = TargetSecretTenantScopeError(
+        target_name="vcf-prod",
+        secret_ref="meho/shared/prod",
+        reason=REASON_OUTSIDE_TENANT,
+        check_runner=True,
+    )
+    err.__cause__ = cause
+    out = result_connector_vault_forbidden(
+        "GET:/api/v1/events",
+        err,
+        _FakeTarget(secret_ref="meho/shared/prod"),
+        duration_ms=1.0,
+        expected_secret_ref=f"tenants/{_TENANT}/vcf-prod",
+        tenant_id=_TENANT,
+    )
+    assert out.error is not None
+    assert out.extras["error_code"] == "connector_vault_forbidden"
+    assert out.extras["exception_class"] == "VaultTenantScopeError"
+    assert "MEHO's tenant folder check refused" in out.error
+    assert "before Vault was asked" in out.error
+    assert "outside this tenant's Vault folder" in out.error
+    assert f"tenants/{_TENANT}/vcf-prod" in out.error
+    assert "Vault denied" not in out.error
+
+    move_err = TargetSecretTenantScopeError(
+        target_name="vcf-prod",
+        secret_ref=f"tenants/{_TENANT}/../other",
+        reason=REASON_PATH_COULD_MOVE,
+        check_runner=False,
+    )
+    move_err.__cause__ = VaultTenantScopeError("move", reason=REASON_PATH_COULD_MOVE)
+    move_out = result_connector_vault_forbidden(
+        "GET:/api/v1/events",
+        move_err,
+        _FakeTarget(secret_ref=f"tenants/{_TENANT}/../other"),
+        duration_ms=1.0,
+        expected_secret_ref=f"tenants/{_TENANT}/vcf-prod",
+        tenant_id=_TENANT,
+    )
+    assert move_out.error is not None
+    assert move_out.extras["error_code"] == "connector_vault_forbidden"
+    assert "before Vault was asked" in move_out.error
+    assert "'..' segment" in move_out.error
+
+
+def test_builder_scrubs_other_tenant_full_path_and_tokens_in_both_causes() -> None:
+    """Neither cause leaks another tenant's full Vault path or a token."""
+    from meho_backplane.connectors.vault.tenant_scope import (
+        REASON_OUTSIDE_TENANT,
+        TargetSecretTenantScopeError,
+        VaultTenantScopeError,
+    )
+
+    other_tenant = UUID("00000000-0000-0000-0000-000000000999")
+    other_path = f"tenants/{other_tenant}/prod-db"
+    fake_token = "hvs." + "A1b2C3d4E5f6G7h8I9j0K1l2"
+
+    # Cause 1: Vault refusal carrying another tenant's path.
+    vault_err = TargetSecretForbiddenError(
+        target_name="vcf-prod",
+        secret_ref=other_path,
+        refused_by="vault",
+        check_runner=True,
+    )
+    vault_err.__cause__ = _make_forbidden(other_path)
+    out_vault = result_connector_vault_forbidden(
+        "GET:/api/v1/events",
+        vault_err,
+        _FakeTarget(secret_ref=other_path),
+        duration_ms=1.0,
+        expected_secret_ref=f"tenants/{_TENANT}/vcf-prod",
+        tenant_id=_TENANT,
+    )
+    assert out_vault.error is not None
+    assert str(other_tenant) not in out_vault.error
+    assert other_path not in out_vault.error
+    assert str(other_tenant) not in str(out_vault.extras)
+    assert out_vault.extras["secret_ref"] is None
+
+    # Cause 2: MEHO tenant-check refusal carrying another tenant's path.
+    scope_err = TargetSecretTenantScopeError(
+        target_name="vcf-prod",
+        secret_ref=other_path,
+        reason=REASON_OUTSIDE_TENANT,
+        check_runner=True,
+    )
+    scope_err.__cause__ = VaultTenantScopeError(
+        f"requested 'secret/{other_path}'", reason=REASON_OUTSIDE_TENANT
+    )
+    out_scope = result_connector_vault_forbidden(
+        "GET:/api/v1/events",
+        scope_err,
+        _FakeTarget(secret_ref=other_path),
+        duration_ms=1.0,
+        expected_secret_ref=f"tenants/{_TENANT}/vcf-prod",
+        tenant_id=_TENANT,
+    )
+    assert out_scope.error is not None
+    assert str(other_tenant) not in out_scope.error
+    assert other_path not in out_scope.error
+    assert str(other_tenant) not in str(out_scope.extras)
+    assert out_scope.extras["secret_ref"] is None
+    assert str(other_tenant) not in str(scope_err)
+
+    # Second-path Vault refusal carrying another tenant's path.
+    second_out = result_connector_vault_forbidden(
+        "GET:/api/v1/events",
+        _make_forbidden(other_path),
+        _FakeTarget(secret_ref=f"tenants/{_TENANT}/vcf-prod"),
+        duration_ms=1.0,
+        expected_secret_ref=f"tenants/{_TENANT}/vcf-prod",
+        tenant_id=_TENANT,
+    )
+    assert second_out.error is not None
+    assert str(other_tenant) not in second_out.error
+    assert second_out.extras["refused_path"] is None
+
+    # Token-shaped path is scrubbed too.
+    token_err = TargetSecretForbiddenError(
+        target_name="vcf-prod",
+        secret_ref=f"custom/{fake_token}/cred",
+        refused_by="vault",
+        check_runner=False,
+    )
+    token_err.__cause__ = _make_forbidden(f"custom/{fake_token}/cred")
+    out_token = result_connector_vault_forbidden(
+        "GET:/api/v1/events",
+        token_err,
+        _FakeTarget(secret_ref=f"custom/{fake_token}/cred"),
+        duration_ms=1.0,
+        tenant_id=_TENANT,
+    )
+    assert out_token.error is not None
+    assert fake_token not in out_token.error
+    assert fake_token not in str(out_token.extras)
 
 
 def test_builder_never_passes_on_an_oversized_store_message() -> None:
@@ -782,10 +964,12 @@ async def test_dispatch_converts_vault_forbidden_to_structured_cause(
     assert result.error.startswith("connector_vault_forbidden:")
     assert result.extras["error_code"] == "connector_vault_forbidden"
     assert result.extras["secret_ref"] == "secret/meho/vcf-logs/logmaster"
+    assert "a person or agent login" in result.error
+    assert "outside the operator's readable per-tenant subtree" not in result.error
+    assert "VAULT_KV_TENANT_SCOPE_PREFIX" not in result.error
     # The dispatcher derives the exact expected per-tenant path from the
-    # operator's tenant + the target's name.
+    # operator's tenant + the target's name in structured extras.
     assert result.extras["expected_secret_ref"] == f"tenants/{_TENANT}/vcf-prod"
-    assert f"tenants/{_TENANT}/vcf-prod" in result.error
     # NOT the pre-#2091 flattened shape.
     assert not result.error.startswith("connector_error:")
     assert result.extras["error_code"] != "connector_error"
@@ -923,3 +1107,141 @@ async def test_dispatch_second_path_forbidden_on_a_derived_ref_target_names_that
     assert "default path MEHO builds" not in result.error
     assert "vault.test" not in result.error
     assert "vault.test" not in str(result.extras)
+
+
+class _RealCredentialReadConnector(_VaultForbiddenConnector):
+    """Connector that calls the real shared ``load_basic_credentials`` loader."""
+
+    impl_id = "vfb-rest-real-creds"
+
+    async def _request_json(
+        self,
+        target: Any,
+        method: str,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        json: dict[str, Any] | None = None,
+        extra_headers: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
+
+        await load_basic_credentials(target, operator)
+        return {}
+
+
+@pytest.mark.asyncio
+async def test_dispatch_check_runner_vault_refusal_with_scope_off_names_check_runner(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+) -> None:
+    """When tenant check is off and Vault denies the check runner, say so without a folder guess."""
+    from ._vault_fakes import install_fake_client
+
+    monkeypatch.setenv("VAULT_KV_TENANT_SCOPE_PREFIX", "")
+    get_settings.cache_clear()
+    fake = install_fake_client(monkeypatch, read_exc=_make_forbidden("meho/vcf/prod"))
+
+    register_connector_v2(
+        product="vfb",
+        version="9",
+        impl_id="vfb-rest-real-creds",
+        cls=_RealCredentialReadConnector,
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vfb",
+        version="9",
+        impl_id="vfb-rest-real-creds",
+        op_id="GET:/api/v1/events",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+
+    runner = Operator(
+        sub="check-runner-sa",
+        name="Check Runner",
+        email=None,
+        raw_jwt="<runner-jwt>",
+        tenant_id=_TENANT,
+        tenant_role=TenantRole.OPERATOR,
+        check_runner_dispatch=True,
+    )
+    result = await dispatch(
+        operator=runner,
+        connector_id="vfb-rest-real-creds-9",
+        op_id="GET:/api/v1/events",
+        target=_FakeTarget(secret_ref="meho/vcf/prod"),
+        params={},
+    )
+
+    assert len(fake.auth.jwt.login_calls) == 1
+    assert result.status == "error"
+    assert result.error is not None
+    assert result.extras["error_code"] == "connector_vault_forbidden"
+    assert "the check runner login" in result.error
+    assert "a person or agent" not in result.error
+    assert "tenant folder" not in result.error.lower()
+    assert "VAULT_KV_TENANT_SCOPE_PREFIX" not in result.error
+    assert "per-tenant subtree" not in result.error
+
+
+@pytest.mark.asyncio
+async def test_dispatch_tenant_check_refusal_stops_before_vault_and_hides_other_tenant_path(
+    monkeypatch: pytest.MonkeyPatch,
+    stub_embedding_service: AsyncMock,
+    session: AsyncSession,
+) -> None:
+    """MEHO's tenant check stops before Vault and hides another tenant's full path."""
+    from ._vault_fakes import install_fake_client
+
+    monkeypatch.setenv("VAULT_KV_TENANT_SCOPE_PREFIX", "secret/tenants/{tenant_id}/")
+    get_settings.cache_clear()
+    fake = install_fake_client(monkeypatch, secret={"username": "u", "password": "p"})
+
+    register_connector_v2(
+        product="vfb",
+        version="9",
+        impl_id="vfb-rest-real-creds",
+        cls=_RealCredentialReadConnector,
+    )
+    await _insert_ingested_descriptor(
+        session=session,
+        product="vfb",
+        version="9",
+        impl_id="vfb-rest-real-creds",
+        op_id="GET:/api/v1/events",
+        embedding=stub_embedding_service.encode_one.return_value,
+    )
+
+    other_tenant = UUID("00000000-0000-0000-0000-000000000777")
+    other_path = f"tenants/{other_tenant}/secret-db"
+    runner = Operator(
+        sub="check-runner-sa",
+        name="Check Runner",
+        email=None,
+        raw_jwt="<runner-jwt>",
+        tenant_id=_TENANT,
+        tenant_role=TenantRole.OPERATOR,
+        check_runner_dispatch=True,
+    )
+    result = await dispatch(
+        operator=runner,
+        connector_id="vfb-rest-real-creds-9",
+        op_id="GET:/api/v1/events",
+        target=_FakeTarget(secret_ref=other_path),
+        params={},
+    )
+
+    assert fake.auth.jwt.login_calls == []
+    assert result.status == "error"
+    assert result.error is not None
+    assert result.extras["error_code"] == "connector_vault_forbidden"
+    assert result.extras["exception_class"] == "VaultTenantScopeError"
+    assert "MEHO's tenant folder check refused" in result.error
+    assert "before Vault was asked" in result.error
+    assert str(other_tenant) not in result.error
+    assert other_path not in result.error
+    assert str(other_tenant) not in str(result.extras)
+    assert result.extras["secret_ref"] is None

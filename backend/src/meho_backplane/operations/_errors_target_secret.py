@@ -117,7 +117,13 @@ def target_secret_error_detail(
         except ValueError:
             expected = None
         result = result_connector_vault_forbidden(
-            "targets.probe", exc, None, 0.0, expected_secret_ref=expected
+            "targets.probe",
+            exc,
+            None,
+            0.0,
+            expected_secret_ref=expected,
+            check_runner=exc.check_runner,
+            tenant_id=tenant_id,
         )
     extras = dict(result.extras or {})
     detail: dict[str, Any] = {"error": extras.pop("error_code"), "message": result.error}

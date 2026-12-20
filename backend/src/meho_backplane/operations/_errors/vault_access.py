@@ -9,9 +9,11 @@ Part of :mod:`meho_backplane.operations._errors`.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 from typing import Any
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from meho_backplane.auth.store_errors import (
     STORE_REFUSED_TEXT,
@@ -25,6 +27,67 @@ from meho_backplane.operations._errors.common import _sanitize_free_text
 
 #: HTTP methods with which hvac changes a secret.
 _VAULT_WRITE_METHODS = frozenset({"PUT", "POST", "PATCH", "DELETE"})
+
+#: Pattern matching a tenant UUID segment inside a Vault KV path.
+_TENANT_PATH_UUID_RE = re.compile(
+    r"(?:^|/)(?:tenants/|tenant-)"
+    r"([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})(?:/|$)"
+)
+
+#: Pattern matching a HashiCorp Vault / OpenBao token embedded in a path string.
+_VAULT_TOKEN_RE = re.compile(r"(?:^|[^A-Za-z0-9_])(?:hvs|hvb|hvr)\.[A-Za-z0-9_-]{16,}")
+
+
+def _tenant_id_from_expected_ref(expected_secret_ref: str | None) -> UUID | None:
+    """Extract the caller's tenant UUID from *expected_secret_ref* when present."""
+    if not expected_secret_ref:
+        return None
+    match = _TENANT_PATH_UUID_RE.search(expected_secret_ref)
+    if match is None:
+        return None
+    try:
+        return UUID(match.group(1))
+    except ValueError:
+        return None
+
+
+def _is_other_tenant_path(
+    path: str,
+    *,
+    caller_tenant_id: UUID | None,
+    refused_by_tenant_scope: bool,
+) -> bool:
+    """Return True when *path* names a tenant UUID other than *caller_tenant_id*."""
+    matches = list(_TENANT_PATH_UUID_RE.finditer(path))
+    if not matches:
+        return False
+    if caller_tenant_id is None:
+        return refused_by_tenant_scope
+    caller_str = str(caller_tenant_id).lower()
+    return any(m.group(1).lower() != caller_str for m in matches)
+
+
+def _safe_path_for_output(
+    path: Any,
+    *,
+    caller_tenant_id: UUID | None,
+    refused_by_tenant_scope: bool,
+) -> str | None:
+    """Return *path* when safe to show, or ``None`` for another tenant's path or a secret."""
+    if not isinstance(path, str) or not path:
+        return None
+    if _is_other_tenant_path(
+        path,
+        caller_tenant_id=caller_tenant_id,
+        refused_by_tenant_scope=refused_by_tenant_scope,
+    ):
+        return None
+    if _VAULT_TOKEN_RE.search(path):
+        return None
+    sanitized = _sanitize_free_text(path)
+    if sanitized != path:
+        return None
+    return path
 
 
 def _vault_path_of(exc: BaseException) -> str | None:
@@ -50,108 +113,134 @@ def result_connector_vault_forbidden(
     target: Any,
     duration_ms: float,
     expected_secret_ref: str | None = None,
+    *,
+    check_runner: bool | None = None,
+    tenant_id: UUID | None = None,
 ) -> OperationResult:
-    """Vault denied a read/write with **permission denied** during dispatch.
+    """Vault or MEHO's tenant folder check refused a secret read/write during dispatch.
 
-    The Vault-authorization sibling of :func:`result_connector_http_403`
-    and :func:`result_connector_auth_failed`. The policy MEHO reads Vault
-    with is deploy-owned and re-applied on every upgrade, so every shape
-    warns against widening it. Three shapes:
+    Two distinct causes produce two distinct texts under the same
+    ``connector_vault_forbidden`` error code:
 
-    * **the target's own ref** (*exc* is
-      :exc:`~meho_backplane.connectors._shared.vault_creds.TargetSecretForbiddenError`,
-      raised by the shared credential loader) — names the target and its
-      ``secret_ref`` (taken from *exc*). When the ref is the default path
-      MEHO builds from the target name (*expected_secret_ref*), the answer
-      says so and advises a path MEHO may read plus
-      ``meho targets update <name> --secret-ref <path>``. Otherwise it
-      names the likely out-of-subtree cause and the expected path. The
-      answer holds no hvac text and no Vault address: ``extras`` has no
-      ``exception_message`` and the ``error`` has no ``Vault said:`` tail.
-    * **another path on a target with a ``secret_ref``** (a plain hvac
-      ``Forbidden``, for example a handler that reads a second Vault
-      path) — does not blame the target's ``secret_ref``. It names the
-      refused path (``extras.refused_path``, the path only, never the
-      Vault address) and holds no hvac text either.
-    * **no target / no ref** (a typed ``vault.*`` op denied by the Vault
-      ACL itself) — a generic Vault-authorization cause that names the
-      requested path in ``error``. ``extras.exception_message`` is a
-      sentence MEHO wrote.
+    * **MEHO's own tenant folder check** (``refused_by == "tenant_scope"``,
+      raised before Vault was asked) — states that MEHO's own tenant folder
+      check refused the path and points at this tenant's folder convention.
+    * **Vault itself refused the request** (``refused_by == "vault"``, hvac
+      ``Forbidden``) — states that Vault denied the read/write for the login
+      kind MEHO used (``a person or agent`` or ``the check runner``) and does
+      not guess a tenant-folder rule.
 
-    Every shape logs the store's text as ``vault_request_failed``.
-
-    ``target`` is typed :class:`typing.Any` because the dispatcher
-    threads the live ORM/duck-typed target (or ``None``) through; only
-    ``.name`` / ``.secret_ref`` are read, with ``getattr`` guards so any
-    target shape degrades gracefully inside the never-raises error path.
-    ``extras`` always carries ``error_code`` / ``secret_ref`` /
-    ``secret_ref_derived`` / ``expected_secret_ref`` / ``exception_class``
-    so an agent can branch without re-parsing the text.
+    No secret, token, Vault address, raw hvac text, or full Vault path of
+    another tenant appears in the returned text or ``extras``. Every Vault
+    refusal logs the store's text as ``vault_request_failed``.
     """
     log_store_error(exc, op_id=op_id)
     own_ref = isinstance(exc, TargetSecretForbiddenError)
     if isinstance(exc, TargetSecretForbiddenError):
-        secret_ref: Any = exc.secret_ref
+        raw_secret_ref: Any = exc.secret_ref
         target_name = exc.target_name
-        # The stable class name of the Vault answer, not the loader's wrapper.
+        refused_by = exc.refused_by
+        is_check_runner = exc.check_runner if check_runner is None else check_runner
+        # The stable class name of the underlying error, not the loader's wrapper.
         exception_class = type(exc.__cause__ or exc).__name__
     else:
-        secret_ref = getattr(target, "secret_ref", None)
+        raw_secret_ref = getattr(target, "secret_ref", None)
         target_name = getattr(target, "name", None) or "the target"
+        refused_by = "tenant_scope" if type(exc).__name__ == "VaultTenantScopeError" else "vault"
+        is_check_runner = bool(check_runner)
         exception_class = type(exc).__name__
+
+    caller_tenant_id = tenant_id or _tenant_id_from_expected_ref(expected_secret_ref)
+    refused_by_tenant_scope = refused_by == "tenant_scope"
+    safe_secret_ref = _safe_path_for_output(
+        raw_secret_ref,
+        caller_tenant_id=caller_tenant_id,
+        refused_by_tenant_scope=refused_by_tenant_scope,
+    )
+    login_kind = "the check runner" if is_check_runner else "a person or agent"
+
     # Call-time import: ``tenant_paths`` pulls in the Vault ops module.
     from meho_backplane.connectors.vault.tenant_paths import secret_ref_matches
 
-    derived = secret_ref_matches(str(secret_ref) if secret_ref else None, expected_secret_ref)
+    derived = secret_ref_matches(
+        str(raw_secret_ref) if raw_secret_ref else None, expected_secret_ref
+    )
     extras: dict[str, Any] = {
         "error_code": "connector_vault_forbidden",
-        "secret_ref": secret_ref,
+        "secret_ref": safe_secret_ref,
         "secret_ref_derived": derived,
         "expected_secret_ref": expected_secret_ref,
         "exception_class": exception_class,
     }
-    if own_ref and derived:
+    if refused_by_tenant_scope:
+        expected_phrase = (
+            f"{expected_secret_ref!r} on the 'secret' mount"
+            if expected_secret_ref is not None
+            else "'tenants/<tenant_id>/<name>' on the 'secret' mount"
+        )
+        reason_text = getattr(exc, "reason", None)
+        path_could_move = isinstance(reason_text, str) and "'..'" in reason_text
+        if path_could_move:
+            summary = (
+                f"connector_vault_forbidden: MEHO's tenant folder check refused "
+                f"the credential path for {target_name} before Vault was asked "
+                f"because the path has a '.' or '..' segment, a '%' or a backslash. "
+                f"To fix, store the credential under {expected_phrase} and update "
+                f"the target's secret_ref "
+                f"(`meho targets update {target_name} --secret-ref <path>`), then "
+                f"retry. See docs/codebase/connectors-vault-tenant-scope.md for the "
+                f"tenant folder rules and docs/codebase/error-message-shape.md for "
+                f"the dispatch error convention."
+            )
+        else:
+            ref_part = f" ({safe_secret_ref!r})" if safe_secret_ref else ""
+            summary = (
+                f"connector_vault_forbidden: MEHO's tenant folder check refused "
+                f"the credential path{ref_part} for {target_name} before Vault was "
+                f"asked because it is outside this tenant's Vault folder. To fix, "
+                f"store the credential under {expected_phrase} and update the "
+                f"target's secret_ref "
+                f"(`meho targets update {target_name} --secret-ref <path>`), then "
+                f"retry. See docs/codebase/connectors-vault-tenant-scope.md for the "
+                f"tenant folder rules and docs/codebase/error-message-shape.md for "
+                f"the dispatch error convention."
+            )
+    elif own_ref and derived:
+        shown_ref = repr(safe_secret_ref) if safe_secret_ref else "the default path"
         summary = (
             f"connector_vault_forbidden: Vault denied the credential read for "
-            f"{target_name} (permission denied). The secret_ref {secret_ref!r} "
-            f"is the default path MEHO builds from the target name. MEHO set it "
-            f"when the target was added without a secret_ref, or a person set "
-            f"the same path. This install does not let MEHO read that path. To "
-            f"fix, store the credential at another path MEHO may read (not "
-            f"{secret_ref!r}), then run "
-            f"`meho targets update {target_name} --secret-ref <path>` and "
-            f"retry. Do NOT widen the backplane's Vault policy — it is "
+            f"{target_name} for {login_kind} login (permission denied). The "
+            f"secret_ref {shown_ref} is the default path MEHO builds from the "
+            f"target name. MEHO set it when the target was added without a "
+            f"secret_ref, or a person set the same path. Vault's policy for "
+            f"that login did not allow reading that path. To fix, store the "
+            f"credential at another path that login may read (not {shown_ref}), "
+            f"then run `meho targets update {target_name} --secret-ref <path>` "
+            f"and retry. Do NOT widen the backplane's Vault policy — it is "
             f"deploy-owned and re-applied on every upgrade. See "
-            f"docs/codebase/connectors-vault-tenant-scope.md for the "
-            f"namespace convention and "
             f"docs/codebase/error-message-shape.md for the dispatch error "
             f"convention."
         )
     elif own_ref:
-        expected_clause = (
-            f"stage the credential at {expected_secret_ref!r} on the 'secret' mount "
-            if expected_secret_ref is not None
-            else "stage the credential under 'tenants/<tenant_id>/<name>' on the 'secret' mount "
-        )
+        ref_clause = repr(safe_secret_ref) if safe_secret_ref else "the target's secret_ref"
         summary = (
             f"connector_vault_forbidden: Vault denied the credential read for "
-            f"{target_name} (permission denied). The target's secret_ref "
-            f"{secret_ref!r} is most likely outside the operator's readable "
-            f"per-tenant subtree — the canonical layout stores a target's "
-            f"credential at 'tenants/<tenant_id>/<name>' (#1723, enforced by "
-            f"the rendered VAULT_KV_TENANT_SCOPE_PREFIX). To fix, "
-            f"{expected_clause}or at another path MEHO may read, and update "
-            f"the target's secret_ref "
-            f"(`meho targets update {target_name} --secret-ref <path>`), then "
-            f"retry. Do NOT widen the backplane's Vault policy — it is "
+            f"{target_name} for {login_kind} login (permission denied). Vault's "
+            f"policy for that login did not allow reading {ref_clause}. To fix, "
+            f"check which paths Vault allows that login to read, or store the "
+            f"credential at a path that login may read and update the target's "
+            f"secret_ref (`meho targets update {target_name} --secret-ref <path>`), "
+            f"then retry. Do NOT widen the backplane's Vault policy — it is "
             f"deploy-owned and re-applied on every upgrade. See "
-            f"docs/codebase/connectors-vault-tenant-scope.md for the "
-            f"namespace convention and "
             f"docs/codebase/error-message-shape.md for the dispatch error "
             f"convention."
         )
-    elif secret_ref:
-        refused_path = _vault_path_of(exc)
+    elif raw_secret_ref:
+        refused_path = _safe_path_for_output(
+            _vault_path_of(exc),
+            caller_tenant_id=caller_tenant_id,
+            refused_by_tenant_scope=False,
+        )
         extras["refused_path"] = refused_path
         refused = repr(refused_path) if refused_path else "a Vault path"
         # hvac keeps the request method on the error: PUT, POST, PATCH and
@@ -160,34 +249,32 @@ def result_connector_vault_forbidden(
         action = "write" if method in _VAULT_WRITE_METHODS else "read"
         summary = (
             f"connector_vault_forbidden: Vault refused to {action} {refused} for "
-            f"this operation on {target_name} (permission denied). This is not "
-            f"the target's own secret_ref: the operation {action}s a second Vault "
-            f"path, and this install does not let MEHO {action} it. Check the path "
-            f"the operation names (for example in its parameters) and use a "
-            f"path MEHO may {action}. Do NOT widen the backplane's Vault policy — "
-            f"it is deploy-owned and re-applied on every upgrade. See "
-            f"docs/codebase/connectors-vault-tenant-scope.md for the "
-            f"namespace convention and "
+            f"this operation on {target_name} for {login_kind} login (permission "
+            f"denied). This is not the target's own secret_ref: the operation "
+            f"{action}s a second Vault path, and Vault's policy for that login "
+            f"does not let MEHO {action} it. Check the path the operation names "
+            f"(for example in its parameters) and use a path that login may "
+            f"{action}. Do NOT widen the backplane's Vault policy — it is "
+            f"deploy-owned and re-applied on every upgrade. See "
             f"docs/codebase/error-message-shape.md for the dispatch error "
             f"convention."
         )
     else:
         summary = (
-            "connector_vault_forbidden: Vault denied this operation "
-            "(permission denied) under the operator's identity. The "
-            "requested path is outside what the operator's Vault ACL policy "
-            "/ tenant scope grants — per-tenant secrets live under "
-            "'tenants/<tenant_id>/...' on the 'secret' mount (#1723). Check "
-            "the requested path against that convention and the deploy's "
-            "Vault policy for the meho role. See "
-            "docs/codebase/connectors-vault-tenant-scope.md for the "
-            "namespace convention and "
-            "docs/codebase/error-message-shape.md for the dispatch error "
-            "convention."
+            f"connector_vault_forbidden: Vault denied this operation "
+            f"(permission denied) for {login_kind} login (under the operator's "
+            f"identity). Vault's policy for that login did not allow this "
+            f"request. Check the requested path against Vault's policy for that "
+            f"login. See docs/codebase/error-message-shape.md for the dispatch "
+            f"error convention."
         )
-        # Target-less denial: name only the requested path, never the store's
-        # text or address.
-        requested_path = _vault_path_of(exc)
+        # Target-less denial: name only the requested path when safe, never the
+        # store's text or address or another tenant's path.
+        requested_path = _safe_path_for_output(
+            _vault_path_of(exc),
+            caller_tenant_id=caller_tenant_id,
+            refused_by_tenant_scope=False,
+        )
         if requested_path:
             summary = f"{summary} The requested path is {requested_path!r}."
         extras["exception_message"] = STORE_REFUSED_TEXT

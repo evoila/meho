@@ -94,7 +94,7 @@ import dataclasses
 import re
 import time
 from collections.abc import Mapping
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 import hvac.exceptions
 import requests.exceptions
@@ -607,7 +607,12 @@ class VaultCredentialBackend:
             # The check runner reads for every tenant with one Vault login,
             # so each of its reads must stay inside the sensor's tenant. A
             # tenant with its own Vault login role gets the same check.
-            _enforce_vault_tenant_scope(operator, mount=mount, path=secret_ref)
+            _enforce_vault_tenant_scope_for_target(
+                operator,
+                mount=mount,
+                path=secret_ref,
+                target_name=target_name,
+            )
 
         async with vault_client_for_operator(operator) as client:
             # The block check of the running call runs right before the read.
@@ -636,12 +641,26 @@ class TargetSecretForbiddenError(hvac.exceptions.Forbidden):  # type: ignore[mis
     ``Forbidden`` pass, or catches one, does the same with this error.
     """
 
-    def __init__(self, *, target_name: str, secret_ref: str) -> None:
+    def __init__(
+        self,
+        *,
+        target_name: str,
+        secret_ref: str,
+        refused_by: Literal["vault", "tenant_scope"] = "vault",
+        check_runner: bool = False,
+    ) -> None:
         self.target_name = target_name
         self.secret_ref = secret_ref
-        super().__init__(
-            f"Vault refused to read secret_ref {secret_ref!r} of target {target_name!r}"
-        )
+        self.refused_by = refused_by
+        self.check_runner = check_runner
+        if refused_by == "tenant_scope":
+            message = (
+                "MEHO's tenant folder check refused the credential path for target "
+                f"{target_name!r} before Vault was asked"
+            )
+        else:
+            message = f"Vault refused to read secret_ref {secret_ref!r} of target {target_name!r}"
+        super().__init__(message)
 
     def __str__(self) -> str:
         # hvac's ``VaultError.__str__`` appends ", on <method> <url>".
@@ -754,8 +773,15 @@ async def _read_target_secret(
         )
     except hvac.exceptions.InvalidPath as exc:
         raise TargetSecretNotFoundError(target_name=target.name, secret_ref=ref) from exc
+    except TargetSecretForbiddenError:
+        raise
     except hvac.exceptions.Forbidden as exc:
-        raise TargetSecretForbiddenError(target_name=target.name, secret_ref=ref) from exc
+        raise TargetSecretForbiddenError(
+            target_name=target.name,
+            secret_ref=ref,
+            refused_by="vault",
+            check_runner=bool(operator.check_runner_dispatch),
+        ) from exc
     except requests.exceptions.RequestException as exc:
         raise TargetSecretReadFailedError(target_name=target.name, cause=exc) from exc
     return store_ref, secret_data
@@ -1022,6 +1048,39 @@ def _enforce_vault_tenant_scope(operator: Operator, *, mount: str, path: str) ->
     from meho_backplane.connectors.vault.tenant_scope import enforce_tenant_scope
 
     enforce_tenant_scope(operator, mount=mount, path=path, read_only=True)
+
+
+def _enforce_vault_tenant_scope_for_target(
+    operator: Operator,
+    *,
+    mount: str,
+    path: str,
+    target_name: str,
+) -> None:
+    """Run MEHO's tenant folder check for a target's own ``secret_ref``.
+
+    Turns a :class:`VaultTenantScopeError` into a
+    :class:`TargetSecretTenantScopeError` (which subclasses both
+    :class:`TargetSecretForbiddenError` and :class:`VaultTenantScopeError`) so
+    dispatch and probes return ``connector_vault_forbidden`` naming MEHO's
+    tenant check while direct-loader callers catching ``VaultTenantScopeError``
+    keep working unchanged.
+    """
+    from meho_backplane.connectors.vault.tenant_scope import (
+        TargetSecretTenantScopeError,
+        VaultTenantScopeError,
+        enforce_tenant_scope,
+    )
+
+    try:
+        enforce_tenant_scope(operator, mount=mount, path=path, read_only=True)
+    except VaultTenantScopeError as exc:
+        raise TargetSecretTenantScopeError(
+            target_name=target_name,
+            secret_ref=path,
+            reason=exc.reason,
+            check_runner=bool(operator.check_runner_dispatch),
+        ) from exc
 
 
 def check_param_secret_ref(

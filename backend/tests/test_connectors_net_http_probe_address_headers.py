@@ -283,3 +283,43 @@ async def test_link_header_with_no_address_shows_one_fixed_mark(meho_logs: MehoL
 
     assert result["headers"]["link"] == UNPARSEABLE_ADDRESS
     _assert_absent([words], places)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("header_tpl", "expected"),
+    [
+        (
+            '<https://a.test.invalid/p>; anchor="https://b.test.invalid/p?rel={secret}"',
+            "<a.test.invalid>",
+        ),
+        (
+            "<https://a.test.invalid/p>; "
+            'anchor="https://b.test.invalid/p;rel={secret}"; rel="next"',
+            '<a.test.invalid>; rel="next"',
+        ),
+        ('<https://a.test.invalid/p>; x-rel="{secret}"', "<a.test.invalid>"),
+        ('<https://a.test.invalid/p>; title="rel={secret}"', "<a.test.invalid>"),
+        (
+            '<https://a.test.invalid/p>; rel="https://u:{secret}@evil.test.invalid/x"',
+            "<a.test.invalid>",
+        ),
+        ("<https://a.test.invalid/p>, garbage; rel={secret}", "<a.test.invalid>"),
+    ],
+    ids=[
+        "anchor-query-rel",
+        "anchor-semicolon-rel-before-real-rel",
+        "x-rel-param",
+        "title-rel",
+        "extension-rel-uri",
+        "trailing-comma-garbage-rel",
+    ],
+)
+async def test_link_header_never_leaks_secrets_from_other_params_or_extension_rels(
+    meho_logs: MehoLogs, header_tpl: str, expected: str
+) -> None:
+    secret = _made_up()
+    result, places = await _probe(meho_logs, "200 OK", {"Link": header_tpl.format(secret=secret)})
+
+    assert result["headers"]["link"] == expected
+    _assert_absent([secret], places)

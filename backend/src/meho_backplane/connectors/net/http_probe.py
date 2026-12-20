@@ -463,9 +463,70 @@ def _address_host(value: str, base: httpx.URL) -> str:
     return host_for_log(url)
 
 
-#: One ``<address>; params`` entry of a ``Link`` header, and its ``rel`` value.
+#: One ``<address>; params`` entry of a ``Link`` header, and valid RFC 8288 ``rel`` tokens.
 _LINK_ENTRY = re.compile(r"<([^>]*)>([^<]*)")
-_LINK_REL = re.compile(r'rel\s*=\s*"?([A-Za-z0-9.\- ]+)"?', re.IGNORECASE)
+_LINK_REL_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*(?:\s+[A-Za-z0-9][A-Za-z0-9.-]*)*")
+
+
+def _link_rel_param(params_text: str) -> str | None:
+    """Return the first valid registered ``rel`` value in *params_text*, respecting quotes.
+
+    Stops at an unquoted ``,`` (the next Link header entry), splits ``;`` outside double
+    quotes (honoring ``\\"`` escapes), accepts only exact parameter name ``rel``, and
+    requires the full unquoted value to match RFC 8288 registered relation tokens so
+    secrets in ``anchor``, ``title``, ``x-rel``, or extension URIs never leak.
+    """
+    segments: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    escaped = False
+    for ch in params_text:
+        if in_quote:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if ch == '"':
+            in_quote = True
+            buf.append(ch)
+        elif ch == ",":
+            break
+        elif ch == ";":
+            segments.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if in_quote:
+        return None
+    segments.append("".join(buf))
+    for seg in segments:
+        if "=" not in seg:
+            continue
+        raw_name, raw_val = seg.split("=", 1)
+        if raw_name.strip().lower() != "rel":
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            inner: list[str] = []
+            esc = False
+            for ch in val[1:-1]:
+                if esc:
+                    inner.append(ch)
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                else:
+                    inner.append(ch)
+            val = "".join(inner).strip()
+        if _LINK_REL_TOKEN.fullmatch(val):
+            return val
+        return None
+    return None
+
 
 #: A ``Refresh`` header: the delay, then an optional ``url=<address>``.
 _REFRESH = re.compile(r"\s*(\d+(?:\.\d*)?)\s*(?:[;,]\s*(?:url\s*=\s*)?(.*))?", re.I | re.S)
@@ -479,9 +540,9 @@ def _link_hosts(value: str, base: httpx.URL) -> str:
     entries = []
     for match in _LINK_ENTRY.finditer(value):
         entry = f"<{_address_host(match.group(1), base)}>"
-        rel = _LINK_REL.search(match.group(2))
+        rel = _link_rel_param(match.group(2))
         if rel is not None:
-            entry += f'; rel="{rel.group(1).strip()}"'
+            entry += f'; rel="{rel}"'
         entries.append(entry)
     return ", ".join(entries) if entries else UNPARSEABLE_ADDRESS
 
@@ -491,7 +552,7 @@ def _refresh_host(value: str, base: httpx.URL) -> str:
     match = _REFRESH.fullmatch(value)
     if match is None:
         return UNPARSEABLE_ADDRESS
-    delay, address = match.group(1), (match.group(2) or "").strip().strip("'\"")
+    delay, address = match.group(1), (match.group(2) or "").strip().strip("'\"").strip()
     if not address:
         return delay
     return f"{delay}; url={_address_host(address, base)}"

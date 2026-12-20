@@ -67,7 +67,7 @@ from enum import StrEnum
 from typing import Any, Final, cast
 
 import structlog
-from sqlalchemy import func, null, update
+from sqlalchemy import func, null, or_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.delegation import ACTOR_SUB_KEY, resolve_actor_sub
@@ -339,13 +339,14 @@ def _refused_before_run(request: ApprovalRequest) -> bool:
     stored = request.resume_result if isinstance(request.resume_result, dict) else {}
     extras = stored.get("extras")
     if not isinstance(extras, dict):
-        return False
+        return stored.get("status") == "denied"
     code = extras.get("error_code")
     if code in RERUNNABLE_PRE_RUN_CODES:
         return False
     reason_code = extras.get("reason_code")
     return (
-        extras.get(REFUSED_BEFORE_RUN_KEY) is True
+        stored.get("status") == "denied"
+        or extras.get(REFUSED_BEFORE_RUN_KEY) is True
         or code in LEGACY_FINAL_PRE_RUN_REFUSAL_CODES
         or reason_code in LEGACY_FINAL_PRE_RUN_REASON_CODES
     )
@@ -586,6 +587,12 @@ async def _claim_rerun(operator: Operator, request: ApprovalRequest) -> int | No
                 ApprovalRequest.resume_result.is_not(None),
                 func.coalesce(result_status, "") != "ok",
                 func.coalesce(execution_outcome, "") != UNCERTAIN_OUTCOME,
+                # Any stored "denied" result is a pre-run refusal (final unless its
+                # error_code is explicitly in RERUNNABLE_PRE_RUN_CODES).
+                or_(
+                    func.coalesce(result_status, "") != "denied",
+                    func.coalesce(error_code, "").in_(RERUNNABLE_PRE_RUN_CODES),
+                ),
                 # The refusal of a blocked asker or any legacy final pre-run refusal is final.
                 func.coalesce(error_code, "") != BLOCKED_ERROR_CODE,
                 func.coalesce(error_code, "").notin_(LEGACY_FINAL_PRE_RUN_REFUSAL_CODES),

@@ -546,7 +546,7 @@ nothing (see "Who may call"). Otherwise it adds or updates, never deletes:
 `ui/routes/settings.py`, templates in `ui/templates/settings/`:
 
 - `GET /ui/settings`: the page with the export button, the upload form and
-  the history (`list_history`, newest first, at most 50).
+  the history (`list_history`, newest first, at most 50, summary only).
 - `GET /ui/settings/export`: calls the REST export route
   (`GET /api/v1/settings/export`, no `tenant_id`), so the download is the file
   of `meho settings export`. A refused export (409) shows the page again with
@@ -618,6 +618,14 @@ The revisions the caller may see, newest first. `limit` is 1 to 500 (default
 `audit_id`, `file_sha256`, `api_version`, `exported_from`, `summary` and
 `diff` (worked out from `spec_before` and `spec_after` when read, without
 `not_in_file`).
+
+The read goes newest first in pages of 100 rows and stops when it has
+`limit` rows, so its memory does not grow with the number of stored
+revisions. A person who is a platform admin loads at most `limit + 100`
+rows; for a read of 50 that is one page of 100. Everyone else sees only the
+revisions that touched their own tenant alone, so their read pages past
+other tenants' revisions until it has `limit` rows or reaches the end. The
+console list shows only the summary, so it asks for no `diff`.
 
 ## The table: `instance_settings_revision`
 

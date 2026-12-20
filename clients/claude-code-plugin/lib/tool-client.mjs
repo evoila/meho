@@ -80,7 +80,7 @@ export async function fetchToolClients(mcpUrl, { fetchImpl = fetch, timeoutMs = 
       throw err;
     }
     if (body.mcp_clients_status !== "ok") {
-      throw new Error(`unsupported mcp_clients_status (${String(body.mcp_clients_status)})`);
+      throw new Error("unsupported mcp_clients_status");
     }
   }
   const hasClients = Object.prototype.hasOwnProperty.call(body, "mcp_clients")

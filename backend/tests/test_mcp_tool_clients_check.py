@@ -233,6 +233,24 @@ async def test_an_unexpected_token_answer_lists_nothing_and_is_kept(
                 r.get(f"{_ADMIN_URL}/clients").mock(side_effect=httpx.ConnectError("down")),
             ),
         ),
+        (
+            "keycloak_malformed_null_entry",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(200, json=[None])),
+            ),
+        ),
+        (
+            "keycloak_malformed_empty_object_entry",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(200, json=[{}])),
+            ),
+        ),
     ],
 )
 def test_auth_config_route_reports_unknown_on_keycloak_outage(

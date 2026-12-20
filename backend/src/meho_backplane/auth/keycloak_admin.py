@@ -515,7 +515,17 @@ class KeycloakAdminClient:
             raise KeycloakAdminError("Keycloak client lookup returned no JSON") from exc
         if not isinstance(found, list):
             raise KeycloakAdminError("Keycloak client lookup returned no list")
-        return any(isinstance(c, dict) and c.get("clientId") == client_id for c in found)
+        matched = False
+        for entry in found:
+            if (
+                not isinstance(entry, dict)
+                or not isinstance(entry.get("clientId"), str)
+                or not entry["clientId"]
+            ):
+                raise KeycloakAdminError("Keycloak client lookup returned a malformed client entry")
+            if entry["clientId"] == client_id:
+                matched = True
+        return matched
 
     async def read(self, path: str, params: dict[str, str] | None = None) -> tuple[int, Any]:
         """GET *path* under the realm's admin URL: the status and the JSON body.

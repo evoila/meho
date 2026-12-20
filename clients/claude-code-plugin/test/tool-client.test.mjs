@@ -83,10 +83,11 @@ test("valid response with no entry for the kind keeps meho-mcp and sends no head
 });
 
 test("malformed discovery fields or unsupported status fail closed without falling back", async () => {
+  const planted = "CANARY_SECRET_STATUS_9911\nINJECTED_LOG_LINE";
   for (const body of [
     { mcp_clients_status: "ok" },
     { mcp_clients_status: "ok", mcp_clients: null },
-    { mcp_clients_status: "degraded", mcp_clients: LIST },
+    { mcp_clients_status: planted, mcp_clients: LIST },
     { mcp_clients: null },
     { mcp_clients: ["meho-mcp-code"] },
     { mcp_clients: "meho-mcp-code" },
@@ -110,6 +111,8 @@ test("malformed discovery fields or unsupported status fail closed without falli
     );
     assert.equal(said.length, 1, JSON.stringify(body));
     assert.match(said[0], /cannot pick a login client/, JSON.stringify(body));
+    assert.equal(said[0].includes("CANARY_SECRET_STATUS_9911"), false);
+    assert.equal(said[0].includes("\n"), false);
   }
 });
 

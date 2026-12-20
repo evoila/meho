@@ -458,7 +458,7 @@ async def test_each_approval_table_row_with_a_fixed_rule_gets_one(
         row = by_op[(descriptor.op_id, connector_id_of(descriptor))]
         rule = fixed_rule_for(descriptor, agent)
         expected = (
-            row["never_covered"] is not None and descriptor.op_id not in _PER_CALL_ONLY
+            bool(row["never_covered"]) and descriptor.op_id not in _PER_CALL_ONLY
         ) or (
             row["risk_level"] == "destructive"
             or grant_approval.is_rights_change_op(descriptor.op_id)
@@ -467,12 +467,12 @@ async def test_each_approval_table_row_with_a_fixed_rule_gets_one(
             wrong.append(f"{descriptor.op_id}: rule={rule} row={row}")
     assert len(descriptors) == len(table)
     assert not wrong, "\n".join(wrong)
-    per_call = {row["op_id"] for row in table if row["never_covered"] == "per_call_approval"}
+    per_call = {row["op_id"] for row in table if row["never_covered"] == ["per_call_approval"]}
     assert per_call >= _PER_CALL_ONLY
     # No grant covered a change of rights before the module either.
     rights = [row for row in table if grant_approval.is_rights_change_op(row["op_id"])]
     assert rights
-    assert all(row["never_covered"] is not None for row in rights)
+    assert all(row["never_covered"] for row in rights)
 
 
 def _rights_changes_without_the_per_call_mark(op_ids: list[str]) -> list[str]:

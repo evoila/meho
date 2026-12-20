@@ -16,6 +16,7 @@ from typing import Any
 
 import pytest
 
+from meho_backplane.broadcast.history import OP_CLASS_ENUM
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 
 _SCRIPT = Path(__file__).resolve().parents[2] / "scripts" / "ci" / "approval_table_judge.py"
@@ -32,7 +33,7 @@ def _row(op_id: str = "vault.kv.put", **changes: Any) -> dict[str, Any]:
         "class": "credential_write",
         "risk_level": "dangerous",
         "needs_approval": True,
-        "never_covered": "credential",
+        "never_covered": ["credential"],
     }
     row.update(changes)
     return row
@@ -76,17 +77,19 @@ def _entry(
 
 _LOWERED = ("lowered_level", {"risk_level": "caution"})
 _LOST_APPROVAL = ("lost_approval", {"needs_approval": False})
-_LOST_NEVER = ("lost_never", {"never_covered": None})
+_LOST_NEVER = ("lost_never", {"never_covered": []})
+_LOST_ROOT_SHELL = ("lost_root_shell", {"root_shell": False})
 _LEFT_CREDENTIAL = ("left_credential", {"class": "write"})
 
 
 @pytest.mark.parametrize(
-    ("kind", "change"), [_LOWERED, _LOST_APPROVAL, _LOST_NEVER, _LEFT_CREDENTIAL]
+    ("kind", "change"), [_LOWERED, _LOST_APPROVAL, _LOST_NEVER, _LEFT_CREDENTIAL, _LOST_ROOT_SHELL]
 )
 def test_each_kind_fails_and_names_the_row(
     tmp_path: Path, capfd: pytest.CaptureFixture[str], kind: str, change: dict[str, Any]
 ) -> None:
-    assert _judge(tmp_path, [_row()], [_row(**change)]) == 1
+    marked = {"root_shell": True}
+    assert _judge(tmp_path, [_row(**marked)], [_row(**{**marked, **change})]) == 1
     out = capfd.readouterr().out
     assert f"vault.kv.put (vault-1.x): {kind}" in out
     assert "1 change(s), 1 not approved" in out
@@ -213,6 +216,111 @@ def test_a_credential_use_row_that_becomes_a_read_left_credential(
 
 def test_the_judge_knows_every_credential_class() -> None:
     assert judge_module.CREDENTIAL_CLASSES == CREDENTIAL_OP_CLASSES
+
+
+def test_the_judge_knows_every_class() -> None:
+    assert set(OP_CLASS_ENUM) == judge_module.CLASSES
+
+
+# -- the root-shell mark ---------------------------------------------------------------
+
+
+def test_a_lost_root_shell_mark_passes_with_an_entry(tmp_path: Path) -> None:
+    base, head = [_row(root_shell=True)], [_row(root_shell=False)]
+    assert _judge(tmp_path, base, head, _entry("lost_root_shell")) == 0
+
+
+def test_a_new_root_shell_mark_passes(tmp_path: Path) -> None:
+    assert _judge(tmp_path, [_row(root_shell=False)], [_row(root_shell=True)]) == 0
+
+
+def test_a_head_row_without_the_root_shell_column_lost_the_mark(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    assert _judge(tmp_path, [_row(root_shell=True)], [_row()]) == 1
+    assert "vault.kv.put (vault-1.x): lost_root_shell" in capfd.readouterr().out
+
+
+def test_the_root_shell_mark_is_compared_only_when_the_base_has_it(tmp_path: Path) -> None:
+    assert _judge(tmp_path, [_row()], [_row(root_shell=False)]) == 0
+
+
+# -- every never-covered kind ------------------------------------------------------------
+
+
+def test_a_row_that_loses_one_of_two_kinds_lost_never(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base = [_row(never_covered=["credential", "per_call_approval"])]
+    assert _judge(tmp_path, base, [_row(never_covered=["credential"])]) == 1
+    assert "vault.kv.put (vault-1.x): lost_never" in capfd.readouterr().out
+
+
+def test_the_order_of_the_kinds_does_not_count(tmp_path: Path) -> None:
+    base = [_row(never_covered=["credential", "per_call_approval"])]
+    head = [_row(never_covered=["per_call_approval", "credential"])]
+    assert _judge(tmp_path, base, head) == 0
+
+
+def test_a_new_kind_passes(tmp_path: Path) -> None:
+    head = [_row(never_covered=["credential", "delete_shaped"])]
+    assert _judge(tmp_path, [_row()], head) == 0
+
+
+@pytest.mark.parametrize(
+    ("base", "head", "code"),
+    [
+        ("credential", ["credential", "per_call_approval"], 0),
+        ("credential", ["per_call_approval"], 1),
+        (None, [], 0),
+    ],
+)
+def test_a_base_row_with_one_kind_as_text_reads_as_a_list(
+    tmp_path: Path, base: str | None, head: list[str], code: int
+) -> None:
+    """The table before the list form held the first kind as a text, or null."""
+    assert _judge(tmp_path, [_row(never_covered=base)], [_row(never_covered=head)]) == code
+
+
+# -- values the judge cannot compare -----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("change", "text"),
+    [
+        ({"needs_approval": "false"}, "needs_approval is not true or false"),
+        ({"needs_approval": None}, "needs_approval is not true or false"),
+        ({"root_shell": "true"}, "root_shell is not true or false"),
+        ({"root_shell": 1}, "root_shell is not true or false"),
+        ({"class": "writes"}, "unknown class 'writes'"),
+        ({"class": None}, "unknown class None"),
+        ({"risk_level": "Safe"}, "unknown risk level 'Safe'"),
+        ({"never_covered": ""}, "never_covered is not a list of kinds"),
+        ({"never_covered": [""]}, "never_covered is not a list of kinds"),
+        ({"never_covered": [None]}, "never_covered is not a list of kinds"),
+        ({"never_covered": {"credential": True}}, "never_covered is not a list of kinds"),
+    ],
+)
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_a_value_the_judge_cannot_compare_stops_it_and_names_the_row(
+    tmp_path: Path, side: str, change: dict[str, Any], text: str
+) -> None:
+    bad = [_row(**change)]
+    base, head = (bad, [_row()]) if side == "base" else ([_row()], bad)
+    with pytest.raises(SystemExit) as stopped:
+        _judge(tmp_path, base, head)
+    assert text in str(stopped.value)
+    assert "vault.kv.put (vault-1.x)" in str(stopped.value)
+
+
+@pytest.mark.parametrize("side", ["base", "head"])
+def test_a_row_that_stands_twice_stops_the_judge(tmp_path: Path, side: str) -> None:
+    """JSON keeps both rows, and a later one would hide the first."""
+    twice = [_row(), _row(needs_approval=False)]
+    base, head = (twice, [_row()]) if side == "base" else ([_row()], twice)
+    with pytest.raises(SystemExit) as stopped:
+        _judge(tmp_path, base, head)
+    assert "the row vault.kv.put (vault-1.x) stands twice" in str(stopped.value)
 
 
 def test_a_removed_row_fails(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:

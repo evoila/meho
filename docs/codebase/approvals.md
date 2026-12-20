@@ -8106,10 +8106,19 @@ since release 0.50; an older row says whether sandbox mode was on). Details:
 ## The approval table
 
 The table holds, for every operation of the core: its class, its risk
-level, whether it needs approval, and why no grant can cover it (the kind
-from `never_covered_reason`, or `null`). That answer has two columns:
+level, whether it needs approval, and why no grant or run approval can
+cover it:
 
-- `never_covered`: the kind, or `null`.
+- `never_covered`: every kind of reason why no grant covers it, as a sorted
+  list (empty when a grant can). `never_covered_reason` stops at the first
+  of its five checks; the table asks each check itself
+  (`descriptor_credential_reason`, `per_call_approval_grant_reason`,
+  `caller_address_grant_reason`, `always_wait_grant_reason` and
+  `delete_grant_reason` with `STANDING_GRANT_DELETE_PATTERNS`), so a second
+  kind shows too.
+- `root_shell`: `true` when the operation runs a command as root on the host
+  (`is_root_shell`, marked with `declare_root_shell`). A run approval never
+  covers it: a person approves each call.
 
 It also holds ten facts that the operation declares in its code (see
 "What a call does" in [policy-classification.md](policy-classification.md)):
@@ -8167,8 +8176,10 @@ repository, no operation made from an API file at run time.
   script or no table yet, it prints so and passes. The job is not a required
   check.
 - **What fails.** An operation that gets a lower risk level (`destructive` >
-  `dangerous` > `caution` > `safe`); loses "needs approval"; loses "no grant
-  can cover it"; moves from `credential_read`, `credential_write`,
+  `dangerous` > `caution` > `safe`); loses "needs approval"; loses one kind
+  of `never_covered` (`lost_never`; the order of the kinds does not count,
+  and a base row with one kind as a text, or `null`, reads as a list); loses
+  the root-shell mark (`lost_root_shell`); moves from `credential_read`, `credential_write`,
   `credential_mint` or `credential_use` to another class; or is removed. A new row passes, and
   so does a change to more approval or a higher level.
 - **The levels of the model.** A lower `level_by_table`
@@ -8189,10 +8200,15 @@ repository, no operation made from an API file at run time.
   has an answer in the base row and none in the head row fails: the head row
   has no `answer`, or not that column. Any answer other than `run`, `wait` or
   `refuse`, in any row of either table, stops the judge.
+- **Values the judge cannot compare.** The judge stops, and names the row,
+  on a key (operation id and connector id) that stands twice, a
+  `needs_approval` or `root_shell` that is not `true` or `false`, a risk
+  level or class that is not a known word, and a `never_covered` that is not
+  a list of kinds, in either table.
 - **List a wanted change.** Add one entry for each change, with a one-line
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
-  `lost_never`, `left_credential`, `lowered_level_by_table`,
+  `lost_never`, `lost_root_shell`, `left_credential`, `lowered_level_by_table`,
   `lowered_level_in_force`, `lost_every_call_waits`, `removed` or
   `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
@@ -8210,6 +8226,32 @@ repository, no operation made from an API file at run time.
   space or a tab starts a comment, which is not part of the value.
 - **The judge tests.** `backend/tests/test_approval_table_judge.py` runs the
   judge on hand-made table pairs.
+
+### Rules on the values of one call
+
+The core applies these rules to the values of one call. Each keeps its own
+list of operations, in the file and function named here:
+
+- **A credential read that shows a secret value.** `has_credential_read_floor`
+  in `operations/credential_read.py`: `vault.kv.read` waits only when the
+  call asks for `reveal_secret`.
+- **A call whose values write a credential.** `params_write_credential` in
+  `operations/rights_change_console.py` (`register_credential_params_check`):
+  the call always waits for a person.
+- **A call whose values change rights.** `is_rights_change` in
+  `operations/grant_approval.py` (`register_rights_change_check`): an admin
+  approves it in the web console.
+- **Who may ask for this call.** `requester_check_denial` in
+  `operations/role_floors.py` (`register_requester_check`). The table shows
+  only that an operation has such a check (`requester_check`).
+- **Values a grant may not cover.** `grant_cover_refusal` in
+  `operations/grant_cover_check.py` (`register_grant_cover_check`).
+- **Values refused before the call can wait.** The params check
+  (`register_params_check` in `operations/_validate.py`) and the check before
+  the wait (`register_park_check` in `operations/_park_check.py`).
+- **A waiting request that nobody may approve, or only a platform admin.**
+  `nobody_approves_reason` and `register_platform_admin_approves` in
+  `operations/grant_approval.py`: they read the stored approval card.
 
 ## References
 

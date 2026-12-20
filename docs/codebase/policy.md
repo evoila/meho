@@ -1140,6 +1140,19 @@ text as the import refusal. The entries are data: no call reads them
   `export_policy` wrote, for each scope: a tenant's file
   writes the shipped bindings only as a comment when the tenant has no
   stored bindings (see `policy-bindings.md`).
+- Who may read. The reads (`GET /api/v1/policy/export`,
+  `GET /api/v1/policy/history` and `POST /api/v1/policy/validate`) answer
+  the same callers as the overrides report
+  (`GET /api/v1/connectors/operation-overrides`): the role `tenant_admin`,
+  read through `Operator.effective_tenant_role` (`_require_policy_admin` in
+  `api/v1/policy.py`, `require_role` in `auth/rbac.py`). A platform admin
+  counts as an Admin only as a person. An agent login and a service login
+  keep their own role, also with the platform admin claim, and an agent
+  login never has the `tenant_admin` role. So a service login with that
+  role may read, and an agent login may not. `scope=install` needs a person
+  who is a platform admin (`_check_scope`).
+  `tests/test_policy_reads_one_rule.py` checks each kind of caller on every
+  read and on the overrides report.
 - An import is a change of rights. `POST /api/v1/policy/import` calls the
   typed operation `policy.apply` (`connectors/policy/apply.py`, connector
   `policy-registry-1.x`) through the dispatcher. It is `dangerous`, waits

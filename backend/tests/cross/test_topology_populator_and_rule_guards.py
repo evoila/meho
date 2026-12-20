@@ -32,11 +32,11 @@ from __future__ import annotations
 
 import ast
 import asyncio
-import inspect
 import re
 from collections.abc import Callable, Iterable, Iterator
 from pathlib import Path
 from typing import Any, NamedTuple
+from unittest import mock
 
 import pytest
 
@@ -45,6 +45,7 @@ from meho_backplane.broadcast.events import classify_op, is_secret_param_name
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import _eager_import_connectors, all_connectors_v2
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
+from meho_backplane.operations._left_out import collect_left_out_ops
 from meho_backplane.settings import get_settings
 from meho_backplane.topology import stitch
 from meho_backplane.topology.declarative import (
@@ -55,17 +56,18 @@ from meho_backplane.topology.declarative import (
     NodeProjectionSpec,
     get_declarative_rules,
 )
+from meho_backplane.topology.identity import extract_node_identities
 from meho_backplane.topology.refresh import _has_populator
-from tests._registration_swap import registration_helpers_swapped
 
-#: Connectors whose ``discover_topology`` shipped before ``TOPOLOGY_ESTATE_GRAPH``.
+#: The exact connector classes whose ``discover_topology`` shipped before
+#: ``TOPOLOGY_ESTATE_GRAPH``; another class of the same product is not exempt.
 _PRE_SWITCH_POPULATORS: frozenset[str] = frozenset(
     {
-        "bind9",
-        "hetzner",
-        "k8s",
-        "pfsense",
-        "windns",
+        "meho_backplane.connectors.bind9.connector.Bind9Connector",
+        "meho_backplane.connectors.hetzner_robot.connector.HetznerRobotConnector",
+        "meho_backplane.connectors.kubernetes.connector.KubernetesConnector",
+        "meho_backplane.connectors.pfsense.connector.PfSenseConnector",
+        "meho_backplane.connectors.windows_dns.connector.WindowsDnsConnector",
     }
 )
 
@@ -82,6 +84,16 @@ _FORBIDDEN_IDENTITY_SEGMENTS: frozenset[str] = frozenset(
         "tls_san",
         "tls-san",
     }
+)
+
+#: One made-up value of each identity kind (IP, MAC, FQDN, UUID, plain ID). A
+#: property key that turns any of them into an identity is an identity path.
+_IDENTITY_PROBES: tuple[str, ...] = (
+    "192.0.2.10",
+    "00:00:5e:00:53:01",
+    "node.example.test",
+    "123e4567-e89b-12d3-a456-426614174000",
+    "vm-1",
 )
 
 #: HTTP status codes that must never be swallowed inside topology discovery.
@@ -144,6 +156,24 @@ _ALLOWED_HANDLERS: dict[_AllowedHandler, str] = {
     ),
 }
 
+
+class _UnmatchedRule(NamedTuple):
+    """One declarative rule, by product and op id prefix, that may match no registered op."""
+
+    product: str
+    op_id_prefix: str
+
+
+#: Rules that may match no registered operation, each with its reason. An
+#: entry allows exactly one (product, op id prefix) pair; every other check
+#: of the rule still runs.
+_ALLOWED_UNMATCHED_RULES: dict[_UnmatchedRule, str] = {
+    _UnmatchedRule("kubernetes", "k8s.node.list"): (
+        "legacy product name that older targets may still carry; the k8s operations are "
+        "registered under product k8s"
+    ),
+}
+
 _SEGMENT_SPLIT = re.compile(r"[.\[\]]+")
 _CONNECTORS_ROOT = Path(__file__).resolve().parents[2] / "src" / "meho_backplane" / "connectors"
 
@@ -151,6 +181,7 @@ _CONNECTORS_ROOT = Path(__file__).resolve().parents[2] / "src" / "meho_backplane
 class _RegisteredOp(NamedTuple):
     """Minimal registered operation metadata captured without a database."""
 
+    product: str
     op_id: str
     safety_level: str
     effect: str | None
@@ -169,46 +200,40 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     get_settings.cache_clear()
 
 
-def _capture_shim(real: Callable[..., Any], captured: list[_RegisteredOp]) -> Callable[..., Any]:
-    signature = inspect.signature(real)
-
-    async def _capture(*args: Any, **kwargs: Any) -> None:
-        bound = signature.bind(*args, **kwargs)
-        bound.apply_defaults()
-        a = bound.arguments
-        captured.append(
-            _RegisteredOp(
-                op_id=str(a["op_id"]),
-                safety_level=str(a.get("safety_level") or "safe"),
-                effect=(str(a["effect"]) if a.get("effect") is not None else None),
-                credential=(str(a["credential"]) if a.get("credential") is not None else None),
-            )
-        )
-
-    return _capture
-
-
 def _collect_registered_ops(
     registrars: Iterable[Callable[..., Any]] | None = None,
 ) -> list[_RegisteredOp]:
-    """Run every queued connector registrar against capture shims (no DB).
+    """Run every queued connector registrar through the real registry checks (no DB).
 
+    An operation is recorded only where the registry writes its row, after
+    every check, so one the registry refuses or leaves out never counts.
     *registrars* replaces the queue only in a test of the capture itself.
     """
     captured: list[_RegisteredOp] = []
-    real_typed = typed_register.register_typed_operation
-    real_composite = typed_register.register_composite_operation
-    typed_shim = _capture_shim(real_typed, captured)
-    composite_shim = _capture_shim(real_composite, captured)
+
+    async def _record(_session: Any, **row: Any) -> None:
+        captured.append(
+            _RegisteredOp(
+                product=str(row["product"]),
+                op_id=str(row["op_id"]),
+                safety_level=str(row["safety_level"]),
+                effect=row["effect"],
+                credential=row["credential"],
+            )
+        )
 
     _eager_import_connectors()
 
     async def _drain() -> None:
         queue = typed_register._TYPED_OP_REGISTRARS if registrars is None else registrars
-        for registrar in list(queue):
-            await registrar(embedding_service=None)
+        async with typed_register._bind_catalog_session(mock.sentinel.session):
+            for registrar in list(queue):
+                await registrar(embedding_service=None)
 
-    with registration_helpers_swapped(typed_shim, composite_shim):
+    with (
+        mock.patch.object(typed_register, "_register_in_session", _record),
+        collect_left_out_ops(),
+    ):
         asyncio.run(_drain())
     return captured
 
@@ -224,7 +249,7 @@ def _check_populator_switch_gating(connector_classes: Iterable[type[Connector]])
         if getattr(cls, "discover_topology", None) is Connector.discover_topology:
             continue
         product = str(getattr(cls, "product", "") or "")
-        if product in _PRE_SWITCH_POPULATORS:
+        if f"{cls.__module__}.{cls.__qualname__}" in _PRE_SWITCH_POPULATORS:
             continue
         if not getattr(cls, "topology_requires_estate_graph_switch", False):
             violations.append(
@@ -245,6 +270,29 @@ def _is_safe_non_credential_op(op: _RegisteredOp) -> bool:
         and op.credential in (None, "none")
         and classify_op(op.op_id) not in CREDENTIAL_OP_CLASSES
     )
+
+
+def _rule_matches_op(rule: DeclarativeProjectionRule, op: _RegisteredOp) -> bool:
+    """Match product and op id as MEHO does at run time (``observe._matching_projectors``)."""
+    product = rule.product.strip().lower()
+    prefix = rule.op_id_prefix.strip().lower()
+    op_id = op.op_id.strip().lower()
+    return product in ("*", op.product.strip().lower()) and (
+        op_id == prefix or op_id.startswith(f"{prefix}.")
+    )
+
+
+def _identity_paths(node: NodeProjectionSpec) -> list[tuple[str, str]]:
+    """Each identity path of *node*, with its label: the declared ones and the derived ones.
+
+    A property is derived as an identity when ``extract_node_identities``
+    turns a made-up value under its key into one.
+    """
+    paths = [(f"identity {ident.key_type!r}", ident.path) for ident in node.identities]
+    for prop_key, prop_path in node.properties.items():
+        if extract_node_identities(properties={prop_key: list(_IDENTITY_PROBES)}):
+            paths.append((f"identity from property {prop_key!r}", prop_path))
+    return paths
 
 
 def _check_secret_path(
@@ -287,10 +335,11 @@ def _check_declarative_rules(
     violations: list[str] = []
     for rule in rules:
         prefix = rule.op_id_prefix
-        matching = [op for op in op_list if op.op_id == prefix or op.op_id.startswith(f"{prefix}.")]
+        matching = [op for op in op_list if _rule_matches_op(rule, op)]
         safe_matches = [op for op in matching if _is_safe_non_credential_op(op)]
         unsafe_matches = [op for op in matching if not _is_safe_non_credential_op(op)]
-        if not safe_matches:
+        allowed = _UnmatchedRule(rule.product.strip().lower(), prefix.strip().lower())
+        if not safe_matches and allowed not in _ALLOWED_UNMATCHED_RULES:
             violations.append(
                 f"rule ({rule.product!r}, {prefix!r}) matches no registered safe, non-change, "
                 "non-credential operation"
@@ -327,11 +376,12 @@ def _check_declarative_rules(
 
         for ident in rule.node.identities:
             _check_secret_path(violations, rule, f"identity {ident.key_type!r}", ident.path)
-            for seg in _path_segments(ident.path):
+        for label, path in _identity_paths(rule.node):
+            for seg in _path_segments(path):
                 if seg.lower() in _FORBIDDEN_IDENTITY_SEGMENTS:
                     violations.append(
                         f"rule ({rule.product!r}, {prefix!r}) emits forbidden identity segment "
-                        f"{seg!r} (path={ident.path!r})"
+                        f"{seg!r} in {label} (path={path!r})"
                     )
     return violations
 
@@ -614,6 +664,23 @@ def test_populator_switch_guard_catches_ungated_connector() -> None:
     assert "_UngatedFakeConnector" in violations[0]
 
 
+def test_populator_switch_guard_exempts_implementations_not_products() -> None:
+    """Negative test: a second k8s connector with its own reader and no switch mark fails."""
+
+    class _SecondK8sConnector(Connector):
+        product = "k8s"
+        version = "1.x"
+        impl_id = "k8s"
+
+        async def discover_topology(self, target: Any) -> Any:
+            del target
+            raise NotImplementedError
+
+    violations = _check_populator_switch_gating([_SecondK8sConnector])
+    assert len(violations) == 1
+    assert "_SecondK8sConnector (product='k8s')" in violations[0]
+
+
 def test_declarative_topology_rules_are_safe_and_valid() -> None:
     """Registered declarative rules match safe reads and emit no secrets or NAT/SAN IDs."""
     ops = _collect_registered_ops()
@@ -644,6 +711,32 @@ def test_declarative_rule_guard_catches_rule_on_real_credential_read() -> None:
     assert "overlaps unsafe/credential operation 'vault.kv.read'" in joined
 
 
+async def _made_up_read(**_: Any) -> dict[str, Any]:
+    """A module-level handler, so the real registry can resolve it."""
+    return {}
+
+
+def _made_up_registrar(op_id: str, **marks: Any) -> Callable[..., Any]:
+    """A registrar of one made-up ``demo`` operation; *marks* override the defaults."""
+
+    async def _registrar(*, embedding_service: Any = None) -> None:
+        del embedding_service
+        args: dict[str, Any] = {"handler": _made_up_read, "safety_level": "safe", "effect": "read"}
+        await typed_register.register_typed_operation(
+            product="demo",
+            version="1.0",
+            impl_id="demo-rest",
+            op_id=op_id,
+            summary="Read a made-up item.",
+            description="Read a made-up item.",
+            parameter_schema={"type": "object", "properties": {}},
+            when_to_use=None,
+            **(args | marks),
+        )
+
+    return _registrar
+
+
 @pytest.mark.parametrize(
     ("op_id", "credential"),
     [
@@ -658,30 +751,9 @@ def test_declarative_rule_guard_catches_captured_credential_op(
     op_id: str, credential: str | None
 ) -> None:
     """Negative test: a credential operation is caught through the capture."""
-
-    async def _handler(**_: Any) -> dict[str, Any]:
-        return {}
-
-    async def _registrar(*, embedding_service: Any = None) -> None:
-        del embedding_service
-        extra: dict[str, Any] = {} if credential is None else {"credential": credential}
-        await typed_register.register_typed_operation(
-            product="demo",
-            version="1.0",
-            impl_id="demo-rest",
-            op_id=op_id,
-            handler=_handler,
-            summary="Read a made-up item.",
-            description="Read a made-up item.",
-            parameter_schema={"type": "object", "properties": {}},
-            when_to_use=None,
-            safety_level="safe",
-            effect="read",
-            **extra,
-        )
-
-    ops = _collect_registered_ops([_registrar])
-    assert ops == [_RegisteredOp(op_id, "safe", "read", credential)]
+    extra: dict[str, Any] = {} if credential is None else {"credential": credential}
+    ops = _collect_registered_ops([_made_up_registrar(op_id, **extra)])
+    assert ops == [_RegisteredOp("demo", op_id, "safe", "read", credential)]
     rule = DeclarativeProjectionRule(
         product="demo",
         op_id_prefix=op_id,
@@ -693,14 +765,42 @@ def test_declarative_rule_guard_catches_captured_credential_op(
     assert f"overlaps unsafe/credential operation {op_id!r}" in joined
 
 
+def test_declarative_rule_guard_counts_only_operations_the_registry_accepts() -> None:
+    """Negative test: an operation the real registry refuses or leaves out never counts."""
+
+    async def _closure(**_: Any) -> dict[str, Any]:
+        return {}
+
+    with pytest.raises(typed_register.HandlerRefError, match="not closures"):
+        _collect_registered_ops([_made_up_registrar("demo.item.list", handler=_closure)])
+
+    left_out = _made_up_registrar("demo.item.list", hard_to_undo="deletes")
+    ops = _collect_registered_ops([left_out])
+    assert ops == []
+    rule = DeclarativeProjectionRule(
+        product="demo",
+        op_id_prefix="demo.item.list",
+        node=NodeProjectionSpec(kind="vm", name_path="name"),
+    )
+    violations = _check_declarative_rules([rule], ops)
+    assert len(violations) == 1
+    assert "matches no registered safe" in violations[0]
+
+
 def test_declarative_rule_guard_catches_bad_rules() -> None:
     """Negative test: guard rejects secrets, NAT/tls-san IDs, and unsafe/overlapping ops."""
     ops = [
-        _RegisteredOp("demo.write", safety_level="dangerous", effect="change", credential=None),
-        _RegisteredOp("demo.secret.read", safety_level="safe", effect="read", credential="read"),
-        _RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential="none"),
         _RegisteredOp(
-            "demo.item.delete", safety_level="dangerous", effect="change", credential=None
+            "demo", "demo.write", safety_level="dangerous", effect="change", credential=None
+        ),
+        _RegisteredOp(
+            "demo", "demo.secret.read", safety_level="safe", effect="read", credential="read"
+        ),
+        _RegisteredOp(
+            "demo", "demo.item.list", safety_level="safe", effect="read", credential="none"
+        ),
+        _RegisteredOp(
+            "demo", "demo.item.delete", safety_level="dangerous", effect="change", credential=None
         ),
     ]
     bad_rules = [
@@ -790,7 +890,9 @@ def test_declarative_rule_guard_catches_secret_in_template_and_skip_path(
     node: NodeProjectionSpec, label: str, segment: str
 ) -> None:
     """Negative test: a secret-named field in a template or in skip_if_truthy is rejected."""
-    ops = [_RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential=None)]
+    ops = [
+        _RegisteredOp("demo", "demo.item.list", safety_level="safe", effect="read", credential=None)
+    ]
     rule = DeclarativeProjectionRule(product="demo", op_id_prefix="demo.item.list", node=node)
     violations = _check_declarative_rules([rule], ops)
     assert len(violations) == 1
@@ -799,7 +901,11 @@ def test_declarative_rule_guard_catches_secret_in_template_and_skip_path(
 
 def test_declarative_rule_guard_catches_secret_items_path() -> None:
     """Negative test: a made-up rule that reads its items from a secret-named field is rejected."""
-    ops = [_RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential="none")]
+    ops = [
+        _RegisteredOp(
+            "demo", "demo.item.list", safety_level="safe", effect="read", credential="none"
+        )
+    ]
     rule = DeclarativeProjectionRule(
         product="demo",
         op_id_prefix="demo.item.list",
@@ -811,9 +917,59 @@ def test_declarative_rule_guard_catches_secret_items_path() -> None:
     assert "reads secret-named segment 'client_secret' in items_path " in violations[0]
 
 
+def test_declarative_rule_guard_catches_identity_derived_from_a_property() -> None:
+    """Negative test: a property that MEHO turns into an identity follows the identity rules."""
+    ops = [_RegisteredOp("rke2", "rke2.node.list", "safe", "read", "none")]
+    rule = DeclarativeProjectionRule(
+        product="rke2",
+        op_id_prefix="rke2.node.list",
+        node=NodeProjectionSpec(
+            kind="host", name_path="name", properties={"fqdn": "content.tls-san[*]"}
+        ),
+    )
+    violations = _check_declarative_rules([rule], ops)
+    assert len(violations) == 1
+    assert "segment 'tls-san' in identity from property 'fqdn'" in violations[0]
+
+    plain = rule.model_copy(
+        update={"node": rule.node.model_copy(update={"properties": {"note": "content.tls-san"}})}
+    )
+    assert _check_declarative_rules([plain], ops) == []
+
+
+def test_declarative_rule_guard_matches_the_operation_with_its_product() -> None:
+    """Negative test: a rule for one product does not count an operation of another product."""
+    ops = [_RegisteredOp("k8s", "k8s.node.list", "safe", "read", "none")]
+    node = NodeProjectionSpec(kind="host", name_path="metadata.name")
+    rule = DeclarativeProjectionRule(product="proxmox", op_id_prefix="k8s.node.list", node=node)
+    violations = _check_declarative_rules([rule], ops)
+    assert len(violations) == 1
+    assert "('proxmox', 'k8s.node.list') matches no registered safe" in violations[0]
+
+    same_product = DeclarativeProjectionRule(product="K8s", op_id_prefix="k8s.node", node=node)
+    assert _check_declarative_rules([same_product], ops) == []
+
+
+def test_declarative_rule_guard_allows_only_the_named_unmatched_rule() -> None:
+    """The legacy ``kubernetes`` entry covers its exact pair; a rule on another op still fails."""
+    ops = [_RegisteredOp("k8s", "k8s.node.list", "safe", "read", "none")]
+    node = NodeProjectionSpec(kind="host", name_path="metadata.name")
+    named = DeclarativeProjectionRule(product="kubernetes", op_id_prefix="k8s.node.list", node=node)
+    assert _check_declarative_rules([named], ops) == []
+
+    other = DeclarativeProjectionRule(product="kubernetes", op_id_prefix="k8s.pod.list", node=node)
+    violations = _check_declarative_rules([other], ops)
+    assert len(violations) == 1
+    assert "('kubernetes', 'k8s.pod.list') matches no registered safe" in violations[0]
+
+
 def test_declarative_rule_guard_allows_plain_template_and_skip_path() -> None:
     """Positive test: templates and a skip path with plain field names pass."""
-    ops = [_RegisteredOp("demo.item.list", safety_level="safe", effect="read", credential="none")]
+    ops = [
+        _RegisteredOp(
+            "demo", "demo.item.list", safety_level="safe", effect="read", credential="none"
+        )
+    ]
     rule = DeclarativeProjectionRule(
         product="demo",
         op_id_prefix="demo.item.list",
@@ -1118,6 +1274,30 @@ def test_fail_open_ast_guard_catches_handler_and_status_test_without_a_named_sta
     """Negative test: a handler that may catch an HTTP error, or a status test, must raise."""
     findings = _find_fail_open_status_handlers(bad_source, "demo/_topology.py")
     assert len(findings) == 1
+
+
+@pytest.mark.parametrize("raised", ["", "(403, 404)"])
+def test_fail_open_ast_guard_catches_every_http_error_handler_that_returns_empty(
+    raised: str,
+) -> None:
+    """Negative test: a handler for every HTTP error must raise for each of 403, 404 and 501.
+
+    It fails when it raises for none of them, or only for some.
+    """
+    check = (
+        f"        if exc.response.status_code in {raised}:\n            raise\n" if raised else ""
+    )
+    source = (
+        "async def discover_demo_topology(client):\n"
+        "    try:\n"
+        '        return (await client.get("/v1/items")).json()\n'
+        "    except httpx.HTTPStatusError as exc:\n"
+        f"{check}"
+        "        return []\n"
+    )
+    findings = _find_fail_open_status_handlers(source, "demo/_topology.py")
+    assert len(findings) == 1
+    assert "an except block in a discovery function that does not raise" in findings[0]
 
 
 _NONE_FOUND_FILE = "meho_backplane/" + _DOCUMENTED_NONE_FOUND_CHECK.file_suffix

@@ -219,15 +219,22 @@ of value:
    `operations/attribute_rules.py`, read from its types. Any other value of
    an attribute is checked like any text.
 
-Every check compares a key or a text in two forms: as it is written to the
-file, and in one folded form: Unicode NFKC, then case folding. Names and
-values are folded by the same function (`_fold` in `setup_file.py`), so a
-letter written with a separate accent mark and the same letter written as
-one sign are the same, a wide letter such as K (U+FF2B) is `k`, and upper and lower
-case are the same (`STRASSE` and `straße` both fold to `strasse`). A hit in
-either form stops the export. Word borders are checked in the form where
-the value was found. A separate accent mark belongs to the letter before
-it, so after a letter it is never a word border.
+Every check compares a key or a text as it is written to the file and in
+one folded form: Unicode NFKC, then case folding. Names and values are
+folded by the same function (`_fold` in `setup_file.py`), so a letter
+written with a separate accent mark and the same letter written as one sign
+are the same, a wide letter such as K (U+FF2B) is `k`, and upper and lower
+case are the same (`STRASSE` and `straße` both fold to `strasse`).
+Credential checks also run on the case-preserving NFKC form so
+uppercase-only markers (such as PEM private-key lines with a compatibility
+letter like the Kelvin sign `K`) are still caught. Secret-named field checks
+walk every mapping entry without merging sibling keys that fold to the same
+name, and keep MEHO's own redaction placeholders (such as
+`[REDACTED:param_name]`) intact during case folding so already-redacted
+guidance still exports. A hit in any form stops the export. Word borders are
+checked in the form where the value was found. A separate accent mark
+belongs to the letter before it, so after a letter it is never a word
+border.
 
 A hit is refused with `422`. The answer names the place: a group or an
 operation by its number in the file, any other part by its name (for

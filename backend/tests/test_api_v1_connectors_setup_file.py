@@ -1671,3 +1671,143 @@ async def test_a_field_name_of_the_format_inside_a_part_as_a_secret_field_cannot
         "setup file."
     )
     _holds_none(response, name, "/items")
+
+
+@pytest.mark.asyncio
+async def test_colliding_folded_keys_do_not_hide_a_nested_credential(
+    client: TestClient,
+) -> None:
+    """``Steps`` holding ``api_Key`` (wide K) followed by empty ``steps`` still stops the export."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    key = f"api_{_WIDE_K}ey"
+    value = "".join(["plain", "-", "word", "-", "65"])
+    await _set_description(
+        tenant,
+        "GET:/items",
+        llm_instructions={"Steps": {key: value}, "steps": ""},
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
+    )
+    _holds_none(response, value, key, "/items")
+
+
+@pytest.mark.asyncio
+async def test_colliding_folded_pair_keys_do_not_hide_a_secret_pair(
+    client: TestClient,
+) -> None:
+    """Two keys folding to ``name`` where the first names a secret still stops the export."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    value = "".join(["plain", "-", "word", "-", "66"])
+    await _set_description(
+        tenant,
+        "GET:/items",
+        llm_instructions={"Name": "PASSWORD", "name": "user", "value": value},
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
+    )
+    _holds_none(response, value, "/items")
+
+
+@pytest.mark.asyncio
+async def test_private_key_block_with_kelvin_sign_in_markers_stops_the_export(
+    client: TestClient,
+) -> None:
+    """A PEM private-key block using the Kelvin sign (U+212A) in ``KEY`` still stops the export."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    kelvin = "\u212a"
+    body_line = "".join(["MII", "EvQIBADANBgkqhkiG9w0BAQEFAASCBKcwggSjAgEAAoIBAQC"])
+    key_block = "\n".join(
+        [
+            f"-----BEGIN PRIVATE {kelvin}EY-----",
+            body_line,
+            f"-----END PRIVATE {kelvin}EY-----",
+        ]
+    )
+    await _set_description(tenant, "GET:/items", custom_description=key_block)
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "what looks like a credential"
+    )
+    _holds_none(response, body_line, "BEGIN PRIVATE", "/items")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("place", "marker"),
+    [
+        ("nested dict", "[REDACTED:param_name]"),
+        ("quoted text", "[REDACTED:param_name]"),
+        ("nested dict", "[MEHO-REDACTED:trace]"),
+        ("nested dict", "[MEHO-OMITTED:size]"),
+        ("nested dict", "***REDACTED***"),
+    ],
+    ids=[
+        "dict-redacted-param",
+        "text-redacted-param",
+        "dict-meho-redacted",
+        "dict-meho-omitted",
+        "dict-star-redacted",
+    ],
+)
+async def test_already_redacted_marker_under_secret_field_still_exports(
+    client: TestClient, place: str, marker: str
+) -> None:
+    """Guidance whose credential was replaced with a MEHO redaction marker still exports."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    if place == "quoted text":
+        text = "Example: " + json.dumps({"password": marker})
+        await _set_description(tenant, "GET:/items", custom_description=text)
+    else:
+        await _set_description(
+            tenant, "GET:/items", llm_instructions={"example": {"password": marker}}
+        )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert response.status_code == 200, response.text
+
+
+@pytest.mark.asyncio
+async def test_redaction_marker_with_extra_value_or_wide_spoof_still_stops_export(
+    client: TestClient,
+) -> None:
+    """A marker with trailing secret text or wide-letter spoof under a secret key is refused."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    extra = "".join(["plain", "-", "word", "-", "67"])
+    await _set_description(
+        tenant,
+        "GET:/items",
+        llm_instructions={"example": {"password": f"[REDACTED:param_name]{extra}"}},
+    )
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
+    )
+    _holds_none(response, extra, "/items")
+
+    wide_fake = "[\uff32\uff25\uff24\uff21\uff23\uff34\uff25\uff24:param_name]"
+    await _set_description(
+        tenant,
+        "GET:/items",
+        llm_instructions={"example": {f"api_{_WIDE_K}ey": wide_fake}},
+    )
+    response_spoof = _get(client, tenant_id=tenant, role="tenant_admin")
+    assert _refusal(response_spoof) == _said(
+        "operation 1 of the file", "llm_instructions", "what looks like a credential"
+    )
+    _holds_none(response_spoof, wide_fake, "/items")

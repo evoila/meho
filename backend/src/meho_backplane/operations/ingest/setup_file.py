@@ -64,7 +64,7 @@ import json
 import re
 import types
 import unicodedata
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Final, Literal, Union, get_args, get_origin, get_type_hints
@@ -73,6 +73,7 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.broadcast.events import has_snmp_word
 from meho_backplane.db.models import (
     AuditLog,
     EndpointDescriptor,
@@ -426,6 +427,11 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
     return {value for value in found if not value.startswith(_PACKAGE_ID_PREFIX)}
 
 
+def _nfkc(text: str) -> str:
+    """*text* in Unicode NFKC form, keeping upper and lower case."""
+    return unicodedata.normalize("NFKC", text)
+
+
 def _fold(text: str) -> str:
     """*text* in the one folded form every check also compares: Unicode NFKC, then case folding.
 
@@ -436,13 +442,27 @@ def _fold(text: str) -> str:
     compares a text both as it is written to the file and in this form, and
     it folds the names and values it looks for with this same function.
     """
-    return unicodedata.normalize("NFKC", text).casefold()
+    return _nfkc(text).casefold()
 
 
 def _both_forms(text: str) -> tuple[str, ...]:
     """*text* as written, and its folded form when that differs."""
     folded = _fold(text)
     return (text,) if folded == text else (text, folded)
+
+
+def _credential_forms(text: str) -> tuple[str, ...]:
+    """*text* as written, its case-preserving NFKC form, and its folded form, without repeats.
+
+    Case-sensitive credential checks (such as PEM private-key header lines)
+    also run on the case-preserving NFKC form so a compatibility uppercase
+    letter like the Kelvin sign (U+212A) becomes ``K`` rather than ``k``.
+    """
+    forms: list[str] = [text]
+    for candidate in (_nfkc(text), _fold(text)):
+        if candidate not in forms:
+            forms.append(candidate)
+    return tuple(forms)
 
 
 def _name_form(name: str) -> str:
@@ -682,17 +702,160 @@ def _holds(text: str, pattern: re.Pattern[str], joiners: frozenset[str] | None) 
     return False
 
 
+#: MEHO's own redaction placeholders whose uppercase letters must survive folding.
+_PRESERVED_MARKER: Final[re.Pattern[str]] = re.compile(
+    r"\[(?:MEHO-)?(?:REDACTED|OMITTED):[^\[\]\s'\"]+\]|\*+REDACTED\*+"
+)
+
+
+def _is_recognized_placeholder(value: str) -> bool:
+    """True when *value* is already one of MEHO's recognized redaction markers."""
+    core = value.strip("*")
+    if core == "":
+        return len(value) >= 2
+    return value == "[redacted]" or _PRESERVED_MARKER.fullmatch(value) is not None
+
+
+def _nfkc_for_secret_fields(text: str) -> str:
+    """Normalize *text* with NFKC without conjuring a redaction marker out of non-ASCII."""
+    normalized = _nfkc(text)
+    if normalized == text:
+        return text
+    if not _is_recognized_placeholder(text) and _is_recognized_placeholder(normalized):
+        return text
+    return _PRESERVED_MARKER.sub(
+        lambda m: m.group(0) if m.group(0) in text else m.group(0).casefold(),
+        normalized,
+    )
+
+
+def _fold_keeping_placeholders(text: str) -> str:
+    """Fold *text* (:func:`_fold`) while keeping MEHO's own redaction markers intact."""
+    parts: list[str] = []
+    cursor = 0
+    for match in _PRESERVED_MARKER.finditer(text):
+        if match.start() > cursor:
+            parts.append(_fold(text[cursor : match.start()]))
+        parts.append(match.group(0))
+        cursor = match.end()
+    if cursor < len(text):
+        parts.append(_fold(text[cursor:]))
+    return "".join(parts)
+
+
 def _found_kind(text: str, patterns: _Patterns) -> str | None:
     """What *text* holds that a setup file must not carry, or ``None``.
 
-    Each value is looked for in the text as it is written to the file and
-    in its folded form (:func:`_both_forms`); a hit in either counts.
+    Each install value is looked for in the text as written and in its folded
+    form (:func:`_both_forms`). Credential patterns also run on the
+    case-preserving NFKC form (:func:`_credential_forms`) so uppercase-only
+    markers such as PEM private-key headers cannot evade detection with
+    compatibility letters.
     """
     forms = _both_forms(text)
     for pattern, kind, joiners in patterns:
         if any(_holds(written, pattern, joiners) for written in forms):
             return kind
-    return KIND_CREDENTIAL if any(find_secret(w) is not None for w in forms) else None
+    return (
+        KIND_CREDENTIAL
+        if any(find_secret(w) is not None for w in _credential_forms(text))
+        else None
+    )
+
+
+def _secret_field_shell(value: object, text_transform: Callable[[str], str]) -> object:
+    """One entry's shallow stand-in for ``scrub_secret_fields`` without collapsing child keys."""
+    if isinstance(value, str):
+        return text_transform(value)
+    if isinstance(value, Mapping):
+        return {}
+    if isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
+        return []
+    return value
+
+
+def _holds_secret_field(
+    node: object,
+    *,
+    key_transform: Callable[[str], str],
+    text_transform: Callable[[str], str],
+    in_snmp: bool = False,
+) -> bool:
+    """True when *node* triggers ``scrub_secret_fields`` under the given transforms.
+
+    Mapping entries stay in a list of ``(transformed_key, value)`` pairs rather
+    than being merged into a dict, so sibling keys that fold to the same name
+    (such as ``Steps`` and ``steps``) never overwrite each other and hide a
+    nested credential.
+    """
+    if isinstance(node, str):
+        transformed = text_transform(node)
+        return bool(scrub_secret_fields(transformed, hide_numbers=True) != transformed)
+    if isinstance(node, Mapping):
+        entries: list[tuple[str, object]] = [
+            (key_transform(str(key)), inner) for key, inner in node.items()
+        ]
+        sibling_snmp = in_snmp or any(has_snmp_word(tk) for tk, _ in entries)
+        for tk, inner in entries:
+            shell = _secret_field_shell(inner, text_transform)
+            probe: Any = {"snmp": {tk: shell}} if sibling_snmp else {tk: shell}
+            if scrub_secret_fields(probe, hide_numbers=True) != probe:
+                return True
+        name_values = [
+            key_transform(inner)
+            for tk, inner in entries
+            if tk.casefold() == "name" and isinstance(inner, str)
+        ]
+        value_shells = [
+            _secret_field_shell(inner, text_transform)
+            for tk, inner in entries
+            if tk.casefold() == "value"
+        ]
+        for name_val in name_values:
+            for val_shell in value_shells:
+                pair = {"name": name_val, "value": val_shell}
+                if scrub_secret_fields(pair, hide_numbers=True) != pair:
+                    return True
+        loc_values = [
+            [key_transform(part) if isinstance(part, str) else part for part in inner]
+            for tk, inner in entries
+            if tk.casefold() == "loc"
+            and isinstance(inner, Sequence)
+            and not isinstance(inner, (str, bytes, bytearray))
+        ]
+        input_shells = [
+            _secret_field_shell(inner, text_transform)
+            for tk, inner in entries
+            if tk.casefold() == "input"
+        ]
+        for loc_val in loc_values:
+            for inp_shell in input_shells:
+                err = {"loc": loc_val, "input": inp_shell}
+                if scrub_secret_fields(err, hide_numbers=True) != err:
+                    return True
+        for tk, inner in entries:
+            is_container = isinstance(inner, Mapping) or (
+                isinstance(inner, Sequence) and not isinstance(inner, (str, bytes, bytearray))
+            )
+            if is_container and _holds_secret_field(
+                inner,
+                key_transform=key_transform,
+                text_transform=text_transform,
+                in_snmp=in_snmp or has_snmp_word(tk),
+            ):
+                return True
+        return False
+    if isinstance(node, Sequence) and not isinstance(node, (bytes, bytearray)):
+        return any(
+            _holds_secret_field(
+                item,
+                key_transform=key_transform,
+                text_transform=text_transform,
+                in_snmp=in_snmp,
+            )
+            for item in node
+        )
+    return False
 
 
 def _field_kind(
@@ -709,28 +872,22 @@ def _field_kind(
     whole value (so ``{"password": "..."}`` counts although neither its key
     nor its value does alone). A free text also: the names of targets as
     whole words. The rule for secret-named fields runs on the value as
-    written and folded (:func:`_folded`).
+    written, in its case-preserving NFKC form, and in its folded form (keeping
+    MEHO's own redaction markers intact and walking every mapping entry
+    without merging colliding sibling keys).
     """
     patterns = [*unique, *names] if free_text else list(unique)
     for found in _texts(value):
         kind = _found_kind(found, patterns)
         if kind is not None:
             return kind
-    for form in (value, _folded(value)):
-        if scrub_secret_fields(form, hide_numbers=True) != form:
-            return KIND_CREDENTIAL
+    if scrub_secret_fields(value, hide_numbers=True) != value:
+        return KIND_CREDENTIAL
+    if _holds_secret_field(
+        value, key_transform=_nfkc, text_transform=_nfkc_for_secret_fields
+    ) or _holds_secret_field(value, key_transform=_fold, text_transform=_fold_keeping_placeholders):
+        return KIND_CREDENTIAL
     return None
-
-
-def _folded(value: object) -> object:
-    """*value* with every text and every key of a map in its folded form (:func:`_fold`)."""
-    if isinstance(value, str):
-        return _fold(value)
-    if isinstance(value, Mapping):
-        return {_fold(str(key)): _folded(inner) for key, inner in value.items()}
-    if isinstance(value, list | tuple):
-        return [_folded(inner) for inner in value]
-    return value
 
 
 def _places(content: Mapping[str, Any]) -> Iterable[tuple[str, Mapping[str, Any], tuple[str, ...]]]:

@@ -43,7 +43,6 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "agent_target_high_risk",
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",
-        "audit_secret_read_as",
         "audit_session_links",
         "checks_agent_events",
         "checks_failed_call_details",
@@ -88,13 +87,12 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-#: The ten agent-facing switches that are on when nothing sets them
-#: (release 0.50). Every other agent-facing switch is off.
+#: The nine agent-facing switches that are on when nothing sets them.
+#: Every other agent-facing switch is off.
 ON_BY_DEFAULT: frozenset[str] = frozenset(
     {
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",
-        "audit_secret_read_as",
         "embedding_model_health_check",
         "k8s_apply_one_approval_hint",
         "k8s_apply_preview_dry_run",
@@ -134,7 +132,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_reveal_fetch_window_seconds",
         "approval_touch_start_limit",
         "approval_touch_window_seconds",
-        "audit_client_identity",
         "audit_wrapper_rows_retired",
         "backplane_url",
         "bedrock_default_model",
@@ -415,7 +412,7 @@ def test_version_lists_each_switch_at_its_default(
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 10
+    assert len(ON_BY_DEFAULT) == 9
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 

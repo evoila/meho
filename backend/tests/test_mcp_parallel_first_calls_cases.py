@@ -261,8 +261,6 @@ def session_open_row(monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, as
         started.set()
         await release.wait()
 
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true")
-    get_settings.cache_clear()
     monkeypatch.setattr(mcp_server, "write_mcp_session_open_row", _write)
     return started, release
 

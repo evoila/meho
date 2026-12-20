@@ -134,11 +134,10 @@ client identity should file a follow-up Task on
 [`evoila/meho`](https://github.com/evoila/meho) describing the
 mismatch pattern and what behaviour change would unblock them.
 
-## Session start row (`AUDIT_CLIENT_IDENTITY`, #6209)
+## Session start row (#6209)
 
-With `AUDIT_CLIENT_IDENTITY=true` (off by default), MEHO writes one
-audit row when an MCP session starts. The log can then name the tool,
-for example "claude-code 2.1", next to the person.
+MEHO always writes one audit row when an MCP session starts. The log can then
+name the tool, for example "claude-code 2.1", next to the person.
 
 - **When.** A successful `initialize` request that gets a new
   `Mcp-Session-Id` from MEHO. A failed `initialize`, a notification, or
@@ -150,9 +149,9 @@ for example "claude-code 2.1", next to the person.
   `path = /mcp/initialize`, `payload.op_id = mcp.session_open`. The
   payload also holds `client_name` and `client_version` (from
   `clientInfo`), `user_agent` (the HTTP header) and
-  `"self_declared": true`. Like every audit row with the switch on, it
-  also holds the `client` block: the login client (`azp`), the channel
-  and a short hash of the sign-in session.
+  `"self_declared": true`. Like every audit row, it also holds the
+  `client` block: the login client (`azp`), the channel and a short hash
+  of the sign-in session.
 - **Link.** The row's `agent_session_id` is the new session id. Every
   later row of the same session has the same `agent_session_id`.
 - **Clean text.** Control and format characters, line and paragraph

@@ -1815,8 +1815,8 @@ lists each tool kind with its login client and its last use:
 A kind whose client id is not set is left out.
 
 - **Last use** is the newest audit row of the person (every tenant) whose
-  `client` block names that client, in the last 90 days. Audit rows name
-  the client only while `AUDIT_CLIENT_IDENTITY` is on. `last_use_by_client`
+  `client` block names that client, in the last 90 days. Audit rows always
+  record the `client` block. `last_use_by_client`
   makes one read per tool kind, through the index
   `audit_log_operator_sub_client_azp_occurred_at_idx` (migration `0179`)
   on `(operator_sub, (payload -> 'client') ->> 'azp', occurred_at)`. So

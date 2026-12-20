@@ -58,8 +58,7 @@ dropped when the map was full -- is revalidated on its next read. A
 missing anchor therefore only ever adds a check (one in-memory
 signature check on a JWKS cache hit), never skips one. Creating a
 session row seeds its anchor -- the login callback creates rows only
-from a token it verified -- so the first reads after login stay
-token-free. With ``AUDIT_CLIENT_IDENTITY`` on, the first read checks the
+from a token it verified. The first read after login checks the
 token once: the check builds the ``client`` block that the audit rows of
 the session's page views carry, and the map keeps it next to the anchor.
 Multi-replica deployments revalidate per replica, which only tightens the
@@ -124,7 +123,7 @@ _MAX_TRACKED_SESSIONS: Final[int] = 4096
 _last_validated: dict[uuid.UUID, float] = {}
 
 #: session id -> the ``client`` block of the last token check of the
-#: session in this process (AUDIT_CLIENT_IDENTITY). Kept and dropped
+#: session in this process. Kept and dropped
 #: together with the anchor, so every page view of the session can name
 #: its login client without a new token check.
 _client_blocks: dict[uuid.UUID, dict[str, Any]] = {}
@@ -210,6 +209,7 @@ def mark_session_validated(
     tenant_admin: bool | None = None,
     access_token: str | None = None,
     tenant_chosen: bool = True,
+    client_block: dict[str, Any] | None = None,
 ) -> None:
     """Record that this process just proved the session's token valid.
 
@@ -226,6 +226,8 @@ def mark_session_validated(
     token *access_token* starts off.
     """
     _mark_validated(session_id, time.monotonic())
+    if client_block is not None:
+        _client_blocks[session_id] = client_block
     if tenant_admin is not None and tenant_id is not None:
         _tenant_admins[session_id] = (tenant_id if tenant_chosen else None, tenant_admin)
     if access_token is not None and tenant_id is not None:
@@ -293,10 +295,9 @@ async def revalidate_read_session(
     threshold = float(settings.ui_session_read_revalidation_seconds)
     now_mono = time.monotonic()
     anchor = _last_validated.get(decrypted.id)
-    # With AUDIT_CLIENT_IDENTITY on, a session without a kept ``client``
-    # block (the first read after login) is checked once to build it.
-    keep_client = settings.audit_client_identity
-    has_block = decrypted.id in _client_blocks or not keep_client
+    # A session without a kept ``client`` block (the first read after login)
+    # is checked once to build it.
+    has_block = decrypted.id in _client_blocks
     # After a switch to another tenant, or the first tenant choice, the role
     # of the entry is stale: check once.
     role_known = _tenant_admins.get(decrypted.id)
@@ -347,6 +348,5 @@ async def revalidate_read_session(
         _token_digest(refreshed.access_token),
         operator.role_from_platform_admin,
     )
-    if keep_client:
-        _client_blocks[decrypted.id] = build_client_block(operator)
+    _client_blocks[decrypted.id] = build_client_block(operator)
     return refreshed

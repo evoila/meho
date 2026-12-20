@@ -17,8 +17,8 @@ column ``audit_log.caller_kind``: ``person``, ``personal_agent``,
   :func:`~meho_backplane.auth.client_identity.clean_client_text`. ``None``
   outside an MCP session. MEHO records it and decides nothing with it.
 
-The block is always written, also with ``AUDIT_CLIENT_IDENTITY`` off. That
-switch keeps its own ``client`` block, and this module does not change it.
+The block is always written alongside the separate ``client`` block,
+and this module does not change it.
 
 Three writers take the login directly and call :func:`caller_columns` and
 :func:`apply_caller_block`: the operation rows, the MCP rows and the

@@ -61,7 +61,6 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, model_serializer
 
 from meho_backplane.db.models import AuditEventClass
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "AuditEntry",
@@ -232,8 +231,7 @@ class AuditEntry(BaseModel):
     # the check runner read the secret and its token has no readable id;
     # ``kept-login:reader-unknown`` when the call used a login MEHO kept in
     # memory and it is not known whose login read it. ``None`` when no login
-    # read a secret for this call. An answer carries the field only
-    # while ``AUDIT_SECRET_READ_AS`` is on (see ``_hide_secret_read_as``).
+    # read a secret for this call. Always present on audit reads.
     secret_read_as: str | None = None
     # The kind of caller (``person``, ``personal_agent``, ``service_agent``,
     # ``runner`` or ``system``), from ``audit_log.caller_kind``. An answer
@@ -243,13 +241,11 @@ class AuditEntry(BaseModel):
     broadcast_event_id: uuid.UUID | None
 
     @model_serializer(mode="wrap")
-    def _hide_secret_read_as(self, handler):  # type: ignore[no-untyped-def]
-        """Leave ``secret_read_as`` out while its switch is off, and an empty ``caller_kind``."""
+    def _omit_empty_caller_kind(self, handler):  # type: ignore[no-untyped-def]
+        """Leave out an empty ``caller_kind`` on older audit rows."""
         # No annotations on purpose: a return type would replace the answer's
         # schema in the API file with a plain object.
         data = handler(self)
-        if not get_settings().audit_secret_read_as:
-            data.pop("secret_read_as", None)
         if data.get("caller_kind") is None:
             data.pop("caller_kind", None)
         return data

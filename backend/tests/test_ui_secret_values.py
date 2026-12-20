@@ -325,13 +325,8 @@ def _keeps_no_history(response: Any) -> bool:
     return 'hx-history="false"' in response.text
 
 
-@pytest.mark.parametrize("client_identity", [False, True], ids=["switch-off", "switch-on"])
-def test_page_shows_the_value_with_a_fresh_sign_in(
-    monkeypatch: pytest.MonkeyPatch, client_identity: bool
-) -> None:
-    """The requester sees the value once; the row says web console, with the switch off and on."""
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true" if client_identity else "false")
-    get_settings.cache_clear()
+def test_page_shows_the_value_with_a_fresh_sign_in() -> None:
+    """The requester sees the value once; the row says web console and carries client."""
     request_id = asyncio.run(approved_reveal(_requester()))
     console = _Console(second_sign_in_age=120)
 
@@ -355,7 +350,7 @@ def test_page_shows_the_value_with_a_fresh_sign_in(
     assert row["op_id"] == "vault.kv.read"
     assert row["approval_request_id"] == str(request_id)
     assert "fields" not in row
-    assert ("client" in row) is client_identity
+    assert "client" in row
     assert SECRET_VALUE not in _all_visible_payloads()
 
 

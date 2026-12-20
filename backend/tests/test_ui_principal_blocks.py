@@ -1043,7 +1043,6 @@ def test_after_a_role_change_the_page_follows_at_once_and_the_menu_on_the_next_p
     now = [1_000.0]
     monkeypatch.setattr(revalidation, "time", SimpleNamespace(monotonic=lambda: now[0]))
     monkeypatch.setenv("UI_SESSION_READ_REVALIDATION_SECONDS", "60")
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "false")
     get_settings.cache_clear()
     keys = _make_keypair_and_jwks()
     client, mock, _csrf = _client(role=before, keys=keys)
@@ -1076,6 +1075,9 @@ class _OtherTabSwitchesTenant:
             effective_tenant_role=TenantRole.TENANT_ADMIN,
             principal_kind=PrincipalKind.USER,
             role_from_platform_admin=False,
+            azp="meho-web",
+            web_session=True,
+            sid=None,
         )
         return dataclasses.replace(decrypted, tenant_id=_TENANT_B), operator
 
@@ -1126,6 +1128,9 @@ class _OtherTabChoosesTheSameTenant:
             effective_tenant_role=TenantRole.TENANT_ADMIN,
             principal_kind=PrincipalKind.USER,
             role_from_platform_admin=False,
+            azp="meho-web",
+            web_session=True,
+            sid=None,
         )
         return dataclasses.replace(decrypted, tenant_chosen=True), operator
 

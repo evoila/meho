@@ -5,8 +5,8 @@
 
 Each value that the console releases writes one row. A refused try writes
 one row too, with no value. The row has the path ``secret_value.web_console``
-and says ``shown_in: "web_console"`` in its payload, with or without the
-``AUDIT_CLIENT_IDENTITY`` switch. It names the operation, the target and
+and says ``shown_in: "web_console"`` in its payload. It names the
+operation, the target and
 the approval request (``None`` for a direct run). ``principal_name`` is the
 name of the person who tried, the same key the approval rows use, so an
 audit search by the name finds the row. It says what MEHO did, never what

@@ -475,46 +475,28 @@ async def test_kv_read_of_a_missing_secret_leaves_it_empty(
 
 
 @pytest.mark.asyncio
-async def test_answer_has_the_field_only_with_the_switch_on(
+async def test_answer_always_includes_secret_read_as_even_when_old_env_is_false(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
+    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "false")
+    get_settings.cache_clear()
     row = await _read(_operator("person-sub"), monkeypatch, embedding)
     entry = _build_audit_entry(row, None)
     assert entry.secret_read_as == "person-sub"
-
-    off = entry.model_dump(mode="json")
-    assert "secret_read_as" not in off
-    assert "secret_read_as" not in entry.model_dump_json()
-
-    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "true")
-    get_settings.cache_clear()
     assert entry.model_dump(mode="json")["secret_read_as"] == "person-sub"
     on_json = json.loads(AuditQueryResult(rows=[entry], next_cursor=None).model_dump_json())
     assert on_json["rows"][0]["secret_read_as"] == "person-sub"
+    node = ReplayNode(**entry.model_dump(), depth=0)
+    assert node.model_dump(mode="json")["secret_read_as"] == "person-sub"
 
 
 @pytest.mark.asyncio
-async def test_off_answer_equals_the_answer_without_the_field(
+async def test_show_answer_always_includes_secret_read_as(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
-    row = await _read(_operator("person-sub"), monkeypatch, embedding)
-    with_value = _build_audit_entry(row, None)
-    row.secret_read_as = None
-    without = _build_audit_entry(row, None)
-    assert with_value.model_dump_json() == without.model_dump_json()
-    node = ReplayNode(**with_value.model_dump(), depth=0)
-    assert "secret_read_as" not in node.model_dump(mode="json")
-
-
-@pytest.mark.asyncio
-async def test_show_answer_has_the_field_only_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
-) -> None:
+    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "false")
+    get_settings.cache_clear()
     row = await _read(_operator("person-sub"), monkeypatch, embedding)
     entry = _build_audit_entry(row, None)
     detail = AuditEntryDetail(**{**entry.model_dump(), "secret_read_as": entry.secret_read_as})
-    assert "secret_read_as" not in json.loads(detail.model_dump_json())
-
-    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "true")
-    get_settings.cache_clear()
     assert json.loads(detail.model_dump_json())["secret_read_as"] == "person-sub"

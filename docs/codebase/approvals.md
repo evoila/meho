@@ -2013,8 +2013,8 @@ and the proof of the approve (`approval_auth`: channel `web` or `rest`,
 method `session`, `approval_sign_in`, `one_time_code` or
 `test_mode_robot_session`).
 
-With `AUDIT_CLIENT_IDENTITY` on (off by default), approvals also name the
-login client (see the `client` block in [audit_query.md](audit_query.md)):
+Approvals also always name the login client (see the `client` block in
+[audit_query.md](audit_query.md)):
 
 - The request keeps the requester's `client` block in its stored effect
   (`proposed_effect["client"]`). No new column. A request made again for

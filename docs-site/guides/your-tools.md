@@ -115,9 +115,6 @@ login client: the setting `MCP_CLIENT_PER_TOOL_KIND` is on. See
 
 For the admin:
 
-- The last use needs the setting `AUDIT_CLIENT_IDENTITY`, which names the
-  login client in each audit entry. Without it, no tool shows a last
-  use, and the sign-out still works.
 - MEHO signs a tool out with its Keycloak admin client. That client needs
   the realm role `manage-users`. MEHO's built-in Keycloak has it. On your
   own Keycloak, give it to the admin client of MEHO, or the card shows an

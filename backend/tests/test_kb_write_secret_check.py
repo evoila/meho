@@ -1370,3 +1370,46 @@ async def test_malformed_yaml_header_parse_error_never_echoes_source_secret(
     report = await svc.ingest_directory(tenant_dir, _TENANT_A, dry_run=dry_run, actor_sub="admin-1")
     assert report.error_count == 1
     assert canary not in report.model_dump_json()
+
+
+def test_many_unclosed_fences_scan_in_linear_time() -> None:
+    """Pathological repeated opening code fences scan in O(n) time without ReDoS."""
+    import time
+
+    from meho_backplane.kb.secret_check import find_secret
+
+    payload = "```yaml\n" * 8_000 + "password: <password>\n"
+    start = time.monotonic()
+    hit = find_secret(payload)
+    elapsed = time.monotonic() - start
+    assert hit is None
+    assert elapsed < 0.5, f"scan took {elapsed:.3f}s (expected < 0.5s)"
+
+
+async def test_reembed_kb_entry_skips_secret_check_for_existing_stored_doc(
+    kb_db: Path,
+) -> None:
+    """Re-embedding an already-stored legacy KB entry succeeds even if it matches the new check."""
+    from sqlalchemy import update
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import Document
+    from meho_backplane.kb.revisions import write_entry
+    from meho_backplane.retrieval.reembed import _reembed_kb_entry
+
+    doc, _rev_id, _created = await write_entry(
+        tenant_id=_TENANT_A,
+        slug="legacy-reembed-entry",
+        body="Initial clean body.",
+        metadata_for=lambda _cur: {"title": "Legacy", "status": "confirmed"},
+    )
+    async with get_sessionmaker()() as db:
+        await db.execute(
+            update(Document)
+            .where(Document.id == doc.id)
+            .values(body="Password: stored in Vault at the tenant path.")
+        )
+        await db.commit()
+
+    outcome = await _reembed_kb_entry(_TENANT_A, "legacy-reembed-entry")
+    assert outcome == "done"

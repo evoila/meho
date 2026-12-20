@@ -102,8 +102,9 @@ _UNDERSCORE_TOKEN_BOUNDARY_RE: Final[re.Pattern[str]] = re.compile(
 #: A value that is one placeholder, with at most quotes around it and
 #: punctuation after it: ``<password>``, ``${TOKEN}``, ``********``, or
 #: ``[REDACTED:...]``.
-_PLACEHOLDER_VALUE: Final[re.Pattern[str]] = re.compile(
-    r"""[`'"]?(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,}|\[REDACTED(?::[^\]\s]+)?\])[`'"]?[.,;:!?)\]}]*"""
+#: Exact placeholder token after stripping outer quotes/punctuation.
+_INNER_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
+    r"^(?:<[^<>\s]+>|\$\{[^{}\s]+\}|\*{3,}|[\u2022\u25cf]{3,}|\[REDACTED(?::[^\]\s]+)?\])$"
 )
 #: Standalone placeholder token inside structured JSON/YAML/XML snippets.
 #: Replaced with ``[REDACTED:placeholder]`` before invoking :func:`hide_secret_text`
@@ -115,11 +116,6 @@ _STANDALONE_PLACEHOLDER_RE: Final[re.Pattern[str]] = re.compile(
 #: A JSON/YAML bracketed array containing only placeholder strings/values.
 _PLACEHOLDER_ARRAY_RE: Final[re.Pattern[str]] = re.compile(
     r"""\[\s*(?:["']?\[REDACTED:placeholder\]["']?\s*(?:,\s*["']?\[REDACTED:placeholder\]["']?\s*)*)\]"""
-)
-#: Fenced markdown code blocks (scanned as structured YAML/JSON too).
-_FENCED_BLOCK_RE: Final[re.Pattern[str]] = re.compile(
-    r"(?m)^[ \t]*```[^\n]*\n(.*?)\n[ \t]*```[ \t]*$",
-    re.DOTALL,
 )
 #: What a regex pattern reports in front of the value: its credential
 #: label or header name and the separator after it. Each regex starts
@@ -175,20 +171,74 @@ def _find_secret_in_text(text: str) -> str | None:
     return _find_secret_in_structured_text(text)
 
 
+_PLACEHOLDER_TOKEN: Final[str] = "[REDACTED:placeholder]"
+
+
+def _quote_bare_placeholders(text: str) -> str:
+    """Quote bare ``[REDACTED:placeholder]`` scalars after ``:`` or ``=`` in O(n) time."""
+    if _PLACEHOLDER_TOKEN not in text:
+        return text
+    token_len = len(_PLACEHOLDER_TOKEN)
+    out: list[str] = []
+    pos = 0
+    length = len(text)
+    while True:
+        idx = text.find(_PLACEHOLDER_TOKEN, pos)
+        if idx == -1:
+            out.append(text[pos:])
+            break
+        # Walk back over whitespace immediately preceding the token.
+        ws_start = idx
+        while ws_start > 0 and text[ws_start - 1] in " \t\r\n":
+            ws_start -= 1
+        after_idx = idx + token_len
+        while after_idx < length and text[after_idx] in " \t":
+            after_idx += 1
+        preceded_by_sep = ws_start > 0 and text[ws_start - 1] in ":="
+        followed_by_end = after_idx == length or text[after_idx] in "\r\n,}]"
+        out.append(text[pos:idx])
+        if preceded_by_sep and followed_by_end:
+            out.append(f'"{_PLACEHOLDER_TOKEN}"')
+        else:
+            out.append(_PLACEHOLDER_TOKEN)
+        pos = idx + token_len
+    return "".join(out)
+
+
+def _iter_fenced_blocks(text: str) -> list[tuple[int, str]]:
+    """Return ``(1-based start line, block body)`` for Markdown fenced blocks in O(n) time."""
+    if "```" not in text:
+        return []
+    blocks: list[tuple[int, str]] = []
+    in_fence = False
+    start_line = 0
+    buf: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip(" \t")
+        if not in_fence:
+            if stripped.startswith("```"):
+                in_fence = True
+                start_line = lineno + 1
+                buf = []
+        elif stripped.startswith("```") and stripped[3:].strip(" \t") == "":
+            blocks.append((start_line, "\n".join(buf)))
+            in_fence = False
+            buf = []
+        else:
+            buf.append(line)
+    return blocks
+
+
 def _mask_placeholders_for_structured_scan(text: str) -> str:
     """Replace standalone placeholders with tokens that structured redactors leave untouched."""
-    masked = _STANDALONE_PLACEHOLDER_RE.sub("[REDACTED:placeholder]", text)
-    masked = masked.replace("`[REDACTED:placeholder]`", '"[REDACTED:placeholder]"')
+    masked = _STANDALONE_PLACEHOLDER_RE.sub(_PLACEHOLDER_TOKEN, text)
+    masked = masked.replace(f"`{_PLACEHOLDER_TOKEN}`", f'"{_PLACEHOLDER_TOKEN}"')
     # Collapse placeholder-only arrays (e.g. ``["[REDACTED:placeholder]"]``) to ``null``
     # because ``scrub_secret_fields_in_text`` redacts non-empty secret arrays as a whole.
     masked = _PLACEHOLDER_ARRAY_RE.sub("null", masked)
     # Quote bare ``[REDACTED:placeholder]`` after ``:`` so YAML parses it as a scalar string
     # rather than a 1-element flow sequence ``["REDACTED:placeholder"]``.
-    return re.sub(
-        r"(?<=[:=])(\s*)\[REDACTED:placeholder\](?=[ \t]*(?:$|[\r\n,}\]]))",
-        r'\1"[REDACTED:placeholder]"',
-        masked,
-    )
+    return _quote_bare_placeholders(masked)
 
 
 def _first_diff_line(original: str, scrubbed: str) -> int:
@@ -264,12 +314,10 @@ def _find_secret_in_structured_text(text: str) -> str | None:
         return f"secret_param_name on line {yaml_line}"
 
     # 3. Fenced code blocks inside markdown prose (e.g. ```yaml ... ```).
-    for match in _FENCED_BLOCK_RE.finditer(placeholder_safe):
-        block = match.group(1)
+    for start_line, block in _iter_fenced_blocks(placeholder_safe):
         block_line = _scan_yaml_block(block)
         if block_line is not None:
-            base_line = placeholder_safe.count("\n", 0, match.start(1))
-            return f"secret_param_name on line {base_line + block_line}"
+            return f"secret_param_name on line {start_line + block_line - 1}"
 
     # 4. XML secret elements / attributes.
     xml_scrubbed = hide_secret_xml(placeholder_safe)
@@ -294,6 +342,29 @@ def find_secret(text: str) -> str | None:
     return None
 
 
+def _matches_placeholder_value(raw: str) -> bool:
+    """Return True when *raw* is one placeholder token (with optional quotes/punctuation)."""
+    s = raw.strip()
+    if not s:
+        return False
+    s = s.rstrip(".,;:!?)")
+    for _ in range(4):
+        if not s:
+            return False
+        candidate = s
+        if candidate[0] in "`'\"":
+            candidate = candidate[1:]
+        if candidate and candidate[-1] in "`'\"":
+            candidate = candidate[:-1]
+        if _INNER_PLACEHOLDER_RE.fullmatch(candidate) is not None:
+            return True
+        if s[-1] in "]}.,;:!?)":
+            s = s[:-1]
+        else:
+            return False
+    return False
+
+
 def _is_placeholder(name: str, found: str) -> bool:
     """Return whether the value in *found* is one placeholder and nothing more.
 
@@ -312,7 +383,7 @@ def _is_placeholder(name: str, found: str) -> bool:
         if label is None:
             return False
         found = found[label.end() :]
-    return _PLACEHOLDER_VALUE.fullmatch(found.rstrip(" \t")) is not None
+    return _matches_placeholder_value(found.rstrip(" \t"))
 
 
 class KbSecretDetectedError(ValueError):
@@ -338,8 +409,7 @@ _SAFE_KEY_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,48}$")
 
 def _is_placeholder_value(value: str) -> bool:
     """Return True when *value* is purely a placeholder such as ``<password>``."""
-    stripped = value.strip()
-    return bool(stripped) and _PLACEHOLDER_VALUE.fullmatch(stripped) is not None
+    return _matches_placeholder_value(value)
 
 
 def _is_allowed_secret_field_value(

@@ -1305,3 +1305,94 @@ async def test_claim_rerun_rejects_refused_before_run_row() -> None:
     )
     row = await _row(request_id)
     assert await _claim_rerun(_operator(), row) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refusal_kind", "expected_code"),
+    [
+        ("preview", "preview_changed_since_approval"),
+        ("object", "object_changed_since_approval"),
+    ],
+)
+@pytest.mark.parametrize("via_agent_waiter", [False, True], ids=["operator_resume", "agent_waiter"])
+async def test_preview_and_object_change_refusals_never_rerun_after_restored(
+    client: tuple[httpx.AsyncClient, Any],
+    fake_dispatch: _FakeDispatch,
+    monkeypatch: pytest.MonkeyPatch,
+    refusal_kind: str,
+    expected_code: str,
+    via_agent_waiter: bool,
+) -> None:
+    """Preview and object-change refusals stored via _store_preview_refusal are final."""
+    from meho_backplane.agent.approval_wait import _resume_approved_or_already_resumed
+    from meho_backplane.operations import approval_queue as aq
+    from meho_backplane.operations.approval_rerun import _claim_rerun
+
+    ac, key = client
+    admin = _operator(sub=_OTHER_SUB).model_copy(
+        update={"tenant_role": TenantRole.TENANT_ADMIN, "principal_kind": PrincipalKind.USER}
+    )
+
+    async with get_sessionmaker()() as s:
+        parked = await create_pending_request(
+            s,
+            operator=_operator(),
+            connector_id=_CONNECTOR_ID,
+            op_id=_OP_ID,
+            target=None,
+            params=_PARAMS,
+            params_hash=compute_params_hash(_PARAMS),
+            proposed_effect={"safety_level": "caution", "registered_level": "caution"},
+        )
+        await s.commit()
+        request_id = parked.id
+
+    async with get_sessionmaker()() as s:
+        await approve_request(s, request_id, operator=admin, params=_PARAMS)
+        await s.commit()
+
+    changed = True
+
+    async def _preview_changed(*_args: Any, **_kwargs: Any) -> bool:
+        return refusal_kind == "preview" and changed
+
+    async def _object_changed(*_args: Any, **_kwargs: Any) -> str | None:
+        return "object changed" if (refusal_kind == "object" and changed) else None
+
+    monkeypatch.setattr(aq, "preview_changed_since_approval", _preview_changed, raising=False)
+    monkeypatch.setattr(aq, "preview_changed_since_request", _preview_changed)
+    monkeypatch.setattr(aq, "object_changed_since_request", _object_changed)
+
+    if via_agent_waiter:
+        out = await _resume_approved_or_already_resumed(
+            operator=_operator(),
+            approval_request_id=request_id,
+            call_arguments={"op_id": _OP_ID, "connector_id": _CONNECTOR_ID, "params": _PARAMS},
+            awaiting_envelope={"status": "awaiting_approval", "op_id": _OP_ID},
+        )
+        assert out["status"] == "denied"
+        assert out["extras"]["error_code"] == expected_code
+    else:
+        resumed = await resume_dispatch_after_approval(
+            operator=admin, request=await _row(request_id)
+        )
+        assert resumed.status == "denied"
+        assert (resumed.extras or {}).get("error_code") == expected_code
+
+    assert fake_dispatch.calls == []
+
+    # Restore preview / object to its original state.
+    changed = False
+
+    # Both the API route and the DB claim reject any re-run under the original approval.
+    row = await _row(request_id)
+    assert await _claim_rerun(_operator(), row) is None
+
+    response = await ac.post(
+        f"/api/v1/approvals/{request_id}/rerun", json={}, headers=_headers(key)
+    )
+    assert response.status_code == 409, response.text
+    assert response.json()["detail"].startswith("approval_rerun_not_allowed:")
+    assert "refused before the run" in response.json()["detail"]
+    assert fake_dispatch.calls == []

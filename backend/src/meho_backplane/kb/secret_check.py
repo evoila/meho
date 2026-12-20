@@ -371,15 +371,19 @@ def _iter_indented_and_quoted_blocks(text: str) -> list[tuple[int, str]]:
     return blocks
 
 
-_YAML_NAME_LINE_RE: Final[re.Pattern[str]] = re.compile(
-    r"""^[ \t]*(?:-[ \t]+)?["']?(?:name|key)["']?[ \t]*:[ \t]*"""
-    r"""["']?([A-Za-z0-9_.-]{1,128})["']?[ \t]*(?:#.*)?$""",
-    re.IGNORECASE,
-)
-_YAML_VALUE_LINE_RE: Final[re.Pattern[str]] = re.compile(
-    r"""^[ \t]*(?:-[ \t]+)?["']?value["']?[ \t]*:[ \t]*(.*)$""",
-    re.IGNORECASE,
-)
+_YAML_NAME_VALUE_TOKEN_RE: Final[re.Pattern[str]] = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
+
+
+def _split_yaml_kv_line(stripped: str) -> tuple[str, str] | None:
+    """Parse one stripped YAML mapping line ``[- ]key: value`` in O(n) without regex."""
+    body = stripped[2:].lstrip(" \t") if stripped.startswith(("- ", "-\t")) else stripped
+    colon = body.find(":")
+    if colon <= 0:
+        return None
+    key = body[:colon].strip(" \t")
+    if len(key) >= 2 and key[0] == key[-1] and key[0] in ("'", '"'):
+        key = key[1:-1]
+    return key.lower(), body[colon + 1 :].strip(" \t")
 
 
 def _iter_paragraph_blocks(text: str) -> list[tuple[int, str]]:
@@ -477,12 +481,20 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
             mapping_indent = None
             if ":" not in stripped:
                 continue
-        name_m = _YAML_NAME_LINE_RE.match(raw)
-        if name_m is not None:
+        kv = _split_yaml_kv_line(stripped)
+        if kv is None:
+            continue
+        kv_key, kv_val = kv
+        if kv_key in ("name", "key"):
             if mapping_indent is None:
                 mapping_indent = indent
-            candidate_name = name_m.group(1)
-            if is_secret_param_name(candidate_name):
+            raw_name = kv_val
+            if raw_name and raw_name[0] not in "\"'`" and "#" in raw_name:
+                raw_name = raw_name.split("#", 1)[0].strip(" \t")
+            candidate_name = raw_name.strip("\"'")
+            if _YAML_NAME_VALUE_TOKEN_RE.fullmatch(
+                candidate_name
+            ) is not None and is_secret_param_name(candidate_name):
                 has_any_secret_name = True
                 if not has_numeric_secret_name and number_name_is_secret(candidate_name):
                     has_numeric_secret_name = True
@@ -491,11 +503,10 @@ def _find_yaml_name_value_pair_line(block: str) -> int | None:
                 if has_numeric_secret_name and first_numeric_val_line is not None:
                     return first_numeric_val_line
             continue
-        val_m = _YAML_VALUE_LINE_RE.match(raw)
-        if val_m is not None:
+        if kv_key == "value":
             if mapping_indent is None:
                 mapping_indent = indent
-            val = val_m.group(1).strip()
+            val = kv_val
             # Strip trailing inline YAML comment outside quotes.
             if val and val[0] not in "\"'`" and " #" in val:
                 val = val.split(" #", 1)[0].strip()

@@ -629,3 +629,123 @@ def test_a_base_entry_repeated_with_another_field_approves_nothing(tmp_path: Pat
     head_entry = base_entry + "    rule: model:safe_runs\n"
 
     assert _judge(tmp_path, base, head, head_entry, base_approved=base_entry) == 1
+
+
+_PREVIEW_BOTH_OFF = {"preview_typed_writes_off": False, "preview_typed_writes_on": False}
+_PREVIEW_ON_ONLY = {"preview_typed_writes_off": False, "preview_typed_writes_on": True}
+_PREVIEW_BOTH_ON = {"preview_typed_writes_off": True, "preview_typed_writes_on": True}
+
+
+@pytest.mark.parametrize(
+    ("before", "after", "kind"),
+    [
+        (_PREVIEW_BOTH_ON, _PREVIEW_ON_ONLY, "closes_preview"),
+        (_PREVIEW_ON_ONLY, _PREVIEW_BOTH_OFF, "closes_preview"),
+        (_PREVIEW_BOTH_ON, _PREVIEW_BOTH_OFF, "closes_preview"),
+        (_PREVIEW_BOTH_OFF, _PREVIEW_ON_ONLY, "opens_preview"),
+        (_PREVIEW_ON_ONLY, _PREVIEW_BOTH_ON, "opens_preview"),
+        (_PREVIEW_BOTH_OFF, _PREVIEW_BOTH_ON, "opens_preview"),
+    ],
+)
+def test_agent_preview_open_and_close_changes_fail_until_approved(
+    tmp_path: Path,
+    capfd: pytest.CaptureFixture[str],
+    before: dict[str, bool],
+    after: dict[str, bool],
+    kind: str,
+) -> None:
+    base = [_row(agent_preview=before)]
+    head = [_row(agent_preview=after)]
+    assert _judge(tmp_path, base, head) == 1
+    out = capfd.readouterr().out
+    assert f"vault.kv.put (vault-1.x): {kind}" in out
+    assert "1 change(s), 1 not approved" in out
+    assert _judge(tmp_path, base, head, _entry(kind)) == 0
+
+
+def test_agent_preview_dropped_column_or_key_fails_closed_as_closes_preview(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base = [_row(agent_preview=_PREVIEW_BOTH_OFF)]
+    # Dropping agent_preview completely fails closed even when both flags were False.
+    assert _judge(tmp_path, base, [_row()]) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): closes_preview" in out
+    # Dropping a single mode key also fails closed.
+    partial = {"preview_typed_writes_off": False}
+    assert _judge(tmp_path, base, [_row(agent_preview=partial)]) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): closes_preview" in out
+
+
+def test_agent_preview_flipped_in_opposite_directions_requires_two_entries(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    base = [
+        _row(agent_preview={"preview_typed_writes_off": True, "preview_typed_writes_on": False})
+    ]
+    head = [
+        _row(agent_preview={"preview_typed_writes_off": False, "preview_typed_writes_on": True})
+    ]
+    assert _judge(tmp_path, base, head) == 1
+    out = capfd.readouterr().out
+    assert "vault.kv.put (vault-1.x): opens_preview" in out
+    assert "vault.kv.put (vault-1.x): closes_preview" in out
+    assert "2 change(s), 2 not approved" in out
+    assert _judge(tmp_path, base, head, _entry("opens_preview")) == 1
+    both = _entry("opens_preview") + _entry("closes_preview").replace("approved:\n", "")
+    assert _judge(tmp_path, base, head, both) == 0
+
+
+def test_agent_preview_ignored_when_base_lacks_column_and_unchanged_passes(
+    tmp_path: Path,
+) -> None:
+    assert _judge(tmp_path, [_row()], [_row(agent_preview=_PREVIEW_BOTH_ON)]) == 0
+    row = _row(agent_preview=_PREVIEW_ON_ONLY)
+    assert _judge(tmp_path, [row], [row]) == 0
+
+
+@pytest.mark.parametrize(
+    ("bad_value", "match"),
+    [
+        ("yes", "agent_preview is not a map"),
+        ({"unknown_mode": True}, "unknown agent_preview mode"),
+        ({"preview_typed_writes_off": "true"}, "is not a bool"),
+        ({"preview_typed_writes_on": 1}, "is not a bool"),
+    ],
+)
+def test_malformed_agent_preview_is_refused(tmp_path: Path, bad_value: Any, match: str) -> None:
+    with pytest.raises(SystemExit, match=match):
+        _judge(tmp_path, [_row(agent_preview=bad_value)], [_row(agent_preview=_PREVIEW_BOTH_OFF)])
+
+
+def test_snapshot_losing_a_built_in_preview_is_caught_by_judge(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """Changing one real snapshot row so it loses its agent preview fails with closes_preview."""
+    snapshot_path = Path(__file__).resolve().parent / "snapshots" / "approval_table.json"
+    rows = json.loads(snapshot_path.read_text(encoding="utf-8"))
+    target = next(
+        row
+        for row in rows
+        if row["agent_preview"]["preview_typed_writes_off"] is True
+        and row["agent_preview"]["preview_typed_writes_on"] is True
+    )
+    mutated = [
+        (
+            {
+                **row,
+                "agent_preview": {
+                    **row["agent_preview"],
+                    "preview_typed_writes_off": False,
+                },
+            }
+            if (row["connector_id"], row["op_id"]) == (target["connector_id"], target["op_id"])
+            else row
+        )
+        for row in rows
+    ]
+    assert _judge(tmp_path, rows, mutated) == 1
+    out = capfd.readouterr().out
+    assert f"{target['op_id']} ({target['connector_id']}): closes_preview" in out
+    assert "1 change(s), 1 not approved" in out

@@ -8117,6 +8117,12 @@ decision of every call reads the level in force (`decide_call`):
   operation. `normal` is the level for a normal target, `high_risk` the
   level for a high-risk target, and `every_call_waits` is `true` when every
   call waits for a person.
+- `agent_preview`: whether an agent gets a preview (`_is_previewable` in
+  `operations/_request_preview.py`) with `PREVIEW_TYPED_WRITES` off
+  (`preview_typed_writes_off`) and on (`preview_typed_writes_on`). Any
+  change from `false` to `true` (`opens_preview`) or `true` to `false` (or
+  a dropped column/key, `closes_preview`) fails the judge unless approved in
+  `backend/tests/snapshots/approval_table_approved.yaml`.
 
 A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
@@ -8171,8 +8177,8 @@ repository, no operation made from an API file at run time.
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
   `lost_never`, `left_credential`, `lowered_level_by_table`,
-  `lowered_level_in_force`, `lost_every_call_waits`, `removed` or
-  `lost_answer`) and `reason`. A `runs_more`
+  `lowered_level_in_force`, `lost_every_call_waits`, `opens_preview`,
+  `closes_preview`, `removed` or `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
   that rule for that caller column. One `lost_answer` entry covers every

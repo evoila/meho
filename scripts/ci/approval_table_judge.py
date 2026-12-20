@@ -40,6 +40,11 @@ A row is one operation of one connector. A change is one of:
                  or "refuse" passes, like a new row)
   lost_answer    a caller column of the base ``answer`` has no answer in the
                  head (the head row has no ``answer``, or not that column)
+  opens_preview  ``agent_preview`` went from false to true for
+                 ``preview_typed_writes_off`` or ``preview_typed_writes_on``
+  closes_preview ``agent_preview`` went from true to false for
+                 ``preview_typed_writes_off`` or ``preview_typed_writes_on``
+                 (or the head row dropped ``agent_preview`` or one of its keys)
 A new row passes, and so does a change toward more approval or a higher level.
 A column that the base row does not have is not compared.
 
@@ -81,6 +86,8 @@ _UNSUPPORTED_START = set("|>&*!%@`[]{},?")
 # The answers of a caller column that stop short of running the call.
 NOT_RUN = {"wait", "refuse"}
 ANSWERS = NOT_RUN | {"run"}
+# The two switch modes tracked in ``agent_preview``.
+PREVIEW_MODES = ("preview_typed_writes_off", "preview_typed_writes_on")
 # The plain values that YAML reads as null.
 _NULLS = {"~", "null", "Null", "NULL"}
 
@@ -89,7 +96,27 @@ def load(path: Path) -> dict[tuple[str, str], dict]:
     rows = json.loads(path.read_text(encoding="utf-8"))
     for row in rows:
         answers(row)
+        if "agent_preview" in row:
+            agent_preview(row)
     return {(row["connector_id"], row["op_id"]): row for row in rows}
+
+
+def agent_preview(row: dict) -> dict[str, bool]:
+    """The ``agent_preview`` map of a row; stops when not a map of known modes to bools."""
+    value = row.get("agent_preview")
+    if not isinstance(value, dict):
+        sys.exit(f"agent_preview is not a map for {row['op_id']} ({row['connector_id']}): {value!r}")
+    for mode, flag in value.items():
+        if mode not in PREVIEW_MODES:
+            sys.exit(
+                f"unknown agent_preview mode {mode!r} for {row['op_id']} ({row['connector_id']})"
+            )
+        if not isinstance(flag, bool):
+            sys.exit(
+                f"agent_preview[{mode!r}] is not a bool for {row['op_id']} "
+                f"({row['connector_id']}): {flag!r}"
+            )
+    return value
 
 
 def answers(row: dict) -> dict:
@@ -214,6 +241,36 @@ def _lost_who_may(old: dict, new: dict) -> list[str]:
     return kinds
 
 
+def _preview_changes(old: dict, new: dict) -> list[str]:
+    """The preview-change kinds (``opens_preview``, ``closes_preview``) for one row.
+
+    A base row without ``agent_preview`` is not compared. A head row that drops
+    ``agent_preview`` or any mode key present in base fails closed as
+    ``closes_preview``.
+    """
+    if "agent_preview" not in old:
+        return []
+    before = agent_preview(old)
+    if "agent_preview" not in new:
+        return ["closes_preview"]
+    after = agent_preview(new)
+    opens = False
+    closes = False
+    for mode in sorted(set(before) | set(after)):
+        if mode in before and mode not in after:
+            closes = True
+        elif before.get(mode) is True and after.get(mode) is not True:
+            closes = True
+        elif before.get(mode) is not True and after.get(mode) is True:
+            opens = True
+    kinds: list[str] = []
+    if opens:
+        kinds.append("opens_preview")
+    if closes:
+        kinds.append("closes_preview")
+    return kinds
+
+
 def differences(base: dict, head: dict) -> list[Change]:
     """The changes, sorted by row. New rows are not compared."""
     found = [Change(key[1], key[0], "removed") for key in sorted(base.keys() - head.keys())]
@@ -230,6 +287,7 @@ def differences(base: dict, head: dict) -> list[Change]:
             kinds.append("left_credential")
         kinds += _lost_who_may(old, new)
         kinds += _lost_level(old, new)
+        kinds += _preview_changes(old, new)
         found += [Change(key[1], key[0], kind) for kind in kinds]
         found += [
             Change(key[1], key[0], "runs_more", caller, rule)

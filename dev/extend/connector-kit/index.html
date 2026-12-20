@@ -3735,6 +3735,11 @@ part that starts with an underscore is private by its name too.</p>
 </tr>
 <tr>
 <td>Errors</td>
+<td><code>ConnectorInvalidParamsError</code></td>
+<td>Refuse a call because its input does not fit, before anything changed. The caller gets <code>invalid_params</code> with your sentence. Give the input at fault as <code>param</code>. Needs kit 1.21 or higher.</td>
+</tr>
+<tr>
+<td>Errors</td>
 <td><code>ConnectorOwnMessage</code></td>
 <td>Mark an error type whose message the connector wrote itself, so MEHO shows it also for an operation that sends a secret.</td>
 </tr>
@@ -3827,6 +3832,21 @@ part that starts with an underscore is private by its name too.</p>
 <td>Approvals</td>
 <td><code>register_permission_preflight</code></td>
 <td>Register such a check for one operation.</td>
+</tr>
+<tr>
+<td>Approvals</td>
+<td><code>ParkCheck</code></td>
+<td>The type of a check that runs before a call waits for approval: it answers the reason it refuses the call, or <code>None</code>. Needs kit 1.21 or higher.</td>
+</tr>
+<tr>
+<td>Approvals</td>
+<td><code>register_park_check</code></td>
+<td>Register such a check for one operation. Call it at import. Needs kit 1.21 or higher.</td>
+</tr>
+<tr>
+<td>Approvals</td>
+<td><code>refresh_rejected_session</code></td>
+<td>Inside such a check: drop the target's login that the vendor rejected. When it answers <code>True</code>, read once more. Needs kit 1.21 or higher.</td>
 </tr>
 <tr>
 <td>Approvals</td>

@@ -185,8 +185,8 @@ def parse_openvpn_servers(xml_text: str) -> list[OpenVpnServer]:
 
 
 def _php_truthy_tag(item: Any, tag: str) -> bool:
-    """True when *tag* holds a PHP-truthy value (non-empty and not ``'0'``)."""
-    raw = (_xml_text(item, tag) or "").strip(" \t\n\r\0\x0b")
+    """True when *tag* holds a PHP-truthy string (non-empty and not exact ``'0'``)."""
+    raw = _xml_text(item, tag) or ""
     return bool(raw) and raw != "0"
 
 

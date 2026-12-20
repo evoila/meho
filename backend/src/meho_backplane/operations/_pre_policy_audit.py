@@ -82,13 +82,16 @@ MAX_REFUSAL_TEXT_LENGTH: Final[int] = 160
 _MAX_CODE_LENGTH: Final[int] = 80
 #: Control characters stripped from untrusted caller text before storing.
 _CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x1f\x7f]")
+#: Non-whitespace control characters (NUL, ESC, etc.): identifier text holding
+#: any of these is omitted rather than stripped so split secrets cannot survive.
+_NON_WS_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 #: Whitespace control characters normalized to spaces between redaction passes.
-_WS_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\t\n\r\x0b\x0c]")
+_WS_CONTROL_RE: Final[re.Pattern[str]] = re.compile(r"[\t\n\r]")
 
 
 def _invalid_identity_marker(value: str) -> str:
     """Return an explicitly marked, collision-resistant ASCII marker for an invalid identity."""
-    digest = hashlib.sha256(value.encode("utf-8", errors="surrogateescape")).hexdigest()[:32]
+    digest = hashlib.sha256(value.encode("utf-8", errors="surrogatepass")).hexdigest()[:32]
     return f"invalid-id:sha256:{digest}"
 
 
@@ -127,10 +130,13 @@ def _sanitize_db_text(value: str, *, max_bytes: int | None = None) -> str:
 def bound_refusal_text(value: Any, limit: int = MAX_REFUSAL_TEXT_LENGTH) -> str:
     """Convert caller text to a redacted, bounded, UTF-8-safe, control-char-free string.
 
-    Redacts before and after control-character cleanup so tab-, newline-, or
-    NUL-separated secrets cannot survive control-character removal.
+    Omits text containing non-whitespace control characters (such as NUL or ESC)
+    so control-character smuggling cannot bypass secret redaction, and redacts
+    before and after whitespace-control normalization.
     """
     if not isinstance(value, str):
+        return ""
+    if _NON_WS_CONTROL_RE.search(value) is not None:
         return ""
     policy = get_default_policy()
     safe = value.encode("utf-8", errors="replace").decode("utf-8")

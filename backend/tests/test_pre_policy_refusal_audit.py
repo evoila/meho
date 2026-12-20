@@ -384,7 +384,7 @@ async def test_oversize_caller_op_id_is_bounded_and_stored_as_text(
     seeded_target: Target,
 ) -> None:
     op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
-    long_op = "x" * 500 + "\x00\nCANARY"
+    long_op = "x" * 500 + "\nTAIL"
     res = await dispatch(
         operator=op,
         connector_id=_CONNECTOR,
@@ -800,16 +800,16 @@ async def test_nul_identifiers_rejected_before_sql_lookup_and_audited(
 @pytest.mark.usefixtures("stub_ops")
 @pytest.mark.parametrize(
     "separator",
-    [" ", "\t", "\n", "\r\n"],
-    ids=["space", "tab", "newline", "crlf"],
+    [" ", "\t", "\n", "\r\n", "\x00", "\x1b"],
+    ids=["space", "tab", "newline", "crlf", "nul", "esc"],
 )
 async def test_secret_in_identifier_fields_is_redacted_in_refusal_audit_row(
     seeded_target: Target,
     separator: str,
 ) -> None:
-    """Bearer/token secrets (including tab/newline-separated) in identifiers are redacted."""
+    """Bearer/token secrets (including tab/newline/NUL/ESC) in identifiers never leak."""
     op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
-    secret_token = "tok_canary_identifier_secret_88776655443322"
+    secret_token = "tok_canary_" + "identifier_secret_88776655443322"  # gitleaks:allow -- synthetic
     bearer = f"Bearer{separator}{secret_token}"
 
     res = await dispatch(
@@ -923,6 +923,54 @@ async def test_invalid_principal_and_actor_ids_never_collide_with_valid_or_each_
     assert all(isinstance(a, str) and a.startswith("invalid-id:sha256:") for a in actor_ids)
     assert "bob" not in actor_ids
     assert len(set(actor_ids)) == 3
+
+
+@pytest.mark.usefixtures("stub_ops")
+async def test_unpaired_surrogate_identities_commit_refusal_rows_without_raising(
+    seeded_target: Target,
+) -> None:
+    """Unpaired surrogates in principal sub, client_id, or actor_sub never crash refusal audit."""
+    from meho_backplane.operations.secondary_target_policy import act_binding
+
+    base_op = build_operator(TenantRole.OPERATOR, scopes=frozenset())
+
+    op_surr_sub = base_op.model_copy(update={"sub": "alice-\ud800"})
+    res1 = await dispatch(
+        operator=op_surr_sub,
+        connector_id=_CONNECTOR,
+        op_id=_OP_WITH_PARAM,
+        target=seeded_target,
+        params={"count": 1},
+    )
+    assert res1.extras["error_code"] == "audit_row_invalid"
+    assert res1.audit_id is not None
+
+    op_surr_client = base_op.model_copy(update={"client_id": "cli-\ud800"})
+    res2 = await dispatch(
+        operator=op_surr_client,
+        connector_id=_CONNECTOR,
+        op_id="stub.does.not.exist",
+        target=seeded_target,
+        params={},
+    )
+    assert res2.extras["error_code"] == "unknown_op"
+    assert res2.audit_id is not None
+
+    with act_binding("actor-\ud800"):
+        res3 = await dispatch(
+            operator=base_op,
+            connector_id=_CONNECTOR,
+            op_id=_OP_WITH_PARAM,
+            target=seeded_target,
+            params={"count": 1},
+        )
+    assert res3.extras["error_code"] == "audit_row_invalid"
+    assert res3.audit_id is not None
+
+    rows = await _audit_rows()
+    assert len(rows) == 3
+    assert rows[0].operator_sub.startswith("invalid-id:sha256:")
+    assert rows[2].actor_sub is not None and rows[2].actor_sub.startswith("invalid-id:sha256:")
 
 
 @pytest.mark.usefixtures("stub_ops")

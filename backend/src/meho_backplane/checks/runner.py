@@ -1050,7 +1050,9 @@ def sensor_runner_refusal() -> str | None:
     start as before.
     """
     settings = get_settings()
-    if not (settings.check_runner_client_id and settings.check_runner_client_secret):
+    if not (
+        settings.check_runner_client_id and settings.check_runner_client_secret.get_secret_value()
+    ):
         return None
     if settings.vault_addr is None:
         return None

@@ -43,6 +43,7 @@ from uuid import uuid4
 import httpx
 import pytest
 import structlog
+from pydantic import SecretStr
 
 import meho_backplane.auth.corpus as corpus_mod
 import meho_backplane.docs_search.service as service_mod
@@ -142,7 +143,13 @@ def _restore_registry() -> Iterator[None]:
 
 
 def _pin_settings(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> Settings:
-    """Override ``corpus.get_settings`` with a Settings carrying *overrides*."""
+    """Override ``corpus.get_settings`` with a Settings carrying *overrides*.
+
+    ``model_copy`` skips validation, so a plain ``str`` service token is
+    wrapped here the way :func:`get_settings` wraps the env value.
+    """
+    if isinstance(overrides.get("corpus_service_token"), str):
+        overrides["corpus_service_token"] = SecretStr(str(overrides["corpus_service_token"]))
     settings = get_settings().model_copy(update=overrides)
     monkeypatch.setattr(corpus_mod, "get_settings", lambda: settings)
     return settings

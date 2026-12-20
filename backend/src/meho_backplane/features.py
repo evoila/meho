@@ -269,7 +269,7 @@ def _agent_runtime_block(settings: Settings) -> dict[str, Any]:
         missing.append("KEYCLOAK_ADMIN_URL")
     if not settings.keycloak_admin_client_id:
         missing.append("KEYCLOAK_ADMIN_CLIENT_ID")
-    if not settings.keycloak_admin_client_secret:
+    if not settings.keycloak_admin_client_secret.get_secret_value():
         missing.append("KEYCLOAK_ADMIN_CLIENT_SECRET")
     return {
         "configured": not missing,
@@ -465,7 +465,7 @@ def _approval_custody_block(settings: Settings) -> dict[str, Any]:
     because in both cases the operator must set a valid value. The key
     value itself never appears in the block.
     """
-    key = settings.approval_handoff_encryption_key
+    key = settings.approval_handoff_encryption_key.get_secret_value()
     if not key:
         custody = "missing"
     else:

@@ -11,7 +11,7 @@ import os
 from typing import Any
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -190,9 +190,9 @@ class AgentSurfaceSettings(BaseModel):
     #:, so the operator JWT is never
     #: forwarded. Empty ("") sends no ``Authorization`` header — a corpus
     #: that requires auth then fails closed (401 → ``CorpusUnavailable`` →
-    #: 503) rather than receiving the operator bearer. ``repr=False`` keeps
-    #: the secret out of ``Settings`` reprs / structured logs.
-    corpus_service_token: str = Field(default="", repr=False)
+    #: 503) rather than receiving the operator bearer. A ``SecretStr``: it
+    #: prints as ``**********`` in reprs, dumps and logs.
+    corpus_service_token: SecretStr = SecretStr("")
     #: Hosts of the docs services this deployment uses, as a comma-separated
     #: list of host names or IP addresses (no scheme, port or path). MEHO
     #: dials a docs-service endpoint, and sends ``corpus_service_token``,
@@ -446,7 +446,7 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
-        corpus_service_token=os.environ.get("CORPUS_SERVICE_TOKEN", "").strip(),
+        corpus_service_token=SecretStr(os.environ.get("CORPUS_SERVICE_TOKEN", "").strip()),
         corpus_allowed_hosts=os.environ.get("CORPUS_ALLOWED_HOSTS", "").strip(),
         corpus_timeout_seconds=float(
             os.environ.get("CORPUS_TIMEOUT_SECONDS", "10.0"),

@@ -318,7 +318,7 @@ async def _send_summary_later(person: _Person) -> None:
 
 async def _deliver_all(targets: list[PushTarget], message: _Message) -> None:
     settings = get_settings()
-    private_key = settings.web_push_vapid_private_key
+    private_key = settings.web_push_vapid_private_key.get_secret_value()
     base = settings.backplane_url.rstrip("/")
     subject = base if base.startswith("https://") else None
     payload = message.payload()

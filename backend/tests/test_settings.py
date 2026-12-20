@@ -211,6 +211,51 @@ def test_console_login_secrets_never_print_from_the_settings(
         get_settings.cache_clear()
 
 
+#: The other settings that hold a secret, with the env var each is read from.
+_OTHER_SECRET_SETTINGS = (
+    ("satellite_write_signing_key", "SATELLITE_WRITE_SIGNING_KEY"),
+    ("approval_handoff_encryption_key", "APPROVAL_HANDOFF_ENCRYPTION_KEY"),
+    ("params_hash_key", "PARAMS_HASH_KEY"),
+    ("anthropic_api_key", "ANTHROPIC_API_KEY"),
+    ("openai_api_key", "OPENAI_API_KEY"),
+    ("broadcast_redis_password", "BROADCAST_REDIS_PASSWORD"),
+    ("result_cache_redis_password", "RESULT_CACHE_REDIS_PASSWORD"),
+    ("keycloak_admin_client_secret", "KEYCLOAK_ADMIN_CLIENT_SECRET"),
+    ("vault_scheduler_token", "VAULT_SCHEDULER_TOKEN"),
+    ("vcf_paif_oidc_client_secret", "VCF_PAIF_OIDC_CLIENT_SECRET"),
+    ("check_runner_client_secret", "CHECK_RUNNER_CLIENT_SECRET"),
+    ("mail_smtp_password", "MAIL_SMTP_PASSWORD"),
+    ("metrics_auth_token", "METRICS_AUTH_TOKEN"),
+    ("corpus_service_token", "CORPUS_SERVICE_TOKEN"),
+    ("web_push_vapid_private_key", "WEB_PUSH_VAPID_PRIVATE_KEY"),
+)
+
+
+@pytest.mark.parametrize(("field", "env_name"), _OTHER_SECRET_SETTINGS)
+@pytest.mark.parametrize("raw", ["", "   "])
+def test_other_secret_settings_unset_read_as_empty(
+    monkeypatch: pytest.MonkeyPatch, field: str, env_name: str, raw: str
+) -> None:
+    """An unset or blank secret reads as empty, so its users see it is missing.
+
+    A ``SecretStr`` is truthy even when empty, so the users read the value.
+    The two Redis passwords are ``None`` when unset: no password is sent.
+    """
+    _base_env(monkeypatch)
+    monkeypatch.setenv("RESULT_CACHE_REDIS_URL", "redis://cache.test:6379")
+    monkeypatch.setenv(env_name, raw)
+    get_settings.cache_clear()
+    try:
+        secret = getattr(get_settings(), field)
+        if field.endswith("_redis_password") and raw == "":
+            assert secret is None
+        else:
+            assert secret is not None
+            assert secret.get_secret_value().strip() == ""
+    finally:
+        get_settings.cache_clear()
+
+
 # ---------------------------------------------------------------------------
 # G8.2-T2 (#1010) — MCP_REQUIRE_SESSION_ID env knob
 # ---------------------------------------------------------------------------
@@ -448,7 +493,8 @@ def test_result_cache_falls_back_to_broadcast_store_when_unset(
     try:
         s = get_settings()
         assert s.result_cache_redis_url == s.broadcast_redis_url
-        assert s.result_cache_redis_password == "bc-pass"
+        assert s.result_cache_redis_password is not None
+        assert s.result_cache_redis_password.get_secret_value() == "bc-pass"
         assert s.result_cache_writer_enabled is False
     finally:
         get_settings.cache_clear()
@@ -474,7 +520,9 @@ def test_result_cache_env_overrides_take_effect(
     monkeypatch.setenv("RESULT_CACHE_REDIS_PASSWORD", "rc-pass")
     get_settings.cache_clear()
     try:
-        assert get_settings().result_cache_redis_password == "rc-pass"
+        password = get_settings().result_cache_redis_password
+        assert password is not None
+        assert password.get_secret_value() == "rc-pass"
     finally:
         get_settings.cache_clear()
 

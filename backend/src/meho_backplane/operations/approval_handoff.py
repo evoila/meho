@@ -38,7 +38,7 @@ class ApprovalExecutionPayload(Base):
 
 
 def _fernet() -> Fernet:
-    key = get_settings().approval_handoff_encryption_key
+    key = get_settings().approval_handoff_encryption_key.get_secret_value()
     if not key:
         raise ApprovalHandoffKeyError("APPROVAL_HANDOFF_ENCRYPTION_KEY is not set")
     try:

@@ -320,7 +320,7 @@ class KeycloakAdminClient:
                 "KEYCLOAK_ADMIN_CLIENT_ID is not set; "
                 "the agent-principal lifecycle surface is unavailable."
             )
-        if not settings.keycloak_admin_client_secret:
+        if not settings.keycloak_admin_client_secret.get_secret_value():
             raise KeycloakAdminNotConfiguredError(
                 "KEYCLOAK_ADMIN_CLIENT_SECRET is not set; "
                 "the agent-principal lifecycle surface is unavailable."
@@ -332,7 +332,7 @@ class KeycloakAdminClient:
             admin_url=settings.keycloak_admin_url,
             token_url=token_url,
             client_id=settings.keycloak_admin_client_id,
-            client_secret=settings.keycloak_admin_client_secret,
+            client_secret=settings.keycloak_admin_client_secret.get_secret_value(),
         )
 
     async def __aenter__(self) -> KeycloakAdminClient:

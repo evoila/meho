@@ -92,7 +92,7 @@ def public_key_for(private_key: str) -> str:
 
 @lru_cache(maxsize=1)
 def _public_key_from_settings() -> str | None:
-    private_key = get_settings().web_push_vapid_private_key
+    private_key = get_settings().web_push_vapid_private_key.get_secret_value()
     if not private_key:
         _log.warning("web_push_key_missing", fix="set WEB_PUSH_VAPID_PRIVATE_KEY")
         return None

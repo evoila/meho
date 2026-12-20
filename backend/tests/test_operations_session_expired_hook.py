@@ -182,6 +182,17 @@ class _HookLoginRefusedConnector(_HookConnector):
     )
 
 
+class _Status401LoginRefusedConnector(_NoHook403Connector):
+    impl_id = "vcfops-rest-401-login-refused"
+    first_status: ClassVar[int] = 401
+    login_error: ClassVar[ConnectorAuthError | None] = ConnectorAuthError(
+        "login refused",
+        status_code=401,
+        cause="session_establish_401",
+        target_name="lab-target",
+    )
+
+
 class _HookLoginMissingRightConnector(_HookConnector):
     impl_id = "vcfops-rest-hook-missing-right"
     login_error: ClassVar[ConnectorAuthError | None] = ConnectorAuthError(
@@ -447,7 +458,7 @@ async def test_hook_yes_and_refused_sign_in_makes_one_try_and_a_clear_error(
     rows = await _audit_rows()
     assert len(rows) == 1
     assert rows[0].payload["session_relogin"] is True
-    assert rows[0].payload["session_resent"] is True
+    assert rows[0].payload["session_resent"] is False
     assert rows[0].payload["result_unknown"] is False
     assert rows[0].payload["session_relogin_status"] == 403
 
@@ -666,6 +677,25 @@ async def test_401_on_a_safe_read_is_repeated_once(
     assert len(rows) == 1
     assert rows[0].payload["session_relogin"] is True
     assert rows[0].payload["session_resent"] is True
+    assert rows[0].payload["result_unknown"] is False
+    assert rows[0].payload["session_relogin_status"] == 401
+
+
+@pytest.mark.asyncio
+async def test_401_and_refused_sign_in_marks_session_resent_false(
+    stub_embedding_service: AsyncMock, session: AsyncSession
+) -> None:
+    """When the 401 re-login itself is refused, the read was not sent again."""
+    result, connector = await _run(_Status401LoginRefusedConnector, stub_embedding_service, session)
+
+    assert result.status == "error"
+    assert connector.calls == 2  # the second call is the refused sign-in
+    assert connector.invalidations == 1
+    assert result.extras["error_code"] == "connector_auth_failed"
+    rows = await _audit_rows()
+    assert len(rows) == 1
+    assert rows[0].payload["session_relogin"] is True
+    assert rows[0].payload["session_resent"] is False
     assert rows[0].payload["result_unknown"] is False
     assert rows[0].payload["session_relogin_status"] == 401
 

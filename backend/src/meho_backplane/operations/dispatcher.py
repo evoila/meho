@@ -2721,10 +2721,10 @@ async def _handle_http_status_error(
                 started=started,
             )
         if is_auth_failure:
-            mark_session_relogin(status_code, resent=True)
             return await _retry_after_session_invalidation(
                 invalidate_session=invalidate_session,
                 rejected=http_exc.request,
+                rejected_status=status_code,
                 descriptor=descriptor,
                 connector_instance=connector_instance,
                 operator=operator,
@@ -2898,8 +2898,8 @@ async def _retry_after_expired_session_answer(
     Any other answer to the repeated call is classified as it would be on
     its own, so a real 403 still reads as "insufficient permission".
     """
+    rejected_status = rejected_exc.response.status_code
     await invalidate_session(target, rejected=rejected_exc.request)
-    mark_session_relogin(rejected_exc.response.status_code, resent=True)
     may_have_run = False
     try:
         # The change was sent once already, so the repeat follows no redirect.
@@ -2913,6 +2913,7 @@ async def _retry_after_expired_session_answer(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -2927,6 +2928,7 @@ async def _retry_after_expired_session_answer(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
             note_failed_call(retry_exc)
@@ -2950,8 +2952,9 @@ async def _retry_after_expired_session_answer(
                 op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
             )
     except ConnectorAuthError as retry_exc:
-        # The fresh sign-in was refused. Drop the kept credential too, so a
-        # restage is read on the next call.
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
+        # The fresh sign-in was refused, so the read was never sent again. Drop
+        # the kept credential too, so a restage is read on the next call.
         await _evict_connector_credentials(connector_instance, target)
         result = result_connector_auth_failed(
             op_id,
@@ -2961,12 +2964,15 @@ async def _retry_after_expired_session_answer(
             relogin="attempted_failed",
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
         result = await _connect_error_result(
             op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
+        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -2994,6 +3000,7 @@ async def _retry_after_session_invalidation(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
     rejected: httpx.Request,
+    rejected_status: int,
     descriptor: EndpointDescriptor,
     connector_instance: Connector | None,
     operator: Operator,
@@ -3043,6 +3050,7 @@ async def _retry_after_session_invalidation(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -3057,6 +3065,7 @@ async def _retry_after_session_invalidation(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
         duration_ms = _elapsed_ms(started)
         # #2400: the re-login SUCCEEDED (invalidate_session ran, the re-dispatch
         # re-established a fresh session) yet the fresh session was still
@@ -3082,6 +3091,7 @@ async def _retry_after_session_invalidation(
             change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
         # #2329 convergence with #2067: the one-shot re-dispatch forces a
         # cold-cache re-establish; if that re-login is itself rejected with a
         # 401/403, the establish site raises ``ConnectorAuthError``. Classify
@@ -3112,6 +3122,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
@@ -3124,6 +3135,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=False, result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_connector_error(op_id, retry_exc, duration_ms),
@@ -3136,6 +3148,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     else:
+        mark_session_relogin(rejected_status, resent=True, result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,

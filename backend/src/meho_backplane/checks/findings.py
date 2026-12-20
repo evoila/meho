@@ -170,6 +170,48 @@ def parse_finding(output: dict[str, object] | None, *, run_id: uuid.UUID) -> Che
         return None
 
 
+def _has_free_text_secret(text: str) -> bool:
+    from meho_backplane.redaction.free_text_secret_check import (
+        FreeTextSecretDetectedError,
+        check_free_text_fields,
+    )
+
+    try:
+        check_free_text_fields(surface_label="Memory entry", fields={"body": text})
+    except FreeTextSecretDetectedError:
+        return True
+    return False
+
+
+def _scrub_secret_lines(text: str) -> str:
+    """Replace any line matching the free-text secret check with a placeholder."""
+    if not _has_free_text_secret(text):
+        return text
+    cleaned_lines = [
+        "[REDACTED:secret_detected]" if _has_free_text_secret(line) else line
+        for line in text.splitlines()
+    ]
+    rejoined = "\n".join(cleaned_lines)
+    if _has_free_text_secret(rejoined):
+        return "[REDACTED:secret_detected]"
+    return rejoined
+
+
+def _scrub_finding_secrets(finding: ChecksFinding) -> ChecksFinding:
+    """Return a copy of *finding* with any secret-shaped text replaced by a placeholder."""
+    return finding.model_copy(
+        update={
+            "summary": _scrub_secret_lines(finding.summary),
+            "evidence": [_scrub_secret_lines(line) for line in finding.evidence],
+            "recommended_action": (
+                _scrub_secret_lines(finding.recommended_action)
+                if finding.recommended_action is not None
+                else None
+            ),
+        }
+    )
+
+
 async def persist_finding(
     memory: MemoryService,
     operator: Operator,
@@ -184,19 +226,52 @@ async def persist_finding(
     re-investigation of the same group overwrites rather than duplicates. The
     metadata carries the load-bearing suppression fields (``re_escalate``) plus
     provenance (``source``, ``verdict``, ``run_id``).
+
+    If the rendered finding carries secret-shaped evidence or prose, commits
+    one ``secret_check:memory`` refusal audit row and persists a scrubbed copy
+    with the offending lines replaced by ``[REDACTED:secret_detected]`` so the
+    suppression note and downstream operator mail still proceed without storing
+    secret text.
     """
-    await memory.remember(
-        operator,
-        MemoryScope.TENANT,
-        render_finding_body(finding),
-        slug=f"{NOISE_SLUG_PREFIX}{group_key}",
-        metadata={
-            "source": _MEMORY_SOURCE,
-            "verdict": finding.verdict,
-            "re_escalate": finding.re_escalate,
-            "run_id": str(run_id),
-        },
+    from meho_backplane.redaction.free_text_secret_check import (
+        FreeTextSecretDetectedError,
+        audit_free_text_secret_refusal,
     )
+
+    slug = f"{NOISE_SLUG_PREFIX}{group_key}"
+    metadata: dict[str, object] = {
+        "source": _MEMORY_SOURCE,
+        "verdict": finding.verdict,
+        "re_escalate": finding.re_escalate,
+        "run_id": str(run_id),
+    }
+    try:
+        await memory.remember(
+            operator,
+            MemoryScope.TENANT,
+            render_finding_body(finding),
+            slug=slug,
+            metadata=metadata,
+        )
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="checks.persist_finding",
+            policy_rule="secret_check:memory",
+            surface="checks",
+            error=exc,
+            identifier=slug,
+            method="INTERNAL",
+        )
+        scrubbed_body = _scrub_secret_lines(render_finding_body(_scrub_finding_secrets(finding)))
+        await memory.remember(
+            operator,
+            MemoryScope.TENANT,
+            scrubbed_body,
+            slug=slug,
+            metadata=metadata,
+        )
 
 
 def render_finding_body(finding: ChecksFinding) -> str:

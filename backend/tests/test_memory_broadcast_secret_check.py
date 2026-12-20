@@ -833,3 +833,104 @@ def test_embedded_json_scan_limit_fails_closed() -> None:
             surface_label="Broadcast announcement",
             fields={"activity": overflow_plain},
         )
+
+
+def test_deeply_nested_json_brackets_fail_closed_without_recursion_error() -> None:
+    """Pathological deeply nested '[' input fails closed as FreeTextSecretDetectedError."""
+    from meho_backplane.redaction.free_text_secret_check import (
+        FreeTextSecretDetectedError,
+        check_free_text_fields,
+    )
+
+    deep_brackets = "[" * 5000 + "]" * 5000
+    with pytest.raises(FreeTextSecretDetectedError) as exc_info:
+        check_free_text_fields(surface_label="Memory note", fields={"body": deep_brackets})
+    assert exc_info.value.secret_kind in {"json_scan_limit", "nesting_depth_exceeded"}
+
+
+async def test_checks_persist_finding_audits_and_stores_scrubbed_evidence(
+    mem_bcast_db: None,
+) -> None:
+    """Checks investigator findings with secret-shaped evidence audit and still persist scrubbed."""
+    from meho_backplane.checks.findings import (
+        NOISE_SLUG_PREFIX,
+        ChecksFinding,
+        investigator_operator,
+        persist_finding,
+    )
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+
+    op = investigator_operator(_TENANT_A)
+    svc = MemoryService()
+    secret_tok = "hvs." + "A9b8C7d6" * 3  # gitleaks:allow -- synthetic token
+    finding = ChecksFinding(
+        verdict="actionable",
+        re_escalate=False,
+        summary="Vault audit reported an unexpected token mint.",
+        evidence=[
+            f"vault_audit token={secret_tok} ttl=600s",
+            "host=vault-01.example.test",
+        ],
+        recommended_action="Verify with the on-call engineer.",
+    )
+    await persist_finding(svc, op, "vault-mint", finding, run_id=uuid.uuid4())
+
+    stored = await svc.recall(op, MemoryScope.TENANT, f"{NOISE_SLUG_PREFIX}vault-mint")
+    assert stored is not None
+    assert secret_tok not in stored.body
+    assert "[REDACTED:secret_detected]" in stored.body
+    assert "host=vault-01.example.test" in stored.body
+
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:memory"]
+    assert len(refusals) == 1
+    assert refusals[0].payload.get("op_id") == "checks.persist_finding"
+    assert secret_tok not in str(refusals[0].payload)
+
+
+async def test_mcp_memory_promote_refuses_legacy_secret_and_commits_audit_row(
+    mem_bcast_db: None,
+) -> None:
+    """meho_memory_promote refuses a legacy secret-bearing note with an audit row."""
+    from sqlalchemy import update
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import Document
+    from meho_backplane.mcp.server import McpInvalidParamsError
+    from meho_backplane.mcp.tools.memory_promote import _meho_memory_promote_handler
+    from meho_backplane.memory.schemas import MemoryScope
+    from meho_backplane.memory.service import MemoryService
+
+    op = _make_operator(tenant_id=_TENANT_A, sub="promote-admin", role=TenantRole.TENANT_ADMIN)
+    svc = MemoryService()
+    created = await svc.remember(
+        op, MemoryScope.USER, "Clean initial note.", slug="legacy-secret-note"
+    )
+    legacy_secret = "legacy_pw_99887766"  # gitleaks:allow -- synthetic
+    async with get_sessionmaker()() as db:
+        await db.execute(
+            update(Document)
+            .where(Document.id == created.id)
+            .values(body=f"password={legacy_secret}")
+        )
+        await db.commit()
+
+    with pytest.raises(McpInvalidParamsError) as exc_info:
+        await _meho_memory_promote_handler(
+            op,
+            {
+                "source_scope": "user",
+                "slug": "legacy-secret-note",
+                "to": "user-tenant",
+            },
+        )
+    assert exc_info.value.data is not None
+    assert exc_info.value.data["reason"] == "secret_detected"
+    assert legacy_secret not in str(exc_info.value)
+
+    rows = await _audit_rows()
+    refusals = [r for r in rows if r.policy_rule == "secret_check:memory"]
+    assert len(refusals) == 1
+    assert refusals[0].payload.get("op_id") == "meho_memory_promote"
+    assert legacy_secret not in str(refusals[0].payload)

@@ -136,6 +136,9 @@ def _find_secret_in_embedded_json(text: str) -> str | None:
         except json.JSONDecodeError:
             idx = pos + 1
             continue
+        except RecursionError:
+            line = text.count("\n", 0, pos) + 1
+            return f"json_scan_limit on line {line}"
         scanned += 1
         if isinstance(parsed, (dict, list)):
             try:

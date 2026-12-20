@@ -152,6 +152,63 @@ def test_rc_never_changes_the_pages_of_latest(site: Path) -> None:
     assert _shows(_published(site), "latest", "v1.0.1")
 
 
+def test_patch_tag_of_an_older_line_leaves_latest_alone(site: Path) -> None:
+    assert _deploy(site, "v1.9.0").returncode == 0
+    assert _deploy(site, "v1.10.0").returncode == 0
+
+    # Tagged last, but 1.9 is the older line by version number.
+    result = _deploy(site, "v1.9.1")
+    assert result.returncode == 0, result.stderr
+    assert _output_version(site) == "version=1.9"
+    pages = _published(site)
+    assert _shows(pages, "1.9", "v1.9.1")
+    assert _shows(pages, "latest", "v1.10.0")
+    assert _versions(pages)["1.10"]["aliases"] == ["latest"]
+    assert _versions(pages)["1.9"]["aliases"] == []
+    assert 'href="latest/"' in (pages / "index.html").read_text()
+
+
+def test_newest_final_tag_moves_latest_also_with_a_newer_rc(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _deploy(site, "v2.0.0-rc.1").returncode == 0
+
+    result = _deploy(site, "v1.0.1")
+    assert result.returncode == 0, result.stderr
+    pages = _published(site)
+    assert _shows(pages, "latest", "v1.0.1")
+    assert _shows(pages, "2.0", "v2.0.0-rc.1")
+
+
+def test_older_tag_of_the_newest_line_publishes_nothing(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    assert _deploy(site, "v1.0.1").returncode == 0
+    before = _pages_head(site)
+
+    # A run by hand on v1.0.0 would write older pages into the folder of latest.
+    result = _run(site, _MIKE, str(_SCRIPT), "v1.0.0")
+    assert result.returncode == 1
+    assert "v1.0.1 is a newer release of 1.0" in result.stderr
+    assert _output_version(site) == ""
+    assert _pages_head(site) == before
+
+
+def test_final_tag_publishes_nothing_when_the_tags_cannot_be_read(site: Path) -> None:
+    assert _deploy(site, "v1.0.0").returncode == 0
+    before = _pages_head(site)
+    stub = site.parent / "stub-bin"
+    stub.mkdir()
+    (stub / "git").write_text(
+        '#!/bin/sh\n[ "$1 $2" = "ls-remote --tags" ] && exit 128\n'
+        f'exec {shutil.which("git")} "$@"\n'
+    )
+    (stub / "git").chmod(0o755)
+
+    result = _run(site, _MIKE, "-c", f'PATH="{stub}:$PATH" exec bash {_SCRIPT} v1.0.0')
+    assert result.returncode == 1
+    assert _output_version(site) == ""
+    assert _pages_head(site) == before
+
+
 def test_malformed_tag_publishes_nothing(site: Path) -> None:
     result = _deploy(site, "v1-hotfix")
     assert result.returncode == 1

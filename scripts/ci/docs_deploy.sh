@@ -6,9 +6,16 @@
 # the remote `origin`. .github/workflows/docs-site.yml runs it; its header
 # explains the versions.
 #
-#   final tag (v1.0.0, v1.0.3)  publishes under MAJOR.MINOR (1.0), moves
-#                               `latest` there and points the site root at
-#                               `latest`.
+#   final tag of the newest     publishes under MAJOR.MINOR (1.0), moves
+#   release (v1.0.3)            `latest` there and points the site root at
+#                               `latest`. "Newest" is by version number of
+#                               the final tags, not by the date of a tag.
+#   final tag of an older line  publishes under its MAJOR.MINOR (0.9).
+#   (v0.9.4 after v1.0.0)       `latest` and the site root stay where they
+#                               are.
+#   older final tag of the      fails and publishes nothing: `latest` serves
+#   newest line (v1.0.2 after   that line's folder, so it would show older
+#   v1.0.3)                     pages to every reader of `latest`.
 #   rc tag, minor not final yet publishes under MAJOR.MINOR (1.0): the rc
 #   (v1.0.0-rc.1, no v1.0.x)    docs are that minor's docs in progress.
 #                               `latest` and the site root stay where they
@@ -43,7 +50,7 @@ case "${TAG}" in
 esac
 MINOR=$(printf '%s' "${TAG#v}" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')
 
-# shellcheck source=scripts/ci/docs_pages.sh
+# shellcheck source=scripts/ci/docs_pages.sh disable=SC1091 # checked on its own
 . "$(dirname "${BASH_SOURCE[0]}")/docs_pages.sh"
 
 attempt_deploy() {
@@ -62,9 +69,24 @@ attempt_deploy() {
       "${MIKE[@]}" deploy "${VERSION}" || return 1
       ;;
     *)
+      # Read on every attempt, like the rc case: a newer release can arrive
+      # while this run waits.
+      TAGS=$(git ls-remote --tags origin 'refs/tags/v*') || return 1
+      NEWEST=$(
+        { printf '%s\n' "${TAGS}" | awk '{print $2}' | sed -e 's#^refs/tags/##' -e 's/\^{}$//'
+          printf '%s\n' "${TAG}"; } \
+          | grep -E '^v[0-9]+\.[0-9]+(\.[0-9]+)?$' | sort -V | tail -n 1
+      )
       VERSION="${MINOR}"
-      "${MIKE[@]}" deploy --update-aliases "${VERSION}" latest || return 1
-      "${MIKE[@]}" set-default latest || return 1
+      if [ "${NEWEST}" = "${TAG}" ]; then
+        "${MIKE[@]}" deploy --update-aliases "${VERSION}" latest || return 1
+        "${MIKE[@]}" set-default latest || return 1
+      elif [ "$(printf '%s' "${NEWEST#v}" | sed -E 's/^([0-9]+\.[0-9]+).*/\1/')" = "${MINOR}" ]; then
+        echo "${NEWEST} is a newer release of ${MINOR}. Publish from ${NEWEST}, not from ${TAG}." >&2
+        return 1
+      else
+        "${MIKE[@]}" deploy "${VERSION}" || return 1
+      fi
       ;;
   esac
   git push origin gh-pages || return 2

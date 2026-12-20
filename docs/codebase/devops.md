@@ -4227,10 +4227,13 @@ problem.
 
 A job must not fail because a download failed once. The rules:
 
-- `scripts/ci/install_tool.sh` puts a pinned tool on the PATH. It uses the
-  tool already on the runner when the version matches, then the copy in
-  `~/.cache/meho-ci-tools` (restored with `actions/cache`, keyed by the
-  hash of `tool-versions.env`), and downloads last.
+- `scripts/ci/install_tool.sh` puts a pinned tool on the PATH. It checks
+  the sha256 of every file it uses. It uses the program on the runner only
+  when that file is the pinned download (a plain program, not one from an
+  archive), then the downloaded file kept in `~/.cache/meho-ci-tools`
+  (restored with `actions/cache`, keyed by the hash of `tool-versions.env`
+  and `install_tool.sh`) when its sha256 matches, and downloads last. A
+  cached file that does not match is replaced by a checked download.
 - `scripts/ci/fetch_with_retry.sh` is the download. It tries three times
   (pauses of 5 s and 15 s) and counts a wrong sha256 as a failed try.
 - `scripts/ci/install_spacy_model.sh` puts the spaCy model into the job's

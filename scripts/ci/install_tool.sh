@@ -1,16 +1,22 @@
 #!/usr/bin/env bash
 # Put one pinned tool on the PATH of a CI job, without a download when
-# possible.
+# possible. It checks the sha256 of every file it uses, in every case.
 #
 # Usage: install_tool.sh <name> <version> <url> <sha256> [<archive-member>]
 #
 # Order of choices:
-#   1. The tool is already on the runner at this version: use it.
-#   2. The tool is in the tool folder (the job restores that folder with
-#      actions/cache, keyed by the version): use it.
-#   3. Download it with fetch_with_retry.sh, check the sha256, and keep it
-#      in the tool folder so the cache can save it.
+#   1. The program on the PATH is the pinned file (its sha256 is <sha256>):
+#      use it. Only a plain program can match; a program from an archive
+#      on the PATH is never used.
+#   2. The tool folder (the job restores that folder with actions/cache,
+#      keyed by the version) holds the downloaded file and its sha256 is
+#      <sha256>: use it.
+#   3. Download it with fetch_with_retry.sh, check the sha256, and keep the
+#      downloaded file in the tool folder so the cache can save it.
 #
+# The tool folder keeps the file as downloaded, never a program taken out
+# of it. A file there that is not the pinned download fails the check and
+# is replaced.
 # <archive-member> is the path of the program inside a .tar.gz file. Leave
 # it out when the URL is the program itself.
 # VERSION_ARG is the argument that makes the tool print its version
@@ -39,37 +45,38 @@ add_to_path() {
   fi
 }
 
-# The first complete version number that the tool prints, without a leading
-# "v". The whole number is compared, so 2.12.20 is not taken for 2.12.2.
-installed_version() {
-  "${name}" "${version_arg}" 2>&1 \
-    | grep -oE '[0-9]+\.[0-9]+\.[0-9]+[-+.0-9A-Za-z]*' \
-    | head -n 1
+# Whether the file $1 has the pinned sha256.
+pinned() {
+  echo "${sha}  $1" | sha256sum -c --status - 2>/dev/null
 }
 
-if command -v "${name}" >/dev/null 2>&1 \
-   && [[ "$(installed_version)" == "${version#v}" ]]; then
+on_path="$(command -v "${name}" || true)"
+if [[ -z "${member}" && -n "${on_path}" ]] && pinned "${on_path}"; then
   echo "${name} ${version} is already on the runner."
   exit 0
 fi
 
-if [[ -x "${tool_dir}/${name}" ]]; then
+work="$(mktemp -d)"
+trap 'rm -rf "${work}"' EXIT
+# The script uses its own copy, the one it checked.
+file="${work}/download"
+if [[ -f "${tool_dir}/download" ]] && cp "${tool_dir}/download" "${file}" \
+   && pinned "${file}"; then
   echo "${name} ${version} comes from the cache."
 else
   echo "${name} ${version} is not on the runner or in the cache. Downloading it."
-  work="$(mktemp -d)"
-  trap 'rm -rf "${work}"' EXIT
-  "${here}/fetch_with_retry.sh" "${url}" "${work}/download" "${sha}"
+  rm -rf "${tool_dir}" "${file}"
+  "${here}/fetch_with_retry.sh" "${url}" "${file}" "${sha}"
   mkdir -p "${tool_dir}"
-  if [[ -n "${member}" ]]; then
-    tar -xzf "${work}/download" -C "${work}" "${member}"
-    install -m 0755 "${work}/${member}" "${tool_dir}/${name}"
-  else
-    install -m 0755 "${work}/download" "${tool_dir}/${name}"
-  fi
+  cp "${file}" "${tool_dir}/download"
 fi
 
 mkdir -p "${bin_dir}"
-install -m 0755 "${tool_dir}/${name}" "${bin_dir}/${name}"
+if [[ -n "${member}" ]]; then
+  tar -xzf "${file}" -C "${work}" "${member}"
+  install -m 0755 "${work}/${member}" "${bin_dir}/${name}"
+else
+  install -m 0755 "${file}" "${bin_dir}/${name}"
+fi
 add_to_path "${bin_dir}"
 "${bin_dir}/${name}" "${version_arg}"

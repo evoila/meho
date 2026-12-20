@@ -279,7 +279,7 @@ async function startFakeMeho(mode, tls) {
         res.writeHead(status, { "content-type": "application/json", ...headers });
         res.end(JSON.stringify(obj));
       };
-      if (path === "/api/v1/auth/config") {
+      if (path === "/api/v1/auth-config") {
         return json(200, { mcp_clients: {}, mcp_clients_status: "ok" });
       }
       if (path.startsWith("/.well-known/oauth-protected-resource")) {

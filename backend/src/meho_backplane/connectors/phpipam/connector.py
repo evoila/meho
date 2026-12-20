@@ -58,6 +58,7 @@ from meho_backplane.connectors.adapters.http import (
     _read_capped_json_response,
     change_sent_once_before,
 )
+from meho_backplane.connectors.phpipam._common import as_int
 from meho_backplane.connectors.phpipam._errors import (
     AUTH_REMEDIATION,
     PhpipamApiError,
@@ -330,6 +331,8 @@ class PhpipamConnector(HttpConnector):
         *,
         json: dict[str, Any] | None = None,
         not_found_ok: bool = False,
+        not_found_messages: frozenset[str] | None = None,
+        strict_envelope: bool = False,
     ) -> dict[str, Any] | None:
         """Send one call to phpIPAM and return its answer (``{code, success, data, ...}``).
 
@@ -388,13 +391,33 @@ class PhpipamConnector(HttpConnector):
                         response, target=target, stage="call", after_relogin=attempt == 2
                     ) from exc
                 if status == 404 and not_found_ok:
-                    return None
+                    if not_found_messages is None:
+                        return None
+                    try:
+                        err_body: Any = response.json()
+                    except ValueError:
+                        err_body = None
+                    if (
+                        isinstance(err_body, dict)
+                        and as_int(err_body.get("code")) == 404
+                        and isinstance(err_body.get("message"), str)
+                        and err_body["message"].strip().lower() in not_found_messages
+                    ):
+                        return None
                 raise PhpipamApiError(
                     f"phpIPAM answered HTTP {status} to {method} {template}",
                     http_status=status,
                     upstream_message=phpipam_message(response),
                 ) from exc
-            return body if isinstance(body, dict) else {}
+            if isinstance(body, dict):
+                return body
+            if strict_envelope:
+                raise PhpipamApiError(
+                    f"phpIPAM returned a non-object JSON payload to {method} {template}",
+                    http_status=502,
+                    upstream_message=None,
+                )
+            return {}
         raise AssertionError("unreachable")  # pragma: no cover
 
     # ------------------------------------------------------------------

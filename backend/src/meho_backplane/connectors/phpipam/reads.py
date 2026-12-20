@@ -170,10 +170,72 @@ async def _refuse_parent_subnet(
         )
 
 
+_EMPTY_ADDRESSES_404_MESSAGES: Final[frozenset[str]] = frozenset({"no addresses found"})
+
+
+def _extract_strict_rows(body: Any, *, template: str, allow_none: bool) -> list[dict[str, Any]]:
+    """Extract row dicts from a phpIPAM envelope, failing closed on malformed payloads."""
+    if body is None:
+        if allow_none:
+            return []
+        raise PhpipamApiError(
+            f"phpIPAM returned no body for GET {template}",
+            http_status=502,
+            upstream_message=None,
+        )
+    if not isinstance(body, dict) or not body:
+        raise PhpipamApiError(
+            f"phpIPAM returned a malformed response envelope for GET {template}",
+            http_status=502,
+            upstream_message=None,
+        )
+    if body.get("success") is False:
+        raw_msg = body.get("message")
+        msg = raw_msg.strip()[:200] if isinstance(raw_msg, str) and raw_msg.strip() else None
+        raise PhpipamApiError(
+            f"phpIPAM returned success=false for GET {template}",
+            http_status=502,
+            upstream_message=msg,
+        )
+    if "data" not in body:
+        raise PhpipamApiError(
+            f"phpIPAM response envelope missing 'data' for GET {template}",
+            http_status=502,
+            upstream_message=None,
+        )
+    data = body["data"]
+    if isinstance(data, dict):
+        return [data]
+    if isinstance(data, list) and all(isinstance(item, dict) for item in data):
+        return list(data)
+    raise PhpipamApiError(
+        f"phpIPAM response envelope has invalid 'data' shape for GET {template}",
+        http_status=502,
+        upstream_message=None,
+    )
+
+
 async def used_addresses(
-    conn: PhpipamConnector, operator: Operator, target: PhpipamTargetLike, subnet_id: int
+    conn: PhpipamConnector,
+    operator: Operator,
+    target: PhpipamTargetLike,
+    subnet_id: int,
+    *,
+    strict: bool = False,
 ) -> list[dict[str, Any]]:
     """The used address rows of one subnet (phpIPAM answers 404 for none)."""
+    if strict:
+        body = await conn.api_call(
+            target,
+            operator,
+            "GET",
+            _SUBNET_ADDRESSES_PATH,
+            {"subnet_id": subnet_id},
+            not_found_ok=True,
+            not_found_messages=_EMPTY_ADDRESSES_404_MESSAGES,
+            strict_envelope=True,
+        )
+        return _extract_strict_rows(body, template=_SUBNET_ADDRESSES_PATH, allow_none=True)
     body = await conn.api_call(
         target,
         operator,

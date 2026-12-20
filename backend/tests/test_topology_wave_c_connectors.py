@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
+import httpx
 import pytest
 from sqlalchemy import select
 
@@ -79,6 +80,7 @@ from meho_backplane.db.models import GraphNode, GraphNodeIdentity, Target, Tenan
 from meho_backplane.settings import get_settings
 from meho_backplane.topology.declarative import (
     DeclarativeProjectionRule,
+    IdentityProjectionSpec,
     NodeProjectionSpec,
     project_payload_with_rule,
 )
@@ -362,41 +364,8 @@ def test_rke2_topology_rules() -> None:
     assert_valid_topology_hints(about_hints, require_target_root=True)
     assert ("node", "rke2-cp-01") in _node_set(about_hints)
 
-    cfg_hints = project_payload_with_rule(
-        _rule(RKE2_RULES, "rke2.node.config.get"),
-        target,
-        {
-            "path": "/etc/rancher/rke2/config.yaml",
-            "content": {
-                "node-name": "rke2-cp-01.example.test",
-                "node-ip": "10.30.0.11",
-                "node-external-ip": "203.0.113.11",
-                "tls-san": ["k8s-api.example.test"],
-                "server": "https://k8s-api.example.test:9345",
-                "token": "***redacted***",
-            },
-            "redacted_keys": ["token"],
-        },
-        discovered_at=_NOW,
-    )
-    assert cfg_hints is not None
-    assert_valid_topology_hints(cfg_hints, require_target_root=True)
-    n_node = _find_node(cfg_hints, "node", "rke2-cp-01")
-    idents = extract_node_identities(n_node)
-    assert ("ip", "10.30.0.11") in idents
-    assert ("ip", "203.0.113.11") in idents
-    assert ("fqdn", "rke2-cp-01.example.test") in idents
-    # tls-san stays in properties only so shared HA VIP SANs never falsely stitch nodes
-    assert ("fqdn", "k8s-api.example.test") not in idents
-    assert n_node.properties["tls_san"] == ["k8s-api.example.test"]
-    assert "redacted" not in str(dict(n_node.properties))
-    assert (
-        "node",
-        "rke2-cp-01",
-        "depends-on",
-        "cluster",
-        "https://k8s-api.example.test:9345",
-    ) in _edge_set(cfg_hints)
+    # rke2.node.config.get is a dangerous credential-read op and must stay excluded
+    assert "rke2.node.config.get" not in {rule.op_id_prefix for rule in RKE2_RULES}
 
     svc_hints = project_payload_with_rule(
         _rule(RKE2_RULES, "rke2.node.service.status"),
@@ -702,10 +671,40 @@ def test_gcloud_topology_rules() -> None:
     )
     assert inst_hints is not None
     assert_valid_topology_hints(inst_hints, require_target_root=True)
-    vm_idents = extract_node_identities(_find_node(inst_hints, "vm", "gce-worker-01.example.test"))
+    vm_node = _find_node(inst_hints, "vm", "europe-west3-a/gce-worker-01.example.test")
+    vm_idents = extract_node_identities(vm_node)
     assert ("ip", "10.60.0.12") in vm_idents
-    assert ("ip", "203.0.113.60") in vm_idents
+    # NAT/external IPs stay in properties only — never indexed as stitchable identities
+    assert ("ip", "203.0.113.60") not in vm_idents
+    assert vm_node.properties["external_ips"] == ["203.0.113.60"]
     assert ("fqdn", "gce-worker-01.example.test") in vm_idents
+
+    # Two VMs with the same realistic dotless GCE name across zones stay distinct
+    multi_zone_hints = project_payload_with_rule(
+        _rule(GCLOUD_RULES, "gcloud.compute.instances.list"),
+        target,
+        {
+            "rows": [
+                {
+                    "zone": "europe-west3-a",
+                    "name": "web-1",
+                    "internal_ips": ["10.60.1.10"],
+                    "external_ips": ["203.0.113.61"],
+                },
+                {
+                    "zone": "europe-west3-b",
+                    "name": "web-1",
+                    "internal_ips": ["10.60.2.10"],
+                    "external_ips": ["203.0.113.62"],
+                },
+            ]
+        },
+        discovered_at=_NOW,
+    )
+    assert multi_zone_hints is not None
+    assert_valid_topology_hints(multi_zone_hints, require_target_root=True)
+    assert ("vm", "europe-west3-a/web-1") in _node_set(multi_zone_hints)
+    assert ("vm", "europe-west3-b/web-1") in _node_set(multi_zone_hints)
 
     net_hints = project_payload_with_rule(
         _rule(GCLOUD_RULES, "gcloud.compute.networks.list"),
@@ -1459,6 +1458,219 @@ def test_declarative_map_key_field_preserves_outer_key() -> None:
     assert hints is not None
     assert ("vault-mount", "secret/") in _node_set(hints)
     assert ("vault-mount", "clobbered/") not in _node_set(hints)
+
+
+def test_phpipam_overlapping_rfc1918_cidrs_and_ips_preserve_both_hosts() -> None:
+    """Overlapping CIDRs and IPs across sections/VRFs keep both subnets and host identities."""
+    sub_a = Subnet.from_row(
+        {
+            "id": 201,
+            "subnet": "10.0.0.0",
+            "mask": "24",
+            "sectionId": 1,
+            "description": "VRF Alpha",
+        }
+    )
+    sub_b = Subnet.from_row(
+        {
+            "id": 202,
+            "subnet": "10.0.0.0",
+            "mask": "24",
+            "sectionId": 2,
+            "description": "VRF Beta",
+        }
+    )
+    assert sub_a is not None and sub_b is not None
+    hints = build_phpipam_topology_hints(
+        "phpipam-vrf",
+        [sub_a, sub_b],
+        {
+            201: [
+                {
+                    "ip": "10.0.0.10",
+                    "hostname": "alpha-app.example.test",
+                    "mac": "00:50:56:AA:01:01",
+                }
+            ],
+            202: [
+                {
+                    "ip": "10.0.0.10",
+                    "hostname": "beta-app.example.test",
+                    "mac": "00:50:56:AA:02:02",
+                }
+            ],
+        },
+        now=_NOW,
+    )
+    assert_valid_topology_hints(hints, require_target_root=True)
+    net_a = "section-1/subnet-201:10.0.0.0/24"
+    net_b = "section-2/subnet-202:10.0.0.0/24"
+    assert ("network", net_a) in _node_set(hints)
+    assert ("network", net_b) in _node_set(hints)
+    alloc_a = _find_node(hints, "ip-allocation", f"{net_a}/10.0.0.10")
+    alloc_b = _find_node(hints, "ip-allocation", f"{net_b}/10.0.0.10")
+    assert ("fqdn", "alpha-app.example.test") in extract_node_identities(alloc_a)
+    assert ("mac", "00:50:56:aa:01:01") in extract_node_identities(alloc_a)
+    assert ("fqdn", "beta-app.example.test") in extract_node_identities(alloc_b)
+    assert ("mac", "00:50:56:aa:02:02") in extract_node_identities(alloc_b)
+    assert ("ip-allocation", f"{net_a}/10.0.0.10", "belongs-to", "network", net_a) in _edge_set(
+        hints
+    )
+    assert ("ip-allocation", f"{net_b}/10.0.0.10", "belongs-to", "network", net_b) in _edge_set(
+        hints
+    )
+
+
+@pytest.mark.asyncio
+async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """phpIPAM discovery fails closed on malformed 200 envelopes and non-documented 404s."""
+    ipam_target = _target("phpipam-strict", "phpipam", "ipam.example.test")
+    ipam_target.extras = {"app_id": "meho"}
+
+    # 1. Malformed 200 envelopes on /subnets/ must fail closed
+    for bad_body in (
+        None,
+        {},
+        {"success": False, "message": "denied"},
+        {"data": "corrupt"},
+        {"data": [123]},
+    ):
+        conn = PhpipamConnector()
+
+        async def _bad_subnets(*_args: Any, _body: Any = bad_body, **_kwargs: Any) -> Any:
+            return _body
+
+        monkeypatch.setattr(conn, "api_call", _bad_subnets)
+        try:
+            with pytest.raises(PhpipamApiError):
+                await conn.discover_topology(ipam_target)
+        finally:
+            await conn.aclose()
+
+    # 2. Malformed 200 envelopes on /subnets/{id}/addresses/ must fail closed
+    for bad_addr_body in (
+        {},
+        {"success": False, "message": "err"},
+        {"data": "corrupt"},
+        {"data": ["bad"]},
+    ):
+        conn = PhpipamConnector()
+
+        async def _bad_addrs(
+            _t: Any,
+            _o: Any,
+            _m: str,
+            path: str,
+            *_args: Any,
+            _body: Any = bad_addr_body,
+            **_kwargs: Any,
+        ) -> Any:
+            if path.endswith("/addresses/"):
+                return _body
+            return {
+                "data": [{"id": 10, "subnet": "10.80.10.0", "mask": "24", "masterSubnetId": "0"}]
+            }
+
+        monkeypatch.setattr(conn, "api_call", _bad_addrs)
+        try:
+            with pytest.raises(PhpipamApiError):
+                await conn.discover_topology(ipam_target)
+        finally:
+            await conn.aclose()
+
+    # 3. Documented phpIPAM 404 ("No addresses found") returns empty; proxy/other 404 raises
+    for status_json, should_succeed in (
+        ({"code": 404, "success": False, "message": "No addresses found"}, True),
+        ({"code": 404, "success": False, "message": "Invalid controller"}, False),
+        (None, False),  # e.g. reverse-proxy HTML 404
+    ):
+        conn = PhpipamConnector()
+
+        async def _fake_get_json(
+            _target: Any, path: str, *, operator: Any = None, _sj: Any = status_json
+        ) -> Any:
+            del operator
+            if path.endswith("/addresses/"):
+                req = httpx.Request("GET", f"https://ipam.example.test{path}")
+                if _sj is None:
+                    resp = httpx.Response(404, text="<html>Not Found</html>", request=req)
+                else:
+                    resp = httpx.Response(404, json=_sj, request=req)
+                raise httpx.HTTPStatusError("404", request=req, response=resp)
+            return {
+                "code": 200,
+                "success": True,
+                "data": [{"id": 10, "subnet": "10.80.10.0", "mask": "24", "masterSubnetId": "0"}],
+            }
+
+        monkeypatch.setattr(conn, "_get_json", _fake_get_json)
+        try:
+            if should_succeed:
+                hints = await conn.discover_topology(ipam_target)
+                assert ("network", "10.80.10.0/24") in _node_set(hints)
+            else:
+                with pytest.raises(PhpipamApiError) as exc_info:
+                    await conn.discover_topology(ipam_target)
+                assert exc_info.value.http_status == 404
+        finally:
+            await conn.aclose()
+
+
+def test_declarative_bad_inputs_non_scalars_bools_and_trailing_dot_exclusions() -> None:
+    """Declarative helpers reject bool/dict/list names/identities and normalize trailing dots."""
+    rule = DeclarativeProjectionRule(
+        product="argocd",
+        op_id_prefix="argocd.cluster.list",
+        items_path="clusters",
+        node=NodeProjectionSpec(
+            kind="cluster",
+            name_template="{$root.env}/{name}",
+            name_paths=("fallback_name", "name"),
+            exclude_values={"status": ("ignored",)},
+            identities=(
+                IdentityProjectionSpec(
+                    key_type="fqdn",
+                    path="server",
+                    exclude_values=("kubernetes.default.svc",),
+                ),
+            ),
+        ),
+    )
+    hints = project_payload_with_rule(
+        rule,
+        _target("argo-prod", "argocd"),
+        {
+            "env": {"not": "a-scalar"},
+            "clusters": [
+                # Non-scalar dict/list/bool names are rejected rather than stringified
+                {"name": {"bad": 1}, "fallback_name": ["bad"], "server": True},
+                {"name": True, "fallback_name": False, "server": "valid.example.test"},
+                # Excluded by exclude_values even with non-scalar other field
+                {"name": "skip-me", "status": "IGNORED", "server": "skip.example.test"},
+                # Valid scalar fallback name + trailing-dot excluded endpoint + valid host
+                {
+                    "name": "prod-k8s",
+                    "status": {"nested": "ignored"},
+                    "server": [
+                        True,
+                        "https://kubernetes.default.svc.:443",
+                        "https://k8s-prod.example.test:6443",
+                    ],
+                },
+            ],
+        },
+        discovered_at=_NOW,
+    )
+    assert hints is not None
+    assert ("cluster", "prod-k8s") in _node_set(hints)
+    assert len([n for n in hints.nodes if n.kind == "cluster"]) == 1
+    cluster_node = _find_node(hints, "cluster", "prod-k8s")
+    idents = extract_node_identities(cluster_node)
+    assert ("fqdn", "k8s-prod.example.test") in idents
+    assert ("fqdn", "kubernetes.default.svc") not in idents
+    assert all(val != "true" for _, val in idents)
 
 
 @pytest.mark.asyncio

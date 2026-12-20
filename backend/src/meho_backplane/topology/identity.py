@@ -174,7 +174,7 @@ def _looks_like_ip(raw: str) -> bool:
 
 def _normalize_fqdn(raw: str) -> tuple[str, str] | None:
     text = _extract_endpoint_host(raw).rstrip(".")
-    if not text or len(text) > 255 or " " in text:
+    if not text or len(text) > 255 or any(ch.isspace() or ord(ch) < 32 for ch in text):
         return None
     # Handle any IP literal (including loopback/unspecified/link-local/multicast)
     # strictly as an IP so unroutable IPs never fall through into ``fqdn``.

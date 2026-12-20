@@ -7,8 +7,10 @@ Passively harvests GCP Compute Engine instances, VPC networks, subnets,
 Cloud Storage buckets, and IAM service accounts from standard read
 operations:
 
-* ``gcloud.compute.instances.list`` -> ``vm`` nodes with internal/external
-  ``ip`` and ``fqdn``/hostname identities (``belongs-to`` target).
+* ``gcloud.compute.instances.list`` -> ``vm`` nodes scoped as ``{zone}/{name}``
+  with internal ``ip`` and ``fqdn``/hostname identities (keeping NAT
+  ``external_ips`` in properties only so shared/ephemeral NAT IPs never stitch
+  unrelated nodes; ``belongs-to`` target).
 * ``gcloud.compute.networks.list`` -> ``network`` nodes (``belongs-to`` target).
 * ``gcloud.compute.subnetworks.list`` -> ``subnet`` nodes (``belongs-to`` target).
 * ``gcloud.storage.buckets.read`` -> ``datastore`` nodes (``belongs-to`` target).
@@ -35,8 +37,10 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
         items_path="rows",
         node=NodeProjectionSpec(
             kind="vm",
+            name_template="{zone}/{name}",
             name_path="name",
             properties={
+                "instance_name": "name",
                 "zone": "zone",
                 "machine_type": "machine_type",
                 "status": "status",
@@ -45,7 +49,6 @@ TOPOLOGY_RULES: tuple[DeclarativeProjectionRule, ...] = (
             },
             identities=(
                 IdentityProjectionSpec(key_type="ip", path="internal_ips[*]"),
-                IdentityProjectionSpec(key_type="ip", path="external_ips[*]"),
                 IdentityProjectionSpec(key_type="fqdn", path="name"),
             ),
             edges=(EdgeProjectionSpec(kind="belongs-to", to_target_root=True),),

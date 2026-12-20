@@ -120,6 +120,14 @@ def extract_path(obj: Any, path: str) -> Any:
     return vals[0] if vals else None
 
 
+def _as_scalar_text(val: Any) -> str | None:
+    """Convert a non-bool scalar value to stripped text, rejecting containers and bools."""
+    if val is None or isinstance(val, bool) or not isinstance(val, (str, int, float)):
+        return None
+    text = str(val).strip()
+    return text if text else None
+
+
 def _render_template(
     template: str,
     item: Mapping[str, Any],
@@ -137,10 +145,11 @@ def _render_template(
             val = extract_path(root_payload, token[len("$root.") :])
         else:
             val = extract_path(item, token)
-        if val is None or str(val).strip() == "":
+        text = _as_scalar_text(val)
+        if text is None:
             missing = True
             return ""
-        return str(val).strip()
+        return text
 
     rendered = _TEMPLATE_TOKEN_RE.sub(_replace, template).strip()
     if missing or not rendered:
@@ -270,7 +279,7 @@ def _extract_scalar_or_list(val: Any) -> Any:
 def _item_excluded(item: Mapping[str, Any], exclude_values: Mapping[str, tuple[str, ...]]) -> bool:
     for field_path, forbidden in exclude_values.items():
         val = extract_path(item, field_path)
-        if val is None:
+        if val is None or isinstance(val, (dict, list, tuple, set)):
             continue
         sval = str(val).strip().lower()
         if any(sval == f.strip().lower() for f in forbidden):
@@ -293,11 +302,9 @@ def _resolve_node_name(
         candidate_paths.append(spec.name_path)
     candidate_paths.extend(spec.name_paths)
     for path in candidate_paths:
-        raw_name = extract_path(item, path)
-        if raw_name is not None:
-            text = str(raw_name).strip()
-            if text:
-                return text
+        text = _as_scalar_text(extract_path(item, path))
+        if text is not None:
+            return text
     return None
 
 
@@ -308,20 +315,20 @@ def _extract_identities(
     idents: list[IdentityHint] = []
     seen_idents: set[tuple[str, str]] = set()
     for ident_spec in spec.identities:
-        excluded = {v.strip().lower() for v in ident_spec.exclude_values}
+        excluded = {v.strip().rstrip(".").lower() for v in ident_spec.exclude_values}
         for raw_val in extract_values(item, ident_spec.path):
             candidates = raw_val if isinstance(raw_val, list) else [raw_val]
             for cand in candidates:
-                if not isinstance(cand, (str, int)):
+                if isinstance(cand, bool) or not isinstance(cand, (str, int)):
                     continue
                 sval = str(cand).strip()
                 if not sval or len(sval) > 255:
                     continue
                 if excluded and (
-                    sval.lower() in excluded
+                    sval.rstrip(".").lower() in excluded
                     or (
                         ident_spec.key_type in ("fqdn", "hostname", "ip")
-                        and _extract_endpoint_host(sval) in excluded
+                        and _extract_endpoint_host(sval).rstrip(".") in excluded
                     )
                 ):
                     continue

@@ -894,12 +894,14 @@ def test_connector_auth_failed_hides_repr_and_json_escaped_secret_ref() -> None:
         assert escaped not in xml_dump
         assert "the target's secret" in (xml_res.extras.get("upstream_message") or "")
 
-    # Lowercase, partially encoded, and double URL-encoded paths must not leak
+    # Lowercase, partial, double, mixed URL-encoded, and JSON unicode-escaped paths must not leak
     url_ref = "tenants/t1/canary-99"
     for encoded in (
         "tenants%2ft1%2fcanary-99",
         "tenants%2Ft1/canary-99",
         "tenants%252Ft1%252Fcanary-99",
+        "tenants%2ft1%2fcanary-99 and tenants%252ft1%252fcanary-99",
+        r"tenants\u002ft1\u002fcanary-99",
     ):
         url_resp = httpx.Response(401, request=req, text=f"unauthorized path {encoded}")
         url_http_err = httpx.HTTPStatusError("401 Unauthorized", request=req, response=url_resp)

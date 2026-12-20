@@ -9,6 +9,7 @@ Part of :mod:`meho_backplane.operations._errors`.
 
 from __future__ import annotations
 
+import re
 from typing import Any
 
 import httpx
@@ -59,6 +60,8 @@ def _replace_literal(text: str, literal: str | None) -> str:
             json_inner,
             json_inner.replace("/", r"\/"),
             literal.replace("/", r"\/"),
+            literal.replace("/", r"\u002f"),
+            literal.replace("/", r"\u002F"),
             html_quoted,
             html_unquoted,
             xml_apos,
@@ -68,19 +71,30 @@ def _replace_literal(text: str, literal: str | None) -> str:
         key=len,
         reverse=True,
     )
-    out = text
-    for variant in variants:
-        if variant:
-            out = out.replace(variant, "the target's secret")
+
+    def _strip_variants(value: str) -> str:
+        for variant in variants:
+            if variant:
+                value = value.replace(variant, "the target's secret")
+        return value
+
+    out = _strip_variants(text)
+    # Defence in depth for JSON \uXXXX unicode escapes that decode to the literal path.
+    if r"\u" in out:
+        unescaped_u = re.sub(
+            r"\\u([0-9a-fA-F]{4})",
+            lambda m: chr(int(m.group(1), 16)),
+            out,
+        )
+        if literal in unescaped_u:
+            out = _strip_variants(unescaped_u)
     # Defence in depth for numeric HTML/XML entities (e.g. &#38; / &#x26;)
     # that still decode to the literal path.
     if "&" in out and literal in html.unescape(out):
-        out = html.unescape(out)
-        for variant in variants:
-            if variant:
-                out = out.replace(variant, "the target's secret")
-    # Defence in depth for lowercase, partial, or double URL-encoded paths
-    # (e.g. tenants%2ft1%2fcanary or tenants%2Ft1/canary).
+        out = _strip_variants(html.unescape(out))
+    # Defence in depth for lowercase, partial, mixed, or multi-level URL-encoded
+    # paths (e.g. both %2f and %252f in one message). Continue all bounded passes
+    # so a match on pass 1 never leaves a deeper-encoded copy behind.
     if "%" in out:
         decoded = out
         for _ in range(3):
@@ -89,11 +103,8 @@ def _replace_literal(text: str, literal: str | None) -> str:
                 break
             decoded = step
             if literal in decoded:
-                out = decoded
-                for variant in variants:
-                    if variant:
-                        out = out.replace(variant, "the target's secret")
-                break
+                out = _strip_variants(decoded)
+                decoded = out
     return out
 
 

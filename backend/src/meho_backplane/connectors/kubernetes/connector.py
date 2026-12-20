@@ -1112,6 +1112,7 @@ class KubernetesConnector(Connector):
             event_row,
             sort_event_rows_recent_first,
         )
+        from meho_backplane.connectors.kubernetes.ops_workload import _next_continue_token
 
         namespace: str | None = params.get("namespace")
         all_namespaces = bool(params.get("all_namespaces", False))
@@ -1147,7 +1148,11 @@ class KubernetesConnector(Connector):
         rows = [event_row(e) for e in resp.items]
         sorted_rows = sort_event_rows_recent_first(rows)
         truncated = sorted_rows[:limit]
-        return {"rows": truncated, "total": len(truncated)}
+        # Not complete when the API holds more than MAX_EVENT_LIMIT events
+        # (a continue token: the newest events may be among those not read)
+        # or when ``limit`` left read events out.
+        complete = _next_continue_token(resp) is None and len(sorted_rows) <= limit
+        return {"rows": truncated, "total": len(truncated), "complete": complete}
 
     async def k8s_storageclass_list(
         self,
@@ -1461,11 +1466,18 @@ class KubernetesConnector(Connector):
         treats the first ``limit`` rows as inline and the remainder as
         the "still to fetch" tail.
 
+        The server may leave ``remaining_item_count`` out while it still
+        sends a continue token (it does for some list calls). The count is
+        then not known: it lands as ``count=None`` with an ``error``, never
+        as the one row read.
+
         A per-kind probe that raises (RBAC-shaped 403, deprecated kind on
         an older cluster, transient API server blip) lands as
         ``count=None`` with the exception class on ``error`` so the
         operator sees which kinds aren't enumerable rather than a single
-        500-shaped failure for the whole ls.
+        500-shaped failure for the whole ls. The error names the class
+        and, for an API error, the API's own message; never the text of
+        another exception, which can carry a URL or a token.
         """
         api_client = await self._get_api_client(target, operator)
         core_v1 = client.CoreV1Api(api_client)
@@ -1487,10 +1499,20 @@ class KubernetesConnector(Connector):
             try:
                 resp = await method(namespace=namespace, limit=1)
                 inline = len(resp.items) if resp.items is not None else 0
-                remaining = 0
-                if resp.metadata is not None and resp.metadata.remaining_item_count is not None:
-                    remaining = int(resp.metadata.remaining_item_count)
-                kinds.append({"kind": kind_label, "count": inline + remaining})
+                remaining = resp.metadata.remaining_item_count if resp.metadata else None
+                more = bool(resp.metadata and resp.metadata._continue)
+                if type(remaining) is int and remaining >= 0:
+                    kinds.append({"kind": kind_label, "count": inline + remaining})
+                elif remaining is not None or more:
+                    kinds.append(
+                        {
+                            "kind": kind_label,
+                            "count": None,
+                            "error": "the API server did not say how many there are",
+                        }
+                    )
+                else:
+                    kinds.append({"kind": kind_label, "count": inline})
             except Exception as exc:
                 kinds.append(
                     {
@@ -1499,7 +1521,7 @@ class KubernetesConnector(Connector):
                         "error": (
                             f"{type(exc).__name__}: {kubernetes_api_error_text(exc)}"
                             if isinstance(exc, client.ApiException)
-                            else f"{type(exc).__name__}: {exc}"
+                            else type(exc).__name__
                         ),
                     }
                 )

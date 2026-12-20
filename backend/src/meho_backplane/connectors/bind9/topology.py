@@ -22,9 +22,14 @@ limit shortens a zone.
   missing file is skipped with ``file_missing``, and a file that is not
   a text zone file (for example the ``raw`` format of a secondary zone)
   with ``not_text``.
+* An answer that is not UTF-8 text comes back from the SSH helper as an
+  error, with no exit status. MEHO then reads the exit status of the same
+  ``cat`` alone (:func:`_cat_exit_status`): ``0`` is a file that is not
+  text (``not_text``), any other status is a failed read (``read_failed``).
 * Any other failure (SSH, a failed ``named-checkconf``, another ``cat``
-  error) raises, so the refresh stores nothing. A failed read never
-  looks like an empty zone.
+  error) raises, so the refresh stores nothing.
+* The refresh keeps the known records of every skipped zone as they are
+  (``topology/refresh.py``). A failed read never looks like an empty zone.
 
 The snapshot itself is built by
 :func:`~meho_backplane.connectors._shared.dns_topology.build_dns_topology_hints`.
@@ -125,6 +130,21 @@ def _skip_reason(stderr: str) -> str | None:
     return None
 
 
+async def _cat_exit_status(
+    connector: Bind9Connector, target: Any, quoted_path: str, operator: Operator
+) -> int:
+    """The exit status of ``cat`` of the zone file, with its output thrown away."""
+    proc = await connector._run_command(
+        target, f"cat {quoted_path} > /dev/null 2>&1; echo $?", operator=operator
+    )
+    text = proc.stdout.strip() if isinstance(proc.stdout, str) else ""
+    if getattr(proc, "exit_status", None) != 0 or not (text.isascii() and text.isdigit()):
+        raise Bind9TopologyReadError(
+            f"the exit status of reading {quoted_path} is not known ({text[:40]!r})"
+        )
+    return int(text)
+
+
 async def _read_zone(
     connector: Bind9Connector,
     target: Any,
@@ -140,15 +160,20 @@ async def _read_zone(
     try:
         proc = await connector._run_command(target, f"cat {quoted_path}", operator=operator)
     except UnicodeDecodeError:
-        return DnsZoneSkip(zone=zone_name, view=view, reason="not_text")
+        proc = None
+    if proc is None:
+        # The answer is not UTF-8 text, and the helper gave no exit status.
+        status = await _cat_exit_status(connector, target, quoted_path, operator)
+        reason = "not_text" if status == 0 else "read_failed"
+        return DnsZoneSkip(zone=zone_name, view=view, reason=reason)
     exit_status = getattr(proc, "exit_status", None)
     if exit_status != 0:
-        reason = _skip_reason(str(getattr(proc, "stderr", "") or ""))
-        if reason is None:
+        skip_reason = _skip_reason(str(getattr(proc, "stderr", "") or ""))
+        if skip_reason is None:
             raise Bind9TopologyReadError(
                 f"reading the file of zone {zone_name!r} failed with exit status {exit_status!r}"
             )
-        return DnsZoneSkip(zone=zone_name, view=view, reason=reason)
+        return DnsZoneSkip(zone=zone_name, view=view, reason=skip_reason)
     text = proc.stdout if isinstance(proc.stdout, str) else ""
     origin = zone_name if zone_name.endswith(".") else zone_name + "."
     try:

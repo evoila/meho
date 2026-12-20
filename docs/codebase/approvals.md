@@ -688,13 +688,19 @@ Two kinds of rows carry a keyed hash of a call's params:
     keyed value counts; a plain SHA-256 in this column does not match, and
     a value over the parent's params only (made by the version that added
     the column) does not match either. A parent with any field changed,
-    added or removed, a request that has the value but no parent, and a
-    step request with no value (a request stored before migration `0197`)
-    never run: the resume ends with `approval_resume_params_unavailable`,
-    one audit row records the refusal, and nothing reaches the vendor. The
-    log line `approval_parent_does_not_match` holds the request id, the op
-    ids, whether the row has a value and whether the parent came from the
-    handoff, no values. The value uses the params hash key, so a step that
+    added or removed, a parent with no `op_id` text (a blank one counts as
+    none) or no `params` map, a request that has the value but no parent, a handoff with no parent for
+    a row that names one, and a step request with no value (a request
+    stored before migration `0197`) never run: the resume ends with
+    `approval_resume_params_unavailable`, one audit row records the
+    refusal, and nothing reaches the vendor. For a step, the reason of that
+    answer (and the console) says that this step and the steps after it did
+    not run, and asks to check the earlier steps before the operation is
+    started again. A stored parent that is not a map at all is refused
+    before that, by the target check, with `target_not_recorded`, the same
+    way and with no call. The log line `approval_parent_does_not_match` holds the
+    request id, the op id of the step, whether the row has a value and
+    whether the parent came from the handoff, no stored parent value. The value uses the params hash key, so a step that
     waits while `PARAMS_HASH_KEY` is set or changed does not run and must
     be asked again.
     The direct call of the in-process agent waiter runs the agent's own
@@ -1303,6 +1309,11 @@ when, in addition:
   When a person approved only one step of a run (that step's own
   request), its card holds that exact call and the steps it declares, and
   no other step of the run;
+- it is on the recorded target of the request: the same target id, with
+  the same connection settings and host as at the approval (or no target,
+  when the request had none). A step on any other target, also one found
+  by a name in the params, waits for its own approval
+  (`not_on_the_recorded_target`);
 - its level is not above the card's level, or the rule for a level that
   rose covers it (`_rise_covered` in `operations/approved_run_rights.py`,
   the one place of this rule): a rise to `caution` is covered, a rise to
@@ -1326,7 +1337,7 @@ own approval (not_on_the_approval_card)`. A fixed rule is named as
 `floor:<rule id>`; the other reasons are `requires_approval`,
 `no_run_approval_covers_it`, `approver_may_not_approve_step_level`,
 `login_realm_needs_platform_admin`, `every_call_waits`, `destructive`,
-`level_above_the_approval`, `card_has_no_level`,
+`level_above_the_approval`, `not_on_the_recorded_target`, `card_has_no_level`,
 `approver_role_not_recorded` and `no_approval_of_the_run`.
 
 **The note on the approval card of a run.** When MEHO makes the card of a
@@ -2433,7 +2444,10 @@ shows no platform-admin note there.
   always refused (`asker_never_approves` in `grant_approval.py`): the
   asker does not count, and the note leaves out the sentence "A platform
   admin who asked for it may approve it themselves." and ends "MEHO found no
-  other platform admin in this tenant." The request is still stored, so an admin
+  other platform admin in this tenant." When the call also waits because the
+  stored policy cannot be read, the note ends with "The call also waits
+  because" and the text of that rule as the stored request keeps it
+  (`with_policy_wait_reason`). The request is still stored, so an admin
   added later can approve it. `meho operation call` prints the note under
   the parked hint. The web console shows it in the waiting answer of the
   Keycloak pages, the operation run window, and the classify page.
@@ -3080,7 +3094,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 | The caller made the request (`sub == principal_sub`). | 403 `not_request_owner` |
 | `result_state` is `failed`. Not `executed`, not `uncertain` (MEHO does not know if the change happened, so it never runs it again), not `started` (still running), not a request that is not `approved`. | 409 `approval_rerun_not_allowed` |
 | The stored result is not the refusal of a blocked asker (`principal_blocked`). That refusal is final: the block came after the approve, ahead of the run or between two steps of it, so the approval covers no later run, also after the block is lifted. (The approve of a request whose asker is blocked is refused, and nothing is stored.) MEHO checks this rule first, also for a secret reveal and a call whose answer only the caller gets. The claim does not match such a result either. | 409 `approval_rerun_needs_new_approval` (`asker_blocked`) |
-| The request is not for a step of a multi-step operation (`resume_parent` is not set). A re-run would send the steps after the approved step again, so the requester starts a new run of the operation. | 409 `approval_rerun_needs_new_approval` (`multi_step_run`) |
+| The request is not for a step of a multi-step operation (neither `resume_parent` nor `resume_parent_params_hash` is set). A re-run would send the steps after the approved step again, so the requester starts a new run of the operation. | 409 `approval_rerun_needs_new_approval` (`multi_step_run`) |
 | MEHO has params to run with: the caller sent them, or the request stored them. | 422 `approval_rerun_params_required` |
 | The `expires_at` deadline has not passed. | 409 `approval_rerun_needs_new_approval` (`deadline_passed`) |
 | MEHO was not updated since the request was made (same check as `refuse_resume_if_release_changed`). | same (`release_changed`) |
@@ -3318,7 +3332,9 @@ for the person who asked, not a run. The code is in
 - **A call whose answer only the caller gets uses the same core.** An
   operation can declare answer fields that only the caller gets
   (`register_caller_only_fields`, for example the handoff of
-  `secret.handoff.export`). Its request waits for the person who asked
+  `secret.handoff.export`). Agents and hosted agent runs are refused at
+  dispatch and on replay (`agent_handoff_refused`): only a signed-in person
+  may call or collect an operation with caller-only answer fields. Its request waits for the person who asked
   too, when it was asked without `reveal_secret` (`runs_when_called_again`,
   part of `waits_for_requester`): approving runs nothing, on every approve
   surface, inline or `async`. The stored request decides the way: a request
@@ -3446,7 +3462,10 @@ for the person who asked, not a run. The code is in
   `harbor.robot.create` and `vault.auth.approle.generate_secret_id`
   store the new credential in Vault and answer with the place, a keyed
   fingerprint and the length, never the value; `vault.token.create`
-  refuses every call. Each fetch attempt writes one
+  refuses every call. Imported (`source_kind="ingested"`) operations whose
+  class is `credential_mint` are refused at dispatch
+  (`ingested_credential_mint_refused`) because generic imported calls
+  cannot safely store minted credentials in Vault. Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code). A fetch that passes the checks writes its row from the result
   of the one-run claim: `run` (or the code of a refusal that took the
@@ -4538,8 +4557,17 @@ Three invariants make the hook safe to wire on the park path:
    parameters, and the request and its audit row carry that class
    ([spec-ingestion.md](spec-ingestion.md#a-floor-sees-the-answer-and-sets-the-op-class)).
    So for an operation with a stored secret class (`credential_read`,
-   `credential_mint`, `credential_write`) the approval request shows the
-   operation and the target, and no body of the call. The `op_class` of
+   `credential_mint`, `credential_write`, `credential_use`) the approval
+   request shows the operation and the target, and no body of the call —
+   unless the operation either registers a bespoke preview builder or
+   explicitly marks non-secret scalar inputs with
+   `x-meho-approval-detail: true` in `parameter_schema`
+   (`operations/approval_detail.py`, #7878). Marked inputs are extracted
+   strictly by allowlist (secret-named inputs, object containers, non-bools,
+   and marks outside `properties` are rejected at registration and fail
+   closed at call time) and still pass through `_echoed_params` before
+   storage, so both approval cards and agent previews show only scrubbed
+   allowlisted fields. The `op_class` of
    the request is the class of the run, so a new request of a
    hand-written operation says `read` or `write`, not `other`. It is a
    label only: no rule reads it alone (the in-order check reads the op id
@@ -4798,7 +4826,7 @@ later, each with its own builder
 | `k8s.secret.create` | every call | name, namespace, type, all key names, inline key names, the `labels` and `annotations` maps, the `*_secret_ref` store paths per key, the `*_secret_mount` store mounts | any value |
 | `k8s.secret.update` | every call | name, namespace, `mode`, the key names that are set, inline key names, the `*_secret_ref` store paths per key, the `*_secret_mount` store mounts, the key names the Secret has now, in `replace` mode the key names that are removed | any value |
 | `k8s.job.create` | every call | name, namespace and the whole Job `spec` as it will be created: Job settings (`backoffLimit`, ...), node choice (`nodeName`, `nodeSelector`, `tolerations`, `affinity`), `hostPID` / `hostNetwork` / `hostIPC`, service account, pod and container `securityContext`, image, `command`, `args`, `volumes`, `volumeMounts`, env var names, `envFrom` and `valueFrom` references (Secret or ConfigMap name and key) | every inline `env` value and probe `httpHeaders` value (the name stays); on `command` and `args`, read as one command line: the value of a `NAME=VALUE` or `--name=value` whose name holds a secret word (`PGPASSWORD=...`, `--password=...`, any length), the argument after a secret flag (`--password x`, `-p x`; also across the end of `command`), the password in `user:password` after `-u` / `--user`, the password in a URL, tokens with a known vendor prefix (`ghp_...`). A list item is one argument of the program, so such a value runs to the end of the item, spaces and shell operators included (`PGPASSWORD=x;tail` is hidden whole); only in the item after `-c` (alone or in a short option group such as `-ec` or `-lc`), a shell command string, is the value one shell word, quotes and escapes included, and an unquoted shell operator such as `;` or `&&` ends it, so the commands after it stay visible; secret-shaped text anywhere in the spec (JWTs, bearer tokens); the value of a field with a secret-shaped name (a `secret` volume, `imagePullSecrets`). A secret on a command line with no known shape is shown. |
-| `linux.script.run` | every call | target, interpreter, the script text (page 1 of the pages, 64 KiB each, with the page count) with its size and SHA-256, the reviewed copy (`script_ref`) and whether the script matches `expected_sha256`, argument byte size, each `env` name with its value and a line that secrets belong in `secret_env` (both for a person only: reads by an agent or a token get the `env` names), the `secret_env` references (`path#field`), working directory, `use_sudo`, timeout ([`connectors-linux.md`](connectors-linux.md)) | the argument values and the `secret_env` values; in the script text, values that look like secrets, with the command-line rules of `k8s.job.create` and two changes: `-p` hides its value only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are; and a password glued to `-u` (`curl -uuser:password`) is hidden too (then the SHA-256 is left out too) |
+| `linux.script.run` | every call | target, interpreter, the script text (page 1 of the pages, 64 KiB each, with the page count) with its size and SHA-256, the reviewed copy (`script_ref`) and whether the script matches `expected_sha256`, the argument words (each quoted for the shell, with their byte size and count; a call with a secret-shaped value in them is refused before it waits), each `env` name with its value and a line that secrets belong in `secret_env` (both for a person only: reads by an agent or a token get the `env` names), the `secret_env` references (`path#field`), working directory, `use_sudo`, timeout ([`connectors-linux.md`](connectors-linux.md)) | the `secret_env` values; in the script text and the argument words, values that look like secrets, with the command-line rules of `k8s.job.create` and two changes: `-p` hides its value only for `sshpass`, `mysql*`, `mariadb*`, `mongo*` (`mongosh`, `mongodump`) and a command with the word `login` (`docker login`, `podman login`, `helm registry login`), also glued (`mysql -pVALUE`), so `mkdir -p`, `cp -p`, `ssh -p 22` and `docker run -p 8080:80` stay as they are; and a password glued to `-u` (`curl -uuser:password`) is hidden too (then the SHA-256 is left out too) |
 | `sddc.host.validate` | an agent's call | host count; per host: `fqdn`, `username`, `storageType`, `networkPoolId` | the ESXi password and any other spec field |
 | `sddc.host.commission` | every call | the same as `sddc.host.validate` | the same |
 | `holodeck.router.patch` | every call | HoloRouter version, whether the call only checks (`verify_only`, a 9.1 router), the patch ids and the module file each one edits | nothing secret exists; the op takes no params |

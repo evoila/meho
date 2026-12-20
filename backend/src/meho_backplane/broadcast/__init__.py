@@ -22,6 +22,7 @@ from meho_backplane.broadcast.agent_events import (
     AgentAnnouncementEvent,
     PlannedOpClass,
     announcement_text_problem,
+    check_announcement_for_secrets,
 )
 from meho_backplane.broadcast.announcement_claims import (
     AnnouncementClaimError,
@@ -104,6 +105,7 @@ __all__ = [
     "announcement_text_problem",
     "broadcast_readiness_probe",
     "build_trusted_announcement",
+    "check_announcement_for_secrets",
     "classify_op",
     "compute_effective_broadcast_detail",
     "dispose_broadcast_blocking_client",

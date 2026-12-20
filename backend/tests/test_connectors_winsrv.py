@@ -21,6 +21,7 @@ no plaintext password ever enters a script.
 from __future__ import annotations
 
 import base64
+import json
 from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
@@ -58,6 +59,7 @@ from meho_backplane.connectors.winsrv.ops_services import (
     winsrv_service_stop,
 )
 from meho_backplane.connectors.winsrv.ops_storage import (
+    WinsrvReadError,
     winsrv_disk_format,
     winsrv_disk_list,
     winsrv_iscsi_connect,
@@ -69,6 +71,7 @@ from meho_backplane.connectors.winsrv.ops_system import (
     winsrv_pending_reboot,
     winsrv_uptime,
 )
+from meho_backplane.operations._errors import result_connector_error
 from meho_backplane.operations._validate import validate_params
 from meho_backplane.settings import get_settings
 
@@ -751,11 +754,183 @@ def test_no_write_op_exposes_a_secret_value_field() -> None:
 )
 async def test_storage_lists_build_envelope(handler: Any, cmdlet: str) -> None:
     connector = WinsrvConnector()
-    run_mock = _run('{"rows":[],"total":0}')
+    run_mock = _run('{"ok":true,"rows":[],"total":0}')
     with patch.object(connector, "_run_command", run_mock):
         result = await handler(connector, _TARGET, {})
     assert cmdlet in _script_from_call(run_mock)
-    assert result == {"rows": [], "total": 0}
+    assert result["rows"] == [] and result["total"] == 0
+
+
+_STORAGE_READS = [
+    (winsrv_disk_list, "Get-Disk"),
+    (winsrv_volume_list, "Get-Volume"),
+    (winsrv_iscsi_list, "Get-IscsiTarget"),
+]
+
+
+@pytest.mark.parametrize(("handler", "cmdlet"), _STORAGE_READS)
+async def test_storage_read_failure_names_command_and_category(handler: Any, cmdlet: str) -> None:
+    connector = WinsrvConnector()
+    run_mock = _run('{"ok":false,"category":"PermissionDenied"}')
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(WinsrvReadError) as err:
+        await handler(connector, _TARGET, {})
+    assert str(err.value) == (
+        f"{cmdlet} failed on the host (PowerShell error category: PermissionDenied). "
+        "MEHO does not show the host's error text."
+    )
+    shown = result_connector_error("winsrv.storage.disk.list", err.value, 1.0)
+    assert "PermissionDenied" in (shown.error or "")
+    assert cmdlet in (shown.error or "")
+
+
+@pytest.mark.parametrize("category", ["NotACategory", "", None, 7, "permissiondenied"])
+async def test_storage_read_unknown_category_says_unknown(category: Any) -> None:
+    connector = WinsrvConnector()
+    run_mock = _run(json.dumps({"ok": False, "category": category}))
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(WinsrvReadError) as err:
+        await winsrv_disk_list(connector, _TARGET, {})
+    assert "(PowerShell error category: unknown)" in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"rows":[],"total":0}',
+        "[]",
+        '{"ok":"yes","rows":[]}',
+        '{"ok":true}',
+        '{"ok":true,"rows":"corrupt"}',
+        '{"ok":true,"rows":123}',
+        '{"ok":true,"rows":null}',
+    ],
+)
+async def test_storage_read_without_ok_true_or_valid_rows_fails_closed(body: str) -> None:
+    connector = WinsrvConnector()
+    with (
+        patch.object(connector, "_run_command", _run(body)),
+        pytest.raises(WinsrvReadError, match="category: unknown"),
+    ):
+        await winsrv_volume_list(connector, _TARGET, {})
+
+
+@pytest.mark.parametrize(("handler", "cmdlet"), _STORAGE_READS)
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"ok":true,"rows":[{"Number":0},null],"total":2}',
+        '{"ok":true,"rows":[null],"total":1}',
+        '{"ok":true,"rows":["bad"],"total":1}',
+    ],
+)
+async def test_storage_read_non_object_rows_fail_closed(
+    handler: Any, cmdlet: str, body: str
+) -> None:
+    connector = WinsrvConnector()
+    with (
+        patch.object(connector, "_run_command", _run(body)),
+        pytest.raises(WinsrvReadError, match=f"{cmdlet} failed"),
+    ):
+        await handler(connector, _TARGET, {})
+
+
+@pytest.mark.parametrize("state", ["Stopped", "missing"])
+async def test_iscsi_list_service_not_running_gives_empty_list_and_note(state: str) -> None:
+    connector = WinsrvConnector()
+    run_mock = _run(json.dumps({"ok": True, "service_state": state}))
+    with patch.object(connector, "_run_command", run_mock):
+        result = await winsrv_iscsi_list(connector, _TARGET, {})
+    assert result["rows"] == [] and result["total"] == 0
+    assert result["service_state"] == state
+    assert "MSiSCSI" in result["note"] and "MEHO did not start it" in result["note"]
+    script = _script_from_call(run_mock)
+    assert "Get-Service -Name MSiSCSI" in script
+    assert "-ErrorAction SilentlyContinue" not in script
+    assert "ObjectNotFound" in script
+    assert "Start-Service" not in script and "Set-Service" not in script
+
+
+async def test_iscsi_list_get_service_permission_denied_fails_closed() -> None:
+    connector = WinsrvConnector()
+    run_mock = _run(
+        json.dumps({"ok": False, "cmdlet": "Get-Service", "category": "PermissionDenied"})
+    )
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(WinsrvReadError) as err:
+        await winsrv_iscsi_list(connector, _TARGET, {})
+    assert err.value.cmdlet == "Get-Service"
+    assert err.value.category == "PermissionDenied"
+    assert "Get-Service failed on the host (PowerShell error category: PermissionDenied)." in str(
+        err.value
+    )
+
+
+async def test_iscsi_list_disallowed_error_cmdlet_falls_back_to_get_iscsi_target() -> None:
+    connector = WinsrvConnector()
+    run_mock = _run(json.dumps({"ok": False, "cmdlet": "Invoke-Secret", "category": "OpenError"}))
+    with patch.object(connector, "_run_command", run_mock), pytest.raises(WinsrvReadError) as err:
+        await winsrv_iscsi_list(connector, _TARGET, {})
+    assert err.value.cmdlet == "Get-IscsiTarget"
+    assert "Invoke-Secret" not in str(err.value)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        '{"ok":true,"service_state":"Running"}',
+        '{"ok":true,"service_state":"StartPending"}',
+        '{"ok":true,"service_state":"StopPending"}',
+        '{"ok":true,"service_state":"ContinuePending"}',
+        '{"ok":true,"service_state":"PausePending"}',
+        '{"ok":true,"service_state":"Paused"}',
+        '{"ok":true,"service_state":"Weird"}',
+        '{"ok":true,"service_state":7}',
+        '{"ok":true,"service_state":null}',
+        '{"ok":true,"service_state":["Stopped"]}',
+        '{"ok":true}',
+        '{"ok":true,"rows":"corrupt"}',
+    ],
+)
+async def test_iscsi_list_malformed_service_state_or_rows_fails_closed(body: str) -> None:
+    connector = WinsrvConnector()
+    with (
+        patch.object(connector, "_run_command", _run(body)),
+        pytest.raises(WinsrvReadError, match="category: unknown"),
+    ):
+        await winsrv_iscsi_list(connector, _TARGET, {})
+
+
+async def test_iscsi_list_service_running_returns_rows_and_null_note() -> None:
+    connector = WinsrvConnector()
+    body = (
+        '{"ok":true,"rows":[{"NodeAddress":"iqn.2026-01.test:disk1","IsConnected":true}],"total":1}'
+    )
+    with patch.object(connector, "_run_command", _run(body)):
+        result = await winsrv_iscsi_list(connector, _TARGET, {})
+    assert result == {
+        "rows": [{"NodeAddress": "iqn.2026-01.test:disk1", "IsConnected": True}],
+        "total": 1,
+        "service_state": "Running",
+        "note": None,
+    }
+
+
+@pytest.mark.parametrize(("handler", "cmdlet"), _STORAGE_READS)
+async def test_storage_read_scripts_never_send_the_error_text(handler: Any, cmdlet: str) -> None:
+    connector = WinsrvConnector()
+    run_mock = _run('{"ok":true,"rows":[],"total":0}')
+    with patch.object(connector, "_run_command", run_mock):
+        await handler(connector, _TARGET, {})
+    script = _script_from_call(run_mock)
+    assert "CategoryInfo.Category" in script
+    for leak in ("Exception.Message", "ErrorDetails", "FullyQualifiedErrorId"):
+        assert leak not in script
+
+
+def test_iscsi_list_schema_has_service_state_and_note() -> None:
+    op = next(op for op in WINSRV_OPS if op.op_id == "winsrv.storage.iscsi.list")
+    props = op.response_schema["properties"]
+    assert {"service_state", "note"} <= set(props)
+    assert op.response_schema["required"] == ["rows", "total"]
+    assert "MSiSCSI" in op.description
 
 
 async def test_iscsi_connect_builds_cmdlet_and_escapes() -> None:

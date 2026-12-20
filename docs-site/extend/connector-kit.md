@@ -66,7 +66,7 @@ Your package imports MEHO only through one module:
 import meho_connector_kit as kit
 ```
 
-The kit version this page describes: **1.20**.
+The kit version this page describes: **1.21**.
 
 The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
@@ -97,6 +97,7 @@ part that starts with an underscore is private by its name too.
 | Errors | `ConnectorUpstreamError` | The vendor answered with an error status. |
 | Errors | `ConnectorAuthError` | The vendor refused the credential. |
 | Errors | `AUTH_REASON_MISSING_RIGHT` | The `reason` of a `ConnectorAuthError` at sign-in when the vendor accepted the credential, but the account lacks a right. Needs kit 1.11 or higher. |
+| Errors | `ConnectorInvalidParamsError` | Refuse a call because its input does not fit, before anything changed. The caller gets `invalid_params` with your sentence. Give the input at fault as `param`. Needs kit 1.21 or higher. |
 | Errors | `ConnectorOwnMessage` | Mark an error type whose message the connector wrote itself, so MEHO shows it also for an operation that sends a secret. |
 | Errors | `CredentialsReadError` | MEHO could not read the target's secret. |
 | Errors | `VaultCredentialsReadError` | MEHO could not read the target's secret from Vault. |
@@ -110,11 +111,15 @@ part that starts with an underscore is private by its name too.
 | Secrets | `strip_credential_value` | Clean a secret value, for example remove a new line at the end. |
 | Secrets | `is_acceptable_auth_model` | Check that the target uses the shared service account login. |
 | Secrets | `target_cache_key` | A cache key for one target that keeps tenants apart. |
+| Secrets | `BaseTokenCache` | Keep one login token per target. Each caller reads the secret as themselves before they get it, again after 15 minutes. A check that runs without a person always logs in on its own. Needs kit 1.21 or higher. |
 | Approvals | `PreviewContext` | What a preview gets: the target, the caller, the inputs and the connector. |
 | Approvals | `PreviewBuilder` | The type of a preview: it shows a person what a change will do, while the change waits for approval. |
 | Approvals | `register_preview_builder` | Register a preview for one operation. |
 | Approvals | `PermissionPreflight` | The type of a check that runs while a change waits: may the caller make it? |
 | Approvals | `register_permission_preflight` | Register such a check for one operation. |
+| Approvals | `ParkCheck` | The type of a check that runs before a call waits for approval: it answers the reason it refuses the call, or `None`. Needs kit 1.21 or higher. |
+| Approvals | `register_park_check` | Register such a check for one operation. Call it at import. Needs kit 1.21 or higher. |
+| Approvals | `refresh_rejected_session` | Inside such a check: drop the target's login that the vendor rejected. When it answers `True`, read once more. Needs kit 1.21 or higher. |
 | Approvals | `declare_op_classes` | Declare the exact class of an operation whose op id does not tell it: a read whose answer holds a secret (`credential_read`), a change that makes a new credential (`credential_mint`), a change that sets a password, key, token or certificate (`credential_write`), a call that carries or sends a secret but writes none (`credential_use`), or a change whose op id ends in no write word (`write`). Call it at import. Needs kit 1.18 or higher. |
 | Approvals | `declare_per_call_approval` | Mark the operations that a person approves call by call, for example one that adds a member to a directory group. No standing grant and no run approval covers them. Call it at import. Needs kit 1.18 or higher. |
 | Approvals | `declare_root_shell` | Mark the operations that change a host by running a command or script as root, for example over SSH with `sudo`. A run approval of an automation run never covers them: a person approves each call. |
@@ -213,8 +218,8 @@ operations you register, not `execute`.
   neither.
 - **Other product names.** When people know the product by other names,
   list them in `product_aliases`, for example `("vcenter", "vsphere")`.
-  With the switch `CONNECTOR_LIST_PRODUCT_ALIASES` on, a `product` filter
-  of `meho_connector_list` also finds your connector by these names.
+  A `product` filter of `meho_connector_list` also finds your connector by
+  these names.
 - **What a target needs.** A connector can declare four optional
   attributes: `default_port`, `target_fields` (the extra settings of a
   target), `credential_ways` (the ways to log in and the fields of the
@@ -229,8 +234,10 @@ operations you register, not `execute`.
   entries with
   `kit.TargetField`, `kit.CredentialWay` and `kit.CredentialField`
   (kit 1.6 or higher).
-- **Caches.** Key a cache you keep across calls, for example a login
-  token, with `kit.target_cache_key(target)`.
+- **Caches.** Keep a login token in a `kit.BaseTokenCache` (kit 1.21 or
+  higher): `await cache.get(target, operator, read_secret=..., login=...)`.
+  Key any other cache you keep across calls with
+  `kit.target_cache_key(target)`.
 - **Clients your package builds.** Every client your package builds itself
   checks the caller's block before each request. See
   [A client your package builds](#a-client-your-package-builds).

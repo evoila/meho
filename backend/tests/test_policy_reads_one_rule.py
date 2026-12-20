@@ -24,7 +24,8 @@ from typing import Any
 import pytest
 
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import PolicyRevision, Tenant
+from meho_backplane.db.models import PolicyRevision, Tenant, TenantPolicy
+from meho_backplane.policy.document import document_of, parse_policy_file
 from tests._hard_to_undo_helpers import TENANT
 from tests._policy_doors_helpers import doors_env, seed_tenant
 from tests._shared_role_check_logins import Login, rest
@@ -39,6 +40,7 @@ _CALLERS: dict[str, tuple[str, str, bool]] = {
     "agent_login_in_the_operators_group": ("Operators", "agent_login", False),
     "agent_login_in_the_admins_group_with_the_claim": ("Admins", "agent_login", True),
     "service_login_in_the_admins_group": ("Admins", "service_login", False),
+    "service_login_in_the_admins_group_with_the_claim": ("Admins", "service_login", True),
     "service_login_in_the_readers_group_with_the_claim": ("Readers", "service_login", True),
 }
 _MAY_READ = {
@@ -46,6 +48,7 @@ _MAY_READ = {
     "platform_admin_in_the_admins_group",
     "platform_admin_in_the_readers_group",
     "service_login_in_the_admins_group",
+    "service_login_in_the_admins_group_with_the_claim",
 }
 _MAY_READ_THE_INSTALL = {
     "platform_admin_in_the_admins_group",
@@ -54,6 +57,8 @@ _MAY_READ_THE_INSTALL = {
 
 _OTHER_TENANT = uuid.UUID("00000000-0000-4000-8000-000000001899")
 _FILE_OF_THE_TENANT = "policy: v1\n# the file of the first tenant\n"
+_POLICY_OF_THE_TENANT = "the stored policy of the first tenant"
+_POLICY_OF_THE_OTHER_TENANT = "the stored policy of the second tenant"
 
 
 class _OtherTenantLogin(Login):
@@ -72,9 +77,18 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 async def _seed() -> None:
-    """A second tenant, and one imported file of the first tenant."""
+    """A second tenant, a stored policy for each tenant, and one imported file of the first."""
     async with get_sessionmaker()() as session, session.begin():
         session.add(Tenant(id=_OTHER_TENANT, slug="second", name="Second tenant"))
+        for tenant_id, description in (
+            (TENANT, _POLICY_OF_THE_TENANT),
+            (_OTHER_TENANT, _POLICY_OF_THE_OTHER_TENANT),
+        ):
+            session.add(
+                TenantPolicy(
+                    tenant_id=tenant_id, document=_document(description), set_by_sub="admin"
+                )
+            )
         session.add(
             PolicyRevision(
                 tenant_id=TENANT,
@@ -86,6 +100,12 @@ async def _seed() -> None:
                 diff={},
             )
         )
+
+
+def _document(description: str) -> dict[str, Any]:
+    parsed = parse_policy_file(f"policy: v1\ndescription: {description}\n".encode())
+    assert parsed.model is not None, parsed.mistakes
+    return document_of(parsed.model)
 
 
 def _login(caller: str) -> Login:
@@ -117,6 +137,8 @@ def test_each_policy_read_answers_as_the_overrides_report(caller: str) -> None:
         assert all(r.json() == {"detail": "insufficient_role"} for r in reads.values())
     else:
         assert [h["file"] for h in reads["history"].json()] == [_FILE_OF_THE_TENANT]
+        assert _POLICY_OF_THE_TENANT in reads["export"].text
+        assert _POLICY_OF_THE_OTHER_TENANT not in reads["export"].text
 
 
 @pytest.mark.parametrize("caller", sorted(_CALLERS))
@@ -148,4 +170,6 @@ def test_an_admin_of_another_tenant_reads_only_their_own_tenant() -> None:
     assert history.status_code == 200, history.text
     assert history.json() == []
     assert exported.status_code == 200, exported.text
+    assert _POLICY_OF_THE_OTHER_TENANT in exported.text
+    assert _POLICY_OF_THE_TENANT not in exported.text
     assert "the file of the first tenant" not in exported.text

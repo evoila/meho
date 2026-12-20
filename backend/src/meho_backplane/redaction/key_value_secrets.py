@@ -31,7 +31,9 @@ value-shape rules know only a short list of labels.
   (``dbPassword = ...``), but not right after a letter, a digit, a ``\\``
   or one of ``_ . ? & / -``: a query of a web address and a command-line
   option are left to their own rules. After an escaped line break or tab
-  of a JSON text (``\\n``, ``\\r``, ``\\t``) the key is read.
+  of a JSON text (``\\n``, ``\\r``, ``\\t``) the key is read. The value of a
+  key that is not secret-named is never read, so a secret key inside or
+  after it (``msg="... dbPassword=..."``) is still found.
 
 The first word of a line may follow spaces, a list dash, a comment mark
 (``#`` or ``;``) and ``export``. A key is a letter or ``_``, then letters,
@@ -91,14 +93,14 @@ _PLAIN: Final[str] = r"\\[^\r\n]|[^\s\"'\\;|&]"
 #: it, quoted and plain parts glued together are one word
 #: (``"first"second``). After the first part, a quote followed by a space,
 #: ``,``, ``:``, ``}``, ``]`` or the end of the line ends a JSON or Python
-#: string around the value, and an escaped line break (``\\n``, ``\\r``)
-#: ends a line of a JSON text, so they stay.
+#: string around the value, and an escaped line break or tab (``\\n``,
+#: ``\\r``, ``\\t``) ends a word of a JSON text, so they stay.
 _WORD_VALUE: Final[str] = (
     r"(?![=\s;&|)]|\\[nr])"
     r"(?P<value>(?:" + _ESCAPED_QUOTED + r"|\"(?:[^\"\\\r\n]|\\[^\r\n])*+\"?"
     r"|'[^'\r\n]*+'?|" + _PLAIN + r")"
     r"(?:" + _ESCAPED_QUOTED + r"|\"(?![\s,:}\]]|$)(?:[^\"\\\r\n]|\\[^\r\n])*+\"?"
-    r"|'(?![\s,:}\]]|$)[^'\r\n]*+'?|\\[^\r\nnr]|[^\s\"'\\;|&])*+)"
+    r"|'(?![\s,:}\]]|$)[^'\r\n]*+'?|\\[^\r\nnrt]|[^\s\"'\\;|&])*+)"
 )
 
 #: A marker of an earlier rule that stands for a ``KEY=value`` word: the
@@ -120,10 +122,14 @@ _NEXT_WORD: Final[re.Pattern[str]] = re.compile(
 #: In a sentence, the ``=`` may have spaces around it (``dbPassword =
 #: value``), but not a space only after it (``password= is missing``). An
 #: escaped line break or tab of a JSON text (``\\n``, ``\\r``, ``\\t``) comes
-#: before a key; its letter is not the first letter of the key.
-_WORD_ANYWHERE: Final[re.Pattern[str]] = re.compile(
-    r"(?:(?<![A-Za-z0-9_.?&/\\\-])|(?<=\\[nrt]))" + _KEY + r"(?:=|[ \t]++=[ \t]*+)" + _WORD_VALUE
+#: before a key; its letter is not the first letter of the key. This
+#: matches only the key and the ``=``: the value of a key that is not
+#: secret-named is never read, so ``msg="... dbPassword=..."`` or
+#: ``host=db\\tencryptionKey=...`` cannot hide a secret key inside it.
+_KEY_ANYWHERE: Final[re.Pattern[str]] = re.compile(
+    r"(?:(?<![A-Za-z0-9_.?&/\\\-])|(?<=\\[nrt]))" + _KEY + r"(?:=|[ \t]++=[ \t]*+)"
 )
+_VALUE: Final[re.Pattern[str]] = re.compile(_WORD_VALUE)
 
 
 def _is_secret_name(name: str) -> bool:
@@ -133,18 +139,41 @@ def _is_secret_name(name: str) -> bool:
     return is_secret_param_name(name)
 
 
-def _hide(match: re.Match[str]) -> str:
-    value = match["value"]
-    if value is None:
-        return match.group(0)
+def _marker(key: str, value: str | None) -> str | None:
+    """Return what stands for *value* of *key*, or ``None`` when it stays."""
+    if value is None or not _is_secret_name(key):
+        return None
     # A value in escaped quotes keeps them around the marker, so a text
     # inside a JSON string still reads the same on a second pass.
     escaped = value[:2] if value[:2] in ('\\"', "\\'") else ""
     core = value[2:-2] if escaped and len(value) >= 4 and value.endswith(escaped) else value
-    if not _is_secret_name(match["key"]) or _keeps(core):
+    if _keeps(core):
+        return None
+    return f"{escaped}{SECRET_FIELD_MARKER}{escaped}"
+
+
+def _hide(match: re.Match[str]) -> str:
+    marker = _marker(match["key"], match["value"])
+    if marker is None:
         return match.group(0)
-    kept = match.group(0)[: match.start("value") - match.start()]
-    return f"{kept}{escaped}{SECRET_FIELD_MARKER}{escaped}"
+    return match.group(0)[: match.start("value") - match.start()] + marker
+
+
+def _hide_in_sentences(text: str) -> str:
+    parts: list[str] = []
+    done = 0
+    for key in _KEY_ANYWHERE.finditer(text):
+        if key.start() < done or not _is_secret_name(key["key"]):
+            continue
+        value = _VALUE.match(text, key.end())
+        if value is None:
+            continue
+        # A kept value is passed over too, so each part is read once.
+        marker = _marker(key["key"], value["value"])
+        parts += (text[done : key.end()], value.group(0) if marker is None else marker)
+        done = value.end()
+    parts.append(text[done:])
+    return "".join(parts)
 
 
 def hide_secret_key_values(text: str, *, in_sentences: bool = False) -> str:
@@ -157,7 +186,7 @@ def hide_secret_key_values(text: str, *, in_sentences: bool = False) -> str:
         return text
     text = _SPACED_LINE.sub(_hide, text)
     if in_sentences:
-        return _WORD_ANYWHERE.sub(_hide, text)
+        return _hide_in_sentences(text)
     parts: list[str] = []
     done = 0
     for match in _WORD_LINE.finditer(text):

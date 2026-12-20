@@ -602,6 +602,7 @@ def test_an_error_reads_a_key_after_an_escaped_line_break_or_tab(key: str, escap
 
     assert _shown(shown) == []
     assert json.loads(shown.removeprefix("failed: "))["log"].startswith("dbPassword=")
+    assert f"{key}=[REDACTED:" in shown
 
 
 def test_an_error_keeps_a_key_after_a_plain_backslash() -> None:
@@ -609,3 +610,52 @@ def test_an_error_keeps_a_key_after_a_plain_backslash() -> None:
     text = "failed: C:\\napp\\password.txt not found"
 
     assert redact_error_payload({"m": text})["m"] == text
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        (
+            json.dumps({"log": f"host=db\tencryptionKey={_SECRET}"}),
+            json.dumps({"log": f"host=db\tencryptionKey={_MARK}"}),
+        ),
+        (
+            f'level=error msg="could not apply: dbPassword={_SECRET} host=db"',
+            f'level=error msg="could not apply: dbPassword={_MARK} host=db"',
+        ),
+        (f"a=1 b=x,dbPassword={_SECRET}", f"a=1 b=x,dbPassword={_MARK}"),
+        (f"dbPassword={_FIRST}\\tjwtSecret={_SECRET}", f"dbPassword={_MARK}\\tjwtSecret={_MARK}"),
+    ],
+    ids=[
+        "after-a-plain-key-and-a-tab",
+        "inside-a-quoted-plain-value",
+        "after-a-glued-plain-value",
+        "tab-ends-a-value",
+    ],
+)
+def test_an_error_reads_a_secret_key_inside_or_after_a_plain_value(
+    text: str, expected: str
+) -> None:
+    # The value of a key that is not secret-named is never read, so it
+    # cannot take a secret key with it.
+    assert hide_secret_key_values(text, in_sentences=True) == expected
+    assert _shown(redact_error_payload({"m": text})) == []
+
+
+def test_an_error_hides_a_key_after_a_double_escaped_line_break() -> None:
+    text = json.dumps({"err": json.dumps({"log": f"a=1\nencryptionKey={_SECRET}\n"})})
+
+    shown = redact_error_payload({"m": text})["m"]
+
+    assert _shown(shown) == []
+    assert "encryptionKey=[REDACTED:" in shown
+
+
+def test_an_error_with_many_plain_keys_is_read_in_time() -> None:
+    unit = f'host=db msg="x a=1\\tencryptionKey={_SECRET} '
+    small, large = unit * 1_600, unit * 16_000
+
+    assert _shown(hide_secret_key_values(large, in_sentences=True)) == []
+    assert _grows_in_line(
+        lambda text: hide_secret_key_values(text, in_sentences=True), small, large
+    )

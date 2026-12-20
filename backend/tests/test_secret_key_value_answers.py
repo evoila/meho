@@ -330,3 +330,28 @@ async def test_an_error_with_a_json_text_hides_the_key_after_an_escaped_line_bre
         assert key in answer
     assert _shown(json.dumps(logs, default=str)) == []
     await _assert_audit_rows_hold_no_secret(_FAIL_OP)
+
+
+@_DOORS
+@pytest.mark.parametrize(
+    "pair",
+    [
+        json.dumps({"log": f"host=db\tencryptionKey={_SECRET}"}),
+        f'level=error msg="could not apply: dbPassword={_SECRET} host=db"',
+    ],
+    ids=["after-a-plain-key-and-a-tab", "inside-a-quoted-plain-value"],
+)
+@pytest.mark.usefixtures("ops")
+async def test_an_error_hides_a_secret_inside_or_after_the_value_of_a_plain_key(
+    client: TestClient, door: Any, pair: str
+) -> None:
+    _ERROR_PAIR[0] = pair
+    with capture_logs() as logs:
+        answers = _call_for_each_tenant(client, door, _FAIL_OP)
+
+    for answer in answers:
+        assert '"error"' in answer, answer
+        assert _shown(answer) == [], answer
+        assert "=[REDACTED:param_name]" in answer
+    assert _shown(json.dumps(logs, default=str)) == []
+    await _assert_audit_rows_hold_no_secret(_FAIL_OP)

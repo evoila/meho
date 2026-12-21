@@ -9,6 +9,11 @@
 {{- $drain := 60 }}
 {{- if hasKey $sd "drainSeconds" }}{{ $drain = $sd.drainSeconds }}{{ end }}
 {{- $strategy := .Values.updateStrategy | default (dict "type" "Recreate") }}
+{{- $hasConsoleCaEnv := false }}
+{{- range .Values.extraEnv }}
+  {{- if eq .name "CONSOLE_CA_FILE" }}{{- $hasConsoleCaEnv = true }}{{- end }}
+{{- end }}
+{{- $mountCoreCa := and (include "meho.core.publishesCa" .) (not $hasConsoleCaEnv) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -376,6 +381,15 @@ spec:
                   name: {{ $kc.checkRunnerSecretName | quote }}
                   key: {{ .Values.checkRunner.clientSecret.secretKey | quote }}
             {{- end }}
+            {{- if $mountCoreCa }}
+            # The install CA of the TLS Secret the chart made (#8181). Added
+            # to Python's system trust bundle (never replaces it) so first-start
+            # checks trust the chart's own certificate without losing public
+            # CAs. Skipped when extraEnv already sets CONSOLE_CA_FILE (for
+            # example Form 2's meho-console-trust).
+            - name: CONSOLE_CA_FILE
+              value: /var/run/meho/core-ca/ca.crt
+            {{- end }}
             {{- with .Values.extraEnv }}
             # Operator-supplied extra env vars (full EnvVar shape — accepts
             # `value` or `valueFrom`). Most common use: pointing
@@ -452,6 +466,14 @@ spec:
               mountPath: /var/run/meho/vault-scheduler
               readOnly: true
             {{- end }}
+            {{- if $mountCoreCa }}
+            # The install CA ConfigMap `<release>-core-ca` (#8181). No subPath:
+            # a subPath mount never sees the `ca.crt` that the post-install
+            # `ca-publish` Job writes after the pod starts.
+            - name: core-ca
+              mountPath: /var/run/meho/core-ca
+              readOnly: true
+            {{- end }}
             {{- with .Values.extraVolumeMounts }}
             # Operator-supplied extra VolumeMounts. Paired with
             # `extraVolumes` below — see Issue #209 for the trust-bundle
@@ -480,6 +502,14 @@ spec:
             items:
               - key: token
                 path: token
+        {{- end }}
+        {{- if $mountCoreCa }}
+        # Filled by the post-install `ca-publish` Job; `optional` lets the pod
+        # start before the Job writes `ca.crt` (#8181).
+        - name: core-ca
+          configMap:
+            name: {{ include "meho.core.caConfigMap" . | quote }}
+            optional: true
         {{- end }}
         {{- with .Values.extraVolumes }}
         # Operator-supplied extra Volumes (full Volume shape). Most common

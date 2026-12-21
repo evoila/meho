@@ -3197,6 +3197,13 @@ spec:
                 secretKeyRef:
                   name: "golden-core-params-hash"
                   key: "params_hash_key"
+            # The install CA of the TLS Secret the chart made (#8181). Added
+            # to Python's system trust bundle (never replaces it) so first-start
+            # checks trust the chart's own certificate without losing public
+            # CAs. Skipped when extraEnv already sets CONSOLE_CA_FILE (for
+            # example Form 2's meho-console-trust).
+            - name: CONSOLE_CA_FILE
+              value: /var/run/meho/core-ca/ca.crt
           # Probes target the backplane's chassis health endpoints (Task #19,
           # `backend/src/meho_backplane/health.py`): `/healthz` for liveness
           # (returns 200 unconditionally; failure → pod restart) and `/ready`
@@ -3277,6 +3284,12 @@ spec:
             - name: vault-scheduler
               mountPath: /var/run/meho/vault-scheduler
               readOnly: true
+            # The install CA ConfigMap `<release>-core-ca` (#8181). No subPath:
+            # a subPath mount never sees the `ca.crt` that the post-install
+            # `ca-publish` Job writes after the pod starts.
+            - name: core-ca
+              mountPath: /var/run/meho/core-ca
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
@@ -3289,6 +3302,12 @@ spec:
             items:
               - key: token
                 path: token
+        # Filled by the post-install `ca-publish` Job; `optional` lets the pod
+        # start before the Job writes `ca.crt` (#8181).
+        - name: core-ca
+          configMap:
+            name: "golden-core-ca"
+            optional: true
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/statefulset.yaml
 apiVersion: apps/v1

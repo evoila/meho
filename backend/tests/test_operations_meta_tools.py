@@ -1716,7 +1716,7 @@ async def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     assert result["extras"]["error_code"] == "receipt_too_large"
     assert result["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
     assert result["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert result["audit_id"] is None
+    assert result["audit_id"] is not None
     assert result["delivery"] is None
     assert "did not run" in result["error"]
     dispatch_mock.assert_not_awaited()

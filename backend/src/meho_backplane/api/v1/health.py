@@ -751,16 +751,19 @@ async def _probe_vault_federation(
     controllable URL substrings never leak into a 200 response body
     or into a structlog payload.
     """
+    from meho_backplane.operations._pre_policy_audit import suppress_pre_policy_refusal_audit
+
     # The vault.kv.read_hidden handler reads the operator JWT from the
     # request-scoped Operator (G0.8-T3 #629), not a target row; the
     # connector is resolved by connector_id, so target is None.
-    result = await dispatch(
-        operator=operator,
-        connector_id="vault-1.x",
-        op_id=_FEDERATION_PROOF_OP_ID,
-        target=None,
-        params={"path": _FEDERATION_PROOF_PATH},
-    )
+    with suppress_pre_policy_refusal_audit():
+        result = await dispatch(
+            operator=operator,
+            connector_id="vault-1.x",
+            op_id=_FEDERATION_PROOF_OP_ID,
+            target=None,
+            params={"path": _FEDERATION_PROOF_PATH},
+        )
 
     if result.status == "ok":
         # The handler returns the key names and ``version`` (never a value);

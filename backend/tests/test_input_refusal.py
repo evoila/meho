@@ -395,8 +395,13 @@ async def test_a_new_call_refused_by_the_params_check_writes_no_row(
     )
 
     assert result.extras["error_code"] == "invalid_params"
+    assert result.audit_id is not None
     async with get_sessionmaker()() as session:
-        assert (await session.execute(select(AuditLog))).scalars().all() == []
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].event_class == "policy_decision"
+    assert rows[0].payload["error"]["error_code"] == "invalid_params"
+    assert params["port"] not in json.dumps(rows[0].payload, default=str)
 
 
 # ------------------------------------------- MCP tools that check with a model

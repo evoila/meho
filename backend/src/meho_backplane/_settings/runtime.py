@@ -507,12 +507,6 @@ class RuntimeSettings(BaseModel):
     # ``CHECKS_INVESTIGATOR_AGENT`` / ``CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS``.
     checks_investigator_agent: str = "checks-investigator"
     checks_investigation_poll_timeout_seconds: int = Field(default=600, ge=1, le=86400)
-    # #6180 (Initiative #6179): with this switch on, a confirmed Sensor change
-    # and a Dashboard change are written to the event outbox
-    # (``check.sensor.changed`` / ``check.dashboard.changed``), so event
-    # triggers can match them. Off by default: nothing is written and nothing
-    # else changes. Set via ``CHECKS_AGENT_EVENTS``.
-    checks_agent_events: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     # With this switch on, the stored result of a check run whose call failed
     # also names the HTTP status of the call, or the phase when no HTTP
     # answer came. Off by default: the result is as before. Set via
@@ -879,7 +873,6 @@ def runtime_env() -> dict[str, Any]:
         checks_investigation_poll_timeout_seconds=int(
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
-        checks_agent_events=parse_bool_env(os.environ.get("CHECKS_AGENT_EVENTS", "false")),
         checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
         runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
         runner_check_results_retention_days=int(

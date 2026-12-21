@@ -17,9 +17,9 @@ two places (#5233):
 
 The contract is intentionally minimal:
 
-* No CLI flags. ``DATABASE_URL`` names the database and ``ALEMBIC_CONFIG``
-  (honoured by :func:`meho_backplane.db.migrations.find_alembic_ini`) the
-  config; operators can't accidentally request a partial upgrade.
+* No CLI flags. ``DATABASE_URL`` names the database and
+  :func:`meho_backplane.db.migrations.find_alembic_ini` locates the shipped
+  ``alembic.ini``; operators can't accidentally request a partial upgrade.
   Forward-only is enforced by *not* exposing ``downgrade``.
 * Exit ``0`` on success, ``1`` on any failure. The hook Job's
   ``backoffLimit`` and the init container's restart retry on non-zero; a
@@ -42,7 +42,7 @@ same environment as the backplane.
 Then one run does five steps on one database connection:
 
 1. **Wait for the database.** The runner tries to connect every few
-   seconds, for at most ``MIGRATION_DB_WAIT_SECONDS`` (default 300, the
+   seconds, for at most 300 seconds (:data:`DB_WAIT_SECONDS`, the
    start-up budget of the built-in PostgreSQL). After that it fails with
    :class:`DatabaseNotReadyError`. A server that answers but refuses the
    login or does not know the database (SQLSTATE class 28 or 3D) fails at
@@ -83,8 +83,7 @@ turns off every logger that existed before it.
 The runner shares :func:`meho_backplane.db.migrations.alembic_config`
 with the readiness probe so the migration that *applies* and the
 revision-comparison probe that *verifies* never disagree on which
-``alembic.ini`` they targeted (env-var override → wheel package data
-→ cwd → source tree).
+``alembic.ini`` they targeted (wheel package data → cwd → source tree).
 """
 
 from __future__ import annotations
@@ -123,8 +122,9 @@ __all__ = ["MIGRATION_LOCK_KEY", "DatabaseNotReadyError", "main"]
 #: "MEHOSCHD", event drain "MEHOEVTB"). It must stay distinct from them.
 MIGRATION_LOCK_KEY: Final[int] = 0x4D45_484F_4D49_4752  # "MEHOMIGR"
 
-_DB_WAIT_ENV_VAR: Final = "MIGRATION_DB_WAIT_SECONDS"
-_DB_WAIT_DEFAULT_SECONDS: Final = 300.0
+#: Fixed wait limit (300 s) for the database to accept connections before a
+#: migration run gives up.
+DB_WAIT_SECONDS: Final[float] = 300.0
 _DB_RETRY_SECONDS: Final = 2.0
 #: asyncpg's own connect timeout per attempt (its default is 60 s). A
 #: Service without a ready pod can drop packets instead of refusing them.
@@ -145,22 +145,8 @@ def _say(line: str) -> None:
 
 
 def _db_wait_seconds() -> float:
-    """Return the wait limit from ``MIGRATION_DB_WAIT_SECONDS``.
-
-    Unset or empty means the default. Anything that is not a finite number
-    of 0 or more raises :class:`ValueError`, so a typo fails the run with a
-    clear message instead of waiting for the wrong time.
-    """
-    raw = os.environ.get(_DB_WAIT_ENV_VAR, "").strip()
-    if not raw:
-        return _DB_WAIT_DEFAULT_SECONDS
-    try:
-        seconds = float(raw)
-    except ValueError:
-        seconds = -1.0
-    if not math.isfinite(seconds) or seconds < 0:
-        raise ValueError(f"{_DB_WAIT_ENV_VAR} must be a number of seconds, 0 or more; got {raw!r}")
-    return seconds
+    """Return the fixed wait limit (300 s) for the database to become ready."""
+    return DB_WAIT_SECONDS
 
 
 def _database_url(cfg: Config) -> str:
@@ -207,8 +193,8 @@ async def _connect(engine: AsyncEngine, *, limit_seconds: float) -> AsyncConnect
             now = time.monotonic()
             if now >= deadline:
                 raise DatabaseNotReadyError(
-                    f"the database did not accept a connection within {limit_seconds:g} s "
-                    f"({_DB_WAIT_ENV_VAR}); last error: {type(exc).__name__}: {exc}"
+                    f"the database did not accept a connection within {limit_seconds:g} s; "
+                    f"last error: {type(exc).__name__}: {exc}"
                 ) from exc
             if now - last_report >= _DB_REPORT_EVERY_SECONDS:
                 _say(

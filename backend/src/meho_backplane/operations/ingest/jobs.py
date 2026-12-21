@@ -356,15 +356,19 @@ class IngestJobRegistry:
         job_id: UUID,
         *,
         error: BaseException,
+        result: IngestionPipelineResult | None = None,
     ) -> None:
         """Flip *job_id* to ``failed`` and record the exception summary.
 
         Records the exception class name (so operators / agents can
         branch on the diagnostic without re-parsing the prose) plus
-        ``str(error)`` capped at a sensible length. The
-        :class:`HTTPException` shape the synchronous path used to
-        surface for operator-facing errors is **lost** by this code
-        path -- the background task doesn't have a route context to
+        ``str(error)`` capped at a sensible length. When *result* is
+        supplied (for example, the register phase already committed rows
+        before grouping raised ``LlmClientUnavailable`` — #8330), it is
+        preserved alongside the failure so callers know operations were
+        stored. The :class:`HTTPException` shape the synchronous path
+        used to surface for operator-facing errors is **lost** by this
+        code path -- the background task doesn't have a route context to
         raise into. The polling response therefore renders
         ``error_class`` + ``error`` as plain strings; the structured
         ``detail`` body the synchronous shape returned no longer fits.
@@ -378,6 +382,8 @@ class IngestJobRegistry:
                 return
             job.status = "failed"
             job.ended_at = time.time()
+            if result is not None:
+                job.result = result
             job.error_class = type(error).__name__
             message = str(error)
             job.error = message if len(message) <= 1024 else message[:1024] + "...<truncated>"
@@ -597,7 +603,12 @@ async def run_ingest_job(
                 error_class=type(exc).__name__,
                 error_message=str(exc)[:512],
             )
-            await registry.fail(job_id, error=exc)
+            committed = getattr(exc, "committed_result", None)
+            await registry.fail(
+                job_id,
+                error=exc,
+                result=committed if isinstance(committed, IngestionPipelineResult) else None,
+            )
             # Re-raise system-exit / keyboard-interrupt class exceptions
             # so they aren't silently swallowed -- the rest (including the
             # watchdog ``TimeoutError``) are operator-facing failure modes

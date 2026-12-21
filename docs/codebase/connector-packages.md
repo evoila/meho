@@ -492,7 +492,8 @@ A test vendor often has no TLS and sits on a private address:
   target. The default is `https`.
 - A vendor on a private address needs that address or range in
   `config.targetSsrfAllowlist`. MEHO refuses private addresses by default
-  ([`target-ssrf-guard.md`](target-ssrf-guard.md)).
+  ([`target-ssrf-guard.md`](target-ssrf-guard.md); named file sources use
+  [`file-sources.md`](file-sources.md)).
 
 ### Tier 2: an image evoila signs
 
@@ -930,6 +931,24 @@ redirect: MEHO sends exactly one request and gives back the 3xx answer
 without its body. A per-call `follow_redirects=False` on that client runs
 the same block; a per-call `True` stays ignored. A read that uses a query to
 keep secret fields out of the answer must use it.
+
+From kit 1.22 the kit has the two readers for input from a caller or a
+vendor. `safe_yaml_load` (`connectors/_shared/yaml_text.py`) reads one YAML
+document like `yaml.safe_load`, through `load_yaml_text`: it refuses text
+over 1 MiB, any anchor or alias, lists and maps nested deeper than 64
+levels, and more than 100 000 values, all counted while the parser reads,
+before a value is built. Every error is a `YamlTextError` that names at
+most a line. `read_zip_member_bounded` (`connectors/_shared/zip_member.py`)
+reads one member of an archive in memory. It refuses an archive over 50 MiB
+or with more than 1000 entries (counted before `zipfile` reads the entry
+list), and a member that is encrypted, not a plain file, has an unsafe name,
+or is packed with anything but stored or deflate. It unpacks deflate with
+`zlib` and a hard output cap (10 MiB, and at most 100 times the packed size
+from 64 KiB up), then checks the stated size and checksum. Every error is a
+`ZipReadError` with fixed text. The Semgrep rule
+`meho-connector-unbounded-parse` (`.semgrep/rules/meho-connector-parse.yaml`)
+flags a direct YAML load, a YAML loader built in place, `zipfile.ZipFile`,
+`zipfile.Path` and `shutil.unpack_archive` under `connectors/`.
 
 For three classes, the kit also promises some of their insides:
 `HttpConnector` (`__init__`, `auth_headers`, `aclose`,

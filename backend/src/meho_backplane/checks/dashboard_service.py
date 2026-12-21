@@ -136,6 +136,10 @@ def _member_state(sensor: Sensor) -> MemberState:
         next_fire_at=sensor.next_fire_at,
         state_since=sensor.state_since,
         paused_after_refused_sign_in=sensor.status_reason == AUTH_PARK_REASON,
+        resumed_after_refused_sign_in=bool(
+            isinstance(sensor.last_evidence, dict)
+            and sensor.last_evidence.get("resumed_after_refused_sign_in")
+        ),
     )
 
 
@@ -165,6 +169,7 @@ def _member_view(
         severity=SensorSeverity(sensor.severity),
         for_seconds=sensor.for_seconds,
         status=SensorStatus(sensor.status),
+        status_reason=sensor.status_reason,
         state_since=sensor.state_since,
         last_value=sensor.last_value,
         last_evidence=sensor.last_evidence,

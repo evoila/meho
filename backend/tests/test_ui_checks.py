@@ -481,3 +481,50 @@ def test_detail_cross_tenant_is_404() -> None:
     finally:
         mock.stop()
     assert response.status_code == 404, response.text
+
+
+def test_detail_shows_no_answer_state_and_auth_pause_reason() -> None:
+    """The detail page shows the no-answer setting and why MEHO paused a member."""
+    from meho_backplane.checks.auth_park import AUTH_PARK_REASON
+    from meho_backplane.db.models import CheckDashboard, Sensor
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    sid = _seed_sensor(tenant_id=_TENANT_A, name="auth-parked-sensor")
+    dash_id = _seed_dashboard(tenant_id=_TENANT_A, name="strict-board", sensor_ids=[sid])
+
+    async def _configure() -> None:
+        async with get_sessionmaker()() as session:
+            dash = await session.get(CheckDashboard, dash_id)
+            assert dash is not None
+            dash.no_answer_state = "critical"
+            sensor = await session.get(Sensor, sid)
+            assert sensor is not None
+            sensor.status = "paused"
+            sensor.status_reason = AUTH_PARK_REASON
+            await session.commit()
+
+    asyncio.run(_configure())
+    client, mock = _client_with_role(tenant_id=_TENANT_A)
+    try:
+        response = client.get(f"/ui/checks/{dash_id}")
+        assert response.status_code == 200, response.text
+        assert "Check without an answer counts as:" in response.text
+        assert "critical" in response.text
+        assert "paused by MEHO after refused sign-ins" in response.text
+        assert AUTH_PARK_REASON not in response.text
+
+        # An unmapped internal status_reason renders a safe plain label, never the raw code.
+        async def _set_unknown_reason() -> None:
+            async with get_sessionmaker()() as session:
+                sensor = await session.get(Sensor, sid)
+                assert sensor is not None
+                sensor.status_reason = "internal_secret_code:xyz"
+                await session.commit()
+
+        asyncio.run(_set_unknown_reason())
+        response2 = client.get(f"/ui/checks/{dash_id}")
+        assert response2.status_code == 200, response2.text
+        assert "paused by MEHO" in response2.text
+        assert "internal_secret_code:xyz" not in response2.text
+    finally:
+        mock.stop()

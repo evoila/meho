@@ -510,8 +510,8 @@ fails closed. An expired or already-consumed token fails closed at unwrap.
 
 **Runner env for the outbound unwrap.** `MEHO_RUNNER_VAULT_ADDR` (required for
 the write tier — the runner needs an outbound Vault to unwrap against; unset
-fails closed), plus optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise) and
-`MEHO_RUNNER_VAULT_TIMEOUT_SECONDS` (default 10). Wrapped brokering is a Vault
+fails closed) and optional `MEHO_RUNNER_VAULT_NAMESPACE` (Enterprise); the
+unwrap timeout is fixed at 10 s. Wrapped brokering is a Vault
 feature; a Vault-free (`gsm`) deployment has no wrapped-brokering path yet.
 
 ## Store-and-forward effect audit + un-reported-mint alarm — mechanism 4 (#3193)
@@ -1035,7 +1035,7 @@ default), `GATEWAY_DEADMAN_TICK_INTERVAL_SECONDS` (default 30),
 A runner logs in in one of two modes. Which one runs is decided at start by
 `runner.login.open_signed_jwt_login`:
 
-- A login record (`runner-login.json`) in `MEHO_RUNNER_KEY_DIR`: key mode.
+- A login record (`runner-login.json`) in `/var/lib/meho/runner-key`: key mode.
 - Else `MEHO_RUNNER_ENROLLMENT_CODE` set: enroll first, then key mode.
 - Else `MEHO_RUNNER_TOKEN` set: the fixed token mode (no key, no renewal).
   It runs only when the key folder holds no login record and no code is set;
@@ -1094,7 +1094,7 @@ the same machine, and then no proxy from the environment is used
 record is damaged, or the key is missing or another one, the runner enrolls
 with `MEHO_RUNNER_ENROLLMENT_CODE`. Without a code it stops with an error that
 says how to recover: put the files back, or register a new runner under a new
-name with a new, empty `MEHO_RUNNER_SPOOL_DIR` (the old spool's results carry
+name with a new, empty spool directory (`/var/lib/meho/runner-spool`) (the old spool's results carry
 the old name, and central refuses them under the new one). It never makes a
 new key for an old record without a code. The record is written in one step, so a stop leaves no half record.
 
@@ -1153,7 +1153,7 @@ authenticator. The lines the code follows:
   - "The client uses the private key to sign the JWT, while Keycloak uses the
     certificate or public key to verify the signature. Keycloak does not need
     and does not store the client's private key." The runner keeps its
-    private key in `MEHO_RUNNER_KEY_DIR`; MEHO stores only the public key on
+    private key in `/var/lib/meho/runner-key`; MEHO stores only the public key on
     the client, as a key set in `jwks.string`.
 
 Three facts of the key login:

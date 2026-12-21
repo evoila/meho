@@ -236,7 +236,7 @@ TARGETS_UPDATE_PARAMETER_SCHEMA: dict[str, Any] = {
     },
     "required": ["target_id"],
     "additionalProperties": False,
-    "examples": [{"target_id": "<target-uuid>", "secret_ref": "<vault-path>"}],
+    "examples": [{"target_id": "<target-uuid>", "secret_ref": "tenants/acme/targets/demo"}],
 }
 
 TARGETS_UPDATE_RESPONSE_SCHEMA: dict[str, Any] = {

@@ -438,10 +438,9 @@ Tests: `tests/test_sensor_runner.py` (the real dispatcher),
 
 ### Changes as events (#6180)
 
-With `CHECKS_AGENT_EVENTS` on, `_persist_outcome` writes one
-`check.sensor.changed` event in the same transaction as `last_state` when the
-confirmed state changed. A reading held by the re-check window writes none.
-With the switch off nothing is written. Payload: `docs/codebase/events.md`,
+`_persist_outcome` writes one `check.sensor.changed` event in the same
+transaction as `last_state` when the confirmed state changed. A reading held by
+the re-check window writes none. Payload: `docs/codebase/events.md`,
 "Check events".
 
 ### Per-tick evidence history (#2756)
@@ -558,8 +557,7 @@ runner mails a warning (reason `target_credential_stale`,
 `checks/park_notify.py`) to the `notify_email` of every Dashboard that holds
 the Sensor. The mail uses the checks mail path: the recipient allowlist, the
 `last_mail_*` columns of the Dashboard and the alert-mail audit row (see
-`checks-notifications.md`). It does not depend on `CHECKS_AGENT_EVENTS`.
-With `CHECKS_AGENT_EVENTS` on, the pause also writes a `check.sensor.parked`
+`checks-notifications.md`). The pause also writes a `check.sensor.parked`
 event (same reason, `checks/events.py`) that an event trigger can match. A
 resume re-arms the Sensor: if the credential is still stale, it is paused
 again after the same number of refused logins.

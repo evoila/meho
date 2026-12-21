@@ -224,3 +224,157 @@ async def test_a_pause_inside_the_hold_time_turns_the_board_red_with_one_mail(
     assert await _both(red, plain) == ("critical", "skip")
     assert mails == [[_RED]]
     assert results == []
+
+
+async def _set_retries(sensor_id: uuid.UUID, retry_times: int) -> None:
+    async with get_sessionmaker()() as session:
+        row = await session.get(Sensor, sensor_id)
+        assert row is not None
+        row.retry_times = retry_times
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_resume_inside_hold_time_with_refused_sign_in_stays_red_and_sends_no_all_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resuming inside a ``for:`` hold sends no all-clear on another refused sign-in."""
+    mails: list[list[str]] = []
+
+    async def _send_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        mails.append(list(to))
+        return MailSendResult(sent=True)
+
+    async def _send_pause_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        return MailSendResult(sent=True)
+
+    results = [
+        _ok_result({"count": 1}),
+        _refused_sign_in(),
+        _refused_sign_in(),
+        _refused_sign_in(),
+        _refused_sign_in(),
+        _ok_result({"count": 1}),
+    ]
+
+    async def _dispatch(**_kwargs: Any) -> OperationResult:
+        return results.pop(0)
+
+    monkeypatch.setattr(notify, "send_email", _send_email)
+    monkeypatch.setattr("meho_backplane.checks.park_notify.send_email", _send_pause_email)
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _dispatch)
+
+    sensor_id = await _create_interval_sensor()
+    await _set_hold(sensor_id, 600)
+    red = await _add_dashboard(sensor_id, _RED, "critical")
+    plain = await _add_dashboard(sensor_id, _PLAIN, None)
+
+    assert (await _tick(sensor_id)).last_state == "ok"
+    assert await _both(red, plain) == ("ok", "ok")
+
+    for _ in range(3):
+        row = await _tick(sensor_id)
+    assert (row.status, row.status_reason) == ("paused", AUTH_PARK_REASON)
+    state_since_at_pause = row.state_since
+    assert await _both(red, plain) == ("critical", "skip")
+    assert mails == [[_RED]]
+
+    # Resume inside the 600s hold; next sign-in is refused again.
+    resumed = await set_sensor_status(row.tenant_id, sensor_id, SensorStatus.ACTIVE)
+    assert resumed is not None
+    assert resumed.before["last_state"] == "unknown"
+    assert resumed.after["last_state"] == "unknown"
+    # state_since stays truthful (not pushed back into the past).
+    assert (await _get_sensor(sensor_id)).state_since == state_since_at_pause
+    # Next tick hits another refused sign-in: critical board stays red, plain respects the hold.
+    row = await _tick(sensor_id)
+    assert (row.last_state, row.status) == ("unknown", "active")
+    assert await _both(red, plain) == ("critical", "ok")
+    assert mails == [[_RED]]
+
+    # Only a real good read turns the dashboard green and sends the all-clear.
+    row = await _tick(sensor_id)
+    assert row.last_state == "ok"
+    assert await _both(red, plain) == ("ok", "ok")
+    assert mails == [[_RED], [_RED]]
+    assert results == []
+
+
+@pytest.mark.asyncio
+async def test_resume_with_three_retries_and_refused_sign_in_stays_red_and_sends_no_all_clear(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Resuming an auth-parked check with 3 retries sends no all-clear when sign-in fails again."""
+    mails: list[list[str]] = []
+
+    async def _send_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        mails.append(list(to))
+        return MailSendResult(sent=True)
+
+    async def _send_pause_email(*, to: list[str], subject: str, body: str) -> MailSendResult:
+        return MailSendResult(sent=True)
+
+    results = [
+        _ok_result({"count": 1}),
+        _refused_sign_in(),
+        _refused_sign_in(),
+        _refused_sign_in(),
+        _refused_sign_in(),
+    ]
+
+    async def _dispatch(**_kwargs: Any) -> OperationResult:
+        return results.pop(0)
+
+    monkeypatch.setattr(notify, "send_email", _send_email)
+    monkeypatch.setattr("meho_backplane.checks.park_notify.send_email", _send_pause_email)
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _dispatch)
+
+    sensor_id = await _create_interval_sensor()
+    red = await _add_dashboard(sensor_id, _RED, "critical")
+
+    assert (await _tick(sensor_id)).last_state == "ok"
+    assert await _board_state(red) == "ok"
+    await _set_retries(sensor_id, 3)
+
+    # Three refused sign-ins leave last_state="ok" (3 <= retry_times=3) but park the sensor.
+    for _ in range(3):
+        row = await _tick(sensor_id)
+    assert (row.status, row.status_reason) == ("paused", AUTH_PARK_REASON)
+    assert row.last_state == "ok"
+    assert await _board_state(red) == "critical"
+    assert mails == [[_RED]]
+
+    # Resume and hit another refused sign-in: board must stay red with no all-clear mail.
+    resumed = await set_sensor_status(row.tenant_id, sensor_id, SensorStatus.ACTIVE)
+    assert resumed is not None
+    assert resumed.before["last_state"] == "ok"
+    assert resumed.after["last_state"] == "unknown"
+    assert await _board_state(red) == "critical"
+    row = await _tick(sensor_id)
+    assert (row.last_state, row.status) == ("unknown", "active")
+    assert await _board_state(red) == "critical"
+    assert mails == [[_RED]]
+    assert results == []
+
+
+@pytest.mark.asyncio
+async def test_resuming_operator_paused_sensor_keeps_last_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Manual operator pause + resume leaves a healthy sensor's ``last_state`` intact."""
+
+    async def _dispatch(**_kwargs: Any) -> OperationResult:
+        return _ok_result({"count": 1})
+
+    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _dispatch)
+    sensor_id = await _create_interval_sensor()
+    row = await _tick(sensor_id)
+    assert row.last_state == "ok"
+
+    paused = await set_sensor_status(row.tenant_id, sensor_id, SensorStatus.PAUSED)
+    assert paused is not None
+    resumed = await set_sensor_status(row.tenant_id, sensor_id, SensorStatus.ACTIVE)
+    assert resumed is not None
+    assert "last_state" not in resumed.after
+    after = await _get_sensor(sensor_id)
+    assert after.last_state == "ok"

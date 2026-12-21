@@ -142,7 +142,7 @@ def _ids(answer: dict[str, Any]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_multi_step_operation_is_first_only_with_the_switch(
+async def test_multi_step_operation_is_always_first_by_default(
     pg_engine: None,  # noqa: F811 -- fixture
     fixed_vectors: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -150,11 +150,6 @@ async def test_multi_step_operation_is_first_only_with_the_switch(
     await _seed(_OPS)
 
     _set_switch(monkeypatch, on=False)
-    off = await _search(_QUERY)
-    assert _ids(off)[0] != _COMPOSITE, off
-    assert "raw_operations" not in off
-
-    _set_switch(monkeypatch, on=True)
     on = await _search(_QUERY)
     assert _ids(on)[0] == _COMPOSITE, on
     assert all(not op_id.startswith("DELETE:") for op_id in _ids(on)), on

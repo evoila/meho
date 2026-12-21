@@ -13,10 +13,10 @@ Two callers use this module:
 * the old investigator path (:mod:`meho_backplane.checks.investigate`), which
   starts the agent itself and waits for the answer;
 * the event drain (:mod:`meho_backplane.events.drain`), through
-  :func:`record_finding_for_event`. With ``CHECKS_AGENT_EVENTS`` on, an agent
-  started by an ordinary event trigger has no step after its run. So the drain
-  calls this module when such a run ends. It checks the stored run, its
-  trigger and the Dashboard event that started it before it writes anything.
+  :func:`record_finding_for_event`. An agent started by an ordinary event
+  trigger has no step after its run, so the drain calls this module when
+  such a run ends. It checks the stored run, its trigger and the Dashboard
+  event that started it before it writes anything.
 
 Like the investigator, this module imports no operations dispatcher. It reads
 a stored run and writes memory and mail.
@@ -50,7 +50,6 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.memory.schemas import MemoryScope
 from meho_backplane.memory.service import MemoryService
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import NoTargetViewError
 
 __all__ = [
@@ -563,8 +562,6 @@ async def _same_or_newer_finding_stored(
 
 
 async def _record_finding_for_event(payload: dict[str, object]) -> bool:
-    if not get_settings().checks_agent_events:
-        return False
     ids = _payload_ids(payload)
     if ids is None:
         return False

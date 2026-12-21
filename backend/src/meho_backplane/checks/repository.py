@@ -310,7 +310,14 @@ async def record_sensor_result(
         # append no history row.
         return RecordedResult(changed=False)
     row.last_value = value
-    row.last_evidence = evidence
+    if (
+        state == "unknown"
+        and isinstance(row.last_evidence, dict)
+        and row.last_evidence.get("resumed_after_refused_sign_in")
+    ):
+        row.last_evidence = {**evidence, "resumed_after_refused_sign_in": True}
+    else:
+        row.last_evidence = evidence
     row.last_evaluated_at = evaluated_at
     if record_history:
         # Append after the monotonicity guard (no dup on a stale persist) and

@@ -97,11 +97,12 @@ import contextlib
 import contextvars
 import functools
 import hashlib
+import math
 import os
 import ssl
 import time
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from typing import Any, ClassVar, cast
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Mapping
+from typing import Any, ClassVar, Final, cast
 
 import anyio
 import httpx
@@ -148,6 +149,81 @@ from meho_backplane.targets.ssrf_guard import (
 )
 
 logger = structlog.get_logger(__name__)
+
+_DEFAULT_CONNECT_TIMEOUT_S: Final[float] = 5.0
+_DEFAULT_READ_TIMEOUT_S: Final[float] = 30.0
+_DEFAULT_WRITE_TIMEOUT_S: Final[float] = 30.0
+_DEFAULT_POOL_TIMEOUT_S: Final[float] = 5.0
+
+#: Default HTTP read timeout (seconds) used for background ``--async`` runs
+#: where no synchronous caller is blocked waiting on the HTTP response (#8168).
+#: Connect and pool timeouts stay at 5s so unreachable targets still fail fast.
+DEFAULT_ASYNC_HTTP_READ_TIMEOUT_SECONDS: Final[float] = 120.0
+
+#: Hard upper bound (seconds) for any per-operation or async HTTP read timeout.
+MAX_OP_READ_TIMEOUT_SECONDS: Final[float] = 1800.0
+
+#: Set by :class:`~meho_backplane.operations.operation_run_service.OperationRunService`
+#: while executing a background ``--async`` run so slow vendor reads can outlast
+#: the 30s synchronous default without raising the global client timeout.
+async_operation_read_timeout_var: contextvars.ContextVar[float | None] = contextvars.ContextVar(
+    "async_operation_read_timeout",
+    default=None,
+)
+
+
+def _clamp_phase(value: float | None, *, default: float, maximum: float) -> float:
+    if (
+        isinstance(value, (int, float))
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+        and value > 0
+    ):
+        return max(1.0, min(float(value), maximum))
+    return default
+
+
+def _normalize_op_timeout(raw: httpx.Timeout) -> httpx.Timeout:
+    """Enforce the shared connect/pool (<=5s) and read/write (<=1800s) bounds on class overrides."""
+    return httpx.Timeout(
+        connect=_clamp_phase(
+            raw.connect, default=_DEFAULT_CONNECT_TIMEOUT_S, maximum=_DEFAULT_CONNECT_TIMEOUT_S
+        ),
+        read=_clamp_phase(
+            raw.read, default=_DEFAULT_READ_TIMEOUT_S, maximum=MAX_OP_READ_TIMEOUT_SECONDS
+        ),
+        write=_clamp_phase(
+            raw.write, default=_DEFAULT_WRITE_TIMEOUT_S, maximum=MAX_OP_READ_TIMEOUT_SECONDS
+        ),
+        pool=_clamp_phase(
+            raw.pool, default=_DEFAULT_POOL_TIMEOUT_S, maximum=_DEFAULT_POOL_TIMEOUT_S
+        ),
+    )
+
+
+def _read_timeout(seconds: float) -> httpx.Timeout:
+    """Build an ``httpx.Timeout`` raising only the read phase to *seconds*."""
+    clamped = max(1.0, min(float(seconds), MAX_OP_READ_TIMEOUT_SECONDS))
+    return httpx.Timeout(
+        connect=_DEFAULT_CONNECT_TIMEOUT_S,
+        read=clamped,
+        write=_DEFAULT_WRITE_TIMEOUT_S,
+        pool=_DEFAULT_POOL_TIMEOUT_S,
+    )
+
+
+def _effective_request_timeout(timeout: Any) -> Any:
+    """Resolve per-request timeout: explicit override > async run read timeout > client default."""
+    if timeout is not httpx.USE_CLIENT_DEFAULT:
+        return timeout
+    async_read = async_operation_read_timeout_var.get()
+    if (
+        isinstance(async_read, (int, float))
+        and math.isfinite(async_read)
+        and async_read > _DEFAULT_READ_TIMEOUT_S
+    ):
+        return _read_timeout(async_read)
+    return httpx.USE_CLIENT_DEFAULT
 
 
 class SsrfBlockedError(httpx.ConnectError):
@@ -1658,6 +1734,29 @@ class HttpConnector(Connector):
             raise SsrfBlockedError(str(exc), refusal=exc) from exc
         return self._build_http_client(target)
 
+    #: Optional per-operation timeout overrides keyed by ``op_id`` for known
+    #: slow ingested calls (#8168). Keeps the 30s default for ordinary calls.
+    op_timeouts: ClassVar[Mapping[str, httpx.Timeout]] = {}
+
+    def op_timeout(self, op_id: str) -> httpx.Timeout | None:
+        """Return a per-operation :class:`httpx.Timeout` for *op_id*, or ``None``.
+
+        Checks ``self.op_timeouts`` first, then a declarative
+        ``profile.op_read_timeouts`` map when present on a profiled connector.
+        Returns ``None`` to keep the pooled client's 30s default (or the
+        background-run read timeout when executing under ``--async``).
+        """
+        explicit = self.op_timeouts.get(op_id)
+        if explicit is not None:
+            return _normalize_op_timeout(explicit)
+        profile = getattr(self, "profile", None)
+        profile_timeouts = getattr(profile, "op_read_timeouts", None)
+        if isinstance(profile_timeouts, Mapping):
+            seconds = profile_timeouts.get(op_id)
+            if isinstance(seconds, (int, float)) and math.isfinite(seconds) and seconds > 0:
+                return _read_timeout(float(seconds))
+        return None
+
     async def mount_op_path(self, target: Target, path: str, operator: Operator) -> str:
         """Map an ingested-descriptor *path* onto the wire path for *target*.
 
@@ -1798,6 +1897,7 @@ class HttpConnector(Connector):
         params: dict[str, Any] | None = None,
         json: dict[str, Any] | None = None,
         extra_headers: dict[str, str] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> dict[str, Any]:
         """Retryable JSON request. Only idempotent verbs (GET, HEAD, OPTIONS).
 
@@ -1845,6 +1945,7 @@ class HttpConnector(Connector):
                         json=json,
                         headers=headers,
                         extensions=self._request_extensions(target),
+                        timeout=_effective_request_timeout(timeout),
                     )
                 except httpx.TransportError as exc:
                     flight_recorder_capture.record_vendor_call_error(
@@ -1922,15 +2023,15 @@ class HttpConnector(Connector):
         :meth:`_request_json` tenacity wrapper.
 
         ``timeout`` overrides the pooled client's default timeout for this
-        one request only. It defaults to :data:`httpx.USE_CLIENT_DEFAULT`,
-        so every caller that omits it keeps the connector's 30s client
-        default byte-identically (httpx merges the sentinel to the client
-        timeout in ``build_request``). A caller passes an explicit
-        :class:`httpx.Timeout` only for a *synchronous* long-running POST
-        whose body transfer legitimately outlasts 30s -- the vCenter
-        library-item deploys, whose connection is held open for the whole
-        multi-GB disk copy (#3076). The global client default is left
-        untouched so ordinary reads/writes still fail fast on a dead target.
+        one request only. Precedence is: explicit per-request / per-operation
+        ``timeout`` -> background ``--async`` HTTP read inactivity timeout
+        (120 s when ``async_operation_read_timeout_var`` is set) -> the
+        pooled client's 30 s default (connect/pool stay at 5 s). A caller
+        passes an explicit :class:`httpx.Timeout` only for a *synchronous*
+        long-running request whose body transfer legitimately outlasts 30s
+        -- such as vCenter library-item deploys (#3076) or declared slow
+        ingested calls (#8168). The global client default is left untouched
+        so ordinary synchronous calls still fail fast on a dead target.
 
         A ``204 No Content`` — or any empty-body — response returns ``{}``
         instead of raising from the JSON parse (#3082): vCenter power
@@ -1967,7 +2068,7 @@ class HttpConnector(Connector):
                         data=data,
                         headers=headers,
                         extensions=self._request_extensions(target),
-                        timeout=timeout,
+                        timeout=_effective_request_timeout(timeout),
                     )
                 except httpx.TransportError as exc:
                     flight_recorder_capture.record_vendor_call_error(
@@ -1999,6 +2100,7 @@ class HttpConnector(Connector):
         data: dict[str, Any] | None = None,
         params: dict[str, Any] | None = None,
         extensions: dict[str, Any] | None = None,
+        timeout: Any = httpx.USE_CLIENT_DEFAULT,
     ) -> httpx.Response:
         """Send one operation request through *client* and put it into the trace.
 
@@ -2026,6 +2128,7 @@ class HttpConnector(Connector):
                     params=params,
                     headers=headers,
                     extensions=extensions,
+                    timeout=_effective_request_timeout(timeout),
                 )
             except httpx.TransportError as exc:
                 flight_recorder_capture.record_vendor_call_error(

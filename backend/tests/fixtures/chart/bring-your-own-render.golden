@@ -289,7 +289,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -1084,7 +1083,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image

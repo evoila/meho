@@ -1347,6 +1347,12 @@ def test_middleware_lets_authenticated_ui_request_through() -> None:
                 access_token="a",
                 refresh_token="r",
                 lifetime=timedelta(hours=1),
+                client_block={
+                    "azp": "meho-web",
+                    "channel": "web",
+                    "principal_kind": "user",
+                    "sid_hash": None,
+                },
             )
             return decrypted.id
 
@@ -1464,6 +1470,12 @@ def _seed_session_with_token(access_token: str) -> uuid.UUID:
                 access_token=access_token,
                 refresh_token="refresh-token-1",
                 lifetime=timedelta(hours=1),
+                client_block={
+                    "azp": "meho-web",
+                    "channel": "web",
+                    "principal_kind": "user",
+                    "sid_hash": None,
+                },
             )
             return decrypted.id
 

@@ -43,9 +43,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "agent_target_high_risk",
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",
-        "audit_secret_read_as",
         "audit_session_links",
-        "checks_agent_events",
         "checks_failed_call_details",
         "embedding_model_health_check",
         "group_listing_operations",
@@ -73,10 +71,7 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "redirect_on_change_result",
         "retrieval_ivfflat_probes",
         "runner_checks_enabled",
-        "search_clear_lead",
         "search_hit_call_hints",
-        "search_plain_sentences",
-        "search_typed_first",
         "secret_move_linux_target_card",
         "targets_probe_reason",
         "team_knowledge_recall",
@@ -85,13 +80,12 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
     }
 )
 
-#: The ten agent-facing switches that are on when nothing sets them
-#: (release 0.50). Every other agent-facing switch is off.
+#: The nine agent-facing switches that are on when nothing sets them.
+#: Every other agent-facing switch is off.
 ON_BY_DEFAULT: frozenset[str] = frozenset(
     {
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",
-        "audit_secret_read_as",
         "embedding_model_health_check",
         "k8s_apply_one_approval_hint",
         "k8s_apply_preview_dry_run",
@@ -131,7 +125,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_reveal_fetch_window_seconds",
         "approval_touch_start_limit",
         "approval_touch_window_seconds",
-        "audit_client_identity",
         "audit_wrapper_rows_retired",
         "backplane_url",
         "bedrock_default_model",
@@ -163,7 +156,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "corpus_url",
         "credential_backend",
         "database_pool_size",
-        "database_pool_timeout",
         "database_url",
         "dispatch_activity_advisory_window_minutes",
         "dispatch_concurrency_slot_ttl_seconds",
@@ -172,7 +164,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "dispatch_rate_limit_per_minute",
         "dispatch_rate_limit_per_minute_overrides",
         "docs_debug_log_query_text",
-        "enable_rbac_test_route",
         "event_drain_enabled",
         "event_drain_tick_interval_seconds",
         "events_ingest_rate_per_minute",
@@ -216,7 +207,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "jwt_tenants_claim_name",
         "kb_ingest_root",
         "kb_shared_tenant_ids",
-        "kb_similar_min_score",
         "keycloak_admin_client_id",
         "keycloak_admin_client_secret",
         "keycloak_admin_url",
@@ -286,7 +276,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "satellite_write_allowlist",
         "satellite_write_signing_key",
         "satellite_write_verify_key",
-        "scheduler_agent_secret_env_pattern",
         "scheduler_agent_vault_path_pattern",
         "scheduler_enabled",
         "scheduler_tick_interval_seconds",
@@ -296,9 +285,7 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "sensor_runner_tick_interval_seconds",
         "shutdown_drain_seconds",
         "spaces_enabled",
-        "test_amortize_typed_op_registrars",
         "test_fail_start_after_registration",
-        "test_stub_descriptor_embedding",
         "topology_history_prune_enabled",
         "topology_history_prune_interval_seconds",
         "topology_history_retention_days",
@@ -412,7 +399,7 @@ def test_version_lists_each_switch_at_its_default(
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 10
+    assert len(ON_BY_DEFAULT) == 9
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 

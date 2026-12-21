@@ -119,7 +119,6 @@ from meho_backplane.db.engine import get_raw_session, get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, Tenant
 from meho_backplane.flight_recorder import load_trace
 from meho_backplane.operations._audit import payload_session_from_client
-from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
@@ -650,10 +649,10 @@ async def _build_drawer_context(
         # ops are aggregate-only without a second hard-coded list.
         "gated_op_classes": sorted(AGGREGATE_ONLY_OP_CLASSES),
         "references": references,
-        # The login client and channel of the row (AUDIT_CLIENT_IDENTITY).
+        # The login client and channel of the row.
         "via_label": via_label(row.payload),
-        # The login the secret store accepted (AUDIT_SECRET_READ_AS).
-        "secret_read_as": row.secret_read_as if get_settings().audit_secret_read_as else None,
+        # The login the secret store accepted.
+        "secret_read_as": row.secret_read_as,
         "stored_session": await stored_session_context(db_session, row, may_read=may_read_sessions),
     }
 

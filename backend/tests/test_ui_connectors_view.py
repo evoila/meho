@@ -434,6 +434,12 @@ def _seed_session_sync(
                 access_token=access_token,
                 refresh_token="refresh-token-plaintext",
                 lifetime=lifetime,
+                client_block={
+                    "azp": "meho-web",
+                    "channel": "web",
+                    "principal_kind": "user",
+                    "sid_hash": None,
+                },
             )
             return decrypted.id
 

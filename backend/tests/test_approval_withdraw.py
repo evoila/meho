@@ -365,6 +365,12 @@ _MAIN_ANSWER: dict[str, Any] = {
     "proposed_effect": {
         "safety_level": "caution",
         "registered_level": "caution",
+        "client": {
+            "azp": None,
+            "channel": "token",
+            "principal_kind": "service",
+            "sid_hash": None,
+        },
         "caller_kind": "service_agent",
         "call_target": {"fqdn": None},
     },

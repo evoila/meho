@@ -373,6 +373,12 @@ def _ui_post(**extra: str) -> str:
                 access_token="access-token-plaintext",
                 refresh_token="refresh-token-plaintext",
                 lifetime=timedelta(hours=1),
+                client_block={
+                    "azp": "meho-web",
+                    "channel": "web",
+                    "principal_kind": "user",
+                    "sid_hash": None,
+                },
             )
             return decrypted.id
 

@@ -3,9 +3,8 @@
 
 """Sensor and Dashboard changes as events for event triggers (#6180).
 
-With ``CHECKS_AGENT_EVENTS`` on, a confirmed Sensor change and a Dashboard
-change are written to the event outbox. An event trigger can then match them
-like any other event. With the switch off, none of this runs.
+A confirmed Sensor change and a Dashboard change are written to the event
+outbox so an event trigger can match them like any other event.
 
 The matcher compares the trigger filter with the **payload** only, never with
 the event kind column. So every payload names its own event in ``event`` and

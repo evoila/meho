@@ -375,6 +375,14 @@ async def test_get_groups_known_connector_zero_enabled_returns_empty_200(
         "connector_id": "vault-1.x",
         "groups": [],
         "next_cursor": None,
+        "raw_operations": {
+            "included": True,
+            "hidden_groups": 0,
+            "note": (
+                "This connector has no typed or multi-step operations, "
+                "so raw operations (made from the vendor API description) are shown."
+            ),
+        },
     }
 
 
@@ -799,7 +807,7 @@ def test_post_call_refuses_undeliverable_receipt_before_dispatch(
     assert body["extras"]["error_code"] == "receipt_too_large"
     assert body["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
     assert body["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert body["audit_id"] is None
+    assert body["audit_id"] is not None
     assert "did not run" in body["error"]
     dispatch_mock.assert_not_awaited()
 

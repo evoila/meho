@@ -70,7 +70,7 @@ map.
    operation in this start, and the registrar's own definition must give it
    risk level `safe`. Its built-in row must still exist after the retire
    step of the same start. With the test-only registrar snapshot
-   (`test_amortize_typed_op_registrars`), a missing row is allowed. While
+   (the test hook `typed_register.AMORTIZE_REGISTRARS`), a missing row is allowed. While
    the registrars run, `operation_catalog_write`
    collects the risk level each one gives (`collect_code_safety_levels`). A
    call with no input (`{}`) must pass the same parameter check a real call

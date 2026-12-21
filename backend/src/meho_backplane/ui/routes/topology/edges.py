@@ -122,8 +122,7 @@ from meho_backplane.topology.annotate import (
 from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.templating import get_templates
 

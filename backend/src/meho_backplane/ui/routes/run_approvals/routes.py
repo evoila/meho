@@ -48,8 +48,7 @@ from meho_backplane.operations.run_approvals import (
 )
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.approvals.sign_in import console_run_auth, fresh_sign_in_url
 from meho_backplane.ui.routes.approvals.step_limit import StepRefusal, mark_refused
 from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session

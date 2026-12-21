@@ -491,18 +491,18 @@
         },
         "dispatchRateLimitPerMinute": {
           "type": "string",
-          "pattern": "^[0-9]+$",
-          "description": "How many operations one person or agent may start per minute, counted per tenant and principal in the Valkey store. Rendered into `DISPATCH_RATE_LIMIT_PER_MINUTE`. Default `\"600\"`. `\"0\"` turns the limit off. See `docs/codebase/rate-limiting.md`."
+          "pattern": "^([0-9]+)?$",
+          "description": "Override how many operations one person or agent may start per minute, counted per tenant and principal in the Valkey store. Rendered into `DISPATCH_RATE_LIMIT_PER_MINUTE` only when non-empty; empty uses the code default (`600`). `\"0\"` turns the limit off. See `docs/codebase/rate-limiting.md`."
         },
         "dispatchMaxConcurrentOps": {
           "type": "string",
-          "pattern": "^[0-9]+$",
-          "description": "How many operations one person or agent may have running at the same time. Rendered into `DISPATCH_MAX_CONCURRENT_OPS`. Default `\"16\"`. `\"0\"` turns the cap off."
+          "pattern": "^([0-9]+)?$",
+          "description": "Override how many operations one person or agent may have running at the same time. Rendered into `DISPATCH_MAX_CONCURRENT_OPS` only when non-empty; empty uses the code default (`16`). `\"0\"` turns the cap off."
         },
         "mcpSessionStartLimitPerMinute": {
           "type": "string",
-          "pattern": "^[0-9]+$",
-          "description": "How many new MCP sessions one tenant may start per minute. Rendered into `MCP_SESSION_START_LIMIT_PER_MINUTE`. Default `\"60\"`. `\"0\"` turns the cap off."
+          "pattern": "^([0-9]+)?$",
+          "description": "Override how many new MCP sessions one tenant may start per minute. Rendered into `MCP_SESSION_START_LIMIT_PER_MINUTE` only when non-empty; empty uses the code default (`60`). `\"0\"` turns the cap off."
         },
         "perActionSignInMaxAgeSeconds": {
           "type": "string",

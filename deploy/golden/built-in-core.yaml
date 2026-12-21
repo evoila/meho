@@ -39,6 +39,7 @@ spec:
       ports:
         - port: 6379
           protocol: TCP
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -88,6 +89,7 @@ spec:
       ports:
         - port: http
           protocol: TCP
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -126,6 +128,7 @@ spec:
       ports:
         - port: 5432
           protocol: TCP
+
 ---
 # Source: meho-chart/charts/coreVault/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -162,6 +165,7 @@ spec:
       ports:
         - port: http
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/core-keycloak-networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -190,6 +194,7 @@ spec:
       ports:
         - port: http
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -284,6 +289,7 @@ spec:
       ports:
         - port: 53
           protocol: UDP
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: v1
@@ -312,6 +318,7 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
+
 ---
 # Source: meho-chart/charts/broadcast/templates/secret.yaml
 apiVersion: v1
@@ -328,6 +335,7 @@ metadata:
 type: Opaque
 data:
   requirepass: "<random>"
+
 ---
 # Source: meho-chart/templates/metrics-auth-secret.yaml
 apiVersion: v1
@@ -343,6 +351,7 @@ metadata:
 type: Opaque
 data:
   token: "<random>"
+
 ---
 # Source: meho-chart/charts/broadcast/templates/configmap.yaml
 apiVersion: v1
@@ -389,6 +398,7 @@ data:
     save ""
     appendonly no
     maxmemory-policy allkeys-lru
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/configmap-realm.yaml
 # The MEHO realm, imported by Keycloak at its first start (`--import-realm`).
@@ -2014,6 +2024,8 @@ data:
       "identityProviders": [],
       "identityProviderMappers": []
     }
+
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/configmap.yaml
 apiVersion: v1
@@ -2113,6 +2125,7 @@ data:
       sleep "$interval" &
       wait $!
     done
+
 ---
 # Source: meho-chart/charts/coreVault/templates/configmap.yaml
 apiVersion: v1
@@ -2150,6 +2163,7 @@ data:
         file_path = "stdout"
       }
     }
+
 ---
 # Source: meho-chart/templates/configmap.yaml
 apiVersion: v1
@@ -2339,11 +2353,9 @@ data:
   # an approval row records as a one-time code step.
   PER_ACTION_SIGN_IN_MAX_AGE_SECONDS: "300"
   # Per-person request limits on the operation path, and the per-tenant
-  # cap on new MCP sessions. On by default; "0" turns a limit off. See
+  # cap on new MCP sessions. Defaults live in code (600, 16, 60); rendered
+  # here only when set explicitly. "0" turns a limit off. See
   # `docs/codebase/rate-limiting.md`.
-  DISPATCH_RATE_LIMIT_PER_MINUTE: "600"
-  DISPATCH_MAX_CONCURRENT_OPS: "16"
-  MCP_SESSION_START_LIMIT_PER_MINUTE: "60"
   APPROVAL_ONE_TIME_CODE_ACR_VALUES: ""
   # Limits on approval steps for each person, counted on every install.
   # "0" turns a limit off.
@@ -2432,6 +2444,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/templates/core-ca-configmap.yaml
 apiVersion: v1
@@ -2445,6 +2458,7 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-ca
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: v1
@@ -2684,6 +2698,7 @@ subjects:
   - kind: ServiceAccount
     name: golden-core-bootstrap
     namespace: meho
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -2728,6 +2743,7 @@ spec:
   selector:
     app.kubernetes.io/name: broadcast
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/service.yaml
 apiVersion: v1
@@ -2751,6 +2767,7 @@ spec:
   selector:
     app.kubernetes.io/name: keycloak
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/service.yaml
 apiVersion: v1
@@ -2776,6 +2793,7 @@ spec:
   selector:
     app.kubernetes.io/name: postgres
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/coreVault/templates/service.yaml
 # Both Services also reach a pod that is not ready (locked or not started
@@ -2831,6 +2849,7 @@ spec:
   selector:
     app.kubernetes.io/name: openbao
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/templates/service.yaml
 apiVersion: v1
@@ -2853,6 +2872,7 @@ spec:
   selector:
     app.kubernetes.io/name: meho
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/broadcast/templates/deployment.yaml
 apiVersion: apps/v1
@@ -2980,6 +3000,7 @@ spec:
             name: golden-broadcast-config
         - name: data
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/deployment.yaml
 apiVersion: apps/v1
@@ -3019,7 +3040,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 9e144b0bfca7146148c5c5448b317c775dbe206fe727af15ee43e212242494af
+        checksum/config: e317bfad350dd7ad3c73a6319fc447e10c7121dff4425677dc03d90ed7ba1472
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -3289,6 +3310,7 @@ spec:
             items:
               - key: token
                 path: token
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -3503,6 +3525,7 @@ spec:
         - name: realm
           configMap:
             name: golden-keycloak-realm
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -3736,6 +3759,7 @@ spec:
         resources:
           requests:
             storage: "10Gi"
+
 ---
 # Source: meho-chart/charts/coreVault/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -3924,6 +3948,7 @@ spec:
         resources:
           requests:
             storage: "10Gi"
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: batch/v1
@@ -4013,6 +4038,7 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+
 ---
 # Source: meho-chart/templates/ingress.yaml
 apiVersion: networking.k8s.io/v1
@@ -4267,11 +4293,9 @@ data:
   # an approval row records as a one-time code step.
   PER_ACTION_SIGN_IN_MAX_AGE_SECONDS: "300"
   # Per-person request limits on the operation path, and the per-tenant
-  # cap on new MCP sessions. On by default; "0" turns a limit off. See
+  # cap on new MCP sessions. Defaults live in code (600, 16, 60); rendered
+  # here only when set explicitly. "0" turns a limit off. See
   # `docs/codebase/rate-limiting.md`.
-  DISPATCH_RATE_LIMIT_PER_MINUTE: "600"
-  DISPATCH_MAX_CONCURRENT_OPS: "16"
-  MCP_SESSION_START_LIMIT_PER_MINUTE: "60"
   APPROVAL_ONE_TIME_CODE_ACR_VALUES: ""
   # Limits on approval steps for each person, counted on every install.
   # "0" turns a limit off.
@@ -4360,6 +4384,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/templates/core-secrets-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -4429,6 +4454,7 @@ subjects:
   - kind: ServiceAccount
     name: golden-core-bootstrap
     namespace: meho
+
 ---
 # Source: meho-chart/templates/tests/test-pgvector.yaml
 apiVersion: v1
@@ -4533,6 +4559,7 @@ spec:
         capabilities:
           drop:
             - ALL
+
 ---
 # Source: meho-chart/templates/core-bootstrap-job.yaml
 apiVersion: batch/v1
@@ -4656,6 +4683,7 @@ spec:
         - name: realm
           configMap:
             name: golden-keycloak-realm
+
 ---
 # Source: meho-chart/templates/core-ca-publish-job.yaml
 apiVersion: batch/v1
@@ -4752,6 +4780,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/core-keycloak-role-check.yaml
 apiVersion: batch/v1
@@ -4833,6 +4862,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/core-secrets-job.yaml
 apiVersion: batch/v1
@@ -4915,3 +4945,4 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+

@@ -300,3 +300,200 @@ async def test_read_envelope_returned_over_limit(
     assert envelope["status"] == "rate_limited"
     assert envelope["error_code"] == "rate_limited"
     assert envelope["retry_after_seconds"] == 10
+
+
+def _set_min_settings_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://kc.example.test/realms/demo")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.example.test")
+
+
+def test_request_limits_default_in_code_when_env_unset_or_blank(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#7366: unset or blank env uses code defaults (600, 16, 60); explicit 0 turns off."""
+    from meho_backplane._settings.limits import (
+        DEFAULT_DISPATCH_MAX_CONCURRENT_OPS,
+        DEFAULT_DISPATCH_RATE_LIMIT_PER_MINUTE,
+        DEFAULT_MCP_SESSION_START_LIMIT_PER_MINUTE,
+        LimitSettings,
+    )
+    from meho_backplane.settings import get_settings
+
+    _set_min_settings_env(monkeypatch)
+    for var in (
+        "DISPATCH_RATE_LIMIT_PER_MINUTE",
+        "DISPATCH_MAX_CONCURRENT_OPS",
+        "MCP_SESSION_START_LIMIT_PER_MINUTE",
+    ):
+        monkeypatch.delenv(var, raising=False)
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        field_defaults = LimitSettings()
+        assert settings.dispatch_rate_limit_per_minute == DEFAULT_DISPATCH_RATE_LIMIT_PER_MINUTE
+        assert settings.dispatch_max_concurrent_ops == DEFAULT_DISPATCH_MAX_CONCURRENT_OPS
+        assert (
+            settings.mcp_session_start_limit_per_minute
+            == DEFAULT_MCP_SESSION_START_LIMIT_PER_MINUTE
+        )
+        assert (
+            settings.dispatch_rate_limit_per_minute == field_defaults.dispatch_rate_limit_per_minute
+        )
+        assert settings.dispatch_max_concurrent_ops == field_defaults.dispatch_max_concurrent_ops
+        assert (
+            settings.mcp_session_start_limit_per_minute
+            == field_defaults.mcp_session_start_limit_per_minute
+        )
+
+        # Empty or whitespace-only env values fall back to the code default.
+        monkeypatch.setenv("DISPATCH_RATE_LIMIT_PER_MINUTE", "")
+        monkeypatch.setenv("DISPATCH_MAX_CONCURRENT_OPS", "   ")
+        monkeypatch.setenv("MCP_SESSION_START_LIMIT_PER_MINUTE", "")
+        get_settings.cache_clear()
+        blank = get_settings()
+        assert blank.dispatch_rate_limit_per_minute == 600
+        assert blank.dispatch_max_concurrent_ops == 16
+        assert blank.mcp_session_start_limit_per_minute == 60
+
+        monkeypatch.setenv("DISPATCH_RATE_LIMIT_PER_MINUTE", "0")
+        monkeypatch.setenv("DISPATCH_MAX_CONCURRENT_OPS", "0")
+        monkeypatch.setenv("MCP_SESSION_START_LIMIT_PER_MINUTE", "0")
+        get_settings.cache_clear()
+        off = get_settings()
+        assert off.dispatch_rate_limit_per_minute == 0
+        assert off.dispatch_max_concurrent_ops == 0
+        assert off.mcp_session_start_limit_per_minute == 0
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.parametrize(
+    "var",
+    [
+        "DISPATCH_RATE_LIMIT_PER_MINUTE",
+        "DISPATCH_MAX_CONCURRENT_OPS",
+        "MCP_SESSION_START_LIMIT_PER_MINUTE",
+    ],
+)
+def test_request_limits_reject_negative_or_non_numeric_env(
+    monkeypatch: pytest.MonkeyPatch, var: str
+) -> None:
+    """Negative and non-numeric env values fail at startup."""
+    from pydantic import ValidationError
+
+    from meho_backplane.settings import get_settings
+
+    _set_min_settings_env(monkeypatch)
+    monkeypatch.setenv(var, "-1")
+    get_settings.cache_clear()
+    try:
+        with pytest.raises(ValidationError):
+            get_settings()
+
+        monkeypatch.setenv(var, "many")
+        get_settings.cache_clear()
+        with pytest.raises(ValueError):
+            get_settings()
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_read_envelope_enforces_default_rate_limit_boundary_with_no_env_set(
+    fake_valkey: _FakeValkey, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#7366: 600th call passes; 601st call in a minute gets rate_limited."""
+    from meho_backplane.operations.dispatch_limits import (
+        DISPATCH_RATE_LIMIT_WINDOW_SECONDS,
+        _rate_window_key,
+    )
+    from meho_backplane.settings import get_settings
+
+    _set_min_settings_env(monkeypatch)
+    monkeypatch.delenv("DISPATCH_RATE_LIMIT_PER_MINUTE", raising=False)
+    monkeypatch.delenv("DISPATCH_RATE_LIMIT_PER_MINUTE_OVERRIDES", raising=False)
+    get_settings.cache_clear()
+    try:
+        op = _operator()
+        bucket = int(_FIXED_NOW) // DISPATCH_RATE_LIMIT_WINDOW_SECONDS
+        fake_valkey.store[_rate_window_key(op.tenant_id, op.sub, bucket)] = 599
+        # 600th call is at the cap and allowed.
+        assert await rate_limited_read_envelope(op) is None
+        # 601st call crosses the cap and is rejected.
+        envelope = await rate_limited_read_envelope(op)
+        assert envelope is not None
+        assert envelope["status"] == "rate_limited"
+        assert envelope["error_code"] == "rate_limited"
+        assert envelope["limit"] == 600
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_default_concurrency_cap_enforces_16_and_releases_slot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#7366: default cap allows 16 slots, refuses 17th, and release frees a slot."""
+    from meho_backplane.settings import get_settings
+
+    _set_min_settings_env(monkeypatch)
+    monkeypatch.delenv("DISPATCH_MAX_CONCURRENT_OPS", raising=False)
+    monkeypatch.delenv("DISPATCH_MAX_CONCURRENT_OPS_OVERRIDES", raising=False)
+    get_settings.cache_clear()
+    try:
+        settings = get_settings()
+        cap = resolve_dispatch_concurrency_cap(settings, _TENANT)
+        assert cap == 16
+        principal = "user-default-cap"
+        slot_key: str | None = None
+        for _ in range(16):
+            retry_after, slot_key = await acquire_dispatch_slot(_TENANT, principal, cap, 3600)
+            assert retry_after is None
+            assert slot_key is not None
+        retry_after, rejected_key = await acquire_dispatch_slot(_TENANT, principal, cap, 3600)
+        assert retry_after is not None and retry_after > 0
+        assert rejected_key is None
+        # Releasing one slot frees capacity for the next dispatch.
+        await release_dispatch_slot(slot_key)
+        retry_after, reopened_key = await acquire_dispatch_slot(_TENANT, principal, cap, 3600)
+        assert retry_after is None
+        assert reopened_key == slot_key
+        retry_after, rejected_again = await acquire_dispatch_slot(_TENANT, principal, cap, 3600)
+        assert retry_after is not None and retry_after > 0
+        assert rejected_again is None
+    finally:
+        get_settings.cache_clear()
+
+
+@pytest.mark.asyncio
+async def test_default_limits_fail_closed_when_valkey_is_unreachable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#7366: with defaults on and Valkey unreachable, dispatch rate and concurrency fail closed."""
+    from meho_backplane.settings import get_settings
+
+    class _DownValkey:
+        def pipeline(self, transaction: bool = True) -> Any:
+            raise ConnectionError("valkey unreachable")
+
+        async def decr(self, name: str) -> int:
+            raise ConnectionError("valkey unreachable")
+
+    _set_min_settings_env(monkeypatch)
+    monkeypatch.delenv("DISPATCH_RATE_LIMIT_PER_MINUTE", raising=False)
+    monkeypatch.delenv("DISPATCH_MAX_CONCURRENT_OPS", raising=False)
+    monkeypatch.setattr(
+        "meho_backplane.operations.dispatch_limits.get_broadcast_client",
+        lambda: _DownValkey(),
+    )
+    get_settings.cache_clear()
+    try:
+        op = _operator()
+        with pytest.raises(ConnectionError, match="valkey unreachable"):
+            await rate_limited_read_envelope(op)
+        cap = resolve_dispatch_concurrency_cap(get_settings(), op.tenant_id)
+        with pytest.raises(ConnectionError, match="valkey unreachable"):
+            await acquire_dispatch_slot(op.tenant_id, op.sub, cap, 3600)
+    finally:
+        get_settings.cache_clear()

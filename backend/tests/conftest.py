@@ -405,6 +405,31 @@ def approval_step_counter(monkeypatch: pytest.MonkeyPatch) -> Any:
     return fake
 
 
+@pytest.fixture(autouse=True)
+def dispatch_and_mcp_limit_counter(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch
+) -> Any:
+    """Count dispatch and MCP session limits in memory for unit tests.
+
+    The three request limits are on by default in code (600, 16, 60) and count
+    on the shared Valkey. Unit tests have no local Valkey running; tests under
+    ``tests/integration/`` are left unpatched so real-Valkey integration tests
+    talk to their configured Valkey. A unit test that checks Valkey-down or
+    custom limits replaces ``get_broadcast_client`` on
+    ``operations.dispatch_limits`` or ``mcp.session_limit`` itself.
+    """
+    if "integration" in request.path.parts:
+        return None
+    from tests._runner_enroll_fakes import FakeValkey
+
+    fake = FakeValkey()
+    monkeypatch.setattr(
+        "meho_backplane.operations.dispatch_limits.get_broadcast_client", lambda: fake
+    )
+    monkeypatch.setattr("meho_backplane.mcp.session_limit.get_broadcast_client", lambda: fake)
+    return fake
+
+
 @pytest.fixture(scope="session")
 def _shared_model_cache_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
     """A single fastembed cache dir reused by every test in the worker.

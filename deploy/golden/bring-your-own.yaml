@@ -39,7 +39,6 @@ spec:
       ports:
         - port: 6379
           protocol: TCP
-
 ---
 # Source: meho-chart/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -125,7 +124,6 @@ spec:
       ports:
         - port: 53
           protocol: UDP
-
 ---
 # Source: meho-chart/templates/serviceaccount.yaml
 apiVersion: v1
@@ -139,7 +137,6 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
-
 ---
 # Source: meho-chart/charts/broadcast/templates/secret.yaml
 apiVersion: v1
@@ -156,7 +153,6 @@ metadata:
 type: Opaque
 data:
   requirepass: "<random>"
-
 ---
 # Source: meho-chart/templates/metrics-auth-secret.yaml
 apiVersion: v1
@@ -172,7 +168,6 @@ metadata:
 type: Opaque
 data:
   token: "<random>"
-
 ---
 # Source: meho-chart/charts/broadcast/templates/configmap.yaml
 apiVersion: v1
@@ -219,7 +214,6 @@ data:
     save ""
     appendonly no
     maxmemory-policy allkeys-lru
-
 ---
 # Source: meho-chart/templates/configmap.yaml
 apiVersion: v1
@@ -493,7 +487,6 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
-
 ---
 # Source: meho-chart/charts/broadcast/templates/service.yaml
 apiVersion: v1
@@ -517,7 +510,6 @@ spec:
   selector:
     app.kubernetes.io/name: broadcast
     app.kubernetes.io/instance: golden
-
 ---
 # Source: meho-chart/templates/service.yaml
 apiVersion: v1
@@ -540,7 +532,6 @@ spec:
   selector:
     app.kubernetes.io/name: meho
     app.kubernetes.io/instance: golden
-
 ---
 # Source: meho-chart/charts/broadcast/templates/deployment.yaml
 apiVersion: apps/v1
@@ -668,7 +659,6 @@ spec:
             name: golden-broadcast-config
         - name: data
           emptyDir: {}
-
 ---
 # Source: meho-chart/templates/deployment.yaml
 apiVersion: apps/v1
@@ -881,7 +871,6 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
-
 ---
 # Source: meho-chart/templates/ingress.yaml
 apiVersion: networking.k8s.io/v1
@@ -1186,7 +1175,6 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
-
 ---
 # Source: meho-chart/templates/tests/test-pgvector.yaml
 apiVersion: v1
@@ -1291,7 +1279,6 @@ spec:
         capabilities:
           drop:
             - ALL
-
 ---
 # Source: meho-chart/templates/migration-job.yaml
 apiVersion: batch/v1
@@ -1449,4 +1436,3 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
-

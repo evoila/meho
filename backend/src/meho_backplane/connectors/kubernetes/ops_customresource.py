@@ -67,6 +67,7 @@ from typing import TYPE_CHECKING, Any
 from meho_backplane.broadcast.events import scrub_secret_named_values
 from meho_backplane.connectors.kubernetes.ops import KubernetesOp
 from meho_backplane.connectors.kubernetes.ops_customresource_fields import (
+    ALLOWED_FIELD_ROOTS,
     FIELD_PATH_PATTERN,
     MAX_FIELD_PATHS,
     omitted_top_level_keys,
@@ -247,13 +248,13 @@ def _hide_secret_fields(block: Any, *, masked: tuple[str, ...] = ()) -> Any:
 
 
 def _with_hidden_blocks(obj: dict[str, Any], *, is_chart: bool) -> dict[str, Any]:
-    """A copy of *obj* with :func:`_hide_secret_fields` run on ``spec`` and ``status``."""
+    """A copy of *obj* with :func:`_hide_secret_fields` run on every readable top-level block."""
     masked = {"spec": HELM_CHART_VALUE_FIELDS} if is_chart else {}
     return {
         **obj,
         **{
             block: _hide_secret_fields(obj[block], masked=masked.get(block, ()))
-            for block in ("spec", "status")
+            for block in ALLOWED_FIELD_ROOTS
             if block in obj
         },
     }
@@ -465,12 +466,16 @@ _FIELDS_PARAM: dict[str, Any] = {
     "maxItems": MAX_FIELD_PATHS,
     "items": {"type": "string", "pattern": FIELD_PATH_PATTERN},
     "description": (
-        "Optional paths to read in full, never cut, from ``spec`` or "
-        "``status`` (e.g. ``spec.schedule``, ``status.conditions``, "
-        "``status.nodeInfo``). A number picks a list item "
-        "(``spec.addresses.0``). Use it when ``spec_truncated`` or "
-        "``status_truncated`` is true. Values come back in ``fields``; "
-        "paths not in the object are in ``fields_missing``."
+        "Optional paths to read in full, never cut, from ``spec``, "
+        "``status``, or supported top-level body fields (``endpoints``, "
+        "``ports``, ``subsets``, ``addressType``, ``rules``, ``subjects``, "
+        "``roleRef``, ``webhooks`` -- e.g. ``spec.schedule``, "
+        "``status.conditions``, ``endpoints``, ``ports``, ``subsets``). "
+        "A number picks a list item (``endpoints.0.addresses``). Use it when "
+        "``spec_truncated`` or ``status_truncated`` is true or for resources "
+        "like EndpointSlice and Endpoints whose data sits at top level. "
+        "Values come back in ``fields``; paths not in the object are in "
+        "``fields_missing``."
     ),
 }
 

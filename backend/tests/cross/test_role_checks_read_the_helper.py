@@ -400,7 +400,7 @@ def _helper_reads(source: str) -> list[int]:
 MOVED_READS: Final[dict[str, int]] = {
     "api/v1/approvals.py": 1,
     "api/v1/connectors_ingest.py": 1,
-    "api/v1/health.py": 4,
+    "api/v1/health.py": 5,
     "api/v1/instance_settings.py": 1,
     "api/v1/policy.py": 1,
     "api/v1/principal_blocks.py": 1,

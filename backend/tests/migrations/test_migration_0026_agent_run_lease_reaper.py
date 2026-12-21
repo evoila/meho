@@ -137,8 +137,8 @@ def _seed_tenant(sync_url: str) -> str:
                 return str(existing[0])
             conn.execute(
                 text(
-                    "INSERT INTO tenant (id, slug, name) "
-                    "VALUES (:id, 'rdc-internal', 'Tenant rdc-internal')"
+                    "INSERT INTO tenant (id, slug, name, created_at) "
+                    "VALUES (:id, 'rdc-internal', 'Tenant rdc-internal', CURRENT_TIMESTAMP)"
                 ),
                 {"id": tenant_id.hex},
             )

@@ -36,19 +36,19 @@ __all__ = [
     "get_runner_settings",
 ]
 
-#: Default cadence between tick sweeps. Overridable per deploy.
+#: Fixed cadence between tick sweeps (60 s).
 DEFAULT_TICK_INTERVAL_SECONDS = 60.0
 
-#: Default on-disk retry-spool directory. Deliberately under
+#: Fixed on-disk retry-spool directory. Deliberately under
 #: ``/var/lib`` (mutable runtime state) rather than the baked-content
 #: ``/opt/meho`` convention the chassis uses for read-only assets.
 DEFAULT_SPOOL_DIR = "/var/lib/meho/runner-spool"
 
-#: Default folder for the runner's own key pair and login record. It must be
+#: Fixed folder for the runner's own key pair and login record. It must be
 #: on a kept volume, so the key survives a restart.
 DEFAULT_KEY_DIR = "/var/lib/meho/runner-key"
 
-#: Default cap on spooled batch files. Bounds disk growth on a runner
+#: Fixed cap on spooled batch files. Bounds disk growth on a runner
 #: whose uplink to central stays partitioned for a long time.
 DEFAULT_SPOOL_MAX_FILES = 1000
 
@@ -108,26 +108,6 @@ def _optional_env(name: str) -> str | None:
     return raw.strip()
 
 
-def _env_float(name: str, default: float) -> float:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        return float(raw)
-    except ValueError as exc:
-        raise RunnerConfigError(f"env var {name} must be a number: {raw!r}") from exc
-
-
-def _env_int(name: str, default: int) -> int:
-    raw = os.environ.get(name)
-    if raw is None or not raw.strip():
-        return default
-    try:
-        return int(raw)
-    except ValueError as exc:
-        raise RunnerConfigError(f"env var {name} must be an integer: {raw!r}") from exc
-
-
 @lru_cache(maxsize=1)
 def get_runner_settings() -> RunnerSettings:
     """Return the process-wide :class:`RunnerSettings`, read from env.
@@ -137,9 +117,8 @@ def get_runner_settings() -> RunnerSettings:
     ``get_runner_settings.cache_clear()`` to force a re-read.
 
     Raises:
-        RunnerConfigError: a required variable is missing/empty, a
-            numeric variable is malformed, or the assembled config fails
-            model validation.
+        RunnerConfigError: a required variable is missing/empty, or the
+            assembled config fails model validation.
     """
     try:
         return RunnerSettings(
@@ -147,13 +126,11 @@ def get_runner_settings() -> RunnerSettings:
             runner_id=_require_env("MEHO_RUNNER_ID"),
             runner_token=_optional_env("MEHO_RUNNER_TOKEN"),
             enrollment_code=_optional_env("MEHO_RUNNER_ENROLLMENT_CODE"),
-            key_dir=os.environ.get("MEHO_RUNNER_KEY_DIR") or DEFAULT_KEY_DIR,
+            key_dir=DEFAULT_KEY_DIR,
             token_endpoint_override=_optional_env("MEHO_RUNNER_TOKEN_URL"),
-            tick_interval_seconds=_env_float(
-                "MEHO_RUNNER_TICK_INTERVAL_SECONDS", DEFAULT_TICK_INTERVAL_SECONDS
-            ),
-            spool_dir=os.environ.get("MEHO_RUNNER_SPOOL_DIR", DEFAULT_SPOOL_DIR),
-            spool_max_files=_env_int("MEHO_RUNNER_SPOOL_MAX_FILES", DEFAULT_SPOOL_MAX_FILES),
+            tick_interval_seconds=DEFAULT_TICK_INTERVAL_SECONDS,
+            spool_dir=DEFAULT_SPOOL_DIR,
+            spool_max_files=DEFAULT_SPOOL_MAX_FILES,
         )
     except ValidationError as exc:
         raise RunnerConfigError(f"invalid runner configuration: {refusal_text(exc)}") from exc

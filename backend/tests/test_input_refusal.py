@@ -395,8 +395,13 @@ async def test_a_new_call_refused_by_the_params_check_writes_no_row(
     )
 
     assert result.extras["error_code"] == "invalid_params"
+    assert result.audit_id is not None
     async with get_sessionmaker()() as session:
-        assert (await session.execute(select(AuditLog))).scalars().all() == []
+        rows = (await session.execute(select(AuditLog))).scalars().all()
+    assert len(rows) == 1
+    assert rows[0].event_class == "policy_decision"
+    assert rows[0].payload["error"]["error_code"] == "invalid_params"
+    assert params["port"] not in json.dumps(rows[0].payload, default=str)
 
 
 # ------------------------------------------- MCP tools that check with a model
@@ -478,11 +483,12 @@ async def test_a_doc_collection_refusal_lists_errors_without_the_input(module: s
 def test_the_runner_settings_refusal_names_the_field_not_the_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from meho_backplane.runner import settings as runner_settings
     from meho_backplane.runner.settings import RunnerConfigError, get_runner_settings
 
     monkeypatch.setenv("MEHO_RUNNER_CENTRAL_URL", "https://central.invalid")
     monkeypatch.setenv("MEHO_RUNNER_ID", "r1")
-    monkeypatch.setenv("MEHO_RUNNER_TICK_INTERVAL_SECONDS", "-731.0091")
+    monkeypatch.setattr(runner_settings, "DEFAULT_TICK_INTERVAL_SECONDS", -731.0091)
     get_runner_settings.cache_clear()
     try:
         with pytest.raises(RunnerConfigError) as caught:

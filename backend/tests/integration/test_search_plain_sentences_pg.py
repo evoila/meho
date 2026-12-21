@@ -172,7 +172,7 @@ async def _search(query: str, group: str | None = None) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_long_sentence_is_matched_only_with_the_switch(
+async def test_long_sentence_is_always_matched(
     pg_engine: None,  # noqa: F811 -- fixture
     fixed_vectors: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -181,17 +181,11 @@ async def test_long_sentence_is_matched_only_with_the_switch(
     assert len(_SENTENCE.split()) >= 8
 
     _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=False)
-    off = await _search(_SENTENCE)
-    assert off["outcome"] == "ambiguous", off
-    assert off["hits"][0]["op_id"] == "acme.object.collect"
-    assert all(hit["bm25_score"] is None for hit in off["hits"])
-
-    _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=True)
     on = await _search(_SENTENCE)
     assert on["outcome"] == "matched", on
     assert on["advisory"] is None
-    # Same hits, same order, same scores: only the outcome changes.
-    assert on["hits"] == off["hits"]
+    assert on["hits"][0]["op_id"] == "acme.object.collect"
+    assert all(hit["bm25_score"] is None for hit in on["hits"])
 
 
 @pytest.mark.parametrize("operations_switch", [False, True])
@@ -303,10 +297,6 @@ async def test_one_operation_group(
 ) -> None:
     await _seed()
     _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=False)
-    off = await _search("zebra quartz", group="object-collect")
-    assert off["outcome"] == "ambiguous", off
-
-    _set_switch(monkeypatch, "SEARCH_PLAIN_SENTENCES", on=True)
     on = await _search("zebra quartz", group="object-collect")
     two = await _search("zebra quartz", group="tags")
     assert on["outcome"] == "matched", on

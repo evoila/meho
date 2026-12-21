@@ -46,6 +46,7 @@
   {% if not job_lost and job.status == "running" %}
   hx-get="/ui/connectors/registry/ingest/jobs/{{ job_id }}"
   hx-trigger="every {{ poll_interval_seconds }}s"
+  hx-target="this"
   hx-swap="outerHTML"
   {% endif %}
 >
@@ -129,7 +130,8 @@
       </div>
     </div>
   {% else %}
-    {# failed: the pipeline raised; error_class + error only. #}
+    {# failed: the pipeline raised; error_class + error, plus any already-stored
+       register counts when grouping failed after register committed (#8330). #}
     <div role="alert" class="alert alert-error items-start" data-job-failed>
       {{ icon("ban", class="size-5 shrink-0") }}
       <div>
@@ -138,6 +140,19 @@
           <span class="font-mono">{{ job.error_class }}</span>:
           {{ job.error }}
         </p>
+        {% if job.ingestion %}
+          <p class="mt-2 text-xs" data-job-failed-stored-note>
+            Operations were stored in the registry; grouping did not complete.
+            Check the
+            <a href="/ui/connectors/registry" class="link">registry list</a>
+            to review or re-group them.
+          </p>
+          <div class="mt-2 flex flex-wrap items-center gap-2">
+            {{ badge(job.ingestion.inserted_count ~ " inserted", variant="quiet") }}
+            {{ badge(job.ingestion.updated_count ~ " updated", variant="quiet") }}
+            {{ badge(job.ingestion.skipped_count ~ " skipped", variant="quiet") }}
+          </div>
+        {% endif %}
       </div>
     </div>
   {% endif %}

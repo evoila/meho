@@ -813,17 +813,6 @@ async def test_trigger_in_another_tenant_does_not_stop_the_old_path(
 
 
 @pytest.mark.asyncio
-async def test_switch_off_ignores_the_trigger(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With the switch off the old path runs as today, even with a trigger."""
-    await _seed_definition()
-    await _seed_event_trigger("checks-investigator")
-
-    stub, _ = await _fire_one_group(monkeypatch)
-
-    assert len(stub.calls) == 1
-
-
-@pytest.mark.asyncio
 async def test_in_flight_dedupe_skips(monkeypatch: pytest.MonkeyPatch) -> None:
     """An existing RUNNING run for the same (tenant, work_ref) suppresses a re-fire."""
     await _seed_definition()

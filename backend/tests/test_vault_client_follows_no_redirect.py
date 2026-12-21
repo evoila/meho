@@ -518,7 +518,7 @@ async def test_scheduler_read_falls_back_to_the_environment(
     servers.vault.redirect_from = path
     servers.vault.redirect_status = 307
     servers.vault.redirect_to = f"{servers.second.url}{path}"
-    pattern = get_settings().scheduler_agent_secret_env_pattern
+    pattern = "MEHO_AGENT_SECRET_{tenant_id}_{client_id}"
     env_name = pattern.format(
         tenant_id=_TENANT.hex, client_id=agent_client_id_from_identity_ref(_AGENT_REF)
     ).upper()

@@ -165,8 +165,8 @@ started in runner mode, configured entirely through `MEHO_RUNNER_*` env.
 The runner logs in in one of two ways.
 
 *Its own key pair (recommended).* On its first start the runner makes a
-key pair, keeps the private key in `MEHO_RUNNER_KEY_DIR` (default
-`/var/lib/meho/runner-key`, file mode `0600`) and sends only the public
+key pair, keeps the private key in `/var/lib/meho/runner-key`
+(file mode `0600`) and sends only the public
 key, with the enrollment code, to central. Central puts the public key on
 the runner's Keycloak client (signed JWT client login). From then on the
 runner signs its own login request and gets a short token. It asks for a
@@ -199,8 +199,9 @@ MEHO_RUNNER_ENROLLMENT_CODE=<code-from-register> \
 python -m meho_backplane.runner
 ```
 
-Put `MEHO_RUNNER_KEY_DIR` on a volume that stays when the runner
-restarts. After the first start the runner finds its key there, so the
+Mount a kept volume at `/var/lib/meho/runner-key` so the key stays when the runner
+restarts (and mount a kept volume at `/var/lib/meho/runner-spool` for the retry
+spool). After the first start the runner finds its key there, so the
 code is not needed again. After the first good start, take
 `MEHO_RUNNER_ENROLLMENT_CODE` out of the runner's settings; the runner needs
 only its key folder. When the answer to the first start is lost, start
@@ -220,14 +221,14 @@ A runner whose key is lost stops with an error. Put the old key file back. Or
 revoke the runner, register a new one under a new name, and start with the new
 `MEHO_RUNNER_ID` and `MEHO_RUNNER_ENROLLMENT_CODE`. The same key folder can
 stay: the runner replaces the old login there. Give the new runner a new,
-empty `MEHO_RUNNER_SPOOL_DIR`, and keep the old spool folder as it is. Each
+empty spool directory (`/var/lib/meho/runner-spool`), and keep the old spool folder as it is. Each
 result waiting in the spool carries the name of the runner that made it, and
 central refuses it under the new name.
 
 *A fixed token.* Set `MEHO_RUNNER_TOKEN` to a bearer token of the runner's
 Keycloak client instead. The runner sends it as it is and does not renew
 it; give it a new one by hand when it ends. The runner uses the fixed token
-only when its `MEHO_RUNNER_KEY_DIR` holds no login record and no
+only when `/var/lib/meho/runner-key` holds no login record and no
 `MEHO_RUNNER_ENROLLMENT_CODE` is set. A saved login record wins over
 `MEHO_RUNNER_TOKEN`. To use a fixed token for a runner that used the key
 login, give it an empty key folder.
@@ -239,9 +240,10 @@ MEHO_RUNNER_TOKEN=<token-of-runner:edge-dc-a> \
 python -m meho_backplane.runner
 ```
 
-Optional knobs: `MEHO_RUNNER_TICK_INTERVAL_SECONDS` (poll cadence),
-`MEHO_RUNNER_SPOOL_DIR` and `MEHO_RUNNER_SPOOL_MAX_FILES` (the retry
-spool bounds).
+Fixed runner values: poll cadence is 60 seconds, the key folder is
+`/var/lib/meho/runner-key`, the retry spool folder is
+`/var/lib/meho/runner-spool` (at most 1000 files), and the Vault unwrap
+timeout is 10 seconds.
 
 There is no chart, package or installer for the runner yet; you write your
 own container setup.
@@ -257,8 +259,7 @@ meho runner-principal show edge-dc-a
 with `PUT /api/v1/checks/assignment/{runner}`. Each check names a
 target, a `safe` operation of a typed connector, and its params. The
 list also takes a cadence in seconds, but the runner does not use it yet:
-it runs every check on every loop (`MEHO_RUNNER_TICK_INTERVAL_SECONDS`,
-default 60). There is no CLI verb for it. The satellite picks up its list
+it runs every check on every 60-second loop. There is no CLI verb for it. The satellite picks up its list
 on its next poll. MEHO stores the results per runner; they do not feed
 sensors or dashboards.
 
@@ -321,15 +322,15 @@ tenant_admin writes for each runner (step 4 above) also still works.
 
 | Symptom | What it means | Fix |
 |---|---|---|
-| The runner exits 1 at startup naming a variable | A required `MEHO_RUNNER_*` var (`CENTRAL_URL` / `ID`) is missing or malformed, or it has neither `MEHO_RUNNER_TOKEN`, nor `MEHO_RUNNER_ENROLLMENT_CODE`, nor a key in `MEHO_RUNNER_KEY_DIR`. | Set the missing one; the error names it. |
+| The runner exits 1 at startup naming a variable | A required `MEHO_RUNNER_*` var (`CENTRAL_URL` / `ID`) is missing or malformed, or it has neither `MEHO_RUNNER_TOKEN`, nor `MEHO_RUNNER_ENROLLMENT_CODE`, nor a key in `/var/lib/meho/runner-key`. | Set the missing one; the error names it. |
 | The runner exits 1 with `runner_login_error` and "enrollment was refused" | The enrollment code is wrong, was used, has ended, or its runner is revoked. | Start with the key file that enrolled with this code. Or revoke the runner, register a new one under a new name, and use the new name and code. |
-| The runner exits 1 with `runner_login_error` and "is missing", "does not match the saved login" or "is for runner:…" | The login saved in `MEHO_RUNNER_KEY_DIR` does not fit the key there or `MEHO_RUNNER_ID`. | Put the right key file back, or set the right `MEHO_RUNNER_ID`. Or start with a new runner's name and code. |
+| The runner exits 1 with `runner_login_error` and "is missing", "does not match the saved login" or "is for runner:…" | The login saved in `/var/lib/meho/runner-key` does not fit the key there or `MEHO_RUNNER_ID`. | Put the right key file back, or set the right `MEHO_RUNNER_ID`. Or start with a new runner's name and code. |
 | The runner exits 1 with "must start with https://" | The address of central or of the login server is plain `http://`. | Use the `https://` address. |
 | The runner shows `unknown` on `/ui/runners` after the satellite stops | The dead-man sweep flipped its assignments stale because `last_seen_at` fell behind — working as designed, not a false green. | Bring the satellite back; restart it or check its outbound path to `MEHO_RUNNER_CENTRAL_URL`. |
 | A work item comes back `refused` | The satellite declined it — most often because the `safety_level` is not `safe`. | Only `safe` reads run on a satellite; run changes centrally through the approval path (see [Changes through a satellite](#changes-through-a-satellite-not-built-yet)). |
 | Results are stored after the uplink comes back | The uplink was down; results spooled to disk and re-posted when it recovered. With `RUNNER_CHECKS_ENABLED` on, results of a sensor with a `runner_name` count as check results. | Nothing — this is the spool working. If the spool fills (`SPOOL_MAX_FILES`), fix the uplink. |
 | `403` registering a runner principal | `meho runner-principal register` needs a person with **tenant_admin**; `revoke` needs **tenant_admin**. A service login or an agent login gets `403 human_principal_required` on register, and a runner login gets `403 runner_scope_violation`. | Register with your own sign-in as a person with tenant_admin; `show` / `list` are operator-level. |
-| The runner exits 1 with `runner_login_error` and "has mode", "Set its mode to 0600" | The group or other users have rights to the key file in `MEHO_RUNNER_KEY_DIR`. In a Kubernetes pod with `fsGroup`, Kubernetes can add group rights to the key file at each mount. | Run `chmod 600` on the file and start the runner again. In a pod, mount the key so that it keeps mode `0600`: set no `fsGroup` for that pod, or use a volume driver that does not change file rights. `fsGroupChangePolicy: OnRootMismatch` keeps the mode only when the top folder of the volume already has the `fsGroup` group and the rights Kubernetes expects; else Kubernetes changes the rights of every file in the volume. |
+| The runner exits 1 with `runner_login_error` and "has mode", "Set its mode to 0600" | The group or other users have rights to the key file in `/var/lib/meho/runner-key`. In a Kubernetes pod with `fsGroup`, Kubernetes can add group rights to the key file at each mount. | Run `chmod 600` on the file and start the runner again. In a pod, mount the key so that it keeps mode `0600`: set no `fsGroup` for that pod, or use a volume driver that does not change file rights. `fsGroupChangePolicy: OnRootMismatch` keeps the mode only when the top folder of the volume already has the `fsGroup` group and the rights Kubernetes expects; else Kubernetes changes the rights of every file in the volume. |
 
 ## What is not built yet
 

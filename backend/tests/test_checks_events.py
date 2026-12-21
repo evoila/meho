@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Sensor and Dashboard changes become events behind CHECKS_AGENT_EVENTS (#6180).
+"""Sensor and Dashboard changes always become events for event triggers (#6180, #7392).
 
-With the switch off, no ``check.*`` row is written. With it on, a confirmed
-Sensor change writes one ``check.sensor.changed`` row in the transaction of
-``last_state``, and a Dashboard change writes ``check.dashboard.changed`` rows.
-Runs on the SQLite engine from :mod:`tests.conftest`.
+A confirmed Sensor change writes one ``check.sensor.changed`` row in the
+transaction of ``last_state``, and a Dashboard change writes
+``check.dashboard.changed`` rows. Runs on the SQLite engine from
+:mod:`tests.conftest`.
 """
 
 from __future__ import annotations
@@ -207,17 +207,105 @@ async def _drain_investigations() -> None:
 
 
 @pytest.mark.asyncio
-async def test_switch_off_writes_no_check_rows() -> None:
+async def test_checks_agent_events_false_env_still_publishes_and_starts_trigger(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Even with CHECKS_AGENT_EVENTS=false set, a Sensor->critical change starts its trigger."""
+    from types import SimpleNamespace
+
+    from meho_backplane.db.models import AgentDefinition, ScheduledTrigger
+    from meho_backplane.events.drain import run_one_drain_tick
+
+    monkeypatch.setenv("CHECKS_AGENT_EVENTS", "false")
+    secret_env = (
+        f"MEHO_AGENT_SECRET_{_TENANT.hex.upper()}_{b'agent:react-on-critical'.hex().upper()}"
+    )
+    monkeypatch.setenv(secret_env, "test-client-secret")
+    get_settings.cache_clear()
     await _seed_tenant()
-    sid = await _seed_sensor(name="s", last_state="ok")
-    dash_member = await _seed_sensor(name="m", last_state="critical")
-    await _seed_dashboard([dash_member], memo="ok")
+    sid = await _seed_sensor(name="critical-disk", last_state="ok")
+    def_id = uuid4()
+    async with get_sessionmaker()() as session:
+        session.add(
+            AgentDefinition(
+                id=def_id,
+                tenant_id=_TENANT,
+                name="react-on-critical",
+                identity_ref="agent:react-on-critical",
+                model_tier="standard",
+                system_prompt="Investigate.",
+                toolset={},
+                turn_budget=2,
+                enabled=True,
+                created_by_sub="op-admin",
+            )
+        )
+        session.add(
+            ScheduledTrigger(
+                id=uuid4(),
+                tenant_id=_TENANT,
+                agent_definition_id=def_id,
+                kind="event",
+                event_filter={"source": {"kind": "sensor", "id": str(sid)}, "worsening": True},
+                status="active",
+                timezone="UTC",
+                identity_sub="__scheduler__",
+                in_flight_policy="fail_into_audit",
+                created_by_sub="op-admin",
+            )
+        )
+        await session.commit()
 
-    await _persist_outcome(_snap(sid, name="s"), _outcome("critical"))
-    await inv.investigate_on_transition(sensor_id=dash_member, tenant_id=_TENANT)
-    await _drain_investigations()
+    await _persist_outcome(_snap(sid, name="critical-disk"), _outcome("critical"))
+    rows = await _rows(CHECK_SENSOR_CHANGED)
+    assert len(rows) == 1
 
-    assert await _rows() == []
+    invoked: list[str] = []
+
+    class _FakeInvoker:
+        async def run_scheduled(self, name: str, inputs: str, **_kwargs: Any) -> Any:
+            invoked.append(name)
+            return SimpleNamespace(run_id=uuid4(), status="succeeded")
+
+    assert await run_one_drain_tick(invoker=_FakeInvoker()) >= 1  # type: ignore[arg-type]
+    assert invoked == ["react-on-critical"]
+
+
+def test_guard_no_file_under_backend_src_names_checks_agent_events() -> None:
+    """Guard test (#7392): no file under backend/src/ names CHECKS_AGENT_EVENTS."""
+    from pathlib import Path
+
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    hits: list[str] = []
+    for path in src_root.rglob("*"):
+        if not path.is_file():
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        if "CHECKS_AGENT_EVENTS" in text or "checks_agent_events" in text:
+            hits.append(path.relative_to(src_root).as_posix())
+    assert hits == []
+
+
+@pytest.mark.asyncio
+async def test_no_trigger_configured_starts_no_agent() -> None:
+    """With no event trigger set up, a check event starts no agent run."""
+    from types import SimpleNamespace
+
+    from meho_backplane.events.drain import run_one_drain_tick
+
+    await _seed_tenant()
+    sid = await _seed_sensor(name="unwatched-disk", last_state="ok")
+    await _persist_outcome(_snap(sid, name="unwatched-disk"), _outcome("critical"))
+
+    invoked: list[str] = []
+
+    class _FakeInvoker:
+        async def run_scheduled(self, name: str, inputs: str, **_kwargs: Any) -> Any:
+            invoked.append(name)
+            return SimpleNamespace(run_id=uuid4(), status="succeeded")
+
+    assert await run_one_drain_tick(invoker=_FakeInvoker()) >= 1  # type: ignore[arg-type]
+    assert invoked == []
 
 
 @pytest.mark.asyncio

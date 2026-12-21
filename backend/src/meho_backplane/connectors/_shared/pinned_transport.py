@@ -64,6 +64,7 @@ __all__ = [
     "build_pinned_async_transport",
     "build_pinned_sync_transport",
     "build_port_pinned_async_transport",
+    "pin_async_transport_ports",
 ]
 
 #: A destination screen for the pinning backend. Given the host httpcore
@@ -383,6 +384,14 @@ def build_port_pinned_async_transport(
         system_trust_for_other_hosts=own_origin is not None and verify is not True,
     )
     return transport
+
+
+def pin_async_transport_ports(
+    transport: httpx.AsyncHTTPTransport, resolver: PortPinnedResolver
+) -> None:
+    """Make *transport* (or an instance of a subclass) dial only what *resolver* returns."""
+    pool = transport._pool
+    pool._network_backend = _PortPinnedAsyncBackend(resolver, pool._network_backend)
 
 
 def build_pinned_sync_transport(

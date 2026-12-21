@@ -22,11 +22,13 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Final
 
+from meho_backplane.checks.auth_park import AUTH_PARK_REASON
 from meho_backplane.checks.dashboard_schemas import (
     DashboardDetail,
     DashboardMemberView,
     DashboardRead,
 )
+from meho_backplane.checks.sensor_pause import PAUSED_BY_OPERATOR
 from meho_backplane.db.timestamps import as_utc
 
 __all__ = [
@@ -87,6 +89,23 @@ def project_dashboard_to_row(dashboard: DashboardRead) -> dict[str, object]:
     }
 
 
+#: Plain words for each Sensor pause reason.
+_PAUSE_REASON_LABEL: Final[dict[str, str]] = {
+    AUTH_PARK_REASON: "paused by MEHO after refused sign-ins",
+    PAUSED_BY_OPERATOR: "paused by operator",
+}
+
+
+def _pause_reason_label(member: DashboardMemberView) -> str | None:
+    if member.status.value != "paused" or not member.status_reason:
+        return None
+    if member.status_reason in _PAUSE_REASON_LABEL:
+        return _PAUSE_REASON_LABEL[member.status_reason]
+    if member.status_reason.startswith("invalid_cadence:"):
+        return "paused by MEHO: invalid schedule"
+    return "paused by MEHO"
+
+
 def _project_member(member: DashboardMemberView) -> dict[str, object]:
     """Project one member row for the detail table."""
     return {
@@ -103,6 +122,8 @@ def _project_member(member: DashboardMemberView) -> dict[str, object]:
         "severity": member.severity.value,
         "for_seconds": member.for_seconds,
         "status": member.status.value,
+        "status_reason": member.status_reason,
+        "pause_reason": _pause_reason_label(member),
         "state_since": as_utc(member.state_since),
         "last_value": member.last_value,
         "last_evidence": member.last_evidence,
@@ -143,6 +164,7 @@ def project_detail(detail: DashboardDetail) -> dict[str, object]:
         "member_count": detail.member_count,
         "state": detail.state,
         "state_badge": state_badge_class(detail.state),
+        "no_answer_state": detail.no_answer_state,
         "last_mail_at": as_utc(detail.last_mail_at),
         "last_mail_sent": detail.last_mail_sent,
         "last_mail_reason": detail.last_mail_reason,

@@ -2245,7 +2245,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -3019,7 +3018,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 9e144b0bfca7146148c5c5448b317c775dbe206fe727af15ee43e212242494af
+        checksum/config: 4e0ac6b80cad5aafcb6cb083945e783a714ac2435ec1ad08a7b3f70ae159b7d3
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -3044,9 +3043,9 @@ spec:
         # The pre-install hook Job (templates/migration-job.yaml) would run
         # before Helm creates the database, so in this mode the Job is not
         # rendered and every backplane pod migrates before it starts. The
-        # runner waits for the database (`MIGRATION_DB_WAIT_SECONDS`,
-        # default 300 s) and holds a PostgreSQL advisory lock while it
-        # migrates, so a second replica waits and then changes nothing. A
+        # runner waits for the database (up to 300 s) and holds a PostgreSQL
+        # advisory lock while it migrates, so a second replica waits and then
+        # changes nothing. A
         # failed migration keeps the pod out of Ready: `helm --wait` fails.
         # With the default Recreate strategy the old pod has already stopped,
         # so MEHO is down until `helm rollback` (docs/acceptance/rollback.md).
@@ -3197,6 +3196,13 @@ spec:
                 secretKeyRef:
                   name: "golden-core-params-hash"
                   key: "params_hash_key"
+            # The install CA of the TLS Secret the chart made (#8181). Added
+            # to Python's system trust bundle (never replaces it) so first-start
+            # checks trust the chart's own certificate without losing public
+            # CAs. Skipped when extraEnv already sets CONSOLE_CA_FILE (for
+            # example Form 2's meho-console-trust).
+            - name: CONSOLE_CA_FILE
+              value: /var/run/meho/core-ca/ca.crt
           # Probes target the backplane's chassis health endpoints (Task #19,
           # `backend/src/meho_backplane/health.py`): `/healthz` for liveness
           # (returns 200 unconditionally; failure → pod restart) and `/ready`
@@ -3277,6 +3283,12 @@ spec:
             - name: vault-scheduler
               mountPath: /var/run/meho/vault-scheduler
               readOnly: true
+            # The install CA ConfigMap `<release>-core-ca` (#8181). No subPath:
+            # a subPath mount never sees the `ca.crt` that the post-install
+            # `ca-publish` Job writes after the pod starts.
+            - name: core-ca
+              mountPath: /var/run/meho/core-ca
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
@@ -3289,6 +3301,12 @@ spec:
             items:
               - key: token
                 path: token
+        # Filled by the post-install `ca-publish` Job; `optional` lets the pod
+        # start before the Job writes `ca.crt` (#8181).
+        - name: core-ca
+          configMap:
+            name: "golden-core-ca"
+            optional: true
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -4173,7 +4191,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image

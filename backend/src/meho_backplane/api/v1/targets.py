@@ -225,6 +225,7 @@ from meho_backplane.operations.approval_resume_checks import TARGET_HASH_FIELDS,
 from meho_backplane.operations.live_read_gate import LiveReadDeniedError, ensure_live_read_allowed
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import extras_change_keys, merge_extras_changes
+from meho_backplane.targets.field_rules import target_has_unsafe_names
 from meho_backplane.targets.high_risk import (
     drop_lowering_if_moved,
     high_risk_view,
@@ -1403,9 +1404,20 @@ def _enforce_secret_ref_tenant_scope(
     )
 
 
+#: Minimum batch size when scanning targets for ``?unsafe_names=true``.
+_UNSAFE_NAMES_SCAN_BATCH_SIZE: Final[int] = 200
+
+
 @router.get("", response_model=TargetListResponse)
 async def list_targets(
     product: str | None = Query(default=None),
+    unsafe_names: bool = Query(
+        default=False,
+        description=(
+            "When true, return only targets whose name, aliases, or secret_ref "
+            "contain characters outside the safe set."
+        ),
+    ),
     limit: int = Query(default=100, ge=1, le=500),
     cursor: str | None = Query(default=None),
     operator: Operator = _require_operator,
@@ -1433,25 +1445,49 @@ async def list_targets(
     exhausted the matching set (so callers see "no more pages" without
     inspecting list length).
     """
-    stmt = select(TargetORM).where(
+    base_stmt = select(TargetORM).where(
         TargetORM.tenant_id == operator.tenant_id,
         TargetORM.deleted_at.is_(None),
     )
     if product is not None:
-        stmt = stmt.where(TargetORM.product == product)
-    if cursor is not None:
-        stmt = stmt.where(TargetORM.name > cursor)
-    # G0.16-T6 review-iter-1 M1 (#1312). Over-fetch ``limit + 1`` so the
-    # presence of an extra row directly proves there's another page,
-    # rather than inferring from ``len(rows) >= limit`` (which produces
-    # a false-positive non-null ``next_cursor`` on the terminal page
-    # when the matching set size is an exact multiple of ``limit``).
-    stmt = stmt.order_by(TargetORM.name).limit(limit + 1)
-    result = await session.execute(stmt)
-    fetched = list(result.scalars().all())
+        base_stmt = base_stmt.where(TargetORM.product == product)
+    hide_secret_ref = is_agent_caller(operator)
+    if unsafe_names:
+        matched: list[TargetORM] = []
+        scan_cursor = cursor
+        batch_size = max(limit + 1, _UNSAFE_NAMES_SCAN_BATCH_SIZE)
+        while len(matched) <= limit:
+            batch_stmt = base_stmt
+            if scan_cursor is not None:
+                batch_stmt = batch_stmt.where(TargetORM.name > scan_cursor)
+            batch_stmt = batch_stmt.order_by(TargetORM.name).limit(batch_size)
+            batch = list((await session.execute(batch_stmt)).scalars().all())
+            if not batch:
+                break
+            for row in batch:
+                checked_ref = None if hide_secret_ref else row.secret_ref
+                if target_has_unsafe_names(row.name, row.aliases, checked_ref):
+                    matched.append(row)
+                    if len(matched) > limit:
+                        break
+            if len(batch) < batch_size:
+                break
+            scan_cursor = batch[-1].name
+        fetched = matched
+    else:
+        stmt = base_stmt
+        if cursor is not None:
+            stmt = stmt.where(TargetORM.name > cursor)
+        # G0.16-T6 review-iter-1 M1 (#1312). Over-fetch ``limit + 1`` so the
+        # presence of an extra row directly proves there's another page,
+        # rather than inferring from ``len(rows) >= limit`` (which produces
+        # a false-positive non-null ``next_cursor`` on the terminal page
+        # when the matching set size is an exact multiple of ``limit``).
+        stmt = stmt.order_by(TargetORM.name).limit(limit + 1)
+        result = await session.execute(stmt)
+        fetched = list(result.scalars().all())
     has_more = len(fetched) > limit
     rows = fetched[:limit]
-    hide_secret_ref = is_agent_caller(operator)
     summaries = [project_target_to_summary(t, hide_secret_ref=hide_secret_ref) for t in rows]
     next_cursor = rows[-1].name if has_more else None
     return TargetListResponse(items=summaries, next_cursor=next_cursor)

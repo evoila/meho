@@ -18,6 +18,7 @@ from __future__ import annotations
 from typing import Final
 
 from meho_backplane.mcp.short_texts import ShortText
+from meho_backplane.operations._search_typed_first import INCLUDE_RAW_LINE
 from meho_backplane.operations.reveal_console_only import REVEAL_FLAG_SHORT_TEXT
 
 __all__ = [
@@ -253,7 +254,7 @@ SEARCH_OPERATIONS_SHORT: Final = ShortText(
         "narrow first), `no_match` (never call an operation the search did not "
         "return), `unknown_group` (see `narrowing`), `zero_enabled_operations`, "
         "`package_not_installed`, `code_not_installed` (do not call). `advisory` "
-        "and `narrowing` say what to do next."
+        "and `narrowing` say what to do next." + INCLUDE_RAW_LINE
     ),
     inputs={
         "connector_id": "`<impl_id>-<version>`.",
@@ -443,7 +444,7 @@ LIST_OPERATION_GROUPS_SHORT: Final = ShortText(
         "to use, then `search_operations` in the right group. A group can hold "
         "reads and writes. An unknown `connector_id` fails; a connector that is not "
         "ingested yet fails with the command to ingest it. An empty list means "
-        "nothing is enabled yet. Next page: `cursor` = `next_cursor`."
+        "nothing is enabled yet. Next page: `cursor` = `next_cursor`." + INCLUDE_RAW_LINE
     ),
     inputs={
         "connector_id": '`<impl_id>-<version>`, e.g. "k8s-1.x". Not the product name.',

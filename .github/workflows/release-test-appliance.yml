@@ -526,7 +526,13 @@ jobs:
           "${TEST}" host-check "${IP_C}"
           # With A's CIS files: the update keeps the previous release's files.
           "${TEST}" cis "${IP_C}" "${IP_A}" > "${RUNNER_TEMP}/cis-updated.txt"
-          "${TEST}" not-worse "${RUNNER_TEMP}/cis-fresh.txt" "${RUNNER_TEMP}/cis-updated.txt"
+          if ! "${TEST}" not-worse "${RUNNER_TEMP}/cis-fresh.txt" "${RUNNER_TEMP}/cis-updated.txt"; then
+            # The VMs keep no password after the run: name the files of the
+            # rule that failed twice before (CIS 6.1.4.1) while it is known.
+            echo "Files in /var/log wider than 0640 on the updated appliance:"
+            "${TEST}" root "${IP_C}" find /var/log -xdev -type f -perm /0137 -ls || true
+            exit 1
+          fi
           "${TEST}" ports "${IP_C}" open
 
       - name: "Update part: first login to MEHO on the updated appliance"

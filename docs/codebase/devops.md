@@ -524,7 +524,7 @@ mode the chart renders no Job; the backplane Deployment
   `backend/tests/test_chart_migrate_init_container.py` compares the two
   container specs and checks both modes.
 - Every replica runs it before the backplane container starts. The runner
-  waits for the database (`MIGRATION_DB_WAIT_SECONDS`, default 300 s) and
+  waits for the database (up to 300 s, fixed) and
   holds a PostgreSQL advisory lock while it migrates, so a second replica
   waits and then changes nothing. An older image (after `helm rollback`)
   leaves a newer schema alone. Details:

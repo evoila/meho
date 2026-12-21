@@ -1115,7 +1115,7 @@ async def _unsafe_target_names_count(operator: Operator) -> int | None:
     Returned only to tenant admins and platform admins so ``meho status`` can
     alert admins when legacy targets need review. Non-admin callers get ``None``.
     """
-    if not (operator.platform_admin or operator.tenant_role is TenantRole.TENANT_ADMIN):
+    if not (operator.platform_admin or operator.effective_tenant_role is TenantRole.TENANT_ADMIN):
         return None
     from sqlalchemy import select
 

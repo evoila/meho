@@ -1812,7 +1812,7 @@ async def test_already_redacted_marker_under_secret_field_still_exports(
     tenant = uuid.uuid4()
     await _seed(tenant)
     if place == "quoted text":
-        text = "Example: " + json.dumps({"password": marker})
+        text = "Example: " + json.dumps({"password": marker}, ensure_ascii=False)
         await _set_description(tenant, "GET:/items", custom_description=text)
     else:
         await _set_description(

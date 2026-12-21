@@ -457,9 +457,12 @@ def _credential_forms(text: str) -> tuple[str, ...]:
     Case-sensitive credential checks (such as PEM private-key header lines)
     also run on the case-preserving NFKC form so a compatibility uppercase
     letter like the Kelvin sign (U+212A) becomes ``K`` rather than ``k``.
+    MEHO's already-recognized redaction markers stay intact across both
+    transformed forms so ``find_secret`` does not reject already-redacted
+    guidance while non-ASCII marker spoofs still fail closed.
     """
     forms: list[str] = [text]
-    for candidate in (_nfkc(text), _fold(text)):
+    for candidate in (_nfkc_for_secret_fields(text), _fold_keeping_placeholders(text)):
         if candidate not in forms:
             forms.append(candidate)
     return tuple(forms)

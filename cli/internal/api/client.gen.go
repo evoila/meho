@@ -5964,7 +5964,8 @@ type DashboardMemberView struct {
 	// not accepted at create; #2505 parks a row to ``paused`` (plus a
 	// ``status_reason``) when it hits an unparseable persisted cadence, and
 	// #2506's rollup derives ``skip`` for paused rows.
-	Status SensorStatus `json:"status"`
+	Status       SensorStatus `json:"status"`
+	StatusReason *string      `json:"status_reason"`
 }
 
 // DashboardMemberViewEffectiveState defines model for DashboardMemberView.EffectiveState.

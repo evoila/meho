@@ -28,6 +28,10 @@
         Created by {{ dashboard.created_by_sub }}
         {% if dashboard.created_at %}&middot; {{ dashboard.created_at.strftime("%Y-%m-%d %H:%M UTC") }}{% endif %}
       </p>
+      <p class="text-xs text-subtle" data-testid="dashboard-no-answer-state">
+        Check without an answer counts as:
+        <span class="font-medium">{{ dashboard.no_answer_state }}</span>
+      </p>
       {% if dashboard.last_mail_at %}
         <p class="text-xs {% if dashboard.last_mail_sent %}text-subtle{% else %}text-error{% endif %}">
           Last alert mail: {{ dashboard.last_mail_at.strftime("%Y-%m-%d %H:%M UTC") }}
@@ -70,6 +74,9 @@
                 {% endif %}
                 {% if m.status == "paused" %}
                   {{ badge("paused", variant="outline", size="xs") }}
+                  {% if m.pause_reason %}
+                    <div class="mt-1 text-xs text-warning" data-testid="member-pause-reason">{{ m.pause_reason }}</div>
+                  {% endif %}
                 {% endif %}
               </td>
               <td>

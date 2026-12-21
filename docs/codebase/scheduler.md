@@ -166,9 +166,8 @@ pod env var only when Vault yields nothing (#1478). The lookup chain:
      resolves to a different key and does not resolve here — the
      tenant-isolation invariant.
    - **Env var (fallback / break-glass).** When Vault yields nothing,
-     the secret is read from the env var derived from
-     `SCHEDULER_AGENT_SECRET_ENV_PATTERN` (default
-     `MEHO_AGENT_SECRET_{tenant_id}_{client_id}`), threaded with the same
+     the secret is read from the fixed env-var pattern
+     `MEHO_AGENT_SECRET_{tenant_id}_{client_id}`, threaded with the same
      tenant + reversible client segment and upper-cased whole. Operators
      wire it the same way `ANTHROPIC_API_KEY` is wired when Vault is
      unavailable.
@@ -665,11 +664,8 @@ scheduler create` (`--on-sensor`, `--on-dashboard`, `--on-any-sensor`,
 `--on-any-dashboard`, `--only-worse`; not with `--event-filter`) and
 `meho_scheduler_create` all send `check_source` and store the same filter. The
 trigger detail page shows "Starts on: Sensor <name>" for a filter of this
-shape. Such a trigger fires only when `CHECKS_AGENT_EVENTS` is on. While it is
-off, the console form warns, and the create answer carries a `notice` that the
-CLI prints. The MCP tool `meho_scheduler_create` shows the `check_source` input
-and its sentence only while the switch is on. While it is off, the tool has the
-same text and input as before, and its input check refuses `check_source`.
+shape. The MCP tool `meho_scheduler_create` always exposes the `check_source`
+input and its description.
 
 Until #2878 this create was refused with `event_triggers_not_implemented`
 (#2325) and pre-existing `active` event rows were parked by a startup

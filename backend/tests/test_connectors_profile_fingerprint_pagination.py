@@ -214,6 +214,7 @@ def test_profile_carries_new_specs() -> None:
         "probe",
         "pagination",
         "expiry_statuses",
+        "op_read_timeouts",
     }
 
 

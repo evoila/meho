@@ -233,6 +233,9 @@ class DashboardMemberView(BaseModel):
     severity: SensorSeverity
     for_seconds: int
     status: SensorStatus
+    #: Why the Sensor is paused (for example ``auth_failed:ConnectorAuthError``
+    #: or ``paused_by_operator``), or ``None`` when active.
+    status_reason: str | None = None
     state_since: datetime | None
     last_value: Any
     last_evidence: dict[str, object] | None

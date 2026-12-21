@@ -447,8 +447,8 @@ meho kb add vcenter-session-auth-2 --body @./note.md --create-anyway  # create i
 On MCP the same inputs are `dry_run: true` and `create_anyway: true`;
 REST `POST /api/v1/kb` answers `409` when similar entries stop the
 create. The console editor and uploads have a "Create anyway" box.
-Directory ingest does not run this check. The score that counts as
-similar is the setting `KB_SIMILAR_MIN_SCORE` (default `0.85`).
+Directory ingest does not run this check. An entry counts as similar
+when its best passage scores at least `0.85` (fixed in code).
 
 This is also how the checks **investigator** closes its loop — when it
 diagnoses a red dashboard it writes its structured finding into tenant

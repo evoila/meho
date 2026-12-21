@@ -128,9 +128,13 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from meho_backplane.operations.ingest.spec_address import existing_stored_form
+
+if TYPE_CHECKING:
+    from meho_backplane.operations.ingest.pipeline import IngestionPipelineResult
 
 __all__ = [
     "AmbiguousConnectorScopeError",
@@ -520,6 +524,7 @@ class LlmOutputInvalid(Exception):  # noqa: N818 -- Task #404 API contract pins 
     """
 
     _MESSAGE_PREVIEW_LIMIT = 8 * 1024
+    committed_result: IngestionPipelineResult | None = None
 
     def __init__(
         self,

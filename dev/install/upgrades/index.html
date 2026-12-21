@@ -5545,6 +5545,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Database step <code>0215</code> checks every table with a foreign key to <code>tenant</code> (across all schemas on PostgreSQL) or a <code>tenant_id</code> / <code>*_tenant_id</code> column in the current schema to see whether the legacy first-site tenant (<code>rdc-internal</code>, created by step <code>0018</code>) holds any data: if it holds zero rows, the row is removed so fresh and unused installs do not carry it; if it holds one row or more, the tenant and all of its data are left untouched.</td>
+<td>Run database migrations as usual during the upgrade while no writers are creating new rows for <code>rdc-internal</code>. Check the migration log for <code>0215 first-site tenant</code> to see whether the row was removed or kept.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Agent logins and hosted agent runs can no longer call or replay <code>secret.handoff.export</code> (or any operation with caller-only secret fields); MEHO refuses those calls synchronously with <code>agent_handoff_refused</code>. Imported (<code>ingested</code>) operations classified as <code>credential_mint</code> are also refused before any call is sent (<code>ingested_credential_mint_refused</code>), while built-in typed <code>credential_mint</code> operations that store credentials in Vault are unchanged.</td>
 <td>None required for human operators or built-in typed connectors. If an agent workflow previously called <code>secret.handoff.export</code>, have a human operator perform the handoff instead.</td>
 </tr>

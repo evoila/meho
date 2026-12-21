@@ -599,21 +599,6 @@
               "pattern": "^(|[1-9][0-9]*)$",
               "description": "Days a tenant's sessions are kept when the tenant set no period; a whole number of at least 1. Rendered into `SESSION_STORE_RETENTION_DAYS_DEFAULT`. Empty: 90."
             },
-            "maxUploadBytes": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Largest compressed archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UPLOAD_BYTES`. Empty: 25 MiB."
-            },
-            "maxUnpackedBytes": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Largest unpacked archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UNPACKED_BYTES`. Empty: 256 MiB."
-            },
-            "maxFiles": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Most entries (files and folders) in one archive; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_FILES`. Empty: 2000."
-            },
             "cleanupEnabled": {
               "type": "string",
               "enum": ["", "true", "false"],

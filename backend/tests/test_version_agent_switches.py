@@ -213,7 +213,6 @@ NOT_AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "jwt_tenants_claim_name",
         "kb_ingest_root",
         "kb_shared_tenant_ids",
-        "kb_similar_min_score",
         "keycloak_admin_client_id",
         "keycloak_admin_client_secret",
         "keycloak_admin_url",

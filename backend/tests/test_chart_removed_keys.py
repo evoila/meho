@@ -152,6 +152,9 @@ _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.policy.engineShadow": ("false", "policy"),
     "config.policy.approverRouting": ("true", "policy"),
     "config.policy.customPolicy": ("true", "policy"),
+    "config.sessionStore.maxFiles": ("2000", "maxFiles"),
+    "config.sessionStore.maxUnpackedBytes": ("67108864", "maxUnpackedBytes"),
+    "config.sessionStore.maxUploadBytes": ("26214400", "maxUploadBytes"),
     "sandboxMode.enabled": (False, "sandboxMode"),
     "sandboxMode.confirmHost": (_HOST, "sandboxMode"),
     "sandboxMode.deleteGrantsFromApi": (True, "sandboxMode"),
@@ -171,6 +174,9 @@ _REMOVED_VARIABLES = (
     "POLICY_APPROVER_ROUTING",
     "POLICY_CLASSIFICATION",
     "POLICY_ENGINE_SHADOW",
+    "SESSION_STORE_MAX_FILES",
+    "SESSION_STORE_MAX_UNPACKED_BYTES",
+    "SESSION_STORE_MAX_UPLOAD_BYTES",
 )
 
 #: Helm's refusal of a key the schema does not know. The words differ by Helm version.

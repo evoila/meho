@@ -17,8 +17,8 @@ How an entry counts as similar:
 
 Both searches rank the entry passages by meaning (cosine score of the
 embeddings). Only an entry whose best passage scores at least
-``KB_SIMILAR_MIN_SCORE`` (setting ``kb_similar_min_score``) is kept. At
-most :data:`SIMILAR_LIMIT` entries are listed.
+:data:`SIMILAR_MIN_SCORE` (0.85) is kept. At most :data:`SIMILAR_LIMIT`
+entries are listed.
 
 The search runs only when the ``KB_SIMILAR_CHECK`` setting (``kb_similar_check``)
 is on. It is off by default: then nothing counts as similar, so a create
@@ -64,6 +64,7 @@ from meho_backplane.settings import get_settings
 
 __all__ = [
     "SIMILAR_LIMIT",
+    "SIMILAR_MIN_SCORE",
     "KbSimilarCheck",
     "KbSimilarEntry",
     "check_new_entry",
@@ -72,6 +73,10 @@ __all__ = [
 
 #: Most similar entries one answer lists.
 SIMILAR_LIMIT: Final[int] = 5
+
+#: Fixed lowest cosine score (0 to 1) at which an existing knowledge entry
+#: counts as similar to a new one.
+SIMILAR_MIN_SCORE: Final[float] = 0.85
 
 #: The search text is the summary and the start of the body. The
 #: embedding model reads about 512 tokens, so more text adds nothing.
@@ -238,7 +243,7 @@ async def find_similar_entries(
     first. An entry the caller may change is one of its own tenant, and
     either *may_change_any* is set or *actor_sub* created it.
     """
-    min_score = get_settings().kb_similar_min_score
+    min_score = SIMILAR_MIN_SCORE
     query = _query_text(body, header)
     product, version = header.get("product"), header.get("version")
     same: dict[str, float] = {}
@@ -421,6 +426,6 @@ def _answer(
         would_write=would_write,
         slug_exists=slug_exists,
         similar=similar,
-        min_score=get_settings().kb_similar_min_score,
+        min_score=SIMILAR_MIN_SCORE,
         next_step=next_step,
     )

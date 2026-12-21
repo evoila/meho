@@ -342,15 +342,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   {{- with .retentionDaysDefault }}
   SESSION_STORE_RETENTION_DAYS_DEFAULT: {{ . | quote }}
   {{- end }}
-  {{- with .maxUploadBytes }}
-  SESSION_STORE_MAX_UPLOAD_BYTES: {{ . | quote }}
-  {{- end }}
-  {{- with .maxUnpackedBytes }}
-  SESSION_STORE_MAX_UNPACKED_BYTES: {{ . | quote }}
-  {{- end }}
-  {{- with .maxFiles }}
-  SESSION_STORE_MAX_FILES: {{ . | quote }}
-  {{- end }}
   {{- with .cleanupEnabled }}
   SESSION_STORE_CLEANUP_ENABLED: {{ . | quote }}
   {{- end }}

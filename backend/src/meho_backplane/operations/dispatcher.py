@@ -513,6 +513,12 @@ from meho_backplane.operations._target_connector_limit import (
     refuse_target_connector_not_allowed,
 )
 from meho_backplane.operations._target_connector_match import refuse_target_connector_mismatch
+from meho_backplane.operations._target_freshness import (
+    TARGET_CHANGED_CODE,
+    TARGET_CHANGED_MESSAGE,
+    TargetChangedDuringCallError,
+    check_target_unchanged_before_handler,
+)
 from meho_backplane.operations._target_version_range import refuse_version_outside_range
 from meho_backplane.operations._tls_other_host import (
     other_host_of_failure,
@@ -619,6 +625,7 @@ from meho_backplane.operations.target_param import (
     DeclaredTargetGoneError,
     declared_target,
     declared_target_param,
+    gone_answer,
 )
 from meho_backplane.operations.uncertain_outcome import (
     UNCERTAIN_OUTCOME,
@@ -2199,6 +2206,23 @@ async def _run_branch_with_error_handling(
                 hide_secret_ref=_hide_secret_ref(operator),
             ),
             audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except TargetChangedDuringCallError:
+        policy_decision_var.set(PermissionVerdict.DENY.value)
+        duration_ms = _elapsed_ms(started)
+        return await _audit_denied_and_return(
+            result_denied(
+                op_id,
+                TARGET_CHANGED_MESSAGE,
+                duration_ms,
+                reason_code=TARGET_CHANGED_CODE,
+            ),
             operator=operator,
             descriptor=descriptor,
             target=target,
@@ -5337,6 +5361,68 @@ async def _dispatch_now(
         # with ``_approved``, so the login is dropped once for the whole run.
         if _approved and target is not None:
             await drop_login_before_approved_change(descriptor, connector_instance, target)
+
+        # Re-verify the live target row right before handing off to the handler
+        # so an edit or deletion between Step 4 (decision) and Step 6 cannot
+        # run the handler against a target the caller may no longer use.
+        if target is not None:
+            gone_res: OperationResult | None = None
+            try:
+                freshness = await check_target_unchanged_before_handler(operator, target)
+                if freshness == "gone" and declared_target_param(op_id) is not None:
+                    gone_res = await gone_answer(operator, op_id, params)
+            except Exception:
+                _log.exception(
+                    "target_freshness_check_failed",
+                    op_id=op_id,
+                    target_id=str(getattr(target, "id", "")),
+                )
+                duration_ms = _elapsed_ms(started)
+                check_failed = OperationResult(
+                    status="error",
+                    op_id=op_id,
+                    error="Could not verify the target before running the call. Run it again.",
+                    duration_ms=duration_ms,
+                    extras={"error_code": "target_freshness_check_failed"},
+                )
+                return await _audit_error_and_return(
+                    check_failed,
+                    audit_id=uuid.uuid4(),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
+            if freshness is not None:
+                duration_ms = _elapsed_ms(started)
+                if gone_res is not None:
+                    return await _audit_error_and_return(
+                        gone_res.model_copy(update={"duration_ms": duration_ms}),
+                        audit_id=uuid.uuid4(),
+                        operator=operator,
+                        descriptor=descriptor,
+                        target=None,
+                        params=params,
+                        params_hash=params_hash,
+                        duration_ms=duration_ms,
+                    )
+                policy_decision_var.set(PermissionVerdict.DENY.value)
+                return await _audit_denied_and_return(
+                    result_denied(
+                        op_id,
+                        TARGET_CHANGED_MESSAGE,
+                        duration_ms,
+                        reason_code=TARGET_CHANGED_CODE,
+                    ),
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                )
 
         # --- Steps 6/7/8/9: branch + reduce + audit + broadcast -----------
         return await _execute_and_audit(

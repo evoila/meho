@@ -375,6 +375,14 @@ async def test_get_groups_known_connector_zero_enabled_returns_empty_200(
         "connector_id": "vault-1.x",
         "groups": [],
         "next_cursor": None,
+        "raw_operations": {
+            "included": True,
+            "hidden_groups": 0,
+            "note": (
+                "This connector has no typed or multi-step operations, "
+                "so raw operations (made from the vendor API description) are shown."
+            ),
+        },
     }
 
 

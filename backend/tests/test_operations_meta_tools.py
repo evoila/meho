@@ -1310,7 +1310,14 @@ async def test_search_operations_outcome_taxonomy(
 
     for result in (matched, no_match, unknown_group):
         assert result["outcome"] in SEARCH_OUTCOMES
-        assert set(result) == {"hits", "query_duration_ms", "outcome", "advisory", "narrowing"}
+        assert set(result) == {
+            "hits",
+            "query_duration_ms",
+            "outcome",
+            "advisory",
+            "narrowing",
+            "raw_operations",
+        }
 
 
 @pytest.mark.asyncio
@@ -1502,7 +1509,8 @@ async def test_search_operations_limit_one_still_sees_near_tie(
     asked_limits: list[int] = []
 
     async def fake_hybrid_search(session: Any, **kwargs: Any) -> list[OperationSearchHit]:
-        asked_limits.append(kwargs["limit"])
+        if kwargs.get("typed_only"):
+            asked_limits.append(kwargs["limit"])
         return tied[: kwargs["limit"]]
 
     monkeypatch.setattr("meho_backplane.operations.meta_tools.hybrid_search", fake_hybrid_search)

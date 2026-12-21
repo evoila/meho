@@ -14780,7 +14780,7 @@ type GetGroupsApiV1OperationsGroupsGetParams struct {
 	// Cursor Keyset-pagination cursor: pass the last `group_key` from the previous page to fetch the next. Results are ordered by `group_key` ascending. A `null` `next_cursor` in the response means this page is the end of the listing (G0.18-T5 #1358).
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 
-	// IncludeRaw Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.
+	// IncludeRaw Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.
 	IncludeRaw *bool `form:"include_raw,omitempty" json:"include_raw,omitempty"`
 
 	// Group A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.
@@ -14842,7 +14842,7 @@ type GetSearchApiV1OperationsSearchGetParams struct {
 	// IncludeScores Add the ranking scores (`fused_score`, `bm25_score`, `cosine_score`) to each ranked hit. Only honoured for a tenant_admin caller; ignored for everyone else.
 	IncludeScores *bool `form:"include_scores,omitempty" json:"include_scores,omitempty"`
 
-	// IncludeRaw Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.
+	// IncludeRaw Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.
 	IncludeRaw    *bool   `form:"include_raw,omitempty" json:"include_raw,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }

@@ -405,7 +405,6 @@ async def test_a_tenant_import_waits_for_concurrent_builtin_registration_and_ref
                         spec_source="t.yaml",
                         operations=parse_openapi("file:///t.yaml", content=_SPEC),
                         session=ingest_session,
-                        commit=False,
                         embedding_service=embedder,
                     )
                 )

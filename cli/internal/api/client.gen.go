@@ -7631,7 +7631,8 @@ type HealthResponse struct {
 	// A client compares its own ``tools/list`` result against
 	// ``listed_working_tools``. A tool the server lists but the client does not
 	// see is a gap on the client side (``meho doctor`` reports it).
-	SurfaceSummary *SurfaceSummary `json:"surface_summary,omitempty"`
+	SurfaceSummary         *SurfaceSummary `json:"surface_summary,omitempty"`
+	UnsafeTargetNamesCount *int            `json:"unsafe_target_names_count"`
 
 	// Vault Federation-chain status for the deployment's credential backend.
 	//
@@ -15308,7 +15309,10 @@ type ImportSettingsApiV1SettingsImportPostParams struct {
 
 // ListTargetsApiV1TargetsGetParams defines parameters for ListTargetsApiV1TargetsGet.
 type ListTargetsApiV1TargetsGetParams struct {
-	Product       *string `form:"product,omitempty" json:"product,omitempty"`
+	Product *string `form:"product,omitempty" json:"product,omitempty"`
+
+	// UnsafeNames When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set.
+	UnsafeNames   *bool   `form:"unsafe_names,omitempty" json:"unsafe_names,omitempty"`
 	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
@@ -43691,6 +43695,22 @@ func NewListTargetsApiV1TargetsGetRequest(server string, params *ListTargetsApiV
 		if params.Product != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.UnsafeNames != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "unsafe_names", runtime.ParamLocationQuery, *params.UnsafeNames); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

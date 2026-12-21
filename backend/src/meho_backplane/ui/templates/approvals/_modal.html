@@ -792,6 +792,28 @@
         </div>
       {% endif %}
 
+      {% set preview_obj = effect.get("preview") %}
+      {% set quoted_vals = preview_obj.get("quoted_values") if preview_obj is mapping else effect.get("quoted_values") %}
+      {% if quoted_vals is mapping and quoted_vals | length %}
+        <div class="mt-2 rounded bg-base-200 px-3 py-2 text-xs" aria-label="Quoted target values">
+          <div class="font-semibold mb-1">Target values (quoted)</div>
+          <dl class="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 font-mono">
+            {% if "name" in quoted_vals %}
+              <dt class="text-muted">name</dt>
+              <dd>{{ quoted_vals["name"] }}</dd>
+            {% endif %}
+            {% if "aliases" in quoted_vals %}
+              <dt class="text-muted">aliases</dt>
+              <dd>{{ quoted_vals["aliases"] | join(", ") }}</dd>
+            {% endif %}
+            {% if "secret_ref" in quoted_vals %}
+              <dt class="text-muted">secret_ref</dt>
+              <dd>{{ quoted_vals["secret_ref"] }}</dd>
+            {% endif %}
+          </dl>
+        </div>
+      {% endif %}
+
       {% set target_notes = effect.get("target_warnings") %}
       {% if target_notes is sequence and target_notes is not string and target_notes | length %}
         {#- A setting of the target that is allowed but risky, for example a

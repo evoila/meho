@@ -730,7 +730,12 @@ async def _stop_of_the_call(
             connector_id=connector_id,
             params=params,
         )
-        return {**envelope, **governance}
+        return {
+            **envelope,
+            **governance,
+            "params_hash": compute_audit_params_hash(params),
+            "approval_params_hash": compute_params_hash(params),
+        }
     return {
         **envelope,
         **_level_fields(descriptor, await _level_in_force(operator, descriptor, target, params)),
@@ -1372,7 +1377,12 @@ async def _preview_with_governance(
             envelope = _refused_envelope(
                 refused, op_id=op_id, connector_id=connector_id, source_kind=descriptor.source_kind
             )
-    return {**envelope, **governance}
+    return {
+        **envelope,
+        **governance,
+        "params_hash": compute_audit_params_hash(params),
+        "approval_params_hash": compute_params_hash(params),
+    }
 
 
 async def _preview_resolved_op(

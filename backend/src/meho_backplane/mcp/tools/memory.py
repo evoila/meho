@@ -137,6 +137,10 @@ from meho_backplane.memory.schemas import MemoryScope
 from meho_backplane.memory.service import MemoryService
 from meho_backplane.memory.snippet import SNIPPET_MAX_CHARS
 from meho_backplane.memory.ttl import resolve_default_expires_at
+from meho_backplane.redaction.free_text_secret_check import (
+    FreeTextSecretDetectedError,
+    audit_free_text_secret_refusal,
+)
 
 __all__: list[str] = []
 
@@ -445,6 +449,25 @@ async def _add_to_memory_handler(
         )
     except PermissionDeniedError as exc:
         raise McpPermissionDeniedError(f"add_to_memory: {exc}") from exc
+    except FreeTextSecretDetectedError as exc:
+        await audit_free_text_secret_refusal(
+            tenant_id=operator.tenant_id,
+            actor_sub=operator.sub,
+            op_id="add_to_memory",
+            policy_rule="secret_check:memory",
+            surface="mcp",
+            error=exc,
+            identifier=slug,
+            method="MCP",
+        )
+        raise McpInvalidParamsError(
+            f"add_to_memory: {exc}",
+            data={
+                "reason": "secret_detected",
+                "field": exc.field,
+                "secret_kind": exc.secret_kind,
+            },
+        ) from exc
     except ValueError as exc:
         # Service raises ValueError for missing target_name on
         # target-scoped writes and for invalid slug shape. Both are
@@ -543,7 +566,9 @@ register_mcp_tool(
             "TTL: an ISO 8601 duration ('P7D', 'PT1H'). A 'user' memory "
             "without `ttl` expires after the 7-day default; null keeps it "
             "forever. Other scopes do not expire by default. Put lasting "
-            "team knowledge in `add_to_knowledge` instead."
+            "team knowledge in `add_to_knowledge` instead. Entries that hold "
+            "a secret (password, token, private key) are refused; use "
+            "placeholders like `<password>` instead."
         ),
         inputSchema={
             "type": "object",

@@ -32,7 +32,8 @@ some fields come straight from the vendor (the ``errors[]`` list of an HTTP
 422, the permission headers of a 403), and a connector can add its own. So
 the same place cleans every string and every field of ``error``, ``extras``
 and ``result``: the value of each secret-named field is replaced, then the
-Tier-1 default policy runs. :func:`redact_error_payload` is that cleanup for
+Tier-1 default policy runs, then the value of each secret-named ``key=value``
+is replaced, also inside a sentence. :func:`redact_error_payload` is that cleanup for
 one value; the dispatcher runs it over a multi-step operation's error
 envelope before the reducer stores the envelope behind a result handle.
 """
@@ -53,6 +54,7 @@ from meho_backplane.operations._errors import (
 )
 from meho_backplane.redaction.engine import redact
 from meho_backplane.redaction.flight_recorder.families import secret_tag_tokens
+from meho_backplane.redaction.key_value_secrets import hide_secret_key_value_leaves
 from meho_backplane.redaction.policy import RedactionPolicy
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
@@ -153,10 +155,14 @@ def redact_error_payload(node: Any, policy: RedactionPolicy | None = None) -> An
     envelope). The default policy is pinned
     (:func:`~meho_backplane.redaction.resolver.get_default_policy`), the same
     as the error builders use, so a registered shadow-mode policy cannot turn
-    it off. Raises when the redaction itself fails; the caller then withholds
-    the value.
+    it off. After them, the value of a secret-named ``key=value`` is hidden,
+    also inside a sentence of an error text
+    (:func:`~meho_backplane.redaction.key_value_secrets.hide_secret_key_values`).
+    Raises when the redaction itself fails; the caller then withholds the
+    value.
     """
-    return redact(scrub_secret_fields(node), policy or get_default_policy()).redacted
+    redacted = redact(scrub_secret_fields(node), policy or get_default_policy()).redacted
+    return hide_secret_key_value_leaves(redacted, in_sentences=True)
 
 
 def redact_error_result(result: OperationResult) -> OperationResult:

@@ -204,6 +204,7 @@ from __future__ import annotations
 import re
 import secrets
 import shlex
+from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Literal, get_args
 
@@ -642,6 +643,27 @@ if [ -n "$BIND9_EXPECTED_SHA256" ]; then
         exit 7
     fi
 fi
+if [ -n "${{BIND9_EXPECTED_SHA256_MAP:-}}" ]; then
+    while IFS= read -r EXP_LINE; do
+        [ -n "$EXP_LINE" ] || continue
+        EXP_DIGEST=${{EXP_LINE%% *}}
+        EXP_PATH=${{EXP_LINE#* }}
+        if [ -f "$EXP_PATH" ]; then
+            ACT_DIGEST=$(sha256sum -- "$EXP_PATH" | cut -d' ' -f1)
+        elif [ ! -e "$EXP_PATH" ]; then
+            ACT_DIGEST="missing"
+        else
+            ACT_DIGEST="not-a-file"
+        fi
+        if [ "$ACT_DIGEST" != "$EXP_DIGEST" ]; then
+            echo "===FAILED_STEP===conflict"
+            echo "===FAILED_DETAIL_BEGIN==="
+            echo "a guarded config file changed after it was read; nothing was written"
+            echo "===FAILED_DETAIL_END==="
+            exit 7
+        fi
+    done <<< "$BIND9_EXPECTED_SHA256_MAP"
+fi
 
 # Step 1: snapshot the bind config root. ``-C /`` so the archive
 # carries absolute paths; restoration extracts back into ``/`` cleanly.
@@ -916,6 +938,7 @@ def _compose_full_script(
     verify_command: str,
     pipeline_script: str,
     expected_sha256: str | None = None,
+    expected_sha256_by_path: Mapping[str, str] | None = None,
 ) -> str:
     """Prepend env-var assignments so the pipeline script's ``$VAR`` refs resolve.
 
@@ -939,6 +962,17 @@ def _compose_full_script(
         raise ValueError("exactly one of staged_bytes / staged_tar_bytes must be provided")
     if expected_sha256 is not None and not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
         raise ValueError("expected_sha256 must be a 64-character lowercase hex string")
+    expected_map_lines: list[str] = []
+    if expected_sha256_by_path:
+        for path, digest in sorted(expected_sha256_by_path.items()):
+            if "\n" in path or "\r" in path or "\x00" in path or not path:
+                raise ValueError("expected_sha256_by_path keys must be single-line paths")
+            if digest != "missing" and not re.fullmatch(r"[0-9a-f]{64}", digest):
+                raise ValueError(
+                    "expected_sha256_by_path values must be 64-character lowercase hex or 'missing'"
+                )
+            expected_map_lines.append(f"{digest} {path}")
+    expected_map_quoted = shlex.quote("\n".join(expected_map_lines))
 
     file_b64 = base64.b64encode(staged_bytes).decode("ascii") if staged_bytes is not None else ""
     tar_b64 = (
@@ -952,6 +986,7 @@ def _compose_full_script(
         f"export BIND9_VALIDATE_CMD={validate_quoted}\n"
         f"export BIND9_VERIFY_CMD={verify_quoted}\n"
         f"export BIND9_EXPECTED_SHA256='{expected_sha256 or ''}'\n"
+        f"export BIND9_EXPECTED_SHA256_MAP={expected_map_quoted}\n"
         f"{pipeline_script}"
     )
 
@@ -1023,6 +1058,7 @@ async def atomic_apply(
     verify_command: str,
     bind_root: str = "/etc/bind",
     expected_sha256: str | None = None,
+    expected_sha256_by_path: Mapping[str, str] | None = None,
     check_real_paths: bool = False,
 ) -> AtomicApplyResult:
     """Stage proposed content under *audit_slice_path* with full snapshot rollback.
@@ -1149,6 +1185,7 @@ async def atomic_apply(
         verify_command=verify_command,
         pipeline_script=pipeline_script,
         expected_sha256=expected_sha256,
+        expected_sha256_by_path=expected_sha256_by_path,
     )
     proc = await connector._remote_bash_with_sudo(
         target,

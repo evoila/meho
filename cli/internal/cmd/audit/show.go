@@ -64,8 +64,7 @@ func newShowCmd() *cobra.Command {
 				"(the check runner read it, and its login has no id), or " +
 				"`kept-login:reader-unknown` (the call used a login MEHO kept in memory, " +
 				"and it is not known whose login read it). The line is missing when no " +
-				"login read a secret for this call. The backplane sends the field " +
-				"only while the switch `AUDIT_SECRET_READ_AS` is on (on by default).",
+				"login read a secret for this call.",
 		},
 		Args:          cobra.ExactArgs(1),
 		SilenceUsage:  true,
@@ -192,15 +191,14 @@ func printEntrySummary(w io.Writer, e *api.AuditEntryDetail) {
 	field("tenant_name:", strOrDash(strDeref(e.TenantName)))
 	field("principal_sub:", e.PrincipalSub)
 	field("principal_name:", strOrDash(strDeref(e.PrincipalName)))
-	// MEHO writes the client block only with AUDIT_CLIENT_IDENTITY on, so
-	// the line is left out when there is nothing to show.
+	// Older rows written before the client block existed have nothing to show,
+	// so the line is left out when it is empty.
 	if via := viaLabel(e.Payload); via != "" {
 		field("via:", via)
 	}
 	field("actor_sub:", strOrDash(strDeref(e.ActorSub)))
 	field("actor_name:", strOrDash(strDeref(e.ActorName)))
-	// MEHO sends the field only with AUDIT_SECRET_READ_AS on, and it is empty
-	// when no login read a secret for the call, so the line is left out then.
+	// Empty when no login read a secret for the call, so the line is left out then.
 	if login := strDeref(e.SecretReadAs); login != "" {
 		field("secret_read_as:", login)
 	}
@@ -237,9 +235,8 @@ func printEntrySummary(w io.Writer, e *api.AuditEntryDetail) {
 }
 
 // viaLabel renders the login client and channel of a row as
-// "<client> (<channel>)", from the payload's "client" block. MEHO writes
-// the block only when AUDIT_CLIENT_IDENTITY is on, so older rows have
-// none and get "", and the summary prints no "via:" line for them.
+// "<client> (<channel>)", from the payload's "client" block. Older rows
+// without a client block get "", and the summary prints no "via:" line for them.
 func viaLabel(payload map[string]any) string {
 	block, ok := payload["client"].(map[string]any)
 	if !ok {

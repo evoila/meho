@@ -42,6 +42,12 @@ _LICENSE = _WORKFLOWS / "dependency-license-check.yml"
 _MCPB = _REPO / "clients" / "claude-desktop-mcpb"
 _LICENSE_TOOLS = _REPO / "scripts" / "ci" / "license-tools"
 _PUSH_ONLY = "github.event_name == 'push'"
+_PUSH_ONLY_IFS = frozenset(
+    {
+        _PUSH_ONLY,
+        "github.event_name == 'push' && github.ref == 'refs/heads/main'",
+    }
+)
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -68,7 +74,7 @@ def _pr_write_problems(workflow: dict[str, Any]) -> list[str]:
     problems = [f"workflow: {r}" for r in _write_rights(workflow.get("permissions", "write-all"))]
     for name, job in cast("dict[str, Any]", workflow["jobs"]).items():
         rights = _write_rights(job.get("permissions"))
-        if rights and job.get("if") != _PUSH_ONLY:
+        if rights and job.get("if") not in _PUSH_ONLY_IFS:
             problems.append(f"job {name} can run on a pull request and has {rights}")
     return problems
 
@@ -125,6 +131,13 @@ def test_image_pr_job_builds_without_push_login_or_signing() -> None:
             lambda w: w["jobs"]["build"].update({"if": "github.event_name == 'push' || true"}),
             "job build",
         ),
+        (lambda w: w["jobs"]["promote-main"].pop("if"), "job promote-main"),
+        (
+            lambda w: w["jobs"]["promote-main"].update(
+                {"if": "github.event_name == 'push' || github.event_name == 'pull_request'"}
+            ),
+            "job promote-main",
+        ),
     ],
     ids=[
         "write-at-workflow-level",
@@ -133,6 +146,8 @@ def test_image_pr_job_builds_without_push_login_or_signing() -> None:
         "write-on-pr-job",
         "publish-job-without-push-only-if",
         "publish-job-if-that-pr-can-pass",
+        "promote-main-without-push-only-if",
+        "promote-main-if-that-pr-can-pass",
     ],
 )
 def test_the_check_catches_a_pull_request_with_write_rights(change: Any, expected: str) -> None:

@@ -1227,6 +1227,18 @@
             }
           },
           {
+            "name": "unsafe_names",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set.",
+              "default": false,
+              "title": "Unsafe Names"
+            },
+            "description": "When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set."
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -39813,6 +39825,11 @@
             "format": "date-time",
             "nullable": true,
             "title": "Server Time"
+          },
+          "unsafe_target_names_count": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Unsafe Target Names Count"
           }
         },
         "type": "object",

@@ -5497,6 +5497,7 @@ meho targets list [flags]
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max targets per page (1..500, server default 100 when omitted)
 - `--product`, `-p` — filter by product slug (exact match)
+- `--unsafe-names` — list only targets whose name, aliases, or secret_ref hold characters outside the safe set
 
 ### `meho targets mark-high-risk`
 

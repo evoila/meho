@@ -15,11 +15,9 @@ builds the three tools from the registered MCP tools instead, like
 * the description is the MCP description. ``call_operation`` drops the part
   about the left-out ``async`` mode and adds one hosted sentence instead;
 * the role floor and capability are the MCP tool's own;
-* ``list_operation_groups`` and ``search_operations`` follow the
-  ``SEARCH_TYPED_FIRST`` switch like ``tools/list`` does
-  (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`):
-  with it off they have no ``include_raw`` input and no line about it. So
-  the toolset builds these tools for each run, not once at import;
+* ``list_operation_groups`` and ``search_operations`` always include the
+  ``include_raw`` input and its description line
+  (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`);
 * ``list_operation_groups`` always carries the ``group`` input and each
   group's ``operations`` field
   (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`).
@@ -41,9 +39,9 @@ does not check the arguments against the schema:
 The toolset uses these tools only when the setting
 ``agent_operation_tools_from_mcp`` is on (off by default). With the setting
 off, the hand-written copies run :func:`check_arguments` against their own
-schema. While ``SEARCH_TYPED_FIRST`` is on, their two discovery tools get the
-``include_raw`` input and its line too (:func:`with_include_raw_input`), so
-a hosted run can follow the note that names the flag.
+schema, and their two discovery tools carry the ``include_raw`` input and
+its line too (:func:`with_include_raw_input`), so a hosted run can follow
+the note that names the flag.
 """
 
 from __future__ import annotations
@@ -113,8 +111,7 @@ LEFT_OUT_FIELDS: dict[str, tuple[str, ...]] = {
     _CALL_OPERATION: ("work_ref", "async", "run_id", "wait_seconds"),
 }
 
-#: The tools whose ``include_raw`` input follows the ``SEARCH_TYPED_FIRST``
-#: switch.
+#: The discovery tools that carry the ``include_raw`` input.
 INCLUDE_RAW_TOOLS: frozenset[str] = frozenset({_LIST_OPERATION_GROUPS, _SEARCH_OPERATIONS})
 
 #: Where the MCP ``call_operation`` text starts to explain ``async`` mode.
@@ -214,21 +211,16 @@ def _build(name: str) -> MetaToolSpec:
 
 
 def build_operation_meta_tools() -> tuple[MetaToolSpec, ...]:
-    """Build the three hosted operation tools from the registered MCP tools.
-
-    The result depends on the ``SEARCH_TYPED_FIRST`` switch, so call this
-    for each run.
-    """
+    """Build the three hosted operation tools from the registered MCP tools."""
     return tuple(_build(name) for name in OPERATION_TOOL_NAMES)
 
 
 def with_include_raw_input(spec: MetaToolSpec) -> MetaToolSpec:
     """Return a hand-written discovery tool with the ``include_raw`` input.
 
-    For the hand-written copies while ``SEARCH_TYPED_FIRST`` is on: the same
-    input and description line as the MCP tool. The shared handler reads
-    the flag. *spec* has no argument check yet; the caller adds it, so the
-    check uses the new schema.
+    Adds the same input and description line as the MCP tool. The shared
+    handler reads the flag. *spec* has no argument check yet; the caller
+    adds it, so the check uses the new schema.
     """
     schema = spec.parameter_schema
     return MetaToolSpec(

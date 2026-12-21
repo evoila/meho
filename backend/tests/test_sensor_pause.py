@@ -415,7 +415,6 @@ async def test_resume_after_auth_pause_runs_again_and_resets_count(
 
 @pytest.mark.asyncio
 async def test_pause_after_refused_logins_writes_an_event(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("CHECKS_AGENT_EVENTS", "true")
     monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "1")
     get_settings.cache_clear()
 
@@ -435,24 +434,6 @@ async def test_pause_after_refused_logins_writes_an_event(monkeypatch: pytest.Mo
     payload = dict(rows[0].payload)
     assert payload["reason"] == "target_credential_stale"
     assert payload["source"]["id"] == str(sensor_id)
-
-
-@pytest.mark.asyncio
-async def test_pause_after_refused_logins_writes_no_event_when_events_are_off(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "1")
-    get_settings.cache_clear()
-
-    async def _dispatch(**_kwargs: Any) -> OperationResult:
-        return _auth_failed_result()
-
-    monkeypatch.setattr("meho_backplane.checks.runner.dispatch", _dispatch)
-    sensor_id = await _create_interval_sensor()
-    assert (await _tick(sensor_id)).status == "paused"
-    async with get_sessionmaker()() as session:
-        rows = (await session.scalars(select(EventOutbox))).all()
-    assert rows == []
 
 
 async def _add_dashboard(sensor_id: uuid.UUID, notify_email: str | None) -> uuid.UUID:
@@ -479,11 +460,9 @@ async def _add_dashboard(sensor_id: uuid.UUID, notify_email: str | None) -> uuid
 async def test_pause_after_refused_logins_mails_the_dashboard_recipients(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # Agent events stay off: the mail does not depend on them.
     monkeypatch.setenv("SENSOR_AUTH_FAILURE_PARK_THRESHOLD", "1")
     monkeypatch.setenv("MAIL_RECIPIENT_ALLOWLIST", "example.com")
     get_settings.cache_clear()
-    assert get_settings().checks_agent_events is False
     sent: list[dict[str, Any]] = []
 
     async def _send_email(*, to: list[str], subject: str, body: str) -> MailSendResult:

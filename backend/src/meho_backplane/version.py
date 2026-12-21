@@ -23,7 +23,7 @@ It is empty for the plain public image.
 
 It also lists ``agent_switches``: each setting that changes what an AI
 agent sees, keyed by its env name, with its value (for example
-``"SEARCH_CLEAR_LEAD": false``). A setting is on the list when its field in
+``"TEAM_KNOWLEDGE_RECALL": false``). A setting is on the list when its field in
 :class:`~meho_backplane.settings.Settings` carries the
 :data:`~meho_backplane.settings.AGENT_FACING` mark. A benchmark run reads
 this list to record which switches were on. The list holds only names and

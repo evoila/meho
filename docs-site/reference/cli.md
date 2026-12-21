@@ -3979,7 +3979,7 @@ meho operation groups <connector_id> [flags]
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--cursor` — the next_cursor of the previous page, to list the next page
 - `--group` — list only this group
-- `--include-raw` — also count raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
+- `--include-raw` — also count raw operations made from the vendor API description
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 
 ### `meho operation preview`
@@ -4037,7 +4037,7 @@ meho operation search <connector_id> [query] [flags]
 
 - `--backplane` — backplane URL to query (defaults to the URL recorded by the most recent `meho login`)
 - `--group` — narrow the search to one group_key within the connector
-- `--include-raw` — also show raw operations made from the vendor API description (matters only while the backplane switch SEARCH_TYPED_FIRST is on)
+- `--include-raw` — also show raw operations made from the vendor API description
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max hits to return (1..50, clamped by the API at 50)
 - `--op-id` — show this one operation's call contract instead of ranked hits
@@ -5497,6 +5497,7 @@ meho targets list [flags]
 - `--json` — emit machine-readable JSON to stdout instead of the human table
 - `--limit` — max targets per page (1..500, server default 100 when omitted)
 - `--product`, `-p` — filter by product slug (exact match)
+- `--unsafe-names` — list only targets whose name, aliases, or secret_ref hold characters outside the safe set
 
 ### `meho targets mark-high-risk`
 

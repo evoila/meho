@@ -399,7 +399,26 @@ func PrintHealth(stdoutW io.Writer, resp *api.HealthResponse) error {
 	if line := formatAgentModelSpend(resp.AgentModelSpend); line != "" {
 		fmt.Fprintln(stdoutW, line)
 	}
+
+	// Legacy targets with names or secret_ref outside the safe character
+	// set (shown to admins only when count > 0).
+	if line := formatUnsafeTargetNames(resp.UnsafeTargetNamesCount); line != "" {
+		fmt.Fprintln(stdoutW, line)
+	}
 	return nil
+}
+
+func formatUnsafeTargetNames(count *int) string {
+	if count == nil || *count <= 0 {
+		return ""
+	}
+	if *count == 1 {
+		return "  1 target has a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names"
+	}
+	return fmt.Sprintf(
+		"  %d targets have a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names",
+		*count,
+	)
 }
 
 // formatAgentModelSpend renders the one warning line for a default agent

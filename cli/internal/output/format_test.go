@@ -85,6 +85,37 @@ func TestRenderHumanHealth_OperationCatalog(t *testing.T) {
 	}
 }
 
+func TestRenderHumanHealth_UnsafeTargetNames(t *testing.T) {
+	base := func(count *int) string {
+		var buf bytes.Buffer
+		resp := &api.HealthResponse{
+			Operator:               api.OperatorIdentity{Sub: "admin-sub"},
+			Vault:                  api.VaultStatus{Reachable: true, ReadOk: true},
+			Db:                     api.DbStatus{Migrated: ptrBool(true)},
+			UnsafeTargetNamesCount: count,
+		}
+		if err := PrintHealth(&buf, resp); err != nil {
+			t.Fatalf("PrintHealth: %v", err)
+		}
+		return buf.String()
+	}
+	zero := 0
+	one := 1
+	three := 3
+	if got := base(nil); strings.Contains(got, "--unsafe-names") {
+		t.Errorf("nil count must omit line; got:\n%s", got)
+	}
+	if got := base(&zero); strings.Contains(got, "--unsafe-names") {
+		t.Errorf("zero count must omit line; got:\n%s", got)
+	}
+	if got := base(&one); !strings.Contains(got, "1 target has a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names") {
+		t.Errorf("singular line missing; got:\n%s", got)
+	}
+	if got := base(&three); !strings.Contains(got, "3 targets have a name, alias, or secret_ref outside the safe set: meho targets list --unsafe-names") {
+		t.Errorf("plural line missing; got:\n%s", got)
+	}
+}
+
 // TestRenderHumanHealth_ConnectorPackages: `meho status` lists the
 // connector packages the image carries (#5036), prints "none" for the
 // plain public image, and prints nothing when an older backplane sends

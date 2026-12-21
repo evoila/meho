@@ -188,7 +188,8 @@ def _operator() -> Operator:
 
 async def _hits() -> dict[str, dict[str, Any]]:
     result = await search_operations(
-        _operator(), {"connector_id": _CONNECTOR, "query": "secret", "limit": 50}
+        _operator(),
+        {"connector_id": _CONNECTOR, "query": "secret", "limit": 50, "include_raw": True},
     )
     hits = {hit["op_id"]: hit for hit in result["hits"]}
     assert set(hits) == set(_OPS)
@@ -349,7 +350,12 @@ async def test_mcp_wire_answer(
             "method": "tools/call",
             "params": {
                 "name": "search_operations",
-                "arguments": {"connector_id": _CONNECTOR, "query": "secret", "limit": 50},
+                "arguments": {
+                    "connector_id": _CONNECTOR,
+                    "query": "secret",
+                    "limit": 50,
+                    "include_raw": True,
+                },
             },
         },
     )

@@ -7,9 +7,9 @@ Boolean env vars are parsed by :func:`parse_bool_env`, which accepts the
 canonical truthy spellings (``1``, ``true``, ``yes``, ``on``,
 case-insensitive) and treats every other value (including the empty
 string) as ``False``. The accept-list is deliberately tight so a
-``MEHO_ENABLE_RBAC_TEST_ROUTE=disabled`` typo doesn't silently mount
-the test routes in production -- the documented contract is that
-*anything other than the four truthy spellings* is off.
+``API_DOCS_ENABLED=disabled`` typo doesn't silently turn a surface on
+-- the documented contract is that *anything other than the four
+truthy spellings* is off.
 """
 
 import os
@@ -37,7 +37,7 @@ def parse_bool_env(value: str | None) -> bool:
     callers (``main.py``) that need the same parsing rule without
     instantiating :class:`Settings` (which requires every chassis env
     var to be set). The accept-list is intentionally tight: a typo
-    like ``MEHO_ENABLE_RBAC_TEST_ROUTE=disabled`` evaluates to
+    like ``API_DOCS_ENABLED=disabled`` evaluates to
     ``False`` rather than the truthy-by-non-empty default Python's
     ``bool(str)`` would produce.
     """

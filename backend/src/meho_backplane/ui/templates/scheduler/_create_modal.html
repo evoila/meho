@@ -208,11 +208,6 @@
           </label>
         </div>
         {% endfor %}
-        {% if not check_events_on %}
-        <div x-show="startOn !== 'custom'" x-cloak role="alert" class="alert alert-warning text-xs">
-          <span>{{ check_events_off_notice }}</span>
-        </div>
-        {% endif %}
         <label class="flex flex-col gap-1" x-show="startOn === 'custom'" x-cloak>
           <span class="text-sm font-medium">Event filter <span class="text-subtle font-normal">(JSON object)</span></span>
           <textarea

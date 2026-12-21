@@ -845,7 +845,12 @@ context (the same pattern as keycloak's `password_secret_ref`, #2401):
   [`load_vault_secret_data`](../../backend/src/meho_backplane/connectors/_shared/vault_creds.py)
   (the same credential-backend seam the kubeconfig loader rides -- no new
   connector dependency), and the resolved key/value is merged into
-  `string_data` (plaintext) / `data` (base64) respectively.
+  `string_data` (plaintext) / `data` (base64) respectively. Plaintext
+  `string_data_secret_ref` values are written verbatim without stripping
+  leading/trailing whitespace or trailing newlines (so PEM certificates and
+  private keys match `k8s.secret.compare_to_ref` immediately, #5807), while
+  `data_secret_ref` still trims stray whitespace from base64 strings and
+  blank/whitespace-only Vault fields are refused.
 - `string_data_secret_mount` / `data_secret_mount` -- the Vault KV-v2
   mount for the corresponding ref map (default `secret`; backends without
   a mount concept, e.g. GSM, ignore it).
@@ -1157,8 +1162,18 @@ message, and the headers can hold a cookie or a token. The error builder
 (`connectors/_shared/k8s_api_error.py`) instead: `HTTP <status> <reason>:
 <message>`, where the message is the `message` of the JSON `Status` body,
 else its `reason`, else the body text. The headers are never part of it.
-For an answer with a status, the result also has `extras.http_status` and
-the message in `extras.upstream_message`, like an httpx error. The
+For an answer with a status, the result also has `extras.http_status`, the
+canonical Kubernetes `Status.reason` (from a closed allowlist of standard
+Kubernetes status reasons; unrecognized strings are discarded) in
+`extras.upstream_reason`, and the message in `extras.upstream_message`, like
+an httpx error. In the dispatcher, Kubernetes HTTP statuses `401`, `403`,
+`404`, `409`, `410`, and `422` map directly to
+`error_code = "connector_http_<status>"` (#5804), so an RBAC denial on a
+secret-sending write (`k8s.secret.create`) keeps `connector_http_403` in
+`resume_outcome.error_code` (shown by `meho approvals show`) and keeps
+`error_code: "connector_http_403"`, `http_status: 403`, and
+`upstream_reason: "Forbidden"` in the error result, stored `resume_result`,
+and durable audit row while vendor message text stays withheld. The
 `k8s.ls` count row and the `k8s.apply` dry-run note use the same text,
 and so does the reason of any preview builder that raises an
 `ApiException` (`preview_failure_reason` in `operations/_preview.py`), which
@@ -1723,14 +1738,18 @@ need no raw kubectl:
   - When an excerpt is cut, the row also has `spec_omitted_keys` or
     `status_omitted_keys`: the top-level keys that are not whole in it.
     The key where the cut falls is in the list too.
-  - Pass `fields` (up to 20 paths that start at `spec` or `status`, for
-    example `spec.schedule` or `status.conditions`; a number picks a
-    list item) to `k8s.cr.list` or `k8s.cr.info`. The row then has
+  - Pass `fields` (up to 20 paths starting at `spec`, `status`, or a supported
+    top-level resource body field — `endpoints`, `ports`, `subsets`,
+    `addressType`, `rules`, `subjects`, `roleRef`, `webhooks` — for example
+    `spec.schedule`, `status.conditions`, `endpoints`, `ports`, or `subsets`
+    for `EndpointSlice` / `Endpoints` objects (#8243); a number picks a list
+    item) to `k8s.cr.list` or `k8s.cr.info`. The row then has
     `fields`, a map from each path to its value, never cut. A path that
     is not in the object is in `fields_missing`, so a missing field does
     not look like a null one. The values come from the redacted object:
-    a Secret's `data` is not readable this way, and HelmChart values
-    stay placeholders. The helpers are in
+    `metadata`, `kind`, and a Secret's `data` / `stringData` are never
+    readable this way, secret-named keys inside top-level blocks are
+    scrubbed, and HelmChart values stay placeholders. The helpers are in
     `ops_customresource_fields.py`.
 - **Built-in kinds** (#3840): the same two ops read any kind no
   dedicated op covers. A built-in group with a name (for example

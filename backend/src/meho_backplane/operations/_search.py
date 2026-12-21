@@ -132,9 +132,9 @@ _ENABLED_FOR_TENANT_SQL = """
                  AND setting.op_id = endpoint_descriptor.op_id), is_enabled)
                ELSE is_enabled END)"""
 
-# Raw-SQL twin of the ``typed_only`` filter (switch ``SEARCH_TYPED_FIRST``,
-# #4712): when set, only typed and multi-step rows are candidates. The
-# kinds are :data:`~meho_backplane.operations._search_typed_first.TYPED_KINDS`.
+# Raw-SQL twin of the ``typed_only`` filter (#4712): when set, only typed
+# and multi-step rows are candidates. The kinds are
+# :data:`~meho_backplane.operations._search_typed_first.TYPED_KINDS`.
 _TYPED_ONLY_SQL = """
           AND (NOT CAST(:typed_only AS boolean)
                OR source_kind IN ('typed', 'composite'))"""
@@ -429,12 +429,12 @@ async def hybrid_search(
     production hits; the SQLite path keeps the unit tests deterministic
     without a Postgres container.
 
-    *keep_best_meaning* (switch ``SEARCH_CLEAR_LEAD``, #6014) adds the
-    candidate with the best meaning score after the top *limit* hits when
-    the cut left it out. The top *limit* hits and their order stay the same.
+    *keep_best_meaning* (#6014) adds the candidate with the best meaning
+    score after the top *limit* hits when the cut left it out. The top
+    *limit* hits and their order stay the same.
 
-    *typed_only* (switch ``SEARCH_TYPED_FIRST``, #4712) keeps only typed and
-    multi-step rows as candidates, so raw rows cannot push them out.
+    *typed_only* (#4712) keeps only typed and multi-step rows as candidates,
+    so raw rows cannot push them out.
     """
     conn = await session.connection()
     if conn.dialect.name == "postgresql":

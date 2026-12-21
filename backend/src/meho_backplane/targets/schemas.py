@@ -63,7 +63,11 @@ from pydantic import (
 from meho_backplane.connectors.schemas import AuthModel
 from meho_backplane.input_refusal import FixedMessageError
 from meho_backplane.targets.extras_limits import check_extras_size
-from meho_backplane.targets.field_rules import check_target_host, check_target_name
+from meho_backplane.targets.field_rules import (
+    check_target_host,
+    check_target_name,
+    check_target_secret_ref,
+)
 from meho_backplane.targets.high_risk import (
     HIGH_RISK_DESCRIPTION,
     HIGH_RISK_SOURCE_DESCRIPTION,
@@ -528,6 +532,13 @@ class TargetCreate(BaseModel):
             check_target_name(item, str(info.field_name))
         return value
 
+    @field_validator("secret_ref")
+    @classmethod
+    def _check_secret_ref(cls, value: str | None) -> str | None:
+        if value is not None:
+            check_target_secret_ref(value)
+        return value
+
     @field_validator("host", "fqdn")
     @classmethod
     def _reject_non_public_destination(cls, value: str | None, info: ValidationInfo) -> str | None:
@@ -756,6 +767,13 @@ class TargetUpdate(BaseModel):
     def _check_aliases(cls, value: list[str] | None) -> list[str] | None:
         for item in value or []:
             check_target_name(item, "aliases")
+        return value
+
+    @field_validator("secret_ref")
+    @classmethod
+    def _check_secret_ref(cls, value: str | None) -> str | None:
+        if value is not None:
+            check_target_secret_ref(value)
         return value
 
     @field_validator("host", "fqdn")

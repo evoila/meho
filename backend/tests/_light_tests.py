@@ -115,6 +115,7 @@ LIGHT_TESTS: tuple[str, ...] = (
     "tests/test_consumer_doc_tool_names.py",
     "tests/test_consumer_routing_render.py",
     "tests/test_core_keycloak_realm.py",
+    "tests/test_install_guides_zsh_safe.py",
     "tests/test_k8s_policy_bundle.py",
     "tests/test_level_exceptions_judge.py",
     "tests/test_markdown_blocks.py",

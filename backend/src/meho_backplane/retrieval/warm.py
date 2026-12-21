@@ -50,8 +50,8 @@ from meho_backplane.retrieval.embedding import (
     EMBEDDING_DIMENSION,
 )
 
-#: Env override for the bake target. The Dockerfile build does NOT set
-#: this, so the image bakes at :data:`BAKED_MODEL_CACHE_DIR` (the
+#: A test and CI hook; an install does not set it. The Dockerfile build does
+#: NOT set this, so the image bakes at :data:`BAKED_MODEL_CACHE_DIR` (the
 #: read-only path the runtime defaults to). CI runs this same module as
 #: the per-PR drift guard but the gha-runner-scale-set sandbox can't
 #: write ``/opt`` — it sets ``MEHO_WARM_CACHE_DIR`` to a writable temp

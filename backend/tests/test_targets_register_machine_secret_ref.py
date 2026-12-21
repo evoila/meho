@@ -162,8 +162,8 @@ async def _set_ref(name: str, secret_ref: str, *, removed: bool) -> None:
 
 @pytest.mark.parametrize(
     "secret_ref",
-    [_OTHER_REF, f"/{_OTHER_REF}/", f"tenants/{OPERATOR_TENANT_ID}/other-name"],
-    ids=["other-target", "other-target-with-slashes", "not-own-path"],
+    [_OTHER_REF, f"/{_OTHER_REF}", f"tenants/{OPERATOR_TENANT_ID}/other-name"],
+    ids=["other-target", "other-target-with-leading-slash", "not-own-path"],
 )
 async def test_unapproved_machine_call_with_another_path_is_refused(
     _seeded: None, secret_ref: str
@@ -175,6 +175,20 @@ async def test_unapproved_machine_call_with_another_path_is_refused(
                 "product": "vault",
                 "host": "vault-c.example",
                 "secret_ref": secret_ref,
+            }
+        )
+
+    assert await _stored_ref("new-vc") == []
+
+
+async def test_unapproved_machine_call_with_trailing_slash_is_refused(_seeded: None) -> None:
+    with pytest.raises(ValueError, match="secret_ref"):
+        await _run_unapproved(
+            {
+                "name": "new-vc",
+                "product": "vault",
+                "host": "vault-c.example",
+                "secret_ref": f"/{_OTHER_REF}/",
             }
         )
 

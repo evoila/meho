@@ -45,8 +45,8 @@ The code is in `backend/src/meho_backplane/session_store/` and
 The operator guide page `docs-site/guides/agent-sessions.md` shows the
 setup. An operator sets the Helm values under `config.sessionStore`
 (`endpoint`, `bucket`, `credentialsVaultPath`, `region`,
-`retentionDaysDefault`, `maxUploadBytes`, `maxUnpackedBytes`, `maxFiles`,
-`cleanupEnabled`, `cleanupIntervalSeconds`). The chart renders each set
+`retentionDaysDefault`, `cleanupEnabled`, `cleanupIntervalSeconds`). The
+chart renders each set
 value into its variable below (`templates/configmap.yaml`); an empty
 value renders nothing, so the default here applies. The chart test is
 `backend/tests/test_chart_session_store_values.py`.
@@ -62,11 +62,12 @@ session_store_not_configured`.
 | `SESSION_STORE_CREDENTIALS_VAULT_PATH` | Vault KV-v2 API path (`secret/data/...`) with the fields `access_key_id` and `secret_access_key` |
 | `SESSION_STORE_REGION` | Region name sent to the store (default `us-east-1`) |
 | `SESSION_STORE_RETENTION_DAYS_DEFAULT` | Retention period of a tenant that set none (default 90) |
-| `SESSION_STORE_MAX_UPLOAD_BYTES` | Largest compressed archive (default 25 MiB) |
-| `SESSION_STORE_MAX_UNPACKED_BYTES` | Largest unpacked archive (default 64 MiB) |
-| `SESSION_STORE_MAX_FILES` | Most entries (files and folders) in one archive (default 2000) |
 | `SESSION_STORE_CLEANUP_ENABLED` | Start the cleanup job (default `true`) |
 | `SESSION_STORE_CLEANUP_INTERVAL_SECONDS` | Time between cleanup runs (default 3600) |
+
+Upload archive limits are fixed in `session_store/config.py`: 25 MiB compressed
+(`MAX_UPLOAD_BYTES`), 64 MiB unpacked (`MAX_UNPACKED_BYTES`), and 2000 archive
+entries (`MAX_FILES`).
 
 The access keys are never a plain setting. MEHO reads them from Vault with
 its scheduler token (`VAULT_SCHEDULER_TOKEN`), for every call to the

@@ -107,9 +107,6 @@ def test_every_value_renders_its_variable() -> None:
     values = {
         "region": ("SESSION_STORE_REGION", "eu-central-1"),
         "retentionDaysDefault": ("SESSION_STORE_RETENTION_DAYS_DEFAULT", "30"),
-        "maxUploadBytes": ("SESSION_STORE_MAX_UPLOAD_BYTES", "1048576"),
-        "maxUnpackedBytes": ("SESSION_STORE_MAX_UNPACKED_BYTES", "8388608"),
-        "maxFiles": ("SESSION_STORE_MAX_FILES", "100"),
         "cleanupEnabled": ("SESSION_STORE_CLEANUP_ENABLED", "false"),
         "cleanupIntervalSeconds": ("SESSION_STORE_CLEANUP_INTERVAL_SECONDS", "60"),
     }
@@ -139,10 +136,6 @@ def test_a_null_block_renders_no_variable() -> None:
 @pytest.mark.parametrize(
     ("flag", "value"),
     [
-        ("--set-string", "maxFiles=many"),
-        ("--set", "maxFiles=2000"),
-        ("--set-string", "maxFiles=0"),
-        ("--set-string", "maxUploadBytes=-1"),
         ("--set-string", "retentionDaysDefault=1.5"),
         ("--set-string", "cleanupIntervalSeconds=59"),
         ("--set-string", "cleanupEnabled=yes"),

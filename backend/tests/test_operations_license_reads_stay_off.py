@@ -339,7 +339,12 @@ async def _audit_rows_for(op_id: str) -> list[AuditLog]:
         )
 
 
-async def _assert_one_refusal_row(op_id: str, audit_id: UUID | None) -> None:
+async def _assert_one_refusal_row(
+    op_id: str,
+    audit_id: UUID | None,
+    *,
+    error_code: str = "license_read_off",
+) -> None:
     """The refused call left one ``policy_decision`` row naming the op and the code."""
     (row,) = await _audit_rows_for(op_id)
     assert row.id == audit_id
@@ -349,7 +354,7 @@ async def _assert_one_refusal_row(op_id: str, audit_id: UUID | None) -> None:
     assert row.tenant_id == _TENANT
     assert row.payload["op_id"] == op_id
     assert row.payload["result_status"] == "denied"
-    assert row.payload["error"]["error_code"] == "license_read_off"
+    assert row.payload["error"]["error_code"] == error_code
     assert row.raw_payload is None
     assert _MADE_UP_KEY not in json.dumps(row.payload)
 
@@ -526,7 +531,7 @@ async def test_a_licence_read_of_another_tenant_stays_unknown(
     assert result.status == "error"
     assert result.extras["error_code"] == "unknown_op"
     assert _KeyReturningConnector.calls == 0
-    assert await _audit_rows_for(_KEY_LIST) == []
+    await _assert_one_refusal_row(_KEY_LIST, result.audit_id, error_code="unknown_op")
 
 
 @pytest.mark.asyncio
@@ -558,7 +563,7 @@ async def test_an_absent_licence_read_stays_unknown(
     )
 
     assert result.extras["error_code"] == "unknown_op"
-    assert await _audit_rows_for(_KEY_LIST) == []
+    await _assert_one_refusal_row(_KEY_LIST, result.audit_id, error_code="unknown_op")
 
 
 # ---------------------------------------------------------------------------

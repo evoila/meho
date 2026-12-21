@@ -23,14 +23,13 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup
 from meho_backplane.operations import reset_dispatcher_caches
-from meho_backplane.operations._search_plain_sentences import search_plain_sentences
 from meho_backplane.operations.meta_tools import (
     SEARCH_NEAR_TIE_BAND,
     OperationSearchHit,
     search_operations,
 )
 from meho_backplane.retrieval.embedding import EMBEDDING_DIMENSION
-from meho_backplane.settings import Settings, get_settings
+from meho_backplane.settings import get_settings
 
 _TENANT_A = UUID("00000000-0000-0000-0000-0000000005a0")
 _TENANT_B = UUID("00000000-0000-0000-0000-0000000005b0")
@@ -171,26 +170,16 @@ def _fake_search(monkeypatch: pytest.MonkeyPatch, hits: list[OperationSearchHit]
     monkeypatch.setattr("meho_backplane.operations.meta_tools.hybrid_search", fake_hybrid_search)
 
 
-def test_switch_is_off_unless_set(monkeypatch: pytest.MonkeyPatch) -> None:
-    assert Settings.model_fields["search_plain_sentences"].default is False
-    assert search_plain_sentences() is False
-    _switch(monkeypatch, "SEARCH_PLAIN_SENTENCES")
-    assert search_plain_sentences() is True
-
-
 @pytest.mark.asyncio
-async def test_one_operation_group_is_matched_only_with_the_switch(
+async def test_one_operation_group_is_always_matched(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
     group_id = await _seed_group("object-collect")
     await _seed_op("vault.one", group_id=group_id)
     await _seed_op("vault.other", group_id=None)
 
-    before = await _search(_UNRELATED_QUERY, group="object-collect")
-    assert before["outcome"] == "ambiguous", before
-    assert [h["op_id"] for h in before["hits"]] == ["vault.one"]
-
-    _switch(monkeypatch, "SEARCH_PLAIN_SENTENCES")
+    monkeypatch.setenv("SEARCH_PLAIN_SENTENCES", "false")
+    get_settings.cache_clear()
     after = await _search(_UNRELATED_QUERY, group="object-collect")
     assert after["outcome"] == "matched", after
     assert after["advisory"] is None
@@ -276,21 +265,19 @@ _CLEAR_LEAD = [
 
 
 @pytest.mark.asyncio
-async def test_top_hit_with_a_query_word_is_matched_only_with_the_switch(
+async def test_top_hit_with_a_query_word_is_always_matched(
     monkeypatch: pytest.MonkeyPatch, embedding: AsyncMock
 ) -> None:
-    """No keyword score, but the top hit holds "list": ``matched`` with the switch."""
+    """No keyword score, but the top hit holds "list": always ``matched``."""
     await _seed_op("vault.one", group_id=None)
     _fake_search(monkeypatch, _CLEAR_LEAD)
     assert len(_SENTENCE.split()) >= 8
 
-    before = await _search(_SENTENCE)
-    assert before["outcome"] == "ambiguous", before
-
-    _switch(monkeypatch, "SEARCH_PLAIN_SENTENCES")
+    monkeypatch.setenv("SEARCH_PLAIN_SENTENCES", "false")
+    get_settings.cache_clear()
     after = await _search(_SENTENCE)
     assert after["outcome"] == "matched", after
-    assert [h["op_id"] for h in after["hits"]] == [h["op_id"] for h in before["hits"]]
+    assert [h["op_id"] for h in after["hits"]] == ["vault.kv.list", "vault.kv.read"]
 
 
 @pytest.mark.asyncio

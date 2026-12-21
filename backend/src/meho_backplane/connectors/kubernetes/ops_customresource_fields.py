@@ -19,11 +19,43 @@ from __future__ import annotations
 import json
 from typing import Any
 
-__all__ = ["FIELD_PATH_PATTERN", "MAX_FIELD_PATHS", "omitted_top_level_keys", "select_fields"]
+__all__ = [
+    "ALLOWED_FIELD_ROOTS",
+    "FIELD_PATH_PATTERN",
+    "MAX_FIELD_PATHS",
+    "omitted_top_level_keys",
+    "select_fields",
+]
 
-#: A path starts at ``spec`` or ``status`` and goes down by dots. A number
-#: picks an item of a list. Metadata is read by the other columns.
-FIELD_PATH_PATTERN = r"^(spec|status)(\.[^.\s]+)*$"
+#: Allowed top-level resource body roots that ``fields`` may read.
+#: ``spec`` and ``status`` cover most resources; ``endpoints``, ``ports``,
+#: ``addressType``, and ``subsets`` cover Kubernetes ``EndpointSlice`` and
+#: core ``Endpoints`` objects whose payload lives at the top level (#8243);
+#: ``rules``, ``subjects``, ``roleRef``, and ``webhooks`` cover RBAC and
+#: admission webhook resources. ``metadata``, ``apiVersion``, ``kind``,
+#: ``data``, ``stringData``, and ``binaryData`` stay excluded so metadata is
+#: read only through the bounded columns and ``Secret`` data is never read raw.
+ALLOWED_FIELD_ROOTS: frozenset[str] = frozenset(
+    {
+        "spec",
+        "status",
+        "endpoints",
+        "ports",
+        "subsets",
+        "addressType",
+        "rules",
+        "subjects",
+        "roleRef",
+        "webhooks",
+    }
+)
+
+#: A path starts at an allowed top-level body root and goes down by dots. A
+#: number picks an item of a list. Metadata is read by the other columns.
+FIELD_PATH_PATTERN = (
+    r"^(spec|status|endpoints|ports|subsets|addressType|rules|subjects|roleRef|webhooks)"
+    r"(\.[^.\s]+)*$"
+)
 
 #: Most paths one call may ask for.
 MAX_FIELD_PATHS = 20
@@ -71,7 +103,7 @@ def select_fields(obj: dict[str, Any], paths: list[str]) -> tuple[dict[str, Any]
     missing: list[str] = []
     for path in paths:
         ok, value = (
-            _read_path(obj, path) if path.split(".")[0] in ("spec", "status") else (False, None)
+            _read_path(obj, path) if path.split(".")[0] in ALLOWED_FIELD_ROOTS else (False, None)
         )
         if ok:
             found[path] = value

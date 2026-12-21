@@ -180,17 +180,26 @@ async def _make_login(db: dict[str, Any], role: str) -> str:
     return f"postgresql://{_auth(db['server'], role, password)}/{db['name']}"
 
 
-async def _run_runner(url: str, role: str, *, wait_seconds: str = "60") -> tuple[int, str]:
+async def _run_runner(url: str, role: str, *, wait_seconds: float | None = None) -> tuple[int, str]:
     env = {
         **os.environ,
         "DATABASE_URL": url,
-        "MIGRATION_DB_WAIT_SECONDS": wait_seconds,
         RUNTIME_ROLE_ENV_VAR: role,
     }
+    if wait_seconds is None:
+        args = [sys.executable, "-m", "meho_backplane.db.migrate"]
+    else:
+        args = [
+            sys.executable,
+            "-c",
+            (
+                "import sys; from meho_backplane.db import migrate; "
+                f"migrate.DB_WAIT_SECONDS = {wait_seconds!r}; "
+                "sys.exit(migrate.main())"
+            ),
+        ]
     proc = await asyncio.create_subprocess_exec(
-        sys.executable,
-        "-m",
-        "meho_backplane.db.migrate",
+        *args,
         cwd=_BACKEND_DIR,
         env=env,
         stdout=asyncio.subprocess.PIPE,
@@ -212,7 +221,6 @@ async def _run_runner_until_it_waits(
     env = {
         **os.environ,
         "DATABASE_URL": url,
-        "MIGRATION_DB_WAIT_SECONDS": "60",
         RUNTIME_ROLE_ENV_VAR: role,
     }
     proc = await asyncio.create_subprocess_exec(
@@ -373,7 +381,7 @@ async def test_runner_waits_for_a_role_created_a_moment_later(owner_db: dict[str
     assert code == 0, err
     # The elapsed seconds depend on runner speed; only the message counts.
     assert re.search(
-        rf"migration_runtime_role_waiting: no role '{role}' yet; waited \d+ s of 60 s", err
+        rf"migration_runtime_role_waiting: no role '{role}' yet; waited \d+ s of 300 s", err
     ), err
     assert f"migration_runtime_role_granted: {role}" in err
 
@@ -382,7 +390,7 @@ async def test_runner_waits_for_a_role_created_a_moment_later(owner_db: dict[str
 async def test_runner_fails_when_the_role_never_appears(owner_db: dict[str, Any]) -> None:
     role = f"never_{uuid.uuid4().hex[:8]}"
 
-    code, err = await _run_runner(owner_db["owner_url"], role, wait_seconds="2")
+    code, err = await _run_runner(owner_db["owner_url"], role, wait_seconds=2.0)
 
     assert code == 1
     assert err.rstrip().splitlines()[-1] == (

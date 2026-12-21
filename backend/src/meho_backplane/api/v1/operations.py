@@ -181,9 +181,9 @@ def connector_not_ingested_404(exc: ConnectorNotIngestedError) -> HTTPException:
 
 #: The ``include_raw`` query parameter of ``/groups`` and ``/search`` (#4712).
 _INCLUDE_RAW_DESCRIPTION = (
-    "Also show raw operations made from the vendor API description. Used only "
-    "while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is "
-    "typed and multi-step operations only, and the answer has `raw_operations`."
+    "Also show raw operations made from the vendor API description. By "
+    "default only typed and multi-step operations are shown, and the answer "
+    "has `raw_operations`."
 )
 
 

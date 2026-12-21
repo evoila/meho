@@ -216,7 +216,7 @@ def code_marks(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[RowKey, Marks]]
     here, so each register call runs and passes the values of its
     definition in code.
     """
-    monkeypatch.delenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", raising=False)
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", False)
     get_settings.cache_clear()
     clear_typed_op_snapshot()
     noted: dict[RowKey, Marks] = {}

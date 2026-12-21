@@ -302,6 +302,45 @@ def _not_stored(
     )
 
 
+def _safe_robot_permissions(created: Any, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return only safe permission fields (kind, namespace, access) for a robot."""
+    from meho_backplane.connectors.harbor.connector import robot_access_actions
+
+    raw_perms = created.get("permissions") if isinstance(created, dict) else None
+    if isinstance(raw_perms, list) and raw_perms:
+        cleaned: list[dict[str, Any]] = []
+        for entry in raw_perms:
+            if not isinstance(entry, dict):
+                continue
+            raw_access = entry.get("access")
+            access_list: list[dict[str, str]] = []
+            if isinstance(raw_access, list):
+                for item in raw_access:
+                    if isinstance(item, dict):
+                        res = item.get("resource")
+                        act = item.get("action")
+                        if isinstance(res, str) and isinstance(act, str):
+                            access_list.append({"resource": res, "action": act})
+            perm: dict[str, Any] = {"access": access_list}
+            if isinstance(entry.get("kind"), str):
+                perm["kind"] = entry["kind"]
+            if isinstance(entry.get("namespace"), str):
+                perm["namespace"] = entry["namespace"]
+            cleaned.append(perm)
+        if cleaned:
+            return cleaned
+    return [
+        {
+            "kind": "project",
+            "namespace": str(params["project"]),
+            "access": [
+                {"resource": "repository", "action": action}
+                for action in robot_access_actions(params)
+            ],
+        }
+    ]
+
+
 async def store_new_robot_secret(
     connector: HarborConnector,
     operator: Operator,
@@ -334,9 +373,14 @@ async def store_new_robot_secret(
         if not isinstance(exc, Exception):
             raise
         return _not_stored(dest, exc, robot_id, robot_deleted)
+    raw_expires = created.get("expires_at") if isinstance(created, dict) else None
+    expires_at = raw_expires if isinstance(raw_expires, (int, str)) else None
     return {
         "id": robot_id,
         "name": created["name"],
+        "permissions": _safe_robot_permissions(created, params),
+        "duration": int(params["duration"]),
+        "expires_at": expires_at,
         "status": "stored",
         "stored_to": stored_to,
         "value_fingerprint": material.fingerprint,

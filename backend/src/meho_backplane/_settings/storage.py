@@ -70,12 +70,6 @@ class StorageSettings(BaseModel):
         pool. Default 10 follows SQLAlchemy 2.x's published guidance
         for a single-replica web service; raise it when sustained
         request concurrency exceeds the default.
-    database_pool_timeout:
-        Seconds to wait for an available pool connection before
-        raising :class:`sqlalchemy.exc.TimeoutError`. Default 30s
-        gives a real PG outage time to recover before requests start
-        failing fast; tune downward for traffic shapes where
-        backpressure is preferred to long latency.
     retrieval_embedding_model:
         fastembed-supported model identifier the
         :class:`~meho_backplane.retrieval.embedding.EmbeddingService`
@@ -395,33 +389,6 @@ class StorageSettings(BaseModel):
         this off, nothing in an install changes. Env ``SPACES_ENABLED``.
     """
 
-    #: Test-only: when True, ``encode_endpoint_text`` returns a zero
-    #: vector instead of computing the real fastembed embedding for a
-    #: descriptor at registration time. Set via
-    #: ``MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING`` by the test conftest so
-    #: the per-test app-lifespan boot (which re-runs
-    #: ``run_typed_op_registrars`` against a fresh per-test DB) does not
-    #: re-embed every typed-op descriptor — the dominant unit-job cost
-    #: per #771. Tests that exercise operation semantic-search seed
-    #: their own real embeddings and leave this off. NEVER set in
-    #: production: stubbed descriptor vectors make operation search
-    #: return meaningless rankings.
-    test_stub_descriptor_embedding: bool = False
-    #: Test-only: when True, ``run_typed_op_registrars`` snapshots the
-    #: built-in descriptor + operation-group rows into a per-process
-    #: cache on its first invocation, then on every subsequent
-    #: invocation bulk-inserts that snapshot instead of re-running every
-    #: connector's registrar callable. Set via
-    #: ``MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS`` by the test conftest:
-    #: the unit suite boots the FastAPI app ~200+ times (once per
-    #: app-booting test) against a fresh per-test DB, and replaying a
-    #: cached snapshot as two bulk inserts is ~100x cheaper than
-    #: re-running ~90 per-op registrations (group resolve + natural-key
-    #: lookup + INSERT + flush) on every boot. NEVER set in production:
-    #: a pod boots once, so the cache never hits, and a stale cache from
-    #: a prior boot would mask a connector's registration change. See
-    #: ``run_typed_op_registrars`` for the snapshot/replay contract.
-    test_amortize_typed_op_registrars: bool = False
     #: Test-only: when True, the start fails on purpose right after the
     #: built-in operation rows and the release stamp were written, inside
     #: their transaction, after changing every built-in row in a visible
@@ -433,7 +400,6 @@ class StorageSettings(BaseModel):
     test_fail_start_after_registration: bool = False
     database_url: str = Field(min_length=1)
     database_pool_size: int = Field(default=10, gt=0)
-    database_pool_timeout: float = Field(default=30.0, gt=0)
     retrieval_embedding_model: str = Field(
         default=DEFAULT_EMBEDDING_MODEL,
         min_length=1,
@@ -619,20 +585,11 @@ def storage_env() -> dict[str, Any]:
         int(request_usage_retention_raw) if request_usage_retention_raw else None
     )
     return env_kwargs(
-        test_stub_descriptor_embedding=parse_bool_env(
-            os.environ.get("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING"),
-        ),
-        test_amortize_typed_op_registrars=parse_bool_env(
-            os.environ.get("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS"),
-        ),
         test_fail_start_after_registration=parse_bool_env(
             os.environ.get("MEHO_TEST_FAIL_START_AFTER_REGISTRATION"),
         ),
         database_url=os.environ["DATABASE_URL"],
         database_pool_size=int(os.environ.get("DATABASE_POOL_SIZE", "10")),
-        database_pool_timeout=float(
-            os.environ.get("DATABASE_POOL_TIMEOUT", "30.0"),
-        ),
         retrieval_embedding_model=os.environ.get(
             "RETRIEVAL_EMBEDDING_MODEL",
             DEFAULT_EMBEDDING_MODEL,

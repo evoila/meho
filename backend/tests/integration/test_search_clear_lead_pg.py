@@ -150,7 +150,7 @@ async def _search(query: str, **extra: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_right_operation_not_first_is_ambiguous_only_with_the_switch(
+async def test_right_operation_not_first_is_always_ambiguous(
     pg_engine: None,  # noqa: F811 -- fixture
     fixed_vectors: None,
     monkeypatch: pytest.MonkeyPatch,
@@ -158,17 +158,11 @@ async def test_right_operation_not_first_is_ambiguous_only_with_the_switch(
     await _seed(_OPS)
 
     _set_switch(monkeypatch, on=False)
-    off = await _search(_QUERY)
-    assert off["hits"][0]["op_id"] != _RIGHT_OP, off
-    assert off["hits"][0]["bm25_score"] is not None
-    assert next(h for h in off["hits"] if h["op_id"] == _RIGHT_OP)["bm25_score"] is None
-    assert off["outcome"] == "matched", off
-
-    _set_switch(monkeypatch, on=True)
     on = await _search(_QUERY)
+    assert on["hits"][0]["op_id"] != _RIGHT_OP, on
+    assert on["hits"][0]["bm25_score"] is not None
+    assert next(h for h in on["hits"] if h["op_id"] == _RIGHT_OP)["bm25_score"] is None
     assert on["outcome"] == "ambiguous", on
-    # Only the outcome changes: same hits, same order, same scores.
-    assert on["hits"] == off["hits"]
 
 
 @pytest.mark.asyncio
@@ -222,14 +216,9 @@ async def test_closer_hit_below_tenth_answers_ambiguous_with_the_switch(
     await _seed((*keyword_ops, (_RIGHT_OP, "VMs in the inventory.", "All VMs.", 0.10)))
 
     _set_switch(monkeypatch, on=False)
-    off = await _search(_QUERY, limit=20)
-    assert [h["op_id"] for h in off["hits"]].index(_RIGHT_OP) == 10, off
-    default_off = await _search(_QUERY)
-    assert _RIGHT_OP not in [h["op_id"] for h in default_off["hits"]]
-    assert default_off["outcome"] == "matched", default_off
-
-    _set_switch(monkeypatch, on=True)
+    wide = await _search(_QUERY, limit=20)
+    assert [h["op_id"] for h in wide["hits"]].index(_RIGHT_OP) == 10, wide
     default_on = await _search(_QUERY)
+    assert _RIGHT_OP not in [h["op_id"] for h in default_on["hits"]]
     assert default_on["outcome"] == "ambiguous", default_on
-    # Only the outcome changes: same hits, same order, same scores.
-    assert default_on["hits"] == default_off["hits"]
+    assert default_on["hits"] == wide["hits"][:10]

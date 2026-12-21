@@ -2804,6 +2804,69 @@ async def _handle_http_status_error(
         )
 
     duration_ms = _elapsed_ms(started)
+    if redirect_on_change and status_code in (301, 302, 303):
+        from meho_backplane.operations._redirect_outcome import resolve_redirect_on_change
+
+        try:
+            resolution = await resolve_redirect_on_change(
+                http_exc=http_exc,
+                op_id=op_id,
+                descriptor=descriptor,
+                connector_instance=connector_instance,
+                operator=operator,
+                target=target,
+                params=params,
+                audit_id=audit_id,
+                duration_ms=duration_ms,
+                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
+            )
+        except Exception as exc:
+            _log.warning(
+                "redirect_resolution_failed",
+                op_id=op_id,
+                status_code=status_code,
+                error_type=type(exc).__name__,
+            )
+            resolution = None
+        if resolution is not None:
+            audit_keys = tuple(resolution.audit_extras.keys())
+            if audit_keys:
+                structlog.contextvars.bind_contextvars(**resolution.audit_extras)
+            try:
+                if resolution.result.status == "ok":
+                    try:
+                        receipt = await audit_safe(
+                            audit_id=audit_id,
+                            event_class=AuditEventClass.OPERATION_EXECUTION,
+                            operator=operator,
+                            descriptor=descriptor,
+                            target=target,
+                            params_hash=params_hash,
+                            result_status="ok",
+                            duration_ms=duration_ms,
+                            raw_payload=resolution.raw_payload,
+                            require_audit=True,
+                        )
+                    except AuditCommitError:
+                        return result_audit_commit_failed(op_id, duration_ms)
+                    return resolution.result.model_copy(update={"audit_id": receipt})
+                return await _audit_error_and_return(
+                    resolution.result,
+                    audit_id=audit_id,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params=params,
+                    params_hash=params_hash,
+                    duration_ms=duration_ms,
+                    change_may_have_run=(
+                        resolution.result.extras.get("execution_outcome") == UNCERTAIN_OUTCOME
+                    ),
+                )
+            finally:
+                if audit_keys:
+                    structlog.contextvars.unbind_contextvars(*audit_keys)
+
     return await _audit_error_and_return(
         _classify_http_status_error(
             http_exc=http_exc,

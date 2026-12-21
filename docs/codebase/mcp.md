@@ -975,17 +975,16 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     rules (fix `params` on `invalid_params`; `awaiting_approval` is a
     success that waits for a person and must not be retried; a
     destructive op needs `preview_operation` first).
-  - `guidance` — only when the switch `OPERATION_CONTRACT_GUIDANCE` is
-    on (off by default, #4757) and the op has written guidance. It holds
+  - `guidance` — present when the op has written guidance (#4757). It holds
     the prose keys of the op's `llm_instructions`: `when_to_call` (and
     the older `when_to_use`), `preconditions`, `parameter_hints` (a map
     of parameter name to hint), `output_shape` and `next_step`. Each text
     is cut to 1000 characters and the whole block to 3000; a cut text
     ends with `…`, and when the total runs out the later keys are left
     out. Machine keys (`pagination_hint`, `result_*`) are not in it.
-    With the switch off, or without guidance, the key is not in the
-    answer at all. The rules live in `operations/_contract_guidance.py`;
-    tests in `backend/tests/test_operation_contract_guidance.py`.
+    Without guidance, the key is not in the answer at all. The rules live
+    in `operations/_contract_guidance.py`; tests in
+    `backend/tests/test_operation_contract_guidance.py`.
 - **Unknown op.** A known connector with no such enabled op raises
   `UnknownOperationError`: MCP answers `-32602` with
   `data.reason="unknown_op"`, REST answers `404` with
@@ -1045,10 +1044,8 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     live run on a test install: set a `custom_description`, search
     with words that appear only in it, check the hit shows the new
     text, set it to `null`, check the original is back.
-- **How to call a hit, behind a switch (#4331).** The backplane switch
-  `SEARCH_HIT_CALL_HINTS` (an env var, off by default) adds two small
-  fields to each ranked hit, so an agent can make a right first call
-  without a second lookup:
+- **How to call a hit (#4331).** Each ranked hit carries two small
+  fields so an agent can make a right first call without a second lookup:
   - `required_params`: the names in the top-level `required` list of the
     operation's stored `parameter_schema`, in that order. `call_operation`
     checks `params` against that same schema. Names only, no schemas: the
@@ -1060,21 +1057,9 @@ say *how* to call it. Exact-op mode closes that gap without a new tool:
     `target.required` also uses. So the two always agree. Every generic
     (ingested) operation needs a target; a typed or multi-step operation
     needs one when its handler reaches the connector through the target.
-  - **Off (default):** both keys are left out, and the handler of a hit is
-    not even imported, so every answer is the same as before. The
-    registered `outputSchema` names both fields; while the switch is off,
-    `call_hints_schema_for_settings`
-    (`mcp/tools/_search_call_hints_schema.py`) takes them out of the
-    schema that `tools/list` sends. The REST `GET /api/v1/operations/search`
-    answer follows the same switch; the CLI `meho operation search --json`
-    prints the fields when the backplane sends them.
-  - **Before turning it on** (measurement plan of the pull request): on
-    the benchmark lane, compare the job score with the switch off and on,
-    for a small model and for Claude, and the size of a search answer
-    (it must grow by less than 10%). Turn it on only if the small model's
-    score goes up and Claude's does not go down. Then one live run on a
-    test install through the agent surface. Code:
-    `operations/_search_call_hints.py`. Tests:
+  - Both fields are always present in the MCP `outputSchema`, REST
+    `GET /api/v1/operations/search`, and CLI `meho operation search --json`.
+    Code: `operations/_search_call_hints.py`. Tests:
     `backend/tests/test_search_hit_call_hints.py`.
 
 The `outputSchema` is a top-level `oneOf` of the ranked shape (hits plus
@@ -1216,12 +1201,9 @@ Every other result has an `outcome` field:
   - **Before turning it on:** compare the benchmark lane with the switch
     off and on, for a small model and for Claude, then one live run on a
     test install (see the pull request of #4712).
-- **Operations in the group listing, behind a switch (#4713).** A model
-  had to search to see any operation, and a search needs good words. The
-  backplane switch `GROUP_LISTING_OPERATIONS` (an env var, off by default)
+- **Operations in the group listing (#4713).** `list_operation_groups`
   lets a model walk down without a search query: connector, group,
-  operation, contract (`search_operations` with `op_id`), call. When on,
-  `list_operation_groups` changes like this (MCP, REST
+  operation, contract (`search_operations` with `op_id`), call (MCP, REST
   `GET /api/v1/operations/groups` and CLI `meho operation groups` the
   same):
   - Each group has `operations`: its typed and multi-step operations

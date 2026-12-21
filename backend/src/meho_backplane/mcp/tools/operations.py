@@ -508,9 +508,8 @@ _SAFETY_LEVEL_SCHEMA: dict[str, Any] = {
 
 #: Ranked mode: slim hits. The three score fields appear only when a
 #: tenant_admin caller sets ``include_scores`` (#3668). ``category`` and
-#: ``labels`` come from ``_search_classification``. ``required_params`` and ``target_required``
-#: appear only while the ``SEARCH_HIT_CALL_HINTS`` switch is on
-#: (``_search_call_hints_schema``, #4331).
+#: ``labels`` come from ``_search_classification``. ``required_params`` and
+#: ``target_required`` come from ``_search_call_hints_schema`` (#4331).
 _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -554,8 +553,7 @@ _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 #: The optional written guidance of an exact-op contract (#4757). Present
-#: only when the ``OPERATION_CONTRACT_GUIDANCE`` switch is on and the op
-#: has some; see ``operations._contract_guidance``.
+#: when the op has some; see ``operations._contract_guidance``.
 _CONTRACT_GUIDANCE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (

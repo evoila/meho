@@ -822,7 +822,7 @@ async def test_search_operations_ranks_lexical_match_first(
     # `vault.kv.read` is the obvious lexical match for "read secret".
     assert len(hits) >= 1
     assert hits[0]["op_id"] == "vault.kv.read"
-    # #3668: a ranked hit is slim by default -- no ranking scores.
+    # #3668 / #4331: a ranked hit carries call hints, no ranking scores.
     assert set(hits[0]) == {
         "op_id",
         "summary",
@@ -830,6 +830,8 @@ async def test_search_operations_ranks_lexical_match_first(
         "group_key",
         "safety_level",
         "requires_approval",
+        "required_params",
+        "target_required",
     }
 
 

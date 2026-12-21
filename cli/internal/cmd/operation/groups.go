@@ -38,9 +38,7 @@ type GroupSummary struct {
 	OperationsMore int               `json:"operations_more,omitempty"`
 }
 
-// GroupOperation is one typed or multi-step operation of a group. The
-// backplane sends the list only while its GROUP_LISTING_OPERATIONS switch
-// is on.
+// GroupOperation is one typed or multi-step operation of a group.
 type GroupOperation struct {
 	OpID             string  `json:"op_id"`
 	Summary          *string `json:"summary"`
@@ -126,8 +124,7 @@ func newGroupsCmd() *cobra.Command {
 		"also count raw operations made from the vendor API description "+
 			"(matters only while the backplane switch SEARCH_TYPED_FIRST is on)")
 	cmd.Flags().StringVar(&query.group, "group", "",
-		"list only this group (matters only while the backplane switch "+
-			"GROUP_LISTING_OPERATIONS is on)")
+		"list only this group")
 	cmd.Flags().StringVar(&query.cursor, "cursor", "",
 		"the next_cursor of the previous page, to list the next page")
 	cmd.Flags().BoolVar(&jsonOut, "json", false,

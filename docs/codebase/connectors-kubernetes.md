@@ -1067,9 +1067,7 @@ by default), `register_operations()` stores the op with the texts of
   `search_operations` answer.
 - A `when_to_use` text, a `dry_run` hint and an `output_shape` text. The
   agent reads them in the `guidance` block of an exact-op
-  `search_operations` call. That block is there only while
-  `OPERATION_CONTRACT_GUIDANCE` is on too (off by default). So on a default
-  install only the summary line reaches the agent.
+  `search_operations` call.
 
 It tells the agent:
 

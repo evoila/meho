@@ -220,10 +220,9 @@ async def get_groups(
         default=None,
         max_length=256,
         description=(
-            "A `group_key`: list only this group. Used only while the "
-            "backplane switch `GROUP_LISTING_OPERATIONS` is on; then each "
-            "group also lists its typed and multi-step `operations`, and an "
-            "answer ends early (with `next_cursor`) to stay under 12 KB."
+            "A `group_key`: list only this group. Each group also lists its "
+            "typed and multi-step `operations`, and an answer ends early "
+            "(with `next_cursor`) to stay under 12 KB."
         ),
     ),
     operator: Operator = _require_operator,

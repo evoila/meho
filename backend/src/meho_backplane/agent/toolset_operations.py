@@ -20,10 +20,9 @@ builds the three tools from the registered MCP tools instead, like
   (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`):
   with it off they have no ``include_raw`` input and no line about it. So
   the toolset builds these tools for each run, not once at import;
-* ``list_operation_groups`` follows the ``GROUP_LISTING_OPERATIONS`` switch
-  the same way
-  (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`):
-  with it off it has no ``group`` input and no ``operations`` field.
+* ``list_operation_groups`` always carries the ``group`` input and each
+  group's ``operations`` field
+  (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`).
 
 The handlers are the shared ones in
 :mod:`meho_backplane.operations.meta_tools`, the same ones the older copies

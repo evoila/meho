@@ -492,7 +492,8 @@ A test vendor often has no TLS and sits on a private address:
   target. The default is `https`.
 - A vendor on a private address needs that address or range in
   `config.targetSsrfAllowlist`. MEHO refuses private addresses by default
-  ([`target-ssrf-guard.md`](target-ssrf-guard.md)).
+  ([`target-ssrf-guard.md`](target-ssrf-guard.md); named file sources use
+  [`file-sources.md`](file-sources.md)).
 
 ### Tier 2: an image evoila signs
 

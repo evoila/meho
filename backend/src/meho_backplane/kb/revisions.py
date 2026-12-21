@@ -89,6 +89,7 @@ from meho_backplane.kb.schemas import (
     META_PROVENANCE,
     KbEntryRevision,
 )
+from meho_backplane.kb.secret_check import check_entry_for_secrets
 from meho_backplane.kb.shared import visible_to
 from meho_backplane.kb.stale_revision import (
     KbStaleRevisionError,
@@ -181,6 +182,7 @@ async def write_entry(
     metadata_for: MetadataForWrite,
     expected: ExpectedRevision | None = None,
     keep_timestamps: bool = False,
+    skip_secret_check: bool = False,
 ) -> tuple[Document, uuid.UUID, bool]:
     """Publish the head, its current revision and its passages together.
 
@@ -212,12 +214,17 @@ async def write_entry(
     ``updated_at`` of the passages they replace. Passages that are kept
     are not touched, so each keeps its own times. Searches filter on
     these times.
+
+    *skip_secret_check* is strictly for internal re-embedding of entries
+    already stored in the database whose text and metadata are unchanged.
     """
     log = structlog.get_logger()
     for attempt in range(1, _WRITE_ATTEMPTS + 1):
         try:
             snapshot = await _read_snapshot(tenant_id, slug)
             metadata = metadata_for(snapshot.metadata)
+            if not skip_secret_check:
+                check_entry_for_secrets(slug=slug, body=body, metadata=metadata)
             await _check_expected(tenant_id, slug, snapshot, expected)
             plan = await _prepare(tenant_id, slug, body, metadata, snapshot)
             doc, revision_id = await _publish(

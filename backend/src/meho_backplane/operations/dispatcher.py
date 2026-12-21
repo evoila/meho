@@ -310,7 +310,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.caller_record import apply_caller_block, caller_columns
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, is_human_principal
 from meho_backplane.auth.principal_block import (
     PrincipalBlockedStepError,
     PrincipalBlockUnavailableError,
@@ -336,6 +336,7 @@ from meho_backplane.connectors import (
     resolve_connector_or_label,
     resolve_target_version,
 )
+from meho_backplane.connectors._shared.login_mark import track_operation_send
 from meho_backplane.connectors._shared.vault_creds import (
     SecretRefReadError,
     TargetSecretForbiddenError,
@@ -345,6 +346,7 @@ from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.adapters.http import change_sent_once_before
 from meho_backplane.connectors.base import (
     Connector,
+    ConnectorInvalidParamsError,
     ConnectorPathNotAllowedError,
     ConnectorResourceNotFoundError,
     shim_kind,
@@ -428,6 +430,7 @@ from meho_backplane.operations._errors import (
     result_connector_vault_forbidden,
     result_connector_vault_write_forbidden,
     result_denied,
+    result_handler_invalid_params,
     result_handler_unreachable,
     result_idempotency_key_conflict,
     result_invalid_op_schema,
@@ -490,6 +493,7 @@ from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._secret_values import (
     fingerprint_hidden_values,
     fingerprint_value,
+    has_caller_only_fields,
     hide_secret_values,
     hides_secret_values,
     reveal_hidden_values,
@@ -554,6 +558,8 @@ from meho_backplane.operations.composite_steps import (
     note_child_op_class,
 )
 from meho_backplane.operations.deny_reasons import (
+    AGENT_HANDOFF_REFUSED,
+    INGESTED_CREDENTIAL_MINT_REFUSED,
     INSUFFICIENT_ROLE,
     POLICY_DENIED,
     ROLE_INSUFFICIENT,
@@ -627,6 +633,7 @@ from meho_backplane.redaction import (
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
 )
+from meho_backplane.redaction.call_secrets import call_secrets_scope
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
@@ -1191,6 +1198,7 @@ async def _execute_and_audit(
         # A multi-step run keeps a log of its steps, so its error result is
         # stored as uncertain when a step ended uncertain (_composite_steps).
         with (
+            call_secrets_scope(params),
             track_composite_steps(audit_id, enabled=descriptor.source_kind == "composite"),
             # What this operation sent, and the step the block list refused.
             tracking_run(
@@ -2108,6 +2116,8 @@ async def _run_branch_with_error_handling(
                 target,
                 duration_ms,
                 expected_secret_ref=expected_secret_ref,
+                check_runner=bool(operator.check_runner_dispatch),
+                tenant_id=operator.tenant_id,
                 hide_secret_ref=_hide_secret_ref(operator),
             )
         return await _audit_error_and_return(
@@ -2207,6 +2217,20 @@ async def _run_branch_with_error_handling(
             operator=operator,
             descriptor=descriptor,
             target=None,
+            params=params,
+            params_hash=params_hash,
+            duration_ms=duration_ms,
+        )
+    except ConnectorInvalidParamsError as input_exc:
+        # The handler found that the input does not fit before it sent
+        # anything: the same error code as a call the params check refuses.
+        duration_ms = _elapsed_ms(started)
+        return await _audit_error_and_return(
+            result_handler_invalid_params(op_id, input_exc, duration_ms),
+            audit_id=audit_id,
+            operator=operator,
+            descriptor=descriptor,
+            target=target,
             params=params,
             params_hash=params_hash,
             duration_ms=duration_ms,
@@ -2753,10 +2777,10 @@ async def _handle_http_status_error(
                 started=started,
             )
         if is_auth_failure:
-            mark_session_relogin(status_code, resent=True)
             return await _retry_after_session_invalidation(
                 invalidate_session=invalidate_session,
                 rejected=http_exc.request,
+                rejected_status=status_code,
                 descriptor=descriptor,
                 connector_instance=connector_instance,
                 operator=operator,
@@ -2932,12 +2956,12 @@ async def _retry_after_expired_session_answer(
     Any other answer to the repeated call is classified as it would be on
     its own, so a real 403 still reads as "insufficient permission".
     """
+    rejected_status = rejected_exc.response.status_code
     await invalidate_session(target, rejected=rejected_exc.request)
-    mark_session_relogin(rejected_exc.response.status_code, resent=True)
     may_have_run = False
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -2947,6 +2971,7 @@ async def _retry_after_expired_session_answer(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -2961,6 +2986,11 @@ async def _retry_after_expired_session_answer(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(
+            rejected_status,
+            resent=op_sent[0],
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         if session_expired_by_hook(connector_instance, retry_exc.response):
             note_failed_call(retry_exc)
@@ -2986,8 +3016,9 @@ async def _retry_after_expired_session_answer(
                 hide_secret_ref=_hide_secret_ref(operator),
             )
     except ConnectorAuthError as retry_exc:
-        # The fresh sign-in was refused. Drop the kept credential too, so a
-        # restage is read on the next call.
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
+        # The fresh sign-in was refused, so the read was never sent again. Drop
+        # the kept credential too, so a restage is read on the next call.
         await _evict_connector_credentials(connector_instance, target)
         result = result_connector_auth_failed(
             op_id,
@@ -2998,12 +3029,15 @@ async def _retry_after_expired_session_answer(
             hide_secret_ref=_hide_secret_ref(operator),
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = await _connect_error_result(
             op_id, retry_exc, connector_instance, target, _elapsed_ms(started)
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         result = result_connector_error(op_id, retry_exc, _elapsed_ms(started))
     else:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -3031,6 +3065,7 @@ async def _retry_after_session_invalidation(
     *,
     invalidate_session: Callable[..., Awaitable[None]],
     rejected: httpx.Request,
+    rejected_status: int,
     descriptor: EndpointDescriptor,
     connector_instance: Connector | None,
     operator: Operator,
@@ -3070,7 +3105,7 @@ async def _retry_after_session_invalidation(
     await invalidate_session(target, rejected=rejected)
     try:
         # The change was sent once already, so the repeat follows no redirect.
-        with change_sent_once_before():
+        with change_sent_once_before(), track_operation_send() as op_sent:
             raw = await _run_source_kind_branch(
                 descriptor=descriptor,
                 connector_instance=connector_instance,
@@ -3080,6 +3115,7 @@ async def _retry_after_session_invalidation(
                 audit_id=audit_id,
             )
     except PrincipalBlockedStepError as blocked_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # The person was blocked before the repeat: the same answer as on the
         # first try.
         return await _audit_blocked_step_and_return(
@@ -3094,6 +3130,11 @@ async def _retry_after_session_invalidation(
             started=started,
         )
     except httpx.HTTPStatusError as retry_exc:
+        mark_session_relogin(
+            rejected_status,
+            resent=op_sent[0],
+            result_unknown=False,
+        )
         duration_ms = _elapsed_ms(started)
         # #2400: the re-login SUCCEEDED (invalidate_session ran, the re-dispatch
         # re-established a fresh session) yet the fresh session was still
@@ -3120,6 +3161,7 @@ async def _retry_after_session_invalidation(
             change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         # #2329 convergence with #2067: the one-shot re-dispatch forces a
         # cold-cache re-establish; if that re-login is itself rejected with a
         # 401/403, the establish site raises ``ConnectorAuthError``. Classify
@@ -3155,6 +3197,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except httpx.ConnectError as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             await _connect_error_result(op_id, retry_exc, connector_instance, target, duration_ms),
@@ -3167,6 +3210,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     except Exception as retry_exc:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         duration_ms = _elapsed_ms(started)
         return await _audit_error_and_return(
             result_connector_error(op_id, retry_exc, duration_ms),
@@ -3179,6 +3223,7 @@ async def _retry_after_session_invalidation(
             duration_ms=duration_ms,
         )
     else:
+        mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
         return await _audit_returned_result(
             raw,
             audit_id=audit_id,
@@ -4849,6 +4894,24 @@ async def _dispatch_now(
                 target=target,
                 params_hash=params_hash,
             )
+        if has_caller_only_fields(op_id) and (
+            not is_human_principal(operator)
+            or is_agent_caller(operator)
+            or approved_agent_requester() is not None
+        ):
+            denied = result_denied(
+                op_id,
+                "Only a person can export a secret handoff token. Nothing was sent to the target.",
+                _elapsed_ms(started),
+                reason_code=AGENT_HANDOFF_REFUSED,
+            )
+            return await _refuse_reveal(
+                denied,
+                operator=operator,
+                descriptor=descriptor,
+                target=target,
+                params_hash=params_hash,
+            )
         # A credential read that shows the hidden values only on request
         # (vault.kv.read) waits for approval when the call asks for them, and
         # some params make a call wait for a person on every call.
@@ -4964,6 +5027,24 @@ async def _dispatch_now(
                     error_extras=_error_extras_for_audit(denied),
                 )
                 return with_audit_receipt(denied, receipt)
+            if descriptor.source_kind == "ingested" and op_class == "credential_mint":
+                denied = result_denied(
+                    op_id,
+                    (
+                        "Imported operations that create credentials cannot run until a typed "
+                        "connector or Vault sink stores the new credential. Nothing was sent to "
+                        "the target."
+                    ),
+                    _elapsed_ms(started),
+                    reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
+                )
+                return await _refuse_reveal(
+                    denied,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params_hash=params_hash,
+                )
             if verdict == PermissionVerdict.NEEDS_APPROVAL:
                 # G11.2-T4 (#817): write a durable ApprovalRequest row (+ its
                 # synchronous "request" audit row) and return an
@@ -5139,6 +5220,24 @@ async def _dispatch_now(
                     params=params,
                     params_hash=params_hash,
                     duration_ms=duration_ms,
+                )
+            if descriptor.source_kind == "ingested" and op_class == "credential_mint":
+                denied = result_denied(
+                    op_id,
+                    (
+                        "Imported operations that create credentials cannot run until a typed "
+                        "connector or Vault sink stores the new credential. Nothing was sent to "
+                        "the target."
+                    ),
+                    _elapsed_ms(started),
+                    reason_code=INGESTED_CREDENTIAL_MINT_REFUSED,
+                )
+                return await _refuse_reveal(
+                    denied,
+                    operator=operator,
+                    descriptor=descriptor,
+                    target=target,
+                    params_hash=params_hash,
                 )
 
         # --- Step 5: connector resolution ---------------------------------

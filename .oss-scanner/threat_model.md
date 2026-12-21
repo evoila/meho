@@ -401,8 +401,6 @@ cd /src/cli && go test ./...
   Valkey, the vendor systems). This follows `SECURITY.md`.
 - `backend/dev/`: a local developer server with a `/dev/login`
   shortcut. It is outside the package and is never shipped or deployed.
-- `api/v1/rbac_test.py`: a test route that is mounted only when
-  `MEHO_ENABLE_RBAC_TEST_ROUTE` is set. It is off by default.
 - Tests and test helpers (`backend/tests/`, `cli/**/*_test.go`,
   `clients/*/test/`), `examples/`, `docs/`, `docs-site/`, and the
   scripts in `scripts/` and `backend/scripts/` (CI and maintainer

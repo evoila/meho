@@ -94,7 +94,7 @@ import dataclasses
 import re
 import time
 from collections.abc import Mapping
-from typing import Protocol, runtime_checkable
+from typing import Literal, Protocol, runtime_checkable
 
 import hvac.exceptions
 import requests.exceptions
@@ -609,7 +609,12 @@ class VaultCredentialBackend:
             # The check runner reads for every tenant with one Vault login,
             # so each of its reads must stay inside the sensor's tenant. A
             # tenant with its own Vault login role gets the same check.
-            _enforce_vault_tenant_scope(operator, mount=mount, path=secret_ref)
+            _enforce_vault_tenant_scope_for_target(
+                operator,
+                mount=mount,
+                path=secret_ref,
+                target_name=target_name,
+            )
 
         async with vault_client_for_operator(operator) as client:
             # The block check of the running call runs right before the read.
@@ -638,12 +643,26 @@ class TargetSecretForbiddenError(hvac.exceptions.Forbidden):  # type: ignore[mis
     ``Forbidden`` pass, or catches one, does the same with this error.
     """
 
-    def __init__(self, *, target_name: str, secret_ref: str) -> None:
+    def __init__(
+        self,
+        *,
+        target_name: str,
+        secret_ref: str,
+        refused_by: Literal["vault", "tenant_scope"] = "vault",
+        check_runner: bool = False,
+    ) -> None:
         self.target_name = target_name
         self.secret_ref = secret_ref
-        super().__init__(
-            f"Vault refused to read secret_ref {secret_ref!r} of target {target_name!r}"
-        )
+        self.refused_by = refused_by
+        self.check_runner = check_runner
+        if refused_by == "tenant_scope":
+            message = (
+                "MEHO's tenant folder check refused the credential path for target "
+                f"{target_name!r} before Vault was asked"
+            )
+        else:
+            message = f"Vault refused to read secret_ref {secret_ref!r} of target {target_name!r}"
+        super().__init__(message)
 
     def __str__(self) -> str:
         # hvac's ``VaultError.__str__`` appends ", on <method> <url>".
@@ -756,8 +775,15 @@ async def _read_target_secret(
         )
     except hvac.exceptions.InvalidPath as exc:
         raise TargetSecretNotFoundError(target_name=target.name, secret_ref=ref) from exc
+    except TargetSecretForbiddenError:
+        raise
     except hvac.exceptions.Forbidden as exc:
-        raise TargetSecretForbiddenError(target_name=target.name, secret_ref=ref) from exc
+        raise TargetSecretForbiddenError(
+            target_name=target.name,
+            secret_ref=ref,
+            refused_by="vault",
+            check_runner=bool(operator.check_runner_dispatch),
+        ) from exc
     except requests.exceptions.RequestException as exc:
         raise TargetSecretReadFailedError(target_name=target.name, cause=exc) from exc
     return store_ref, secret_data
@@ -834,13 +860,17 @@ async def load_basic_credentials(
     # scheme-stripped ref, named in a missing-field error.
     store_ref, secret_data = await _resolve_and_load(target, operator, mount=mount)
     field_map = _field_map_for_read(target)
+    mapped_data = _apply_secret_field_map(secret_data, field_map)
     credentials = _extract_fields(
-        _apply_secret_field_map(secret_data, field_map),
+        mapped_data,
         fields,
         target_name=target.name,
         secret_ref=store_ref,
         field_map=field_map,
     )
+    from meho_backplane.redaction.call_secrets import note_store_secret_data
+
+    note_store_secret_data({field: mapped_data[field] for field in fields if field in mapped_data})
 
     # Log only non-secret attribution: target / host / the field *names*
     # requested — never a credential value. The returned dict is
@@ -892,6 +922,9 @@ async def load_vault_secret_data(
     """
     _store_ref, raw_data = await _resolve_and_load(target, operator, mount=mount)
     secret_data = _apply_secret_field_map(raw_data, _field_map_for_read(target))
+    from meho_backplane.redaction.call_secrets import note_store_secret_data
+
+    note_store_secret_data(secret_data)
 
     # Log only the field-name set (no values). Sorted for a stable log
     # shape that diff-friendly observability tooling can pattern-match
@@ -1036,6 +1069,39 @@ def _enforce_vault_tenant_scope(
         read_only=True,
         allow_platform_exempt=allow_platform_exempt,
     )
+
+
+def _enforce_vault_tenant_scope_for_target(
+    operator: Operator,
+    *,
+    mount: str,
+    path: str,
+    target_name: str,
+) -> None:
+    """Run MEHO's tenant folder check for a target's own ``secret_ref``.
+
+    Turns a :class:`VaultTenantScopeError` into a
+    :class:`TargetSecretTenantScopeError` (which subclasses both
+    :class:`TargetSecretForbiddenError` and :class:`VaultTenantScopeError`) so
+    dispatch and probes return ``connector_vault_forbidden`` naming MEHO's
+    tenant check while direct-loader callers catching ``VaultTenantScopeError``
+    keep working unchanged.
+    """
+    from meho_backplane.connectors.vault.tenant_scope import (
+        TargetSecretTenantScopeError,
+        VaultTenantScopeError,
+        enforce_tenant_scope,
+    )
+
+    try:
+        enforce_tenant_scope(operator, mount=mount, path=path, read_only=True)
+    except VaultTenantScopeError as exc:
+        raise TargetSecretTenantScopeError(
+            target_name=target_name,
+            secret_ref=path,
+            reason=exc.reason,
+            check_runner=bool(operator.check_runner_dispatch),
+        ) from exc
 
 
 def check_param_secret_ref(

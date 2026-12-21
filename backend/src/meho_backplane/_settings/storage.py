@@ -217,25 +217,6 @@ class StorageSettings(BaseModel):
         was working on. The records exist only when
         ``REQUEST_USAGE_RETENTION_DAYS`` is set, and the same daily job
         deletes them. Env var ``OPERATION_SEARCH_STORE_QUERY_TEXT``.
-    audit_secret_read_as:
-        Show the field ``secret_read_as`` in every audit read (REST, CLI, MCP
-        and the web console): the login under which the secret the call used
-        was read from the store, in this call or in an earlier call of the
-        same caller (a login MEHO kept in memory names who read it, or
-        ``kept-login:reader-unknown``); empty when the call used no secret.
-        MEHO writes the column on every install. Default
-        ``True``. When off, no audit read shows the field. Env var
-        ``AUDIT_SECRET_READ_AS``.
-    audit_client_identity:
-        Write a ``client`` block into every audit row: the login client
-        (``azp``), the channel (``web`` or ``token``), the principal kind
-        and a short hash of the sign-in session. An approval request and an
-        approval decision also name the client of the person, and a new
-        MCP session writes one ``mcp.session_open`` row with the client
-        name and version the tool sent about itself. Default
-        ``False``: the rows stay as before. See
-        :mod:`meho_backplane.auth.client_identity`. Env var
-        ``AUDIT_CLIENT_IDENTITY``.
     result_cache_redis_url:
         Connection URL for the dedicated result-cache Valkey that holds
         result-handle rows, apart from the broadcast store. Env
@@ -414,33 +395,6 @@ class StorageSettings(BaseModel):
         this off, nothing in an install changes. Env ``SPACES_ENABLED``.
     """
 
-    #: Test-only: when True, ``encode_endpoint_text`` returns a zero
-    #: vector instead of computing the real fastembed embedding for a
-    #: descriptor at registration time. Set via
-    #: ``MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING`` by the test conftest so
-    #: the per-test app-lifespan boot (which re-runs
-    #: ``run_typed_op_registrars`` against a fresh per-test DB) does not
-    #: re-embed every typed-op descriptor — the dominant unit-job cost
-    #: per #771. Tests that exercise operation semantic-search seed
-    #: their own real embeddings and leave this off. NEVER set in
-    #: production: stubbed descriptor vectors make operation search
-    #: return meaningless rankings.
-    test_stub_descriptor_embedding: bool = False
-    #: Test-only: when True, ``run_typed_op_registrars`` snapshots the
-    #: built-in descriptor + operation-group rows into a per-process
-    #: cache on its first invocation, then on every subsequent
-    #: invocation bulk-inserts that snapshot instead of re-running every
-    #: connector's registrar callable. Set via
-    #: ``MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS`` by the test conftest:
-    #: the unit suite boots the FastAPI app ~200+ times (once per
-    #: app-booting test) against a fresh per-test DB, and replaying a
-    #: cached snapshot as two bulk inserts is ~100x cheaper than
-    #: re-running ~90 per-op registrations (group resolve + natural-key
-    #: lookup + INSERT + flush) on every boot. NEVER set in production:
-    #: a pod boots once, so the cache never hits, and a stale cache from
-    #: a prior boot would mask a connector's registration change. See
-    #: ``run_typed_op_registrars`` for the snapshot/replay contract.
-    test_amortize_typed_op_registrars: bool = False
     #: Test-only: when True, the start fails on purpose right after the
     #: built-in operation rows and the release stamp were written, inside
     #: their transaction, after changing every built-in row in a visible
@@ -511,10 +465,6 @@ class StorageSettings(BaseModel):
     audit_wrapper_rows_retired: bool = False
     # #4750: off by default; the search record keeps only the query hash.
     operation_search_store_query_text: bool = False
-    # Off by default; with it off the audit rows stay as before.
-    audit_client_identity: bool = False
-    # On by default; with it off no audit read shows ``secret_read_as``.
-    audit_secret_read_as: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: SecretStr | None = None
     result_cache_writer_enabled: bool = Field(default=False)
@@ -652,12 +602,6 @@ def storage_env() -> dict[str, Any]:
         int(request_usage_retention_raw) if request_usage_retention_raw else None
     )
     return env_kwargs(
-        test_stub_descriptor_embedding=parse_bool_env(
-            os.environ.get("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING"),
-        ),
-        test_amortize_typed_op_registrars=parse_bool_env(
-            os.environ.get("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS"),
-        ),
         test_fail_start_after_registration=parse_bool_env(
             os.environ.get("MEHO_TEST_FAIL_START_AFTER_REGISTRATION"),
         ),
@@ -703,12 +647,6 @@ def storage_env() -> dict[str, Any]:
         ),
         operation_search_store_query_text=parse_bool_env(
             os.environ.get("OPERATION_SEARCH_STORE_QUERY_TEXT", "false"),
-        ),
-        audit_client_identity=parse_bool_env(
-            os.environ.get("AUDIT_CLIENT_IDENTITY", "false"),
-        ),
-        audit_secret_read_as=parse_bool_env(
-            os.environ.get("AUDIT_SECRET_READ_AS", "true"),
         ),
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,

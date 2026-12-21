@@ -2028,8 +2028,8 @@ and the proof of the approve (`approval_auth`: channel `web` or `rest`,
 method `session`, `approval_sign_in`, `one_time_code` or
 `test_mode_robot_session`).
 
-With `AUDIT_CLIENT_IDENTITY` on (off by default), approvals also name the
-login client (see the `client` block in [audit_query.md](audit_query.md)):
+Approvals also always name the login client (see the `client` block in
+[audit_query.md](audit_query.md)):
 
 - The request keeps the requester's `client` block in its stored effect
   (`proposed_effect["client"]`). No new column. A request made again for
@@ -3093,6 +3093,7 @@ There is no MCP tool for it; the agent working surface is unchanged.
 |---|---|
 | The caller made the request (`sub == principal_sub`). | 403 `not_request_owner` |
 | `result_state` is `failed`. Not `executed`, not `uncertain` (MEHO does not know if the change happened, so it never runs it again), not `started` (still running), not a request that is not `approved`. | 409 `approval_rerun_not_allowed` |
+| The stored result is not a refusal MEHO recorded before the run started (`refused_before_run`), except when MEHO had no params to run with (`approval_resume_params_unavailable`) or could not check whether the asker is blocked (`principal_block_check_unavailable`). The requester makes a new request. | 409 `approval_rerun_not_allowed` |
 | The stored result is not the refusal of a blocked asker (`principal_blocked`). That refusal is final: the block came after the approve, ahead of the run or between two steps of it, so the approval covers no later run, also after the block is lifted. (The approve of a request whose asker is blocked is refused, and nothing is stored.) MEHO checks this rule first, also for a secret reveal and a call whose answer only the caller gets. The claim does not match such a result either. | 409 `approval_rerun_needs_new_approval` (`asker_blocked`) |
 | The request is not for a step of a multi-step operation (neither `resume_parent` nor `resume_parent_params_hash` is set). A re-run would send the steps after the approved step again, so the requester starts a new run of the operation. | 409 `approval_rerun_needs_new_approval` (`multi_step_run`) |
 | MEHO has params to run with: the caller sent them, or the request stored them. | 422 `approval_rerun_params_required` |
@@ -3332,7 +3333,9 @@ for the person who asked, not a run. The code is in
 - **A call whose answer only the caller gets uses the same core.** An
   operation can declare answer fields that only the caller gets
   (`register_caller_only_fields`, for example the handoff of
-  `secret.handoff.export`). Its request waits for the person who asked
+  `secret.handoff.export`). Agents and hosted agent runs are refused at
+  dispatch and on replay (`agent_handoff_refused`): only a signed-in person
+  may call or collect an operation with caller-only answer fields. Its request waits for the person who asked
   too, when it was asked without `reveal_secret` (`runs_when_called_again`,
   part of `waits_for_requester`): approving runs nothing, on every approve
   surface, inline or `async`. The stored request decides the way: a request
@@ -3460,7 +3463,10 @@ for the person who asked, not a run. The code is in
   `harbor.robot.create` and `vault.auth.approle.generate_secret_id`
   store the new credential in Vault and answer with the place, a keyed
   fingerprint and the length, never the value; `vault.token.create`
-  refuses every call. Each fetch attempt writes one
+  refuses every call. Imported (`source_kind="ingested"`) operations whose
+  class is `credential_mint` are refused at dispatch
+  (`ingested_credential_mint_refused`) because generic imported calls
+  cannot safely store minted credentials in Vault. Each fetch attempt writes one
   `approval.reveal` audit row with its outcome (`run` or the refusal
   code). A fetch that passes the checks writes its row from the result
   of the one-run claim: `run` (or the code of a refusal that took the
@@ -8144,6 +8150,12 @@ decision of every call reads the level in force (`decide_call`):
   operation. `normal` is the level for a normal target, `high_risk` the
   level for a high-risk target, and `every_call_waits` is `true` when every
   call waits for a person.
+- `agent_preview`: whether an agent gets a preview (`_is_previewable` in
+  `operations/_request_preview.py`) with `PREVIEW_TYPED_WRITES` off
+  (`preview_typed_writes_off`) and on (`preview_typed_writes_on`). Any
+  change from `false` to `true` (`opens_preview`) or `true` to `false` (or
+  a dropped column/key, `closes_preview`) fails the judge unless approved in
+  `backend/tests/snapshots/approval_table_approved.yaml`.
 
 A change of one of these shows in the diff of this file. The file is
 `backend/tests/snapshots/approval_table.json`. A row is one typed operation
@@ -8198,8 +8210,8 @@ repository, no operation made from an API file at run time.
   reason, to `backend/tests/snapshots/approval_table_approved.yaml`:
   `op_id`, `connector_id`, `change` (`lowered_level`, `lost_approval`,
   `lost_never`, `left_credential`, `lowered_level_by_table`,
-  `lowered_level_in_force`, `lost_every_call_waits`, `removed` or
-  `lost_answer`) and `reason`. A `runs_more`
+  `lowered_level_in_force`, `lost_every_call_waits`, `opens_preview`,
+  `closes_preview`, `removed` or `lost_answer`) and `reason`. A `runs_more`
   entry has `change: runs_more`, `rule` (the rule id) and `reason`, and no
   `op_id`: one entry approves every `runs_more` change whose head row names
   that rule for that caller column. One `lost_answer` entry covers every

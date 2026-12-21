@@ -92,6 +92,7 @@ def _token(*, tenant_id: uuid.UUID, platform_admin: bool = False) -> tuple[Any, 
         tenant_id=str(tenant_id),
         tenant_role="tenant_admin",
         platform_admin=platform_admin,
+        fresh_sign_in=True,  # the group confirm asks for a recent sign-in
     )
     return key, token
 

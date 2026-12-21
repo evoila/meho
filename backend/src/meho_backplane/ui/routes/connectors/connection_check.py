@@ -54,7 +54,6 @@ from meho_backplane.api.v1.targets import (
     update_target,
 )
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.credential_backend import (
     SecretReadFailure,
     watch_secret_reads,
@@ -395,7 +394,6 @@ def _reason_step(reason: ProbeFailureReason | None, refusal: str | None) -> Step
     return Step(_TITLE_PRODUCT, "failed", text, todo)
 
 
-@logs_without_store_text  # the whole probe: no log line holds store text
 async def _check_product(session: AsyncSession, operator: Operator, target: TargetORM) -> Step:
     secret_read_failures: list[SecretReadFailure] = []
     try:

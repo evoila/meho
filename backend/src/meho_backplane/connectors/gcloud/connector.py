@@ -101,7 +101,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors._shared.cache_key import target_cache_key
 from meho_backplane.connectors._shared.execute_shim import dispatch_as_shim
 from meho_backplane.connectors._shared.fingerprint import unreachable_fingerprint
-from meho_backplane.connectors._shared.log_host import host_for_log
+from meho_backplane.connectors._shared.log_host import error_text, host_for_log
 from meho_backplane.connectors._shared.system_operator import synthesise_system_operator
 from meho_backplane.connectors.adapters.http import (
     HttpConnector,
@@ -766,7 +766,7 @@ class GcloudConnector(
         except (httpx.HTTPError, OSError, RuntimeError, ValueError, ResponseTooLargeError) as exc:
             return ProbeResult(
                 ok=False,
-                reason=f"{type(exc).__name__}: {exc}",
+                reason=f"{type(exc).__name__}: {error_text(exc)}",
                 probed_at=probed_at,
             )
 

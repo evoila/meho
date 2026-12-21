@@ -4161,6 +4161,12 @@ async def test_park_without_builder_uses_identifier_default(
             "call_target": {"fqdn": None},
             # The card shows who asked: the record of the agent.
             "permission_preflight": {"requester": _TEST_AGENT_RECORD},
+            "client": {
+                "azp": None,
+                "channel": "token",
+                "principal_kind": "agent",
+                "sid_hash": None,
+            },
         }
         assert "preview" not in row.proposed_effect
 
@@ -4223,6 +4229,12 @@ async def test_park_keeps_the_catalog_risk_level_when_the_preview_build_fails(
             "call_target": {"fqdn": None},
             # The card shows who asked: the record of the agent.
             "permission_preflight": {"requester": _TEST_AGENT_RECORD},
+            "client": {
+                "azp": None,
+                "channel": "token",
+                "principal_kind": "agent",
+                "sid_hash": None,
+            },
         }
 
 

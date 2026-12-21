@@ -474,6 +474,9 @@ update_meho() {
         "$CLUSTER_CIDR" "$SERVICE_CIDR" "$JOIN_ADDRESS" "$TARGET_NETWORKS" "$KEYCLOAK_CONSOLE" \
         "$RECORD_FROM_DISK"
     refresh_console_banner "$DOWNLOAD_DIR"
+    if [[ -n $OS_PACKAGES_FILE ]]; then
+        logs_at_most_0640
+    fi
     print_update_result "$HOSTNAME_FQDN" "$installed_version"
 }
 

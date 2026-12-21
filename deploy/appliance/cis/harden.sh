@@ -24,7 +24,8 @@
 #      only for admin; root's PATH without /snap/bin; /etc/cron.allow in
 #      the group crontab; the folders AIDE skips; nftables.service loads
 #      the MEHO firewall too, without its flush; the login message without
-#      Ubuntu's advice about updates; sysstat's daily files at 0640
+#      Ubuntu's advice about updates; sysstat's daily files at 0640; no
+#      daily automatic update from the Ubuntu archive
 #   5. the MEHO firewall blocks by default: policy drop on the chains input,
 #      forward and output. Last, because the fixes of step 3 install
 #      packages from the internet. With --os-debs, os-debs.sh first
@@ -86,6 +87,8 @@ readonly RELEASE_UPGRADES=/etc/update-manager/release-upgrades
 readonly SYSSTAT_CONF=/etc/sysstat/sysstat
 # Without its configuration file, sa1 falls back to 0022.
 readonly SYSSTAT_SA1=/usr/lib/sysstat/sa1
+# Ubuntu's daily package-list download and automatic update (unattended-upgrades).
+readonly AUTOMATIC_UPDATE_TIMERS=(apt-daily.timer apt-daily-upgrade.timer)
 readonly FSTAB=/etc/fstab
 readonly UBUNTU_TMP_MOUNT=/usr/share/systemd/tmp.mount
 readonly TMP_MOUNT=/etc/systemd/system/tmp.mount
@@ -463,6 +466,15 @@ sysstat_logs_at_most_0640() {
     ok "sysstat writes its files in /var/log/sysstat with 0640 (CIS 6.1.4.1)"
 }
 
+# The appliance gets its OS updates only from the signed OS-package file
+# (meho-host update). unattended-upgrades also writes its logs in /var/log
+# with 0644, so CIS 6.1.4.1 failed a day after the first start; the scan of
+# step 6 cannot see that. A mask stays through package updates.
+turn_off_automatic_updates() {
+    systemctl mask --now "${AUTOMATIC_UPDATE_TIMERS[@]}"
+    ok "no daily automatic update from the Ubuntu archive: ${AUTOMATIC_UPDATE_TIMERS[*]} are masked"
+}
+
 # --- Step 5 ----------------------------------------------------------------
 
 # The form-2 file has the chains input, forward and output with policy
@@ -561,6 +573,7 @@ main() {
     enable_nftables_service
     quiet_login_message
     sysstat_logs_at_most_0640
+    turn_off_automatic_updates
     step "Hardening 5: the firewall blocks by default"
     # os-debs.sh prints its own [FAIL] line.
     [[ -z $OS_DEBS ]] || bash "$CIS_SOURCE_DIR/os-debs.sh" "${HOST_ROOT}${OS_DEBS}" || exit 1

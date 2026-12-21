@@ -116,6 +116,8 @@ class OsPackagesTests(UpdateTestCase):
         self.machine.host_file(KEYRING, "fake key\n")
         self.package_file = self.machine.home / "meho-appliance-0.37.0-os-packages.tar"
         self.package_file.write_bytes(tar_bytes(flat_repository()))
+        # Every appliance has /var/log; the update sets its files to 0640.
+        self.machine.host_path("/var/log").mkdir(parents=True, exist_ok=True)
 
     def run_update(self) -> subprocess.CompletedProcess[str]:
         return self.machine.run("--confirm-backup", "--os-packages", str(self.package_file))
@@ -296,24 +298,191 @@ class OsPackagesTests(UpdateTestCase):
         self.assert_succeeds(result)
         self.assertIn("[note] the new OS packages need a restart of this machine.", result.stdout)
 
-    def test_apt_logs_are_at_most_0640_after_the_update(self) -> None:
-        # CIS 6.1.4.1; real apt sets these two back to 0644, eipp.log.xz even
-        # on the dry run after the upgrade (#8254).
-        logs = ["/var/log/apt/history.log", "/var/log/apt/eipp.log.xz", "/var/log/apt/term.log"]
-        for log in logs:
-            self.machine.host_file(log, "apt log\n")
-            self.machine.host_path(log).chmod(0o644)
-        self.machine.host_path("/var/log/apt/term.log").chmod(0o600)
+    def test_every_log_is_at_most_0640_after_the_update(self) -> None:
+        # CIS 6.1.4.1 (permissions_local_var_log): the update of an appliance
+        # failed it, while a new appliance passed (#8254). apt sets its logs
+        # back to 0644, and the steps after apt may write logs too: here
+        # Helm writes one in the step that updates the MEHO core.
+        logs = {
+            "/var/log/apt/history.log": 0o644,
+            "/var/log/apt/eipp.log.xz": 0o644,
+            "/var/log/dpkg.log": 0o644,
+            "/var/log/sysstat/sa20": 0o644,
+            "/var/log/unattended-upgrades/unattended-upgrades.log": 0o644,
+            "/var/log/a name with spaces.log": 0o755,
+        }
+        kept = {
+            "/var/log/apt/term.log": 0o600,
+            "/var/log/syslog": 0o640,
+            "/var/log/wtmp": 0o664,
+            "/var/log/wtmp.1": 0o664,
+            "/var/log/btmp": 0o660,
+            "/var/log/lastlog": 0o664,
+        }
+        for log, mode in {**logs, **kept}.items():
+            self.machine.host_file(log, "log lines\n")
+            self.machine.host_path(log).chmod(mode)
         self.machine.host_file("/etc/outside", "not a log\n")
         outside = self.machine.host_path("/etc/outside")
         outside.chmod(0o644)
         self.machine.host_path("/var/log/apt/link.log").symlink_to(outside)
+        helm = self.machine.download / "bin" / "helm"
+        late_log = self.machine.host_path("/var/log/after-apt.log")
+        shebang, body = helm.read_text().split("\n", 1)
+        write_late_log = f'[ "$1" = upgrade ] && echo line > "{late_log}" && chmod 0644 "{late_log}"'
+        helm.write_text(f"{shebang}\n{write_late_log}\n{body}")
+
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        for log in [*logs, "/var/log/after-apt.log"]:
+            with self.subTest(log=log):
+                self.assertEqual(0o640, self.machine.host_path(log).stat().st_mode & 0o777)
+        for log, mode in kept.items():
+            with self.subTest(log=log):
+                self.assertEqual(mode, self.machine.host_path(log).stat().st_mode & 0o777)
+        self.assertEqual(0o644, outside.stat().st_mode & 0o777)
+        line = next(
+            line for line in result.stdout.splitlines() if "in /var/log to 0640 or less" in line
+        )
+        self.assertIn("/var/log/dpkg.log", line)
+        self.assertIn("/var/log/a name with spaces.log", line)
+        self.assertIn("/var/log/after-apt.log", line)
+        self.assertNotIn(str(self.machine.root), line)
+        self.assertNotIn("term.log", line)
+
+    def test_logs_already_at_0640_are_left_as_they_are(self) -> None:
+        self.machine.host_file("/var/log/syslog", "log lines\n")
+        self.machine.host_path("/var/log/syslog").chmod(0o640)
+
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        self.assertIn("[ok]   every file in /var/log is at 0640 or less (CIS 6.1.4.1)", result.stdout)
+        self.assertEqual(0o640, self.machine.host_path("/var/log/syslog").stat().st_mode & 0o777)
+
+    def test_an_update_that_cannot_set_the_logs_fails(self) -> None:
+        self.machine.add_stub("find", "echo 'find: /var/log/x: Input/output error' >&2; exit 1")
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "could not set the files in /var/log to 0640 or less")
+        self.assertNotIn("is installed on", result.stdout)
+
+    def test_special_mode_bits_on_a_log_are_removed(self) -> None:
+        # The rule checks the whole mode, so setuid, setgid and sticky fail it.
+        logs = {"/var/log/setgid.log": 0o2640, "/var/log/setuid.log": 0o4644, "/var/log/sticky.log": 0o1600}
+        for log, mode in logs.items():
+            self.machine.host_file(log, "log lines\n")
+            self.machine.host_path(log).chmod(mode)
 
         self.assert_succeeds(self.run_update())
 
-        modes = [self.machine.host_path(log).stat().st_mode & 0o777 for log in logs]
-        self.assertEqual([0o640, 0o640, 0o600], modes)
-        self.assertEqual(0o644, outside.stat().st_mode & 0o777)
+        modes = {log: self.machine.host_path(log).stat().st_mode & 0o7777 for log in logs}
+        self.assertEqual(
+            {"/var/log/setgid.log": 0o640, "/var/log/setuid.log": 0o640, "/var/log/sticky.log": 0o600}, modes
+        )
+
+    def test_a_linked_folder_inside_var_log_is_not_followed(self) -> None:
+        outside = self.machine.host_path("/srv/other-logs")
+        outside.mkdir(parents=True)
+        (outside / "app.log").write_text("not under /var/log\n")
+        (outside / "app.log").chmod(0o644)
+        self.machine.host_path("/var/log/other").symlink_to(outside)
+
+        self.assert_succeeds(self.run_update())
+
+        self.assertEqual(0o644, (outside / "app.log").stat().st_mode & 0o777)
+
+    def test_an_update_fails_when_var_log_is_a_link(self) -> None:
+        # find does not follow a link it starts on, so it would check nothing
+        # and the update would say every log is fine.
+        outside = self.machine.host_path("/srv/logs")
+        outside.mkdir(parents=True)
+        (outside / "dpkg.log").write_text("log lines\n")
+        (outside / "dpkg.log").chmod(0o644)
+        var_log = self.machine.host_path("/var/log")
+        var_log.rmdir()
+        var_log.symlink_to(outside)
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "/var/log is a link or no folder")
+        self.assertNotIn("is installed on", result.stdout)
+        self.assertNotIn("every file in /var/log is at 0640", result.stdout)
+        self.assertEqual(0o644, (outside / "dpkg.log").stat().st_mode & 0o777)
+
+    def test_an_update_fails_when_var_log_is_missing(self) -> None:
+        self.machine.host_path("/var/log").rmdir()
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "/var/log is a link or no folder")
+        self.assertNotIn("is installed on", result.stdout)
+
+    def test_an_update_fails_when_chmod_fails_on_a_log(self) -> None:
+        self.machine.host_file("/var/log/dpkg.log", "log lines\n")
+        self.machine.host_path("/var/log/dpkg.log").chmod(0o644)
+        real_chmod = shutil.which("chmod")
+        self.machine.add_stub(
+            "chmod",
+            'if [ "$1" = u-xs,g-xws,o-xwrt ]; then echo "chmod: Read-only file system" >&2; exit 1; fi\n'
+            f'exec {real_chmod} "$@"',
+        )
+
+        result = self.run_update()
+
+        self.assert_fails_once(result, "could not set the files in /var/log to 0640 or less")
+        self.assertNotIn("is installed on", result.stdout)
+
+    def test_a_long_list_of_changed_logs_is_cut_at_50_names(self) -> None:
+        for number in range(53):
+            log = f"/var/log/many/{number:02}.log"
+            self.machine.host_file(log, "log lines\n")
+            self.machine.host_path(log).chmod(0o644)
+
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        line = next(line for line in result.stdout.splitlines() if "in /var/log to 0640 or less" in line)
+        self.assertTrue(line.endswith(", and 3 more"), line)
+        self.assertEqual(50, line.count("/var/log/many/"))
+        modes = {self.machine.host_path(f"/var/log/many/{n:02}.log").stat().st_mode & 0o777 for n in range(53)}
+        self.assertEqual({0o640}, modes)
+
+    def test_a_linux_server_keeps_its_log_modes(self) -> None:
+        # Without --os-packages the update runs on a plain Linux server,
+        # whose logs its owner looks after.
+        self.machine.host_file("/var/log/dpkg.log", "log lines\n")
+        self.machine.host_path("/var/log/dpkg.log").chmod(0o644)
+
+        result = self.machine.run("--confirm-backup")
+
+        self.assert_succeeds(result)
+        self.assertEqual(0o644, self.machine.host_path("/var/log/dpkg.log").stat().st_mode & 0o777)
+        self.assertNotIn("/var/log to 0640", result.stdout)
+
+    def test_the_update_turns_off_the_daily_automatic_update_after_apt(self) -> None:
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        calls = self.machine.calls().splitlines()
+        mask = calls.index("systemctl mask --now apt-daily.timer apt-daily-upgrade.timer")
+        last_apt = max(index for index, call in enumerate(calls) if call.startswith("apt-get "))
+        self.assertLess(last_apt, mask)
+        self.assertIn("[ok]   Ubuntu's daily automatic update is off", result.stdout)
+
+    def test_a_mask_systemctl_refuses_warns_and_the_update_goes_on(self) -> None:
+        self.machine.answer("systemctl_mask_rc", "1")
+
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        self.assertIn(
+            "[WARN] could not turn off Ubuntu's daily automatic update. The update goes on.",
+            result.stderr,
+        )
+        self.assertIn("systemctl mask --now apt-daily.timer apt-daily-upgrade.timer", result.stderr)
 
     def test_without_the_option_apt_does_not_run(self) -> None:
         result = self.machine.run("--confirm-backup")

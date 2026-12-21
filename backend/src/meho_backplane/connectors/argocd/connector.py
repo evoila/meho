@@ -532,7 +532,7 @@ class ArgoCdConnector(HttpConnector):
         payload = await self._get_json(
             target, route_path(APP_LIST_ROUTE), operator=operator, params=query or None
         )
-        return _augment_app_health(checked_list(payload, "argocd.app.list"))
+        return _augment_app_health(trace_mask.mask_answer(checked_list(payload, "argocd.app.list")))
 
     async def app_get(
         self,
@@ -542,16 +542,20 @@ class ArgoCdConnector(HttpConnector):
     ) -> dict[str, Any]:
         """``argocd.app.get`` — ``GET /api/v1/applications/{name}``.
 
-        Returns the full ``Application`` object (spec + status). The
-        optional ``project`` query param scopes the lookup (ArgoCD returns
-        404 rather than the app if it is not in that project).
+        Returns the full ``Application`` object (spec + status) with free-form
+        source values masked via :func:`trace_mask.mask_answer` so daily reads
+        stay ``safe`` without returning passwords stored under plain parameter
+        names. The optional ``project`` query param scopes the lookup (ArgoCD
+        returns 404 rather than the app if it is not in that project).
         """
         path = route_path(APP_GET_ROUTE, name=params["name"])
         query: dict[str, Any] = {}
         project = params.get("project")
         if project:
             query["project"] = project
-        return await self._get_json(target, path, operator=operator, params=query or None)
+        payload = await self._get_json(target, path, operator=operator, params=query or None)
+        masked: dict[str, Any] = trace_mask.mask_answer(payload)
+        return masked
 
     async def app_diff(
         self,
@@ -562,9 +566,9 @@ class ArgoCdConnector(HttpConnector):
         """``argocd.app.diff`` — ``GET /api/v1/applications/{name}/managed-resources``.
 
         Returns the managed-resources delta — the same desired-vs-live drift
-        ``argocd app diff <app>`` renders. Each ``items`` entry carries
-        ``liveState`` / ``targetState`` (and the normalized / predicted pair
-        the controller compares) for one managed resource.
+        ``argocd app diff <app>`` renders — with free-form source values in
+        ``liveState`` / ``targetState`` (and normalized/predicted pairs) masked
+        via :func:`trace_mask.mask_answer` so daily reads stay ``safe``.
         """
         path = route_path(APP_MANAGED_RESOURCES_ROUTE, name=params["name"])
         query: dict[str, Any] = {}
@@ -572,7 +576,10 @@ class ArgoCdConnector(HttpConnector):
         if project:
             query["project"] = project
         payload = await self._get_json(target, path, operator=operator, params=query or None)
-        return checked_diff(payload, "argocd.app.diff")
+        masked_diff: dict[str, Any] = trace_mask.mask_answer(
+            checked_diff(payload, "argocd.app.diff")
+        )
+        return masked_diff
 
     async def app_resource_tree(
         self,

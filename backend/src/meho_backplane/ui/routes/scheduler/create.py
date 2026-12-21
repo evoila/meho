@@ -61,7 +61,6 @@ from meho_backplane.scheduler.cron import (
     next_fire_after,
 )
 from meho_backplane.scheduler.schemas import (
-    CHECK_EVENTS_OFF_NOTICE,
     CheckSource,
     ScheduledTriggerCreate,
 )
@@ -70,7 +69,6 @@ from meho_backplane.scheduler.service import (
     CheckSourceNotFoundError,
     SchedulerAdminService,
 )
-from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.routes.work_ref_form import form_work_ref
@@ -122,8 +120,6 @@ async def _modal_context(
         "in_flight_policy_values": [p.value for p in ScheduledTriggerInFlightPolicy],
         "in_flight_policy_default": ScheduledTriggerInFlightPolicy.FAIL_INTO_AUDIT.value,
         "check_choices": check_choices,
-        "check_events_on": get_settings().checks_agent_events,
-        "check_events_off_notice": CHECK_EVENTS_OFF_NOTICE,
         "error_message": error_message,
     }
     return csrf_token, context

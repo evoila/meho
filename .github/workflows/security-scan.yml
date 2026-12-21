@@ -11,8 +11,9 @@
 # pinned transport, TLS checks turned off, direct Vault calls outside the
 # reviewed files, unsafe YAML and XML parsing, routes that take no
 # login, connector URL paths built from params without quoting, page
-# sizes with no upper bound, and YAML, compressed data or archives read
-# with no size cap. Every MEHO rule is error level. Each rule has a
+# sizes with no upper bound, YAML, compressed data or archives read
+# with no size cap, and YAML and ZIP reads in connectors without the
+# kit's limits. Every MEHO rule is error level. Each rule has a
 # fixture file in .semgrep/rules/tests/: "ruleid" lines it must report,
 # "ok" lines it must not. The step "Test the MEHO rules" runs them with semgrep --test.
 #

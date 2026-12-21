@@ -28,6 +28,7 @@ from meho_backplane.db.models import Sensor, SensorStatus
 __all__ = [
     "AUTH_FAILED_ERROR_CODE",
     "AUTH_PARK_REASON",
+    "RESUMED_AFTER_REFUSED_SIGN_IN_KEY",
     "count_auth_outcome",
 ]
 
@@ -36,6 +37,11 @@ AUTH_FAILED_ERROR_CODE = "connector_auth_failed"
 
 #: ``status_reason`` of a Sensor the runner paused after refused logins.
 AUTH_PARK_REASON = "auth_failed:ConnectorAuthError"
+
+#: Evidence marker kept while a Sensor resumed from :data:`AUTH_PARK_REASON`
+#: has not yet recorded a good read, so a ``for:`` hold does not turn a
+#: ``no_answer_state='critical'`` Dashboard green before a real recovery.
+RESUMED_AFTER_REFUSED_SIGN_IN_KEY = "resumed_after_refused_sign_in"
 
 
 async def count_auth_outcome(

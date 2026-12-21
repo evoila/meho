@@ -95,7 +95,7 @@ class CredentialSettings(BaseModel):
         ``docs/cross-repo/vault-provisioning.md``. Default ``""`` (unset)
         leaves Vault-sourced scheduling inoperative; the scheduler then
         falls back to the env-var path
-        (:attr:`scheduler_agent_secret_env_pattern`). Never logged; never
+        (``MEHO_AGENT_SECRET_{tenant_id}_{client_id}``). Never logged; never
         surfaced in API responses. Operators wanting AppRole instead of a
         static token can wrap a Vault Agent sidecar that writes the token
         to this env var — additive, no code change.

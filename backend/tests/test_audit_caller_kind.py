@@ -221,8 +221,8 @@ def test_a_person_token_writes_personal_agent_and_the_login_client(
     row = _one_row(_READ_OP)
     assert (row.operator_sub, row.caller_kind) == (_PERSON, "personal_agent")
     assert row.payload["caller"] == {"azp": "meho-cli", "tool": None}
-    # AUDIT_CLIENT_IDENTITY is off: its own block is not written.
-    assert "client" not in row.payload
+    assert row.payload["client"]["azp"] == "meho-cli"
+    assert row.payload["client"]["channel"] == "token"
 
     # The audit API names the person and the kind.
     answer = tokens.send("GET", f"/api/v1/audit/show/{row.id}", token)
@@ -284,7 +284,7 @@ def test_an_mcp_call_writes_the_tool_name_the_client_sent(
     row = _one_row(_READ_OP)
     assert (row.caller_kind, str(row.agent_session_id)) == ("personal_agent", session)
     assert row.payload["caller"] == {"azp": "meho-mcp-code", "tool": _TOOL}
-    assert "client" not in row.payload
+    assert row.payload["client"]["azp"] == "meho-mcp-code"
 
 
 @pytest.mark.parametrize("kind", ["agent", "service"])

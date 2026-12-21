@@ -503,13 +503,8 @@ async def test_service_login_sees_the_field_only_on_its_own_rows(
             )
         return [json.loads(row.model_dump_json()) for row in found.rows]
 
-    off = await answer()
-    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "true")
-    get_settings.cache_clear()
-    on = await answer()
+    rows = await answer()
 
-    assert [row["id"] for row in on] == [row["id"] for row in off]
-    assert len(on) == 2
-    assert all(row["principal_sub"] == "svc-login" for row in on)
-    assert [row["secret_read_as"] for row in on] == ["svc-login", "svc-login"]
-    assert all("secret_read_as" not in row for row in off)
+    assert len(rows) == 2
+    assert all(row["principal_sub"] == "svc-login" for row in rows)
+    assert [row["secret_read_as"] for row in rows] == ["svc-login", "svc-login"]

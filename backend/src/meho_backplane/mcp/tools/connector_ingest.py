@@ -524,12 +524,14 @@ def _job_to_response(job: IngestJob) -> IngestJobStatusResponse:
     shape. A terminal success populates ``ingestion`` (+ optional
     ``grouping``); a ``degraded`` terminal populates ``ingestion`` and
     ``error`` + ``error_class``; a terminal failure populates ``error`` +
-    ``error_class``; ``running`` leaves both clusters ``None`` so
-    clients branch on ``status`` rather than presence-checking.
+    ``error_class`` and also carries ``ingestion`` (with ``grouping``
+    ``None``) when the register step already committed before grouping
+    raised (#8330); ``running`` leaves both clusters ``None`` so clients
+    branch on ``status`` rather than presence-checking.
     """
     ingestion_model = None
     grouping_model = None
-    if job.status in ("succeeded", "degraded") and job.result is not None:
+    if job.status in ("succeeded", "degraded", "failed") and job.result is not None:
         ingestion_model, grouping_model = job.result.to_api_models()
     return IngestJobStatusResponse(
         job_id=job.job_id,

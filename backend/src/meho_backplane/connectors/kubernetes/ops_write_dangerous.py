@@ -548,6 +548,7 @@ async def _resolve_secret_refs(
     mount: str,
     param: str,
     op_id: str = "k8s.secret.create",
+    strip: bool = False,
 ) -> dict[str, str]:
     """Resolve a ``{secret-key: ref}`` map to ``{secret-key: value}``.
 
@@ -590,15 +591,14 @@ async def _resolve_secret_refs(
             cause = exc.__cause__ if exc.__cause__ is not None else exc
             raise SecretRefReadError(param=param, secret_ref=store_ref, cause=cause) from cause
         value = payload.get(field) if isinstance(payload, dict) else None
-        stripped = strip_credential_value(value) if isinstance(value, str) else None
-        if not stripped:
+        if not isinstance(value, str) or not value.strip():
             raise KubernetesSecretRefError(
                 f"{op_id} secret_ref for key {secret_key!r} (ref={store_ref!r}) "
                 f"carries no usable string value under field {field!r}. Store the value "
                 f"under that field (or name it with a '#field' fragment) so the Secret "
                 f"can source it without the value ever appearing in op params."
             )
-        resolved[secret_key] = stripped
+        resolved[secret_key] = strip_credential_value(value) if strip else value
     return resolved
 
 
@@ -675,6 +675,7 @@ async def k8s_secret_create(
                 dict(data_ref),
                 mount=str(params.get("data_secret_mount") or DEFAULT_KV_MOUNT).strip(),
                 param="data_secret_ref",
+                strip=True,
             )
         )
 

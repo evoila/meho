@@ -159,6 +159,6 @@ def test_load_yaml_text_edge_inputs(text: str, expected: tuple[bool, object]) ->
 
 def test_deep_nesting_is_refused_with_no_text() -> None:
     text = "[" * 100_000 + _CANARY + "]" * 100_000
-    with pytest.raises(YamlTextError, match="is not valid YAML") as exc:
+    with pytest.raises(YamlTextError, match="nests lists and maps deeper than 64 levels") as exc:
         load_yaml_text(text)
     assert _CANARY not in _all_text(exc.value)

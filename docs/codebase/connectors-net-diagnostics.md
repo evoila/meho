@@ -371,7 +371,10 @@ It reuses the same three foundations plus two probe-specific rules:
    target-coupled dispatch. In `headers`, the `location` and
    `content-location` values hold only the host name of their address
    (a relative address names the host of the request; an address httpx
-   cannot read gives `<unparseable-location>`). This holds for every
+   cannot read gives `<unparseable-location>`). A `link` value holds
+   `<host>` for each address, with its `rel` and no other parameter; a
+   `refresh` value holds its delay and `url=<host>`. A `link` or
+   `refresh` value MEHO cannot read gives `<unparseable-location>`. This holds for every
    last answer, for example a `300`, a `201` or a `200`. The redirect
    count is bounded
    (`_MAX_REDIRECTS`) and the whole walk runs under one

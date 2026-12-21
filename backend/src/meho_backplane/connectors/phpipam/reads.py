@@ -26,6 +26,7 @@ from meho_backplane.connectors.phpipam._common import (
     is_strict_true,
     normalize_ip,
     read_subnet,
+    rows,
 )
 from meho_backplane.connectors.phpipam._errors import PhpipamApiError
 from meho_backplane.connectors.phpipam._paths import (
@@ -184,18 +185,11 @@ async def _refuse_parent_subnet(
         not_found_messages=_EMPTY_SLAVES_404_MESSAGES,
         strict_envelope=True,
     )
-    slave_rows = _extract_strict_rows(body, template=_SUBNET_SLAVES_PATH, allow_none=True)
-    children: list[int] = []
-    for row in slave_rows:
-        child_id = as_int(row.get("id"))
-        if child_id is None:
-            raise PhpipamApiError(
-                f"phpIPAM subnet {subnet.id} returned a malformed child subnet row",
-                http_status=502,
-                upstream_message=None,
-            )
-        children.append(child_id)
-    if children:
+    found = _extract_strict_rows(body, template=_SUBNET_SLAVES_PATH, allow_none=True)
+    # Any row is a child, also one without a readable id: skipping it would
+    # read a parent subnet as one that holds its own addresses.
+    children = [child for child in (as_int(row.get("id")) for row in found) if child is not None]
+    if found:
         raise PhpipamRefusedError(
             f"phpIPAM subnet {subnet.cidr} (id {subnet.id}) holds child subnets; its addresses "
             f"live in them (ids {children[:10]})",
@@ -242,22 +236,7 @@ def _extract_strict_rows(body: Any, *, template: str, allow_none: bool) -> list[
             http_status=502,
             upstream_message=msg,
         )
-    if "data" not in body:
-        raise PhpipamApiError(
-            f"phpIPAM response envelope missing 'data' for GET {template}",
-            http_status=502,
-            upstream_message=None,
-        )
-    data = body["data"]
-    if isinstance(data, dict):
-        return [data]
-    if isinstance(data, list) and all(isinstance(item, dict) for item in data):
-        return list(data)
-    raise PhpipamApiError(
-        f"phpIPAM response envelope has invalid 'data' shape for GET {template}",
-        http_status=502,
-        upstream_message=None,
-    )
+    return rows(body)
 
 
 async def used_addresses(
@@ -268,7 +247,11 @@ async def used_addresses(
     *,
     strict: bool = True,
 ) -> list[dict[str, Any]]:
-    """The used address rows of one subnet (phpIPAM answers 404 'No addresses found' for none)."""
+    """The used address rows of one subnet (phpIPAM answers 404 'No addresses found' for none).
+
+    A row without a readable ``ip`` raises :class:`PhpipamApiError`: skipping
+    it would show a used address as free.
+    """
     del strict
     body = await conn.api_call(
         target,
@@ -280,15 +263,14 @@ async def used_addresses(
         not_found_messages=_EMPTY_ADDRESSES_404_MESSAGES,
         strict_envelope=True,
     )
-    addr_rows = _extract_strict_rows(body, template=_SUBNET_ADDRESSES_PATH, allow_none=True)
-    for entry in addr_rows:
-        if normalize_ip(entry.get("ip")) is None:
-            raise PhpipamApiError(
-                f"phpIPAM subnet {subnet_id} returned a malformed address row missing valid ip",
-                http_status=502,
-                upstream_message=None,
-            )
-    return addr_rows
+    found = _extract_strict_rows(body, template=_SUBNET_ADDRESSES_PATH, allow_none=True)
+    if any(normalize_ip(row.get("ip")) is None for row in found):
+        raise PhpipamApiError(
+            "phpIPAM listed a used address without a readable ip field",
+            http_status=502,
+            upstream_message=None,
+        )
+    return found
 
 
 async def free_addresses_impl(

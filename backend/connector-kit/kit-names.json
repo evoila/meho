@@ -72,6 +72,9 @@
     "ConnectorAuthError": {
       "kind": "class"
     },
+    "ConnectorInvalidParamsError": {
+      "kind": "class"
+    },
     "ConnectorOwnMessage": {
       "kind": "class"
     },
@@ -213,6 +216,14 @@
     },
     "OperatorTokenRequiredError": {
       "kind": "class"
+    },
+    "ParkCheck": {
+      "inputs": [
+        "*args",
+        "**kwargs"
+      ],
+      "kind": "function",
+      "returns": null
     },
     "PermissionPreflight": {
       "kind": "class"
@@ -427,6 +438,14 @@
       "kind": "function",
       "returns": "Iterator[None]"
     },
+    "refresh_rejected_session": {
+      "inputs": [
+        "ctx: PreviewContext",
+        "exc: httpx.HTTPStatusError"
+      ],
+      "kind": "function",
+      "returns": "bool"
+    },
     "register_connector_catalog": {
       "inputs": [
         "package: str",
@@ -442,6 +461,14 @@
         "version: str",
         "impl_id: str",
         "cls: type[Connector]"
+      ],
+      "kind": "function",
+      "returns": "None"
+    },
+    "register_park_check": {
+      "inputs": [
+        "op_id: str",
+        "check: ParkCheck"
       ],
       "kind": "function",
       "returns": "None"

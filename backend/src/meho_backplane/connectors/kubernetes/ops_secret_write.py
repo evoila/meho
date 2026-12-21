@@ -168,9 +168,9 @@ async def _resolve_value_inputs(
     """
     string_data: dict[str, str] = dict(params.get("string_data") or {})
     data: dict[str, str] = dict(params.get("data") or {})
-    for inline, ref_field, mount_field in (
-        (string_data, "string_data_secret_ref", "string_data_secret_mount"),
-        (data, "data_secret_ref", "data_secret_mount"),
+    for inline, ref_field, mount_field, should_strip in (
+        (string_data, "string_data_secret_ref", "string_data_secret_mount", False),
+        (data, "data_secret_ref", "data_secret_mount", True),
     ):
         refs = params.get(ref_field)
         if refs:
@@ -182,6 +182,7 @@ async def _resolve_value_inputs(
                     mount=str(params.get(mount_field) or DEFAULT_KV_MOUNT).strip(),
                     param=ref_field,
                     op_id=_OP_UPDATE,
+                    strip=should_strip,
                 )
             )
     return string_data, data

@@ -40,7 +40,7 @@ from meho_backplane.connectors.harbor._topology import (
 from meho_backplane.connectors.mongodb._topology import (
     TOPOLOGY_RULES as MONGODB_RULES,
 )
-from meho_backplane.connectors.phpipam._common import Subnet
+from meho_backplane.connectors.phpipam._common import PhpipamRefusedError, Subnet
 from meho_backplane.connectors.phpipam._errors import PhpipamApiError
 from meho_backplane.connectors.phpipam._topology import (
     _MAX_DISCOVERY_SUBNETS,
@@ -1773,8 +1773,9 @@ async def test_phpipam_discover_topology_malformed_envelopes_and_strict_404s(
             }
 
         monkeypatch.setattr(fa_conn, "_get_json", _fa_get_json)
+        expected_exc = PhpipamRefusedError if case == "malformed_slave_row" else PhpipamApiError
         try:
-            with pytest.raises(PhpipamApiError):
+            with pytest.raises(expected_exc):
                 await free_addresses_impl(fa_conn, op, ipam_target, {"subnet_id": 10})
         finally:
             await fa_conn.aclose()

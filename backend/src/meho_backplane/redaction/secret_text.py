@@ -9,7 +9,7 @@ the Helm values of a custom resource. A secret-named field inside such a
 text has no key of its own in the answer, so the key-name walk of the
 default view does not see it. This module hides it in the text.
 
-:func:`hide_secret_text` runs four steps over one string:
+:func:`hide_secret_text` runs five steps over one string:
 
 1. :func:`~meho_backplane.redaction.secret_fields.scrub_secret_fields_in_text`:
    quoted pairs, as in JSON (``"password": "..."``), Python text and escaped
@@ -38,7 +38,11 @@ default view does not see it. This module hides it in the text.
    in a text that reads as YAML, a comment line such as
    ``# dbPassword: ...``; in a text that does not, every ``key: value``
    line.
-4. An XML step (:func:`~meho_backplane.redaction.secret_markup.hide_secret_xml`):
+4. :func:`~meho_backplane.redaction.key_value_secrets.hide_secret_key_values`:
+   a ``key=value`` or ``key = value`` line with a secret-named key (an
+   ``.env``, INI or properties file). A key later in a line (``?password=``
+   in a logged web address) is left to the value-shape rules.
+5. An XML step (:func:`~meho_backplane.redaction.secret_markup.hide_secret_xml`):
    the text of a secret-named element, a secret-named attribute, and the
    ``value`` attribute of an element whose ``name`` or ``key`` is a secret
    name, and the text of such an element; the ``<value>`` child of an
@@ -69,6 +73,7 @@ from typing import Any, Final
 
 import yaml
 
+from meho_backplane.redaction.key_value_secrets import hide_secret_key_values
 from meho_backplane.redaction.secret_fields import (
     SECRET_FIELD_MARKER,
     _is_placeholder,
@@ -385,7 +390,7 @@ def _hide_yaml_body(text: str, depth: int) -> str:
 
 def _hide_text(text: str, depth: int) -> str:
     try:
-        hidden = _hide_yaml(scrub_secret_fields_in_text(text), depth)
+        hidden = hide_secret_key_values(_hide_yaml(scrub_secret_fields_in_text(text), depth))
         if _MAY_HOLD_SECRET_NAME.search(hidden) or "&#" in hidden:
             return hide_secret_xml(hidden)
     except RecursionError:

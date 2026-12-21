@@ -172,12 +172,14 @@ def test_every_contract_test_file_exists() -> None:
 # the docs. They do not need to join every one-connector run.
 WALKS_SOMETHING_ELSE = {
     "tests/acceptance/test_g41_kb_canary.py": "a sample knowledge folder",
+    "tests/test_audit_client_identity.py": "the backend source for removed audit env vars",
     "tests/test_connector_overlay_build.py": "a temp output folder of the overlay build",
     "tests/test_connectors_azure_spec_reconcile.py": "the azure spec files",
     "tests/test_connectors_bind9_atomic.py": "a temp folder",
     "tests/test_capture_secret_scan.py": "the saved test captures",
     "tests/test_connectors_vmware_rest_8_0_spec_reconcile.py": "the vmware_rest folder",
     "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
+    "tests/test_kb_write_secret_check.py": "the kb package source files",
     "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
     "tests/test_ci_test_image_build.py": "the test files",

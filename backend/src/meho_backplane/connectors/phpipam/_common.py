@@ -104,26 +104,44 @@ def as_text(value: object, cap: int = TEXT_CAP) -> str | None:
     return text[:cap] if text else None
 
 
-def rows(data: object) -> list[dict[str, Any]]:
-    """The objects in a phpIPAM ``data`` field (one object or a list)."""
+def rows(body: dict[str, Any] | None) -> list[dict[str, Any]]:
+    """The objects in the ``data`` field of a phpIPAM answer (one object or a list).
+
+    ``None`` (a 404 the caller allows) has no rows. A successful answer whose
+    ``data`` is missing, is not an object or a list, or holds anything but
+    objects raises :class:`PhpipamApiError`: rows read from it would look
+    complete.
+    """
+    if body is None:
+        return []
+    data = body.get("data")
     if isinstance(data, dict):
         return [data]
-    if isinstance(data, list):
-        return [item for item in data if isinstance(item, dict)]
-    return []
+    if isinstance(data, list) and all(isinstance(item, dict) for item in data):
+        return data
+    raise PhpipamApiError(
+        "phpIPAM answered without a readable list of objects in its data field",
+        http_status=502,
+        upstream_message=None,
+    )
 
 
-def first_row(data: object) -> dict[str, Any] | None:
-    found = rows(data)
+def first_row(body: dict[str, Any] | None) -> dict[str, Any] | None:
+    """The first object in the ``data`` field of a phpIPAM answer; see :func:`rows`."""
+    found = rows(body)
     return found[0] if found else None
 
 
 def normalize_ip(value: object) -> str | None:
     """The address in its short standard form, or ``None`` when it is not one."""
     try:
-        return str(ipaddress.ip_address(str(value).strip()))
+        address = ipaddress.ip_address(str(value).strip())
     except ValueError:
         return None
+    # An IPv6 zone (``fe80::1%eth0``) names no address phpIPAM keeps.
+    if getattr(address, "scope_id", None) is not None:
+        return None
+    return str(address)
 
 
 def same_host(left: str | None, right: str | None) -> bool:
@@ -237,7 +255,7 @@ async def read_subnet(
     body = await conn.api_call(
         target, operator, "GET", _SUBNET_PATH, {"subnet_id": subnet_id}, strict_envelope=True
     )
-    if not isinstance(body, dict) or not body:
+    if not isinstance(body, dict):
         raise PhpipamApiError(
             f"phpIPAM returned a malformed response envelope for GET {_SUBNET_PATH}",
             http_status=502,
@@ -250,13 +268,7 @@ async def read_subnet(
             http_status=code_val if code_val is not None and 400 <= code_val < 600 else 502,
             upstream_message=None,
         )
-    if not is_strict_true(body.get("success")):
-        raise PhpipamApiError(
-            f"phpIPAM returned non-success envelope for GET {_SUBNET_PATH}",
-            http_status=502,
-            upstream_message=None,
-        )
-    row = first_row(body.get("data"))
+    row = first_row(body)
     subnet = Subnet.from_row(row) if row is not None else None
     if subnet is None:
         raise PhpipamRefusedError(f"phpIPAM has no subnet with id {subnet_id}")
@@ -284,6 +296,4 @@ async def read_address(
         {"ip": ip, "subnet_id": subnet_id},
         not_found_ok=True,
     )
-    if body is None:
-        return None
-    return first_row(body.get("data"))
+    return first_row(body)

@@ -72,11 +72,20 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final
 
+import hvac.exceptions
+import requests.exceptions
+
+from meho_backplane.auth.agent_admission import is_agent_caller
 from meho_backplane.auth.vault import VaultClientError
+from meho_backplane.connectors._shared.credential_backend import split_credential_ref
 from meho_backplane.connectors._shared.vault_creds import (
+    DEFAULT_KV_MOUNT,
     CredentialsReadError,
+    SecretRefScopeError,
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretReadFailedError,
+    _is_api_path_shaped,
     check_param_secret_ref,
     strip_credential_value,
 )
@@ -159,6 +168,20 @@ class LinuxWriteOwnMessageError(ConnectorOwnMessage, LinuxWriteError):
     def __init__(self, message: str, *, remediation: str | None = None) -> None:
         super().__init__(message)
         self.remediation = remediation
+
+
+#: Fixed messages when ``linux.script.run`` ends without an exit code (no
+#: host output, script text, or secret can enter these sentences).
+_SCRIPT_ENDED_BY_SIGNAL_SENTENCE: Final[str] = (
+    "linux.script.run ended by a signal before returning an exit code."
+)
+_SCRIPT_NO_EXIT_CODE_SENTENCE: Final[str] = (
+    "linux.script.run lost the SSH connection before returning an exit code."
+)
+_SCRIPT_INTERRUPTED_REMEDIATION: Final[str] = (
+    "Check the host to see whether the script is still running or made "
+    "partial changes before running it again."
+)
 
 
 class LinuxWriteSafetyError(ValueError):
@@ -432,26 +455,66 @@ def confine_write_path(requested: str, roots: tuple[str, ...] = LINUX_WRITE_ROOT
     )
 
 
+_NO_SUDO_CREDENTIAL_MESSAGE: Final[str] = (
+    "the target's Vault secret carries no sudo_password / password; a "
+    "governed root write needs a sudo credential"
+)
+
+#: Secret-store read/availability exceptions handled uniformly by both
+#: :func:`_resolve_secret_env` (wrapped in :class:`LinuxWriteOwnMessageError`
+#: with fixed MEHO text) and :func:`_refuse_missing_sudo_credential` (fail-soft
+#: at park time; runtime still fails closed). ``load_vault_secret_data`` leaves
+#: ``hvac`` / ``requests`` read failures unwrapped, so they are listed here too.
+_STORE_READ_ERRORS: Final[tuple[type[Exception], ...]] = (
+    VaultClientError,
+    CredentialsReadError,
+    TargetSecretReadFailedError,
+    hvac.exceptions.VaultError,
+    requests.exceptions.RequestException,
+    OSError,
+)
+
+_SUDO_PRECHECK_IGNORE_ERRORS: Final[tuple[type[Exception], ...]] = (
+    TargetSecretNotFoundError,
+    TargetSecretForbiddenError,
+    VaultClientError,
+    CredentialsReadError,
+    TargetSecretReadFailedError,
+    hvac.exceptions.VaultError,
+    requests.exceptions.RequestException,
+    OSError,
+)
+
+
+def _extract_sudo_password(secret: Mapping[str, Any]) -> str | None:
+    """Return stripped ``sudo_password`` (or fallback ``password``), or ``None`` if absent/blank."""
+    for key in ("sudo_password", "password"):
+        raw = secret.get(key)
+        if raw is not None:
+            cleaned = strip_credential_value(raw)
+            if cleaned:
+                return cleaned
+    return None
+
+
 async def _resolve_sudo_password(
     connector: LinuxSshConnector, target: Any, operator: Operator | None
 ) -> str:
     """Resolve the sudo password from the target's Vault secret.
 
     Keys on a dedicated ``sudo_password`` field first, falling back to the SSH
-    ``password`` (the estate convention). Raises :class:`LinuxWriteError` when
-    neither is set -- a root write cannot legitimately proceed without a sudo
-    credential. The value is whitespace-stripped (a trailing-newline artifact
+    ``password`` (the estate convention). Raises :class:`LinuxWriteOwnMessageError`
+    when neither is set -- a root write cannot legitimately proceed without a sudo
+    credential, and MEHO's own refusal text must stay visible (never withheld as
+    vendor text). The value is whitespace-stripped (a trailing-newline artifact
     is the common storage case); the copied sudo primitive additionally rejects
     an *internal* control character before opening the connection.
     """
     secret = await connector._resolve_secret(target, operator)
-    password = secret.get("sudo_password") or secret.get("password")
-    if not password:
-        raise LinuxWriteOwnMessageError(
-            "the target's Vault secret carries no sudo_password / password; a "
-            "governed root write needs a sudo credential"
-        )
-    return strip_credential_value(password)
+    cleaned = _extract_sudo_password(secret) if isinstance(secret, Mapping) else None
+    if not cleaned:
+        raise LinuxWriteOwnMessageError(_NO_SUDO_CREDENTIAL_MESSAGE)
+    return cleaned
 
 
 def _stdout(proc: Any) -> str:
@@ -1036,11 +1099,13 @@ def build_service_control_script(action: str, unit: str, *, daemon_reload: bool)
     """Render the ``systemctl <action> <unit>`` command (optional daemon-reload).
 
     *action* is a member of :data:`SERVICE_ACTIONS` (validated by the caller);
-    *unit* is charset-validated and ``shlex.quote``d.
+    *unit* is charset-validated, ``shlex.quote``d and put after ``--``, so a
+    unit such as ``--help`` is never read as an option (which would exit 0
+    and look like a done restart).
     """
     q_unit = shlex.quote(unit)
     prefix = "systemctl daemon-reload; " if daemon_reload else ""
-    return f"set -e; {prefix}systemctl {action} {q_unit}\n"
+    return f"set -e; {prefix}systemctl {action} -- {q_unit}\n"
 
 
 async def linux_service_control(
@@ -1251,27 +1316,39 @@ async def _resolve_secret_env(
             # dispatcher answers vault_credentials_read_error with only the
             # path's first segment.
             check_param_secret_ref(operator, path, param="secret_env")
+            store_err: LinuxWriteOwnMessageError | None = None
             try:
                 secret_data = await connector._resolve_secret(stub, operator)
             except TargetSecretNotFoundError as exc:
-                raise LinuxWriteError(
+                # Preserve the typed MEHO error as __cause__ for callers/tests,
+                # while severing any underlying raw secret-store exception chain.
+                exc.__cause__ = None
+                exc.__context__ = None
+                raise LinuxWriteOwnMessageError(
                     f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
                     "Vault has no secret at that path"
                 ) from exc
             except TargetSecretForbiddenError as exc:
-                raise LinuxWriteError(
+                exc.__cause__ = None
+                exc.__context__ = None
+                raise LinuxWriteOwnMessageError(
                     f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
                     "Vault refused to read that path"
                 ) from exc
-            except (VaultClientError, CredentialsReadError) as exc:
-                # The underlying errors name the target / field / secret_ref
-                # path, never a credential value; add the ENV for the operator.
-                raise LinuxWriteError(
-                    f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: {exc}"
-                ) from exc
+            except _STORE_READ_ERRORS:
+                # Fixed MEHO-authored text: never echo raw store error text or
+                # Vault URL. Raised outside the except block so neither __cause__
+                # nor __context__ retains raw store text for log_store_error.
+                store_err = LinuxWriteOwnMessageError(
+                    f"secret_env[{name!r}] could not resolve vault reference {path}#{field}: "
+                    "MEHO could not read the secret from the secret store"
+                )
+            if store_err is not None:
+                raise store_err
+            assert secret_data is not None
             cache[path] = secret_data
         if not isinstance(secret_data, dict) or field not in secret_data:
-            raise LinuxWriteError(
+            raise LinuxWriteOwnMessageError(
                 f"secret_env[{name!r}] vault path {path!r} has no field {field!r}"
             )
         value = strip_credential_value(secret_data[field])
@@ -1469,12 +1546,28 @@ async def linux_script_run(
             stdin=wrapper,
         )
 
+    exit_code = getattr(proc, "exit_status", None)
+    exit_signal = getattr(proc, "exit_signal", None)
+    ended_by_signal = bool(exit_signal) and (
+        isinstance(exit_signal, str) or (isinstance(exit_signal, tuple) and bool(exit_signal[0]))
+    )
+    if (
+        ended_by_signal
+        or not isinstance(exit_code, int)
+        or isinstance(exit_code, bool)
+        or exit_code < 0
+    ):
+        raise LinuxWriteOwnMessageError(
+            _SCRIPT_ENDED_BY_SIGNAL_SENTENCE if ended_by_signal else _SCRIPT_NO_EXIT_CODE_SENTENCE,
+            remediation=_SCRIPT_INTERRUPTED_REMEDIATION,
+        ) from ConnectionError("SSH channel ended without an exit status")
+
     stdout_lines, stderr = _script_run_output(proc, resolved_secret_env.values())
     return {
         "stdout": stdout_lines,
         "total": len(stdout_lines),
         "stderr": stderr,
-        "exit_code": getattr(proc, "exit_status", None),
+        "exit_code": exit_code,
         "interpreter": interpreter,
         "used_sudo": use_sudo,
     }
@@ -1777,13 +1870,117 @@ def _refuse_nul_byte(params: dict[str, Any]) -> str | None:
     return None
 
 
+async def _refuse_unreadable_secret_env(ctx: PreviewContext) -> str | None:
+    """Refuse ``secret_env`` entries that MEHO's Vault policy cannot read, before approval.
+
+    Checks local scope rules (:func:`check_param_secret_ref`) and KV-v2 path shape
+    first, then issues a single batched ``sys/capabilities-self`` read capability
+    probe (never reading any secret value). When Vault answers ``will_be_denied``
+    for a path, the call is refused immediately naming the ``secret_env`` key and
+    reference so no human spends an approval on a doomed run. Fails soft when
+    Vault cannot be reached at park time; runtime resolution still fails closed.
+    """
+    raw_secret_env = ctx.params.get("secret_env")
+    if not isinstance(raw_secret_env, dict) or not raw_secret_env:
+        return None
+    raw_env = ctx.params.get("env")
+    env_names = {str(k) for k in raw_env} if isinstance(raw_env, dict) else set()
+    try:
+        refs = _validate_secret_env(raw_secret_env, env_names=env_names)
+    except LinuxWriteSafetyError as exc:
+        return str(exc)
+
+    from meho_backplane.connectors.vault.ops import vault_capabilities_preflight
+    from meho_backplane.settings import get_settings
+
+    default_backend = get_settings().credential_backend
+    op_id = ctx.descriptor.op_id
+    auth_path_to_ref: dict[str, tuple[str, str, str]] = {}
+    for name, (path, field) in refs.items():
+        try:
+            check_param_secret_ref(ctx.operator, path, param="secret_env")
+        except SecretRefScopeError:
+            return (
+                f"secret_env[{name!r}] ({path}#{field}) is outside the allowed secret scope "
+                f"for this tenant. Move the secret into an allowed path before calling {op_id}."
+            )
+        effective_backend, store_path = split_credential_ref(path, default_backend=default_backend)
+        if effective_backend != "vault":
+            continue
+        if _is_api_path_shaped(store_path):
+            return (
+                f"secret_env[{name!r}] ({path}#{field}) uses a Vault KV-v2 API path "
+                f"(with '/data/'). Pass the plain secret path without 'secret/data/' before "
+                f"calling {op_id}."
+            )
+        auth_path = f"{DEFAULT_KV_MOUNT}/data/{store_path.lstrip('/')}"
+        auth_path_to_ref.setdefault(auth_path, (name, path, field))
+
+    if not auth_path_to_ref or ctx.operator is None:
+        return None
+    checks = [(auth_path, frozenset({"read"})) for auth_path in auth_path_to_ref]
+    preflight = await vault_capabilities_preflight(
+        ctx.operator, op_id, checks, target=None, report_probe_failure=False
+    )
+    if not isinstance(preflight, dict) or preflight.get("will_be_denied") is not True:
+        return None
+    denied_auth_path = str(preflight.get("path") or next(iter(auth_path_to_ref)))
+    name, path, field = auth_path_to_ref.get(
+        denied_auth_path, next(iter(auth_path_to_ref.values()))
+    )
+    if is_agent_caller(ctx.operator):
+        return (
+            f"secret_env[{name!r}] ({path}#{field}) cannot be read by Vault policy: "
+            f"MEHO lacks read permission on that path. Ask an operator to grant read access "
+            f"or move the secret to an allowed path before calling {op_id}."
+        )
+    return (
+        f"secret_env[{name!r}] ({path}#{field}) cannot be read by Vault policy: "
+        f"MEHO's Vault token lacks 'read' on '{denied_auth_path}'. Move the secret under "
+        f"an allowed path or grant read access before calling {op_id}."
+    )
+
+
+async def _refuse_missing_sudo_credential(ctx: PreviewContext) -> str | None:
+    """Refuse a root Linux write before approval when the target secret has no sudo password.
+
+    Inspects only whether ``sudo_password`` or ``password`` is non-empty in the
+    target's secret (never logging, storing, or returning any secret value).
+    Fails soft when the secret store cannot be reached at park time so offline
+    tests and transient store blips do not mask store outages as missing fields;
+    runtime execution still fails closed with :data:`_NO_SUDO_CREDENTIAL_MESSAGE`.
+    """
+    target = ctx.target
+    connector = ctx.connector_instance
+    if target is None or connector is None:
+        return None
+    if not (getattr(target, "secret_ref", None) or "").strip():
+        return None
+    resolve_secret = getattr(connector, "_resolve_secret", None)
+    if not callable(resolve_secret):
+        return None
+    try:
+        secret = await resolve_secret(target, ctx.operator)
+    except _SUDO_PRECHECK_IGNORE_ERRORS:
+        return None
+    if isinstance(secret, Mapping) and _extract_sudo_password(secret) is None:
+        return _NO_SUDO_CREDENTIAL_MESSAGE
+    return None
+
+
 async def _refuse_before_wait(ctx: PreviewContext) -> str | None:
     """The check of ``linux.script.run`` before the call waits for approval."""
-    return (
+    reason = (
         _refuse_nul_byte(ctx.params)
         or await _refuse_secret_in_env(ctx)
         or await _refuse_secret_in_arguments(ctx)
+        or await _refuse_unreadable_secret_env(ctx)
     )
+    if reason is not None:
+        return reason
+    if ctx.params.get("use_sudo") is True:
+        return await _refuse_missing_sudo_credential(ctx)
+    return None
 
 
 async def _refuse_secret_in_arguments(ctx: PreviewContext) -> str | None:
@@ -1919,6 +2116,16 @@ def register_linux_write_previews() -> None:
     register_preview_builder("linux.script.run", _linux_script_run_preview)
     register_params_check("linux.script.run", _check_script_size)
     register_park_check("linux.script.run", _refuse_before_wait)
+    for _root_op in (
+        "linux.file.write",
+        "linux.service.control",
+        "linux.sysctl.write",
+        "linux.firewall.load",
+        "linux.firewall.confirm",
+        "linux.power.reboot",
+        "linux.packages.upgrade",
+    ):
+        register_park_check(_root_op, _refuse_missing_sudo_credential)
     register_person_only_preview_keys(
         "linux.script.run", _person_only_keys_shown_to_agents, _PERSON_ONLY_SCRIPT_RUN_KEYS
     )

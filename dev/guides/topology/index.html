@@ -2478,6 +2478,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#operator-console-graph-view-topology-ui-v2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Operator Console graph view (Topology UI v2)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#getting-resources-into-the-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3421,6 +3432,17 @@
 </li>
       
         <li class="md-nav__item">
+  <a href="#operator-console-graph-view-topology-ui-v2" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Operator Console graph view (Topology UI v2)
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
   <a href="#getting-resources-into-the-graph" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3706,6 +3728,32 @@ rows); <code>diff</code> is the net per-resource delta between two timestamps
 (hard-capped at 1000 entries with a "narrow the window" hint); <code>history</code>
 carries the full <code>snapshot.before</code> / <code>snapshot.after</code> per row for
 forensic "what was the exact state before this change?" questions.</p>
+<h2 id="operator-console-graph-view-topology-ui-v2">Operator Console graph view (Topology UI v2)<a class="headerlink" href="#operator-console-graph-view-topology-ui-v2" title="Permanent link">&para;</a></h2>
+<p>In the web console (<code>/ui/topology?view=graph</code>), the Cytoscape graph adds
+interactive controls for larger multi-target estates and visual drift:</p>
+<ul>
+<li><strong>Large-estate LOD auto-collapse:</strong> LOD means "level of detail": a large
+  map shows less detail at first. When an estate renders 60 or more nodes
+  across multiple targets (and no overlay, drift window, or <code>?selected=</code> focus
+  is active), targets auto-collapse into per-target summary cards showing live
+  asset counts, health rollups, and cross-target summary links. Click a card to
+  expand that target, double-click an expanded target container to collapse it
+  again, or use <strong>Collapse targets / Expand targets</strong>.</li>
+<li><strong>Quick-find:</strong> Type a node name, kind, or target label in the canvas
+  quick-find input and press <strong>Enter</strong> to center, select, and open its drawer
+  (auto-expanding its target card if collapsed).</li>
+<li><strong>N-hop neighborhood &amp; PNG export:</strong> Select any node and click
+  <strong>Neighborhood</strong> with <code>1</code>, <code>2</code>, <code>3</code>, or <code>All</code> hops to isolate its local
+  subgraph alongside <strong>Highlight affected</strong>. Click <strong>Export PNG</strong> to download a
+  high-resolution (<code>2x</code>) snapshot of the canvas.</li>
+<li><strong>Visual drift overlay (<code>?drift=</code>):</strong> Pick a lookback preset (<code>1h</code>, <code>24h</code>,
+  <code>7d</code>, <code>30d</code>) or pass an ISO-8601 timestamp (clamped to a 30-day lookback) to
+  highlight <strong>added</strong> (green halo), <strong>modified</strong> (amber dashed halo on nodes,
+  ignoring heartbeat-only <code>last_seen</code> bumps), and <strong>removed</strong> (red dashed ghost)
+  nodes and edges. A ghost is a faded copy of a removed node or edge, so you can
+  see what is gone. Active <code>?kind=</code> and <code>?q=</code> filters apply to removed ghost
+  nodes as well.</li>
+</ul>
 <h2 id="getting-resources-into-the-graph">Getting resources into the graph<a class="headerlink" href="#getting-resources-into-the-graph" title="Permanent link">&para;</a></h2>
 <p>A resource has to be <em>in</em> the graph before a traversal can find it.
 Two ways it gets there:</p>

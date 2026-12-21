@@ -338,8 +338,12 @@ async def reconcile_links(
     all_node_key_to_id: dict[tuple[str, str], uuid.UUID],
     now: datetime,
     audit_id: uuid.UUID,
+    kept_node_ids: frozenset[uuid.UUID] = frozenset(),
 ) -> tuple[int, int, int]:
     """Add, update and mark as gone this target's link edges.
+
+    A link from a node in *kept_node_ids* (a DNS name of a zone the
+    refresh could not read) stays as it is.
 
     Returns ``(added, updated, removed)`` edge counts, which the refresh
     adds to its own edge counts.
@@ -398,7 +402,9 @@ async def reconcile_links(
             updated += 1
 
     for key, row in existing.items():
-        if key in discovered or not _is_managed_link_edge(row, owner):
+        if key in discovered or row.from_node_id in kept_node_ids:
+            continue
+        if not _is_managed_link_edge(row, owner):
             continue
         _soft_remove_edge(session, row=row, tenant_id=tenant_id, now=now, audit_id=audit_id)
         removed += 1

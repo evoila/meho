@@ -211,7 +211,7 @@ production traffic cannot reach that branch.
 | `authorization_header` | `Authorization: Bearer ...` / `Basic ...` header lines |
 | `bearer_token` | Bare `Bearer <opaque>` outside an Authorization header |
 | `jwt` | `ey<base64url>.<base64url>.<base64url>` three-segment tokens |
-| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `pw` (`pw: ...`, `DB_PW=...`), `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match |
+| `api_key` | Labelled credential pairs: `api_key`, `access_token`, `refresh_token`, `auth_token`, `session_token`, `token` (bare), `secret` / `secret_key` / `secret_id`, `private_key`, `password`, `passwd`, `pwd`, `pw` (`pw: ...`, `DB_PW=...`), `client_secret` — each followed by `=` or `:` and an 8+ char value. The label may follow `_` or `-` (`DB_PASSWORD=...`, `GITHUB_TOKEN=...`); a label glued to letters (`mypassword=`) does not match. A line whose first word (after spaces, any case) is `bindpw` or `rootpw` matches too, with no `=` or `:`: the nslcd and slapd configs write the label, a space and the value. The rest of that line is the value and is hidden whole; the label later in a line does not match. Two cases take a wider value: when the label is the key of its line (only spaces, a list dash, a comment mark, `export`, an opening quote or the first words of a longer key such as `DB_` stand before it) and a `:` or a space stands before the value, the rest of the line is the value, so `password: longishvalue123 4567 tail` is hidden whole; and a value in quotes runs to its closing quote on the same line (or to the line end when the quote is not closed; an escaped quote `\"` does not close it), so `password="longishvalue123 4567" cmd` keeps only `cmd`. In single quotes a `\` is a plain character, so `'...\'` closes the value. Else the value is one shell word: quoted, escaped and plain parts glued together are one value (`DB_PASSWORD="first"second`, `password=first\ second`, `password=first'second word'`), so no part is left after the marker; a glued quoted part with no closing quote runs to the line end; an escaped line break (`\n`) of a JSON text ends it, and a quote followed by a space, `,`, `:`, `}`, `]` or the line end closes a JSON or Python string around the value and is not taken. `KEY=value` with no space keeps the one-word value of a shell, so `PGPASSWORD=... pg_dump app` keeps its command words. Not a regex: `patterns.py::_LabelledSecret` runs the regex and widens these matches. It looks up the end of a line and the key of a line once per line, so a line with many labels takes time in line with its length |
 | `vendor_token` | A vendor access token with a clear prefix (in the default policy and in the flight recorder policy), alone or inside a sentence, with no label needed. Each form is one entry of `VENDOR_TOKEN_SHAPES` in `patterns.py`: GitHub tokens (`ghp_`, `gho_`, `ghu_`, `ghs_`, `ghr_` and 20 or more letters or digits, and `github_pat_` + 22 letters or digits + `_` + 59 letters or digits), GitLab personal tokens (`glpat-` and 20 or more letters, digits, `_` or `-`), cloud access key ids (`AKIA` / `ASIA` and 16 capitals or digits), chat tokens (`xox` + one letter + `-`, a number, up to three more numbers and a last part of 20 or more letters or digits, also after `xoxe.`; the older bot form `xoxb-` + 8 to 14 digits + `-` + 18 to 26 letters or digits; the cookie `xoxd-` + 40 to 1000 letters, digits or `%` codes) and payment secret keys (`sk_live_`, `rk_live_`). A letter, a digit or `_` right before or after the token makes it part of a name, and it stays. Every repeat has an upper bound. A text with no clear prefix (a long hex text, plain base64, three random parts with two dots) is hidden only after a secret-like label or under a secret-named key: a long hex text is also a commit id or a checksum, and results show those whole. Runs after `api_key` in the default policy, so a `token=ghp_...` pair keeps the `api_key` label |
 | `pem_private_key` | A PEM private key block, from the `BEGIN ... PRIVATE KEY` line to the matching `END` line (or to the end of the text when the `END` line is missing). When the lines of more than one key are mixed, every line from the first `BEGIN` line of the group to the `END` line that closes the last open key is hidden as one block; the rule keeps the number of open keys per label, so two keys of the same label count as two. A group with a key that stays open runs to the end of the text. Public keys and certificates do not match. Runs before `api_key` in the default policy, so a `private_key=-----BEGIN ...` pair loses the whole block |
 | `pem_private_key_tail` | The rest of a PEM private key whose `BEGIN` line lies before the text, as in a log read that returns a window (the last lines, a time range, or an answer cut from the front at a size limit) and starts inside a key. An `END ... PRIVATE KEY` line with no `BEGIN` line of the same label before it shows that the text before it is inside that key. The rule hides the text from its start up to and including the last such `END` line; the text after it stays. An `END` line closes one open key of its label (the rule keeps the number of open keys per label), so a later `END` line of that label with no open key of that label ends a tail again. When such an `END` line lies inside a group of other keys, the hidden part runs on to the `END` line that closes the last open key of that group, or to the end of the text when a key of that group stays open. Runs right before `pem_private_key` in the default policy. Neither rule is a regex: both are a `SecretFinder` in `patterns.py` and each runs the same shared code over the `BEGIN` and `END` lines of the text on its own, so the scan time grows in step with the text length, also with many keys open. It does not judge text by its shape: the rule works on the `END` line, so a read that holds neither the `BEGIN` nor the `END` line of a key gives it nothing to find. `END CERTIFICATE` and `END PUBLIC KEY` lines hide nothing. Rows that are plain strings (`linux.log.tail`, `k8s.logs`) are one text for the engine. In a list of objects each field is checked by itself, and a key block that runs over several entries (`linux.journal.tail`, field `message`; `pfsense.openvpn.log`, field `line`) is hidden in all of them. So the key rows and the `END` row become the marker, the rows after it stay, and the other fields of an entry (time, unit) stay |
@@ -658,9 +658,9 @@ under a secret name is hidden too, as in the normal answer. A value an earlier s
 | Place | What runs |
 | --- | --- |
 | Error free text (`operations/_errors.py::_sanitize_free_text`) | the text step, then Tier-1, then the length cap |
-| Every error result (`dispatcher._audit_error_and_return` → `operations/_vendor_text.py::redact_error_result`) | the walk, then Tier-1 (default policy, pinned), over every string and field of `error`, `extras` and `result`; this covers the fields copied straight from the vendor (`validation_errors` of an HTTP 422, `permission_headers` of an HTTP 403), any field a connector adds, and the vendor's answer in `result` of an error a handler returns or of a multi-step operation's error envelope. If redaction fails, the result keeps only `error_code` and a fixed text: `result` and the result handle are dropped and `delivery` is `unavailable`. The audit row and the stored approval result get the cleaned copy. |
-| Multi-step error envelope (`dispatcher._reduce_and_audit_composite_error` → `redact_error_payload`) | the walk, then Tier-1 (default policy, pinned), **before** the reducer stores the full envelope behind a result handle, so the stored rows, the handle's sample rows and the inline summary are all clean. The envelope went through the operator's own policy first, and a shadow-mode policy leaves every secret in place; the cleanup of the inline result runs later and cannot reach the stored copy. The audit row's `raw_payload` gets a fingerprint for every value this cleanup hid (`_protect_secret_values`). If this cleanup fails, the envelope is withheld like a reducer failure (`delivery` is `unavailable`), nothing is stored, and `raw_payload` is one fingerprint of the whole envelope. |
-| Trace bodies and header values (`flight_recorder/_content.py::scrub_content`) | the walk (numbers under a secret name hidden too), then the trace's credential-shape policy, for every recorded request and answer body. That policy has the same patterns, in the same order, as the default policy of the normal answer (PEM private keys, password hashes, Ceph keys and BIND key secrets included), so a trace hides at least what the answer hides; `test_flight_recorder_trace_scrub_matches_answer.py` keeps the two lists equal |
+| Every error result (`dispatcher._audit_error_and_return` → `operations/_vendor_text.py::redact_error_result`) | the walk, then Tier-1 (default policy, pinned), then the `key=value` step (`redaction/key_value_secrets.py`) with `in_sentences=True`: the value of a secret-named `key=value` also inside a sentence, such as `could not apply the file: dbPassword=... host=db`, also with spaces around the `=` (`dbPassword = ...`), with the key and the other words kept; a key right after a letter, a digit, a `\` or one of `_ . ? & / -` (a web address query, a command-line option) stays, except right after an escaped line break or tab (`\n`, `\r`, `\t`) of a JSON text in the error, where the key is read; the value of a key that is not secret-named is never read, so `msg="... dbPassword=..."` or `host=db\tencryptionKey=...` still hides the secret key inside or after it; also, a name with no value and a plain `a = b` stay; over every string and field of `error`, `extras` and `result`; this covers the fields copied straight from the vendor (`validation_errors` of an HTTP 422, `permission_headers` of an HTTP 403), any field a connector adds, and the vendor's answer in `result` of an error a handler returns or of a multi-step operation's error envelope. If redaction fails, the result keeps only `error_code` and a fixed text: `result` and the result handle are dropped and `delivery` is `unavailable`. The audit row and the stored approval result get the cleaned copy. |
+| Multi-step error envelope (`dispatcher._reduce_and_audit_composite_error` → `redact_error_payload`) | the walk, then Tier-1 (default policy, pinned), then the `key=value` step with `in_sentences=True`, **before** the reducer stores the full envelope behind a result handle, so the stored rows, the handle's sample rows and the inline summary are all clean. The envelope went through the operator's own policy first, and a shadow-mode policy leaves every secret in place; the cleanup of the inline result runs later and cannot reach the stored copy. The audit row's `raw_payload` gets a fingerprint for every value this cleanup hid (`_protect_secret_values`). If this cleanup fails, the envelope is withheld like a reducer failure (`delivery` is `unavailable`), nothing is stored, and `raw_payload` is one fingerprint of the whole envelope. |
+| Trace bodies and header values (`flight_recorder/_content.py::scrub_content`) | the walk (numbers under a secret name hidden too), then `hide_secret_text_leaves` over every string (a secret-named field in a YAML or XML text, as in the normal answer), then `redaction/secret_assignments.py` over every string (the value of a secret-named `key = value` line of an INI or `.env` text, commented-out lines and indented lines that go on with the value included; the key is one or more words split by spaces, each starting with a letter, a digit or `_`, so `API Key = ...` counts and a command-line option such as `--password=...` is left to the command-line steps; `PWD` or `OLDPWD` with a value that starts with `/` is the shell's working folder and stays; the whole rest of the line is hidden, because an INI value may hold spaces, `#` and `;`), then the trace's credential-shape policy, for every recorded request and answer body. That policy has the same patterns, in the same order, as the default policy of the normal answer (PEM private keys, password hashes, Ceph keys and BIND key secrets included), so a trace hides at least what the answer hides; `test_flight_recorder_trace_scrub_matches_answer.py` keeps the two lists equal |
 | Params of a waiting approval request (`approval_queue.claim_resume` / `end_run_input`) | the name rule (`scrub_secret_named_values`) over `approval_request.params`, as soon as the run claim is won or the request ends without a run; the row keeps the secret fields only while MEHO still needs them to run the approved call. See [approvals.md](approvals.md#the-params-hash-on-requests-and-audit-rows). |
 
 **The normal result path.** A secret-named field in a normal answer is
@@ -670,7 +670,9 @@ below). The audit row's `raw_payload` keeps the answer for replay, with a
 keyed fingerprint in place of each hidden value. The row of a multi-step error
 envelope is stored the same way: the handler returned the envelope like a
 normal answer. A connector's own trace mask
-(`HttpConnector.trace_response_body`) still runs first.
+(`HttpConnector.trace_response_body`) still runs first. A hook that returns
+`capture.MehoOwnText` (only for its own fixed sentence, never vendor text)
+has it stored as a JSON string, whatever content type the vendor sent.
 
 **The shared test.** `backend/tests/test_redaction_planted_secrets.py`
 plants a token, a password field and an encrypted password field. For
@@ -868,8 +870,32 @@ redaction (`dispatcher._protect_secret_values`), for **every** operation:
     too. The default view also hides secret-named fields inside text
     values: a JSON or YAML file in a string, such as a ConfigMap entry or
     the last-applied note of kubectl (`redaction/secret_text.py`: the
-    quoted-pair text step, then a YAML read that replaces each secret value
-    in place; a YAML file inside a JSON note is read too). Two more steps
+    quoted-pair text step, then a YAML read that replaces each secret
+    value in place, then the `key=value` step of
+    `redaction/key_value_secrets.py`; a YAML file inside a JSON note is
+    read too).
+    The `key=value` step reads a secret-named key that is the first word
+    of a line (after spaces, a list dash, `#`, `;` or `export`): with a
+    space before or after the `=` (`aws_secret_access_key = ...`, an INI
+    or properties setting) the rest of the line is hidden; with no space
+    (`dbPassword=...`, a `.env` line) the value is one shell word, and the
+    command words after it stay (`PGPASSWORD=... pg_dump app`). Quoted and
+    plain parts glued together are one word (`"first"second`). A quoted
+    value runs to its closing quote and never over a line break, so an
+    unclosed quote cannot take the key of the next line with it; a `\`
+    never takes a line break either, and a bare `\r` starts a line. In a
+    text inside a JSON string, an escaped quote of the value does not end
+    it, and parts glued to it are part of the value; an escaped line
+    break (`\n`, `\r`) of the JSON text ends the value, so the next line
+    stays. A value may start with a `,` or an escaped tab
+    (`dbPassword=,...`, `dbPassword=\t...`).
+    The `KEY=value` words right after the first one are read too, as a
+    shell writes several (`PGUSER=app PGPASSWORD=... psql`), also after a
+    marker of a value-shape rule, alone or after the start of a key
+    (`DB_[REDACTED:api_key] jwtSecret=...`, also as the second word); they
+    end at the first word with no `=`.
+    A key after another word, such as `?password=` in a logged web
+    address, is left to the value-shape rules. Two more steps
     (`redaction/secret_markup.py`) hide what the YAML read does not see:
     a comment line such as `# dbPassword: ...` in a YAML text (with the
     comment lines below it whose text after the `#` is indented deeper:
@@ -1931,10 +1957,11 @@ delegation — not the shape/pattern net — is what keeps their vendor-call
 bodies from ever being recorded (`net.show` is not pinned: it sends no
 in-guest login). On top of that, a **broadening net** covers generic
 (`METHOD:/path`) ops and hand-authored tags the typed classifier does not
-see: case-sensitive `fnmatchcase` globs (`SECRET_FAMILY_PATTERNS`, e.g.
-`*token*`, `*secret*`, `*login*`, `*.auth.*`, `*:*/key`), case-insensitive
-words (`SECRET_FAMILY_WORDS`: `licen`, the stem of license and licence,
-because a vendor path keeps the vendor's spelling such as `/License-Keys`)
+see: `fnmatchcase` globs matched in any case (`SECRET_FAMILY_PATTERNS`, e.g.
+`*token*`, `*secret*`, `*login*`, `*.auth.*`, `*:*/key`; op id and glob are
+lower-cased first, because a vendor path keeps the vendor's spelling such
+as `/Session` or `/License-Keys`), words matched in any case
+(`SECRET_FAMILY_WORDS`: `licen`, the stem of license and licence)
 plus token-split descriptor tags (`SECRET_FAMILY_TAGS`, so hyphenated
 compounds like `secret-read` / `credential-mint` match). Over-exclusion
 is deliberate — declining to record a benign body only loses debugging
@@ -2115,6 +2142,47 @@ be made (a body nested too deep), the agent gets no trace. Tests:
 `test_flight_recorder_k8s_agent_view.py`,
 `test_flight_recorder_k8s_agent_view_reads.py`,
 `test_flight_recorder_k8s_agent_view_same_rules.py`.
+
+## Secret values of a call
+
+For each dispatched call, MEHO keeps an in-memory registry of the secret values
+that the call sent or read from the secret store (`redaction/call_secrets.py`).
+`dispatcher._execute_and_audit` opens a `call_secrets_scope` once per call; a
+nested step of a multi-step operation joins its parent's scope and adds its
+values to the parent's list. Outside a call the active list is empty (`None`).
+
+Which values count is a closed table:
+
+| Place | Counts |
+| --- | --- |
+| A string directly under a secret-named parameter, at any depth | yes |
+| A finite number directly under a secret-named parameter | only when `number_name_is_secret(name)` holds |
+| Each string or qualifying number in a list directly under a secret-named parameter | yes |
+| A mapping under a secret-named parameter, or inside such a list | only its `value` key |
+| Inside any mapping: its own secret-named keys, name/value pairs, or an SNMP community | yes, the same as anywhere |
+| Any other plain key of such a mapping (`name`, `key`, `target`, `namespace`, `type`, ...) | never |
+| `true`, `false`, `null` | never |
+| A value of 1 to 3 characters | never (known limit) |
+| Secret store (`load_basic_credentials`, `load_vault_secret_data`, `load_param_secret_data`): a field under a secret name | yes, both as stored and with outer whitespace stripped |
+| Secret store: `username`, non-secret fields, `true`/`false` | never |
+
+A mapping keyed by arbitrary names under a secret name (for example
+`{"passwords": {"admin": "<value>"}}`) is not collected (known limit of the
+closed table).
+
+For each recorded value, `CallSecrets` searches a closed list of forms in one
+pass (longest form first, overlapping matches merged into `(start, end)` spans):
+
+- the plain value;
+- JSON-escaped (both `ensure_ascii=True` and `ensure_ascii=False`);
+- percent-encoded (`quote` and `quote_plus`), both upper-case and lower-case hex
+  (mixed-case hex, double encoding, and substrings are not searched);
+- standard and URL-safe base64, with and without `=` padding.
+
+A call with no qualifying secret values builds no forms and compiles no regex.
+Values are never written to logs, audit rows, exception text, `repr`/`str`, or
+Python's global `re._cache` (the scanner uses an uncached compile). Error-text
+scrubbing uses this registry in the follow-up step.
 
 ## References
 

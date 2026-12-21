@@ -17,8 +17,8 @@ column ``audit_log.caller_kind``: ``person``, ``personal_agent``,
   :func:`~meho_backplane.auth.client_identity.clean_client_text`. ``None``
   outside an MCP session. MEHO records it and decides nothing with it.
 
-The block is always written, also with ``AUDIT_CLIENT_IDENTITY`` off. That
-switch keeps its own ``client`` block, and this module does not change it.
+The block is always written alongside the separate ``client`` block,
+and this module does not change it.
 
 Three writers take the login directly and call :func:`caller_columns` and
 :func:`apply_caller_block`: the operation rows, the MCP rows and the
@@ -69,6 +69,7 @@ __all__ = [
     "CALLER_KIND_KEY",
     "CALLER_PAYLOAD_KEY",
     "MCP_SESSION_OPEN_PATH",
+    "STARTER_KIND_KEY",
     "apply_caller_block",
     "bind_mcp_tool_name",
     "bind_request_caller",
@@ -86,6 +87,11 @@ CALLER_PAYLOAD_KEY: Final[str] = "caller"
 
 #: The key of the requester's kind in ``approval_request.proposed_effect``.
 CALLER_KIND_KEY: Final[str] = "caller_kind"
+
+#: The key of the kind of session (``person`` or ``personal_agent``) of the
+#: person who started a hosted agent run, in ``approval_request.proposed_effect``.
+#: The request of such a run keeps ``service_agent`` under :data:`CALLER_KIND_KEY`.
+STARTER_KIND_KEY: Final[str] = "starter_caller_kind"
 
 #: The key a REST route binds (``structlog`` context) to say
 #: whether its request row is the row of an audit query. No ``audit_``

@@ -20,7 +20,7 @@ and raises the kit version. See ``docs/codebase/connector-packages.md``,
 ``docs/decisions/2026-11-01-connector-kit.md``.
 """
 
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Literal, Protocol
 
 import httpx
@@ -43,6 +43,8 @@ from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
 )
+from meho_backplane.connectors._shared.secret_readers import DEFAULT_READ_TTL_SECONDS
+from meho_backplane.connectors._shared.token_cache import BaseTokenCache as _BaseTokenCache
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
     VaultCredentialsReadError,
@@ -56,7 +58,12 @@ from meho_backplane.connectors._shared.vcf_auth import (
     is_acceptable_auth_model,
 )
 from meho_backplane.connectors.adapters.http import HttpConnector, follow_no_redirect
-from meho_backplane.connectors.base import Connector, ConnectorOwnMessage, ConnectorUpstreamError
+from meho_backplane.connectors.base import (
+    Connector,
+    ConnectorInvalidParamsError,
+    ConnectorOwnMessage,
+    ConnectorUpstreamError,
+)
 from meho_backplane.connectors.registry import register_connector_v2
 from meho_backplane.connectors.schemas import (
     AuthModel,
@@ -69,6 +76,11 @@ from meho_backplane.op_classes import (
     declare_op_classes,
     declare_per_call_approval,
     declare_root_shell,
+)
+from meho_backplane.operations._park_check import (
+    ParkCheck,
+    refresh_rejected_session,
+    register_park_check,
 )
 from meho_backplane.operations._preview import (
     PermissionPreflight,
@@ -102,7 +114,8 @@ class Target(Protocol):
 
     The fields are read-only. A ``Target`` fits every kit function that
     takes a target: :func:`load_vault_secret_data`,
-    :func:`load_param_secret_data` and :func:`target_cache_key`.
+    :func:`load_param_secret_data`, :func:`target_cache_key` and
+    :class:`BaseTokenCache`.
     """
 
     @property
@@ -147,12 +160,60 @@ def target_cache_key(target: Target) -> tuple[str, str]:
     Raises :class:`TypeError` for an object without them, for example a test
     stub that only has the six fields of :class:`Target`.
     """
+    return _target_cache_key(_tenant_scoped(target, "target_cache_key"))
+
+
+def _tenant_scoped(target: Target, what: str) -> TenantScopedTargetLike:
+    """Return *target* with its private tenant identity, or raise :class:`TypeError`."""
     if not isinstance(target, TenantScopedTargetLike):
         raise TypeError(
             f"target {getattr(target, 'name', '?')!r} has no tenant identity; "
-            "target_cache_key needs the target MEHO hands to the connector"
+            f"{what} needs the target MEHO hands to the connector"
         )
-    return _target_cache_key(target)
+    return target
+
+
+class BaseTokenCache[S, T]:
+    """One login token per target and secret reference, kept across calls.
+
+    ``S`` is what *read_secret* returns (the credential), ``T`` the kept
+    token. A caller gets a kept token only after their own read of the
+    target's secret passed in the last ``reader_ttl_seconds``. A call
+    without a person's or machine's own token raises
+    :class:`OperatorTokenRequiredError`. MEHO's own probe reads the secret
+    and logs in every time, and its token is never kept.
+
+    The keys use the target's tenant and row id, which are private to the
+    core. Like :func:`target_cache_key`, the cache raises
+    :class:`TypeError` for a target without them.
+    """
+
+    def __init__(self, *, reader_ttl_seconds: float = DEFAULT_READ_TTL_SECONDS) -> None:
+        self._cache: _BaseTokenCache[S, T] = _BaseTokenCache(reader_ttl_seconds=reader_ttl_seconds)
+
+    async def get(
+        self,
+        target: Target,
+        operator: Operator,
+        *,
+        read_secret: Callable[[], Awaitable[S]],
+        login: Callable[[S], Awaitable[T]],
+    ) -> T:
+        """Return the token of *target* for *operator*; see the class text."""
+        return await self._cache.get(
+            _tenant_scoped(target, "BaseTokenCache"),
+            operator,
+            read_secret=read_secret,
+            login=login,
+        )
+
+    async def forget(self, target: Target) -> None:
+        """Drop every token and every read of *target*."""
+        await self._cache.forget(_tenant_scoped(target, "BaseTokenCache"))
+
+    async def clear(self) -> None:
+        """Drop every token and every read."""
+        await self._cache.clear()
 
 
 async def register_typed_operation(
@@ -275,8 +336,10 @@ __all__ = [
     "SWITCH_MARKER",
     "AuthModel",
     "AuthenticatedTls",
+    "BaseTokenCache",
     "Connector",
     "ConnectorAuthError",
+    "ConnectorInvalidParamsError",
     "ConnectorOwnMessage",
     "ConnectorUpstreamError",
     "CredentialField",
@@ -289,6 +352,7 @@ __all__ = [
     "OperationResult",
     "Operator",
     "OperatorTokenRequiredError",
+    "ParkCheck",
     "PermissionPreflight",
     "PreviewBuilder",
     "PreviewContext",
@@ -311,8 +375,10 @@ __all__ = [
     "load_param_secret_data",
     "load_vault_secret_data",
     "login_request",
+    "refresh_rejected_session",
     "register_connector_catalog",
     "register_connector_v2",
+    "register_park_check",
     "register_permission_preflight",
     "register_preview_builder",
     "register_retired_operations",
@@ -328,6 +394,7 @@ __all__ = [
 #: The parts of a class that the kit promises. For any other class in
 #: ``__all__`` the kit promises only the name; its insides may change.
 _PROMISED_PARTS: dict[str, tuple[str, ...]] = {
+    "BaseTokenCache": ("__init__", "get", "forget", "clear"),
     "HttpConnector": (
         "__init__",
         "auth_headers",

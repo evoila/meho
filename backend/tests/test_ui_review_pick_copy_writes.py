@@ -182,7 +182,12 @@ def test_a_platform_admin_reader_gets_both_copies_in_the_picker_of_a_group_confi
         assert url is not None, body
         refused = person.post(url.group(1))
         nothing_stored = (_state(None), _state(_TENANT_A))
-        picked = person.post(f"{url.group(1)}?prefer={picked_copy}")
+        picked_body = person.get(f"{_REVIEW}/groups/resources?prefer={picked_copy}").text
+        picked_check = re.search(r"hx-vals='\{\"check\": \"([0-9a-f]+)\"\}'", picked_body)
+        assert picked_check is not None, picked_body
+        picked = person.post(
+            f"{url.group(1)}?prefer={picked_copy}", {"check": picked_check.group(1)}
+        )
     finally:
         person.stop()
 
@@ -238,6 +243,7 @@ def _rest_confirm_as_the_person(platform_admin: bool, role: TenantRole) -> Any:
         tenant_id=str(_TENANT_A),
         tenant_role=role.value,
         platform_admin=platform_admin,
+        fresh_sign_in=True,  # the group confirm asks for a recent sign-in
     )
     clear_jwks_cache()
     with respx.mock as mock_router:

@@ -116,6 +116,10 @@ _REVIEWED: dict[str, str] = {
         "Finds the grants whose target is gone, for the reader of the grant list. "
         "The grants name those targets already."
     ),
+    "targets/high_risk_catch_up.py::mark_unmarked": (
+        "MEHO's own start-up step, with no caller. It only adds the stored "
+        "high-risk mark and answers no one with target data."
+    ),
     "targets/high_risk.py::_marked_peer_at_same_address": (
         "Whether a high-risk target has the same address as the target of the "
         "call. The answer only raises the level of the call."

@@ -33,6 +33,7 @@ from meho_backplane.operations._errors.upstream_http import (
     _add_attached_upstream_fault,
     _add_upstream_fault,
     _http_upstream_message,
+    _replace_literal,
 )
 from meho_backplane.operations.uncertain_outcome import (
     LOGIN_ENDED_ADVICE,
@@ -276,7 +277,9 @@ def _restage_default_store() -> str:
         return DEFAULT_CREDENTIAL_BACKEND
 
 
-def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -> str:
+def _auth_restage_remediation(
+    target_name: str | None, secret_ref: str | None, *, hide_secret_ref: bool = False
+) -> str:
     """The restage-the-stale-credential remediation clause (#2329).
 
     Names the target and its ``secret_ref`` when known, mirroring the #2091
@@ -298,6 +301,14 @@ def _auth_restage_remediation(target_name: str | None, secret_ref: str | None) -
     hint names how to read and set one, and the steps for each store. A
     stored value goes into a command only through :func:`_shell_arg`.
     """
+    if hide_secret_ref:
+        who = f"target {target_name!r}" if target_name else "this target"
+        return (
+            f"the credential for {who} (the target's secret) appears stale or wrong -- "
+            f"most likely the upstream service-account password was rotated while the "
+            f"stored copy lagged. Ask an operator to check and restage the target's "
+            f"secret, then retry."
+        )
     ref = (secret_ref or "").strip()
     who = f"target {target_name!r}" if target_name else "this target"
     ref_clause = f" (secret_ref {ref!r})" if ref else ""
@@ -356,6 +367,21 @@ def _auth_missing_right_remediation(target_name: str | None) -> str:
         f"In the product's own user and role settings, give the account of "
         f"{who} the right this operation needs. The credential works, so do not "
         f"change the stored credential."
+    )
+
+
+def _auth_call_refused_remediation(target_name: str | None) -> str:
+    """The check-the-right remediation clause for a refused call.
+
+    For stage ``call`` when the connector gave no advice of its own: the
+    product refused the operation, not the sign-in, so advice to restage the
+    credential would send the reader after the wrong cause.
+    """
+    who = f"target {target_name!r}" if target_name else "this target"
+    return (
+        f"The product refused this operation, not the sign-in. In the product's "
+        f"own user and role settings, check that the account of {who} has the "
+        f"right this operation needs, and check the target's auth_model."
     )
 
 
@@ -499,6 +525,7 @@ def result_connector_auth_failed(
     *,
     relogin: Literal["not_available", "attempted_failed", "reestablished"] = "not_available",
     changes_target: bool = False,
+    hide_secret_ref: bool = False,
 ) -> OperationResult:
     """Connector raised an upstream **auth/session failure** on dispatch.
 
@@ -595,12 +622,16 @@ def result_connector_auth_failed(
         stage = exc.stage
         status_code = exc.status_code
         cause = exc.cause
-        raw_message: str | None = _sanitize_free_text(str(exc))
         target_name = exc.target_name or getattr(target, "name", None)
         host = exc.host or getattr(target, "host", None) or "the target host"
         secret_ref = (
             exc.secret_ref if exc.secret_ref is not None else getattr(target, "secret_ref", None)
         )
+        secret_ref_to_hide = (
+            secret_ref if (hide_secret_ref and isinstance(secret_ref, str) and secret_ref) else None
+        )
+        raw_text = _replace_literal(str(exc), secret_ref_to_hide)
+        raw_message: str | None = _sanitize_free_text(raw_text)
         # The underlying transport error (chained via ``raise ... from``)
         # may carry a useful upstream body message; read it opportunistically.
         underlying = exc.__cause__
@@ -614,6 +645,9 @@ def result_connector_auth_failed(
         target_name = getattr(target, "name", None)
         host = getattr(target, "host", None) or "the target host"
         secret_ref = getattr(target, "secret_ref", None)
+        secret_ref_to_hide = (
+            secret_ref if (hide_secret_ref and isinstance(secret_ref, str) and secret_ref) else None
+        )
         # #2400: the HTTPStatusError branch is stage-aware on ``relogin``.
         # ``reestablished`` -- the dispatcher forced a re-login that SUCCEEDED
         # and the fresh session was still rejected (keep the ``session_``
@@ -627,7 +661,9 @@ def result_connector_auth_failed(
             stage = "dispatch"
             cause = f"dispatch_{status_code}"
     upstream_message = (
-        _http_upstream_message(upstream_response) if upstream_response is not None else None
+        _http_upstream_message(upstream_response, redact_literal=secret_ref_to_hide)
+        if upstream_response is not None
+        else None
     )
     missing_right = (
         stage == "establish"
@@ -637,13 +673,17 @@ def result_connector_auth_failed(
     if isinstance(exc, ConnectorAuthError) and exc.remediation:
         # The connector named a more specific fix than the stage default
         # (#3865, #3566).
-        remediation = exc.remediation
+        remediation = _replace_literal(exc.remediation, secret_ref_to_hide)
     elif stage == "after_relogin":
         remediation = _auth_scheme_remediation(target_name)
+    elif stage == "call":
+        remediation = _auth_call_refused_remediation(target_name)
     elif missing_right:
         remediation = _auth_missing_right_remediation(target_name)
     else:
-        remediation = _auth_restage_remediation(target_name, secret_ref)
+        remediation = _auth_restage_remediation(
+            target_name, None if hide_secret_ref else secret_ref, hide_secret_ref=hide_secret_ref
+        )
     uncertain = changes_target and stage != "establish"
     if uncertain:
         remediation = _without_retry_advice(remediation)
@@ -671,14 +711,15 @@ def result_connector_auth_failed(
         "http_status": status_code,
         "target": target_name,
         "host": host,
-        "secret_ref": secret_ref,
         "remediation": remediation,
         "raw_message": raw_message,
         "upstream_message": upstream_message,
     }
+    if not hide_secret_ref:
+        extras["secret_ref"] = secret_ref
     if upstream_response is not None:
-        _add_upstream_fault(extras, upstream_response)
-    _add_attached_upstream_fault(extras, exc)
+        _add_upstream_fault(extras, upstream_response, redact_literal=secret_ref_to_hide)
+    _add_attached_upstream_fault(extras, exc, redact_literal=secret_ref_to_hide)
     if uncertain:
         extras["execution_outcome"] = UNCERTAIN_OUTCOME
         extras["retry"] = False

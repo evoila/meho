@@ -233,6 +233,9 @@ async def test_new_agent_is_registered_with_the_operator_role(
         return f"secret/data/agents/{identity_ref}/credentials"
 
     monkeypatch.setattr("meho_backplane.auth.agent_principals.write_agent_secret", _no_vault_write)
+    monkeypatch.setattr(
+        "meho_backplane.auth.agent_principals.scheduler_vault_configured", lambda: True
+    )
     with patch(
         "meho_backplane.auth.agent_principals.KeycloakAdminClient.from_settings",
         MagicMock(return_value=keycloak),

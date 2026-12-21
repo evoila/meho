@@ -889,6 +889,12 @@ async def _card_of(request_id: uuid.UUID) -> str:
             access_token="access-token-plaintext",
             refresh_token="refresh-token-plaintext",
             lifetime=timedelta(hours=1),
+            client_block={
+                "azp": "meho-web",
+                "channel": "web",
+                "principal_kind": "user",
+                "sid_hash": None,
+            },
         )
     with patch(_RESOLVE_UI_OPERATOR, new_callable=AsyncMock, return_value=reviewer):
         async with httpx.AsyncClient(

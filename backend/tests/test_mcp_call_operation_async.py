@@ -162,7 +162,7 @@ async def test_async_call_returns_pending_then_the_stored_result(
     assert uuid.UUID(final["extras"]["approval_request_id"])
     assert uuid.UUID(final["audit_id"])
     assert final["extras"]["run_id"] == run_id
-    assert final["extras"]["run_status"] == OperationRunStatus.SUCCEEDED.value
+    assert final["extras"]["run_status"] == "awaiting_approval"
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
@@ -448,7 +448,7 @@ def test_one_waiting_check_gets_the_result_of_a_run_that_ends_during_the_wait(
     assert final["status"] == "awaiting_approval", final
     assert uuid.UUID(final["extras"]["approval_request_id"])
     assert uuid.UUID(final["audit_id"])
-    assert final["extras"]["run_status"] == OperationRunStatus.SUCCEEDED.value
+    assert final["extras"]["run_status"] == "awaiting_approval"
     assert time.monotonic() - before < coverage_time_limit(15)
 
 

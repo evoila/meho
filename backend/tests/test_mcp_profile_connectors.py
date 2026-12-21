@@ -530,7 +530,15 @@ def test_audit_payload_names_the_profile(profile: str) -> None:
 def test_audit_payload_without_a_profile_is_unchanged() -> None:
     payload: dict[str, Any] = {"op_id": "x"}
     apply_client_block(payload, _operator(None))
-    assert payload == {"op_id": "x"}
+    assert payload == {
+        "op_id": "x",
+        "client": {
+            "azp": None,
+            "channel": "token",
+            "principal_kind": "user",
+            "sid_hash": None,
+        },
+    }
 
 
 @pytest.mark.usefixtures("profiles_on")

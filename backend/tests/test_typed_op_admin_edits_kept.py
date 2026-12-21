@@ -189,7 +189,7 @@ async def test_search_vector_follows_the_edit_after_a_start_with_unchanged_code(
 
     embedding_service.encode_one.side_effect = vector_for
     # The admin edit uses the default embedding service: point it at the mock.
-    monkeypatch.delenv("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING", raising=False)
+    monkeypatch.setattr("meho_backplane.operations.embed.STUB_DEFAULT_EMBEDDING", False)
     get_settings.cache_clear()
     monkeypatch.setattr(
         "meho_backplane.operations.embed.get_embedding_service", lambda: embedding_service

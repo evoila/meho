@@ -1042,7 +1042,8 @@ async def test_pfsense_e2e_firewall_state_jsonflux_handle(
             f"Expected result['handle'] from JsonFluxReducer; got result={result!r}"
         )
         assert handle["total_rows"] == 3
-        assert handle["sample_rows"] is not None
+        # The answer-ready table holds the 3 rows in place of the sample.
+        assert len(result["result"]["items"]) == 3
     finally:
         set_default_reducer(PassThroughReducer())
         reset_dispatcher_caches()

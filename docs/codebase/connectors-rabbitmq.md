@@ -17,6 +17,8 @@ It lives at `backend/src/meho_backplane/connectors/rabbitmq/`:
 - `ops.py` — the `RABBITMQ_OPS` table (op metadata) + the
   `RABBITMQ_WHEN_TO_USE_BY_GROUP` group blurbs + `RABBITMQ_REDACTED_OP_IDS`.
 - `redact.py` — `redact_rabbitmq_payload`, the credential-redaction walk.
+- `auth_error.py` — `rabbitmq_auth_error`, the error for an HTTP 401 told apart
+  by RabbitMQ's `reason` (see "HTTP 401" below).
 - `session.py` — `RabbitMqTargetLike` (the target Protocol) + the
   injectable `RabbitMqCredentialsLoader` and the default Vault-backed
   `load_credentials_from_vault`.
@@ -71,6 +73,23 @@ When the broker refuses the login, the dispatcher calls
 `invalidate_credentials`, which drops the cached pair and its readers, so
 the next call reads Vault again with no restart.
 
+### HTTP 401: a failed sign-in or a missing right
+
+RabbitMQ answers HTTP 401 both when the sign-in fails and when the login
+works but lacks a user tag or a virtual host permission for the read. The
+body is `{"error": "not_authorized", "reason": "<text>"}`. `_get_json` and
+`_head` turn a 401 into a `ConnectorAuthError` by the `reason`
+(`auth_error.py`):
+
+- `Login failed` or `Not_Authorized`: the sign-in was refused (cause
+  `rabbitmq_401_sign_in_failed`); the usual "check the stored credential"
+  advice.
+- `Not <tag> user` or `User not authorised to access virtual host`: a
+  missing right (cause `rabbitmq_401_missing_right`). The advice shows the
+  reason, cut to 100 characters of plain text, and says the password works.
+- Anything else, or no usable body (also a `HEAD`): cause `rabbitmq_401`.
+  The advice names both causes and blames neither.
+
 ### GET/HEAD method gate
 
 `_assert_read_method` refuses any verb other than `GET` / `HEAD` **before**
@@ -108,7 +127,12 @@ changed.
 
 Vhost-scoped ops (`exchanges`, `queues`, `bindings`, `policies`,
 `shovels`, `shovel_status`) accept an optional `vhost` param appended as a
-percent-encoded path segment (`/api/queues/%2F`). `shovel_status` is
+percent-encoded path segment (`/api/queues/%2F`). Percent-encoding keeps
+dots, so a `vhost` with a `/`-separated part of `.` or `..` is refused
+(`RabbitMqVhostRefusedError`) before any request: it could climb out of the
+scoped path. So is a `vhost` with a backslash, a control character or an
+encoded dot or slash (`%2e`, `%2f`), which a proxy that decodes the path
+could turn into one. `/`, `/prod`, `...` and `a..b` still work. `shovel_status` is
 `/api/shovels` (the `rabbitmq_shovel_management` plugin); `shovels` is
 `/api/parameters/shovel` (the dynamic-shovel runtime parameters);
 `federation_links` is `/api/federation-links`

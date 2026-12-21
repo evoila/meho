@@ -438,11 +438,11 @@ def test_token_create_classifies_credential_mint_and_redacts_broadcast() -> None
 # ---------------------------------------------------------------------------
 
 
-async def test_revoke_accessor_is_surgical(
+async def test_revoke_accessor_calls_hvac_endpoint(
     monkeypatch: pytest.MonkeyPatch,
     _registered_vault_typed_ops: None,
 ) -> None:
-    """revoke_accessor revokes exactly the one accessor passed."""
+    """revoke_accessor delegates to hvac's revoke-accessor endpoint."""
     fake = install_fake_client(monkeypatch)
 
     result = await _dispatch_vault("vault.token.revoke_accessor", {"accessor": "acc-1412"})
@@ -450,6 +450,55 @@ async def test_revoke_accessor_is_surgical(
     assert result.status == "ok", result.error
     assert result.result == {"accessor": "acc-1412", "revoked": True}
     assert fake.auth.token.revoke_accessor_calls == ["acc-1412"]
+
+
+def test_revoke_accessor_texts_state_child_tokens_are_revoked() -> None:
+    """Every operator/agent-facing text for revoke_accessor says child tokens are revoked too."""
+    from meho_backplane.connectors.vault.ops_token import TOKEN_OP_SPECS, TOKEN_WHEN_TO_USE
+    from meho_backplane.connectors.vault.ops_token_schemas import (
+        VAULT_TOKEN_LIST_ACCESSORS_LLM_INSTRUCTIONS,
+        VAULT_TOKEN_REVOKE_ACCESSOR_LLM_INSTRUCTIONS,
+        VAULT_TOKEN_REVOKE_ACCESSOR_PARAMETER_SCHEMA,
+        VAULT_TOKEN_REVOKE_ACCESSOR_RESPONSE_SCHEMA,
+    )
+
+    spec = next(s for s in TOKEN_OP_SPECS if s["op_id"] == "vault.token.revoke_accessor")
+    texts = [
+        spec["summary"],
+        spec["description"],
+        TOKEN_WHEN_TO_USE,
+        VAULT_TOKEN_REVOKE_ACCESSOR_PARAMETER_SCHEMA["properties"]["accessor"]["description"],
+        VAULT_TOKEN_REVOKE_ACCESSOR_RESPONSE_SCHEMA["description"],
+        VAULT_TOKEN_REVOKE_ACCESSOR_LLM_INSTRUCTIONS["when_to_use"],
+        VAULT_TOKEN_REVOKE_ACCESSOR_LLM_INSTRUCTIONS["parameter_hints"]["accessor"],
+        VAULT_TOKEN_LIST_ACCESSORS_LLM_INSTRUCTIONS["when_to_use"],
+    ]
+    joined = "\n".join(texts)
+    revoke_only = "\n".join(
+        [
+            spec["summary"],
+            spec["description"],
+            VAULT_TOKEN_REVOKE_ACCESSOR_PARAMETER_SCHEMA["properties"]["accessor"]["description"],
+            VAULT_TOKEN_REVOKE_ACCESSOR_RESPONSE_SCHEMA["description"],
+            VAULT_TOKEN_REVOKE_ACCESSOR_LLM_INSTRUCTIONS["when_to_use"],
+            VAULT_TOKEN_REVOKE_ACCESSOR_LLM_INSTRUCTIONS["parameter_hints"]["accessor"],
+        ]
+    )
+    assert "child token" in spec["summary"].lower()
+    assert "child token" in spec["description"].lower()
+    assert "orphan token" in spec["description"].lower()
+    assert "never revoke broadly to recover from one leak" in spec["description"].lower()
+    assert "no bulk-revoke" in spec["description"].lower()
+    for banned in (
+        "exactly the one token",
+        "never a tree",
+        "single token",
+        "surgical",
+        "single-accessor",
+    ):
+        assert banned not in joined.lower(), f"banned phrase still present: {banned!r}"
+    assert "ONE token" not in joined
+    assert "one token" not in revoke_only.lower()
 
 
 async def test_list_accessors_unwraps_keys(

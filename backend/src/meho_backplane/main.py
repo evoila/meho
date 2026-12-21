@@ -497,6 +497,21 @@ async def _clear_stored_credential_values() -> None:
         )
 
 
+async def _catch_up_high_risk_marks() -> None:
+    """Store the high-risk mark a target did not get when it was saved.
+
+    Fail-open: a failure here is logged and the start goes on. Decisions
+    still count MEHO's own components as high risk by the settings read at
+    the call; the next start runs the step again.
+    """
+    from meho_backplane.targets.high_risk_catch_up import catch_up_high_risk_marks
+
+    try:
+        await catch_up_high_risk_marks()
+    except Exception as exc:
+        structlog.get_logger().error("high_risk_catch_up_failed", error_type=type(exc).__name__)
+
+
 async def _recover_interrupted_approvals() -> None:
     """Mark approved runs that a restart cut short as uncertain (#5025).
 
@@ -712,6 +727,9 @@ async def _run_lifespan_startup() -> None:
     # #5025: an approved run that a restart cut short has no result. MEHO
     # does not know if the change happened, so mark it uncertain.
     await _recover_interrupted_approvals()
+    # A target saved while MEHO could not read its settings gets its stored
+    # high-risk mark now.
+    await _catch_up_high_risk_marks()
     # The typed-op registration (G0.6-T-Refactor-Vault #390) does not run
     # here. The lifespan runs it after this function, around the start of
     # the background loops, so the operation rows commit only when the
@@ -1084,9 +1102,8 @@ def api_docs_enabled() -> bool:
 
     They are off unless ``API_DOCS_ENABLED`` is set to a true value. They
     need no login, so a production instance serves them only when the
-    deployment asks for it. The env var is read directly, like
-    ``MEHO_ENABLE_RBAC_TEST_ROUTE`` below: the app is built at import time,
-    before the chassis settings may have been pinned. The CLI's committed
+    deployment asks for it. The env var is read directly: the app is built
+    at import time, before the chassis settings may have been pinned. The CLI's committed
     ``cli/api/openapi.json`` snapshot is written from ``app.openapi()`` and
     does not need the route.
     """
@@ -1724,28 +1741,6 @@ app.mount(
 )
 app.include_router(build_ui_auth_router())
 app.include_router(build_ui_router())
-
-# Opt-in stub routes for end-to-end verification of
-# :func:`~meho_backplane.auth.rbac.require_role`. Disabled by default
-# so production deploys never expose them; CI flips
-# ``MEHO_ENABLE_RBAC_TEST_ROUTE=1`` for the RBAC integration job. The
-# import is local to this branch so importing :mod:`meho_backplane.main`
-# never pulls the stub module into a production process.
-#
-# The env var is read directly via :func:`_parse_bool` rather than
-# through ``get_settings()`` because module import here happens before
-# the rest of the chassis settings (``KEYCLOAK_ISSUER_URL``,
-# ``VAULT_ADDR``, ``DATABASE_URL``) may have been pinned. The existing
-# test suite assumes ``from meho_backplane.main import app`` succeeds
-# without any env var set; routing instantiating ``Settings`` from this
-# import path would regress that contract. The same parser keeps the
-# truthy-spelling rule consistent with :class:`Settings`.
-if parse_bool_env(os.environ.get("MEHO_ENABLE_RBAC_TEST_ROUTE")):
-    from meho_backplane.api.v1.rbac_test import (
-        router as api_v1_rbac_test_router,
-    )
-
-    app.include_router(api_v1_rbac_test_router)
 
 
 def _inject_target_product_enum(schema: dict[str, object]) -> None:

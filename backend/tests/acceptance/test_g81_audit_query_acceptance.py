@@ -616,6 +616,7 @@ async def test_scenario_3_audit_row_payload_is_aggregate_only(
         "op_id",
         "op_class",
         "row_count",
+        "client",
         "broadcast_detail_origin",
         "broadcast_detail_effective",
     }, f"audit row payload leaked extra keys: {sorted(payload.keys())}"

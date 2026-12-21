@@ -586,12 +586,32 @@ async def test_helm_secrets_follow_every_page_and_flag_a_reached_cap() -> None:
     assert fakes.core.list_namespaced_secret.await_args_list[1].kwargs["_continue"] == "t1"
 
     endless = [
-        V1SecretList(items=[_helm_secret(i, "superseded")], metadata=V1ListMeta(_continue="t"))
+        V1SecretList(items=[_helm_secret(i, "superseded")], metadata=V1ListMeta(_continue=f"t{i}"))
         for i in range(10)
     ]
     result, _ = await _run(_Cluster(secret_pages=endless))
     assert result["helm_releases"]["incomplete"] is True
     assert len(result["helm_releases"]["revisions"]) == 10
+
+
+async def test_helm_secrets_cut_at_the_cap_with_no_rows_are_unknown() -> None:
+    """No release Secret on the pages read does not mean there is none."""
+    endless = [V1SecretList(items=[], metadata=V1ListMeta(_continue=f"t{i}")) for i in range(10)]
+    result, fakes = await _run(_Cluster(secret_pages=endless))
+    assert result["helm_releases"]["state"] == "unknown"
+    assert "not all were read" in result["helm_releases"]["error"]
+    assert fakes.core.list_namespaced_secret.await_count == 10
+
+
+async def test_a_continue_token_sent_twice_stops_the_read() -> None:
+    """The same token again would give the same page: stop, and say the list is cut."""
+    pages = [
+        V1SecretList(items=[_helm_secret(1, "superseded")], metadata=V1ListMeta(_continue="t")),
+        V1SecretList(items=[], metadata=V1ListMeta(_continue="t")),
+    ]
+    result, fakes = await _run(_Cluster(secret_pages=pages))
+    assert result["helm_releases"]["incomplete"] is True
+    assert fakes.core.list_namespaced_secret.await_count == 2
 
 
 async def test_release_param_changes_every_lookup() -> None:
@@ -806,3 +826,53 @@ async def test_trace_capture_records_no_values_text_and_no_secret_data(
     for forbidden in (_VALUES_TEXT, _SET_VALUE, _SECRET_BLOB, "made-up-values-text"):
         assert forbidden not in dumped
     assert scope.redaction_uncertain is False
+
+
+# ---------------------------------------------------------------------------
+# A list cut at the page cap is never read as complete
+# ---------------------------------------------------------------------------
+
+
+async def test_deployment_list_cut_at_the_cap_is_unknown() -> None:
+    """A Deployment not read may be the one: the part is unknown, not present."""
+    endless = V1DeploymentList(items=[], metadata=V1ListMeta(_continue="t"))
+    result, fakes = await _run(_Cluster(deployments=endless))  # type: ignore[arg-type]
+    assert result["deployment"]["state"] == "unknown"
+    assert "not all were read" in result["deployment"]["error"]
+    # The token comes back the same, so the read stops at the second page.
+    assert fakes.apps.list_namespaced_deployment.await_count == 2
+
+
+async def test_deployment_found_in_a_cut_list_is_still_unknown() -> None:
+    """A second match may sit on a page not read."""
+    endless = V1DeploymentList(items=[_deployment()], metadata=V1ListMeta(_continue="t"))
+    result, _ = await _run(_Cluster(deployments=endless))  # type: ignore[arg-type]
+    assert result["deployment"]["state"] == "unknown"
+
+
+async def test_pod_list_cut_at_the_cap_gives_no_digest() -> None:
+    """A pod not read may run another build, so no digest is claimed."""
+    image = "registry.example/meho:1.4.0"
+    pods = V1PodList(items=[_pod(image, _POD_DIGEST)], metadata=V1ListMeta(_continue="t"))
+    result, _ = await _run(_Cluster(deployments=[_deployment(image)], pods=pods))
+    deployment = result["deployment"]
+    assert deployment["state"] == "present"
+    assert deployment["digest"] is None
+    assert "not all were read" in deployment["digest_error"]
+    assert "pod_digests" not in deployment
+
+
+async def test_pod_list_read_to_the_end_gives_the_digest() -> None:
+    image = "registry.example/meho:1.4.0"
+    pods = V1PodList(items=[_pod(image, _POD_DIGEST)], metadata=V1ListMeta())
+    result, _ = await _run(_Cluster(deployments=[_deployment(image)], pods=pods))
+    assert result["deployment"]["digest"] == _POD_DIGEST
+    assert "digest_error" not in result["deployment"]
+
+
+async def test_cluster_chart_list_cut_without_a_match_is_unknown() -> None:
+    """No match in a cut list is not "not present"."""
+    endless = {"kind": "HelmChartList", "metadata": {"continue": "t"}, "items": []}
+    result, _ = await _run(_Cluster(chart=_api_error(404), cluster_charts=endless))
+    assert result["helm_chart"]["state"] == "unknown"
+    assert "not all were read" in result["helm_chart"]["error"]

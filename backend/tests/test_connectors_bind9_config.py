@@ -71,6 +71,18 @@ from meho_backplane.connectors.schemas import FingerprintResult
 from meho_backplane.settings import get_settings
 from tests._ssh_vault_stub import stub_ssh_vault_secrets
 
+
+@pytest.fixture(autouse=True)
+def _no_live_views_to_keep() -> Iterator[None]:
+    """apply_views first reads the live config files for views it would remove.
+
+    These tests are about other steps; the removal check has its own tests
+    in ``test_connectors_bind9_view_guard.py``.
+    """
+    with patch("meho_backplane.connectors.bind9.ops_config.ensure_no_view_removed", AsyncMock()):
+        yield
+
+
 # ---------------------------------------------------------------------------
 # Env fixture -- mirrors test_connectors_bind9_atomic.py
 # ---------------------------------------------------------------------------

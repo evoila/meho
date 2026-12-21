@@ -268,16 +268,15 @@ class StepJournal:
         entry["status"] = STEP_DONE
         entry["result"] = result
 
-    def mark_cleared_by_person(self, op_id: str) -> None:
-        """Mark the last entry, a ``run_again`` read *op_id*, as ``started``.
+    @staticmethod
+    def mark_cleared_by_person(entry: dict[str, Any], op_id: str) -> None:
+        """Mark *entry*, a ``run_again`` read *op_id*, as ``started``.
 
         A person's approval let the read go ahead, so a resume does not send
         it again.
         """
-        if self.entries:
-            last = self.entries[-1]
-            if last.get("op_id") == op_id and last.get("status") == STEP_RUN_AGAIN:
-                last["status"] = STEP_STARTED
+        if entry.get("op_id") == op_id and entry.get("status") == STEP_RUN_AGAIN:
+            entry["status"] = STEP_STARTED
 
     @staticmethod
     def note_op_class(entry: dict[str, Any], op_id: str, op_class: str) -> None:
@@ -334,12 +333,18 @@ def current_step_journal() -> StepJournal | None:
 def mark_child_cleared_by_person(op_id: str) -> None:
     """A ``dispatch_child`` step *op_id* goes ahead under the approval of the run.
 
-    Called by the dispatcher. The step is the last entry of the composite's
-    journal: a credential read cleared this way is not sent again on a resume.
+    Called by the dispatcher. The mark goes on the entry
+    :func:`child_step_entry` bound for this step, as with
+    :func:`note_child_op_class`, so two steps that run at the same time each
+    mark their own entry. A credential read cleared this way is not sent
+    again on a resume.
     """
-    journal = current_step_journal()
-    if journal is not None:
-        journal.mark_cleared_by_person(op_id)
+    bound = _child_entry_var.get()
+    if bound is None:
+        return
+    journal, entry = bound
+    if journal is current_step_journal():
+        journal.mark_cleared_by_person(entry, op_id)
 
 
 @contextmanager
@@ -347,8 +352,9 @@ def child_step_entry(journal: StepJournal, entry: dict[str, Any]) -> Iterator[No
     """Bind *entry*, the journal entry of one ``dispatch_child`` step, while that step runs.
 
     Steps can run at the same time (``asyncio.gather``). Each one binds its
-    own entry, so :func:`note_child_op_class` writes to the entry of the
-    same call, not to the entry that was started last.
+    own entry, so :func:`note_child_op_class` and
+    :func:`mark_child_cleared_by_person` write to the entry of the same
+    call, not to the entry that was started last.
     """
     token = _child_entry_var.set((journal, entry))
     try:

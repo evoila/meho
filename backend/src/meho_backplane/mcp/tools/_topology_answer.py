@@ -132,7 +132,7 @@ _REDUCER: Final[JsonFluxReducer] = JsonFluxReducer()
 #: ``op_id`` the spilled rows are stored under.
 _OP_ID: Final[str] = "query_topology"
 
-#: Summary keys that repeat the rows (``JSONFLUX_ANSWER_READY`` on).
+#: Summary keys that repeat the rows (the answer-ready ``items`` and ``counts``).
 _ANSWER_READY_KEYS: Final[tuple[str, ...]] = ("items", "counts")
 
 

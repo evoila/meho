@@ -462,11 +462,15 @@ class Operator(BaseModel):
     #: The role the token gives in :attr:`token_tenant_id`. ``None`` when
     #: :attr:`token_tenant_id` is ``None``.
     token_tenant_role: TenantRole | None = None
-    #: An agent token that says ``tenant_admin``. MEHO acts with the
-    #: ``operator`` role for it (:func:`~meho_backplane.auth.jwt._cap_agent_role`).
-    #: Vault reads the role from the token itself, so
+    #: A token that gives Admin rights while MEHO acts with the
+    #: ``operator`` role: an agent's own token that says ``tenant_admin``
+    #: (:func:`~meho_backplane.auth.jwt._cap_agent_role`), or the token of a
+    #: person who started a hosted agent run and is Admin in some tenant or
+    #: a platform admin
+    #: (:func:`~meho_backplane.auth.delegation.delegated_operator`). Vault
+    #: reads the role from the token itself, so
     #: :func:`~meho_backplane.auth.vault.vault_client_for_operator` refuses a
-    #: Vault login for such a token. Only the token check sets it.
+    #: Vault login for such a token. Only these two set it.
     agent_role_capped: bool = False
     #: This call came from a person's web interface session (#3980). Only
     #: :func:`~meho_backplane.ui.auth.refresh.verify_access_token_with_refresh`

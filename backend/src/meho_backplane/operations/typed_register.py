@@ -158,6 +158,7 @@ from meho_backplane.operations._left_out import (
     publish_left_out_ops,
     without_written_keys,
 )
+from meho_backplane.operations.approval_detail import validate_approval_detail_inputs
 from meho_backplane.operations.attribute_rules import LEVELS, OperationFacts
 from meho_backplane.operations.built_in_check_upgrade import restore_built_in_check_defaults
 from meho_backplane.operations.caller_address import (
@@ -278,9 +279,9 @@ def clear_typed_op_registrars() -> None:
 #: Per-process snapshot of the built-in descriptor + operation-group
 #: rows the registrars produce, plus the registrar-set fingerprint it
 #: was captured under. Populated on the first
-#: :func:`run_typed_op_registrars` call **only when the
-#: ``test_amortize_typed_op_registrars`` settings seam is on** (the test
-#: conftest sets it; production never does). The row entries are plain
+#: :func:`run_typed_op_registrars` call **only when
+#: :data:`AMORTIZE_REGISTRARS` is on** (the test conftest sets it;
+#: production never does). The row entries are plain
 #: dicts of column-name -> value, captured by reading the rows back
 #: after a real registrar pass, so the snapshot is generic over any
 #: connector/registrar without coupling to a registrar's internals. The
@@ -296,6 +297,12 @@ _TypedOpSnapshot = tuple[
     frozenset[tuple[str, str, str, str]],  # keys the pass wrote
 ]
 _TYPED_OP_SNAPSHOT: _TypedOpSnapshot | None = None
+
+#: A test hook, not a setting: no variable turns it on. When ``True``,
+#: :func:`run_typed_op_registrars` replays :data:`_TYPED_OP_SNAPSHOT`
+#: instead of running every registrar again (#901). Only
+#: ``tests/conftest.py`` sets it, with ``monkeypatch`` (#8056).
+AMORTIZE_REGISTRARS: bool = False
 
 
 def _registrar_fingerprint() -> tuple[str, ...]:
@@ -488,7 +495,7 @@ async def run_typed_op_registrars(
     natural-key lookup + INSERT + flush). The work is identical every
     boot (deterministic op set, embeddings stubbed to a zero vector by
     the #771 seam), so it amortizes cleanly. When
-    :attr:`Settings.test_amortize_typed_op_registrars` is set (only the
+    :data:`AMORTIZE_REGISTRARS` is set (only the
     conftest sets it), the **first** call runs the registrars for real
     then snapshots the built-in rows into :data:`_TYPED_OP_SNAPSHOT`;
     every **subsequent** call replays that snapshot as two bulk
@@ -593,7 +600,7 @@ async def operation_catalog_write(
                     session,
                     code_levels=code_levels,
                     left_out=left_out_now,
-                    allow_missing_rows=get_settings().test_amortize_typed_op_registrars,
+                    allow_missing_rows=AMORTIZE_REGISTRARS,
                 )
                 # A class a package declared for one connector's generic
                 # operation goes on that connector's stored rows, in this
@@ -747,7 +754,7 @@ async def _populate_catalog(
     from :func:`run_typed_op_registrars` so the sweeps run on every path
     regardless of which branch produced the rows.
     """
-    if get_settings().test_amortize_typed_op_registrars:
+    if AMORTIZE_REGISTRARS:
         fingerprint = _registrar_fingerprint()
         snapshot = _TYPED_OP_SNAPSHOT
         if snapshot is not None and snapshot[0] == fingerprint:
@@ -1418,6 +1425,9 @@ def _check_registration(
     # An input that names a secret in Vault makes a call that sets it wait
     # for a person, and its approval card reads nothing.
     declare_secret_ref_inputs(op_id, parameter_schema)
+    # Opt-in approval card details for credential-class ops (#7878): fail fast
+    # on marks outside properties, non-bools, secret-named inputs, or objects.
+    validate_approval_detail_inputs(op_id, parameter_schema)
     return level, approval
 
 

@@ -758,6 +758,20 @@ class PreviewOperationResponse(BaseModel):
             "`preview_hash` on the governed call of a destructive-tier op."
         ),
     )
+    params_hash: str | None = Field(
+        default=None,
+        description=(
+            "Keyed audit hash of the call parameters (secret-named values scrubbed). "
+            "Matches `payload.params_hash` on the dispatch audit row."
+        ),
+    )
+    approval_params_hash: str | None = Field(
+        default=None,
+        description=(
+            "SHA-256 hash of the canonical call parameters matching `params_hash` on "
+            "a waiting approval request."
+        ),
+    )
     safety_level: str | None = Field(
         default=None,
         description=(

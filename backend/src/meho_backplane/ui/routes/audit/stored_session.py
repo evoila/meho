@@ -27,8 +27,8 @@ from meho_backplane.session_store.audit_links import (
     session_links_on,
     stored_session_for,
 )
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.roles import resolve_ui_operator
 
 __all__ = ["drawer_rights", "stored_session_context"]
 
@@ -38,7 +38,7 @@ async def drawer_rights(session: UISessionContext) -> tuple[bool, bool]:
 
     One role lift for both. A failed lift gives ``(False, False)``.
     """
-    operator = await resolve_ui_operator(session)
+    operator = await ui_roles.resolve_ui_operator(session)
     if operator is None:
         return False, False
     return operator.effective_tenant_role is TenantRole.TENANT_ADMIN, may_read_sessions(operator)

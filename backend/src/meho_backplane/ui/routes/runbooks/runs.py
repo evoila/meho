@@ -122,6 +122,7 @@ from meho_backplane.runbooks.service import (
     RunbookTemplateService,
     TemplateNotFoundError,
 )
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
@@ -237,9 +238,7 @@ async def _render_runs(
     fails soft to operator privileges, so the ``assignee`` filter is only
     honoured for a real ``tenant_admin`` (the service ignores it otherwise).
     """
-    from meho_backplane.ui.routes.runbooks.routes import _is_admin
-
-    is_admin = await _is_admin(session)
+    is_admin = await ui_roles.is_ui_tenant_admin(session)
     # The assignee control is admin-only; an operator never renders it, and
     # the service would ignore a forged value anyway. Drop it pre-call so an
     # operator's run list is never even filter-shaped by a stray query param.

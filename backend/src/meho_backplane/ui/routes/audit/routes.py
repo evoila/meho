@@ -119,6 +119,7 @@ from meho_backplane.db.engine import get_raw_session, get_sessionmaker
 from meho_backplane.db.models import AuditEventClass, AuditLog, Tenant
 from meho_backplane.flight_recorder import load_trace
 from meho_backplane.operations._audit import payload_session_from_client
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_operator,
@@ -127,7 +128,6 @@ from meho_backplane.ui.auth.middleware import (
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.references import resolve_audit_references
-from meho_backplane.ui.roles import is_ui_tenant_admin
 from meho_backplane.ui.routes.audit.op_class_badges import (
     OP_CLASS_BADGE_CLASSES,
     OP_CLASS_FILTER_OPTIONS,
@@ -694,7 +694,7 @@ async def _build_my_recent_context(session: UISessionContext) -> dict[str, objec
     the same detail drawer. A bad cursor / duration is impossible here (the
     window is the fixed ``_MY_RECENT_SINCE`` shorthand, no operator input).
     """
-    is_admin = await is_ui_tenant_admin(session)
+    is_admin = await ui_roles.is_ui_tenant_admin(session)
     filters = _build_filters(
         target="",
         principal="",
@@ -823,7 +823,7 @@ async def _build_results_context(
     them because it renders rows only. ``work_ref_error`` (a refused ticket
     id) is an inline filter error too, and the caller answers 422.
     """
-    is_admin = await is_ui_tenant_admin(session)
+    is_admin = await ui_roles.is_ui_tenant_admin(session)
     context: dict[str, object] = {
         **_filter_form_context(
             target=target,
@@ -1173,7 +1173,7 @@ async def _replay_handler(
     state (``root=[]``), never a 404. Sets + echoes the CSRF cookie per the
     chassis double-submit convention.
     """
-    if not await is_ui_tenant_admin(session):
+    if not await ui_roles.is_ui_tenant_admin(session):
         return get_templates().TemplateResponse(
             request,
             "audit/_replay_forbidden.html",

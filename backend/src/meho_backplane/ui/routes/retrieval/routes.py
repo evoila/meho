@@ -95,7 +95,7 @@ from datetime import UTC, datetime
 from typing import Final
 
 import structlog
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, status
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse
 
 from meho_backplane.auth.operator import Operator
@@ -117,13 +117,8 @@ from meho_backplane.retrieval.usage import (
     compute_usage,
     parse_since,
 )
-from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator_read
-from meho_backplane.ui.auth.refresh import (
-    load_fresh_session,
-    verify_access_token_with_refresh,
-)
-from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token, verify_csrf_token
 from meho_backplane.ui.templating import get_templates
 
@@ -172,61 +167,6 @@ _SINCE_OPTIONS: Final[tuple[str, ...]] = ("24h", "7d", "30d", "90d")
 #: surface has the same ``operator`` floor as its REST twin. The surface only
 #: reads, so a Reader gets ``operator_required`` also on its ``POST`` forms.
 _require_session = Depends(require_ui_operator_read)
-
-
-async def _resolve_operator(session: UISessionContext) -> Operator:
-    """Reconstruct the full :class:`Operator` from the BFF session.
-
-    Loads the decrypted session row and presents its access token to the
-    chassis JWT chain (silently refreshing on the ``token_expired`` 401) via
-    :func:`~meho_backplane.ui.auth.refresh.verify_access_token_with_refresh`
-    -- the same seam the corpus console + ``require_ui_admin`` use to surface
-    the operator's claims. The returned operator carries the ``sub`` the
-    per-principal isolation predicate reads and the ``tenant_id`` retrieval is
-    scoped to.
-
-    Raises :class:`fastapi.HTTPException` 401 when the session has been
-    revoked / expired in the gap since the middleware check (the BFF error
-    handler maps the ``session_expired`` detail to a login redirect for HTML
-    requests).
-    """
-    decrypted = await load_fresh_session(session.session_id)
-    if decrypted is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="ui_session_required",
-        )
-    settings = get_settings()
-    _refreshed, operator = await verify_access_token_with_refresh(
-        decrypted,
-        expected_audience=settings.keycloak_audience,
-        request_tenant=session.tenant_id,
-    )
-    return operator
-
-
-async def _resolve_operator_softly(session: UISessionContext) -> Operator | None:
-    """Reconstruct the operator for the read-only page render, failing **soft**.
-
-    The diagnostics Source / Kind datalists need the operator on the
-    ``GET /ui/retrieval`` render (enumerated own-tenant + own-principal). They
-    must keep rendering even when the JWT round-trip can't complete (a
-    transient JWKS outage, a session revoked in the gap since the middleware
-    check). So any failure projects to ``None`` -- the datalists render empty --
-    mirroring the soft-hide posture
-    :func:`~meho_backplane.ui.routes.connectors.operator.resolve_role_probe`
-    uses. Every ``POST`` handler reconstructs the operator for real, and the
-    substrate's own tenant + per-principal predicates stay authoritative.
-    """
-    try:
-        return await _resolve_operator(session)
-    except Exception as exc:
-        log.info(
-            "ui_retrieval_operator_probe_unavailable",
-            session_ref=session_ref(session.session_id),
-            reason=type(exc).__name__,
-        )
-        return None
 
 
 async def _load_retrieval_facets(operator: Operator | None) -> RetrievalFacets:
@@ -423,7 +363,7 @@ async def _render_retrieval_index(
     diagnostics form's ``hx-headers`` echo passes the double-submit check.
     """
     csrf_token = mint_csrf_token(str(session.session_id))
-    operator = await _resolve_operator_softly(session)
+    operator = await ui_roles.resolve_ui_operator(session)
     facets = await _load_retrieval_facets(operator)
     context: dict[str, object] = {
         **_diagnostics_form_context(
@@ -491,7 +431,7 @@ async def _render_diagnostics(
     duration_ms: float | None = None
     error_message: str | None = None
     if query_text:
-        operator = await _resolve_operator(session)
+        operator = await ui_roles.lift_ui_operator(session)
         try:
             hits, duration_ms = await _run_diagnostics(
                 operator, query_text, source_filter, kind_filter, clamped_limit
@@ -623,7 +563,7 @@ async def _render_usage(
         # rather than letting it escape as a 500.
         error_message = str(exc)
     else:
-        operator = await _resolve_operator(session)
+        operator = await ui_roles.lift_ui_operator(session)
         report = await _run_usage(operator, since_dt, now)
 
     csrf_token, set_csrf = _resolve_fragment_csrf(request, str(session.session_id))

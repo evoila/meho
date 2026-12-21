@@ -456,7 +456,7 @@ async def test_console_new_and_upload_refuse_secrets_and_bind_audit_fields(
 
     with (
         patch(
-            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             return_value=(session_obj, op),
         ),
         patch(
@@ -716,7 +716,7 @@ async def test_mixed_batch_upload_and_ingest_audit_both_clean_and_refused_when_r
     app = _build_ui_app()
     with (
         patch(
-            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             return_value=(session_obj, op),
         ),
         patch(
@@ -1010,7 +1010,7 @@ async def test_upload_secret_filename_refused_before_similarity_and_sanitized_on
 
     with (
         patch(
-            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             return_value=(session_obj, op),
         ),
         patch(
@@ -1111,7 +1111,7 @@ async def test_upload_audit_failure_aborts_single_and_bulk_uploads(
 
     with (
         patch(
-            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             return_value=(session_obj, op),
         ),
         patch(
@@ -1180,7 +1180,7 @@ async def test_upload_refuses_underscore_joined_token_filename_even_with_clean_s
 
     with (
         patch(
-            "meho_backplane.ui.routes.kb.routes.verify_access_token_with_refresh",
+            "meho_backplane.ui.roles.verify_access_token_with_refresh",
             return_value=(session_obj, op),
         ),
         patch(

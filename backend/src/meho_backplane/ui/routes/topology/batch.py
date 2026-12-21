@@ -120,10 +120,10 @@ from meho_backplane.topology.bulk_import import (
     bulk_import_edges,
 )
 from meho_backplane.topology.refresh import refresh_target_topology
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
-from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.routes.topology.batch_parse import (
     BULK_MAX_ROWS,
     BulkParseError,
@@ -181,7 +181,7 @@ async def _require_topology_operator(
     JWT round-trip catches a same-session role demotion the next time the
     operator acts.
     """
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     if operator.effective_tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

@@ -120,11 +120,11 @@ from meho_backplane.topology.annotate import (
     unannotate_edge,
 )
 from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token
 from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
-from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_edges_router"]
@@ -238,7 +238,7 @@ async def _require_topology_admin(
     machine login (agent, service or runner) gets 403
     ``human_principal_required``, the same as on the REST graph writes.
     """
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

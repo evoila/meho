@@ -102,12 +102,11 @@ from meho_backplane.instance_settings.service import (
     list_history,
 )
 from meho_backplane.targets.schemas import TargetCreate
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
 from meho_backplane.ui.reason import MAX_REASON_CHARS, clean_reason
-from meho_backplane.ui.roles import resolve_ui_operator
-from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -195,7 +194,7 @@ async def require_ui_settings_admin(
     The person check runs first, as on the REST import, so an agent,
     service or runner login learns the real reason.
     """
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     ensure_ui_human(operator)
     if _may_use_settings(operator):
         return operator
@@ -234,7 +233,7 @@ async def lands_on_settings(session_ctx: UISessionContext) -> bool:
     except SQLAlchemyError as exc:
         _log.warning("ui_settings_first_run_unknown", reason=type(exc).__name__)
         return False
-    operator = await resolve_ui_operator(session_ctx)
+    operator = await ui_roles.resolve_ui_operator(session_ctx)
     return operator is not None and is_human_principal(operator) and _may_use_settings(operator)
 
 
@@ -412,7 +411,7 @@ async def _page_handler(
     not JSON. The preview and the apply answer such a person with JSON, as
     they are not pages.
     """
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     ensure_ui_human(operator)
     if not _may_use_settings(operator):
         _log.info(

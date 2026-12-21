@@ -3784,21 +3784,6 @@ empty value keeps MEHO's default:</p>
 <td>Days a session is kept when its tenant set no period.</td>
 </tr>
 <tr>
-<td><code>maxUploadBytes</code></td>
-<td><code>26214400</code> (25 MiB)</td>
-<td>Largest compressed upload.</td>
-</tr>
-<tr>
-<td><code>maxUnpackedBytes</code></td>
-<td><code>268435456</code> (256 MiB)</td>
-<td>Largest unpacked upload.</td>
-</tr>
-<tr>
-<td><code>maxFiles</code></td>
-<td><code>2000</code></td>
-<td>Most files and folders in one upload.</td>
-</tr>
-<tr>
 <td><code>cleanupEnabled</code></td>
 <td><code>"true"</code></td>
 <td>Run the cleanup job.</td>
@@ -3810,7 +3795,9 @@ empty value keeps MEHO's default:</p>
 </tr>
 </tbody>
 </table>
-<p>A wrong value, such as <code>maxFiles: "many"</code>, stops <code>helm install</code> and
+<p>Upload size limits are fixed in code: 25 MiB compressed, 64 MiB unpacked, and
+2000 files and folders per upload.</p>
+<p>A wrong value, such as <code>retentionDaysDefault: "many"</code>, stops <code>helm install</code> and
 <code>helm upgrade</code> with a schema error.</p>
 <h3 id="3-check-it">3. Check it<a class="headerlink" href="#3-check-it" title="Permanent link">&para;</a></h3>
 <p>The config map of the release now holds the three <code>SESSION_STORE_*</code>

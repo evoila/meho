@@ -4284,8 +4284,8 @@ meho<span class="w"> </span>kb<span class="w"> </span>add<span class="w"> </span
 <p>On MCP the same inputs are <code>dry_run: true</code> and <code>create_anyway: true</code>;
 REST <code>POST /api/v1/kb</code> answers <code>409</code> when similar entries stop the
 create. The console editor and uploads have a "Create anyway" box.
-Directory ingest does not run this check. The score that counts as
-similar is the setting <code>KB_SIMILAR_MIN_SCORE</code> (default <code>0.85</code>).</p>
+Directory ingest does not run this check. An entry counts as similar
+when its best passage scores at least <code>0.85</code> (fixed in code).</p>
 <p>This is also how the checks <strong>investigator</strong> closes its loop — when it
 diagnoses a red dashboard it writes its structured finding into tenant
 memory under <code>checks-noise-&lt;group-key&gt;</code>, retrievable later via

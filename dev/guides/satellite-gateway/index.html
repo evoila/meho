@@ -3616,8 +3616,8 @@ pattern as agent secrets). Set <code>MEHO_RUNNER_ID</code> to the runner name
 started in runner mode, configured entirely through <code>MEHO_RUNNER_*</code> env.
 The runner logs in in one of two ways.</p>
 <p><em>Its own key pair (recommended).</em> On its first start the runner makes a
-key pair, keeps the private key in <code>MEHO_RUNNER_KEY_DIR</code> (default
-<code>/var/lib/meho/runner-key</code>, file mode <code>0600</code>) and sends only the public
+key pair, keeps the private key in <code>/var/lib/meho/runner-key</code>
+(file mode <code>0600</code>) and sends only the public
 key, with the enrollment code, to central. Central puts the public key on
 the runner's Keycloak client (signed JWT client login). From then on the
 runner signs its own login request and gets a short token. It asks for a
@@ -3645,8 +3645,9 @@ MEHO's live test of this login runs in CI against the Keycloak image
 <span class="nv">MEHO_RUNNER_ENROLLMENT_CODE</span><span class="o">=</span>&lt;code-from-register&gt;<span class="w"> </span><span class="se">\</span>
 python<span class="w"> </span>-m<span class="w"> </span>meho_backplane.runner
 </code></pre></div>
-<p>Put <code>MEHO_RUNNER_KEY_DIR</code> on a volume that stays when the runner
-restarts. After the first start the runner finds its key there, so the
+<p>Mount a kept volume at <code>/var/lib/meho/runner-key</code> so the key stays when the runner
+restarts (and mount a kept volume at <code>/var/lib/meho/runner-spool</code> for the retry
+spool). After the first start the runner finds its key there, so the
 code is not needed again. After the first good start, take
 <code>MEHO_RUNNER_ENROLLMENT_CODE</code> out of the runner's settings; the runner needs
 only its key folder. When the answer to the first start is lost, start
@@ -3664,13 +3665,13 @@ start again.</p>
 revoke the runner, register a new one under a new name, and start with the new
 <code>MEHO_RUNNER_ID</code> and <code>MEHO_RUNNER_ENROLLMENT_CODE</code>. The same key folder can
 stay: the runner replaces the old login there. Give the new runner a new,
-empty <code>MEHO_RUNNER_SPOOL_DIR</code>, and keep the old spool folder as it is. Each
+empty spool directory (<code>/var/lib/meho/runner-spool</code>), and keep the old spool folder as it is. Each
 result waiting in the spool carries the name of the runner that made it, and
 central refuses it under the new name.</p>
 <p><em>A fixed token.</em> Set <code>MEHO_RUNNER_TOKEN</code> to a bearer token of the runner's
 Keycloak client instead. The runner sends it as it is and does not renew
 it; give it a new one by hand when it ends. The runner uses the fixed token
-only when its <code>MEHO_RUNNER_KEY_DIR</code> holds no login record and no
+only when <code>/var/lib/meho/runner-key</code> holds no login record and no
 <code>MEHO_RUNNER_ENROLLMENT_CODE</code> is set. A saved login record wins over
 <code>MEHO_RUNNER_TOKEN</code>. To use a fixed token for a runner that used the key
 login, give it an empty key folder.</p>
@@ -3679,9 +3680,10 @@ login, give it an empty key folder.</p>
 <span class="nv">MEHO_RUNNER_TOKEN</span><span class="o">=</span>&lt;token-of-runner:edge-dc-a&gt;<span class="w"> </span><span class="se">\</span>
 python<span class="w"> </span>-m<span class="w"> </span>meho_backplane.runner
 </code></pre></div>
-<p>Optional knobs: <code>MEHO_RUNNER_TICK_INTERVAL_SECONDS</code> (poll cadence),
-<code>MEHO_RUNNER_SPOOL_DIR</code> and <code>MEHO_RUNNER_SPOOL_MAX_FILES</code> (the retry
-spool bounds).</p>
+<p>Fixed runner values: poll cadence is 60 seconds, the key folder is
+<code>/var/lib/meho/runner-key</code>, the retry spool folder is
+<code>/var/lib/meho/runner-spool</code> (at most 1000 files), and the Vault unwrap
+timeout is 10 seconds.</p>
 <p>There is no chart, package or installer for the runner yet; you write your
 own container setup.</p>
 <p><strong>3. Confirm central sees it:</strong></p>
@@ -3692,8 +3694,7 @@ meho<span class="w"> </span>runner-principal<span class="w"> </span>show<span cl
 with <code>PUT /api/v1/checks/assignment/{runner}</code>. Each check names a
 target, a <code>safe</code> operation of a typed connector, and its params. The
 list also takes a cadence in seconds, but the runner does not use it yet:
-it runs every check on every loop (<code>MEHO_RUNNER_TICK_INTERVAL_SECONDS</code>,
-default 60). There is no CLI verb for it. The satellite picks up its list
+it runs every check on every 60-second loop. There is no CLI verb for it. The satellite picks up its list
 on its next poll. MEHO stores the results per runner; they do not feed
 sensors or dashboards.</p>
 <h2 id="liveness-and-the-kill-switch">Liveness and the kill switch<a class="headerlink" href="#liveness-and-the-kill-switch" title="Permanent link">&para;</a></h2>
@@ -3756,7 +3757,7 @@ tenant_admin writes for each runner (step 4 above) also still works.</p>
 <tbody>
 <tr>
 <td>The runner exits 1 at startup naming a variable</td>
-<td>A required <code>MEHO_RUNNER_*</code> var (<code>CENTRAL_URL</code> / <code>ID</code>) is missing or malformed, or it has neither <code>MEHO_RUNNER_TOKEN</code>, nor <code>MEHO_RUNNER_ENROLLMENT_CODE</code>, nor a key in <code>MEHO_RUNNER_KEY_DIR</code>.</td>
+<td>A required <code>MEHO_RUNNER_*</code> var (<code>CENTRAL_URL</code> / <code>ID</code>) is missing or malformed, or it has neither <code>MEHO_RUNNER_TOKEN</code>, nor <code>MEHO_RUNNER_ENROLLMENT_CODE</code>, nor a key in <code>/var/lib/meho/runner-key</code>.</td>
 <td>Set the missing one; the error names it.</td>
 </tr>
 <tr>
@@ -3766,7 +3767,7 @@ tenant_admin writes for each runner (step 4 above) also still works.</p>
 </tr>
 <tr>
 <td>The runner exits 1 with <code>runner_login_error</code> and "is missing", "does not match the saved login" or "is for runner:…"</td>
-<td>The login saved in <code>MEHO_RUNNER_KEY_DIR</code> does not fit the key there or <code>MEHO_RUNNER_ID</code>.</td>
+<td>The login saved in <code>/var/lib/meho/runner-key</code> does not fit the key there or <code>MEHO_RUNNER_ID</code>.</td>
 <td>Put the right key file back, or set the right <code>MEHO_RUNNER_ID</code>. Or start with a new runner's name and code.</td>
 </tr>
 <tr>
@@ -3796,7 +3797,7 @@ tenant_admin writes for each runner (step 4 above) also still works.</p>
 </tr>
 <tr>
 <td>The runner exits 1 with <code>runner_login_error</code> and "has mode", "Set its mode to 0600"</td>
-<td>The group or other users have rights to the key file in <code>MEHO_RUNNER_KEY_DIR</code>. In a Kubernetes pod with <code>fsGroup</code>, Kubernetes can add group rights to the key file at each mount.</td>
+<td>The group or other users have rights to the key file in <code>/var/lib/meho/runner-key</code>. In a Kubernetes pod with <code>fsGroup</code>, Kubernetes can add group rights to the key file at each mount.</td>
 <td>Run <code>chmod 600</code> on the file and start the runner again. In a pod, mount the key so that it keeps mode <code>0600</code>: set no <code>fsGroup</code> for that pod, or use a volume driver that does not change file rights. <code>fsGroupChangePolicy: OnRootMismatch</code> keeps the mode only when the top folder of the volume already has the <code>fsGroup</code> group and the rights Kubernetes expects; else Kubernetes changes the rights of every file in the volume.</td>
 </tr>
 </tbody>

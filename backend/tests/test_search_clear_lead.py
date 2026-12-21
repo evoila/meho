@@ -18,10 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from meho_backplane.operations._search import _rrf_fuse
-from meho_backplane.operations._search_clear_lead import (
-    search_clear_lead,
-    top_hit_lead_is_unclear,
-)
+from meho_backplane.operations._search_clear_lead import top_hit_lead_is_unclear
 from meho_backplane.operations.meta_tools import (
     SEARCH_CLASSIFY_MIN_HITS,
     OperationSearchHit,
@@ -126,36 +123,23 @@ async def _outcome(
     return found, outcome, asked
 
 
-def test_switch_is_off_by_default() -> None:
-    assert search_clear_lead() is False
-
-
 @pytest.mark.asyncio
-async def test_live_search_stays_matched_with_the_switch_off(
+async def test_live_search_is_always_ambiguous_even_with_removed_env_false(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setenv("SEARCH_CLEAR_LEAD", "false")
+    get_settings.cache_clear()
     hits, outcome, asked = await _outcome(monkeypatch, _LIVE_SEARCH)
-    assert outcome == "matched"
-    assert hits == _LIVE_SEARCH
-    assert asked == [(10, False)]
-
-
-@pytest.mark.asyncio
-async def test_live_search_is_ambiguous_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch_on(monkeypatch)
-    hits, outcome, _ = await _outcome(monkeypatch, _LIVE_SEARCH)
     assert outcome == "ambiguous"
     # Only the outcome changes: same hits, same order, same scores.
     assert hits == _LIVE_SEARCH
+    assert asked == [(10, True)]
 
 
 @pytest.mark.asyncio
-async def test_clear_top_hit_stays_matched_with_the_switch_on(
+async def test_clear_top_hit_stays_matched(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _switch_on(monkeypatch)
     hits, outcome, _ = await _outcome(monkeypatch, _CLEAR_TOP)
     assert outcome == "matched"
     assert hits == _CLEAR_TOP
@@ -167,7 +151,6 @@ async def test_small_limit_cannot_hide_the_closer_hit(
     monkeypatch: pytest.MonkeyPatch,
     limit: int,
 ) -> None:
-    _switch_on(monkeypatch)
     hits, outcome, asked = await _outcome(monkeypatch, _LIVE_SEARCH, limit=limit)
     assert outcome == "ambiguous"
     assert hits == _LIVE_SEARCH[:limit]
@@ -175,32 +158,19 @@ async def test_small_limit_cannot_hide_the_closer_hit(
 
 
 @pytest.mark.asyncio
-async def test_closer_hit_below_tenth_is_found_with_the_switch_on(
+async def test_closer_hit_below_tenth_is_found(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The default ``limit`` of ten cannot hide the closer hit at rank eleven."""
-    _, outcome_off, _ = await _outcome(monkeypatch, _DEEP_CLOSER)
-    assert outcome_off == "matched"
-
-    _switch_on(monkeypatch)
     hits, outcome, _ = await _outcome(monkeypatch, _DEEP_CLOSER)
     assert outcome == "ambiguous"
     assert hits == _DEEP_CLOSER[:10]
 
 
 @pytest.mark.asyncio
-async def test_small_limit_reads_the_old_number_of_hits_with_the_switch_off(
+async def test_large_limit_is_kept(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _, _, asked = await _outcome(monkeypatch, _LIVE_SEARCH, limit=1)
-    assert asked == [(SEARCH_CLASSIFY_MIN_HITS, False)]
-
-
-@pytest.mark.asyncio
-async def test_large_limit_is_kept_with_the_switch_on(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch_on(monkeypatch)
     _, _, asked = await _outcome(monkeypatch, _CLEAR_TOP, limit=30)
     assert asked == [(30, True)]
 

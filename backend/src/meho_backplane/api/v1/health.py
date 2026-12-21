@@ -555,11 +555,9 @@ class HealthResponse(BaseModel):
     helper so both surfaces stay consistent).
 
     ``sensor_runner`` (#2763) carries the checks evaluation-loop's
-    liveness (:class:`SensorRunnerStatus`), and is ``None`` exactly
-    when ``SENSOR_RUNNER_ENABLED=false`` — a deliberately disabled
-    runner must not read as stalled. The ``None`` default keeps
-    response decoders generated against the pre-#2763 shape working;
-    the handler always populates it on an enabled runner.
+    liveness (:class:`SensorRunnerStatus`). The handler always populates
+    it; the ``None`` default keeps response decoders generated against
+    the pre-#2763 shape working.
 
     ``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's
     pinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.
@@ -921,16 +919,8 @@ async def _federation_status_for(operator: Operator, log: Any) -> VaultStatus:
     return await _probe_federation(operator, log)
 
 
-def _sensor_runner_status() -> SensorRunnerStatus | None:
-    """Map the watchdog's liveness view onto the wire model.
-
-    ``None`` when ``SENSOR_RUNNER_ENABLED=false`` — the facet's absence
-    *is* the "deliberately disabled" signal, distinct from a present
-    facet with a stale stamp (#2763 acceptance: a disabled runner must
-    not read as stalled).
-    """
-    if not get_settings().sensor_runner_enabled:
-        return None
+def _sensor_runner_status() -> SensorRunnerStatus:
+    """Map the watchdog's liveness view onto the wire model."""
     liveness = sensor_runner_liveness()
     return SensorRunnerStatus(
         seconds_since_last_tick=liveness.seconds_since_last_tick,

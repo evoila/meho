@@ -816,8 +816,10 @@ class _RowShaper:
     """
 
     def __init__(self) -> None:
+        from meho_backplane.topology import scheduler as topology_scheduler
+
         self.now = datetime.now(UTC)
-        self._interval = get_settings().topology_refresh_interval_seconds
+        self._interval = topology_scheduler.REFRESH_INTERVAL_SECONDS
         self._seen: set[Freshness] = set()
 
     def _classify(self, source: str | None, last_seen: datetime | None) -> Freshness:

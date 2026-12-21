@@ -795,8 +795,7 @@ async def test_scheduler_loop_renews_vault_token_on_dedicated_timer(
             raise asyncio.CancelledError
 
     monkeypatch.setattr(loop, "_renew_scheduler_vault_token", _fake_renew)
-    monkeypatch.setenv("SCHEDULER_TICK_INTERVAL_SECONDS", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr(loop, "TICK_INTERVAL_SECONDS", 1)
 
     with pytest.raises(asyncio.CancelledError):
         await loop._scheduler_loop()

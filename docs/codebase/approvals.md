@@ -118,7 +118,7 @@ stamped a deadline — the machinery was shipped but inert):
    system-operator shape `topology/scheduler.py` uses, required because
    `expire_stale_requests` is tenant-scoped on `operator.tenant_id`. It
    is a *separate* loop from the cron/one-off agent scheduler
-   (`scheduler/loop.py`), independent of `SCHEDULER_ENABLED`, because the
+   (`scheduler/loop.py`), because the
    established convention for a governance-surface expiry sweeper is its
    own opt-out + cadence.
 

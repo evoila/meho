@@ -871,26 +871,12 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     # #6214 -- always on: once a day, delete passkey touch challenges that
     # were never used and are older than 14 days.
     approval_presence_cleanup = start(start_presence_challenge_cleanup)
-    # G11.3-T2 #823 — cron + one-off agent-trigger scheduler. Gated on
-    # SCHEDULER_ENABLED so operators using an external orchestrator
-    # (or running the test path without a scheduler) can opt out.
-    scheduler: asyncio.Task[None] | None = None
-    if settings.scheduler_enabled:
-        scheduler = start(start_scheduler)
-    # Initiative #2416 (#2505) — deterministic sensor check-runner. Gated on
-    # SENSOR_RUNNER_ENABLED so operators running an external evaluator (or the
-    # test path without a runner) can opt out.
-    sensor_runner: asyncio.Task[None] | None = None
-    if settings.sensor_runner_enabled:
-        sensor_runner = start(start_sensor_runner)
-    # #2763 — evaluation-loop watchdog. Same gate as the runner it
-    # watches, never its own: a watchdog with an independent kill switch
-    # is how the silent-stall class stays invisible. Started right after
-    # the runner so the staleness baseline is set before the first
-    # cadence sleep elapses.
-    sensor_watchdog: asyncio.Task[None] | None = None
-    if settings.sensor_runner_enabled:
-        sensor_watchdog = start(start_checks_watchdog)
+    # G11.3-T2 #823 — cron + one-off agent-trigger scheduler (always on).
+    scheduler = start(start_scheduler)
+    # Initiative #2416 (#2505) — deterministic sensor check-runner (always on).
+    sensor_runner = start(start_sensor_runner)
+    # #2763 — evaluation-loop watchdog (always on alongside the runner).
+    sensor_watchdog = start(start_checks_watchdog)
     # G11.3-T4 #825 — gated on AGENT_RUN_REAPER_ENABLED so operators
     # running an external lease-reclaim mechanism (DBOS Transact, a
     # workflow engine) can disable the in-tree reaper without
@@ -914,12 +900,8 @@ def _start_background_tasks(started: list[asyncio.Task[None]]) -> _BackgroundTas
     flight_recorder_reaper: asyncio.Task[None] | None = None
     if settings.flight_recorder_reaper_enabled:
         flight_recorder_reaper = start(start_flight_recorder_reaper)
-    # G11.3-T3 #824 — event-outbox drain loop. Gated on
-    # EVENT_DRAIN_ENABLED so operators using an external orchestrator
-    # (or running the test path without the drain) can opt out.
-    event_drain: asyncio.Task[None] | None = None
-    if settings.event_drain_enabled:
-        event_drain = start(start_event_drain)
+    # G11.3-T3 #824 — event-outbox drain loop (always on).
+    event_drain = start(start_event_drain)
     # Initiative #2415 (#2501) — gateway runner dead-man switch. Gated on
     # GATEWAY_DEADMAN_ENABLED; default-on is what "mandatory" means (a
     # runner cannot opt out of heartbeating — the stamp is a request side

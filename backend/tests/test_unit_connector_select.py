@@ -186,6 +186,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ci_test_images.py": "the test files",
     "tests/test_ci_pull_test_images.py": "the integration test files",
     "tests/test_integration_container_start_guard.py": "the integration test files",
+    "tests/test_sensor_runner.py": "the backend source for removed work-loop env vars",
     "tests/test_time_limits.py": "the test files",
     "tests/test_ui_approvals_reason_in_body.py": "the UI templates",
     "tests/test_ui_brand_theme.py": "the UI templates and static source",

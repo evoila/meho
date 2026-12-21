@@ -66,7 +66,7 @@ The wait has a limit. It ends at the first of these two times:
   so a rare cron (for example once a year) does not move the end far out.
   The window has `retry_times` + 1 steps. Each step is
   `retry_backoff_seconds`, plus the 30-second run time limit, plus one
-  runner tick (`SENSOR_RUNNER_TICK_INTERVAL_SECONDS`), so slow runs do not
+  runner tick (10 s), so slow runs do not
   end the wait before a healthy result is confirmed. This catches a
   Sensor that runs but never gets a confirmed result, for example when
   its results flip between `degraded` and `critical`.

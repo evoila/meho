@@ -143,6 +143,16 @@ async def tool_rows(tenant_id: uuid.UUID) -> list[AuditLog]:
         return list((await session.execute(stmt)).scalars().all())
 
 
+async def audit_row_by_id(tenant_id: uuid.UUID, audit_id: str) -> AuditLog | None:
+    """Fetch a stored audit row by receipt ID, scoped to *tenant_id*."""
+    async with get_sessionmaker()() as session:
+        stmt = select(AuditLog).where(
+            AuditLog.tenant_id == tenant_id,
+            AuditLog.id == uuid.UUID(audit_id),
+        )
+        return (await session.execute(stmt)).scalar_one_or_none()
+
+
 def holds_nul(value: Any) -> bool:
     """Whether a NUL character is anywhere in *value* (JSON writes it as ``\\u0000``)."""
     return "\\u0000" in json.dumps(value, default=str)

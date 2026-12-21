@@ -108,15 +108,11 @@ __all__ = [
 #: install pinned.
 DEFAULT_SPACY_MODEL: Final[str] = "en_core_web_lg"
 
-#: Environment-variable override for the spaCy model. The default
+#: A test and CI hook; an install does not set it. The default
 #: (:data:`DEFAULT_SPACY_MODEL` = ``en_core_web_lg``) matches the
-#: Presidio documentation; deployments that need a smaller footprint
-#: (sandboxes, fast-CI lanes, dev laptops) can set
-#: ``MEHO_REDACTION_SPACY_MODEL=en_core_web_sm`` to swap in spaCy's
-#: 12 MB small model with reduced NER quality. The model name is a
-#: deployment concern, not a policy concern -- pinning it on the
-#: policy would couple operator-authored YAML to host-installed
-#: state.
+#: Presidio documentation; CI lanes and dev laptops that need a smaller
+#: footprint set ``MEHO_REDACTION_SPACY_MODEL=en_core_web_sm`` to swap in
+#: spaCy's 12 MB small model.
 SPACY_MODEL_ENV_VAR: Final[str] = "MEHO_REDACTION_SPACY_MODEL"
 
 

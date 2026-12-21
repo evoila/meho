@@ -272,7 +272,11 @@ one sentence that names the key and the expected Secret
 - `backend/src/meho_backplane/core/ca_publish.py` — the `ca-publish` Job,
   `python -m meho_backplane.core.ca_publish`.
 - `deploy/charts/meho/templates/core-ca-configmap.yaml` — the CA ConfigMap,
-  with no `data`.
+  with no `data`. When `meho.core.publishesCa` is true and `extraEnv` does not
+  already set `CONSOLE_CA_FILE`, `deployment.yaml` mounts it optionally at
+  `/var/run/meho/core-ca` (no `subPath`) and sets
+  `CONSOLE_CA_FILE=/var/run/meho/core-ca/ca.crt` so first-start checks trust
+  the chart's install CA alongside the system trust bundle (#8181).
 - `deploy/charts/meho/templates/core-ca-publish-job.yaml` — the
   `ca-publish` Job.
 - `deploy/charts/meho/templates/_core-secrets.tpl` — `meho.core.enabled`,

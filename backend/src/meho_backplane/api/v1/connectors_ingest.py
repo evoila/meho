@@ -491,9 +491,9 @@ async def ingest_endpoint(
     body: IngestRequest,
     operator: Operator = _require_admin_person,
     llm_client_factory: Annotated[
-        LlmClientFactory,
+        LlmClientFactory | None,
         Depends(get_llm_client_factory),
-    ] = default_llm_client_factory,
+    ] = None,
 ) -> JSONResponse:
     """Run the full ingestion pipeline (T1 → T2 → T3) for one connector.
 
@@ -561,9 +561,12 @@ async def ingest_endpoint(
     # which :func:`_raise_ingest_http_error` maps onto the same 422
     # ``product_impl_id_mismatch`` envelope this route returned before.
     spec_info_versions_compatible = _fold_compat_band(resolved, catalog_compatible)
+    resolved_factory = (
+        llm_client_factory if llm_client_factory is not None else get_llm_client_factory()
+    )
     service = IngestionPipelineService(
         operator=operator,
-        llm_client_factory=llm_client_factory,
+        llm_client_factory=resolved_factory,
     )
     _authorize_write_scope_or_403(service, resolved.tenant_id)
     resolved = resolved.model_copy(update={"specs": await _stored_specs_or_400(resolved.specs)})
@@ -903,16 +906,19 @@ def _job_to_response(job: IngestJob) -> IngestJobStatusResponse:
     a ``degraded`` terminal populates both the ``ingestion`` counts
     *and* ``error`` / ``error_class`` (the pipeline returned but its
     output was non-dispatchable); a terminal failure populates
-    ``error`` + ``error_class`` only (the pipeline raised, no result);
-    ``running`` leaves the result cluster ``None`` so clients branch
-    on ``status`` instead of presence-checking.
+    ``error`` + ``error_class`` and may also carry ``ingestion`` (with
+    ``grouping`` ``None``) when the register step already committed
+    before grouping raised (#8330); ``running`` leaves the result cluster
+    ``None`` so clients branch on ``status`` instead of presence-checking.
     """
     ingestion_model: IngestionResultModel | None = None
     grouping_model: GroupingResultModel | None = None
     # ``degraded`` carries a populated ``result`` too (the counts that
-    # landed before the dispatchability postcondition failed), so it
-    # projects the ingestion/grouping cluster alongside its error.
-    if job.status in ("succeeded", "degraded") and job.result is not None:
+    # landed before the dispatchability postcondition failed), and a
+    # ``failed`` job whose register phase already committed before grouping
+    # raised (e.g. ``LlmClientUnavailable``) also attaches its committed
+    # register summary so callers know operations were stored (#8330).
+    if job.status in ("succeeded", "degraded", "failed") and job.result is not None:
         ingestion_model, grouping_model = job.result.to_api_models()
     return IngestJobStatusResponse(
         job_id=job.job_id,

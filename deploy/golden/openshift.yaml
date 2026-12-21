@@ -39,6 +39,7 @@ spec:
       ports:
         - port: 6379
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -129,6 +130,7 @@ spec:
           protocol: UDP
         - port: 5353
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/serviceaccount.yaml
 apiVersion: v1
@@ -142,6 +144,7 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
+
 ---
 # Source: meho-chart/charts/broadcast/templates/secret.yaml
 apiVersion: v1
@@ -158,6 +161,7 @@ metadata:
 type: Opaque
 data:
   requirepass: "<random>"
+
 ---
 # Source: meho-chart/templates/metrics-auth-secret.yaml
 apiVersion: v1
@@ -173,6 +177,7 @@ metadata:
 type: Opaque
 data:
   token: "<random>"
+
 ---
 # Source: meho-chart/charts/broadcast/templates/configmap.yaml
 apiVersion: v1
@@ -219,6 +224,7 @@ data:
     save ""
     appendonly no
     maxmemory-policy allkeys-lru
+
 ---
 # Source: meho-chart/templates/configmap.yaml
 apiVersion: v1
@@ -307,7 +313,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -492,6 +497,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/charts/broadcast/templates/service.yaml
 apiVersion: v1
@@ -515,6 +521,7 @@ spec:
   selector:
     app.kubernetes.io/name: broadcast
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/templates/service.yaml
 apiVersion: v1
@@ -537,6 +544,7 @@ spec:
   selector:
     app.kubernetes.io/name: meho
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/broadcast/templates/deployment.yaml
 apiVersion: apps/v1
@@ -662,6 +670,7 @@ spec:
             name: golden-broadcast-config
         - name: data
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/deployment.yaml
 apiVersion: apps/v1
@@ -701,7 +710,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 632b00b684f4f7d3d84ac60973dde642b4c4aa043a6f96c54fa389caf097458d
+        checksum/config: 91ef6ecc673d6cfa664cca48e3a421478a01cd08e9eef7edd64631b1c8080139
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -873,6 +882,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/ingress.yaml
 apiVersion: networking.k8s.io/v1
@@ -993,7 +1003,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -1178,6 +1187,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/templates/tests/test-pgvector.yaml
 apiVersion: v1
@@ -1279,6 +1289,7 @@ spec:
         capabilities:
           drop:
             - ALL
+
 ---
 # Source: meho-chart/templates/migration-job.yaml
 apiVersion: batch/v1
@@ -1435,3 +1446,4 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+

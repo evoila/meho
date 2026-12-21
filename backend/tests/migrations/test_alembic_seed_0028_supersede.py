@@ -311,13 +311,14 @@ def test_head_replaces_rdc_internal_with_default(
     alembic_cfg: tuple[Config, str],
     copy_migrated_db: Callable[[Config, str], None],
 ) -> None:
-    """``upgrade head`` -> rdc-internal seed gone, default seed in place.
+    """``upgrade 0028`` -> rdc-internal seed gone, default seed in place.
 
-    Asserts the headline contract: ``0028`` cleans up ``0018``'s rows
-    and seeds the new default tenant.
+    Asserts the headline contract of ``0028``: cleans up ``0018``'s rows,
+    keeps the ``rdc-internal`` tenant row at ``0028`` (later removed when
+    empty by ``0215``), and seeds the new default tenant.
     """
     cfg, sync_url = alembic_cfg
-    copy_migrated_db(cfg, "head")
+    copy_migrated_db(cfg, "0028")
 
     # Legacy: tenant row preserved by design (other v0.2 features may
     # key on tenant_id); but the 8 seeded conventions + their history
@@ -540,7 +541,8 @@ def test_downgrade_removes_default_seed_keeps_tenant_no_rdc_internal_restore(
     documented in docs/architecture/conventions-seed.md.
     """
     cfg, sync_url = alembic_cfg
-    copy_migrated_db(cfg, "head")
+    # Test 0028's own downgrade boundary directly (0215 later drops empty rdc-internal).
+    copy_migrated_db(cfg, "0028")
 
     default_tenant_id_str = _fetch_tenant_id(sync_url, _TENANT_SLUG)
     assert default_tenant_id_str is not None
@@ -599,10 +601,11 @@ def test_cleanup_is_noop_on_fresh_db_without_rdc_internal(
     land on the same head state.
     """
     cfg, sync_url = alembic_cfg
-    copy_migrated_db(cfg, "head")
+    # Test 0028's own post-upgrade state (0215 later drops empty rdc-internal).
+    copy_migrated_db(cfg, "0028")
 
     # Both the cleanup-after-0018 path and the never-had-rdc-internal
-    # path should converge on the same state: rdc-internal tenant row
+    # path should converge on the same state at 0028: rdc-internal tenant row
     # preserved (empty of seeded conventions), default tenant + 2
     # conventions seeded.
     legacy_tenant_id = _fetch_tenant_id(sync_url, _LEGACY_TENANT_SLUG)

@@ -42,6 +42,7 @@ from tests._params_nul_character_helpers import (
     CONNECTOR_ID,
     READ_OP,
     approval_requests,
+    audit_row_by_id,
     call,
     call_tool,
     holds_nul,
@@ -285,11 +286,14 @@ async def test_the_tool_call_row_of_the_refusal_is_stored_without_the_character(
 
     assert result["status"] == "error"
     assert refused_paths(result["extras"]) == ["$.name"]
-    [row] = await tool_rows(_TENANT)
-    assert row.status_code == 400
-    assert row.payload["result_status"] == "error"
-    assert row.payload["error_code"] == "invalid_params"
+    assert result["audit_id"] is not None
+    row = await audit_row_by_id(_TENANT, result["audit_id"])
+    assert row is not None
+    assert row.path == op_id
+    assert row.payload["result_status"] == "denied"
+    assert row.payload["error"]["error_code"] == "invalid_params"
     assert not holds_nul(row.payload)
+    assert await tool_rows(_TENANT) == []
     assert await approval_requests(_TENANT) == []
     assert helpers.ran == []
 

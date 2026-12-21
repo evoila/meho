@@ -5974,7 +5974,8 @@ type DashboardMemberView struct {
 	// not accepted at create; #2505 parks a row to ``paused`` (plus a
 	// ``status_reason``) when it hits an unparseable persisted cadence, and
 	// #2506's rollup derives ``skip`` for paused rows.
-	Status SensorStatus `json:"status"`
+	Status       SensorStatus `json:"status"`
+	StatusReason *string      `json:"status_reason"`
 }
 
 // DashboardMemberViewEffectiveState defines model for DashboardMemberView.EffectiveState.
@@ -7626,7 +7627,8 @@ type HealthResponse struct {
 	// A client compares its own ``tools/list`` result against
 	// ``listed_working_tools``. A tool the server lists but the client does not
 	// see is a gap on the client side (``meho doctor`` reports it).
-	SurfaceSummary *SurfaceSummary `json:"surface_summary,omitempty"`
+	SurfaceSummary         *SurfaceSummary `json:"surface_summary,omitempty"`
+	UnsafeTargetNamesCount *int            `json:"unsafe_target_names_count"`
 
 	// Vault Federation-chain status for the deployment's credential backend.
 	//
@@ -7781,8 +7783,11 @@ type IngestJobHandleStatus string
 //     it ended in.
 //   - **Result vs error** -- keyed on status. “succeeded“ populates
 //     “ingestion“ (with optional “grouping“) and leaves “error“
-//     “None“; “failed“ populates “error“ / “error_class“ and
-//     leaves “ingestion“ “None“ (the pipeline raised, no result).
+//     “None“; “failed“ populates “error“ / “error_class“ and may
+//     also carry “ingestion“ (with “grouping“ set to “None“) when
+//     the register step already committed before grouping raised (#8330),
+//     or leaves “ingestion“ “None“ when the failure happened before
+//     register committed.
 //     “degraded“ populates **both** — the pipeline returned a result
 //     (so “ingestion“ carries the counts that landed) but a
 //     postcondition found it non-dispatchable (so “error“ /
@@ -11338,7 +11343,7 @@ type ScheduledTriggerRead struct {
 	// NextFireAt Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
 	NextFireAt *time.Time `json:"next_fire_at"`
 
-	// Notice Set only on the create answer, when the trigger will not fire yet (a check_source trigger while CHECKS_AGENT_EVENTS is off).
+	// Notice Optional informational notice set on the create answer when present.
 	Notice *string `json:"notice"`
 
 	// SkipCount Consecutive ticks skipped since the last successful fire (0 when healthy; reset to 0 on the next fire). The scheduler parks the trigger ('status'='paused') once this reaches its internal consecutive-skip cap, so a permanently-unresolvable trigger stops silently re-tripping every tick. (#2327)
@@ -14770,7 +14775,7 @@ type GetGroupsApiV1OperationsGroupsGetParams struct {
 	// Cursor Keyset-pagination cursor: pass the last `group_key` from the previous page to fetch the next. Results are ordered by `group_key` ascending. A `null` `next_cursor` in the response means this page is the end of the listing (G0.18-T5 #1358).
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 
-	// IncludeRaw Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.
+	// IncludeRaw Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.
 	IncludeRaw *bool `form:"include_raw,omitempty" json:"include_raw,omitempty"`
 
 	// Group A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.
@@ -14832,7 +14837,7 @@ type GetSearchApiV1OperationsSearchGetParams struct {
 	// IncludeScores Add the ranking scores (`fused_score`, `bm25_score`, `cosine_score`) to each ranked hit. Only honoured for a tenant_admin caller; ignored for everyone else.
 	IncludeScores *bool `form:"include_scores,omitempty" json:"include_scores,omitempty"`
 
-	// IncludeRaw Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.
+	// IncludeRaw Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.
 	IncludeRaw    *bool   `form:"include_raw,omitempty" json:"include_raw,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
@@ -15303,7 +15308,10 @@ type ImportSettingsApiV1SettingsImportPostParams struct {
 
 // ListTargetsApiV1TargetsGetParams defines parameters for ListTargetsApiV1TargetsGet.
 type ListTargetsApiV1TargetsGetParams struct {
-	Product       *string `form:"product,omitempty" json:"product,omitempty"`
+	Product *string `form:"product,omitempty" json:"product,omitempty"`
+
+	// UnsafeNames When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set.
+	UnsafeNames   *bool   `form:"unsafe_names,omitempty" json:"unsafe_names,omitempty"`
 	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
@@ -43687,6 +43695,22 @@ func NewListTargetsApiV1TargetsGetRequest(server string, params *ListTargetsApiV
 		if params.Product != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.UnsafeNames != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "unsafe_names", runtime.ParamLocationQuery, *params.UnsafeNames); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

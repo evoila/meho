@@ -29,9 +29,10 @@ three responsibilities:
   rolls back on any exception. The route never sees ``session.begin``
   directly.
 
-Pool sizing is governed by ``DATABASE_POOL_SIZE`` and
-``DATABASE_POOL_TIMEOUT`` (see :mod:`meho_backplane.settings`); the
-defaults (10 / 30s) match SQLAlchemy 2.x's published guidance for a
+Pool sizing is governed by ``DATABASE_POOL_SIZE`` (see
+:mod:`meho_backplane.settings`) and a fixed 30 s pool timeout
+(:data:`POOL_TIMEOUT_SECONDS`); the defaults (10 / 30s) match
+SQLAlchemy 2.x's published guidance for a
 single-replica web service. ``pool_pre_ping=True`` is enabled
 unconditionally — the cost is one extra ``SELECT 1`` round-trip per
 checkout, the benefit is silent recovery from PG restarts and idle
@@ -227,6 +228,10 @@ def _begin_real_sqlite_transactions(engine: AsyncEngine) -> None:
             conn.exec_driver_sql("BEGIN")
 
 
+#: Fixed pool checkout timeout in seconds (30 s).
+POOL_TIMEOUT_SECONDS: float = 30.0
+
+
 def get_engine() -> AsyncEngine:
     """Return the process-wide :class:`AsyncEngine`, creating on first call.
 
@@ -241,7 +246,7 @@ def get_engine() -> AsyncEngine:
         _engine = create_engine_for_url(
             settings.database_url,
             pool_size=settings.database_pool_size,
-            pool_timeout=settings.database_pool_timeout,
+            pool_timeout=POOL_TIMEOUT_SECONDS,
         )
     return _engine
 

@@ -468,6 +468,7 @@ def test_happy_path_returns_full_federation_response(
         # #4830: this TestClient never ran the lifespan, so no readiness
         # probe is registered and the snapshot fails closed with no checks.
         "readiness": {"ready": False, "checks": []},
+        "unsafe_target_names_count": None,
     }
 
     # Vault was hit with the configured role / mount and the operator's

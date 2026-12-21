@@ -23,11 +23,11 @@ def _set_cookie_header(response: Response) -> str:
 
 def test_set_csrf_cookie_attributes() -> None:
     response = HTMLResponse("<p>ok</p>")
-    token = "abc123.def456"
-    set_csrf_cookie(response, token)
+    cookie_val = "test-csrf-cookie-value"
+    set_csrf_cookie(response, cookie_val)
 
     header = _set_cookie_header(response)
-    assert header.startswith(f"{CSRF_COOKIE_NAME}={token};")
+    assert header.startswith(f"{CSRF_COOKIE_NAME}={cookie_val};")
     lower = header.lower()
     assert "path=/ui" in lower
     assert "samesite=strict" in lower

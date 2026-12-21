@@ -4616,7 +4616,12 @@ you may run more. <code>meho agent run-status &lt;run-id&gt;</code> shows both, 
 example <code>identity: agent:pod-reader for &lt;your sub&gt;</code>.</p>
 <p>The agent also acts with the <code>operator</code> role at most, like its own
 login. So a run that a <code>tenant_admin</code> starts cannot do tenant-admin
-work.</p>
+work. It cannot use Vault either: Vault reads the rights from your own
+token, and that token gives Admin rights. MEHO refuses such a run's
+secret reads before it contacts Vault. The same holds when you are
+<code>tenant_admin</code> in any other tenant, or a platform admin. To run an
+agent that reads secrets, start it with a login that has no Admin
+rights in any tenant.</p>
 </div>
 <div class="highlight"><pre><span></span><code>meho<span class="w"> </span>agent<span class="w"> </span>run<span class="w"> </span>pod-reader<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--input<span class="w"> </span><span class="s2">"List the pods in namespace web on cluster-a that are not running."</span>

@@ -200,6 +200,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_db_models_package.py",
     # Test-only env vars and routes stay out of the shipped backend package.
     "tests/cross/test_test_only_hooks_leave_product.py",
+    # Every remediation hint putting a stored value into a meho command uses _cli_hint.
+    "tests/cross/test_cli_hint_quoting_guard.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

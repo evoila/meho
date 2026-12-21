@@ -282,18 +282,21 @@ async def test_register_result_says_unprobed_and_names_the_probe(
 
 
 @pytest.mark.parametrize(
-    ("name", "cli_command"),
-    [
-        ("db;id", "meho targets probe -- 'db;id'"),
-        ("team's-db", "meho targets probe -- 'team'\"'\"'s-db'"),
-        ("-rf", "meho targets probe -- -rf"),
-        ("$(whoami)", "meho targets probe -- '$(whoami)'"),
-    ],
+    "name",
+    ["db;id", "team's-db", "-rf", "$(whoami)"],
 )
-def test_probe_next_step_quotes_the_name_for_the_shell(name: str, cli_command: str) -> None:
-    """The CLI command in the hint is one safe shell word after ``--``, for any valid name."""
+def test_probe_next_step_keeps_unsafe_name_out_of_shell_command(name: str) -> None:
+    """An unsafe target name is shown on its own line with no pasteable CLI command."""
     next_step = _probe_next_step(name)
-    assert f"`{cli_command}`" in next_step
+    assert "`meho targets probe" not in next_step
+    assert f"\n{name}\n" in next_step
+
+
+@pytest.mark.parametrize("name", ["new-vault", "prod_db.01"])
+def test_probe_next_step_quotes_safe_name_for_the_shell(name: str) -> None:
+    """A safe target name gets a ready-to-paste command after ``--``."""
+    next_step = _probe_next_step(name)
+    assert f"`meho targets probe -- {shlex.quote(name)}`" in next_step
     command = next_step.split("`")[1]
     assert shlex.split(command) == ["meho", "targets", "probe", "--", name]
 

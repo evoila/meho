@@ -135,7 +135,6 @@ to make the binding visible in ``pyproject.toml``.
 from __future__ import annotations
 
 import re
-import shlex
 from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -659,10 +658,28 @@ def stale_openbao_probe_hint(target: Any) -> str | None:
     except InvalidVersion:
         return None
     name = getattr(target, "name", None)
-    quoted = shlex.quote(name) if isinstance(name, str) and name else "<target-name>"
+    if not isinstance(name, str) or not name:
+        return (
+            "this may be an OpenBao server that was probed before 0.47; "
+            "run `meho targets probe -- <target-name>` to detect it again"
+        )
+    # Call-time import: meho_backplane.operations.__init__ imports connectors.
+    from meho_backplane.operations._cli_hint import format_meho_command
+
+    own_line, cmd = format_meho_command(
+        "targets probe",
+        value_label="target name",
+        value=name,
+        positional_sep=True,
+    )
+    if cmd is not None:
+        return (
+            "this may be an OpenBao server that was probed before 0.47; "
+            f"run {cmd} to detect it again"
+        )
     return (
         "this may be an OpenBao server that was probed before 0.47; "
-        f"run `meho targets probe -- {quoted}` to detect it again"
+        f"probe the target again to detect it.{own_line}"
     )
 
 

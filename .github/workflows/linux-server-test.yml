@@ -91,6 +91,7 @@ on:
       - 'backend/src/meho_backplane/policy/approvals_part.py'
       - 'backend/src/meho_backplane/policy/approve_rule.py'
       - 'docs/acceptance/policy-plan-e2e.md'
+      - 'scripts/acceptance/install-verify.sh'
       - 'scripts/acceptance/live_security_check.py'
       - 'docs/acceptance/live-security-check.md'
   workflow_dispatch:
@@ -136,7 +137,8 @@ jobs:
         run: |
           set -euo pipefail
           for pattern in test_mint_review_app_token.py test_openbao_unseal_conditions.py \
-              test_pre_pr.py test_hide_proxy_name.py test_scripts_tests_run_in_ci.py; do
+              test_pre_pr.py test_hide_proxy_name.py test_install_verify.py \
+              test_scripts_tests_run_in_ci.py; do
             python -m unittest discover -s scripts/tests -p "${pattern}" -v
           done
 

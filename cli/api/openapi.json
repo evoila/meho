@@ -37076,6 +37076,11 @@
           "status": {
             "$ref": "#/components/schemas/SensorStatus"
           },
+          "status_reason": {
+            "type": "string",
+            "nullable": true,
+            "title": "Status Reason"
+          },
           "state_since": {
             "type": "string",
             "format": "date-time",

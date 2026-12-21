@@ -74,7 +74,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1.targets import PROBE_SETTINGS_CHANGED, finish_probe, probe_facts
 from meho_backplane.auth.operator import Operator
-from meho_backplane.auth.store_errors import logs_without_store_text
 from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
 from meho_backplane.connectors._shared.fingerprint import (
     CaughtSecretReadError,
@@ -179,7 +178,6 @@ async def _probe(
     raise failed  # outside the handler, so it has no link to the store's error
 
 
-@logs_without_store_text  # the whole re-probe: no log line holds store text
 async def _do_probe(
     request: Request,
     *,

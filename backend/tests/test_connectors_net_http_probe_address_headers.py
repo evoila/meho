@@ -233,3 +233,105 @@ def test_redirect_without_a_next_request_shows_only_the_host_name() -> None:
     assert isinstance(outcome, dict)
     assert outcome["headers"]["location"] == "appliance.test.invalid"
     _assert_absent(values, {"answer": json.dumps(outcome)})
+
+
+@pytest.mark.asyncio
+async def test_link_header_shows_only_the_host_name_and_the_rel_of_each_address(
+    meho_logs: MehoLogs,
+) -> None:
+    first, first_values = _address("appliance.test.invalid:8443")
+    second, second_values = _address("other.test.invalid")
+    anchor, anchor_values = _address("third.test.invalid")
+    link = f'<{first}>; rel="next", <{second}>; rel="last"; anchor="{anchor}"'
+
+    result, places = await _probe(meho_logs, "200 OK", {"Link": link})
+
+    assert result["headers"]["link"] == (
+        '<appliance.test.invalid>; rel="next", <other.test.invalid>; rel="last"'
+    )
+    _assert_absent([*first_values, *second_values, *anchor_values], places)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("template", "expected"),
+    [
+        ("5; url={address}", "5; url=appliance.test.invalid"),
+        ("0;URL='{address}'", "0; url=appliance.test.invalid"),
+        ("3", "3"),
+        ("soon {address}", UNPARSEABLE_ADDRESS),
+    ],
+)
+async def test_refresh_header_shows_its_delay_and_only_the_host_name(
+    meho_logs: MehoLogs, template: str, expected: str
+) -> None:
+    address, values = _address("appliance.test.invalid")
+
+    result, places = await _probe(
+        meho_logs, "200 OK", {"Refresh": template.format(address=address)}
+    )
+
+    assert result["headers"]["refresh"] == expected
+    _assert_absent(values, places)
+
+
+@pytest.mark.asyncio
+async def test_link_header_with_no_address_shows_one_fixed_mark(meho_logs: MehoLogs) -> None:
+    words = _made_up()
+
+    result, places = await _probe(meho_logs, "200 OK", {"Link": words})
+
+    assert result["headers"]["link"] == UNPARSEABLE_ADDRESS
+    _assert_absent([words], places)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("header_tpl", "expected"),
+    [
+        (
+            '<https://a.test.invalid/p>; anchor="https://b.test.invalid/p?rel={secret}"',
+            "<a.test.invalid>",
+        ),
+        (
+            "<https://a.test.invalid/p>; "
+            'anchor="https://b.test.invalid/p;rel={secret}"; rel="next"',
+            '<a.test.invalid>; rel="next"',
+        ),
+        ('<https://a.test.invalid/p>; x-rel="{secret}"', "<a.test.invalid>"),
+        ('<https://a.test.invalid/p>; title="rel={secret}"', "<a.test.invalid>"),
+        (
+            '<https://a.test.invalid/p>; rel="https://u:{secret}@evil.test.invalid/x"',
+            "<a.test.invalid>",
+        ),
+        ("<https://a.test.invalid/p>, garbage; rel={secret}", "<a.test.invalid>"),
+        ('<https://a.test.invalid/p>; title="<x>; rel={secret}, bar"', "<a.test.invalid>"),
+        ('<https://a.test.invalid/p>; title="<//{secret}>"', "<a.test.invalid>"),
+        (
+            '<https://a.test.invalid/p>; title="a < b", '
+            '<https://c.test.invalid/p?t={secret}>; rel="next"',
+            '<a.test.invalid>, <c.test.invalid>; rel="next"',
+        ),
+        ("<https://a.test.invalid/p>rel={secret}", "<a.test.invalid>"),
+    ],
+    ids=[
+        "anchor-query-rel",
+        "anchor-semicolon-rel-before-real-rel",
+        "x-rel-param",
+        "title-rel",
+        "extension-rel-uri",
+        "trailing-comma-garbage-rel",
+        "quoted-angle-brackets-rel",
+        "quoted-angle-brackets-host",
+        "quoted-less-than-before-next-entry",
+        "missing-semicolon-rel",
+    ],
+)
+async def test_link_header_never_leaks_secrets_from_other_params_or_extension_rels(
+    meho_logs: MehoLogs, header_tpl: str, expected: str
+) -> None:
+    secret = _made_up()
+    result, places = await _probe(meho_logs, "200 OK", {"Link": header_tpl.format(secret=secret)})
+
+    assert result["headers"]["link"] == expected
+    _assert_absent([secret], places)

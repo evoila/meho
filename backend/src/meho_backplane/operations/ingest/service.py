@@ -1896,7 +1896,10 @@ class ReviewService:
         MEHO no longer decides by the HTTP verb: a person confirms the
         attributes of each group (:meth:`confirm_group_attributes`) and
         switches on a group or an operation by hand. Always raises
-        :class:`ReadsByVerbRetiredError`; nothing is switched on.
+        :class:`ReadsByVerbRetiredError`; nothing is switched on. The audit
+        row keeps the tool, the caller, the outcome and the reason, and no
+        text the caller typed: *connector_id* is not checked here, so it can
+        hold anything.
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
@@ -1905,11 +1908,7 @@ class ReviewService:
                 operator_sub=self._operator.sub,
                 operator_tenant_id=self._operator.tenant_id,
                 op_id=OP_ENABLE_READS,
-                payload={
-                    "connector_id": connector_id,
-                    "outcome": "refused",
-                    "reason": READS_BY_VERB_REFUSAL,
-                },
+                payload={"outcome": "refused", "reason": READS_BY_VERB_REFUSAL},
                 status_code=410,
             )
             await session.commit()
@@ -1924,6 +1923,7 @@ class ReviewService:
         answers: Mapping[str, DeclaredAttributes] | None,
         prefer: CopyName | None = None,
         one_copy_only: bool = False,
+        check: str | None = None,
     ) -> GroupConfirmation:
         """Store the nine attributes of every imported operation of one group.
 
@@ -1936,7 +1936,12 @@ class ReviewService:
         commit together; a refusal
         (:class:`~meho_backplane.operations.ingest.group_attributes.AttributesNotConfirmableError`)
         writes nothing. *prefer* and *one_copy_only* name the copy
-        (:meth:`_resolve_writable_scope`).
+        (:meth:`_resolve_writable_scope`). *check* is the check value of the
+        group the console page showed
+        (:func:`~meho_backplane.operations.ingest.bulk_confirm.group_check`),
+        with *answers* ``None``: under the lock of the group and its
+        operations the value is built again, and a group that changed since
+        is refused, so the person stores exactly what the page showed.
         """
         sessionmaker = self._sessionmaker()
         async with sessionmaker() as session:
@@ -1949,9 +1954,19 @@ class ReviewService:
                 raise ConfirmNeedsTenantAdminError()
             group = await load_group(session, scope, connector_id, group_key)
             now = datetime.now(UTC)
-            count = await confirm_group(
-                session, group, confirmed_by=self._operator.sub, now=now, answers=answers
-            )
+            if check is not None and answers is None:
+                confirmed = await confirm_groups_as_suggested(
+                    session,
+                    scope,
+                    checks={group_key: check},
+                    confirmed_by=self._operator.sub,
+                    now=now,
+                )
+                count = confirmed[group_key]
+            else:
+                count = await confirm_group(
+                    session, group, confirmed_by=self._operator.sub, now=now, answers=answers
+                )
             await write_audit_row(
                 session,
                 operator_sub=self._operator.sub,

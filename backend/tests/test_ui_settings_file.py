@@ -548,7 +548,6 @@ def test_one_audit_row_per_apply_with_the_revision_id(
 ) -> None:
     if cutover:
         request.getfixturevalue("cutover_on")
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true")
     get_settings.cache_clear()
     _seed_tenants()
     client, mock, csrf = _client()

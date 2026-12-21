@@ -262,6 +262,8 @@ _MARKED_TYPES = {
     # path allow-list check: fixed sentence naming allowed folders; no caller path value.
     "ConnectorPathNotAllowedError",
     "PathOutsideFoldersError",
+    # DNS zone-name check: fixed sentence naming zone boundary; no secret value.
+    "NameOutsideZoneError",
 }
 
 

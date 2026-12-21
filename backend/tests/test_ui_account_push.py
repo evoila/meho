@@ -198,6 +198,20 @@ def _client(
                 refresh_token="refresh-token-plaintext",
                 lifetime=timedelta(hours=1),
             )
+            if role is None:
+                from meho_backplane.ui.auth.revalidation import mark_session_validated
+
+                mark_session_validated(
+                    made.id,
+                    tenant_id=tenant_id,
+                    access_token=access_token,
+                    client_block={
+                        "channel": "console",
+                        "principal_kind": "user",
+                        "azp": None,
+                        "sid_hash": None,
+                    },
+                )
             return made.id
 
     session_id = asyncio.run(_do())

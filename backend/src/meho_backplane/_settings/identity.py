@@ -264,16 +264,6 @@ class IdentitySettings(BaseModel):
     keycloak_admin_client_secret:
         Client secret for :attr:`keycloak_admin_client_id`. Default
         ``""`` (unset). Never logged; never surfaced in API responses.
-    enable_rbac_test_route:
-        When ``True``, mounts the ``/api/v1/rbac-test/*`` stub routes
-        from :mod:`meho_backplane.api.v1.rbac_test` for end-to-end
-        verification of :func:`~meho_backplane.auth.rbac.require_role`.
-        Default ``False``: production deploys leave the routes
-        unmounted (404). CI integration jobs flip the env var
-        ``MEHO_ENABLE_RBAC_TEST_ROUTE=1`` for the RBAC pipeline only.
-        The flag is read at FastAPI app construction time; flipping it
-        after import has no effect — every test that needs the routes
-        builds its own :class:`~fastapi.FastAPI` with the flag set.
     backplane_url:
         Canonical externally-visible URL of this backplane, e.g.
         ``https://meho.example.test``. Used to construct the MCP server's
@@ -461,7 +451,6 @@ class IdentitySettings(BaseModel):
     keycloak_admin_url: str = ""
     keycloak_admin_client_id: str = ""
     keycloak_admin_client_secret: str = Field(default="", repr=False)
-    enable_rbac_test_route: bool = False
     backplane_url: str = ""
     #: A PEM file with the CA of the console certificate, which the
     #: first-start list trusts in addition to the system trust bundle when
@@ -612,9 +601,6 @@ def identity_env() -> dict[str, Any]:
         keycloak_admin_url=os.environ.get("KEYCLOAK_ADMIN_URL", "").strip(),
         keycloak_admin_client_id=os.environ.get("KEYCLOAK_ADMIN_CLIENT_ID", "").strip(),
         keycloak_admin_client_secret=os.environ.get("KEYCLOAK_ADMIN_CLIENT_SECRET", "").strip(),
-        enable_rbac_test_route=parse_bool_env(
-            os.environ.get("MEHO_ENABLE_RBAC_TEST_ROUTE"),
-        ),
         backplane_url=os.environ.get("BACKPLANE_URL", ""),
         console_ca_file=os.environ.get("CONSOLE_CA_FILE", "").strip(),
         mcp_resource_uri=os.environ.get("MCP_RESOURCE_URI", ""),

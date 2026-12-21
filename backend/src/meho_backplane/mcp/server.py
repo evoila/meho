@@ -88,7 +88,6 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
 
-from meho_backplane.auth.caller_record import caller_record_on
 from meho_backplane.auth.current_tenant import tenant_not_chosen_detail
 from meho_backplane.auth.operator import Operator
 from meho_backplane.mcp.audit import write_mcp_session_open_row
@@ -1680,8 +1679,6 @@ async def _audit_session_open(
     """
     if issued is None or not operator.tenant_chosen:
         return response
-    if not (get_settings().audit_client_identity or caller_record_on()):
-        return response
     client_info = (jrpc.params or {}).get("clientInfo")
     try:
         await write_mcp_session_open_row(
@@ -1729,8 +1726,8 @@ def _maybe_issue_initialize_session_id(
     (e.g. the ``request_completed`` log from
     :class:`~meho_backplane.middleware.RequestContextMiddleware`)
     carries the same correlation key the client will echo on the next
-    request. With ``AUDIT_CLIENT_IDENTITY`` on, the caller also writes
-    one ``mcp.session_open`` audit row for the issued id
+    request. The caller also writes one ``mcp.session_open`` audit row
+    for the issued id
     (:func:`_audit_session_open`, #6209); otherwise ``initialize`` writes
     no audit row. See :func:`_issue_mcp_session_id` for the issuance
     contract.

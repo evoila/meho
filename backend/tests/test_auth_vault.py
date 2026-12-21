@@ -36,13 +36,21 @@ from __future__ import annotations
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from typing import Any
+from uuid import UUID
 
 import hvac.exceptions
 import pytest
 import requests.exceptions
 
 from meho_backplane.auth import vault as vault_module
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.delegation import delegated_operator
+from meho_backplane.auth.operator import (
+    Operator,
+    PrincipalKind,
+    RoleGroup,
+    TenantMembership,
+    TenantRole,
+)
 from meho_backplane.auth.vault import (
     VaultClientError,
     VaultNotConfiguredError,
@@ -275,7 +283,9 @@ async def test_agent_token_that_says_tenant_admin_gets_no_vault_login(
 ) -> None:
     """Vault reads the role from the token, so MEHO does not send a capped agent token."""
     fake = _install_fake_client(monkeypatch)
-    operator = _make_operator(jwt="old-agent-jwt", agent_role_capped=True)
+    operator = _make_operator(jwt="old-agent-jwt", agent_role_capped=True).model_copy(
+        update={"principal_kind": PrincipalKind.AGENT}
+    )
 
     with pytest.raises(VaultRoleDeniedError, match="register it again"):
         async with vault_client_for_operator(operator):
@@ -283,6 +293,147 @@ async def test_agent_token_that_says_tenant_admin_gets_no_vault_login(
 
     assert fake.auth.jwt.login_calls == []
     assert fake.auth.token.revoke_calls == 0
+
+
+_OTHER_TEST_TENANT = "00000000-0000-0000-0000-00000000b0b0"
+#: A made-up token value; no answer, error or log line may hold it.
+_MADE_UP_TOKEN = "made-up-admin-token-7f3a9c"
+
+
+def _person(role: TenantRole, *, tenant_id: str = _DEFAULT_TEST_TENANT) -> Operator:
+    return Operator(
+        sub="person-1",
+        raw_jwt=_MADE_UP_TOKEN,
+        tenant_id=UUID(tenant_id),
+        tenant_role=role,
+        principal_kind=PrincipalKind.USER,
+    )
+
+
+async def test_hosted_run_an_admin_starts_gets_no_vault_login(
+    monkeypatch: pytest.MonkeyPatch,
+    capfd: pytest.CaptureFixture[str],
+) -> None:
+    """The run acts as an Operator, but the token says Admin: MEHO does not send it."""
+    fake = _install_fake_client(monkeypatch)
+    run_identity = delegated_operator(_person(TenantRole.TENANT_ADMIN))
+
+    with pytest.raises(VaultRoleDeniedError, match="hosted agent run") as refused:
+        async with vault_client_for_operator(run_identity):
+            pass  # pragma: no cover - the login is refused first
+
+    assert fake.auth.jwt.login_calls == []
+    assert fake.auth.token.revoke_calls == 0
+    # The refusal names what to do, and never holds the token.
+    assert "no Admin rights in any tenant" in str(refused.value)
+    assert _MADE_UP_TOKEN not in str(refused.value)
+    assert _MADE_UP_TOKEN not in repr(refused.value)
+    captured = capfd.readouterr()
+    assert _MADE_UP_TOKEN not in captured.out + captured.err
+
+
+async def test_credential_read_of_a_hosted_run_an_admin_starts_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A connector's credential read in such a run stops before any Vault call."""
+    from meho_backplane.connectors._shared.vault_creds import VaultCredentialBackend
+
+    fake = _install_fake_client(monkeypatch, secret_data={"password": "s3cret"})
+    run_identity = delegated_operator(_person(TenantRole.TENANT_ADMIN))
+
+    with pytest.raises(VaultRoleDeniedError):
+        await VaultCredentialBackend().load_secret_data(
+            "targets/one", run_identity, target_name="one"
+        )
+
+    assert fake.auth.jwt.login_calls == []
+    assert fake.secrets.kv.v2.last_token_seen is None
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+async def test_hosted_run_a_lower_role_starts_logs_in_as_before(
+    monkeypatch: pytest.MonkeyPatch, role: TenantRole
+) -> None:
+    """The token says the same role the run acts with, so the login goes ahead."""
+    fake = _install_fake_client(monkeypatch)
+
+    async with vault_client_for_operator(delegated_operator(_person(role))):
+        pass
+
+    assert fake.auth.jwt.login_calls == [{"role": "meho-mcp", "jwt": _MADE_UP_TOKEN, "path": "jwt"}]
+
+
+async def test_admin_outside_a_hosted_run_still_logs_in(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Only the run's identity is refused, not the Admin's own requests."""
+    fake = _install_fake_client(monkeypatch)
+
+    async with vault_client_for_operator(_person(TenantRole.TENANT_ADMIN)):
+        pass
+
+    assert len(fake.auth.jwt.login_calls) == 1
+
+
+async def test_hosted_run_in_a_lower_tenant_of_an_admin_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One login, Admin in tenant A and Operator in tenant B: the run in B is refused too.
+
+    Vault sees the whole token, not the tenant the run works in. A second
+    person who is only an Operator in tenant B still logs in.
+    """
+    fake = _install_fake_client(monkeypatch)
+    memberships = (
+        TenantMembership(
+            tenant_id=UUID(_DEFAULT_TEST_TENANT), name="tenant-a", group=RoleGroup.ADMINS
+        ),
+        TenantMembership(
+            tenant_id=UUID(_OTHER_TEST_TENANT), name="tenant-b", group=RoleGroup.OPERATORS
+        ),
+    )
+    admin_in_a = _person(TenantRole.OPERATOR, tenant_id=_OTHER_TEST_TENANT).model_copy(
+        update={"tenants": memberships}
+    )
+    operator_only = _person(TenantRole.OPERATOR, tenant_id=_OTHER_TEST_TENANT).model_copy(
+        update={
+            "sub": "person-2",
+            "tenants": (
+                TenantMembership(
+                    tenant_id=UUID(_OTHER_TEST_TENANT), name="tenant-b", group=RoleGroup.OPERATORS
+                ),
+            ),
+        }
+    )
+
+    with pytest.raises(VaultRoleDeniedError, match="hosted agent run") as refused:
+        async with vault_client_for_operator(delegated_operator(admin_in_a)):
+            pass  # pragma: no cover - the login is refused first
+    assert fake.auth.jwt.login_calls == []
+    assert _MADE_UP_TOKEN not in str(refused.value)
+
+    async with vault_client_for_operator(delegated_operator(operator_only)):
+        pass
+    assert len(fake.auth.jwt.login_calls) == 1
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+async def test_hosted_run_of_a_platform_admin_with_a_lower_role_is_refused(
+    monkeypatch: pytest.MonkeyPatch, role: TenantRole
+) -> None:
+    """The token names the platform admin group, so Vault would give admin rights."""
+    fake = _install_fake_client(monkeypatch)
+    person = _person(role).model_copy(update={"platform_admin": True})
+
+    with pytest.raises(VaultRoleDeniedError, match="platform admin"):
+        async with vault_client_for_operator(delegated_operator(person)):
+            pass  # pragma: no cover - the login is refused first
+
+    assert fake.auth.jwt.login_calls == []
+    # The platform admin's own requests outside a run still log in.
+    async with vault_client_for_operator(person):
+        pass
+    assert len(fake.auth.jwt.login_calls) == 1
 
 
 async def test_vault_client_for_operator_revokes_token_even_when_body_raises(

@@ -73,6 +73,7 @@ __all__ = [
     "SuggestedCounts",
     "WaitingGroup",
     "confirm_groups_as_suggested",
+    "group_check",
     "row_tenant_clause",
     "suggested_counts",
     "suggested_facts",
@@ -167,6 +168,18 @@ def _check_value(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> s
         ]
     )
     return hashlib.sha256(text.encode()).hexdigest()
+
+
+def group_check(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> str:
+    """The check value of one *group* from *rows*, the rows the table shows.
+
+    *rows* are the imported rows of the group under the clauses of the list
+    read (:func:`listed_imported_row_clauses`). The console review drawer
+    reads them in the same statement as the operations it shows, and puts
+    the value on the "Confirm as suggested" button of the group, so the
+    confirm stores only what the drawer showed.
+    """
+    return _check_value(group, rows)
 
 
 def _waits(group: OperationGroup, rows: Sequence[EndpointDescriptor]) -> bool:

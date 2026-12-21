@@ -50,6 +50,7 @@ from meho_backplane.kb.schemas import (
     META_CREATED_BY_SUB,
     validate_slug,
 )
+from meho_backplane.kb.secret_check import check_entry_for_secrets
 from meho_backplane.kb.service import (
     _checked_direct_metadata,
     _hit_slug,
@@ -171,6 +172,7 @@ async def check_new_entry(
     decide ``may_change`` of each listed entry (see
     :func:`find_similar_entries`).
     """
+    check_entry_for_secrets(slug=slug, body=body, metadata=metadata)
     validate_slug(slug)
     header = (
         await _checked_direct_metadata(

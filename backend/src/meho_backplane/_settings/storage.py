@@ -70,12 +70,6 @@ class StorageSettings(BaseModel):
         pool. Default 10 follows SQLAlchemy 2.x's published guidance
         for a single-replica web service; raise it when sustained
         request concurrency exceeds the default.
-    database_pool_timeout:
-        Seconds to wait for an available pool connection before
-        raising :class:`sqlalchemy.exc.TimeoutError`. Default 30s
-        gives a real PG outage time to recover before requests start
-        failing fast; tune downward for traffic shapes where
-        backpressure is preferred to long latency.
     retrieval_embedding_model:
         fastembed-supported model identifier the
         :class:`~meho_backplane.retrieval.embedding.EmbeddingService`
@@ -411,7 +405,6 @@ class StorageSettings(BaseModel):
     embedding_model_health_check: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     database_url: str = Field(min_length=1)
     database_pool_size: int = Field(default=10, gt=0)
-    database_pool_timeout: float = Field(default=30.0, gt=0)
     retrieval_embedding_model: str = Field(
         default=DEFAULT_EMBEDDING_MODEL,
         min_length=1,
@@ -605,9 +598,6 @@ def storage_env() -> dict[str, Any]:
         ),
         database_url=os.environ["DATABASE_URL"],
         database_pool_size=int(os.environ.get("DATABASE_POOL_SIZE", "10")),
-        database_pool_timeout=float(
-            os.environ.get("DATABASE_POOL_TIMEOUT", "30.0"),
-        ),
         retrieval_embedding_model=os.environ.get(
             "RETRIEVAL_EMBEDDING_MODEL",
             DEFAULT_EMBEDDING_MODEL,

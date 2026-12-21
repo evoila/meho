@@ -147,6 +147,7 @@ def _values_file(tmp_path: Path, values: dict[str, Any]) -> str:
 _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.approvalAllowSelfApproval": ("false", "approvalAllowSelfApproval"),
     "config.approvalSignInLevel": ("auto", "approvalSignInLevel"),
+    "config.databasePoolTimeout": (30.0, "databasePoolTimeout"),
     "config.freshSignInMaxAgeSeconds": ("900", "freshSignInMaxAgeSeconds"),
     "config.policy.classification": ("false", "policy"),
     "config.policy.engineShadow": ("false", "policy"),
@@ -164,6 +165,7 @@ _REMOVED_VARIABLES = (
     "APPROVAL_ALLOW_SELF_APPROVAL",
     "APPROVAL_SIGN_IN_LEVEL",
     "CUSTOM_POLICY",
+    "DATABASE_POOL_TIMEOUT",
     "FRESH_SIGN_IN_MAX_AGE_SECONDS",
     "MEHO_SANDBOX_DELETE_GRANTS_FROM_API",
     "MEHO_SANDBOX_MODE",
@@ -223,6 +225,7 @@ def test_the_values_file_and_its_schema_name_no_removed_key() -> None:
         assert "sandboxMode" not in text, name
         assert "approvalAllowSelfApproval" not in text, name
         assert "approvalSignInLevel" not in text, name
+        assert "databasePoolTimeout" not in text, name
         assert "freshSignInMaxAgeSeconds" not in text, name
         for variable in _REMOVED_VARIABLES:
             assert variable not in text, (name, variable)

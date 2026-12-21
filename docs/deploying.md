@@ -519,7 +519,7 @@ command and key rotation:
      chart renders no hook Job. Each new MEHO pod runs the migration
      first, in its init container `migrate` (a container that must finish
      before the main container starts). It waits for the database
-     (`MIGRATION_DB_WAIT_SECONDS`, default 300 seconds) and holds a
+     (up to 300 seconds, fixed) and holds a
      database lock, so a second pod waits and then changes nothing. Read
      its log with `kubectl logs <pod> -c migrate`.
 

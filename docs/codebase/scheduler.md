@@ -166,9 +166,8 @@ pod env var only when Vault yields nothing (#1478). The lookup chain:
      resolves to a different key and does not resolve here — the
      tenant-isolation invariant.
    - **Env var (fallback / break-glass).** When Vault yields nothing,
-     the secret is read from the env var derived from
-     `SCHEDULER_AGENT_SECRET_ENV_PATTERN` (default
-     `MEHO_AGENT_SECRET_{tenant_id}_{client_id}`), threaded with the same
+     the secret is read from the fixed env-var pattern
+     `MEHO_AGENT_SECRET_{tenant_id}_{client_id}`, threaded with the same
      tenant + reversible client segment and upper-cased whole. Operators
      wire it the same way `ANTHROPIC_API_KEY` is wired when Vault is
      unavailable.

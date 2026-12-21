@@ -325,3 +325,5 @@ server the admin uses an IP address.
 - Sibling guard: `backend/src/meho_backplane/operations/ingest/openapi.py`
   (`_assert_fetchable_remote_url`) — different sink, same rejection
   classes.
+- Named file sources: [`file-sources.md`](file-sources.md) — shared check
+  for file download addresses using the address guard.

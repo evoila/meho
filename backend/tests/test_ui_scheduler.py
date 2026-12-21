@@ -1240,7 +1240,7 @@ def test_create_submit_event_with_dashboard_pick_stores_filter() -> None:
         form = client.get("/ui/scheduler/create")
         assert "Only when it gets worse" in form.text
         assert ">web</option>" in form.text
-        assert "will not fire until an admin turns them on" in form.text
+        assert "will not fire until an admin turns them on" not in form.text
         response = client.post(
             "/ui/scheduler/create",
             data={

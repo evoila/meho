@@ -136,7 +136,7 @@ drops the cache.
 
 `/openapi.json`, `/docs` and `/redoc` are off unless `API_DOCS_ENABLED` is a
 true value (`main.api_docs_enabled`). The env var is read directly at import
-time, like `MEHO_ENABLE_RBAC_TEST_ROUTE`, because the app is built before the
+time because the app is built before the
 chassis settings may be pinned. `app.openapi()` keeps working either way:
 the CLI's committed `cli/api/openapi.json` snapshot and the tests that read
 the schema use it in-process. In the chart, set the env var with `extraEnv`.

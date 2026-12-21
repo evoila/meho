@@ -518,11 +518,19 @@ async def _sync_dashboard(
     *,
     write: bool,
     now: datetime,
-) -> tuple[uuid.UUID | None, ImportAction, list[str], list[str], list[str]]:
+) -> tuple[
+    uuid.UUID | None,
+    ImportAction,
+    list[str],
+    dict[str, Any],
+    dict[str, Any],
+    list[str],
+    list[str],
+]:
     """Create or update the Dashboard and set its members to the file's Sensors.
 
-    Returns the id, the action, the changed fields, and the Sensor names
-    that join and leave.
+    Returns the id, the action, the changed fields, their before/after values,
+    and the Sensor names that join and leave.
     """
     row = await _dashboard_by_name(session, tenant_id, settings.name, for_update=write)
     wanted = settings.model_dump(include=set(_DASHBOARD_FIELDS))
@@ -541,12 +549,14 @@ async def _sync_dashboard(
                 no_answer_state=settings.no_answer_state,
             )
             dashboard_id = created.id
-        return dashboard_id, "create", [], sorted(sensor_ids), []
+        return dashboard_id, "create", [], {}, {}, sorted(sensor_ids), []
     members = (await members_by_dashboard(session, dashboard_ids=[row.id])).get(row.id, [])
     current_names = {s.name: s.id for s in members}
     added = sorted(name for name in sensor_ids if name not in current_names)
     removed = sorted(name for name in current_names if name not in sensor_ids)
     changed = [field for field in _DASHBOARD_FIELDS if getattr(row, field) != wanted[field]]
+    before = {field: getattr(row, field) for field in changed}
+    after = {field: wanted[field] for field in changed}
     if write and (changed or added or removed):
         for field in changed:
             setattr(row, field, wanted[field])
@@ -563,7 +573,7 @@ async def _sync_dashboard(
             assert sid is not None  # a written import has an id for every Sensor
             session.add(CheckDashboardSensor(dashboard_id=row.id, sensor_id=sid))
     action: ImportAction = "update" if (changed or added or removed) else "unchanged"
-    return row.id, action, changed, added, removed
+    return row.id, action, changed, before, after, added, removed
 
 
 async def import_dashboard(
@@ -594,7 +604,15 @@ async def import_dashboard(
             )
             if write:
                 await session.flush()
-            dashboard_id, action, changed_fields, added, removed = await _sync_dashboard(
+            (
+                dashboard_id,
+                action,
+                changed_fields,
+                dashboard_before,
+                dashboard_after,
+                added,
+                removed,
+            ) = await _sync_dashboard(
                 session,
                 tenant_id,
                 created_by_sub,
@@ -622,6 +640,8 @@ async def import_dashboard(
         dashboard_name=request.file.dashboard.name,
         dashboard_action=action,
         dashboard_changed_fields=changed_fields,
+        dashboard_before=dashboard_before,
+        dashboard_after=dashboard_after,
         sensors=sensors,
         members_added=added,
         members_removed=removed,

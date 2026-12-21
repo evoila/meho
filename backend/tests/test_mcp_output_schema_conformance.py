@@ -784,7 +784,7 @@ def test_call_operation_refuses_undeliverable_receipt_before_dispatch(
     assert payload["extras"]["error_code"] == "receipt_too_large"
     assert payload["extras"]["receipt_bytes"] > RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
     assert payload["extras"]["delivery_max_bytes"] == RESULT_COMPLETE_RESPONSE_WIRE_MIN_BYTES
-    assert payload["audit_id"] is None
+    assert uuid.UUID(payload["audit_id"])
     assert payload["result"] is None
     assert "did not run" in payload["error"]
     dispatch_mock.assert_not_awaited()

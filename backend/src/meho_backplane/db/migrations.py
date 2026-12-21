@@ -41,7 +41,6 @@ References
 from __future__ import annotations
 
 import logging
-import os
 from dataclasses import dataclass
 from importlib import resources
 from pathlib import Path
@@ -72,49 +71,30 @@ _log = logging.getLogger(__name__)
 #: so an ops-time relocation only requires one knob change.
 _ALEMBIC_INI_NAME: str = "alembic.ini"
 
-#: Env-var ops can set to point the probe / migration runner at an
-#: arbitrary ``alembic.ini`` — escape hatch for deployments where the
-#: file lives outside both the working directory and the installed
-#: package (e.g. mounted from a ConfigMap in Kubernetes).
-_ALEMBIC_CONFIG_ENV_VAR: str = "ALEMBIC_CONFIG"
-
 
 def find_alembic_ini() -> Path:
-    """Resolve the on-disk path to ``alembic.ini``.
+    """Resolve the on-disk path to the shipped ``alembic.ini``.
 
-    Looks four places in order so the helper works in every deployment
-    shape — operator override, installed wheel, source-tree dev, and
-    arbitrary-cwd test runners:
+    Looks three places in order so the helper works in every deployment
+    shape — installed wheel, container cwd, and arbitrary-cwd test runners:
 
-    1. ``$ALEMBIC_CONFIG`` env var — explicit ops override; used as-is
-       (no existence check beyond the final :class:`FileNotFoundError`
-       message), which lets operators get an actionable error message
-       when they typo the path.
-    2. Package data — :func:`importlib.resources.files` against
+    1. Package data — :func:`importlib.resources.files` against
        :mod:`meho_backplane`. This is the path installed-wheel
        deployments hit; ``alembic.ini`` is shipped as package data
        via ``[tool.hatch.build.targets.wheel.force-include]`` in
        ``pyproject.toml``.
-    3. The current working directory. Matches the ``alembic ...`` CLI's
+    2. The current working directory. Matches the ``alembic ...`` CLI's
        own resolution rule and is the path the migration runner hits
        in containers (where ``WORKDIR`` is ``/app/backend``).
-    4. The source-tree layout — walks up from
+    3. The source-tree layout — walks up from
        :mod:`meho_backplane.db` to find the ``backend/`` directory
        containing ``alembic.ini``. This is what the readiness probe
        hits when running under ``pytest`` from arbitrary cwds against
        an editable install.
 
-    Raises :class:`FileNotFoundError` naming the env var and the
-    package lookup when no candidate resolves.
+    Raises :class:`FileNotFoundError` naming the package, cwd, and source-tree
+    candidates when no candidate resolves.
     """
-    env_override = os.environ.get(_ALEMBIC_CONFIG_ENV_VAR)
-    if env_override:
-        env_candidate = Path(env_override)
-        if env_candidate.is_file():
-            return env_candidate
-        raise FileNotFoundError(
-            f"alembic.ini not found at {env_candidate} (set via ${_ALEMBIC_CONFIG_ENV_VAR})",
-        )
     # ``importlib.resources.files`` returns a ``Traversable``; for the
     # editable / unpacked-wheel case it is a real :class:`Path`. We
     # only honour it when it actually points at an existing file so
@@ -134,8 +114,7 @@ def find_alembic_ini() -> Path:
     if source_tree_candidate.is_file():
         return source_tree_candidate
     raise FileNotFoundError(
-        f"alembic.ini not found via ${_ALEMBIC_CONFIG_ENV_VAR}, "
-        f"importlib.resources('meho_backplane') ({package_candidate}), "
+        f"alembic.ini not found via importlib.resources('meho_backplane') ({package_candidate}), "
         f"cwd ({cwd_candidate}), "
         f"or source tree ({source_tree_candidate})",
     )
@@ -163,11 +142,11 @@ def alembic_config(ini_path: Path | None = None) -> Config:
     The convention in every resolution path of :func:`find_alembic_ini`
     is that ``alembic/`` lives **adjacent to** ``alembic.ini`` (the
     wheel's ``force-include`` ships them as siblings, the source
-    tree has them as siblings under ``backend/``, the cwd-fallback
-    and env-override patterns are the same). Override
+    tree has them as siblings under ``backend/``, and the cwd-fallback
+    pattern is the same). Override
     ``script_location`` to that absolute path so Alembic finds the
     scripts regardless of cwd. Guard with ``is_dir()`` so an exotic
-    layout where someone points ``$ALEMBIC_CONFIG`` at an ini-only
+    layout where someone points *ini_path* at an ini-only
     file falls through to whatever the ini said (caller can still
     set ``script_location`` themselves; we don't lock it).
     """

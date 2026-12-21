@@ -40,6 +40,10 @@ it. REST calls made with a token become calls of these ops; the web console
 calls :func:`~meho_backplane.api.v1.targets.create_target` directly.
 """
 
+from meho_backplane.connectors.targets.card_view import (
+    targets_register_card_as_read,
+    targets_update_card_as_read,
+)
 from meho_backplane.connectors.targets.high_risk_ops import (
     register_targets_high_risk_operations,
 )
@@ -65,6 +69,7 @@ from meho_backplane.operations._preview import (
     register_card_warnings,
     register_preview_builder,
 )
+from meho_backplane.operations.platform_admin_card import register_card_view
 from meho_backplane.operations.typed_register import register_typed_op_registrar
 
 # Queue the targets.* typed-op upserts onto the lifespan-driven registrar
@@ -82,6 +87,10 @@ register_preview_builder(TARGETS_REGISTER_OP_ID, build_targets_register_preview)
 # The card shows the realm warnings of the target as it will be after the write.
 register_card_warnings(TARGETS_REGISTER_OP_ID, targets_register_card_warnings)
 register_card_warnings(TARGETS_UPDATE_OP_ID, targets_update_card_warnings)
+# The card renders name, aliases, and secret_ref quoted with visible control
+# characters and warns on any value outside the safe character set.
+register_card_view(TARGETS_REGISTER_OP_ID, targets_register_card_as_read)
+register_card_view(TARGETS_UPDATE_OP_ID, targets_update_card_as_read)
 # Every register call waits for a person (the address marker on host and fqdn).
 # This rule also makes a register that sets one of these two fields wait.
 declare_wait_when_set(TARGETS_REGISTER_OP_ID, ("secret_field_map", "flight_recorder_capture"))

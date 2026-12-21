@@ -77,7 +77,6 @@ config:
   vaultOidcMountPath: jwt-meho
   vaultTimeoutSeconds: "10.0"
   databasePoolSize: "10"
-  databasePoolTimeout: "30.0"
   retrievalEmbeddingModel: "BAAI/bge-small-en-v1.5"
   retrievalModelCacheDir: "/opt/meho/model-cache"
   forwardedAllowIps: "192.0.2.0/24"

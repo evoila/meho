@@ -25,6 +25,8 @@ readonly REBOOT_REQUIRED_FILE=/run/reboot-required
 # The appliance's console banner (deploy/appliance/firststart/banner.sh).
 # A form-2 machine does not have it.
 readonly APPLIANCE_BANNER=/opt/meho/appliance/firststart/banner.sh
+# Ubuntu's daily package-list download and automatic update (unattended-upgrades).
+readonly AUTOMATIC_UPDATE_TIMERS=(apt-daily.timer apt-daily-upgrade.timer)
 readonly RKE2_VERSION_RE='^v([0-9]+)\.([0-9]+)\.([0-9]+)\+rke2r[0-9]+$'
 readonly MEHO_VERSION_RE='^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'
 
@@ -493,12 +495,27 @@ upgrade_os_packages() {
     ok "installed the OS updates from the OS-package file (apt's log: /var/log/apt/term.log)"
 }
 
+# turn_off_automatic_updates: the appliance gets its OS updates only from
+# the OS-package file. Ubuntu's daily timers run unattended-upgrades against
+# the Ubuntu archive, and it writes its logs in /var/log with 0644, so
+# CIS 6.1.4.1 fails a day after the first start. harden.sh masks the timers
+# in a new appliance; this masks them in an older one. A mask stays through
+# package updates. --now stops the timers, not a run that already started.
+turn_off_automatic_updates() {
+    if systemctl mask --now "${AUTOMATIC_UPDATE_TIMERS[@]}" >/dev/null; then
+        ok "Ubuntu's daily automatic update is off: the OS updates come only from the OS-package file"
+    else
+        warn "could not turn off Ubuntu's daily automatic update. The update goes on. After it, run: systemctl mask --now ${AUTOMATIC_UPDATE_TIMERS[*]}"
+    fi
+}
+
 # install_os_packages <file>: only on the appliance (form-2 design, section
 # 7, step 3; form-1 design, section 7).
 install_os_packages() {
     unpack_os_packages "$1"
     read_os_packages_index "$OS_PACKAGES_WORK"
     upgrade_os_packages "$OS_PACKAGES_WORK"
+    turn_off_automatic_updates
     remove_os_packages_work
     trap - EXIT
     if [[ -f ${HOST_ROOT}${REBOOT_REQUIRED_FILE} ]]; then

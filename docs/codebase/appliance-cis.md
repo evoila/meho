@@ -185,6 +185,17 @@ unit and `firewall_state`. In order:
      `ENABLED="false"`. A missing file, or one without a `UMASK` line,
      stops the build, because `sa1` would then use 0022. A build VM
      without sysstat (no `/usr/lib/sysstat/sa1`) skips this.
+   - No daily automatic update from the Ubuntu archive: `systemctl mask
+     --now apt-daily.timer apt-daily-upgrade.timer`. The appliance gets its
+     OS updates only from the signed OS-package file (`meho-host update`).
+     `unattended-upgrades`, which `apt-daily-upgrade.timer` runs, also
+     wrote its logs in `/var/log/unattended-upgrades` with 0644, so CIS
+     6.1.4.1 failed after the first day (#8254; seen on the disk of a
+     release-test VM). The scan of step 6 cannot see this. A mask stays
+     through package updates. An update in place masks the timers of an
+     older appliance too (`install_os_packages` in
+     `deploy/linux-server/lib/update.sh`), and its `/var/log` fix below sets
+     the logs that unattended-upgrades left to 0640.
    - An update in place (`install.sh --os-packages`) ends with the fix of
      CIS 6.1.4.1 (#8254): every file in `/var/log` goes to 0640 or less,
      like the rule's own fix in the build. apt, RKE2 and the MEHO core run

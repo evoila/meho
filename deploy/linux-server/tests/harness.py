@@ -225,6 +225,7 @@ STUBS = {
             esac
             exit "$rc" ;;
           disable) exit "$(cat "$MEHO_FAKE/systemctl_disable_rc")" ;;
+          mask) exit "$(cat "$MEHO_FAKE/systemctl_mask_rc")" ;;
         esac
         """).lstrip("\n"),
     # useradd and groupadd add a line for the name, their last argument.
@@ -388,6 +389,7 @@ DEFAULT_ANSWERS = {
     "rke2_restart_starts_a_new_run": "yes",
     "systemctl_restart_rc": "0",
     "systemctl_disable_rc": "0",
+    "systemctl_mask_rc": "0",
     "nft_table_rc": "0",
     "nft_chain_rc": "0",
     "nft_chain_out": PREROUTING_CHAIN,

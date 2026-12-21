@@ -308,6 +308,7 @@ class OsPackagesTests(UpdateTestCase):
             "/var/log/apt/eipp.log.xz": 0o644,
             "/var/log/dpkg.log": 0o644,
             "/var/log/sysstat/sa20": 0o644,
+            "/var/log/unattended-upgrades/unattended-upgrades.log": 0o644,
             "/var/log/a name with spaces.log": 0o755,
         }
         kept = {
@@ -460,6 +461,28 @@ class OsPackagesTests(UpdateTestCase):
         self.assert_succeeds(result)
         self.assertEqual(0o644, self.machine.host_path("/var/log/dpkg.log").stat().st_mode & 0o777)
         self.assertNotIn("/var/log to 0640", result.stdout)
+
+    def test_the_update_turns_off_the_daily_automatic_update_after_apt(self) -> None:
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        calls = self.machine.calls().splitlines()
+        mask = calls.index("systemctl mask --now apt-daily.timer apt-daily-upgrade.timer")
+        last_apt = max(index for index, call in enumerate(calls) if call.startswith("apt-get "))
+        self.assertLess(last_apt, mask)
+        self.assertIn("[ok]   Ubuntu's daily automatic update is off", result.stdout)
+
+    def test_a_mask_systemctl_refuses_warns_and_the_update_goes_on(self) -> None:
+        self.machine.answer("systemctl_mask_rc", "1")
+
+        result = self.run_update()
+
+        self.assert_succeeds(result)
+        self.assertIn(
+            "[WARN] could not turn off Ubuntu's daily automatic update. The update goes on.",
+            result.stderr,
+        )
+        self.assertIn("systemctl mask --now apt-daily.timer apt-daily-upgrade.timer", result.stderr)
 
     def test_without_the_option_apt_does_not_run(self) -> None:
         result = self.machine.run("--confirm-backup")

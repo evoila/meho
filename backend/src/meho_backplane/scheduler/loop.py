@@ -529,7 +529,7 @@ async def _prepare_invocation(
     * **credentials unresolved** -- neither the Vault path
       (:attr:`Settings.scheduler_agent_vault_path_pattern`, read under
       ``VAULT_SCHEDULER_TOKEN``) nor the fallback env var derived from
-      :attr:`Settings.scheduler_agent_secret_env_pattern` yields a
+      the fixed ``MEHO_AGENT_SECRET_{tenant_id}_{client_id}`` fallback yields a
       secret. Registering the agent over the API persists the secret to
       Vault; the next tick retries.
 

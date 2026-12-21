@@ -1521,9 +1521,7 @@ async def test_service_check_source_sensor_id_and_any() -> None:
         payload=_check_source_payload(def_id, kind="sensor", id=sensor_id),
     )
     assert by_id.event_filter == {"source": {"kind": "sensor", "id": str(sensor_id)}}
-    # The switch is off by default, so the answer says the trigger will not fire yet.
-    assert by_id.notice is not None
-    assert "will not fire" in by_id.notice
+    assert by_id.notice is None
     anyone = await service.create(
         tenant_id=_TENANT_A,
         created_by_sub="op-admin",
@@ -1705,7 +1703,7 @@ async def test_describe_check_source_filter_custom_shapes_give_none(
         assert await describe_check_source_filter(session, _TENANT_A, event_filter) is None
 
 
-def test_mcp_create_tool_unchanged_while_check_events_off(
+def test_mcp_create_tool_always_exposes_check_source(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import jsonschema
@@ -1724,20 +1722,10 @@ def test_mcp_create_tool_unchanged_while_check_events_off(
         "check_source": {"kind": "sensor"},
     }
 
+    # check_source is always exposed even if CHECKS_AGENT_EVENTS=false is set (#7392).
     monkeypatch.setenv("CHECKS_AGENT_EVENTS", "false")
     get_settings.cache_clear()
-    off = tool_for_settings(registered, operator)
-    assert off.description == registered.description
-    assert off.inputSchema == registered.inputSchema
-    assert "check_source" not in off.description
-    assert "check_source" not in off.inputSchema["properties"]
-    with pytest.raises(jsonschema.ValidationError):
-        jsonschema.validate(args, off.inputSchema, cls=jsonschema.Draft202012Validator)
-
-    monkeypatch.setenv("CHECKS_AGENT_EVENTS", "true")
-    get_settings.cache_clear()
-    on = tool_for_settings(registered, operator)
-    assert "check_source" in on.description
-    assert on.description.startswith(registered.description.split("dispatched by")[0])
-    assert "check_source" in on.inputSchema["properties"]
-    jsonschema.validate(args, on.inputSchema, cls=jsonschema.Draft202012Validator)
+    tool = tool_for_settings(registered, operator)
+    assert "check_source" in tool.description
+    assert "check_source" in tool.inputSchema["properties"]
+    jsonschema.validate(args, tool.inputSchema, cls=jsonschema.Draft202012Validator)

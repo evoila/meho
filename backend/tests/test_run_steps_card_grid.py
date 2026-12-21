@@ -1449,8 +1449,11 @@ async def test_a_per_call_host_with_a_user_part_is_refused_and_stored_nowhere(
     async with get_sessionmaker()() as s:
         rows = (await s.execute(select(AuditLog))).scalars().all()
     assert all(value not in str(row.payload) for row in rows)
-    (tool_row,) = [row for row in rows if row.path == "/mcp/tools/call/call_operation"]
-    assert tool_row.payload["target_host"] == "refused"
+    assert answer["audit_id"] is not None
+    (refusal_row,) = [row for row in rows if str(row.id) == str(answer["audit_id"])]
+    assert refusal_row.event_class == "policy_decision"
+    assert refusal_row.payload["target_host"] == "refused"
+    assert refusal_row.payload["error"]["error_code"] == "target_host_invalid"
     assert hosts == []
 
 

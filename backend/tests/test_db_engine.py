@@ -497,48 +497,36 @@ def test_find_alembic_ini_resolves_packaged_path() -> None:
     assert path.name == "alembic.ini"
 
 
-def test_find_alembic_ini_honours_env_override(
-    tmp_path: Path,
+def test_find_alembic_ini_ignores_alembic_config_env_var(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``$ALEMBIC_CONFIG`` wins over package / cwd / source-tree probes.
-
-    Ops can override the file location for non-standard deployments
-    (mounted ConfigMaps, k8s init-containers, etc.) by setting the env
-    var; the override must take precedence over every other resolution
-    rule and the resolver must return that path verbatim.
-    """
-    custom_ini = tmp_path / "custom-alembic.ini"
-    custom_ini.write_text("[alembic]\nscript_location = /nowhere\n")
-    monkeypatch.setenv("ALEMBIC_CONFIG", str(custom_ini))
+    """``ALEMBIC_CONFIG`` is no longer read; the shipped ``alembic.ini`` is always returned."""
+    monkeypatch.setenv("ALEMBIC_CONFIG", "/nowhere/alembic.ini")
 
     resolved = find_alembic_ini()
-    assert resolved == custom_ini
+    assert resolved.is_file()
+    assert resolved.name == "alembic.ini"
+    assert resolved != Path("/nowhere/alembic.ini")
 
 
-def test_find_alembic_ini_env_override_missing_raises(
-    tmp_path: Path,
+@pytest.mark.asyncio
+async def test_database_pool_timeout_env_var_is_ignored(
+    isolated_engine_cache: None,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """``$ALEMBIC_CONFIG`` pointing at a non-existent path raises clearly.
+    """``DATABASE_POOL_TIMEOUT`` is no longer read; the engine always uses 30.0 s."""
+    monkeypatch.setenv("DATABASE_URL", "postgresql+asyncpg://meho:x@127.0.0.1:5432/meho")
+    monkeypatch.setenv("DATABASE_POOL_TIMEOUT", "1")
 
-    Falling back to the cwd / source-tree probes when the operator
-    explicitly set ``ALEMBIC_CONFIG`` would mask a typo and load the
-    *wrong* migration tree. Surface the error instead so the operator
-    sees the typo immediately.
-    """
-    missing = tmp_path / "does-not-exist.ini"
-    monkeypatch.setenv("ALEMBIC_CONFIG", str(missing))
-
-    with pytest.raises(FileNotFoundError) as exc_info:
-        find_alembic_ini()
-    assert "ALEMBIC_CONFIG" in str(exc_info.value)
-    assert str(missing) in str(exc_info.value)
+    engine = get_engine()
+    try:
+        assert getattr(engine.pool, "_timeout", None) == 30.0
+    finally:
+        await dispose_engine()
 
 
 def test_alembic_config_overrides_script_location_to_absolute_path(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``alembic_config`` overrides ``script_location`` to an absolute path.
 
@@ -560,9 +548,8 @@ def test_alembic_config_overrides_script_location_to_absolute_path(
     custom_ini.write_text("[alembic]\nscript_location = alembic\n")
     scripts_dir = tmp_path / "alembic"
     scripts_dir.mkdir()
-    monkeypatch.setenv("ALEMBIC_CONFIG", str(custom_ini))
 
-    cfg = alembic_config()
+    cfg = alembic_config(ini_path=custom_ini)
 
     resolved_script_location = cfg.get_main_option("script_location")
     assert resolved_script_location is not None
@@ -572,24 +559,21 @@ def test_alembic_config_overrides_script_location_to_absolute_path(
 
 def test_alembic_config_preserves_ini_script_location_when_adjacent_dir_missing(
     tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """``alembic_config`` falls through to the ini value when no adjacent dir.
 
-    Defensive: if an operator points ``$ALEMBIC_CONFIG`` at an ini file
-    that *doesn't* sit next to an ``alembic/`` directory (exotic
-    layouts — mounted ConfigMap, partial overlay), don't lock the
-    script_location to a path that doesn't exist. Fall through to
-    whatever the ini said; the caller can still override
-    programmatically. This guard keeps the fix surgical — we add an
-    override only when the conventional adjacent layout is satisfied.
+    Defensive: if *ini_path* points at an ini file that *doesn't* sit
+    next to an ``alembic/`` directory, don't lock the script_location
+    to a path that doesn't exist. Fall through to whatever the ini
+    said; the caller can still override programmatically. This guard
+    keeps the fix surgical — we add an override only when the
+    conventional adjacent layout is satisfied.
     """
     custom_ini = tmp_path / "alembic.ini"
     custom_ini.write_text("[alembic]\nscript_location = /opt/scripts\n")
     # Deliberately do NOT create tmp_path / "alembic"/.
-    monkeypatch.setenv("ALEMBIC_CONFIG", str(custom_ini))
 
-    cfg = alembic_config()
+    cfg = alembic_config(ini_path=custom_ini)
 
     assert cfg.get_main_option("script_location") == "/opt/scripts"
 

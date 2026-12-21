@@ -724,17 +724,16 @@ async def _count_auth_outcome(
     if not parked or row is None:
         return None
     _log().warning("sensor_paused", sensor_id=str(snap.id), reason=AUTH_PARK_REASON)
-    if settings.checks_agent_events:
-        await publish_sensor_parked(
-            session,
-            tenant_id=snap.tenant_id,
-            sensor_id=row.id,
-            sensor_name=row.name,
-            target=row.target,
-            connector_id=row.connector_id,
-            op_id=row.op_id,
-            parked_at=evaluated_at,
-        )
+    await publish_sensor_parked(
+        session,
+        tenant_id=snap.tenant_id,
+        sensor_id=row.id,
+        sensor_name=row.name,
+        target=row.target,
+        connector_id=row.connector_id,
+        op_id=row.op_id,
+        parked_at=evaluated_at,
+    )
     return ParkNotice(
         tenant_id=snap.tenant_id,
         sensor_id=row.id,
@@ -784,11 +783,9 @@ async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> 
     record_history = settings.checks_evidence_retention_days > 0
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        previous_state: str | None = None
-        if settings.checks_agent_events:
-            # #6180: remember the committed state before the persist moves it.
-            before = await session.get(Sensor, snap.id)
-            previous_state = before.last_state if before is not None else None
+        # #6180: remember the committed state before the persist moves it.
+        before = await session.get(Sensor, snap.id)
+        previous_state: str | None = before.last_state if before is not None else None
         recorded = await record_sensor_result(
             session,
             sensor_id=snap.id,
@@ -809,7 +806,7 @@ async def _persist_outcome(snap: _SensorSnapshot, outcome: AssertionOutcome) -> 
                 snap.id,
                 not_later_than=evaluated_at + timedelta(seconds=row.retry_backoff_seconds),
             )
-        if settings.checks_agent_events and recorded.changed and row is not None:
+        if recorded.changed and row is not None:
             # #6180: the event shares this transaction with ``last_state``, so
             # both commit, or neither does.
             await publish_sensor_changed(

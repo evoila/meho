@@ -264,7 +264,7 @@ times in a row (`docs/codebase/sensor.md`, "Pause after refused logins"),
   so the shutdown and the test drain cover it. Each attempt is recorded with
   `record_mail_result` (the `last_mail_*` columns and the audit row; the
   audit row's `sensor` field carries `status: paused` and the reason).
-- It does not depend on `CHECKS_AGENT_EVENTS`. It never raises.
+- It never raises.
 
 ## The notify rule
 

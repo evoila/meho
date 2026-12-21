@@ -235,9 +235,10 @@ recognise in `pg_locks` during operator triage.
 
 ## Check events (#6180)
 
-With `CHECKS_AGENT_EVENTS` on (default off), the checks path writes two kinds
-of event. With the switch off, no `check.*` row is ever written. The code is in
-`checks/events.py`. The matcher compares the trigger filter with the payload
+The checks path always writes `check.*` events (`check.sensor.changed`,
+`check.dashboard.changed`, `check.sensor.parked`) to the event outbox. The code
+is in `checks/events.py`. The matcher compares the trigger filter with the
+payload
 only, so every payload names its own event in `event` and its producer in
 `source.kind`. No raw evidence is in a payload.
 
@@ -736,11 +737,9 @@ comfortable; revisit if a connector emits bursts.
 ## Settings
 
 The drain loop always runs on a fixed 10 s poll fallback (with `NOTIFY`
-for sub-second wake-ups). Remaining event settings (env vars, defaults
+for sub-second wake-ups). Remaining event setting (env var, default
 shown in parens):
 
-- `CHECKS_AGENT_EVENTS` (`false`) — publish `check.sensor.changed` and
-  `check.dashboard.changed` events (see "Check events").
 - `EVENTS_INGEST_RATE_PER_MINUTE` (`60`, `0` disables) — the default
   per-source fixed-window cap for the inbound ingest endpoint (#2881). A
   source overrides it via `event_source.extras["rate_per_minute"]`

@@ -1227,6 +1227,18 @@
             }
           },
           {
+            "name": "unsafe_names",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set.",
+              "default": false,
+              "title": "Unsafe Names"
+            },
+            "description": "When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set."
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -4847,11 +4859,11 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.",
+              "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.",
               "default": false,
               "title": "Include Raw"
             },
-            "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`."
+            "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`."
           },
           {
             "name": "group",
@@ -5019,11 +5031,11 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.",
+              "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.",
               "default": false,
               "title": "Include Raw"
             },
-            "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`."
+            "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`."
           },
           {
             "name": "authorization",
@@ -37087,6 +37099,11 @@
           "status": {
             "$ref": "#/components/schemas/SensorStatus"
           },
+          "status_reason": {
+            "type": "string",
+            "nullable": true,
+            "title": "Status Reason"
+          },
           "state_since": {
             "type": "string",
             "format": "date-time",
@@ -39813,6 +39830,11 @@
             "format": "date-time",
             "nullable": true,
             "title": "Server Time"
+          },
+          "unsafe_target_names_count": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Unsafe Target Names Count"
           }
         },
         "type": "object",
@@ -40172,7 +40194,7 @@
           "phase_started_at"
         ],
         "title": "IngestJobStatusResponse",
-        "description": "Response body for ``GET /api/v1/connectors/ingest/jobs/{job_id}``.\n\nMirrors the in-memory\n:class:`~meho_backplane.operations.ingest.jobs.IngestJob` row,\nprojecting it into a Pydantic-typed shape the route returns.\nThree field clusters:\n\n* **Identity** -- ``job_id`` + the originator's request descriptors\n  (``catalog_entry`` / ``product`` / ``version`` / ``impl_id`` /\n  ``spec_uris``). Echo so the polling caller doesn't need to\n  correlate against their own state.\n* **Lifecycle** -- ``status`` + ``started_at`` + optional\n  ``ended_at``. Status moves ``running`` \u2192 one of ``succeeded`` /\n  ``degraded`` / ``failed`` exactly once. ``phase`` is the step the\n  job is on (``parse`` \u2192 ``register`` \u2192 ``grouping``) and\n  ``phase_started_at`` is when that step started (#5786), so a slow\n  import can be told from a stuck one. A finished job keeps the step\n  it ended in.\n* **Result vs error** -- keyed on status. ``succeeded`` populates\n  ``ingestion`` (with optional ``grouping``) and leaves ``error``\n  ``None``; ``failed`` populates ``error`` / ``error_class`` and\n  leaves ``ingestion`` ``None`` (the pipeline raised, no result).\n  ``degraded`` populates **both** \u2014 the pipeline returned a result\n  (so ``ingestion`` carries the counts that landed) but a\n  postcondition found it non-dispatchable (so ``error`` /\n  ``error_class`` carry the reason). ``running`` leaves them ``None``\n  so polling clients branch on ``status`` rather than presence.\n\n``error`` is the capped message; ``error_class`` is the structured\ndiscriminator -- the Python exception class name for ``failed``\n(``VersionMismatchError`` vs ``LlmClientUnavailable``), or the fixed\n``ingested_not_dispatchable`` token for ``degraded`` -- so agents\nbranch without parsing prose. The structured 422 envelopes the\nsynchronous ingest path used to return (the error-shape convention's\nclassifier + ``detail`` body) are NOT available off the request\nthread; the polling response is the new error surface for the async\npath."
+        "description": "Response body for ``GET /api/v1/connectors/ingest/jobs/{job_id}``.\n\nMirrors the in-memory\n:class:`~meho_backplane.operations.ingest.jobs.IngestJob` row,\nprojecting it into a Pydantic-typed shape the route returns.\nThree field clusters:\n\n* **Identity** -- ``job_id`` + the originator's request descriptors\n  (``catalog_entry`` / ``product`` / ``version`` / ``impl_id`` /\n  ``spec_uris``). Echo so the polling caller doesn't need to\n  correlate against their own state.\n* **Lifecycle** -- ``status`` + ``started_at`` + optional\n  ``ended_at``. Status moves ``running`` \u2192 one of ``succeeded`` /\n  ``degraded`` / ``failed`` exactly once. ``phase`` is the step the\n  job is on (``parse`` \u2192 ``register`` \u2192 ``grouping``) and\n  ``phase_started_at`` is when that step started (#5786), so a slow\n  import can be told from a stuck one. A finished job keeps the step\n  it ended in.\n* **Result vs error** -- keyed on status. ``succeeded`` populates\n  ``ingestion`` (with optional ``grouping``) and leaves ``error``\n  ``None``; ``failed`` populates ``error`` / ``error_class`` and may\n  also carry ``ingestion`` (with ``grouping`` set to ``None``) when\n  the register step already committed before grouping raised (#8330),\n  or leaves ``ingestion`` ``None`` when the failure happened before\n  register committed.\n  ``degraded`` populates **both** \u2014 the pipeline returned a result\n  (so ``ingestion`` carries the counts that landed) but a\n  postcondition found it non-dispatchable (so ``error`` /\n  ``error_class`` carry the reason). ``running`` leaves them ``None``\n  so polling clients branch on ``status`` rather than presence.\n\n``error`` is the capped message; ``error_class`` is the structured\ndiscriminator -- the Python exception class name for ``failed``\n(``VersionMismatchError`` vs ``LlmClientUnavailable``), or the fixed\n``ingested_not_dispatchable`` token for ``degraded`` -- so agents\nbranch without parsing prose. The structured 422 envelopes the\nsynchronous ingest path used to return (the error-shape convention's\nclassifier + ``detail`` body) are NOT available off the request\nthread; the polling response is the new error surface for the async\npath."
       },
       "IngestKbRequest": {
         "properties": {
@@ -46200,7 +46222,7 @@
           "check_source": {
             "$ref": "#/components/schemas/CheckSource",
             "nullable": true,
-            "description": "Only for kind=event, and not together with event_filter. Starts the agent on a Sensor or a Dashboard change: {kind: sensor|dashboard, id or name (none = any), only_worsening}. MEHO turns it into the event filter and stores the id. Such a trigger fires only when CHECKS_AGENT_EVENTS is on."
+            "description": "Only for kind=event, and not together with event_filter. Starts the agent on a Sensor or a Dashboard change: {kind: sensor|dashboard, id or name (none = any), only_worsening}. MEHO turns it into the event filter and stores the id."
           },
           "timezone": {
             "type": "string",
@@ -46395,7 +46417,7 @@
             "type": "string",
             "nullable": true,
             "title": "Notice",
-            "description": "Set only on the create answer, when the trigger will not fire yet (a check_source trigger while CHECKS_AGENT_EVENTS is off)."
+            "description": "Optional informational notice set on the create answer when present."
           }
         },
         "type": "object",

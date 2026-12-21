@@ -32,20 +32,11 @@ from meho_backplane.scheduler.cron import is_valid_cron_expr, resolve_timezone
 from meho_backplane.work_ref import WORK_REF_FIELD_DESCRIPTION, WorkRef
 
 __all__ = [
-    "CHECK_EVENTS_OFF_NOTICE",
     "CheckSource",
     "ScheduledTriggerCreate",
     "ScheduledTriggerListResponse",
     "ScheduledTriggerRead",
 ]
-
-
-#: One plain sentence for a trigger that picks a Sensor or a Dashboard while the
-#: switch is off. The console form, the create answer and the CLI show it (#6182).
-CHECK_EVENTS_OFF_NOTICE = (
-    "Sensor and Dashboard events are off on this MEHO, so this trigger will not "
-    "fire until an admin turns them on."
-)
 
 #: Max length of an operator-supplied cron expression. A 5-field cron
 #: expression with reasonable bounded ranges stays well under 128 chars;
@@ -241,8 +232,7 @@ class ScheduledTriggerCreate(BaseModel):
                 "Only for kind=event, and not together with event_filter. Starts the "
                 "agent on a Sensor or a Dashboard change: {kind: sensor|dashboard, "
                 "id or name (none = any), only_worsening}. MEHO turns it into the "
-                "event filter and stores the id. Such a trigger fires only when "
-                "CHECKS_AGENT_EVENTS is on."
+                "event filter and stores the id."
             ),
         ),
     ] = None
@@ -393,10 +383,7 @@ class ScheduledTriggerRead(BaseModel):
     notice: Annotated[
         str | None,
         Field(
-            description=(
-                "Set only on the create answer, when the trigger will not fire yet "
-                "(a check_source trigger while CHECKS_AGENT_EVENTS is off)."
-            ),
+            description="Optional informational notice set on the create answer when present.",
         ),
     ] = None
 

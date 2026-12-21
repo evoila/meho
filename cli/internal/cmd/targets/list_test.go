@@ -52,9 +52,12 @@ func TestBuildListParamsSetsProduct(t *testing.T) {
 // TestBuildListParamsSetsAllFilters — every option lands on the
 // typed params struct.
 func TestBuildListParamsSetsAllFilters(t *testing.T) {
-	p := buildListParams(listOptions{Product: "k8s", Limit: 25, Cursor: "rke2-meho"})
+	p := buildListParams(listOptions{Product: "k8s", UnsafeNames: true, Limit: 25, Cursor: "rke2-meho"})
 	if p.Product == nil || *p.Product != "k8s" {
 		t.Errorf("Product: got %+v", p.Product)
+	}
+	if p.UnsafeNames == nil || !*p.UnsafeNames {
+		t.Errorf("UnsafeNames: got %+v; want true", p.UnsafeNames)
 	}
 	if p.Limit == nil || *p.Limit != 25 {
 		t.Errorf("Limit: got %+v", p.Limit)

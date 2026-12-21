@@ -3605,7 +3605,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.21</strong>.</p>
+<p>The kit version this page describes: <strong>1.22</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3907,6 +3907,26 @@ part that starts with an underscore is private by its name too.</p>
 <td>Requests</td>
 <td><code>follow_no_redirect</code></td>
 <td>Give back a redirect answer to the requests sent inside, unfollowed. See "Logins and redirects" below. Needs kit 1.20 or higher.</td>
+</tr>
+<tr>
+<td>Input</td>
+<td><code>safe_yaml_load</code></td>
+<td>Read YAML text from a caller or a vendor, like <code>yaml.safe_load</code>. It refuses text over 1 MiB, any anchor or alias (<code>&amp;name</code>, <code>*name</code>), nesting deeper than 64 levels and more than 100 000 values. Needs kit 1.22 or higher.</td>
+</tr>
+<tr>
+<td>Input</td>
+<td><code>YamlTextError</code></td>
+<td>The refusal of <code>safe_yaml_load</code>. Its message names at most a line, never a value. Needs kit 1.22 or higher.</td>
+</tr>
+<tr>
+<td>Input</td>
+<td><code>read_zip_member_bounded</code></td>
+<td>Read one file of a ZIP archive held in memory. It refuses an archive over 50 MiB or with more than 1000 entries, a file that unpacks to more than 10 MiB or to more than 100 times its packed size, and any file that is not a plain file packed with stored or deflate. Needs kit 1.22 or higher.</td>
+</tr>
+<tr>
+<td>Input</td>
+<td><code>ZipReadError</code></td>
+<td>The refusal of <code>read_zip_member_bounded</code>. Its message never quotes a file name or the data. Needs kit 1.22 or higher.</td>
 </tr>
 <tr>
 <td>Audit</td>

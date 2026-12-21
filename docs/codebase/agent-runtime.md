@@ -817,6 +817,16 @@ started it. The run row, the budget check and `poll` / `cancel` still use the
 person's own `Operator`. A child run (`invoke_agent`) inherits the narrowed
 identity of its parent.
 
+The narrowed copy keeps the person's token, and Vault reads the role from
+the token, not from MEHO. So when the token gives Admin rights anywhere
+(`tenant_admin` in the current tenant or in any other tenant of the token,
+or a platform admin), `delegated_operator` sets `agent_role_capped`, and
+`auth/vault.py::vault_client_for_operator` refuses the Vault login before
+any network call. A direct run that such a person starts therefore
+cannot read secrets from Vault (each connector's credential read fails with
+`VaultRoleDeniedError`). A run that a person with no Admin rights in any
+tenant starts logs in to Vault as before.
+
 The narrowed copy also has no `role_from_platform_admin`, and the run starts
 without the role note of the person's request
 (`auth/current_tenant.py::without_tenant_role_source`, used where

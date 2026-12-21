@@ -2116,6 +2116,8 @@ async def _run_branch_with_error_handling(
                 target,
                 duration_ms,
                 expected_secret_ref=expected_secret_ref,
+                check_runner=bool(operator.check_runner_dispatch),
+                tenant_id=operator.tenant_id,
                 hide_secret_ref=_hide_secret_ref(operator),
             )
         return await _audit_error_and_return(

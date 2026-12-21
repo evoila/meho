@@ -198,6 +198,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_connector_cache_keys_tenant_scoped.py",
     # The db/models package: names, sibling imports and the one metadata.
     "tests/cross/test_db_models_package.py",
+    # Test-only env vars and routes stay out of the shipped backend package.
+    "tests/cross/test_test_only_hooks_leave_product.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

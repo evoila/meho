@@ -32,7 +32,8 @@ from typing import TYPE_CHECKING, Any, Final
 from urllib.parse import quote
 
 import httpx
-import yaml
+
+from meho_backplane.connectors._shared.yaml_text import YamlTextError, safe_yaml_load
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -80,9 +81,10 @@ def workflow_events(text: str) -> set[str]:
         The text is not YAML, or not a map.
     """
     try:
-        doc = yaml.safe_load(text)
-    except yaml.YAMLError as exc:
-        raise ValueError(f"not valid YAML: {exc}") from exc
+        doc = safe_yaml_load(text)
+    except YamlTextError as exc:
+        # The message names at most a line, never a value.
+        raise ValueError(f"the file {exc}") from None
     if not isinstance(doc, Mapping):
         raise ValueError("the file is not a YAML map")
     trigger = doc.get("on", doc.get(True))

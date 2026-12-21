@@ -26,7 +26,6 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
@@ -96,14 +95,6 @@ def _ctx(operator: Operator) -> RunContext[Operator]:
     return RunContext(deps=operator, model=FunctionModel(_unused_model), usage=RunUsage())
 
 
-@pytest.fixture
-def switch_on(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", "true")
-    get_settings.cache_clear()
-    yield
-    get_settings.cache_clear()
-
-
 def _specs() -> dict[str, Any]:
     return {spec.name: spec for spec in build_operation_meta_tools()}
 
@@ -161,41 +152,11 @@ def test_descriptions_follow_the_mcp_text() -> None:
     assert "There is no `async` mode." in call_text
 
 
-def test_switch_off_keeps_the_hand_written_tools() -> None:
-    assert get_settings().agent_operation_tools_from_mcp is False
-    tools = {t.name: t for t in toolset_mod.resolve_agent_tools({}, _operator())}
-    search = tools["search_operations"].tool_def.parameters_json_schema
-    call = tools["call_operation"].tool_def.parameters_json_schema
-    assert "op_id" not in search["properties"]
-    assert "preview_hash" not in call["properties"]
-
-
-@pytest.mark.parametrize("from_mcp", [False, True])
-@pytest.mark.parametrize("typed_first", [False, True])
-def test_include_raw_follows_the_typed_first_switch(
-    monkeypatch: pytest.MonkeyPatch, from_mcp: bool, typed_first: bool
+def test_hosted_tools_always_come_from_mcp_even_when_removed_env_is_false(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", "true" if from_mcp else "false")
-    monkeypatch.setenv("SEARCH_TYPED_FIRST", "true" if typed_first else "false")
-    # Off, so that only the two switches of this test can change the catalog.
-    monkeypatch.setenv("K8S_APPLY_PREVIEW_DRY_RUN", "false")
-    monkeypatch.setenv("KB_WIKI_INTERLEAVE", "false")
-    monkeypatch.setenv("KB_SEARCH_WORD_HINT", "false")
+    monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", "false")
     get_settings.cache_clear()
-    tools = {t.name: t for t in toolset_mod.resolve_agent_tools({}, _operator())}
-    for name in ("list_operation_groups", "search_operations"):
-        tool_def = tools[name].tool_def
-        assert ("include_raw" in tool_def.parameters_json_schema["properties"]) is typed_first
-        assert (INCLUDE_RAW_LINE in (tool_def.description or "")) is typed_first
-    call = tools["call_operation"].tool_def
-    assert "include_raw" not in call.parameters_json_schema["properties"]
-    assert INCLUDE_RAW_LINE not in (call.description or "")
-    if not from_mcp and not typed_first:
-        assert toolset_mod._active_catalog() is toolset_mod._META_TOOL_CATALOG
-
-
-@pytest.mark.usefixtures("switch_on")
-def test_switch_on_uses_the_mcp_tools() -> None:
     tools = toolset_mod.resolve_agent_tools({}, _operator())
     by_name = {t.name: t for t in tools}
     search = by_name["search_operations"].tool_def.parameters_json_schema
@@ -209,7 +170,25 @@ def test_switch_on_uses_the_mcp_tools() -> None:
     ]
 
 
-@pytest.mark.usefixtures("switch_on")
+@pytest.mark.parametrize("typed_first", [False, True])
+def test_include_raw_follows_the_typed_first_switch(
+    monkeypatch: pytest.MonkeyPatch, typed_first: bool
+) -> None:
+    monkeypatch.setenv("SEARCH_TYPED_FIRST", "true" if typed_first else "false")
+    monkeypatch.setenv("K8S_APPLY_PREVIEW_DRY_RUN", "false")
+    monkeypatch.setenv("KB_WIKI_INTERLEAVE", "false")
+    monkeypatch.setenv("KB_SEARCH_WORD_HINT", "false")
+    get_settings.cache_clear()
+    tools = {t.name: t for t in toolset_mod.resolve_agent_tools({}, _operator())}
+    for name in ("list_operation_groups", "search_operations"):
+        tool_def = tools[name].tool_def
+        assert ("include_raw" in tool_def.parameters_json_schema["properties"]) is typed_first
+        assert (INCLUDE_RAW_LINE in (tool_def.description or "")) is typed_first
+    call = tools["call_operation"].tool_def
+    assert "include_raw" not in call.parameters_json_schema["properties"]
+    assert INCLUDE_RAW_LINE not in (call.description or "")
+
+
 async def test_hosted_run_gets_the_exact_op_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[dict[str, Any]] = []
 
@@ -250,7 +229,6 @@ async def test_hosted_run_gets_the_exact_op_contract(monkeypatch: pytest.MonkeyP
     assert returned == [_CONTRACT]
 
 
-@pytest.mark.usefixtures("switch_on")
 async def test_call_operation_passes_preview_hash_to_the_dispatcher(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -280,7 +258,6 @@ async def test_call_operation_passes_preview_hash_to_the_dispatcher(
     assert kwargs["params"] == {"path": "secret/app"}
 
 
-@pytest.mark.usefixtures("switch_on")
 async def test_call_operation_refuses_a_left_out_field(monkeypatch: pytest.MonkeyPatch) -> None:
     dispatch_mock = AsyncMock()
     monkeypatch.setattr("meho_backplane.operations.meta_tools.dispatch", dispatch_mock)
@@ -320,37 +297,7 @@ async def test_unknown_op_is_a_failed_tool_result(monkeypatch: pytest.MonkeyPatc
     assert "free-text `query`" in str(excinfo.value)
 
 
-@pytest.mark.parametrize(
-    "extra",
-    [
-        {"preview_hash": "<preview-hash>"},
-        {"idempotency_key": "<retry-key>"},
-        {"work_ref": "gh:x#1"},
-    ],
-)
-async def test_switch_off_call_operation_checks_its_own_schema(
-    monkeypatch: pytest.MonkeyPatch, extra: dict[str, Any]
-) -> None:
-    assert get_settings().agent_operation_tools_from_mcp is False
-    dispatch_mock = AsyncMock()
-    monkeypatch.setattr("meho_backplane.operations.meta_tools.dispatch", dispatch_mock)
-    tools = {
-        t.name: t
-        for t in toolset_mod.resolve_agent_tools({"meta_tools": ["call_operation"]}, _operator())
-    }
-
-    with pytest.raises(ModelRetry, match="invalid arguments"):
-        await tools["call_operation"].function(
-            _ctx(_operator()),
-            connector_id="vault-1.x",
-            op_id="vault.kv.destroy",
-            params={"path": "secret/app"},
-            **extra,
-        )
-    dispatch_mock.assert_not_awaited()
-
-
-async def test_switch_off_call_operation_passes_its_own_fields(
+async def test_call_operation_passes_standard_fields_with_optional_omitted(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     dispatch_mock = AsyncMock(
@@ -375,11 +322,3 @@ async def test_switch_off_call_operation_passes_its_own_fields(
     assert kwargs["params"] == {"path": "secret/app"}
     assert kwargs["preview_hash"] is None
     assert kwargs["idempotency_key"] is None
-
-
-async def test_switch_off_search_checks_its_own_schema() -> None:
-    # The check runs before the handler, so the handler is never reached.
-    spec = next(s for s in toolset_mod._OPERATIONS_META_TOOLS if s.name == "search_operations")
-
-    with pytest.raises(ModelRetry, match="invalid arguments"):
-        await spec.handler(_operator(), {"connector_id": "vault-1.x", "op_id": "vault.kv.read"})

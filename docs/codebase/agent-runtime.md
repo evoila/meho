@@ -592,24 +592,15 @@ How the five added tools are wired (`agent/toolset_discovery.py`):
 
 ### Operation tools from the MCP tools (#4754)
 
-The three operation tools (`list_operation_groups`, `search_operations`,
-`call_operation`) have two forms. A setting picks one for every hosted run:
+`agent/toolset_operations.py` builds the three hosted operation tools
+(`list_operation_groups`, `search_operations`, `call_operation`) directly
+from the registered MCP tools. The input schema is the MCP wire schema,
+the text is the MCP text, and the role floor is the MCP floor. The
+handlers are the shared handlers, so the approval wait of `call_operation`
+stays the same.
 
-- **Off (the default):** the older hand-written copies in `agent/toolset.py`.
-  They have no exact-op mode (`op_id` on `search_operations`) and no
-  `preview_hash` or `idempotency_key` on `call_operation`.
-- **On (`AGENT_OPERATION_TOOLS_FROM_MCP=true`):** `agent/toolset_operations.py`
-  builds the three tools from the MCP tools. The input schema is the MCP wire
-  schema, the text is the MCP text, and the role floor is the MCP floor. The
-  handlers are the same shared handlers as before, so the approval wait of
-  `call_operation` does not change.
-
-The setting stays off until model tests show the new form helps. Tool names
-do not change, so a definition's `meta_tools` list works with both forms.
-
-Left out of the hosted `call_operation` when the setting is on
-(`LEFT_OUT_FIELDS` in `agent/toolset_operations.py`, with the reason next to
-it):
+Left out of the hosted `call_operation` (`LEFT_OUT_FIELDS` in
+`agent/toolset_operations.py`, with the reason next to it):
 
 | Field | Why a hosted run does not get it |
 |---|---|
@@ -622,14 +613,6 @@ switch, as in `tools/list` (#4712). So the toolset builds the three tools
 for each run, not once at start. The hosted `call_operation` text is the MCP text without the part about `async`,
 plus one sentence that says each call waits until it ends.
 
-With the setting off, the hand-written `list_operation_groups` and
-`search_operations` follow the `SEARCH_TYPED_FIRST` switch too. While it is
-on, they get the `include_raw` input and the same description line
-(`with_include_raw_input` in `agent/toolset_operations.py`). The shared
-handlers then hide raw operations, and the note in the answer names
-`include_raw`, so the hosted run must be able to send it. While the switch
-is off, the catalog is the same as before.
-
 Two checks run before each handler:
 
 - The arguments are checked against the MCP input schema without the
@@ -638,24 +621,10 @@ Two checks run before each handler:
 - An unknown `op_id` in exact-op mode goes back to the model as a failed tool
   result with `reason: unknown_op` and the next step. The run goes on.
 
-With the setting off, the hand-written tools run the same schema check,
-against their own schema (`_with_argument_check` in `agent/toolset.py`).
-Each of these schemas has `additionalProperties: false`. So a field the
-schema does not name goes back to the model as a retry and never reaches
-the handler. For `call_operation` that covers `preview_hash`,
-`idempotency_key` and `work_ref`.
-
-Destructive operations: with the setting on, a hosted run can call a
-`destructive` operation the same way an MCP client can. It must first call
-`preview_operation` with the same arguments and pass the `preview_hash`.
-Then the call waits until a person approves it. With the setting off, the
-schema check above refuses a `preview_hash` on `call_operation`, so a
-hosted run cannot pass one. The dispatcher refuses a destructive call
-without a `preview_hash`, so with the setting off MEHO refuses every
-destructive call from a hosted run. Tests in
-`tests/test_agent_toolset_operations.py` check that, with the setting off,
-`preview_hash`, `idempotency_key` and `work_ref` do not reach the
-dispatcher.
+Destructive operations: a hosted run can call a `destructive` operation the
+same way an MCP client can. It must first call `preview_operation` with the
+same arguments and pass the `preview_hash`. Then the call waits until a
+person approves it.
 
 A test (`tests/test_agent_toolset_operations.py`) checks that each hosted
 schema is the MCP wire schema minus the fields above.

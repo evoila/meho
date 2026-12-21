@@ -34,15 +34,6 @@ class AgentSurfaceSettings(BaseModel):
         keep separate saved logins. Default ``False``: the field is empty and
         both tools keep the shared ``meho-mcp`` client. Turn it on only when
         the realm has the two clients. Env var ``MCP_CLIENT_PER_TOOL_KIND``.
-    agent_operation_tools_from_mcp:
-        Off by default. When on, a hosted agent run gets
-        ``list_operation_groups``, ``search_operations`` and
-        ``call_operation`` with the input schema and text of the MCP tools
-        of the same name (:mod:`meho_backplane.agent.toolset_operations`):
-        exact-op mode on ``search_operations``, and ``preview_hash`` and
-        ``idempotency_key`` on ``call_operation``. When off, hosted runs
-        keep the older hand-written copies. It stays off until model tests
-        show it helps. Env ``AGENT_OPERATION_TOOLS_FROM_MCP``.
     operation_contract_guidance:
         Off by default (#4757). When on, the exact-op contract of
         ``search_operations`` (a call with ``op_id``) also carries a
@@ -157,8 +148,6 @@ class AgentSurfaceSettings(BaseModel):
     kb_search_word_hint: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     # Off by default; with it off auth-config lists no per-tool login client.
     mcp_client_per_tool_kind: bool = False
-    # #4754 — hosted operation tools from the MCP tools; see the docstring.
-    agent_operation_tools_from_mcp: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     operation_contract_guidance: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     topology_estate_graph: bool = Field(default=False, json_schema_extra=AGENT_FACING)
@@ -229,15 +218,6 @@ class AgentSurfaceSettings(BaseModel):
     #: (:func:`~meho_backplane.docs_search.call_log.log_query_text`). Set via
     #: ``DOCS_DEBUG_LOG_QUERY_TEXT``.
     docs_debug_log_query_text: bool = False
-    #: Whether the agent reads an admin's ``custom_description`` (#4753).
-    #: ``False`` (default): ``search_operations`` hits, the exact-op contract
-    #: and the keyword half of search use the original ``description``, as
-    #: before. ``True``: when an admin set a non-empty ``custom_description``
-    #: with ``meho_connector_edit_op``, it takes the place of ``description``
-    #: in all three. The keyword half then uses the index of migration
-    #: ``0148`` (``endpoint_descriptor_bm25_custom_idx``). Set via
-    #: ``AGENT_READS_CUSTOM_DESCRIPTION``.
-    agent_reads_custom_description: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: How ``search_operations`` treats a plain sentence (#5490). ``False``
     #: (default): as before. ``True``: the keyword half matches an operation
     #: that holds any word of the query, not only every word, and a search
@@ -408,9 +388,6 @@ def agent_surface_env() -> dict[str, Any]:
         mcp_client_per_tool_kind=parse_bool_env(
             os.environ.get("MCP_CLIENT_PER_TOOL_KIND", "false"),
         ),
-        agent_operation_tools_from_mcp=parse_bool_env(
-            os.environ.get("AGENT_OPERATION_TOOLS_FROM_MCP", "false"),
-        ),
         operation_contract_guidance=parse_bool_env(
             os.environ.get("OPERATION_CONTRACT_GUIDANCE", "false"),
         ),
@@ -459,9 +436,6 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         docs_debug_log_query_text=parse_bool_env(
             os.environ.get("DOCS_DEBUG_LOG_QUERY_TEXT"),
-        ),
-        agent_reads_custom_description=parse_bool_env(
-            os.environ.get("AGENT_READS_CUSTOM_DESCRIPTION"),
         ),
         search_plain_sentences=parse_bool_env(
             os.environ.get("SEARCH_PLAIN_SENTENCES"),

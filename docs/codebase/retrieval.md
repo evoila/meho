@@ -676,8 +676,7 @@ only the tasks with at least one raw hit in the `raw_visible` search
 (`summary_tasks_with_raw_hits`).
 
 The report records the states of the search switches it ran with
-(`search_switches`: `AGENT_READS_CUSTOM_DESCRIPTION` and
-`SEARCH_PLAIN_SENTENCES`). The run uses the settings of its own process,
+(`search_switches`: `SEARCH_PLAIN_SENTENCES`). The run uses the settings of its own process,
 not of an install, so set them for the test process.
 
 Run it on an install, from `backend/` with the install's database

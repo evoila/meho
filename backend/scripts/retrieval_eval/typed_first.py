@@ -310,7 +310,6 @@ def _search_switches() -> dict[str, bool]:
     """The switches that change which operations search finds, and their order."""
     settings = get_settings()
     return {
-        "AGENT_READS_CUSTOM_DESCRIPTION": settings.agent_reads_custom_description,
         "SEARCH_PLAIN_SENTENCES": settings.search_plain_sentences,
     }
 

@@ -122,9 +122,9 @@ class UnknownOperationError(ValueError):
 class OperationContract(BaseModel):
     """Everything a caller needs to form one valid ``call_operation``.
 
-    ``description`` is the original text, or the admin's
-    ``custom_description`` while the ``AGENT_READS_CUSTOM_DESCRIPTION``
-    switch is on (:func:`~meho_backplane.operations._search.agent_description`).
+    ``description`` is the admin's ``custom_description`` when set and not
+    empty, else the original text
+    (:func:`~meho_backplane.operations._search.agent_description`).
 
     ``category`` and ``labels`` are the operation's classification for the
     caller's tenant, the same values as on a search hit. They are left out

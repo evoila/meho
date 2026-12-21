@@ -221,7 +221,6 @@ async def test_switch_off_groups_count_every_operation(
 
 
 def _hosted_tools() -> dict[str, Any]:
-    assert get_settings().agent_operation_tools_from_mcp is False
     return {t.name: t for t in resolve_agent_tools({}, _operator())}
 
 

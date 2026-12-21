@@ -182,6 +182,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_kb_write_secret_check.py": "the kb package source files",
     "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
+    "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",
     "tests/test_ci_test_image_build.py": "the test files",
     "tests/test_ci_test_images.py": "the test files",
     "tests/test_ci_pull_test_images.py": "the integration test files",

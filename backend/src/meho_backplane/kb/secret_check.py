@@ -1439,8 +1439,8 @@ async def audit_kb_secret_refusal(
     """Commit one synchronous ``policy_decision`` audit row for a secret-refused KB write.
 
     Never stores the entry body, metadata values, or any matched secret text.
-    Explicitly binds ``agent_session_id`` so session replay captures refusals
-    under both ``AUDIT_WRAPPER_ROWS_RETIRED=false`` and ``true``.
+    Explicitly binds ``agent_session_id`` so session replay always captures
+    refusals independently of HTTP wrapper rows.
     """
     audit_id = uuid.uuid4()
     safe_slug = _safe_audit_slug(slug, error)
@@ -1502,8 +1502,8 @@ async def audit_kb_write_execution(
     """Commit one synchronous ``action_execution`` audit row for a committed batch KB write.
 
     Ensures clean files in a mixed batch (where another file in the same request
-    was refused for a secret) still have a durable execution audit row even when
-    ``AUDIT_WRAPPER_ROWS_RETIRED=true`` suppresses the HTTP wrapper row.
+    was refused for a secret) still have a durable execution audit row even
+    without routine HTTP wrapper rows.
     """
     audit_id = uuid.uuid4()
     safe_slug = slug.replace("\x00", "")[:256]

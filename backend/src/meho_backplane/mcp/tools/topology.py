@@ -378,18 +378,18 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
         },
         "ts2": {
             "type": ["string", "null"],
-            "description": "`diff` only: end time (inclusive).",
+            "description": "`diff`: end time.",
             "format": "date-time",
         },
         "changed_only": {
             "type": "boolean",
             "default": False,
-            "description": "`diff` only: leave out updates where only `last_seen` changed.",
+            "description": "`diff`: skip `last_seen`-only updates.",
         },
         "include_edges": {
             "type": "boolean",
             "default": False,
-            "description": "`history` only: also return the history of the node's edges.",
+            "description": "`history`: include edge history.",
         },
     },
     "required": ["kind"],
@@ -442,28 +442,20 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
 
 
 _QUERY_TOPOLOGY_DESCRIPTION: Final[str] = (
-    "Read the topology graph: what depends on what, in your tenant.\n\n"
-    "WHEN TO CALL: call `kind=dependents` *before* recommending a destructive "
-    "op (delete, shutdown, detach): `{kind: dependents, target: <name>}` "
-    "shows what would break.\n\n"
+    "Read the tenant topology graph (what depends on what). Call "
+    "`kind=dependents` with `target` before recommending delete/shutdown/detach.\n\n"
     "KINDS:\n"
-    "- `dependents` / `dependencies`: what needs `target` / what `target` "
-    "needs. Need `target`.\n"
-    "- `path`: route from `from_name` to `to_name`. Needs both.\n"
-    "- `edges`: flat list of edges; every filter is optional.\n"
-    "- `timeline`: graph changes in time order; pass `next_cursor` as "
-    "`cursor` for the next page.\n"
-    "- `diff`: net change between `ts1` and `ts2`. Needs both.\n"
+    "- `dependents` / `dependencies`: what needs `target` / what it needs.\n"
+    "- `path`: route from `from_name` to `to_name`.\n"
+    "- `edges`: list edges (all filters optional).\n"
+    "- `timeline`: changes over time (page with `cursor` = `next_cursor`).\n"
+    "- `diff`: changes between `ts1` and `ts2`.\n"
     "- `history`: every change of one node (`target`).\n\n"
     "RULES:\n"
-    "- A name that matches nodes of more than one kind fails; pass "
-    "`node_kind` (and `to_node_kind` for `path`).\n"
-    '- `status: "node_untracked"` means MEHO has no graph data for that '
-    "name. It is NOT 'safe to delete'.\n"
-    "- If `completeness.state` is not `complete`, the answer is not the "
-    "full list of what is affected.\n"
-    "- A large answer has a `handle` instead of rows; read them with "
-    "`result_query`."
+    "- Ambiguous names fail: pass `node_kind` (and `to_node_kind` for `path`).\n"
+    '- `status: "node_untracked"` means no graph data (NOT safe to delete).\n'
+    "- Non-`complete` `completeness.state` means the impact list is partial.\n"
+    "- Large answers return a `handle` for `result_query`."
 )
 
 _ESTATE_GRAPH_KINDS_AFTER: Final[str] = "- `history`: every change of one node (`target`).\n"

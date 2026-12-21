@@ -45,6 +45,7 @@ from meho_backplane.db.models import ServicePrincipalGrant
 from meho_backplane.operations.ingest.jobs import reset_job_registry_for_tests
 from meho_backplane.operations.role_floors import READER_CHANGE_SENTENCE
 from tests._hard_to_undo_helpers import TENANT, register_op
+from tests._oidc_jwt_helpers import mint_token
 from tests._policy_doors_helpers import doors_env, seed_tenant
 from tests._shared_role_check_logins import MACHINE_LOGINS, Login, rest
 from tests.test_api_v1_connectors_group_attributes import _CONFIRM, _group, _seed_rows
@@ -216,7 +217,14 @@ def _confirmed_by() -> str | None:
 
 
 def _confirm(login: Login) -> Any:
-    return rest(login, "POST", _CONFIRM, json={"as_suggested": True})
+    token = mint_token(login.key, sub=login.sub, fresh_sign_in=True, **login._claims(mcp=False))
+    with login.signed_in():
+        return login.client.request(
+            "POST",
+            _CONFIRM,
+            json={"as_suggested": True},
+            headers={"Authorization": f"Bearer {token}"},
+        )
 
 
 @pytest.mark.parametrize(("group", "platform_admin"), AS_AN_ADMIN)

@@ -108,7 +108,7 @@ import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Final
+from typing import Any, Final
 
 from cryptography.fernet import Fernet
 from sqlalchemy import select
@@ -379,6 +379,7 @@ async def create_session(
     can_switch_tenant: bool = False,
     display_name: str | None = None,
     tenant_admin: bool | None = None,
+    client_block: dict[str, Any] | None = None,
 ) -> DecryptedSession:
     """Insert a fresh ``web_session`` row and return its decrypted view.
 
@@ -468,6 +469,7 @@ async def create_session(
         tenant_admin=tenant_admin,
         access_token=access_token,
         tenant_chosen=tenant_chosen,
+        client_block=client_block,
     )
     return DecryptedSession(
         id=row.id,

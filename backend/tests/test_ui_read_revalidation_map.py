@@ -57,7 +57,12 @@ class _FakeTokenCheck:
         if decrypted.id == self.disabled:
             raise HTTPException(status_code=401, detail="session_expired")
         return decrypted, SimpleNamespace(
-            effective_tenant_role=TenantRole.READ_ONLY, role_from_platform_admin=False
+            effective_tenant_role=TenantRole.READ_ONLY,
+            role_from_platform_admin=False,
+            azp="meho-web",
+            web_session=True,
+            principal_kind=PrincipalKind.USER,
+            sid=None,
         )
 
 
@@ -89,7 +94,6 @@ def window(monkeypatch: pytest.MonkeyPatch) -> Callable[[int], None]:
             ui_session_read_revalidation_seconds=seconds,
             keycloak_audience="meho",
             ui_session_encryption_key=SecretStr("made-up-key"),
-            audit_client_identity=False,
         )
         monkeypatch.setattr(revalidation, "get_settings", lambda: settings)
         # The refusal log names the session by its ref, made with this key.
@@ -122,13 +126,21 @@ async def _touch_all(sessions: list[DecryptedSession]) -> None:
         assert await revalidation.revalidate_read_session(session) is not None
 
 
+_TEST_CLIENT_BLOCK: dict[str, Any] = {
+    "azp": "meho-web",
+    "channel": "web",
+    "principal_kind": "user",
+    "sid_hash": None,
+}
+
+
 def test_disabled_session_is_refused_once_the_window_has_passed(
     clock: _FakeClock,
     window: Callable[[int], None],
     disabled: tuple[DecryptedSession, _FakeTokenCheck],
 ) -> None:
     session, check = disabled
-    revalidation.mark_session_validated(session.id)
+    revalidation.mark_session_validated(session.id, client_block=_TEST_CLIENT_BLOCK)
 
     async def _scenario() -> tuple[bool, bool]:
         first = await _served(session)
@@ -159,7 +171,7 @@ def test_disabled_session_is_refused_within_one_window_however_many_sessions_are
     visit on, whether the other sessions reach the map bound or not.
     """
     session, check = disabled
-    revalidation.mark_session_validated(session.id)
+    revalidation.mark_session_validated(session.id, client_block=_TEST_CLIENT_BLOCK)
     others = [_session() for _ in range(other_count)]
 
     async def _scenario() -> list[bool]:
@@ -216,7 +228,7 @@ def test_marked_session_skips_the_check_inside_the_window(
 ) -> None:
     _unused, check = disabled
     fresh = _session()
-    revalidation.mark_session_validated(fresh.id)
+    revalidation.mark_session_validated(fresh.id, client_block=_TEST_CLIENT_BLOCK)
     clock.advance(_WINDOW_SECONDS - 1)
 
     assert _run(_served(fresh)) is True
@@ -298,6 +310,9 @@ class _RefreshMovesTenant:
             effective_tenant_role=self.roles[self.moves_to],
             principal_kind=PrincipalKind.USER,
             role_from_platform_admin=False,
+            azp="meho-web",
+            web_session=True,
+            sid=None,
         )
         return refreshed, operator
 

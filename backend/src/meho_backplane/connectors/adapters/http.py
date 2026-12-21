@@ -119,6 +119,10 @@ from meho_backplane.connectors._shared.cache_key import (
 )
 from meho_backplane.connectors._shared.call_headers import request_headers
 from meho_backplane.connectors._shared.dial_guard import screen_dial_addresses
+from meho_backplane.connectors._shared.http_client import (
+    _PRE_SEND_TRANSPORT_ERRORS,
+    _TrackedHttpClient,
+)
 from meho_backplane.connectors._shared.log_host import (
     UNPARSEABLE_ADDRESS,
     UNREADABLE_LOCATION_ERRORS,
@@ -130,6 +134,10 @@ from meho_backplane.connectors._shared.login_mark import (
     in_login_request,
     login_request,
     mark_as_login,
+    mark_operation_sent,
+)
+from meho_backplane.connectors._shared.login_mark import (
+    is_login as _is_login_request,
 )
 from meho_backplane.connectors._shared.pinned_transport import build_port_pinned_async_transport
 from meho_backplane.connectors.base import Connector
@@ -699,42 +707,52 @@ async def _stream_capped_json_response(
     # The check right before the request goes out, also for a client that has
     # no request hook (a connector that builds its own client).
     await check_before_send()
-    async with client.stream(
-        method,
-        path,
-        params=params,
-        json=json,
-        data=data,
-        content=content,
-        headers=headers,
-        extensions=extensions,
-        timeout=timeout,
-    ) as resp:
-        # A HEAD answer has no body: its Content-Length is the size of the
-        # resource (for example a large file), not of anything read here.
-        codings = _content_codings(resp)
-        if method.upper() != "HEAD":
-            _reject_oversize_content_length(resp)
-            _reject_stacked_content_codings(codings)
-        if not isinstance(resp.stream, httpx.AsyncByteStream):
-            raise RuntimeError("an async client returned a sync response stream")
-        resp.stream = _WireCappedStream(resp.stream)
-        chunks: list[bytes] = []
-        total = 0
-        async for chunk in resp.aiter_bytes():
-            total += len(chunk)
-            if total > _MAX_RESPONSE_BYTES:
-                raise _body_over_cap_error("decoded bytes")
-            chunks.append(chunk)
-        rebuilt = httpx.Response(
-            status_code=resp.status_code,
-            headers=_rebuilt_headers(resp, codings, total),
-            content=b"".join(chunks),
-            request=resp.request,
-            extensions=resp.extensions,
-        )
-        rebuilt.history = resp.history
-        return rebuilt
+    is_op_request = not (in_login_request() and not _operation_request.get())
+    try:
+        async with client.stream(
+            method,
+            path,
+            params=params,
+            json=json,
+            data=data,
+            content=content,
+            headers=headers,
+            extensions=extensions,
+            timeout=timeout,
+        ) as resp:
+            if is_op_request:
+                mark_operation_sent()
+            # A HEAD answer has no body: its Content-Length is the size of the
+            # resource (for example a large file), not of anything read here.
+            codings = _content_codings(resp)
+            if method.upper() != "HEAD":
+                _reject_oversize_content_length(resp)
+                _reject_stacked_content_codings(codings)
+            if not isinstance(resp.stream, httpx.AsyncByteStream):
+                raise RuntimeError("an async client returned a sync response stream")
+            resp.stream = _WireCappedStream(resp.stream)
+            chunks: list[bytes] = []
+            total = 0
+            async for chunk in resp.aiter_bytes():
+                total += len(chunk)
+                if total > _MAX_RESPONSE_BYTES:
+                    raise _body_over_cap_error("decoded bytes")
+                chunks.append(chunk)
+            rebuilt = httpx.Response(
+                status_code=resp.status_code,
+                headers=_rebuilt_headers(resp, codings, total),
+                content=b"".join(chunks),
+                request=resp.request,
+                extensions=resp.extensions,
+            )
+            rebuilt.history = resp.history
+            return rebuilt
+    except _PRE_SEND_TRANSPORT_ERRORS:
+        raise
+    except httpx.HTTPError:
+        if is_op_request and not isinstance(client, _TrackedHttpClient):
+            mark_operation_sent()
+        raise
 
 
 async def _read_capped_json_response(
@@ -1019,7 +1037,7 @@ def _change_may_be_sent_again(
     )
 
 
-class _SameOriginRedirectClient(httpx.AsyncClient):
+class _SameOriginRedirectClient(_TrackedHttpClient):
     """An ``AsyncClient`` that follows redirects **only within one origin**.
 
     The shared pooled client must not transparently follow ``httpx``'s
@@ -1108,6 +1126,16 @@ class _SameOriginRedirectClient(httpx.AsyncClient):
         from meho_backplane.settings import get_settings
 
         return get_settings().redirect_on_change_result
+
+    def _is_login_for_send_tracking(self, request: httpx.Request) -> bool:
+        """Use the per-request login mark set in :meth:`_send_same_origin`.
+
+        ``_send_same_origin`` already resolves ``in_login_request() and not
+        _operation_request.get()`` onto the request before calling
+        ``super().send(...)``, so an explicit operation request nested inside a
+        login block is still recorded as sent.
+        """
+        return _is_login_request(request)
 
     def _build_redirect_request(
         self, request: httpx.Request, response: httpx.Response

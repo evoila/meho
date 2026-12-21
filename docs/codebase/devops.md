@@ -198,6 +198,16 @@ and an empty digest (the default) keeps the tag path unchanged. The
 `image.yml` quarantine → scan → promote ordering guarantees any digest an
 operator can pin from a release alias was scanned before it was advertised.
 
+**Forward-only `:main` tag and commit label.** Every published backplane
+image carries its 40-character git commit SHA in the OCI image label
+`org.opencontainers.image.revision`, which can be read without pulling image
+layers (`docker buildx imagetools inspect ghcr.io/evoila/meho:main --format '{{json .Image}}'`).
+When two `main` builds finish out of order, `scripts/ci/promote_image_tags.py`
+checks git ancestry before promoting `:main`: `:main` moves forward only, and
+a late-finishing older commit still publishes its immutable `:sha-<commit>`
+tag without rolling `:main` backward. Consumers that need an exact commit
+must pin `:sha-<commit>`, a `v*` tag, or `@sha256:…`.
+
 **Verifying provenance before deploy.** The install path SHOULD gate on a
 `cosign verify` of the pinned digest against the trusted keyless identity
 before `helm upgrade`, e.g.

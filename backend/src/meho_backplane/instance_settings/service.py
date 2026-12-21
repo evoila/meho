@@ -45,7 +45,7 @@ import structlog
 import yaml
 from fastapi import HTTPException
 from pydantic import ValidationError
-from sqlalchemy import select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.api.v1._wait_for_approval import runs_at_once
@@ -1099,11 +1099,53 @@ async def is_first_run(session: AsyncSession) -> bool:
     return has_target is None
 
 
+#: Rows one history read loads at a time. A read of ``limit`` rows loads at
+#: most ``limit + _HISTORY_PAGE`` rows for a person who sees every tenant,
+#: and pages until ``limit`` own-tenant rows are found for everyone else.
+_HISTORY_PAGE: Final = 100
+
+_HISTORY_COLUMNS: Final = (
+    InstanceSettingsRevision.id,
+    InstanceSettingsRevision.ts,
+    InstanceSettingsRevision.actor_sub,
+    InstanceSettingsRevision.audit_id,
+    InstanceSettingsRevision.file_sha256,
+    InstanceSettingsRevision.api_version,
+    InstanceSettingsRevision.exported_from,
+    InstanceSettingsRevision.spec_before,
+    InstanceSettingsRevision.spec_after,
+    InstanceSettingsRevision.summary,
+)
+
+
+async def _history_page(
+    session: AsyncSession, after: tuple[datetime, uuid.UUID] | None, size: int
+) -> list[Any]:
+    """Up to *size* revisions older than *after*, newest first.
+
+    Reads plain rows, not ORM objects, so the session keeps no copy of the
+    pages it has already gone through.
+    """
+    stmt = select(*_HISTORY_COLUMNS).order_by(
+        InstanceSettingsRevision.ts.desc(), InstanceSettingsRevision.id.desc()
+    )
+    if after is not None:
+        ts, row_id = after
+        stmt = stmt.where(
+            or_(
+                InstanceSettingsRevision.ts < ts,
+                and_(InstanceSettingsRevision.ts == ts, InstanceSettingsRevision.id < row_id),
+            )
+        )
+    return list((await session.execute(stmt.limit(size))).all())
+
+
 async def list_history(
     session: AsyncSession,
     operator: Operator,
     *,
     limit: int,
+    with_diff: bool = True,
 ) -> list[dict[str, Any]]:
     """The revisions the caller may see, newest first, each with its diff.
 
@@ -1112,23 +1154,23 @@ async def list_history(
     revisions that touched only their own tenant (a revision's spec holds every
     tenant it touched, so a multi-tenant one would show other tenants'
     settings).
+
+    The revisions are read in pages of ``_HISTORY_PAGE`` rows and the read
+    stops at *limit*, so its memory does not grow with the number of stored
+    revisions. ``with_diff=False`` leaves out the ``diff`` key, for a list
+    that shows only the summary.
     """
     every_tenant = operator.platform_admin and is_human_principal(operator)
-    rows = (
-        await session.execute(
-            select(InstanceSettingsRevision).order_by(
-                InstanceSettingsRevision.ts.desc(), InstanceSettingsRevision.id.desc()
-            )
-        )
-    ).scalars()
     own = str(operator.tenant_id)
     out: list[dict[str, Any]] = []
-    for row in rows:
-        before, after = _view(row.spec_before), _view(row.spec_after)
-        if not every_tenant and set(before) | set(after) != {own}:
-            continue
-        out.append(
-            {
+    after: tuple[datetime, uuid.UUID] | None = None
+    while len(out) < limit:
+        rows = await _history_page(session, after, _HISTORY_PAGE)
+        for row in rows:
+            before, after_spec = _view(row.spec_before), _view(row.spec_after)
+            if not every_tenant and set(before) | set(after_spec) != {own}:
+                continue
+            entry: dict[str, Any] = {
                 "id": str(row.id),
                 "ts": row.ts,
                 "actor_sub": row.actor_sub,
@@ -1137,9 +1179,13 @@ async def list_history(
                 "api_version": row.api_version,
                 "exported_from": row.exported_from,
                 "summary": row.summary,
-                "diff": diff_specs(before, after),
             }
-        )
-        if len(out) >= limit:
+            if with_diff:
+                entry["diff"] = diff_specs(before, after_spec)
+            out.append(entry)
+            if len(out) >= limit:
+                break
+        if len(rows) < _HISTORY_PAGE:
             break
+        after = (rows[-1].ts, rows[-1].id)
     return out

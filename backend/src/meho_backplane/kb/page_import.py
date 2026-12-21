@@ -69,7 +69,15 @@ from meho_backplane.kb.schemas import (
     KbSharedSlugError,
     validate_slug,
 )
-from meho_backplane.kb.secret_check import find_secret
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    audit_kb_secret_refusal,
+    audit_kb_write_execution,
+    check_entry_for_secrets,
+    find_secret,
+    find_secret_in_identifier,
+    safe_kb_refusal_label,
+)
 from meho_backplane.kb.shared import check_may_share, refuse_shared_slug, shared_owner_tenants
 from meho_backplane.lesson_header import (
     LessonHeaderError,
@@ -200,8 +208,29 @@ async def import_pages(
     for item in sorted(request.pages, key=lambda page: page.path):
         try:
             pages.append(_read_page(item, tenant_id, request.include_candidates))
+        except KbSecretDetectedError as exc:
+            if not request.dry_run:
+                await audit_kb_secret_refusal(
+                    tenant_id=tenant_id,
+                    actor_sub=actor_sub,
+                    op_id="kb.import",
+                    slug=item.path,
+                    error=exc,
+                    surface="import",
+                    method="POST",
+                )
+            safe_path = safe_kb_refusal_label(item.path)
+            results.append(
+                _skipped(
+                    safe_path,
+                    None,
+                    f"the page holds what looks like a secret ({exc.location}); remove it",
+                )
+            )
         except _PageSkippedError as exc:
-            results.append(_skipped(item.path, exc.slug, str(exc)))
+            safe_path = safe_kb_refusal_label(item.path)
+            safe_slug = safe_kb_refusal_label(exc.slug) if exc.slug is not None else None
+            results.append(_skipped(safe_path, safe_slug, str(exc)))
 
     conflicts = _find_conflicts(pages)
     paths_by_slug = {conflict.slug: conflict.relative_paths for conflict in conflicts}
@@ -239,11 +268,15 @@ async def import_pages(
 
 def _read_page(item: KbImportPage, tenant_id: uuid.UUID, include_candidates: bool) -> _Page:
     """Check one page and return it ready to write, or raise :class:`_PageSkippedError`."""
+    path_secret = find_secret_in_identifier(item.path)
+    if path_secret is not None:
+        raise KbSecretDetectedError(field="slug", location=path_secret)
     _check_path(item.path)
     secret = find_secret(item.content)
     if secret is not None:
-        raise _PageSkippedError(f"the page holds what looks like a secret ({secret}); remove it")
+        raise KbSecretDetectedError(field="body", location=secret)
     metadata, body = _read_header(item)
+    check_entry_for_secrets(slug=item.path, body=body, metadata=metadata)
     if metadata["status"] == "candidate" and not include_candidates:
         raise _PageSkippedError("status is candidate; send include_candidates to import candidates")
     if metadata["applies_to"] == "customer" and (
@@ -280,7 +313,13 @@ def _read_header(item: KbImportPage) -> tuple[dict[str, Any], str]:
     try:
         raw, body = parse_front_matter(item.content, item.path)
     except KbFileParseError as exc:
-        raise _PageSkippedError(str(exc)) from exc
+        msg = str(exc)
+        if find_secret(msg) is not None:
+            msg = "could not parse lesson front matter (details omitted)"
+        raise _PageSkippedError(msg) from exc
+    # Scan parsed metadata before header validation so malformed-header skip
+    # reasons can never echo secret-keyed values (e.g. summary: {credentials: ...}).
+    check_entry_for_secrets(slug="", body="", metadata=raw)
     header = {key: value for key, value in raw.items() if not _is_empty(value)}
     missing = [name for name in REQUIRED_HEADER_FIELDS if name not in header]
     if missing:
@@ -292,7 +331,10 @@ def _read_header(item: KbImportPage) -> tuple[dict[str, Any], str]:
         metadata = normalise_lesson_header(header, allowed_reserved=frozenset({META_PROVENANCE}))
         assert_header_storable(metadata, item.path)
     except (LessonHeaderError, KbFileParseError) as exc:
-        raise _PageSkippedError(str(exc)) from exc
+        msg = str(exc)
+        if find_secret(msg) is not None:
+            msg = "invalid lesson header (details omitted)"
+        raise _PageSkippedError(msg) from exc
     return metadata, body
 
 
@@ -329,6 +371,7 @@ async def _import_one(
     dry_run: bool,
 ) -> KbImportPageResult:
     """Compare *page* with the stored entry, then write it unless *dry_run*."""
+    wrote = False
     try:
         await refuse_shared_slug(tenant_id, page.slug)
         action = await _classify(page, tenant_id, actor_sub, now)
@@ -339,6 +382,7 @@ async def _import_one(
                 body=page.body,
                 metadata_for=lambda existing: _stored_metadata(page, existing, actor_sub, now),
             )
+            wrote = True
     except KbSharedSlugError as exc:
         return _skipped(page.path, page.slug, str(exc))
     except Exception as exc:
@@ -347,6 +391,18 @@ async def _import_one(
         )
         return _skipped(
             page.path, page.slug, f"the write failed ({type(exc).__name__}); nothing was stored"
+        )
+    if wrote:
+        # Run outside the per-page write catch so a failed synchronous audit
+        # commit propagates loudly instead of falsely claiming nothing was stored.
+        await audit_kb_write_execution(
+            tenant_id=tenant_id,
+            actor_sub=actor_sub,
+            op_id="kb.import",
+            slug=page.slug,
+            surface="import",
+            created=action == "create",
+            method="POST",
         )
     return KbImportPageResult(path=page.path, slug=page.slug, action=action)
 

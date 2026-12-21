@@ -13,7 +13,10 @@ records the RFC 8693 actor (acting agent) on audit rows without an IdP-minted
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import uuid
+from collections.abc import Iterator
 
 import pytest
 import structlog
@@ -24,7 +27,14 @@ from meho_backplane.auth.delegation import (
     delegated_operator,
     resolve_actor_sub,
 )
-from meho_backplane.auth.operator import Operator, PrincipalKind, RoleGroup, TenantRole
+from meho_backplane.auth.operator import (
+    Operator,
+    PrincipalKind,
+    RoleGroup,
+    TenantMembership,
+    TenantRole,
+)
+from meho_backplane.settings import get_settings
 
 
 def setup_function() -> None:
@@ -102,17 +112,43 @@ async def test_child_task_created_inside_block_inherits_actor() -> None:
     assert seen == ["agent:snapshot-bot"]
 
 
-def _caller(role: TenantRole, *, principal_kind: PrincipalKind = PrincipalKind.USER) -> Operator:
+_TENANT_A = uuid.UUID("5e1f0000-0000-0000-0000-000000000001")
+_TENANT_B = uuid.UUID("5e1f0000-0000-0000-0000-000000000002")
+
+
+def _caller(
+    role: TenantRole,
+    *,
+    principal_kind: PrincipalKind = PrincipalKind.USER,
+    platform_admin: bool = False,
+) -> Operator:
     return Operator(
         sub="alice",
         raw_jwt="<test-raw-jwt>",
-        tenant_id=uuid.UUID("5e1f0000-0000-0000-0000-000000000001"),
+        tenant_id=_TENANT_A,
         tenant_role=role,
         principal_kind=principal_kind,
         approver=True,
         self_approver=True,
-        platform_admin=True,
+        platform_admin=platform_admin,
     )
+
+
+@pytest.fixture
+def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """The flat role claim's name comes from the settings."""
+    monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
+    monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
+    monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
+    get_settings.cache_clear()
+    yield
+    get_settings.cache_clear()
+
+
+def _token_with(claims: object) -> str:
+    """A made-up token whose middle part holds *claims*; no signature is checked here."""
+    body = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=")
+    return f"made-up-header.{body}.made-up-signature"
 
 
 def test_delegated_operator_narrows_tenant_admin_to_operator() -> None:
@@ -125,8 +161,100 @@ def test_delegated_operator_keeps_a_lower_role(role: TenantRole) -> None:
     assert delegated_operator(_caller(role)).tenant_role is role
 
 
+def test_delegated_operator_marks_a_narrowed_admin_as_capped() -> None:
+    """The token still says Admin, so Vault must not get it (see ``auth.vault``)."""
+    assert delegated_operator(_caller(TenantRole.TENANT_ADMIN)).agent_role_capped is True
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+def test_delegated_operator_does_not_cap_a_lower_role(role: TenantRole) -> None:
+    assert delegated_operator(_caller(role)).agent_role_capped is False
+
+
+def test_delegated_operator_keeps_a_capped_caller_capped() -> None:
+    """An agent token already capped by the token check stays capped."""
+    caller = _caller(TenantRole.OPERATOR, principal_kind=PrincipalKind.AGENT).model_copy(
+        update={"agent_role_capped": True}
+    )
+    assert delegated_operator(caller).agent_role_capped is True
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+def test_delegated_operator_caps_a_platform_admin_with_a_lower_role(role: TenantRole) -> None:
+    """The token still names the platform admin group, which Vault maps to admin rights."""
+    narrowed = delegated_operator(_caller(role, platform_admin=True))
+    assert narrowed.tenant_role is role
+    assert narrowed.agent_role_capped is True
+
+
+@pytest.mark.parametrize("role", [TenantRole.OPERATOR, TenantRole.READ_ONLY])
+def test_delegated_operator_caps_an_admin_of_another_tenant(role: TenantRole) -> None:
+    """One token, Admins in tenant A and a lower group in tenant B: the run in B is capped."""
+    group = RoleGroup.OPERATORS if role is TenantRole.OPERATOR else RoleGroup.READERS
+    caller = _caller(role).model_copy(
+        update={
+            "tenant_id": _TENANT_B,
+            "tenants": (
+                TenantMembership(tenant_id=_TENANT_A, name="tenant-a", group=RoleGroup.ADMINS),
+                TenantMembership(tenant_id=_TENANT_B, name="tenant-b", group=group),
+            ),
+        }
+    )
+    assert delegated_operator(caller).agent_role_capped is True
+
+
+def test_delegated_operator_does_not_cap_lower_groups_in_every_tenant() -> None:
+    caller = _caller(TenantRole.OPERATOR).model_copy(
+        update={
+            "tenant_id": _TENANT_B,
+            "tenants": (
+                TenantMembership(tenant_id=_TENANT_A, name="tenant-a", group=RoleGroup.READERS),
+                TenantMembership(tenant_id=_TENANT_B, name="tenant-b", group=RoleGroup.OPERATORS),
+            ),
+        }
+    )
+    assert delegated_operator(caller).agent_role_capped is False
+
+
+def test_delegated_operator_caps_when_the_token_tenant_gives_admin() -> None:
+    """A platform admin working in another tenant: the token's own tenant gives Admin."""
+    caller = _caller(TenantRole.OPERATOR).model_copy(
+        update={"token_tenant_id": _TENANT_B, "token_tenant_role": TenantRole.TENANT_ADMIN}
+    )
+    assert delegated_operator(caller).agent_role_capped is True
+
+
+@pytest.mark.usefixtures("_settings")
+def test_delegated_operator_caps_a_flat_admin_claim_in_the_token() -> None:
+    """A ``meho_tenants`` token may still carry ``tenant_role=tenant_admin``; Vault reads it."""
+    caller = _caller(TenantRole.OPERATOR).model_copy(
+        update={"raw_jwt": _token_with({"sub": "alice", "tenant_role": "tenant_admin"})}
+    )
+    assert delegated_operator(caller).agent_role_capped is True
+
+
+@pytest.mark.parametrize(
+    "token",
+    [
+        _token_with({"sub": "alice", "tenant_role": "operator"}),
+        _token_with({"sub": "alice"}),
+        _token_with({"sub": "alice", "tenant_role": None}),
+        _token_with({"sub": "alice", "tenant_role": ["tenant_admin"]}),
+        _token_with(["not", "an", "object"]),
+        "made-up-header.!!not-base64!!.made-up-signature",
+        "made-up-header.e30",
+        "",
+    ],
+)
+@pytest.mark.usefixtures("_settings")
+def test_delegated_operator_reads_odd_tokens_without_error(token: str) -> None:
+    """An odd or empty token body gives no Admin claim, and never raises."""
+    caller = _caller(TenantRole.OPERATOR).model_copy(update={"raw_jwt": token})
+    assert delegated_operator(caller).agent_role_capped is False
+
+
 def test_delegated_operator_clears_the_approval_and_platform_flags() -> None:
-    narrowed = delegated_operator(_caller(TenantRole.TENANT_ADMIN))
+    narrowed = delegated_operator(_caller(TenantRole.TENANT_ADMIN, platform_admin=True))
     assert (narrowed.approver, narrowed.self_approver, narrowed.platform_admin) == (
         False,
         False,

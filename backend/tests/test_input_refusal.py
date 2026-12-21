@@ -483,11 +483,12 @@ async def test_a_doc_collection_refusal_lists_errors_without_the_input(module: s
 def test_the_runner_settings_refusal_names_the_field_not_the_value(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from meho_backplane.runner import settings as runner_settings
     from meho_backplane.runner.settings import RunnerConfigError, get_runner_settings
 
     monkeypatch.setenv("MEHO_RUNNER_CENTRAL_URL", "https://central.invalid")
     monkeypatch.setenv("MEHO_RUNNER_ID", "r1")
-    monkeypatch.setenv("MEHO_RUNNER_TICK_INTERVAL_SECONDS", "-731.0091")
+    monkeypatch.setattr(runner_settings, "DEFAULT_TICK_INTERVAL_SECONDS", -731.0091)
     get_runner_settings.cache_clear()
     try:
         with pytest.raises(RunnerConfigError) as caught:

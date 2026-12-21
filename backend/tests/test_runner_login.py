@@ -418,7 +418,7 @@ async def test_a_missing_key_is_reported_and_no_new_key_is_made(tmp_path: Path) 
         await open_signed_jwt_login(_settings(tmp_path), transport=central.transport())
     assert "runner-principal register" in str(caught.value)
     assert "MEHO_RUNNER_ENROLLMENT_CODE" in str(caught.value)
-    assert "empty MEHO_RUNNER_SPOOL_DIR" in str(caught.value)
+    assert "empty spool directory (/var/lib/meho/runner-spool)" in str(caught.value)
     assert "keep the old one" in str(caught.value)
     assert central.requests == []
     assert not (tmp_path / KEY_FILE_NAME).exists()
@@ -816,7 +816,9 @@ async def test_startup_reads_the_code_the_key_folder_and_the_token_url_from_the_
     monkeypatch.setenv("MEHO_RUNNER_CENTRAL_URL", "https://central.test")
     monkeypatch.setenv("MEHO_RUNNER_ID", "site-a")
     monkeypatch.setenv("MEHO_RUNNER_ENROLLMENT_CODE", "code-from-env")
-    monkeypatch.setenv("MEHO_RUNNER_KEY_DIR", str(key_dir))
+    from meho_backplane.runner import settings as runner_settings
+
+    monkeypatch.setattr(runner_settings, "DEFAULT_KEY_DIR", str(key_dir))
     monkeypatch.setenv("MEHO_RUNNER_TOKEN_URL", token_url)
     central = _Central()
     get_runner_settings.cache_clear()

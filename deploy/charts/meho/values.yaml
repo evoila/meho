@@ -838,12 +838,6 @@ config:
     region: ""
     # -- Days a tenant's sessions are kept when the tenant set no period (`90`).
     retentionDaysDefault: ""
-    # -- Largest compressed archive in bytes (`26214400`, 25 MiB).
-    maxUploadBytes: ""
-    # -- Largest unpacked archive in bytes (`268435456`, 256 MiB).
-    maxUnpackedBytes: ""
-    # -- Most entries (files and folders) in one archive (`2000`).
-    maxFiles: ""
     # -- `"true"` or `"false"`: run the cleanup job (`true`).
     cleanupEnabled: ""
     # -- Seconds between cleanup runs, at least 60 (`3600`).

@@ -1096,8 +1096,6 @@ async def _publish_dashboard_event(
     group). Never raises, so a failed publish cannot stop the investigator or
     the notifier that run beside it.
     """
-    if not get_settings().checks_agent_events:
-        return
     try:
         await publish_dashboard_changed(
             tenant_id=tenant_id,
@@ -1607,9 +1605,7 @@ async def _group_is_covered(tenant_id: uuid.UUID, work_ref: str) -> bool:
         )
         return True
     settings = get_settings()
-    if settings.checks_agent_events and await _trigger_owns_agent(
-        tenant_id, settings.checks_investigator_agent
-    ):
+    if await _trigger_owns_agent(tenant_id, settings.checks_investigator_agent):
         _log().info(
             "checks_investigation_skipped_trigger_owns",
             work_ref=work_ref,

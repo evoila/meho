@@ -44,7 +44,6 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",
         "audit_session_links",
-        "checks_agent_events",
         "checks_failed_call_details",
         "embedding_model_health_check",
         "group_listing_operations",

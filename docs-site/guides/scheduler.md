@@ -148,21 +148,6 @@ A trigger can start an agent when a [Sensor](sensors-quickstart.md) or a
 Dashboard changes state. So the simple model is: an agent, plus a trigger.
 The trigger is a schedule, a webhook, or a Sensor or Dashboard change.
 
-### Step 0: turn on the switch
-
-MEHO publishes these events only when `CHECKS_AGENT_EVENTS` is `true`. It is
-off by default. While it is off, a trigger that waits for a Sensor or a
-Dashboard never starts.
-
-The Helm chart has no value of its own for it. Set it with `extraEnv` in your
-values file, then upgrade the release:
-
-```yaml
-extraEnv:
-  - name: CHECKS_AGENT_EVENTS
-    value: "true"
-```
-
 ### The four choices
 
 | Start when | CLI flag | Console ("Start on") |
@@ -306,9 +291,6 @@ meho scheduler create --kind event \
   --only-worse
 ```
 
-If `CHECKS_AGENT_EVENTS` is still off, the answer carries a notice that the
-trigger will not start until you turn the switch on.
-
 **4. Make the Sensor fail.** Point one deployment at an image that does not
 exist, so a pod gets stuck. Wait for the next Sensor check. The state changes
 from `ok` to `degraded`, and MEHO starts the agent.
@@ -342,8 +324,7 @@ The folder
 has everything: the agent (`agent.json`) and the trigger (`trigger.json`).
 Its README lists the commands. In short:
 
-1. Turn on `CHECKS_AGENT_EVENTS`.
-2. Register the login `agent:checks-investigator` with
+1. Register the login `agent:checks-investigator` with
    `--grants read-everything`, then create the agent from the file. The agent
    only reads; with the default policy, anything else it tries waits for a
    person's approval.
@@ -373,7 +354,7 @@ this page is its agent-run twin.
 | Startup logs `scheduler_vault_token_will_expire` (ERROR) | `VAULT_SCHEDULER_TOKEN` is non-renewable or has an `explicit_max_ttl` — it will die despite renewal. | Re-mint it as a periodic token: `vault token create -period=768h …`. |
 | `403 insufficient_role` on `scheduler create` / `cancel` | Creating and cancelling triggers need **tenant_admin**; listing is operator. | Use a tenant_admin session to author triggers. |
 | `scheduler create` answers 422 | MEHO checks the trigger when you create it: a cron expression that does not parse, an unknown `--timezone`, or missing `--inputs` on a `cron` / `one_off` trigger. No trigger is made. | Fix the 5-field expression, the IANA timezone or the inputs, and create it again. |
-| A Sensor trigger never starts the agent | `CHECKS_AGENT_EVENTS` is off, or the trigger's filter does not match. | Turn the switch on (see [Start an agent when a Sensor or Dashboard changes](#start-an-agent-when-a-sensor-or-dashboard-changes)). Check the filter with `meho scheduler list --json`. |
+| A Sensor trigger never starts the agent | The trigger's filter does not match the Sensor or state change. | Check the filter with `meho scheduler list --json` and verify the Sensor confirmed a state change. |
 | A scheduled write is stuck `awaiting_approval` | Working as designed — with the default policy, every agent write above `safe` waits for a person, under the agent's subject. | Approve it as yourself; because the requester is the agent, it is not your own change. A `dangerous` or `destructive` write needs an admin ([approvals](approvals-and-break-glass.md)). |
 | A run interrupted mid-flight (scheduler restart) shows as failed | The default `--in-flight-policy=fail_into_audit` records a killed-mid-run trigger as a failure rather than silently resuming it. | Set `--in-flight-policy=resume` at create time if you want interrupted runs picked back up on restart. |
 

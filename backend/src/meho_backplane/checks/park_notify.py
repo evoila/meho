@@ -11,8 +11,8 @@ that holds the Sensor, through the same path as the other check mails
 ``MAIL_RECIPIENT_ALLOWLIST``, and each attempt is stored on the Dashboard and
 in the audit log (:func:`~meho_backplane.checks.mail_result.record_mail_result`).
 
-The mail does not depend on ``CHECKS_AGENT_EVENTS``. The reason it names is
-``target_credential_stale``. Like the other check mails, it never raises.
+The reason it names is ``target_credential_stale``. Like the other check
+mails, it never raises.
 """
 
 from __future__ import annotations

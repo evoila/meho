@@ -46189,7 +46189,7 @@
           "check_source": {
             "$ref": "#/components/schemas/CheckSource",
             "nullable": true,
-            "description": "Only for kind=event, and not together with event_filter. Starts the agent on a Sensor or a Dashboard change: {kind: sensor|dashboard, id or name (none = any), only_worsening}. MEHO turns it into the event filter and stores the id. Such a trigger fires only when CHECKS_AGENT_EVENTS is on."
+            "description": "Only for kind=event, and not together with event_filter. Starts the agent on a Sensor or a Dashboard change: {kind: sensor|dashboard, id or name (none = any), only_worsening}. MEHO turns it into the event filter and stores the id."
           },
           "timezone": {
             "type": "string",
@@ -46384,7 +46384,7 @@
             "type": "string",
             "nullable": true,
             "title": "Notice",
-            "description": "Set only on the create answer, when the trigger will not fire yet (a check_source trigger while CHECKS_AGENT_EVENTS is off)."
+            "description": "Optional informational notice set on the create answer when present."
           }
         },
         "type": "object",

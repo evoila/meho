@@ -333,11 +333,14 @@ async def _call(op_id: str, *, tenant_id: uuid.UUID = _TENANT) -> Any:
     )
 
 
-async def _offered(*, tenant_id: uuid.UUID = _TENANT) -> tuple[set[str], set[str], set[str]]:
+async def _offered(
+    *, tenant_id: uuid.UUID = _TENANT, include_raw: bool = False
+) -> tuple[set[str], set[str], set[str]]:
     """The op ids search finds, the op ids of the group list, and its group keys."""
-    found = await search_operations(
-        _operator(tenant_id), {"connector_id": _CONNECTOR_ID, "query": "probe box", "limit": 50}
-    )
+    search_args: dict[str, Any] = {"connector_id": _CONNECTOR_ID, "query": "probe box", "limit": 50}
+    if include_raw:
+        search_args["include_raw"] = True
+    found = await search_operations(_operator(tenant_id), search_args)
     groups = await list_operation_groups(
         _operator(tenant_id), {"connector_id": _CONNECTOR_ID}, list_operations=True
     )
@@ -597,7 +600,7 @@ async def test_case9_an_imported_row_with_the_key_is_unchanged(embedding: AsyncM
 
     assert len(_left_out_lines(logs)) == 1
     assert await _row(_WIPE) == stored
-    searched, _listed, _groups = await _offered()
+    searched, _listed, _groups = await _offered(include_raw=True)
     assert _WIPE in searched
     assert (await _call(_WIPE)).extras.get("error_code") != "operation_left_out"
 

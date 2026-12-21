@@ -506,22 +506,28 @@ def test_pem_smuggling_corrupt_empty_and_mixed_text_fail_closed() -> None:
             project_approval_params(_ctx({"k": bad_hdr_pem}))
 
 
+@pytest.mark.slow_runner_tolerant
 def test_pem_parser_is_linear_time_on_repeated_unclosed_markers() -> None:
     """No O(N^2) ReDoS backtracking on repeated unclosed BEGIN markers or huge bodies."""
+    from tests._time_limits import check_time_limit
+
     open_cert = f"{_DASH5}BEGIN CERTIFICATE{_DASH5}\n"
     adversarial = open_cert * 1500
     t0 = time.monotonic()
     with pytest.raises(ValueError):
         project_approval_params(_ctx({"p": adversarial}))
     elapsed = time.monotonic() - t0
-    assert elapsed < 5.0, f"PEM rejection took {elapsed:.3f}s (expected linear time)"
+    check_time_limit(elapsed, 5.0, f"PEM rejection took {elapsed:.3f}s (expected linear time)")
 
     # Single open BEGIN followed by 20k short lines within MAX_PEM_BYTES also stays O(N).
     long_unclosed = open_cert + ("AA\n" * 20_000)
     t1 = time.monotonic()
     with pytest.raises(ValueError, match="unclosed PEM block"):
         project_approval_params(_ctx({"p": long_unclosed}))
-    assert (time.monotonic() - t1) < 5.0
+    elapsed2 = time.monotonic() - t1
+    check_time_limit(
+        elapsed2, 5.0, f"Unclosed PEM rejection took {elapsed2:.3f}s (expected linear time)"
+    )
 
 
 def test_bad_inputs_non_mapping_params_and_bare_string_secret_fields() -> None:

@@ -914,7 +914,7 @@ register_mcp_tool(
                     "format": "uuid",
                     "description": (
                         "Check your approval request (`extras.approval_request_id`). "
-                        "Send only `connector_id`, `op_id` and this; nothing runs."
+                        "Send only `connector_id`, `op_id` and this; MEHO runs nothing."
                     ),
                 },
             },

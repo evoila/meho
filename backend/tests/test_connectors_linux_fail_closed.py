@@ -34,6 +34,7 @@ from meho_backplane.connectors.linux.ops_inspect import LinuxInspectError
 from meho_backplane.connectors.linux.ops_write import (
     LinuxWriteOwnMessageError,
     linux_script_run,
+    linux_script_run_as_root,
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
@@ -313,10 +314,10 @@ async def test_script_run_missing_exit_status_raises_own_message_error(use_sudo:
             ),
             pytest.raises(LinuxWriteOwnMessageError) as raised,
         ):
-            await linux_script_run(
+            await linux_script_run_as_root(
                 connector,
                 target,
-                {"script": "sleep 400; echo done", "timeout_seconds": 600, "use_sudo": True},
+                {"script": "sleep 400; echo done", "timeout_seconds": 600},
             )
     else:
         with (
@@ -326,7 +327,7 @@ async def test_script_run_missing_exit_status_raises_own_message_error(use_sudo:
             await linux_script_run(
                 connector,
                 target,
-                {"script": "sleep 400; echo done", "timeout_seconds": 600, "use_sudo": False},
+                {"script": "sleep 400; echo done", "timeout_seconds": 600},
             )
     assert "lost the SSH connection before returning an exit code" in str(raised.value)
     assert raised.value.remediation is not None

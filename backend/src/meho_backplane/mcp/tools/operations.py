@@ -1106,14 +1106,9 @@ register_mcp_tool(
                 "target": {
                     "type": ["string", "object", "null"],
                     "description": (
-                        "Target reference. Use a `name` returned by "
-                        "`list_targets`. Do not guess. Same two shapes as "
-                        '`call_operation`: a bare string `"<target-name>"` '
-                        'or a dict `{"name": "<target-name>"}` (with an '
-                        "optional `fqdn` override). Pass null for ops that "
-                        "do not act on a target. Resolving the target lets "
-                        "the preview reflect the same connector + mount "
-                        "prefix the real dispatch would hit."
+                        'Target `name` from `list_targets`: `"<name>"` or '
+                        '`{"name": "<name>"}` (optional `fqdn` override). '
+                        "Null for targetless ops."
                     ),
                     "minLength": 1,
                     "properties": {
@@ -1121,23 +1116,15 @@ register_mcp_tool(
                         "fqdn": {
                             "type": "string",
                             "minLength": 1,
-                            "description": (
-                                "Per-call override for the resolved "
-                                "target's `fqdn` column; threaded into the "
-                                "connector for vhost routing. Dict-shape "
-                                "only."
-                            ),
+                            "description": "Host name override for this call only.",
                         },
                     },
                 },
                 "params": {
                     "type": "object",
                     "description": (
-                        "Operation-specific parameters. Validated against "
-                        "the operation's parameter_schema before the "
-                        "request is resolved; an invalid shape returns "
-                        '`status="error"` + `extras.validation_errors` '
-                        "(the same shape `call_operation` rejects with)."
+                        "Operation parameters, validated like `call_operation` "
+                        '(invalid input returns `status="error"` + `extras.validation_errors`).'
                     ),
                 },
             },

@@ -253,7 +253,7 @@ async def get_groups(
                 "limit": limit,
                 "cursor": cursor,
                 "include_raw": include_raw,
-                "group": group,
+                "group": group if isinstance(group, str) else None,
             },
         )
     except ConnectorNotIngestedError as exc:

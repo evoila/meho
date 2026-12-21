@@ -112,7 +112,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   GSM_WIF_SERVICE_ACCOUNT: {{ .Values.gsm.workloadIdentityFederation.serviceAccount | quote }}
   GSM_WIF_SUBJECT_TOKEN_TYPE: {{ .Values.gsm.workloadIdentityFederation.subjectTokenType | quote }}
   DATABASE_POOL_SIZE: {{ .Values.config.databasePoolSize | quote }}
-  DATABASE_POOL_TIMEOUT: {{ .Values.config.databasePoolTimeout | quote }}
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image

@@ -552,7 +552,6 @@ config:
   # service-account JSON key is ever used. Rendered as `GSM_IMPERSONATE_SA`.
   gsmImpersonateSa: ""
   databasePoolSize: "10"
-  databasePoolTimeout: "30.0"
   # MCP audience binding (G0.8-T4 #633). The `/mcp` router is mounted
   # unconditionally; every `/mcp` Bearer token must carry
   # `aud == MCP_RESOURCE_URI`. Leave both blank for the common

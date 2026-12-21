@@ -93,9 +93,9 @@ spec:
         # The pre-install hook Job (templates/migration-job.yaml) would run
         # before Helm creates the database, so in this mode the Job is not
         # rendered and every backplane pod migrates before it starts. The
-        # runner waits for the database (`MIGRATION_DB_WAIT_SECONDS`,
-        # default 300 s) and holds a PostgreSQL advisory lock while it
-        # migrates, so a second replica waits and then changes nothing. A
+        # runner waits for the database (up to 300 s) and holds a PostgreSQL
+        # advisory lock while it migrates, so a second replica waits and then
+        # changes nothing. A
         # failed migration keeps the pod out of Ready: `helm --wait` fails.
         # With the default Recreate strategy the old pod has already stopped,
         # so MEHO is down until `helm rollback` (docs/acceptance/rollback.md).

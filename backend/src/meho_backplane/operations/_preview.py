@@ -493,8 +493,6 @@ class PreviewContext:
             the same behaviour as an unmatched override.
         agent_preview: ``True`` when the agent's own ``preview_operation``
             asks, ``False`` (the default) for the approval request. A
-            builder may show the approver more than the agent; what the
-            agent gets beyond that follows ``PREVIEW_TYPED_WRITES``. A
             builder switch (:func:`register_preview_builder_switch`)
             applies only to the agent's side.
         reads_target: ``True`` only when the agent's own preview gave the

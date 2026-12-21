@@ -38,18 +38,9 @@ an error), the card says ``current_values_available: false`` (or
 ``current_mappers_available: false``) and shows the new values only. It
 never shows an empty "now" side as if the object had no values.
 
-The approval request a person reads (the approval card and the approvals
-API) always shows these cards. What the caller gets back from
-``preview_operation`` is behind the switch ``KEYCLOAK_RIGHTS_CHANGE_CARDS``
-(``Settings.keycloak_rights_change_cards``, off by default). Off, that
-preview of ``keycloak.client.update``, ``keycloak.protocol_mapper.create``,
-``keycloak.client.create`` and ``keycloak.client_scope.create`` is the
-generic params echo, and the one
-of ``keycloak.realm.update`` is the realm card of
-:mod:`.ops_write_realm_smtp` without ``current_values``. The MCP approval
-tools (``meho_approvals_get`` and ``meho_approvals_list``) give the caller
-the same answers while the switch is off
-(:func:`~meho_backplane.operations._preview.proposed_effect_for_agent`).
+The approval request (the approval card and the approvals API),
+``preview_operation``, and the MCP approval tools (``meho_approvals_get``
+and ``meho_approvals_list``) always show these cards.
 """
 
 from __future__ import annotations
@@ -74,11 +65,8 @@ from meho_backplane.operations._preview import (
     PreviewBuilder,
     PreviewContext,
     _redact_echoed_params,
-    register_person_only_preview_keys,
     register_preview_builder,
-    register_preview_builder_switch,
 )
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.connectors.keycloak.connector import KeycloakConnector
@@ -94,10 +82,6 @@ CLIENT_UPDATE_OP_ID = "keycloak.client.update"
 PROTOCOL_MAPPER_CREATE_OP_ID = "keycloak.protocol_mapper.create"
 CLIENT_CREATE_OP_ID = "keycloak.client.create"
 CLIENT_SCOPE_CREATE_OP_ID = "keycloak.client_scope.create"
-
-
-def _cards_on() -> bool:
-    return get_settings().keycloak_rights_change_cards
 
 
 def _text(value: Any) -> str | None:
@@ -239,7 +223,7 @@ async def _client_update_card(ctx: PreviewContext) -> dict[str, Any] | None:
 async def _realm_update_card(ctx: PreviewContext) -> dict[str, Any] | None:
     """Card for ``keycloak.realm.update``: the realm card plus the realm's values now."""
     card = await _realm_update_preview(ctx)
-    if card is None or (ctx.agent_preview and not _cards_on()):
+    if card is None:
         return card
     return _add_current_values(card, ctx, await _read_realm(ctx), _representation(ctx))
 
@@ -293,14 +277,9 @@ def _register() -> None:
         (CLIENT_CREATE_OP_ID, _new_object_card("client")),
         (CLIENT_SCOPE_CREATE_OP_ID, _new_object_card("client_scope")),
     ):
-        register_preview_builder(op_id, with_platform_facts(op_id, builder, agent_switch=_cards_on))
-        if op_id != REALM_UPDATE_OP_ID:
-            register_preview_builder_switch(op_id, _cards_on)
+        register_preview_builder(
+            op_id, with_platform_facts(op_id, builder, include_in_agent_preview=True)
+        )
 
 
 _register()
-register_person_only_preview_keys(
-    REALM_UPDATE_OP_ID,
-    _cards_on,
-    frozenset({"current_values", "current_values_available", "grant"}),
-)

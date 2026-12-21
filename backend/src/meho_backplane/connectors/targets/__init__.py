@@ -64,11 +64,8 @@ from meho_backplane.op_classes import declare_wait_when_set
 from meho_backplane.operations._preview import (
     register_card_warnings,
     register_preview_builder,
-    register_preview_builder_switch,
 )
-from meho_backplane.operations.preview_needs_switch import register_preview_needs_switch
 from meho_backplane.operations.typed_register import register_typed_op_registrar
-from meho_backplane.settings import get_settings
 
 # Queue the targets.* typed-op upserts onto the lifespan-driven registrar
 # list (run after the connector eager-import pass).
@@ -80,13 +77,8 @@ register_typed_op_registrar(register_targets_update_operation)
 # The preview of targets.remove names the target and its topology count.
 register_preview_builder(TARGETS_REMOVE_OP_ID, build_targets_remove_preview)
 register_preview_builder(TARGETS_UPDATE_OP_ID, build_targets_update_preview)
-# The approval card of targets.register shows the new target's values. The
-# agent's own preview gets the card only with PREVIEW_TYPED_WRITES on.
+# The approval card and agent preview of targets.register show the new target's values.
 register_preview_builder(TARGETS_REGISTER_OP_ID, build_targets_register_preview)
-register_preview_builder_switch(TARGETS_REGISTER_OP_ID, lambda: get_settings().preview_typed_writes)
-# The agent's preview of targets.register opens only with PREVIEW_TYPED_WRITES
-# on, although every call waits for approval.
-register_preview_needs_switch(TARGETS_REGISTER_OP_ID)
 # The card shows the realm warnings of the target as it will be after the write.
 register_card_warnings(TARGETS_REGISTER_OP_ID, targets_register_card_warnings)
 register_card_warnings(TARGETS_UPDATE_OP_ID, targets_update_card_warnings)

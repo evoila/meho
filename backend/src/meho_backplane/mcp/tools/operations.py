@@ -1060,17 +1060,21 @@ register_mcp_tool(
             "and never re-dispatches a past one. Covers ingested HTTP ops "
             "(`source_kind='ingested'`). A typed/composite op returns "
             '`status="unavailable"` (no single literal HTTP request), '
-            "except a destructive or approval-gated one: it returns "
+            "except a write or an approval-gated one: it returns "
             '`status="ok"`, `method="COMPOSITE"`, the redacted params and '
             "a `preview_hash`. It shows the plan as `proposed_effect` only "
             "when the plan can be built without contacting the target; "
             "otherwise `plan_shown` is false and `plan_note` says the plan "
-            "is shown on the approval request instead. An approval-gated "
-            "typed/composite op that writes, makes, reads or uses a credential "
-            "and is not destructive (for example `vault.kv.put`) is NOT "
-            'previewable and stays `status="unavailable"`, so its secret '
-            "params never surface. `targets.register` at its built-in risk "
-            'level stays `status="unavailable"` too. Every preview whose op '
+            "is shown on the approval request instead. A typed/composite op "
+            "that writes, makes, reads or uses a credential (for example "
+            "`keycloak.user.reset_password`) with its own safe preview "
+            'returns `status="ok"` with a `preview_hash` and no params copy: '
+            "a secret value never shows. It shows `proposed_effect` only "
+            "when that preview builds a plan; otherwise `plan_shown` is "
+            "false. One with no safe preview of its own stays "
+            '`status="unavailable"`, unless it is destructive. A typed op '
+            "marked `safe` that needs no approval stays "
+            '`status="unavailable"`, also when it writes. Every preview whose op '
             "resolves (ok, "
             "unavailable, and the error statuses after the op lookup) also "
             "says the risk level and whether this call will wait for "

@@ -337,34 +337,6 @@ class AgentSurfaceSettings(BaseModel):
     #: read. Off: the preview never contacts the cluster. Set via
     #: ``K8S_APPLY_PREVIEW_DRY_RUN``.
     k8s_apply_preview_dry_run: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    #: Wider ``preview_operation`` for typed writes (#5074), behind a switch
-    #: that is off by default. When on, a typed write previews also when it
-    #: does not carry ``requires_approval``, and a credential write with its
-    #: own preview builder shows that plan (never a copy of the params).
-    #: Off: the same answers, hashes and tool texts as before. Set via
-    #: ``PREVIEW_TYPED_WRITES``.
-    preview_typed_writes: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: What ``preview_operation`` gives back for Keycloak changes of
-    #: rights. The approval request a person reads always shows their cards:
-    #: for ``keycloak.client.update`` and ``keycloak.realm.update`` the values
-    #: now of each field the request sends next to the new values, for
-    #: ``keycloak.protocol_mapper.create`` the client's mappers now and the
-    #: new one (:mod:`meho_backplane.connectors.keycloak.ops_write_rights_card`).
-    #: More changes of rights show the object as it is now, such as the roles a
-    #: user has now (:mod:`meho_backplane.connectors.keycloak.ops_write_current_state`).
-    #: On, ``preview_operation`` shows the same cards. Off (the default), it
-    #: gives back the same answers as before. Set via
-    #: ``KEYCLOAK_RIGHTS_CHANGE_CARDS``.
-    keycloak_rights_change_cards: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: What a caller reads about a ``linux:`` side of ``secret.move``. The
-    #: approval request a person reads always shows the name as typed
-    #: (``target``), the Linux target it points to (``target_id``,
-    #: ``target_name``), its ``host`` and its SSH ``port``. On,
-    #: ``preview_operation`` adds ``target`` to a ``linux:`` side, and
-    #: ``meho_approvals_get`` / ``meho_approvals_list`` show all five. Off
-    #: (the default), they give back the same answers as before. Set via
-    #: ``SECRET_MOVE_LINUX_TARGET_CARD``.
-    secret_move_linux_target_card: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Call hints on each ``search_operations`` hit (#4331), behind a switch
     #: that is off by default. When on, each ranked hit also has
     #: ``required_params`` (the names in the top-level ``required`` list of
@@ -495,15 +467,6 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         k8s_apply_preview_dry_run=parse_bool_env(
             os.environ.get("K8S_APPLY_PREVIEW_DRY_RUN", "true"),
-        ),
-        preview_typed_writes=parse_bool_env(
-            os.environ.get("PREVIEW_TYPED_WRITES"),
-        ),
-        keycloak_rights_change_cards=parse_bool_env(
-            os.environ.get("KEYCLOAK_RIGHTS_CHANGE_CARDS"),
-        ),
-        secret_move_linux_target_card=parse_bool_env(
-            os.environ.get("SECRET_MOVE_LINUX_TARGET_CARD"),
         ),
         search_hit_call_hints=parse_bool_env(
             os.environ.get("SEARCH_HIT_CALL_HINTS"),

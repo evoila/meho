@@ -51,7 +51,6 @@ operation made from an API file at run time.
 from __future__ import annotations
 
 import json
-import os
 import uuid
 from dataclasses import asdict
 from typing import Any
@@ -78,7 +77,6 @@ from meho_backplane.policy.model import CallerColumn
 from meho_backplane.policy.service import builtin_install_document
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.policy.store import connector_id_of
-from meho_backplane.settings import get_settings
 
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
@@ -250,27 +248,14 @@ async def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
 def _agent_previews(
     descriptors: list[EndpointDescriptor],
 ) -> dict[tuple[str, str], dict[str, bool]]:
-    """Whether an agent gets a preview for each built-in op with ``PREVIEW_TYPED_WRITES`` off/on."""
-    previous = os.environ.get("PREVIEW_TYPED_WRITES")
+    """Whether an agent gets a preview for each built-in op (always on after #7389)."""
     result: dict[tuple[str, str], dict[str, bool]] = {}
-    try:
-        os.environ["PREVIEW_TYPED_WRITES"] = "false"
-        get_settings.cache_clear()
-        off_by_key = {(connector_id_of(d), d.op_id): bool(_is_previewable(d)) for d in descriptors}
-        os.environ["PREVIEW_TYPED_WRITES"] = "true"
-        get_settings.cache_clear()
-        on_by_key = {(connector_id_of(d), d.op_id): bool(_is_previewable(d)) for d in descriptors}
-        for key in off_by_key:
-            result[key] = {
-                "preview_typed_writes_off": off_by_key[key],
-                "preview_typed_writes_on": on_by_key[key],
-            }
-    finally:
-        if previous is None:
-            os.environ.pop("PREVIEW_TYPED_WRITES", None)
-        else:
-            os.environ["PREVIEW_TYPED_WRITES"] = previous
-        get_settings.cache_clear()
+    for d in descriptors:
+        previewable = bool(_is_previewable(d))
+        result[(connector_id_of(d), d.op_id)] = {
+            "preview_typed_writes_off": previewable,
+            "preview_typed_writes_on": previewable,
+        }
     return result
 
 

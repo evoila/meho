@@ -3,22 +3,17 @@
 
 """A preview of a typed write shows what it will change (#5074).
 
-With the ``PREVIEW_TYPED_WRITES`` switch off (the default), a typed
-``caution`` write that does not carry ``requires_approval`` (the stand-in
-``demo.lab.create``) and a credential write with its own safe preview
-(``keycloak.user.reset_password``) both answer ``status="unavailable"``.
-With the switch on, both preview. A credential write shows only its own plan: the params are never
-copied, and a secret value never shows.
-
-Most tests here run with the switch on. The tests named ``*_switch_off_*``
-prove that with it off the answers, the hashes and the tool texts stay as
-they were.
+Typed writes that are not marked ``safe`` (such as ``demo.lab.create``) and
+credential writes with their own safe preview (``keycloak.user.reset_password``)
+always preview. A credential write shows only its own plan: the params are
+never copied, and a secret value never shows.
 """
 
 from __future__ import annotations
 
 import uuid
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -29,10 +24,6 @@ import meho_backplane.mcp.tools.operations  # noqa: F401 — registers the tool
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.mcp.registry import tool_for_settings
-from meho_backplane.mcp.tools._preview_typed_writes_text import (
-    PREVIEW_OPERATION_TYPED_WRITES_SHORT,
-    TYPED_WRITE_TEXT_SWAPS,
-)
 from meho_backplane.mcp.tools._short_tool_texts import PREVIEW_OPERATION_SHORT
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations._preview import (
@@ -319,14 +310,8 @@ def _switch(monkeypatch: pytest.MonkeyPatch, name: str, on: bool) -> None:
     get_settings.cache_clear()
 
 
-def test_switch_is_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("PREVIEW_TYPED_WRITES", raising=False)
-    get_settings.cache_clear()
-    assert get_settings().preview_typed_writes is False
-
-
 @pytest.mark.asyncio
-async def test_switch_off_caution_write_without_requires_approval_stays_unavailable(
+async def test_caution_write_always_previews_even_with_removed_env_false(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
@@ -334,14 +319,13 @@ async def test_switch_off_caution_write_without_requires_approval_stays_unavaila
 
     envelope = await _preview("demo.lab.create", {"name": "lab-a"})
 
-    assert envelope["status"] == "unavailable"
-    assert envelope["extras"]["reason"] == "not_ingested"
-    assert "redacted_body" not in envelope
-    assert "preview_hash" not in envelope
+    assert envelope["status"] == "ok"
+    assert envelope["method"] == "COMPOSITE"
+    assert isinstance(envelope["preview_hash"], str)
 
 
 @pytest.mark.asyncio
-async def test_switch_off_credential_write_with_builder_stays_unavailable(
+async def test_credential_write_with_builder_always_previews_even_with_removed_env_false(
     stub_embedding_service: AsyncMock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
@@ -355,9 +339,9 @@ async def test_switch_off_credential_write_with_builder_stays_unavailable(
 
     envelope = await _preview("keycloak.user.reset_password", {**params, "password": _SECRET})
 
-    assert envelope["status"] == "unavailable"
-    assert "redacted_body" not in envelope
-    assert "proposed_effect" not in envelope
+    assert envelope["status"] == "ok"
+    assert envelope["redacted_body"] is None
+    assert envelope["plan_shown"] is True
     assert _SECRET not in str(envelope)
 
 
@@ -369,14 +353,14 @@ async def test_switch_off_credential_write_with_builder_stays_unavailable(
         ("demo.typed.delete", "destructive", True),
     ],
 )
-async def test_switch_does_not_change_gated_or_destructive_previews(
+async def test_gated_or_destructive_previews_unchanged(
     stub_embedding_service: AsyncMock,
     monkeypatch: pytest.MonkeyPatch,
     op_id: str,
     safety_level: str,
     requires_approval: bool,
 ) -> None:
-    """An op that previewed before gives the same answer and hash in both states."""
+    """An op that previewed before gives the same answer and hash regardless of removed env."""
     await _register(
         stub_embedding_service,
         op_id,
@@ -400,46 +384,24 @@ def _shown_preview_tool() -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("short", [False, True], ids=["full-text", "short-text"])
-def test_switch_off_tool_text_is_unchanged(monkeypatch: pytest.MonkeyPatch, short: bool) -> None:
-    # Off: the dry run of ``k8s.apply`` (on by default) changes the same tool text.
-    _switch(monkeypatch, "K8S_APPLY_PREVIEW_DRY_RUN", False)
-    _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", short)
-    _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
-    registered = mcp_registry._TOOLS["preview_operation"][0]
-
-    description = _shown_preview_tool()["description"]
-
-    if short:
-        assert description.endswith(PREVIEW_OPERATION_SHORT.description)
-    else:
-        assert description == registered.description
-    assert "except a write" not in description
-    assert "keycloak.user.reset_password" not in description
-
-
-@pytest.mark.parametrize("short", [False, True], ids=["full-text", "short-text"])
-def test_switch_on_tool_text_says_the_new_rule(
+def test_tool_text_always_says_the_typed_write_rule(
     monkeypatch: pytest.MonkeyPatch, short: bool
 ) -> None:
     # Off: the dry run of ``k8s.apply`` (on by default) changes the same tool text.
     _switch(monkeypatch, "K8S_APPLY_PREVIEW_DRY_RUN", False)
     _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", short)
-    _switch(monkeypatch, "PREVIEW_TYPED_WRITES", True)
+    _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
     registered = mcp_registry._TOOLS["preview_operation"][0]
 
     shown = _shown_preview_tool()
 
     if short:
-        assert shown["description"].endswith(PREVIEW_OPERATION_TYPED_WRITES_SHORT.description)
+        assert shown["description"].endswith(PREVIEW_OPERATION_SHORT.description)
         assert "except a write" in shown["description"]
     else:
-        for old, new in TYPED_WRITE_TEXT_SWAPS:
-            assert old in registered.description
-            assert old not in shown["description"]
-            assert new in shown["description"]
-    # Only the text changes: the input schema is the same in both states.
-    _switch(monkeypatch, "PREVIEW_TYPED_WRITES", False)
-    assert shown["inputSchema"] == _shown_preview_tool()["inputSchema"]
+        assert shown["description"] == registered.description
+        assert "except a write or an approval-gated one" in shown["description"]
+        assert "keycloak.user.reset_password" in shown["description"]
 
 
 _INGESTED_CREDENTIAL_WRITE_TEXT = (
@@ -448,12 +410,10 @@ _INGESTED_CREDENTIAL_WRITE_TEXT = (
 )
 
 
-@pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
 def test_short_text_says_how_each_kind_of_credential_write_previews(
-    monkeypatch: pytest.MonkeyPatch, switch_on: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", True)
-    _switch(monkeypatch, "PREVIEW_TYPED_WRITES", switch_on)
 
     description = _shown_preview_tool()["description"]
 
@@ -466,34 +426,45 @@ def test_short_text_says_how_each_kind_of_credential_write_previews(
         "its plan when that preview builds one (if not, `plan_shown` is false). Without one, "
         "a destructive one shows the redacted params and a "
         '`preview_hash`; any other stays `status="unavailable"`.'
-        if switch_on
-        else "A typed one that writes, makes, reads or uses a credential stays "
-        '`status="unavailable"`, unless it is destructive: then it shows '
-        "the redacted params and a `preview_hash`. `targets.register` at its built-in risk "
-        'level stays `status="unavailable"` too.'
     )
     assert description.endswith(_INGESTED_CREDENTIAL_WRITE_TEXT + typed_rule)
 
 
-@pytest.mark.parametrize("switch_on", [False, True], ids=["switch-off", "switch-on"])
 def test_full_text_names_the_destructive_credential_write(
-    monkeypatch: pytest.MonkeyPatch, switch_on: bool
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switch(monkeypatch, "MCP_SHORT_TOOL_TEXTS", False)
-    _switch(monkeypatch, "PREVIEW_TYPED_WRITES", switch_on)
 
     description = _shown_preview_tool()["description"]
 
     rule = (
         'One with no safe preview of its own stays `status="unavailable"`, unless it is '
         "destructive."
-        if switch_on
-        else "An approval-gated typed/composite op that writes, makes, reads or uses a "
-        "credential and is not destructive (for example `vault.kv.put`) is NOT previewable"
     )
     assert rule in description
     plan_rule = (
         "It shows `proposed_effect` only when that preview builds a plan; otherwise "
         "`plan_shown` is false."
     )
-    assert (plan_rule in description) is switch_on
+    assert plan_rule in description
+
+
+def test_retired_preview_and_card_switches_absent_from_backend_src() -> None:
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "PREVIEW_TYPED_WRITES",
+        "KEYCLOAK_RIGHTS_CHANGE_CARDS",
+        "SECRET_MOVE_LINUX_TARGET_CARD",
+        ".preview_typed_writes",
+        "preview_typed_writes:",
+        "keycloak_rights_change_cards",
+        "secret_move_linux_target_card",
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        rel = path.relative_to(src_root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for token in retired:
+            if token in text:
+                hits.append(f"{rel}: {token}")
+    assert hits == []

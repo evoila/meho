@@ -79,7 +79,6 @@ from meho_backplane.operations._validate import params_problem, register_params_
 from meho_backplane.operations.role_floors import register_role_floor
 from meho_backplane.operations.secondary_target_policy import seen_by_caller
 from meho_backplane.operations.typed_register import register_typed_operation
-from meho_backplane.settings import get_settings
 from meho_backplane.targets.extras_changes import (
     apply_extras_changes,
     extras_change_keys,
@@ -488,9 +487,8 @@ async def build_targets_update_preview(ctx: PreviewContext) -> dict[str, Any] | 
     """Show which target ``targets.update`` would change, and each change.
 
     Names the target (id, name, host) and its connector link. ``changes``
-    holds each sent field with its stored value and its new value, so the
-    approver sees for example the new host. The agent's own preview holds
-    ``changes`` only with ``PREVIEW_TYPED_WRITES`` on. When no live target with the
+    holds each sent field with its stored value and its new value, so both
+    the approver and the agent preview see for example the new host. When no live target with the
     id exists in the caller's tenant, or the caller cannot see it, it says
     so; the call would fail.
     Reads only.
@@ -521,10 +519,7 @@ async def build_targets_update_preview(ctx: PreviewContext) -> dict[str, Any] | 
         "fields": fields,
         "result_if_run": "updated" if fields else "fails",
     }
-    # The approver always sees each change; the agent's own preview only
-    # with PREVIEW_TYPED_WRITES on.
-    if not ctx.agent_preview or get_settings().preview_typed_writes:
-        preview["changes"] = _preview_changes(row, ctx.params, ctx)
+    preview["changes"] = _preview_changes(row, ctx.params, ctx)
     return preview
 
 

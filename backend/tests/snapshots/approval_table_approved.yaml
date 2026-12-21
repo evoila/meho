@@ -665,3 +665,211 @@ approved:
     connector_id: policy-registry-1.x
     change: lost_every_call_waits
     reason: policy.apply now retains all policy revisions so cannot_be_undone is false while keeping its governed approval rules
+  - op_id: bind9.config.backup
+    connector_id: bind9-ssh-9.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: bind9.record.add
+    connector_id: bind9-ssh-9.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: freeipa.host.create
+    connector_id: freeipa-jsonrpc-4.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: harbor.robot.create
+    connector_id: harbor-rest-2.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: hyperv.checkpoints.create
+    connector_id: hyperv-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: hyperv.export.vm
+    connector_id: hyperv-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: hyperv.power.start
+    connector_id: hyperv-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: k8s.job.create
+    connector_id: k8s-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: k8s.secret.create
+    connector_id: k8s-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: k8s.secret.read_to_ref
+    connector_id: k8s-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: k8s.secret.update
+    connector_id: k8s-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: keycloak.realm.update
+    connector_id: keycloak-admin-26.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: keycloak.user.check_login
+    connector_id: keycloak-admin-26.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: keycloak.user.create
+    connector_id: keycloak-admin-26.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: keycloak.user.reset_password
+    connector_id: keycloak-admin-26.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: linux.file.write
+    connector_id: linux-ssh-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: linux.script.run
+    connector_id: linux-ssh-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: mail.send
+    connector_id: mail-smtp-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: msad.computer.join-prestage
+    connector_id: msad-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: msad.ou.create
+    connector_id: msad-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: msad.ou.move
+    connector_id: msad-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: msad.user.create
+    connector_id: msad-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: msad.user.enable
+    connector_id: msad-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: msad.user.set
+    connector_id: msad-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: msad.user.set-password
+    connector_id: msad-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: pfsense.config.history
+    connector_id: pfsense-ssh-2.7
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: pfsense.config.show
+    connector_id: pfsense-ssh-2.7
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: pfsense.gateway.add
+    connector_id: pfsense-ssh-2.7
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: pfsense.openvpn.user.create
+    connector_id: pfsense-ssh-2.7
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: rke2.node.config.get
+    connector_id: rke2-ssh-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: rke2.node.config.update
+    connector_id: rke2-ssh-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: rke2.token.rotate
+    connector_id: rke2-ssh-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: secret.handoff.export
+    connector_id: secret-broker-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: secret.handoff.import
+    connector_id: secret-broker-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: targets.register
+    connector_id: targets-registry-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.auth.approle.generate_secret_id
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.auth.userpass.update_password
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.auth.userpass.write
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.kv.generate
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.kv.patch
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.kv.put
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.kv.read
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: vault.token.create_and_store
+    connector_id: vault-1.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: windns.record.add
+    connector_id: windns-ssh-2016.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: winsrv.feature.install
+    connector_id: winsrv-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: winsrv.localuser.create
+    connector_id: winsrv-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: winsrv.service.restart
+    connector_id: winsrv-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: winsrv.service.start
+    connector_id: winsrv-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: wsfc.cluster.test
+    connector_id: wsfc-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: wsfc.groups.move
+    connector_id: wsfc-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: wsfc.nodes.pause
+    connector_id: wsfc-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)
+  - op_id: wsfc.nodes.resume
+    connector_id: wsfc-ssh-2022.x
+    change: opens_preview
+    reason: PREVIEW_TYPED_WRITES is retired and always on (#7389)

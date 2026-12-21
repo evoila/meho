@@ -197,14 +197,17 @@ PREVIEW_OPERATION_SHORT: Final = ShortText(
         "sent or written.\n"
         "Use it to see why a write failed, and to get the `preview_hash` a "
         "destructive call needs. A typed operation gives "
-        '`status="unavailable"`, except a destructive or approval-gated one: '
-        '`method="COMPOSITE"` with the redacted params and a `preview_hash`. An '
+        '`status="unavailable"`, except a write or an approval-gated one: '
+        '`method="COMPOSITE"` with the redacted params and a `preview_hash`. A write '
+        'marked `safe` that needs no approval stays `status="unavailable"`. An '
         "ingested credential write previews with text under a secret name (like "
         "`password`) in the query or body shown as `***REDACTED***`; the path "
         "shows as built. A typed one that writes, makes, reads or uses a "
-        'credential stays `status="unavailable"`, unless it is destructive: then '
-        "it shows the redacted params and a `preview_hash`. `targets.register` "
-        'at its built-in risk level stays `status="unavailable"` too.'
+        "credential and has its own safe preview shows a `preview_hash`, never "
+        "the params, and its plan when that preview builds one (if not, "
+        "`plan_shown` is false). Without one, a destructive one shows "
+        "the redacted params and a `preview_hash`; any other stays "
+        '`status="unavailable"`.'
     ),
     inputs={
         "op_id": "Operation id from `search_operations`.",

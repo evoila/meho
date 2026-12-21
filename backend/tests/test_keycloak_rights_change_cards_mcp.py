@@ -6,10 +6,8 @@
 The approval request a person reads always holds the cards of
 ``keycloak.client.update``, ``keycloak.protocol_mapper.create`` and
 ``keycloak.realm.update``. ``meho_approvals_get`` and
-``meho_approvals_list`` give the caller what ``preview_operation`` gives:
-with ``KEYCLOAK_RIGHTS_CHANGE_CARDS`` off (the default), the generic params
-echo for client update and mapper create, and the realm card without the
-values now for realm update. With the switch on, the full cards.
+``meho_approvals_list`` always give the caller the full cards matching
+``preview_operation`` and the REST view.
 
 Fixture values are made up.
 """
@@ -169,49 +167,14 @@ def _rest_effect(rid: uuid.UUID) -> dict[str, Any]:
     return dict(_view(asyncio.run(_load()), operator=person).proposed_effect or {})
 
 
-@pytest.mark.parametrize("case", [_CLIENT_UPDATE, _MAPPER_CREATE], ids=["client", "mapper"])
-def test_switch_off_mcp_tools_echo_the_params_of_client_update_and_mapper_create(
-    case: tuple[str, dict[str, Any], dict[str, Any]], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    op_id, params, now = case
-    _switch(monkeypatch, on=False)
-    rid = _park(op_id, params, now)
-    agent_preview = _effect(op_id, params, now, for_agent=True)
-
-    got, listed = _mcp_effects(rid)
-
-    assert got == listed == {**agent_preview, **_identity(op_id)}
-    assert "preview" not in got
-    assert got["params_echo"]["representation"] == params["representation"]
-    # The person still reads the full card.
-    assert "preview" in _rest_effect(rid)
-
-
-def test_switch_off_mcp_tools_show_the_realm_card_without_the_values_now(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    op_id, params, now = _REALM_UPDATE
-    _switch(monkeypatch, on=False)
-    rid = _park(op_id, params, now)
-    agent_preview = _effect(op_id, params, now, for_agent=True)
-
-    got, listed = _mcp_effects(rid)
-
-    assert got == listed
-    assert got["preview"] == agent_preview["preview"]
-    assert "current_values" not in got["preview"]
-    assert "current_values_available" not in got["preview"]
-    assert _rest_effect(rid)["preview"]["current_values"] == {"registrationAllowed": False}
-
-
 @pytest.mark.parametrize(
     "case", [_CLIENT_UPDATE, _MAPPER_CREATE, _REALM_UPDATE], ids=["client", "mapper", "realm"]
 )
-def test_switch_on_mcp_tools_show_the_full_card(
+def test_mcp_tools_always_show_the_full_card(
     case: tuple[str, dict[str, Any], dict[str, Any]], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     op_id, params, now = case
-    _switch(monkeypatch, on=True)
+    _switch(monkeypatch, on=False)
     rid = _park(op_id, params, now)
 
     got, listed = _mcp_effects(rid)
@@ -220,7 +183,7 @@ def test_switch_on_mcp_tools_show_the_full_card(
     assert got["preview"] == _effect(op_id, params, now, for_agent=True)["preview"]
 
 
-def test_switch_off_mcp_tools_leave_other_requests_unchanged(
+def test_mcp_tools_leave_other_requests_unchanged(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _switch(monkeypatch, on=False)

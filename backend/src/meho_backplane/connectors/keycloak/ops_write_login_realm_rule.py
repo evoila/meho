@@ -44,9 +44,8 @@ judged by the name Keycloak answers with for it
 (:func:`~.ops_write_grant.named_realm_is_protected`). When MEHO cannot read
 the realm, it counts as the login realm.
 
-A caller (``preview_operation``, ``meho_approvals_get``,
-``meho_approvals_list``) reads the new facts only while
-``KEYCLOAK_RIGHTS_CHANGE_CARDS`` is on.
+Callers (``preview_operation``, ``meho_approvals_get``,
+``meho_approvals_list``) always read these grant facts.
 """
 
 from __future__ import annotations
@@ -62,7 +61,6 @@ from meho_backplane.connectors.keycloak.ops_write_platform_reach import (
     PLATFORM_OPS,
     REASON_KEYS,
     SCOPE_MAPPER_UPDATE,
-    agent_cards_on,
 )
 from meho_backplane.connectors.keycloak.realm_params import realm_fence_problem
 from meho_backplane.connectors.keycloak.rights_changes import (
@@ -71,7 +69,6 @@ from meho_backplane.connectors.keycloak.rights_changes import (
 )
 from meho_backplane.op_classes import needs_per_call_approval
 from meho_backplane.operations._preview import (
-    register_agent_preview_filter,
     register_preview_last_step,
 )
 from meho_backplane.operations.grant_approval import (
@@ -188,8 +185,6 @@ def _grant_cover_check(op_id: str) -> Any:
 
 def _last_step(op_id: str) -> Any:
     async def _step(ctx: PreviewContext, preview: dict[str, Any]) -> None:
-        if ctx.agent_preview and not agent_cards_on():
-            return
         grant = preview.get("grant")
         if not isinstance(grant, dict):
             grant = {
@@ -202,13 +197,6 @@ def _last_step(op_id: str) -> Any:
         preview["grant"] = grant
 
     return _step
-
-
-def _no_grant_for_agent(preview: dict[str, Any]) -> dict[str, Any]:
-    """The stored preview as a caller reads it: no ``grant`` block while the switch is off."""
-    if agent_cards_on() or "grant" not in preview:
-        return preview
-    return {key: value for key, value in preview.items() if key != "grant"}
 
 
 #: The writes whose card has a ``grant`` block from another module already.
@@ -231,7 +219,6 @@ def register_login_realm_rule() -> None:
         register_harmless_keys_rule(op_id)
         if op_id not in _HAS_GRANT:
             register_grant_op(op_id, per_call=op_id in RIGHTS_CHANGE_OPS)
-            register_agent_preview_filter(op_id, _no_grant_for_agent)
         if not needs_per_call_approval(op_id):
             register_grant_cover_check(op_id, _grant_cover_check(op_id))
 

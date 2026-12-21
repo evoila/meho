@@ -72,6 +72,7 @@ from uuid import UUID
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.vault import _resolve_role_for_tenant
+from meho_backplane.connectors._shared.vault_creds import TargetSecretForbiddenError
 from meho_backplane.settings import get_settings
 
 __all__ = [
@@ -79,6 +80,7 @@ __all__ = [
     "REASON_OUTSIDE_TENANT",
     "REASON_PATH_COULD_MOVE",
     "REASON_SHARED_PLATFORM_PATH",
+    "TargetSecretTenantScopeError",
     "VaultTenantScopeError",
     "count_tenants_with_own_vault_role",
     "effective_tenant_scope_template",
@@ -155,9 +157,37 @@ class VaultTenantScopeError(Exception):
     material — only the (non-secret) mount/path the caller already supplied.
     """
 
-    def __init__(self, message: str, *, reason: str) -> None:
+    def __init__(self, message: str, *, reason: str = REASON_OUTSIDE_TENANT) -> None:
         super().__init__(message)
+        if not hasattr(self, "reason"):
+            self.reason = reason
+
+
+class TargetSecretTenantScopeError(TargetSecretForbiddenError, VaultTenantScopeError):
+    """MEHO's own tenant folder check refused a target's ``secret_ref`` before Vault was asked.
+
+    Subclasses both :class:`TargetSecretForbiddenError` (so dispatch and
+    target probes return ``connector_vault_forbidden`` with MEHO's tenant-check
+    wording) and :class:`VaultTenantScopeError` (so callers catching the
+    tenant-scope error directly keep working).
+    """
+
+    def __init__(
+        self,
+        *,
+        target_name: str,
+        secret_ref: str,
+        reason: str,
+        check_runner: bool = False,
+    ) -> None:
         self.reason = reason
+        TargetSecretForbiddenError.__init__(
+            self,
+            target_name=target_name,
+            secret_ref=secret_ref,
+            refused_by="tenant_scope",
+            check_runner=check_runner,
+        )
 
 
 #: The folder template a tenant with its own Vault login role gets when the

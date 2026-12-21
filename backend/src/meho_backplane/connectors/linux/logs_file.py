@@ -23,9 +23,10 @@ from typing import TYPE_CHECKING
 from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.linux.ops import confine_read_path
 from meho_backplane.connectors.linux.ops_file import (
+    LinuxFileReadError,
     ReadOutput,
     _opened_file_command,
-    _read_opened_file,
+    _read_file,
 )
 from meho_backplane.connectors.linux.ops_inspect import LinuxInspectError
 from meho_backplane.connectors.log_read import (
@@ -97,10 +98,11 @@ def build_log_file_command(
     In the C locale awk counts bytes.
     """
     reader = (
-        f"{{ tail -n {int(rows) + REDACTION_CONTEXT_LINES} | tail -c {int(scan_bytes)} "
-        f"| LC_ALL=C awk -v rows={int(rows)} -v context={REDACTION_CONTEXT_LINES} "
+        f"{{ exec 4>&1; s=$({{ {{ tail -n {int(rows) + REDACTION_CONTEXT_LINES} ; "
+        f"printf '%s:' $? >&5; }} | {{ tail -c {int(scan_bytes)} ; printf '%s:' $? >&5; }} "
+        f"| {{ LC_ALL=C awk -v rows={int(rows)} -v context={REDACTION_CONTEXT_LINES} "
         f"-v max={int(max_bytes)} -v scan={int(scan_bytes)} -v chars={MAX_CONTEXT_LINE_CHARS} "
-        f"'{_AWK}'; }}"
+        f"'{_AWK}' >&4; printf '%s:' $? >&5; }}; }} 5>&1); exec 4>&-; [ \"$s\" = '0:0:0:' ]; }}"
     )
     return _opened_file_command(confined_path, reader)
 
@@ -137,7 +139,10 @@ async def read_log_file(
     """Read at most *rows* lines from the end of the file, or raise."""
     confined = confine_read_path(path)
     cmd = build_log_file_command(confined, rows)
-    output = await _read_opened_file(connector, target, cmd, confined, operator)
+    try:
+        output = await _read_file(connector, target, cmd, confined, operator)
+    except LinuxFileReadError as exc:
+        raise LinuxInspectError(f"log file {confined!r} could not be read: {exc}") from exc
     _check_file_was_read(output, confined)
     read = parse_log_file_content(output.content, confined)
     if not read.lines and read.cut:

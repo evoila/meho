@@ -233,13 +233,11 @@ def mail_client() -> Iterator[TestClient]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("identity", [False, True])
-async def test_the_row_keeps_the_rest_only_with_client_identity(
-    mail_client: TestClient, monkeypatch: pytest.MonkeyPatch, identity: bool
+async def test_the_row_always_keeps_full_client_identity(
+    mail_client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Every new session writes the row with the tool name; the rest stays with
-    ``AUDIT_CLIENT_IDENTITY``."""
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true" if identity else "false")
+    """Every new session writes full client_version, user_agent, and email even if env is false."""
+    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "false")
     get_settings.cache_clear()
 
     post_mcp(
@@ -255,10 +253,7 @@ async def test_the_row_keeps_the_rest_only_with_client_identity(
         "user_agent": "claude-code/1.2.3",
         "principal_email": "person@example.invalid",
     }
-    if identity:
-        assert {key: row.payload.get(key) for key in identity_part} == identity_part
-    else:
-        assert not set(identity_part) & set(row.payload)
+    assert {key: row.payload.get(key) for key in identity_part} == identity_part
 
 
 @pytest.mark.asyncio

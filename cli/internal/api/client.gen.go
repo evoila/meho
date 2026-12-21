@@ -9742,6 +9742,9 @@ type PreviewOperationBody_Target struct {
 // target-resolution or rate-limit envelope adds (“duration_ms“,
 // “retry_after_seconds“, ...) on the wire unchanged.
 type PreviewOperationResponse struct {
+	// ApprovalParamsHash SHA-256 hash of the canonical call parameters matching `params_hash` on a waiting approval request.
+	ApprovalParamsHash *string `json:"approval_params_hash"`
+
 	// Approvers Always null: the preview does not list who may approve. `meho policy explain` shows the roles that may approve a call.
 	Approvers *[]string `json:"approvers"`
 
@@ -9759,6 +9762,9 @@ type PreviewOperationResponse struct {
 
 	// OpId Echo of the requested op id.
 	OpId *string `json:"op_id"`
+
+	// ParamsHash Keyed audit hash of the call parameters (secret-named values scrubbed). Matches `payload.params_hash` on the dispatch audit row.
+	ParamsHash *string `json:"params_hash"`
 
 	// PlanNote Plain reason the plan is not shown (when `plan_shown` is false).
 	PlanNote *string `json:"plan_note"`
@@ -15968,6 +15974,7 @@ type UiTopologyTableUiTopologyGetParams struct {
 	ToKind    *string             `form:"to_kind,omitempty" json:"to_kind,omitempty"`
 	Depth     *int                `form:"depth,omitempty" json:"depth,omitempty"`
 	MaxHops   *int                `form:"max_hops,omitempty" json:"max_hops,omitempty"`
+	Drift     *string             `form:"drift,omitempty" json:"drift,omitempty"`
 }
 
 // DiffUiTopologyDiffGetParams defines parameters for DiffUiTopologyDiffGet.
@@ -16746,6 +16753,14 @@ func (a *PreviewOperationResponse) UnmarshalJSON(b []byte) error {
 		return err
 	}
 
+	if raw, found := object["approval_params_hash"]; found {
+		err = json.Unmarshal(raw, &a.ApprovalParamsHash)
+		if err != nil {
+			return fmt.Errorf("error reading 'approval_params_hash': %w", err)
+		}
+		delete(object, "approval_params_hash")
+	}
+
 	if raw, found := object["approvers"]; found {
 		err = json.Unmarshal(raw, &a.Approvers)
 		if err != nil {
@@ -16792,6 +16807,14 @@ func (a *PreviewOperationResponse) UnmarshalJSON(b []byte) error {
 			return fmt.Errorf("error reading 'op_id': %w", err)
 		}
 		delete(object, "op_id")
+	}
+
+	if raw, found := object["params_hash"]; found {
+		err = json.Unmarshal(raw, &a.ParamsHash)
+		if err != nil {
+			return fmt.Errorf("error reading 'params_hash': %w", err)
+		}
+		delete(object, "params_hash")
 	}
 
 	if raw, found := object["plan_note"]; found {
@@ -16933,6 +16956,13 @@ func (a PreviewOperationResponse) MarshalJSON() ([]byte, error) {
 	var err error
 	object := make(map[string]json.RawMessage)
 
+	if a.ApprovalParamsHash != nil {
+		object["approval_params_hash"], err = json.Marshal(a.ApprovalParamsHash)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'approval_params_hash': %w", err)
+		}
+	}
+
 	if a.Approvers != nil {
 		object["approvers"], err = json.Marshal(a.Approvers)
 		if err != nil {
@@ -16972,6 +17002,13 @@ func (a PreviewOperationResponse) MarshalJSON() ([]byte, error) {
 		object["op_id"], err = json.Marshal(a.OpId)
 		if err != nil {
 			return nil, fmt.Errorf("error marshaling 'op_id': %w", err)
+		}
+	}
+
+	if a.ParamsHash != nil {
+		object["params_hash"], err = json.Marshal(a.ParamsHash)
+		if err != nil {
+			return nil, fmt.Errorf("error marshaling 'params_hash': %w", err)
 		}
 	}
 
@@ -57683,6 +57720,22 @@ func NewUiTopologyTableUiTopologyGetRequest(server string, params *UiTopologyTab
 		if params.MaxHops != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "max_hops", runtime.ParamLocationQuery, *params.MaxHops); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.Drift != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "drift", runtime.ParamLocationQuery, *params.Drift); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

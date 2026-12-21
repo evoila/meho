@@ -145,6 +145,10 @@ logger = structlog.get_logger()
 type Target = Any
 
 _POOL_TTL_S: float = 300.0  # 5-minute idle eviction window
+# Keep long silent commands (e.g. linux.script.run up to 3600s) alive through
+# stateful NAT/firewalls while failing closed within ~2 minutes if the peer dies.
+_KEEPALIVE_INTERVAL_S: float = 30.0
+_KEEPALIVE_COUNT_MAX: int = 4
 
 type PoolKey = tuple[str, str, str, str, str, str]
 
@@ -532,6 +536,8 @@ async def _dial(
             client_keys=auth_kwargs.get("client_keys"),
             password=auth_kwargs.get("password"),
             known_hosts=auth_kwargs["known_hosts"],
+            keepalive_interval=_KEEPALIVE_INTERVAL_S,
+            keepalive_count_max=_KEEPALIVE_COUNT_MAX,
             **alias_kwargs,
         )
 

@@ -81,7 +81,12 @@ admin routes). That work is for people. The check is in `_cap_agent_role`
 in `auth/jwt.py`. Vault reads the role from the token itself, not from
 MEHO. So MEHO does not send such a token to Vault: `vault_client_for_operator`
 in `auth/vault.py` refuses the login (`agent_role_capped`), and the agent
-must be registered again to read secrets.
+must be registered again to read secrets. A direct run that a `tenant_admin`
+starts carries that person's token, so `delegated_operator` sets the same
+flag on the narrowed identity, and the run's Vault logins are refused too.
+It sets the flag whenever the token gives Admin rights anywhere: the current
+role, a platform admin, the token's own tenant, any `meho_tenants` entry
+with the Admins group, or a flat `tenant_role=tenant_admin` claim.
 
 **Read scope for a service account (#4992).** A service account reads every
 target of its tenant. A person can narrow that: a read scope is a list of

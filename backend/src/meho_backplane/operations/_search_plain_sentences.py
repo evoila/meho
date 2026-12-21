@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""Plain-sentence outcomes for ``search_operations``, behind a switch (#5490).
+"""Plain-sentence outcomes for ``search_operations`` (#5490).
 
 An agent often describes the operation it needs in a plain sentence. Two
 rules made such a search answer ``ambiguous`` even when the top hit was
@@ -15,9 +15,7 @@ right:
 * A ``group`` filter that leaves one operation still answered
   ``ambiguous``, although there is nothing left to narrow.
 
-The switch ``SEARCH_PLAIN_SENTENCES``
-(:attr:`~meho_backplane.settings.Settings.search_plain_sentences`, off by
-default) changes only the outcome, never the hit order:
+These two rules change only the outcome, never the hit order:
 
 * A top hit without a keyword score counts as a word match when its text
   holds **any** word of the query (:func:`top_hit_holds_a_query_word`).
@@ -44,14 +42,12 @@ from meho_backplane.operations._lookup import (
     installed_owner_clause,
     visible_scope_clause,
 )
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     from meho_backplane.operations.meta_tools import OperationSearchHit
 
 __all__ = [
     "group_leaves_one_operation",
-    "search_plain_sentences",
     "top_hit_holds_a_query_word",
 ]
 
@@ -74,11 +70,6 @@ _HOLDS_A_QUERY_WORD_SQL = text(
 )
 
 
-def search_plain_sentences() -> bool:
-    """Return the state of the ``SEARCH_PLAIN_SENTENCES`` switch."""
-    return get_settings().search_plain_sentences
-
-
 async def top_hit_holds_a_query_word(
     session: Any,
     *,
@@ -87,12 +78,11 @@ async def top_hit_holds_a_query_word(
 ) -> bool:
     """Return ``True`` when the top hit has no keyword score but holds a query word.
 
-    Only with the switch on. On PostgreSQL the check uses the same full text
-    rules as the keyword index, on the text
-    the hit shows (``summary`` and ``description``). On SQLite (unit tests)
-    it is the substring rule of the fallback search.
+    On PostgreSQL the check uses the same full text rules as the keyword
+    index, on the text the hit shows (``summary`` and ``description``). On
+    SQLite (unit tests) it is the substring rule of the fallback search.
     """
-    if not hits or hits[0].bm25_score is not None or not search_plain_sentences():
+    if not hits or hits[0].bm25_score is not None:
         return False
     top = hits[0]
     conn = await session.connection()
@@ -118,12 +108,12 @@ async def group_leaves_one_operation(
 ) -> bool:
     """Return ``True`` when the ``group`` filter leaves exactly one operation.
 
-    Only with the switch on, a ``group`` filter and one hit. The count uses
-    the same tenant scope, enabled rule and installed rule as the search,
-    so a disabled or foreign-tenant operation never counts. It reads at
-    most two rows.
+    Runs when a ``group`` filter leaves one hit. The count uses the same
+    tenant scope, enabled rule and installed rule as the search, so a
+    disabled or foreign-tenant operation never counts. It reads at most two
+    rows.
     """
-    if group_id is None or len(hits) != 1 or not search_plain_sentences():
+    if group_id is None or len(hits) != 1:
         return False
     ids = (
         select(EndpointDescriptor.id)

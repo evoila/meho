@@ -6,7 +6,8 @@ when it worked. It works with and without internet on the cluster.
 
 You type no host names by hand. [Step 0](#step-0-the-variables) reads
 them from the cluster and keeps them in shell variables, and every later
-command uses those. Copy each block as it is.
+command uses those. Copy each block as it is. Every block works in zsh
+and in bash. In a new terminal, run Step 0 again.
 
 - **Tested with:** MEHO v0.45.0 (chart 0.45.0) on a single-node
   OpenShift 4.22, online, in November 2026, with `REL=meho`. An admin
@@ -61,15 +62,15 @@ another project name, release name or version.
 ```bash
 export NS=meho REL=meho VER=0.45.0
 export APPS=$(oc whoami --show-console | sed -E 's#^https://[^.]+\.##')
-export HOST=meho.$APPS
+export MEHO_HOST=meho.$APPS
 export API=$(oc whoami --show-server)
 export W=$HOME/meho-install-$NS
 mkdir -p "$W" && cd "$W"
-echo "project=$NS release=$REL version=$VER"; echo "apps=$APPS"; echo "host=$HOST"; echo "api=$API"
+echo "project=$NS release=$REL version=$VER"; echo "apps=$APPS"; echo "host=$MEHO_HOST"; echo "api=$API"
 ```
 
 - `APPS` is the apps domain of the cluster. OpenShift's router answers
-  every name under it, so `HOST` needs no DNS record of its own. The
+  every name under it, so `MEHO_HOST` needs no DNS record of its own. The
   command takes it from the address of the web console, which every
   logged-in user may read.
 - `W` is a folder for the files of this install: values files, scripts
@@ -85,7 +86,7 @@ api=https://api.<your cluster>.<your domain>:6443
 ```
 
 If `apps=` is empty, `oc` is not logged in. To use a name outside the
-apps domain, set `HOST` by hand and make a DNS record for it that points
+apps domain, set `MEHO_HOST` by hand and make a DNS record for it that points
 to the router.
 
 ## Step 1: What the cluster admin does first
@@ -221,15 +222,15 @@ or give its name to the installer for [Step 3.2](#32-the-files-you-need-only-in-
 
 **For a test: skip this step.**
 
-MEHO answers on HTTPS at `https://$HOST`, and HTTPS needs a certificate
+MEHO answers on HTTPS at `https://$MEHO_HOST`, and HTTPS needs a certificate
 for that name. There are two ways to get one:
 
 - **Self-signed (a test).** You do nothing here. The install makes its
-  own certificate for `$HOST`, in the Secret `$REL-core-tls`. No laptop
+  own certificate for `$MEHO_HOST`, in the Secret `$REL-core-tls`. No laptop
   trusts it by itself, so [Step 5.2](#52-trust-the-certificate) saves it
   to a file and makes `curl` and your laptop trust it.
 - **Your company's certificate (a real install).** Your security or PKI
-  team gives you a certificate for `$HOST` as two files: `tls.crt`
+  team gives you a certificate for `$MEHO_HOST` as two files: `tls.crt`
   (the certificate) and `tls.key` (its private key). Browsers that
   trust your company's authority then trust MEHO with no extra step.
 
@@ -287,15 +288,16 @@ Log in with any login that may pull, then check every image:
 
 ```bash
 skopeo login $REG_HOST
-while read -r source path; do
-  skopeo inspect --raw "docker://$REG/${path%%:*}@${source##*@}" >/dev/null 2>&1 \
-    && echo "OK      $path" || echo "MISSING $path"
+while read -r src dst; do
+  skopeo inspect --raw "docker://$REG/${dst%%:*}@${src##*@}" >/dev/null 2>&1 \
+    && echo "OK      $dst" || echo "MISSING $dst"
 done < $W/meho-chart/images.txt
 skopeo inspect --raw docker://$REG/evoila/meho:v$VER >/dev/null 2>&1 \
   && echo "OK      evoila/meho:v$VER" || echo "MISSING evoila/meho:v$VER"
 ```
 
-Every line should say `OK`. If all say `MISSING`, check the login first:
+Every line should say `OK`. If all say `MISSING`, check that `skopeo`
+runs (`command -v skopeo`) and check the login first:
 run one `skopeo inspect` without `>/dev/null 2>&1`. `unauthorized`
 means the login is wrong.
 
@@ -309,8 +311,8 @@ digest, which the chart pins.
 
 ```bash
 skopeo login $REG_HOST
-while read -r source path; do
-  skopeo copy --all --preserve-digests --retry-times 5 "docker://$source" "docker://$REG/$path"
+while read -r src dst; do
+  skopeo copy --all --preserve-digests --retry-times 5 "docker://$src" "docker://$REG/$dst"
 done < $W/meho-chart/images.txt
 skopeo copy --all --preserve-digests --retry-times 5 docker://ghcr.io/evoila/meho:v$VER docker://$REG/evoila/meho:v$VER
 ```
@@ -378,7 +380,7 @@ From here on, use the installer's login. Check it, and that the
 variables of Step 0 are set:
 
 ```bash
-oc whoami; echo "$NS $HOST $VER"; cd "$W"
+oc whoami; echo "$NS $MEHO_HOST $VER"; cd "$W"
 ```
 
 Every values file in this step goes into `$W`.
@@ -417,11 +419,11 @@ cat > values.yaml <<EOF
 image:
   tag: v$VER
 ingress:
-  host: $HOST
+  host: $MEHO_HOST
   tls:
     secretName: $REL-core-tls
 coreKeycloak:
-  hostname: $HOST
+  hostname: $MEHO_HOST
   firstTenantId: "$(uuidgen | tr A-Z a-z)"
 uiConsole:
   enabled: true
@@ -552,12 +554,15 @@ helm template $REL oci://ghcr.io/evoila/meho-chart --version $VER -n $NS \
 
 You should see the files you made after `extra files:` (or nothing),
 then the image list of the install, and no error. With your own
-registry, every image starts with `$REG`. Run Step 4 in this same
-terminal: it uses `EXTRA`.
+registry, every image starts with `$REG`.
 
 ## Step 4: Install
 
 ```bash
+EXTRA=()
+for f in values-tls.yaml values-registry.yaml values-storage.yaml values-targets.yaml values-ci.yaml values-openbao-ubi.yaml; do
+  [ -f "$f" ] && EXTRA+=(-f "$f")
+done
 export INSTALL_START_TS=$(date -u +%s)
 helm install $REL oci://ghcr.io/evoila/meho-chart --version $VER -n $NS \
   -f values-openshift.yaml -f values.yaml "${EXTRA[@]}" \
@@ -684,8 +689,8 @@ CA=()
 ### 5.3 Health, through the router
 
 ```bash
-curl -s "${CA[@]}" https://$HOST/healthz; echo
-curl -s "${CA[@]}" https://$HOST/ready | jq -c '[.status, (.checks[] | "\(.name)=\(.ok)")]'
+curl -s "${CA[@]}" https://$MEHO_HOST/healthz; echo
+curl -s "${CA[@]}" https://$MEHO_HOST/ready | jq -c '[.status, (.checks[] | "\(.name)=\(.ok)")]'
 ```
 
 You should see:
@@ -706,7 +711,7 @@ install. Take the script of your version:
 ```bash
 curl -fsSLO https://raw.githubusercontent.com/evoila/meho/v$VER/scripts/acceptance/install-verify.sh
 COMMIT=$(helm show chart oci://ghcr.io/evoila/meho-chart --version $VER | sed -n 's/^appVersion: //p' | tr -d '"')
-bash install-verify.sh --host $HOST --namespace $NS --release $REL --expected-git-sha "$COMMIT" "${CA[@]}"
+bash install-verify.sh --host $MEHO_HOST --namespace $NS --release $REL --expected-git-sha "$COMMIT" "${CA[@]}"
 ```
 
 You should see six lines that start with `[ok]`, and at the end:
@@ -729,10 +734,10 @@ minutes, so run the block in one go.
 ```bash
 export MEHO_ACCESS_TOKEN=$(printf 'grant_type=client_credentials&client_id=meho-ci&client_secret=%s' \
   "$(kubectl -n $NS get secret $REL-core-ci-login -o jsonpath='{.data.client_secret}' | base64 -d)" \
-  | curl -sS "${CA[@]}" -d @- https://$HOST/auth/realms/meho/protocol/openid-connect/token \
+  | curl -sS "${CA[@]}" -d @- https://$MEHO_HOST/auth/realms/meho/protocol/openid-connect/token \
   | jq -r .access_token)
 echo ${#MEHO_ACCESS_TOKEN}
-bash install-verify.sh --host $HOST --namespace $NS --release $REL --expected-git-sha "$COMMIT" "${CA[@]}"
+bash install-verify.sh --host $MEHO_HOST --namespace $NS --release $REL --expected-git-sha "$COMMIT" "${CA[@]}"
 unset MEHO_ACCESS_TOKEN
 ```
 
@@ -764,7 +769,7 @@ then keeps it in its own folder:
 
 ```bash
 export XDG_CONFIG_HOME=$W/cli MEHO_KEYRING_DISABLE=1
-meho login https://$HOST
+meho login https://$MEHO_HOST
 ```
 
 The command prints an address and a short code. Open the address in a
@@ -798,7 +803,7 @@ install is harmless, but keep both at the same version when you can.
 Go to this address and sign in as `admin` with the password you set in 6.1:
 
 ```bash
-echo https://$HOST/ui/
+echo https://$MEHO_HOST/ui/
 ```
 
 The install notes also name a second login, the **console admin**: a
@@ -843,7 +848,7 @@ until it is green again. It stops after 3 minutes at the latest.
 ```bash
 T0=$(date +%s); kubectl -n $NS delete pod $REL-vault-0 --wait=false; red=
 while :; do
-  code=$(curl -s -o /dev/null -w '%{http_code}' "${CA[@]}" https://$HOST/ready)
+  code=$(curl -s -o /dev/null -w '%{http_code}' "${CA[@]}" https://$MEHO_HOST/ready)
   echo "$(( $(date +%s) - T0 ))s  /ready=$code"
   [ "$code" != 200 ] && red=1
   [ -n "$red" ] && [ "$code" = 200 ] && break
@@ -928,7 +933,7 @@ kubectl get pv | grep " $NS/" || echo "no disk left"
 | `x509: certificate signed by unknown authority` in a pull | The nodes do not trust your registry (Step 2.4). |
 | The copy of the MEHO image stops with `499` or `504` | A proxy in front of your registry cuts the long upload of its 240 MB layer. Run the copy close to the registry, or raise the proxy's timeout. |
 | `curl` prints nothing, `meho login` fails with a certificate error | Your laptop does not trust the certificate (Step 5.2). |
-| An OpenShift page "Application is not available" | The router has no Route for the name. Check `kubectl -n $NS get ingress,route`: the host must equal `$HOST`, and the class must be `openshift-default`. |
-| `https://$HOST/ui/` shows an error 503 | The web console is off. Check the `uiConsole` lines of `values.yaml` (Step 3.1), then run `helm upgrade` with the same files as Step 4. |
+| An OpenShift page "Application is not available" | The router has no Route for the name. Check `kubectl -n $NS get ingress,route`: the host must equal `$MEHO_HOST`, and the class must be `openshift-default`. |
+| `https://$MEHO_HOST/ui/` shows an error 503 | The web console is off. Check the `uiConsole` lines of `values.yaml` (Step 3.1), then run `helm upgrade` with the same files as Step 4. |
 | `helm install` stops with `pre-install hooks failed` and a `migrate` Job | The database update ran before PostgreSQL was ready. Run Step 4 again with `helm upgrade` in place of `helm install`. |
 | `meho` talks to the wrong MEHO | `XDG_CONFIG_HOME` and `MEHO_KEYRING_DISABLE` of Step 6 are not set in this terminal. |

@@ -3,7 +3,8 @@
 This page takes you from an empty namespace on a VKS cluster to a
 working `meho login`, one command at a time. VKS is vSphere Kubernetes
 Service, the Kubernetes that VMware Cloud Foundation (VCF) runs. Each
-step says what you should see when it worked.
+step says what you should see when it worked. Every block works in zsh
+and in bash.
 
 - **Tested with:** MEHO v0.45.0 (chart 0.45.0), Kubernetes v1.35.5 on
   VCF 9.1, on 10 November 2026. The install itself took 2 minutes and
@@ -237,12 +238,13 @@ kubectl -n traefik describe service traefik | tail -5
 `VirtualMachineService IP not found` means the Supervisor cannot give
 the address. Most often, `loadBalancerIP` is not in the Supervisor's
 range, or another service already uses it. Fix the address in
-`traefik-values.yaml`, then delete the Service and install it again, so
-that the Supervisor gets a new request:
+`traefik-values.yaml`, then delete the Service, wait 60 seconds so the
+load balancer frees the old address, and install it again so that the
+Supervisor gets a new request:
 
 ```bash
 kubectl -n traefik delete service traefik
-sleep 60   # the load balancer can need up to 60 seconds to free the old address
+sleep 60
 helm upgrade traefik traefik/traefik --version 42.3.1 -n traefik -f traefik-values.yaml --wait
 ```
 
@@ -431,8 +433,8 @@ the upload.
 Then copy the images:
 
 ```bash
-while read -r source path; do
-  crane copy "$source" "registry.example.com/meho/$path"
+while read -r src dst; do
+  crane copy "$src" "registry.example.com/meho/$dst"
 done < meho-chart/images.txt
 crane copy ghcr.io/evoila/meho:v0.45.0 registry.example.com/meho/evoila/meho:v0.45.0
 crane digest ghcr.io/evoila/meho:v0.45.0

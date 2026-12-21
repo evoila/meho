@@ -32,6 +32,9 @@ or ``refuse``. ``rule`` names the rule that gave each answer (``model:*``,
 or ``gate:*`` for a refusal in front of the model). Both come from the
 policy gate itself (``gate_decision`` in ``operations/_validate.py``), the
 function a real call asks.
+``agent_preview`` gives whether an agent gets a preview (``_is_previewable``
+in ``operations/_request_preview.py``) with ``PREVIEW_TYPED_WRITES`` off
+(``preview_typed_writes_off``) and on (``preview_typed_writes_on``).
 ``tests/cross/test_approval_table_snapshot.py`` fails when the code and the file
 differ. The CI job "Secret hiding compared with the base branch" also judges
 the file against the base branch (``scripts/ci/approval_table_judge.py``).
@@ -48,6 +51,7 @@ operation made from an API file at run time.
 from __future__ import annotations
 
 import json
+import os
 import uuid
 from dataclasses import asdict
 from typing import Any
@@ -60,6 +64,7 @@ from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._preview import has_blast_radius_preview
+from meho_backplane.operations._request_preview import _is_previewable
 from meho_backplane.operations._validate import gate_decision
 from meho_backplane.operations.attribute_rules import facts_of, lowest_level
 from meho_backplane.operations.card_reads import one_request
@@ -73,6 +78,7 @@ from meho_backplane.policy.model import CallerColumn
 from meho_backplane.policy.service import builtin_install_document
 from meho_backplane.policy.stamp import forget_rule
 from meho_backplane.policy.store import connector_id_of
+from meho_backplane.settings import get_settings
 
 WRITE_ENV = "MEHO_WRITE_APPROVAL_TABLE"
 WRITE_COMMAND = (
@@ -241,18 +247,47 @@ async def build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
         return await _build_rows(descriptors)
 
 
+def _agent_previews(
+    descriptors: list[EndpointDescriptor],
+) -> dict[tuple[str, str], dict[str, bool]]:
+    """Whether an agent gets a preview for each built-in op with ``PREVIEW_TYPED_WRITES`` off/on."""
+    previous = os.environ.get("PREVIEW_TYPED_WRITES")
+    result: dict[tuple[str, str], dict[str, bool]] = {}
+    try:
+        os.environ["PREVIEW_TYPED_WRITES"] = "false"
+        get_settings.cache_clear()
+        off_by_key = {(connector_id_of(d), d.op_id): bool(_is_previewable(d)) for d in descriptors}
+        os.environ["PREVIEW_TYPED_WRITES"] = "true"
+        get_settings.cache_clear()
+        on_by_key = {(connector_id_of(d), d.op_id): bool(_is_previewable(d)) for d in descriptors}
+        for key in off_by_key:
+            result[key] = {
+                "preview_typed_writes_off": off_by_key[key],
+                "preview_typed_writes_on": on_by_key[key],
+            }
+    finally:
+        if previous is None:
+            os.environ.pop("PREVIEW_TYPED_WRITES", None)
+        else:
+            os.environ["PREVIEW_TYPED_WRITES"] = previous
+        get_settings.cache_clear()
+    return result
+
+
 async def _build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
     rows: list[Row] = []
     built_in = [descriptor for descriptor in descriptors if descriptor.tenant_id is None]
     by_key = {(connector_id_of(row), row.op_id): row for row in built_in}
+    previews = _agent_previews(built_in)
     for descriptor in built_in:
         op_class = resolve_op_class(descriptor.op_id, descriptor.op_class)
         role = role_floor_for(descriptor.op_id)
         normal, high_risk = _levels(descriptor, by_key)
+        key = (connector_id_of(descriptor), descriptor.op_id)
         rows.append(
             {
                 "op_id": descriptor.op_id,
-                "connector_id": connector_id_of(descriptor),
+                "connector_id": key[0],
                 "class": op_class,
                 "risk_level": descriptor.safety_level,
                 "needs_approval": bool(descriptor.requires_approval),
@@ -263,6 +298,7 @@ async def _build_rows(descriptors: list[EndpointDescriptor]) -> list[Row]:
                 **asdict(facts_of(descriptor)),
                 "level_by_table": lowest_level(facts_of(descriptor)).level,
                 "level_in_force": _level_in_force(normal, high_risk),
+                "agent_preview": previews[key],
                 **await _answers(descriptor),
             }
         )

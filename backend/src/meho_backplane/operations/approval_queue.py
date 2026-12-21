@@ -110,7 +110,6 @@ from meho_backplane.auth.client_identity import (
     build_client_block,
     channel_of,
     clean_client_text,
-    client_identity_enabled,
 )
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.delegation import resolve_actor_sub
@@ -1627,8 +1626,7 @@ async def _write_audit_row(
     if operator.bound_kind is not None:
         payload["bound_kind"] = operator.bound_kind.value
     # The login client of the person who acted on this row (the requester on
-    # a "request" row, the reviewer on a "decision" row), when
-    # AUDIT_CLIENT_IDENTITY is on.
+    # a "request" row, the reviewer on a "decision" row).
     apply_client_block(payload, operator)
     # The login client and tool of a personal agent who acted. An approval
     # row is never the row of an audit query, also when it is about one.
@@ -1758,8 +1756,8 @@ class ResumeRequester(NamedTuple):
     #: The requester's ``principal_kind`` (#3885). ``None`` on a row parked
     #: before migration 0149.
     kind: str | None = None
-    #: The requester's ``client`` block from the stored effect
-    #: (AUDIT_CLIENT_IDENTITY). ``None`` when the request has none.
+    #: The requester's ``client`` block from the stored effect, or ``None``
+    #: when an older request has none.
     client: dict[str, Any] | None = None
     #: MEHO's own record of who asked (:func:`requester_of`), so a re-park
     #: keeps it (#6314). ``None`` when the card has none.
@@ -2041,14 +2039,13 @@ async def create_pending_request(
             proposed_effect["op_class"] = op_class
         if target_id is not None:
             proposed_effect["target_id"] = str(target_id)
-    # The requester's login client and channel (AUDIT_CLIENT_IDENTITY), so
-    # every approval surface can say through which tool the change was asked
-    # for. A re-park on behalf of an earlier requester keeps that requester's
-    # block: *operator* is then the reviewer, not the requester.
-    if client_identity_enabled():
-        client = build_client_block(operator) if requester is None else requester.client
-        if client is not None:
-            proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
+    # The requester's login client and channel, so every approval surface
+    # can say through which tool the change was asked for. A re-park on
+    # behalf of an earlier requester keeps that requester's block: *operator*
+    # is then the reviewer, not the requester.
+    client = build_client_block(operator) if requester is None else requester.client
+    if client is not None:
+        proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
     proposed_effect = _with_caller_kind(proposed_effect, operator, requester)
     proposed_effect = _with_requester_record(proposed_effect, operator, requester)
     # The steps of the card that may ask for their own approval; no note on a
@@ -2453,16 +2450,14 @@ _USER_AGENT_MAX_LENGTH: Final[int] = 256
 
 
 def _approver_client_fields(operator: Operator, user_agent: str | None) -> dict[str, Any]:
-    """Name the approver's login client on the decision row (AUDIT_CLIENT_IDENTITY).
+    """Name the approver's login client on the decision row.
 
     ``approver_azp`` and ``approver_channel`` come from the checked login.
     ``approver_user_agent`` is the ``User-Agent`` header of a REST approve,
     cleaned like every client text and cut to 256 characters. The tool sends
     it about itself and MEHO cannot check it, so it is marked
-    ``"self_declared": true``. Empty when the switch is off.
+    ``"self_declared": true``.
     """
-    if not client_identity_enabled():
-        return {}
     fields: dict[str, Any] = {
         "approver_azp": operator.azp,
         "approver_channel": channel_of(operator),
@@ -2556,9 +2551,9 @@ async def approve_request(
             web console. Recorded in the audit payload as
             ``approval_auth``. One sign-in approves any number of
             requests. Every production approve path passes it.
-        user_agent: The ``User-Agent`` header of a REST approve. With
-            ``AUDIT_CLIENT_IDENTITY`` on it is stored on the decision row,
-            marked as what the tool says about itself. ``None`` elsewhere.
+        user_agent: The ``User-Agent`` header of a REST approve. Stored on
+            the decision row, marked as what the tool says about itself.
+            ``None`` elsewhere.
 
     Returns:
         The updated, flushed :class:`ApprovalRequest`.
@@ -4468,6 +4463,140 @@ def _dump_result_envelope(result: Any) -> dict[str, Any] | None:
     return projection if isinstance(projection, dict) else None
 
 
+#: ``credential_mint`` ops whose handler writes the minted secret straight to
+#: Vault and returns only safe metadata (never the raw secret). Only an exact
+#: match here — plus a strict allowlist-projected metadata schema — keeps its
+#: ``result`` on the stored approval row; every other ``credential_mint`` op
+#: fails closed to :func:`_without_new_credential`.
+_VAULT_STORED_MINT_OPS: Final[frozenset[str]] = frozenset({"harbor.robot.create"})
+_STORED_TO_ALLOWED_KEYS: Final[frozenset[str]] = frozenset(
+    {"kind", "mount", "path", "field", "version"}
+)
+
+
+def _is_plain_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _project_safe_permissions(raw: Any) -> list[dict[str, Any]] | None:
+    if not isinstance(raw, list):
+        return None
+    projected: list[dict[str, Any]] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            return None
+        raw_access = entry.get("access")
+        if not isinstance(raw_access, list):
+            return None
+        access: list[dict[str, str]] = []
+        for item in raw_access:
+            if not isinstance(item, dict):
+                return None
+            res = item.get("resource")
+            act = item.get("action")
+            if not isinstance(res, str) or not isinstance(act, str):
+                return None
+            access.append({"resource": res, "action": act})
+        perm: dict[str, Any] = {"access": access}
+        if "kind" in entry:
+            if not isinstance(entry["kind"], str):
+                return None
+            perm["kind"] = entry["kind"]
+        if "namespace" in entry:
+            if not isinstance(entry["namespace"], str):
+                return None
+            perm["namespace"] = entry["namespace"]
+        projected.append(perm)
+    return projected
+
+
+def _project_vault_stored_mint_result(op_id: str, dumped: dict[str, Any]) -> dict[str, Any] | None:
+    """Strictly validate and project a Vault-stored mint result, or return ``None``.
+
+    Only ``op_id`` in :data:`_VAULT_STORED_MINT_OPS` matching ``dumped["op_id"]``
+    with no handle and a verified metadata-only schema is accepted; any extra
+    unexpected keys are dropped and any missing/wrong-type required field fails
+    closed by returning ``None`` so the caller falls back to
+    :func:`_without_new_credential`.
+    """
+    if op_id not in _VAULT_STORED_MINT_OPS:
+        return None
+    if dumped.get("op_id") != op_id:
+        return None
+    if dumped.get("handle") is not None:
+        return None
+    result = dumped.get("result")
+    if not isinstance(result, dict):
+        return None
+    status = dumped.get("status")
+    if status == "ok":
+        if result.get("status") != "stored":
+            return None
+        stored_to_raw = result.get("stored_to")
+        if not isinstance(stored_to_raw, dict):
+            return None
+        if (
+            not isinstance(stored_to_raw.get("mount"), str)
+            or not isinstance(stored_to_raw.get("path"), str)
+            or not isinstance(stored_to_raw.get("field"), str)
+        ):
+            return None
+        stored_to: dict[str, Any] = {}
+        for k in _STORED_TO_ALLOWED_KEYS:
+            if k in stored_to_raw:
+                v = stored_to_raw[k]
+                if v is not None and not isinstance(v, str) and not _is_plain_int(v):
+                    return None
+                stored_to[k] = v
+        robot_id = result.get("id")
+        name = result.get("name")
+        fingerprint = result.get("value_fingerprint")
+        length = result.get("length")
+        if (
+            not _is_plain_int(robot_id)
+            or not isinstance(name, str)
+            or not isinstance(fingerprint, str)
+            or not _is_plain_int(length)
+        ):
+            return None
+        projected: dict[str, Any] = {
+            "id": robot_id,
+            "name": name,
+            "status": "stored",
+            "stored_to": stored_to,
+            "value_fingerprint": fingerprint,
+            "length": length,
+        }
+        if "permissions" in result:
+            perms = _project_safe_permissions(result["permissions"])
+            if perms is None:
+                return None
+            projected["permissions"] = perms
+        if "duration" in result:
+            if not _is_plain_int(result["duration"]):
+                return None
+            projected["duration"] = result["duration"]
+        if "expires_at" in result:
+            exp = result["expires_at"]
+            if exp is not None and not isinstance(exp, str) and not _is_plain_int(exp):
+                return None
+            projected["expires_at"] = exp
+        scrubbed, _ = scrub_secret_named_values(projected)
+        return {**dumped, "result": scrubbed} if isinstance(scrubbed, dict) else None
+    if status == "error":
+        extras = dumped.get("extras")
+        if not isinstance(extras, dict) or extras.get("error_code") != "robot_secret_not_stored":
+            return None
+        robot_id = result.get("robot_id")
+        robot_deleted = result.get("robot_deleted")
+        if (robot_id is not None and not _is_plain_int(robot_id)) or not isinstance(
+            robot_deleted, bool
+        ):
+            return None
+        return {**dumped, "result": {"robot_id": robot_id, "robot_deleted": robot_deleted}}
+    return None
+
+
 def _without_new_credential(dumped: dict[str, Any]) -> dict[str, Any]:
     """*dumped* without its answer: the run made a new credential.
 
@@ -4515,8 +4644,9 @@ async def persist_resume_result(
     row this code did not write shows no guidance. *parked_op_id* is the op
     id of the request and *parked_op_class* its class; a secret-class op
     gets no stamp. A ``credential_mint`` op (its class stored on the row or
-    given by its op id) is stored without its answer: MEHO keeps no copy of
-    the new credential.
+    given by its op id) is stored without its answer unless it is in
+    :data:`_VAULT_STORED_MINT_OPS` and returns verified metadata only
+    (MEHO still keeps no copy of the new credential).
 
     Fail-soft: the dispatch's own synchronous audit row already committed
     inside :func:`~meho_backplane.operations.dispatcher.dispatch` (the
@@ -4531,7 +4661,8 @@ async def persist_resume_result(
         return
     _log_failed_run(request_id, parked_op_id, dumped)
     if (parked_op_class or request_op_class(parked_op_id, None)) == "credential_mint":
-        dumped = _without_new_credential(dumped)
+        projected = _project_vault_stored_mint_result(parked_op_id, dumped)
+        dumped = projected if projected is not None else _without_new_credential(dumped)
     dumped = with_approval_guidance(
         dumped, parked_op_id=parked_op_id, parked_op_class=parked_op_class
     )

@@ -3,8 +3,7 @@
 
 """The ``client`` block of an audit row: through which login client a call came.
 
-With the ``AUDIT_CLIENT_IDENTITY`` switch on, every audit row gets one
-payload block ``client``::
+Every audit row gets one payload block ``client``::
 
     {"azp": "meho-cli", "channel": "token", "principal_kind": "user",
      "sid_hash": "3f1c0a9b2d4e5f60"}
@@ -47,7 +46,6 @@ from contextvars import ContextVar
 from typing import Any, Final, Literal
 
 from meho_backplane.auth.operator import Operator
-from meho_backplane.settings import get_settings
 
 #: The payload key of the block.
 CLIENT_PAYLOAD_KEY: Final[str] = "client"
@@ -93,11 +91,6 @@ def clean_client_text(value: object, max_chars: int = CLIENT_TEXT_MAX_CHARS) -> 
     return cleaned[:max_chars] or None
 
 
-def client_identity_enabled() -> bool:
-    """Return ``True`` when the ``AUDIT_CLIENT_IDENTITY`` switch is on."""
-    return get_settings().audit_client_identity
-
-
 def channel_of(operator: Operator) -> Literal["web", "token"]:
     """Return ``"web"`` for a web console session, else ``"token"``."""
     return "web" if operator.web_session else "token"
@@ -121,37 +114,33 @@ def build_client_block(operator: Operator) -> dict[str, Any]:
 
 
 def apply_client_block(payload: dict[str, Any], operator: Operator) -> None:
-    """Put the ``client`` block of *operator* into *payload* when the switch is on.
+    """Put the ``client`` block of *operator* into *payload*.
 
     The block always comes from the checked login, so it replaces any
     ``client`` key that came another way.
 
     A session with an MCP tool profile (#6099) also gets the profile name in
-    the ``mcp_profile`` field, with or without the switch, so every audit
-    row of the session names it. It is never put into ``actor_sub``.
+    the ``mcp_profile`` field so every audit row of the session names it.
+    It is never put into ``actor_sub``.
     """
-    if client_identity_enabled():
-        payload[CLIENT_PAYLOAD_KEY] = build_client_block(operator)
+    payload[CLIENT_PAYLOAD_KEY] = build_client_block(operator)
     if operator.mcp_tool_profile is not None:
         payload[MCP_PROFILE_PAYLOAD_KEY] = operator.mcp_tool_profile
 
 
 def bind_request_client(operator: Operator) -> None:
     """Keep the ``client`` block of *operator* for the REST request row."""
-    if client_identity_enabled():
-        _request_client.set(build_client_block(operator))
+    _request_client.set(build_client_block(operator))
 
 
 def bind_request_client_block(block: dict[str, Any] | None) -> None:
     """Keep a block that an earlier login check of this request built."""
-    if client_identity_enabled() and block is not None:
+    if block is not None:
         _request_client.set(block)
 
 
 def request_client_block() -> dict[str, Any] | None:
     """Return the block bound by :func:`bind_request_client`, or ``None``."""
-    if not client_identity_enabled():
-        return None
     return _request_client.get()
 
 

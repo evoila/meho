@@ -84,6 +84,7 @@ _FIELDS = {
     "interrupts_service",
     "level_by_table",
     "level_in_force",
+    "agent_preview",
     "answer",
     "rule",
 }
@@ -149,6 +150,12 @@ def test_the_checked_in_table_is_sorted_and_whole() -> None:
     rows = json.loads(_TABLE.read_text(encoding="utf-8"))
     assert len(rows) > 500
     assert all(set(row) == _FIELDS for row in rows)
+    assert all(
+        isinstance(row["agent_preview"], dict)
+        and set(row["agent_preview"]) == {"preview_typed_writes_off", "preview_typed_writes_on"}
+        and all(isinstance(v, bool) for v in row["agent_preview"].values())
+        for row in rows
+    )
     keys = [(row["op_id"], row["connector_id"]) for row in rows]
     assert keys == sorted(keys)
     assert len(set(keys)) == len(keys)

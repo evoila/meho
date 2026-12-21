@@ -695,8 +695,10 @@ async def _persist_session_from_tokens(
         expected_audience=settings.keycloak_audience,
         allow_unchosen=True,
     )
+    from meho_backplane.auth.client_identity import build_client_block
+
     # The person signs in at the web console in this moment.
-    operator = operator.model_copy(update={"in_code_kind": "person"})
+    operator = operator.model_copy(update={"in_code_kind": "person", "web_session": True})
     lifetime = timedelta(seconds=max(tokens.expires_in - SESSION_TTL_MARGIN_SECONDS, 60))
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session, session.begin():
@@ -720,6 +722,7 @@ async def _persist_session_from_tokens(
                 operator.effective_tenant_role is TenantRole.TENANT_ADMIN
                 and is_human_principal(operator)
             ),
+            client_block=build_client_block(operator),
         )
     # The push messages decide who may approve from these facts.
     await refresh_at_sign_in(operator)

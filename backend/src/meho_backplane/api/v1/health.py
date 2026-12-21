@@ -96,7 +96,6 @@ from meho_backplane.auth.delegation import resolve_actor_sub
 from meho_backplane.auth.jwt import verify_jwt_allow_unchosen
 from meho_backplane.auth.operator import Operator, TenantMembership, TenantRole, group_grant
 from meho_backplane.auth.rbac import require_role
-from meho_backplane.auth.store_errors import log_without_store_text
 from meho_backplane.auth.tenant_admins import admin_count
 from meho_backplane.checks.watchdog import sensor_runner_liveness
 from meho_backplane.connector_packages import ConnectorPackage, installed_connector_packages
@@ -639,6 +638,7 @@ class HealthResponse(BaseModel):
     operation_catalog: OperationCatalogStatus | None = None
     agent_model_spend: AgentModelSpend | None = None
     server_time: datetime | None = None
+    unsafe_target_names_count: int | None = None
 
 
 class LivenessResponse(BaseModel):
@@ -752,10 +752,12 @@ async def _probe_vault_federation(
     controllable URL substrings never leak into a 200 response body
     or into a structlog payload.
     """
+    from meho_backplane.operations._pre_policy_audit import suppress_pre_policy_refusal_audit
+
     # The vault.kv.read_hidden handler reads the operator JWT from the
     # request-scoped Operator (G0.8-T3 #629), not a target row; the
     # connector is resolved by connector_id, so target is None.
-    with log_without_store_text():
+    with suppress_pre_policy_refusal_audit():
         result = await dispatch(
             operator=operator,
             connector_id="vault-1.x",
@@ -1101,12 +1103,51 @@ async def build_health_response(operator: Operator) -> HealthResponse:
         operation_catalog=await _operation_catalog_status(),
         agent_model_spend=_agent_model_spend(),
         server_time=_server_time(),
+        unsafe_target_names_count=await _unsafe_target_names_count(operator),
     )
 
 
 def _server_time() -> datetime:
     """The time now in UTC, to the second (#5504)."""
     return datetime.now(UTC).replace(microsecond=0)
+
+
+async def _unsafe_target_names_count(operator: Operator) -> int | None:
+    """Count live tenant targets with names, aliases, or secret_ref outside the safe set.
+
+    Returned only to tenant admins and platform admins so ``meho status`` can
+    alert admins when legacy targets need review. Non-admin callers get ``None``.
+    """
+    if not (operator.platform_admin or operator.effective_tenant_role is TenantRole.TENANT_ADMIN):
+        return None
+    from sqlalchemy import select
+
+    from meho_backplane.auth.agent_admission import is_agent_caller
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import Target as TargetORM
+    from meho_backplane.targets.field_rules import target_has_unsafe_names
+
+    try:
+        async with get_sessionmaker()() as session:
+            rows = (
+                await session.execute(
+                    select(TargetORM.name, TargetORM.aliases, TargetORM.secret_ref).where(
+                        TargetORM.tenant_id == operator.tenant_id,
+                        TargetORM.deleted_at.is_(None),
+                    )
+                )
+            ).all()
+    except Exception as exc:
+        structlog.get_logger(__name__).warning(
+            "unsafe_target_names_count_unreadable", error_class=type(exc).__name__
+        )
+        return None
+    hide_secret_ref = is_agent_caller(operator)
+    return sum(
+        1
+        for name, aliases, secret_ref in rows
+        if target_has_unsafe_names(name, aliases, None if hide_secret_ref else secret_ref)
+    )
 
 
 def _agent_model_spend() -> AgentModelSpend:

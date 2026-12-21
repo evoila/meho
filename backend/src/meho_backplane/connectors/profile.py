@@ -69,6 +69,7 @@ from the secret broker, never serialized into the reviewed profile.
 from __future__ import annotations
 
 import ipaddress
+import math
 from typing import Literal, get_args
 from urllib.parse import urlsplit
 
@@ -783,6 +784,29 @@ class ExecutionProfile(BaseModel):
             "stays central; this only narrows the closed status set."
         ),
     )
+    op_read_timeouts: dict[str, float] = Field(
+        default_factory=dict,
+        description=(
+            "Optional per-operation HTTP read timeout overrides in seconds "
+            "(1.0..1800.0, max 64 entries) for known slow ingested operations "
+            "whose healthy response outlasts the 30s client default (#8168)."
+        ),
+    )
+
+    @field_validator("op_read_timeouts")
+    @classmethod
+    def _op_read_timeouts_valid(cls, value: dict[str, float]) -> dict[str, float]:
+        if len(value) > 64:
+            raise ValueError("op_read_timeouts may declare at most 64 operations")
+        for op_id, seconds in value.items():
+            if not op_id.strip():
+                raise ValueError("op_read_timeouts keys must be non-blank op_ids")
+            if not math.isfinite(seconds) or seconds < 1.0 or seconds > 1800.0:
+                raise ValueError(
+                    f"op_read_timeouts[{op_id!r}] must be a finite number in [1.0, 1800.0], "
+                    f"got {seconds!r}"
+                )
+        return value
 
     @field_validator("product", "version")
     @classmethod

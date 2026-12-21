@@ -203,6 +203,8 @@ class LlmClientUnavailable(RuntimeError):  # noqa: N818 -- "Unavailable" reads b
     sibling tasks render their own operator-facing error.
     """
 
+    committed_result: IngestionPipelineResult | None = None
+
 
 #: Type alias for the LLM-client factory the pipeline uses.
 #:
@@ -235,13 +237,15 @@ def default_llm_client_factory() -> LlmClient:
     raise LlmClientUnavailable(
         "no LLM client configured for spec-ingestion grouping; this is "
         "the fail-closed default that runs when no factory was injected "
-        "and FastAPI lifespan startup did not wire one. Tests inject a "
-        "deterministic stub via "
+        "and FastAPI lifespan startup did not wire one (or a direct "
+        "in-process caller bypassed Depends(get_llm_client_factory)). Tests "
+        "inject a deterministic stub via "
         "IngestionPipelineService(..., llm_client_factory=...); "
         "production deploys wire build_anthropic_ingest_llm_client at "
         "lifespan startup (#1386) — if you hit this on a real deploy, "
-        "lifespan startup did not run or ANTHROPIC_API_KEY drove a "
-        "different LlmClientUnavailable from the production factory.",
+        "lifespan startup did not run, a direct caller omitted the factory, "
+        "or ANTHROPIC_API_KEY drove a different LlmClientUnavailable from "
+        "the production factory.",
     )
 
 
@@ -1065,7 +1069,16 @@ class IngestionPipelineService:
                 tenant_id=tenant_id,
                 sessionmaker=sessionmaker,
             )
-        except (LlmClientUnavailable, LlmOutputInvalid):
+        except (LlmClientUnavailable, LlmOutputInvalid) as exc:
+            # Attach the already-committed register counts so async jobs and
+            # the console panel can show that operations were stored and
+            # grouping did not complete (#8330), while keeping the exception
+            # type unchanged for REST 503 / 400 and async error_class contracts.
+            exc.committed_result = IngestionPipelineResult(
+                connector_id=connector_id,
+                ingestion=aggregated,
+                grouping=None,
+            )
             raise
         except Exception as exc:
             log.warning(

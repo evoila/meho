@@ -3517,9 +3517,6 @@ login client: the setting <code>MCP_CLIENT_PER_TOOL_KIND</code> is on. See
 <a href="../../clients/claude-code/#a-login-of-its-own-for-claude-code">Claude Code</a>.</p>
 <p>For the admin:</p>
 <ul>
-<li>The last use needs the setting <code>AUDIT_CLIENT_IDENTITY</code>, which names the
-  login client in each audit entry. Without it, no tool shows a last
-  use, and the sign-out still works.</li>
 <li>MEHO signs a tool out with its Keycloak admin client. That client needs
   the realm role <code>manage-users</code>. MEHO's built-in Keycloak has it. On your
   own Keycloak, give it to the admin client of MEHO, or the card shows an

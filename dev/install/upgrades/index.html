@@ -5535,6 +5535,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Audit rows always name the login client (<code>client</code> block, approval requester/approver client fields, and <code>mcp.session_open</code>), and every audit read (REST, CLI, MCP, and web console) always shows <code>secret_read_as</code>. The switches <code>AUDIT_CLIENT_IDENTITY</code> and <code>AUDIT_SECRET_READ_AS</code> are gone.</td>
+<td>Remove <code>AUDIT_CLIENT_IDENTITY</code> and <code>AUDIT_SECRET_READ_AS</code> from <code>extraEnv</code> if set. Audit rows become slightly larger because every row includes the <code>client</code> block; older rows without <code>client</code> continue to read cleanly.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Credential-class operations (<code>credential_read</code>, <code>credential_mint</code>, <code>credential_write</code>, <code>credential_use</code>) without a dedicated preview builder can now mark specific non-secret scalar inputs with <code>x-meho-approval-detail: true</code> in <code>parameter_schema</code> so approval cards and agent previews show those allowlisted fields through MEHO's full redaction pipeline while keeping all unmarked inputs hidden. Marks on secret-named inputs, object containers, non-booleans, or positions outside <code>properties</code> are rejected at registration and fail closed at call time.</td>
 <td>No action needed. Unmarked credential-class operations keep their existing redacted behavior.</td>
 </tr>

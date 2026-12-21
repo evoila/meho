@@ -3591,14 +3591,12 @@ own. It has none of the three names.</p>
   person who started the run and <code>actor_sub</code> names the agent.</li>
 <li>In a hosted agent run that MEHO starts on its own (by the scheduler),
   <code>principal_sub</code> names the agent and <code>actor_sub</code> is empty.</li>
-<li>With the setting <code>AUDIT_CLIENT_IDENTITY</code> on, the <code>client</code> block is on
-  the row of each REST request, each operation call and each approval
-  decision. It holds the login client (<code>azp</code>), the channel (<code>web</code> or
-  <code>token</code>) and the kind of login.</li>
-<li>With the same setting on, MEHO writes one row when a new MCP session
-  starts and the caller has chosen a tenant. The row holds the name and
-  version that the tool sends about itself. They are empty when the tool
-  sends none.</li>
+<li>The <code>client</code> block is written on the row of each REST request, each
+  operation call and each approval decision. It holds the login client
+  (<code>azp</code>), the channel (<code>web</code> or <code>token</code>) and the kind of login.</li>
+<li>MEHO writes one row when a new MCP session starts and the caller has
+  chosen a tenant. The row holds the name and version that the tool
+  sends about itself. They are empty when the tool sends none.</li>
 <li>The audit row names the kind of caller in <code>caller_kind</code>: <code>person</code>, <code>personal_agent</code>, <code>service_agent</code>,
   <code>runner</code> or <code>system</code> (MEHO's own work). The row of a personal agent
   also has the block <code>caller</code>: the login client (<code>azp</code>) and, in an MCP

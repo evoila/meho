@@ -358,8 +358,7 @@ async def test_read_only_role_on_operator_route_returns_403(
     gate, or a mis-wired dependency chain that silently skips RBAC.
 
     The fresh integration app mounts ``/api/v1/rbac-test/operator``
-    unconditionally (the production app's ``MEHO_ENABLE_RBAC_TEST_ROUTE``
-    env-var gate is bypassed for this suite — see
+    from the tests (the shipped app has no such route — see
     :func:`tests.integration.conftest.build_integration_app`). A
     read_only operator's request must surface as 403 ``insufficient_role``.
     """

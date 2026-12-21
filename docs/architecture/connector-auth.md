@@ -319,8 +319,10 @@ Rules for the repeat:
 - The audit row of the call has `session_relogin` (MEHO dropped the kept
   login; true also when the operation was not sent again),
   `session_resent` (MEHO sent the operation again), `result_unknown` (true
-  when MEHO did not send it again: the change may or may not have been
-  made) and `session_relogin_status` (the rejected status) in its payload,
+  when the operation was not safe to repeat, so MEHO did not send it again:
+  the change may or may not have been made; false when MEHO tried to repeat a
+  safe read, even if the retry failed before sending) and
+  `session_relogin_status` (the rejected status) in its payload,
   and the
   trace has one `typed` span named `session_relogin`. Both are written
   whether the operation was repeated or not.

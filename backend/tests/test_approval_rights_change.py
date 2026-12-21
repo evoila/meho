@@ -146,15 +146,17 @@ async def _row(request_id: uuid.UUID) -> ApprovalRequest:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("level", _LEVELS)
-@pytest.mark.parametrize("group", list(_NOT_ADMINS))
+# A reader may never approve; "own-reader" of test_the_sign_says_who_must_approve shows that.
+@pytest.mark.parametrize("group", [group for group in _NOT_ADMINS if group != "reader"])
 async def test_a_requester_who_is_not_an_admin_cannot_approve_their_own_marked_request(
     group: str, level: str
 ) -> None:
     request_id = await _park(level)
 
-    with pytest.raises(UnauthorizedApprovalError):
+    with pytest.raises(RightsChangeApprovalError) as exc:
         await _approve(request_id, _NOT_ADMINS[group])
 
+    assert exc.value.reason_text == RIGHTS_CHANGE_REFUSAL
     assert (await _row(request_id)).status == ApprovalRequestStatus.PENDING.value
 
 

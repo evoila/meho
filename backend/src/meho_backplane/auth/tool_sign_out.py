@@ -11,9 +11,8 @@ person's other tools keep working.
 
 * :func:`tool_kinds` -- the tool kinds MEHO knows, with their login client.
 * :func:`last_use_by_client` -- the newest audit row of the person per
-  login client, in the last :data:`LAST_USE_WINDOW`. Audit rows name the
-  client only while ``AUDIT_CLIENT_IDENTITY`` is on, so with it off no
-  tool has a last use.
+  login client, in the last :data:`LAST_USE_WINDOW`. Older rows without
+  the ``client`` block are ignored.
 * :func:`end_tool_logins` -- the Keycloak part. It ends both kinds of
   login of the person for one client:
 

@@ -134,7 +134,7 @@ async def subnet_list_impl(
         body = await conn.api_call(target, operator, "GET", _SUBNETS_PATH)
     subnets = [
         subnet
-        for subnet in (Subnet.from_row(row) for row in rows((body or {}).get("data")))
+        for subnet in (Subnet.from_row(row) for row in rows(body))
         if subnet is not None and not subnet.is_folder and subnet.network is not None
     ]
     shown = subnets[:limit]
@@ -160,9 +160,11 @@ async def _refuse_parent_subnet(
     body = await conn.api_call(
         target, operator, "GET", _SUBNET_SLAVES_PATH, {"subnet_id": subnet.id}, not_found_ok=True
     )
-    children = [as_int(row.get("id")) for row in rows((body or {}).get("data"))]
-    children = [child for child in children if child is not None]
-    if children:
+    found = rows(body)
+    # Any row is a child, also one without a readable id: skipping it would
+    # read a parent subnet as one that holds its own addresses.
+    children = [child for child in (as_int(row.get("id")) for row in found) if child is not None]
+    if found:
         raise PhpipamRefusedError(
             f"phpIPAM subnet {subnet.cidr} (id {subnet.id}) holds child subnets; its addresses "
             f"live in them (ids {children[:10]})",
@@ -173,7 +175,11 @@ async def _refuse_parent_subnet(
 async def used_addresses(
     conn: PhpipamConnector, operator: Operator, target: PhpipamTargetLike, subnet_id: int
 ) -> list[dict[str, Any]]:
-    """The used address rows of one subnet (phpIPAM answers 404 for none)."""
+    """The used address rows of one subnet (phpIPAM answers 404 for none).
+
+    A row without a readable ``ip`` raises :class:`PhpipamApiError`: skipping
+    it would show a used address as free.
+    """
     body = await conn.api_call(
         target,
         operator,
@@ -182,7 +188,14 @@ async def used_addresses(
         {"subnet_id": subnet_id},
         not_found_ok=True,
     )
-    return rows((body or {}).get("data"))
+    found = rows(body)
+    if any(normalize_ip(row.get("ip")) is None for row in found):
+        raise PhpipamApiError(
+            "phpIPAM listed a used address without a readable ip field",
+            http_status=502,
+            upstream_message=None,
+        )
+    return found
 
 
 async def free_addresses_impl(

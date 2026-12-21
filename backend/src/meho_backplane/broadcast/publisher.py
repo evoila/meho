@@ -34,7 +34,10 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from meho_backplane.broadcast.agent_events import AgentAnnouncementEvent
+from meho_backplane.broadcast.agent_events import (
+    AgentAnnouncementEvent,
+    check_announcement_for_secrets,
+)
 from meho_backplane.broadcast.announcement_claims import (
     CLAIM_COMPLETED,
     CLAIM_NOT_FOUND,
@@ -556,6 +559,13 @@ async def publish_agent_announcement(
         # Only events built from a checked agent identity may be
         # published (#3736); see build_trusted_announcement.
         raise ValueError("publish_agent_announcement needs a trusted claim (claim_id + owner_sub)")
+    check_announcement_for_secrets(
+        activity=event.activity,
+        target=event.target,
+        targets=list(event.targets),
+        scope=event.scope,
+        work_ref=event.work_ref,
+    )
     stored = await _persist_agent_announcement(event, idempotency_key)
     if stored.delivered:
         return AnnouncementPublishResult(

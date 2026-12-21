@@ -285,10 +285,32 @@ async def test_a_broken_provenance_block_counts_as_no_provenance() -> None:
 # --- secret check and tenant -------------------------------------------------
 
 
+async def _add_legacy_with_secret(
+    slug: str, body: str = "Some text.", tenant: uuid.UUID = TENANT, **header: Any
+) -> None:
+    """Seed an entry bypassing the write-time secret check to simulate a pre-existing row."""
+    from meho_backplane.kb.provenance import stamp_provenance
+    from meho_backplane.kb.revisions import write_entry
+
+    meta = stamp_provenance(
+        {**GENERIC, **header},
+        source_kind="direct",
+        relative_path=None,
+        ingested_at=datetime.now(UTC),
+    )
+    await write_entry(
+        tenant_id=tenant,
+        slug=slug,
+        body=body,
+        metadata_for=lambda _cur: meta,
+        skip_secret_check=True,
+    )
+
+
 @pytest.mark.asyncio
 async def test_an_entry_with_a_secret_is_skipped_and_the_value_is_not_shown() -> None:
     made_up = "Zq8made-up-Pw41"
-    await _add("with-secret", body=f"Log in with\npassword: {made_up}\n")
+    await _add_legacy_with_secret("with-secret", body=f"Log in with\npassword: {made_up}\n")
     await _add("fine", body='Set password: "<password>" in the file.')
     result = await export_pages(TENANT)
     assert [page.slug for page in result.pages] == ["fine"]
@@ -299,7 +321,7 @@ async def test_an_entry_with_a_secret_is_skipped_and_the_value_is_not_shown() ->
 
 @pytest.mark.asyncio
 async def test_a_secret_in_the_header_is_found_too() -> None:
-    await _add("with-secret", summary="token=Zq8madeupvalue41xyz")
+    await _add_legacy_with_secret("with-secret", summary="token=Zq8madeupvalue41xyz")
     result = await export_pages(TENANT)
     assert result.pages == []
     assert [row.slug for row in result.skipped] == ["with-secret"]

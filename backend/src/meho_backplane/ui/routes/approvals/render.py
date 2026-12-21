@@ -176,6 +176,16 @@ STEP_REFUSAL_MESSAGES: dict[str, str] = {
 }
 
 
+#: Plain labels for known ``execution_outcome`` values on an approval outcome.
+#: Unknown values map to ``None`` so future or malformed rows render safely.
+EXECUTION_OUTCOME_LABELS: Final[dict[str, str]] = {
+    "changed": "changed",
+    "not_changed": "not changed",
+    "uncertain": "outcome unknown",
+    "not_started": "did not run",
+}
+
+
 def project_outcome(outcome: ResumeOutcome | None, *, step: bool = False) -> dict[str, Any] | None:
     """Project a run summary (#3543) into a template dict, with an audit link.
 
@@ -198,6 +208,11 @@ def project_outcome(outcome: ResumeOutcome | None, *, step: bool = False) -> dic
         "audit_href": f"/ui/audit?audit_id={audit_id}" if audit_id else None,
         "guidance": outcome.guidance,
         "execution_outcome": outcome.execution_outcome,
+        "execution_outcome_label": (
+            EXECUTION_OUTCOME_LABELS.get(outcome.execution_outcome)
+            if outcome.execution_outcome is not None
+            else None
+        ),
         "exit_code": outcome.exit_code,
         "refused_message": refused,
         "waiting_request_id": waiting_id,

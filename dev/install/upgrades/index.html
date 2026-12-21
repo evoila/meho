@@ -5565,6 +5565,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>More probe texts name an address only by its host name. In <code>net.http_probe</code>, the <code>link</code> and <code>refresh</code> header values hold only the host name of each address (a <code>link</code> entry keeps its <code>rel</code>, a <code>refresh</code> value keeps its delay). The <code>reason</code> of a failed probe of a profiled connector, Harbor, Hetzner Robot and Google Cloud names only the host names when the answer was a redirect MEHO did not follow, or an error after a redirect it followed.</td>
+<td>None. A script that read the path of a <code>link</code> or <code>refresh</code> header from <code>net.http_probe</code> reads only the host name now.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>The server log events <code>vault_login_failed</code>, <code>vault_request_failed</code>, <code>vault_capability_preflight_failed</code> and <code>targets_discover_connector_failed</code> hold no text of the error and no traceback. They keep the error class; the three Vault events also keep the store's HTTP status and request id. <code>vault_login_failed</code> no longer logs the login mount, and names why a login failed in a new field <code>store_reason</code> only when the reason is on MEHO's list of login reasons (for example <code>token is expired</code>). The field <code>store_text</code> is gone.</td>
 <td>A log search or an alert that reads <code>store_text</code>, <code>login_mount</code> or <code>error</code> from these events reads <code>error_class</code>, <code>store_status</code> and <code>store_reason</code> instead. To see the store's own text, find the request id in the log of Vault or OpenBao.</td>
 </tr>

@@ -45,7 +45,6 @@ from meho_backplane.retrieval.embedding import (
     get_embedding_service,
 )
 from meho_backplane.retrieval.indexer import compute_body_hash
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "build_embedding_text",
@@ -56,6 +55,14 @@ __all__ = [
 
 #: Texts per call of :meth:`EmbeddingService.encode` in :func:`encode_endpoint_texts`.
 _ENCODE_BATCH = 64
+
+#: A hook for the tests and the local dev server, not a setting: no
+#: variable turns it on. When ``True``, the default path (no explicit
+#: service) gives a zero vector instead of loading the embedding model
+#: (#771). ``tests/conftest.py`` sets it with ``monkeypatch``;
+#: ``dev/devserver.py`` sets it for the console dev loop. Operation search
+#: ranks meaninglessly with it on, so MEHO itself never sets it (#8056).
+STUB_DEFAULT_EMBEDDING: bool = False
 
 
 def build_embedding_text(
@@ -141,7 +148,7 @@ async def encode_endpoint_text(
         # still INSERT with a valid-shaped zero vector, so tool-
         # registration / RBAC / schema tests (which never read the
         # vector) are unaffected.
-        if get_settings().test_stub_descriptor_embedding:
+        if STUB_DEFAULT_EMBEDDING:
             return [0.0] * EMBEDDING_DIMENSION
         service = get_embedding_service()
     return await service.encode_one(text)
@@ -162,7 +169,7 @@ async def encode_endpoint_texts(
     if not texts:
         return []
     if service is None:
-        if get_settings().test_stub_descriptor_embedding:
+        if STUB_DEFAULT_EMBEDDING:
             return [[0.0] * EMBEDDING_DIMENSION for _ in texts]
         service = get_embedding_service()
     vectors: list[list[float]] = []

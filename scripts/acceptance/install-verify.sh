@@ -254,7 +254,7 @@ curl_body() {
     shift
     local cacert_args=()
     [[ -n "$CACERT" ]] && cacert_args=("--cacert" "$CACERT")
-    curl -sSf "${cacert_args[@]}" \
+    curl -sSf ${cacert_args[@]+"${cacert_args[@]}"} \
         "${CURL_RETRY_ARGS[@]}" \
         --max-time 10 \
         "$@" "$url"
@@ -265,7 +265,7 @@ curl_code() {
     shift
     local cacert_args=()
     [[ -n "$CACERT" ]] && cacert_args=("--cacert" "$CACERT")
-    curl -sS "${cacert_args[@]}" \
+    curl -sS ${cacert_args[@]+"${cacert_args[@]}"} \
         "${CURL_RETRY_ARGS[@]}" \
         --max-time 10 \
         -o /dev/null -w '%{http_code}' \
@@ -315,20 +315,15 @@ if [[ "$SKIP_CLUSTER_CHECKS" -ne 1 ]]; then
         fi
     fi
 
-    # --- Check #2: Migration Job succeeded ------------------------------
-    # The Job name is templated by the chart as
-    # `<meho.fullname>-migrate`, which is release-name-dependent (see
-    # deploy/charts/meho/templates/migration-job.yaml + _helpers.tpl).
-    # Use the release-name-agnostic label selector
+    # --- Check #2: Migration succeeded (Job or built-in PG init container) --
+    # External PostgreSQL uses a pre-install/pre-upgrade hook Job selected by
     # `app.kubernetes.io/component=migrate,app.kubernetes.io/instance=$RELEASE`
-    # — install.md row 2 already documents this shape. Helm's
-    # `pre-install,pre-upgrade` hook GCs the Job on success via
-    # `hook-succeeded`, so a successful migration may leave NO Job in
-    # the namespace by the time the verifier runs. Distinguish "Job
-    # ran successfully and was GC'd" from "Job never ran" by checking
-    # the helm history's last revision state — Helm only marks the
-    # release `deployed` if every hook including the migration
-    # succeeded.
+    # (which Helm GCs on success via `hook-succeeded`). Built-in PostgreSQL
+    # (#5233) has no Job: every backplane pod runs the `migrate` init
+    # container instead (#8188). Check in order:
+    #   1. Migration Job present -> require status.succeeded == 1.
+    #   2. Backplane pod declares init container `migrate` -> require exit 0.
+    #   3. Neither present (hook Job was GC'd) -> require helm status=deployed.
     job_name="$(kubectl get job -n "$NAMESPACE" \
         -l "app.kubernetes.io/component=migrate,app.kubernetes.io/instance=${RELEASE}" \
         -o jsonpath='{.items[0].metadata.name}' 2>/dev/null || true)"
@@ -343,21 +338,52 @@ if [[ "$SKIP_CLUSTER_CHECKS" -ne 1 ]]; then
                 "status.succeeded='$job_status'; kubectl logs -n $NAMESPACE job/${job_name}"
         fi
     else
-        # Job was GC'd (hook-succeeded deletion). Assert helm release
-        # status as the equivalent positive signal. The helm release
-        # only flips to `deployed` when every pre-install/pre-upgrade
-        # hook including the migration Job exited 0.
-        #
-        # `helm` is a hard requirement on the verifier's PATH: there
-        # is no alternative signal that distinguishes "Job ran
-        # successfully and was GC'd" from "Job never ran". A WARN here
-        # would let check #2 pass without proof, which is the same
-        # silent-success failure mode B2 closes for the timing check.
-        # If the operator is running the verifier from a workstation
-        # without helm, they must rerun with --skip-cluster-checks
-        # (the HTTP probes still catch a misdeployed backplane), but
-        # check #2 is GONE in that mode by design.
-        if ! command -v helm >/dev/null 2>&1; then
+        # Check for the built-in PostgreSQL `migrate` init container on live
+        # (non-terminating) pods of this release (#8188). Select by release
+        # label alone so `nameOverride` does not hide the pod. Fail closed if
+        # `kubectl` or `jq` errors: never fall through to `helm status=deployed`
+        # without proving no `migrate` init container exists.
+        if ! pods_json="$(kubectl get pods -n "$NAMESPACE" \
+            -l "app.kubernetes.io/instance=${RELEASE}" \
+            -o json 2>/dev/null)"; then
+            check_fail "cannot list MEHO pods to confirm migration" \
+                "kubectl get pods -n $NAMESPACE -l app.kubernetes.io/instance=$RELEASE failed"
+        elif ! init_migrate_state="$(printf '%s' "$pods_json" | jq -r '
+                def migrate_ok:
+                    ((.status.initContainerStatuses // [])
+                     | map(select(.name == "migrate"))
+                     | length) == 1
+                    and ((.status.initContainerStatuses // [])
+                     | map(select(.name == "migrate"))[0]
+                     | .state.terminated.exitCode == 0);
+                [(.items // [])[]
+                 | select(.metadata.deletionTimestamp == null)
+                 | select((.spec.initContainers // []) | any(.name == "migrate"))] as $pods
+                | if ($pods | length) == 0 then "none"
+                  elif ($pods | all(migrate_ok)) then "ok"
+                  else (
+                    first($pods[] | select(migrate_ok | not)) as $p
+                    | (($p.status.initContainerStatuses // [])
+                       | map(select(.name == "migrate"))[0]
+                       | .state.terminated.exitCode // "not-terminated") as $code
+                    | "fail:\($p.metadata.name // "unknown"):\($code)"
+                  )
+                  end
+            ' 2>/dev/null)"; then
+            check_fail "cannot list MEHO pods to confirm migration" \
+                "failed to parse pod JSON from kubectl get pods -n $NAMESPACE"
+        elif [[ "$init_migrate_state" == "ok" ]]; then
+            check_ok "migration ran in the init container 'migrate' of the MEHO pod (exit 0)"
+        elif [[ "$init_migrate_state" == fail:* ]]; then
+            init_detail="${init_migrate_state#fail:}"
+            init_pod="${init_detail%%:*}"
+            init_code="${init_detail#*:}"
+            check_fail "migration init container 'migrate' did not exit 0" \
+                "pod=${init_pod} exitCode='${init_code}'; kubectl logs -n $NAMESPACE pod/${init_pod} -c migrate"
+        elif [[ "$init_migrate_state" != "none" ]]; then
+            check_fail "cannot list MEHO pods to confirm migration" \
+                "unexpected init-container check state '$init_migrate_state'"
+        elif ! command -v helm >/dev/null 2>&1; then
             check_fail "cannot confirm migration Job succeeded" \
                 "Job not present and 'helm' not on PATH for release-status fallback; install 'helm' on the verifier host"
         else

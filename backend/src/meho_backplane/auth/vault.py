@@ -77,7 +77,7 @@ import requests
 import requests.exceptions
 import structlog
 
-from meho_backplane.auth.operator import Operator
+from meho_backplane.auth.operator import Operator, PrincipalKind
 from meho_backplane.auth.principal_block_run import cleanup_without_block_check
 from meho_backplane.auth.send_check import checked_requests_adapter, to_thread_checked
 from meho_backplane.auth.store_errors import (
@@ -606,16 +606,29 @@ async def vault_client_for_operator(
         or the role is missing. A denied *override* role fails closed here
         with no fallback to ``vault_oidc_role`` (#3274, mirroring the
         #2757 no-silent-widen rule).
-        MEHO raises it too, before any login, for an agent token that says
-        ``tenant_admin`` (``operator.agent_role_capped``).
+        MEHO raises it too, before any login, for a token that gives
+        Admin rights where MEHO acts with the operator role
+        (``operator.agent_role_capped``): an agent's own token that says
+        ``tenant_admin``, or the token of a person who started a hosted
+        agent run and is Admin in some tenant or a platform admin.
     VaultClientError:
         Any other Vault-side failure (4xx / 5xx that isn't 403, sealed
         Vault, malformed response, etc.).
     """
     if operator.agent_role_capped:
         # Vault takes the role from the token, not from the Operator. This
-        # agent token says ``tenant_admin``, but the agent acts as an
-        # ``operator`` (:func:`meho_backplane.auth.jwt._cap_agent_role`).
+        # token gives Admin rights, but the agent acts as an ``operator``
+        # (:func:`meho_backplane.auth.jwt._cap_agent_role`, or
+        # :func:`meho_backplane.auth.delegation.delegated_operator` for a
+        # hosted run a person started).
+        if operator.principal_kind is not PrincipalKind.AGENT:
+            raise VaultRoleDeniedError(
+                "MEHO does not send the token that started this hosted agent run "
+                "to Vault: the token gives Admin rights (tenant_admin in some tenant, "
+                "or platform admin), and the run acts with the operator role. A hosted "
+                "run that such a login starts cannot use Vault. Start the run with a "
+                "login that has no Admin rights in any tenant."
+            )
         raise VaultRoleDeniedError(
             "MEHO does not send this agent's token to Vault: the token says "
             "tenant_role=tenant_admin, and an agent acts with the operator role. "

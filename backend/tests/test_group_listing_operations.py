@@ -396,7 +396,7 @@ async def test_each_group_lists_its_typed_and_multi_step_operations(
     monkeypatch: pytest.MonkeyPatch, mixed_connector: None
 ) -> None:
     _switch_on(monkeypatch)
-    answer = await _groups()
+    answer = await _groups(include_raw=True)
     library = answer["groups"][0]
     assert library["operations"] == [
         {
@@ -485,7 +485,7 @@ async def test_group_lists_one_group(
     monkeypatch: pytest.MonkeyPatch, mixed_connector: None
 ) -> None:
     _switch_on(monkeypatch)
-    answer = await _groups(group="tagging")
+    answer = await _groups(group="tagging", include_raw=True)
     assert [g["group_key"] for g in answer["groups"]] == ["tagging"]
     assert answer["next_cursor"] is None
     assert "note" not in answer
@@ -577,10 +577,10 @@ async def test_a_small_limit_still_pages_by_group_count(
     monkeypatch: pytest.MonkeyPatch, mixed_connector: None
 ) -> None:
     _switch_on(monkeypatch)
-    first = await _groups(limit=1)
+    first = await _groups(limit=1, include_raw=True)
     assert [g["group_key"] for g in first["groups"]] == ["library"]
     assert first["next_cursor"] == "library"
-    second = await _groups(limit=1, cursor="library")
+    second = await _groups(limit=1, cursor="library", include_raw=True)
     assert [g["group_key"] for g in second["groups"]] == ["tagging"]
 
 

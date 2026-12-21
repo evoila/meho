@@ -81,7 +81,6 @@ from meho_backplane.scheduler.service import (
     CheckSourceNotFoundError,
     SchedulerAdminService,
 )
-from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
 
@@ -281,12 +280,6 @@ async def _create_handler(
     return {"trigger_id": str(entry.id), "trigger": _row_to_dict(entry)}
 
 
-_CHECK_SOURCE_AFTER: Final[str] = "dispatched by the event drain, not the clock. "
-_CHECK_SOURCE_SENTENCE: Final[str] = (
-    "Instead of event_filter, check_source ({kind: sensor|dashboard, id or "
-    "name, only_worsening}) starts the agent on a Sensor or Dashboard "
-    "change; no id and no name means any. "
-)
 _CHECK_SOURCE_INPUT: Final[dict[str, Any]] = {
     "type": ["object", "null"],
     "description": (
@@ -305,29 +298,6 @@ _CHECK_SOURCE_INPUT: Final[dict[str, Any]] = {
 }
 
 
-def _create_for_settings(definition: ToolDefinition, operator: Operator) -> ToolDefinition:
-    """Show the ``check_source`` input only while ``CHECKS_AGENT_EVENTS`` is on.
-
-    With the switch off the tool has the same text and input as before
-    ``check_source`` existed, and the input check refuses the field.
-    """
-    del operator
-    if not get_settings().checks_agent_events:
-        return definition
-    schema = definition.inputSchema
-    return definition.model_copy(
-        update={
-            "description": definition.description.replace(
-                _CHECK_SOURCE_AFTER, _CHECK_SOURCE_AFTER + _CHECK_SOURCE_SENTENCE, 1
-            ),
-            "inputSchema": {
-                **schema,
-                "properties": {**schema["properties"], "check_source": _CHECK_SOURCE_INPUT},
-            },
-        }
-    )
-
-
 register_mcp_tool(
     definition=ToolDefinition(
         feature="scheduler",
@@ -343,6 +313,9 @@ register_mcp_tool(
             "kind=event trigger fires whenever a MEHO event's payload "
             "contains its event_filter (payload @> event_filter); it is "
             "dispatched by the event drain, not the clock. "
+            "Instead of event_filter, check_source ({kind: sensor|dashboard, id or "
+            "name, only_worsening}) starts the agent on a Sensor or Dashboard "
+            "change; no id and no name means any. "
             "A webhook (external) event fires only a trigger whose "
             "event_filter names its event source: "
             "{source: {slug: '<source-slug>'}} or {source: {id: ...}}. For "
@@ -393,6 +366,7 @@ register_mcp_tool(
                         "source: source.slug or source.id."
                     ),
                 },
+                "check_source": _CHECK_SOURCE_INPUT,
                 "timezone": {
                     "type": "string",
                     "maxLength": 64,
@@ -447,7 +421,6 @@ register_mcp_tool(
         required_role=TenantRole.TENANT_ADMIN,
         op_class="write",
         caller_check=person_only_check("meho_scheduler_create", AGENT_SETUP_PERSON_ONLY),
-        for_settings=_create_for_settings,
     ),
     handler=_create_handler,
 )

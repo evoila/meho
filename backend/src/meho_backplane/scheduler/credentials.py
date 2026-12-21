@@ -27,7 +27,7 @@ Resolution order (G0.19-T2 #1478)
    with **no pod env var and no redeploy**.
 2. **Env var (fallback / break-glass)** — when Vault yields nothing (not
    configured, secret absent), read the secret from the env var derived
-   from :attr:`Settings.scheduler_agent_secret_env_pattern`. Operators
+   from :data:`_SECRET_ENV_PATTERN`. Operators
    wire agent secrets into the pod the same way ``ANTHROPIC_API_KEY`` is
    wired when Vault is unavailable.
 
@@ -75,10 +75,9 @@ from __future__ import annotations
 
 import os
 import uuid
+from typing import Final
 
 import structlog
-
-from meho_backplane.settings import get_settings
 
 _log = structlog.get_logger(__name__)
 
@@ -135,25 +134,19 @@ def tenant_key_segment(tenant_id: uuid.UUID) -> str:
     return tenant_id.hex
 
 
+#: Fixed fallback env-var pattern for scheduled-agent secrets.
+_SECRET_ENV_PATTERN: Final[str] = "MEHO_AGENT_SECRET_{tenant_id}_{client_id}"
+
+
 def _env_var_name_for(identity_ref: str, tenant_id: uuid.UUID) -> str:
-    """Return the env-var name the secret pattern resolves to.
+    """Return the env-var name the fixed secret pattern resolves to.
 
     Substitutes the per-tenant ``{tenant_id}`` segment and the reversible
-    ``{client_id}`` segment into
-    :attr:`Settings.scheduler_agent_secret_env_pattern`, then upper-cases
-    the whole result. Operators who set a non-upper-cased pattern (e.g.
-    ``meho_agent_secret_{tenant_id}_{client_id}``) otherwise resolve to a
-    mixed-case env-var name that Linux's case-sensitive lookup would miss
-    — the precondition gate would then skip every fire with a
-    ``credentials_unresolved`` warning pointing at the secret rather than
-    the case-mismatch. The contract is "the whole substituted name is
-    upper-cased"; this makes the code match it. Both hex segments are
-    ``upper()``-stable, so the uppercase env name still names a distinct
-    key per principal.
+    ``{client_id}`` segment into :data:`_SECRET_ENV_PATTERN`, then upper-cases
+    the whole result so both hex segments stay distinct per principal.
     """
-    settings = get_settings()
     client_seg = agent_client_id_from_identity_ref(identity_ref)
-    return settings.scheduler_agent_secret_env_pattern.format(
+    return _SECRET_ENV_PATTERN.format(
         tenant_id=tenant_key_segment(tenant_id),
         client_id=client_seg,
     ).upper()

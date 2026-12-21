@@ -171,13 +171,12 @@ def test_switch_off_keeps_the_hand_written_tools() -> None:
 
 
 @pytest.mark.parametrize("from_mcp", [False, True])
-@pytest.mark.parametrize("typed_first", [False, True])
-def test_include_raw_follows_the_typed_first_switch(
-    monkeypatch: pytest.MonkeyPatch, from_mcp: bool, typed_first: bool
+def test_include_raw_is_always_present_on_discovery_tools(
+    monkeypatch: pytest.MonkeyPatch, from_mcp: bool
 ) -> None:
     monkeypatch.setenv("AGENT_OPERATION_TOOLS_FROM_MCP", "true" if from_mcp else "false")
-    monkeypatch.setenv("SEARCH_TYPED_FIRST", "true" if typed_first else "false")
-    # Off, so that only the two switches of this test can change the catalog.
+    monkeypatch.setenv("SEARCH_TYPED_FIRST", "false")
+    # Off, so that only AGENT_OPERATION_TOOLS_FROM_MCP can change the catalog.
     monkeypatch.setenv("K8S_APPLY_PREVIEW_DRY_RUN", "false")
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
     monkeypatch.setenv("KB_WIKI_INTERLEAVE", "false")
@@ -186,12 +185,12 @@ def test_include_raw_follows_the_typed_first_switch(
     tools = {t.name: t for t in toolset_mod.resolve_agent_tools({}, _operator())}
     for name in ("list_operation_groups", "search_operations"):
         tool_def = tools[name].tool_def
-        assert ("include_raw" in tool_def.parameters_json_schema["properties"]) is typed_first
-        assert (INCLUDE_RAW_LINE in (tool_def.description or "")) is typed_first
+        assert "include_raw" in tool_def.parameters_json_schema["properties"]
+        assert INCLUDE_RAW_LINE in (tool_def.description or "")
     call = tools["call_operation"].tool_def
     assert "include_raw" not in call.parameters_json_schema["properties"]
     assert INCLUDE_RAW_LINE not in (call.description or "")
-    if not from_mcp and not typed_first:
+    if not from_mcp:
         assert toolset_mod._active_catalog() is toolset_mod._META_TOOL_CATALOG
 
 

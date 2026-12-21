@@ -139,13 +139,6 @@ class AgentSurfaceSettings(BaseModel):
     # Only the owner tenant can write them. Read through
     # :attr:`kb_shared_tenant_set`. Set via ``KB_SHARED_TENANT_IDS``.
     kb_shared_tenant_ids: str = Field(default="")
-    # Lowest cosine score (0 to 1) at which an existing knowledge entry
-    # counts as similar to a new one. A create of a new slug that finds
-    # such an entry writes nothing and lists it (kb/similar.py). With the
-    # default embedding model a reworded copy scores about 0.9 and a
-    # different note on the same product about 0.8. Set via
-    # ``KB_SIMILAR_MIN_SCORE``.
-    kb_similar_min_score: float = Field(default=0.85, ge=0.0, le=1.0)
     # Off by default. When on, a create of a new knowledge slug first looks
     # for similar entries and writes nothing when it finds some
     # (kb/similar.py). When off, MEHO does not search: the create is
@@ -239,14 +232,6 @@ class AgentSurfaceSettings(BaseModel):
     #: ``0148`` (``endpoint_descriptor_bm25_custom_idx``). Set via
     #: ``AGENT_READS_CUSTOM_DESCRIPTION``.
     agent_reads_custom_description: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: How ``search_operations`` treats a plain sentence (#5490). ``False``
-    #: (default): as before. ``True``: the keyword half matches an operation
-    #: that holds any word of the query, not only every word, and a search
-    #: with a ``group`` filter that leaves exactly one operation answers
-    #: ``matched``. Hit order can change, so it stays off until the routing
-    #: evaluation and the model tests show it helps. Set via
-    #: ``SEARCH_PLAIN_SENTENCES``.
-    search_plain_sentences: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Word half of the knowledge search (#6784). ``False``: a passage
     #: needs every word of the question. ``True`` (default): only
     #: when that finds no passage, a second word search keeps passages that
@@ -257,12 +242,6 @@ class AgentSurfaceSettings(BaseModel):
     #: no tenant uses the any-word search. Only ``source="kb"``; memory and
     #: operations search do not change. Set via ``KB_SEARCH_PLAIN_SENTENCES``.
     kb_search_plain_sentences: bool = Field(default=True, json_schema_extra=AGENT_FACING)
-    #: Stricter ``matched`` outcome of ``search_operations`` (#6014), behind
-    #: a switch that is off by default. When on, a search answers
-    #: ``ambiguous`` if another hit is closer in meaning than the top hit.
-    #: Only the outcome changes, never the hits or their order. Set via
-    #: ``SEARCH_CLEAR_LEAD``.
-    search_clear_lead: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Why a probe failed, in the answer of ``targets.probe``. ``False``
     #: (default): the answer, its response schema and the operation's text
     #: for the agent are those of v0.49.0. ``True``: the answer holds
@@ -270,13 +249,6 @@ class AgentSurfaceSettings(BaseModel):
     #: The stored probe result and the "Test connection" card hold the
     #: reason in both cases. Set via ``TARGETS_PROBE_REASON``.
     targets_probe_reason: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: Typed and multi-step operations first in ``search_operations`` and
-    #: ``list_operation_groups`` (#4712), behind a switch that is off by
-    #: default. When on, both show only ``source_kind`` ``typed`` and
-    #: ``composite`` operations, unless the caller sets ``include_raw`` or
-    #: the connector has no such operation. Off: both are as before. Set via
-    #: ``SEARCH_TYPED_FIRST``.
-    search_typed_first: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Each group's typed and multi-step operations in
     #: ``list_operation_groups`` (#4713), behind a switch that is off by
     #: default. When on, each group lists them with ``op_id``, a one-line
@@ -403,7 +375,6 @@ def agent_surface_env() -> dict[str, Any]:
     """Read the fields of :class:`AgentSurfaceSettings` from the environment."""
     return env_kwargs(
         kb_shared_tenant_ids=os.environ.get("KB_SHARED_TENANT_IDS", "").strip(),
-        kb_similar_min_score=float(os.environ.get("KB_SIMILAR_MIN_SCORE", "0.85")),
         kb_similar_check=parse_bool_env(os.environ.get("KB_SIMILAR_CHECK")),
         kb_search_word_hint=parse_bool_env(os.environ.get("KB_SEARCH_WORD_HINT", "true")),
         mcp_client_per_tool_kind=parse_bool_env(
@@ -464,20 +435,11 @@ def agent_surface_env() -> dict[str, Any]:
         agent_reads_custom_description=parse_bool_env(
             os.environ.get("AGENT_READS_CUSTOM_DESCRIPTION"),
         ),
-        search_plain_sentences=parse_bool_env(
-            os.environ.get("SEARCH_PLAIN_SENTENCES"),
-        ),
         kb_search_plain_sentences=parse_bool_env(
             os.environ.get("KB_SEARCH_PLAIN_SENTENCES", "true"),
         ),
-        search_clear_lead=parse_bool_env(
-            os.environ.get("SEARCH_CLEAR_LEAD"),
-        ),
         targets_probe_reason=parse_bool_env(
             os.environ.get("TARGETS_PROBE_REASON"),
-        ),
-        search_typed_first=parse_bool_env(
-            os.environ.get("SEARCH_TYPED_FIRST"),
         ),
         group_listing_operations=parse_bool_env(
             os.environ.get("GROUP_LISTING_OPERATIONS"),

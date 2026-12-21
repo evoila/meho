@@ -511,7 +511,7 @@ The runner then does five steps on one database connection:
 
 1. **Wait for the database.** In the pod, the built-in database starts at
    the same time as MEHO. The runner tries to connect every 2 seconds, for
-   at most `MIGRATION_DB_WAIT_SECONDS` (default 300, the start-up budget of
+   at most 300 seconds (fixed, the start-up budget of
    the built-in PostgreSQL). It prints `migration_db_waiting: <ExcClass>;
    waited <n> s of <limit> s` about every 15 seconds and
    `migration_db_ready: after <n> s` when it connects. After the limit it
@@ -541,7 +541,7 @@ The runner then does five steps on one database connection:
    command line still opens its own connection and takes no lock.
 5. **Give the runtime role its rights.** When `DATABASE_RUNTIME_ROLE` is set
    (see "The runtime role" above), the runner waits for that role to exist,
-   for at most `MIGRATION_DB_WAIT_SECONDS` (it prints
+   for at most 300 seconds (it prints
    `migration_runtime_role_waiting` meanwhile; with the built-in PostgreSQL
    the reconcile sidecar creates the role a moment after the server
    answers), then grants it its rights in one transaction and prints

@@ -67,9 +67,8 @@ type groupsQuery struct {
 }
 
 // RawOperations is the `raw_operations` part of a search or group
-// answer. The backplane sends it only while its SEARCH_TYPED_FIRST
-// switch is on: then raw operations (made from the vendor API
-// description) are hidden unless --include-raw is set.
+// answer. Raw operations (made from the vendor API description) are
+// hidden by default unless --include-raw is set.
 type RawOperations struct {
 	Included      bool    `json:"included"`
 	HiddenMatches int     `json:"hidden_matches,omitempty"`
@@ -123,8 +122,7 @@ func newGroupsCmd() *cobra.Command {
 		},
 	}
 	cmd.Flags().BoolVar(&query.includeRaw, "include-raw", false,
-		"also count raw operations made from the vendor API description "+
-			"(matters only while the backplane switch SEARCH_TYPED_FIRST is on)")
+		"also count raw operations made from the vendor API description")
 	cmd.Flags().StringVar(&query.group, "group", "",
 		"list only this group (matters only while the backplane switch "+
 			"GROUP_LISTING_OPERATIONS is on)")

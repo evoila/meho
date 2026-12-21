@@ -147,6 +147,10 @@ class MemberState:
     #: sign-ins. Read only on a Dashboard whose ``no_answer_state`` is
     #: ``critical``.
     paused_after_refused_sign_in: bool = False
+    #: ``True`` after resuming a Sensor MEHO paused for refused sign-ins until
+    #: a good read arrives, so ``for_seconds`` hold does not turn a
+    #: ``no_answer_state='critical'`` Dashboard green on another refusal.
+    resumed_after_refused_sign_in: bool = False
 
 
 @dataclass(frozen=True)
@@ -249,8 +253,12 @@ def evaluate_member(
     capped = _cap(contribution, state.severity)
 
     # MEHO does not run a member it paused again, so no later result could
-    # end a hold: it counts at once.
-    if _paused_by_meho(state, no_answer_state):
+    # end a hold: it counts at once. Likewise, a member resumed from a
+    # refused-sign-in pause has no good read yet, so a ``for:`` hold does not
+    # turn a ``no_answer_state='critical'`` dashboard green before recovery.
+    if _paused_by_meho(state, no_answer_state) or (
+        no_answer_state == "critical" and state.resumed_after_refused_sign_in and raw == "unknown"
+    ):
         return MemberEvaluation(raw_state=raw, effective_state=capped, pending=False)
 
     # Hysteresis: a failing state that has not yet held for ``for_seconds``

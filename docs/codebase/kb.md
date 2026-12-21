@@ -354,9 +354,9 @@ How it decides:
    (`match: close_meaning`), best score first, at most five
    (`SIMILAR_LIMIT`).
 4. An entry counts only when its best passage has a cosine score of at
-   least `KB_SIMILAR_MIN_SCORE` (setting `kb_similar_min_score`,
-   default `0.85`). With the default embedding model a reworded copy
-   scores about 0.9 and a different note on the same product about 0.8.
+   least `0.85` (`SIMILAR_MIN_SCORE`, fixed in `kb/similar.py`). With the
+   default embedding model a reworded copy scores about 0.9 and a
+   different note on the same product about 0.8.
 
 When similar entries exist, **nothing is written**. The answer
 (`KbSimilarCheck`) lists each entry with its slug, entry id, current

@@ -552,7 +552,6 @@ config:
   # service-account JSON key is ever used. Rendered as `GSM_IMPERSONATE_SA`.
   gsmImpersonateSa: ""
   databasePoolSize: "10"
-  databasePoolTimeout: "30.0"
   # MCP audience binding (G0.8-T4 #633). The `/mcp` router is mounted
   # unconditionally; every `/mcp` Bearer token must carry
   # `aud == MCP_RESOURCE_URI`. Leave both blank for the common
@@ -839,12 +838,6 @@ config:
     region: ""
     # -- Days a tenant's sessions are kept when the tenant set no period (`90`).
     retentionDaysDefault: ""
-    # -- Largest compressed archive in bytes (`26214400`, 25 MiB).
-    maxUploadBytes: ""
-    # -- Largest unpacked archive in bytes (`268435456`, 256 MiB).
-    maxUnpackedBytes: ""
-    # -- Most entries (files and folders) in one archive (`2000`).
-    maxFiles: ""
     # -- `"true"` or `"false"`: run the cleanup job (`true`).
     cleanupEnabled: ""
     # -- Seconds between cleanup runs, at least 60 (`3600`).

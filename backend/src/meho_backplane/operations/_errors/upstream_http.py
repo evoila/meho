@@ -13,8 +13,13 @@ import re
 from typing import Any
 
 import httpx
+from kubernetes_asyncio.client.exceptions import ApiException
 
 from meho_backplane.connectors import OperationResult
+from meho_backplane.connectors._shared.k8s_api_error import (
+    kubernetes_status_message,
+    kubernetes_status_reason,
+)
 from meho_backplane.connectors._shared.soap_fault import parse_soap_fault, soap_fault_of
 from meho_backplane.connectors.base import (
     ConnectorOwnMessage,
@@ -537,6 +542,104 @@ def result_connector_http_410(
         "upstream_message": upstream_message,
     }
     _add_upstream_fault(extras, response)
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=summary,
+        duration_ms=duration_ms,
+        extras=extras,
+    )
+
+
+#: Kubernetes API HTTP status codes classified directly into structured
+#: ``connector_http_<status>`` error codes so RBAC denials (403), missing
+#: objects (404), name/version conflicts (409), gone APIs (410), invalid
+#: payloads (422), and expired/rejected cluster tokens (401) survive
+#: vendor-text withholding on secret-sending operations (#5804).
+K8S_CLASSIFIED_HTTP_STATUSES: frozenset[int] = frozenset({401, 403, 404, 409, 410, 422})
+
+_K8S_DEFAULT_REASONS: dict[int, str] = {
+    401: "Unauthorized",
+    403: "Forbidden",
+    404: "NotFound",
+    409: "Conflict",
+    410: "Gone",
+    422: "Invalid",
+}
+
+_K8S_STATUS_SUMMARIES: dict[int, str] = {
+    401: (
+        "connector_http_401: the Kubernetes API rejected the cluster credential "
+        "(HTTP 401 Unauthorized). Check the target's kubeconfig or token."
+    ),
+    403: (
+        "connector_http_403: the Kubernetes API returned HTTP 403 Forbidden -- "
+        "the target's ServiceAccount or user lacks RBAC permission for this "
+        "operation. Read extras.upstream_message or run k8s.auth.can_i to see "
+        "the missing verb/resource."
+    ),
+    404: (
+        "connector_http_404: the Kubernetes API returned HTTP 404 NotFound -- "
+        "the requested resource or API path does not exist."
+    ),
+    409: (
+        "connector_http_409: the Kubernetes API returned HTTP 409 Conflict -- "
+        "the resource already exists or changed concurrently."
+    ),
+    410: (
+        "connector_http_410: the Kubernetes API returned HTTP 410 Gone -- "
+        "this API or resource version is no longer available."
+    ),
+    422: (
+        "connector_http_422: the Kubernetes API rejected the payload as invalid "
+        "(HTTP 422 Unprocessable Entity). Correct the fields and retry."
+    ),
+}
+
+
+def result_connector_k8s_http_error(
+    op_id: str,
+    exc: ApiException,
+    duration_ms: float,
+) -> OperationResult:
+    """Classify a Kubernetes :exc:`ApiException` with a known HTTP status (#5804).
+
+    Sets ``error_code = f"connector_http_{status}"``, ``http_status = status``,
+    ``exception_class = "ApiException"``, and ``upstream_reason`` (Kubernetes
+    ``Status.reason``, e.g. ``Forbidden`` / ``NotFound`` / ``AlreadyExists`` /
+    ``Conflict`` / ``Invalid`` -- short identifier tokens only, never secrets).
+    Any ``upstream_message`` is placed after :data:`UPSTREAM_SAID` in ``error``
+    and in ``extras["upstream_message"]`` so :func:`withhold_vendor_text` keeps
+    the structured status and reason on secret-sending operations while still
+    withholding free-text vendor wording.
+    """
+    status = int(exc.status)
+    error_code = f"connector_http_{status}"
+    upstream_reason = kubernetes_status_reason(exc.body, exc.reason) or _K8S_DEFAULT_REASONS.get(
+        status
+    )
+    raw_message = kubernetes_status_message(exc.body)
+    upstream_message = (
+        _sanitize_free_text(raw_message, cap=_UPSTREAM_MESSAGE_CAP) if raw_message else None
+    )
+    summary = _K8S_STATUS_SUMMARIES.get(
+        status,
+        f"{error_code}: the Kubernetes API returned HTTP {status}.",
+    )
+    if upstream_message is not None:
+        summary = f"{summary}{UPSTREAM_SAID}{upstream_message}"
+    extras: dict[str, Any] = {
+        "error_code": error_code,
+        "http_status": status,
+        "exception_class": type(exc).__name__,
+        "upstream_message": upstream_message,
+    }
+    if upstream_reason is not None:
+        extras["upstream_reason"] = upstream_reason
+    if status == 403:
+        extras["permission_headers"] = {}
+    elif status == 422:
+        extras["validation_errors"] = []
     return OperationResult(
         status="error",
         op_id=op_id,

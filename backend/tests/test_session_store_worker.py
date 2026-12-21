@@ -120,10 +120,7 @@ def _meta() -> UploadMeta:
 
 @pytest.mark.slow_runner_tolerant
 @pytest.mark.asyncio
-async def test_healthz_answers_while_a_maximum_size_upload_runs(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.delenv("SESSION_STORE_MAX_UNPACKED_BYTES", raising=False)
+async def test_healthz_answers_while_a_maximum_size_upload_runs() -> None:
     limit = load_config().max_unpacked_bytes
     # One long line with a secret-like name: the slowest kind of content
     # for the secret check, at the full default unpacked limit. This is
@@ -301,6 +298,5 @@ def test_a_failed_upload_frees_its_slot() -> None:
         pass
 
 
-def test_the_default_unpacked_limit_is_64_mib(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("SESSION_STORE_MAX_UNPACKED_BYTES", raising=False)
+def test_the_default_unpacked_limit_is_64_mib() -> None:
     assert load_config().max_unpacked_bytes == 64 * _MIB

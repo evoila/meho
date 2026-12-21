@@ -817,27 +817,19 @@ register_mcp_tool(
         name="call_operation",
         surface=ToolSurface.WORKING,
         description=(
-            "Run an operation. Use ONLY after `search_operations` gave you "
-            "the `op_id` and you checked its `safety_level` and "
-            "`requires_approval`. MEHO checks `params` against the "
-            'operation\'s parameter schema and returns `status` ("ok", '
-            '"error", "denied", "awaiting_approval", ...) and `result`. '
-            "Do NOT retry an `invalid_params` error unchanged: read "
-            "`extras.validation_errors` and fix `params` first. `target` "
-            "is a target's `name` from `list_targets` (not its id), as "
-            '`"<target-name>"` or `{"name": "<target-name>"}`; do not '
-            "guess it. It is required for operations that act on a "
-            "target. If `delivery` is `partial`, read the full result with "
-            "`result_query` and `handle`; the operation already ran, so do "
-            "not call it again. For a long call (a deploy, a multi-step "
-            'operation) pass `async: true`: you get `status="pending"` and '
-            "`extras.run_id`; call again with the same `connector_id`, "
-            "`op_id` and that `run_id` to check it. Add `wait_seconds` to "
-            "the check so it waits for the call to end instead of checking "
-            "again and again.\n\n"
-            "A waiting approval gives `extras.approval_request_id`. To see the state "
-            "of that request, pass `connector_id`, `op_id`, and `approval_request_id`; "
-            "nothing runs."
+            "Run an operation after `search_operations` gave `op_id` and you "
+            "checked `safety_level` and `requires_approval`. Returns `status` "
+            '("ok", "error", "denied", "awaiting_approval", ...) and `result`. '
+            "Do NOT retry `invalid_params` unchanged: fix `params` from "
+            "`extras.validation_errors`. `target` is a `name` from "
+            '`list_targets` (not id; never guess), as `"<name>"` or '
+            '`{"name": "<name>"}`. On `delivery="partial"`, read the rest '
+            "with `result_query` and `handle` (do not re-run). For long calls "
+            'pass `async: true` (`status="pending"`, `extras.run_id`), then '
+            "poll with `connector_id`, `op_id`, `run_id` and `wait_seconds`.\n\n"
+            "For a waiting approval (`extras.approval_request_id`), pass "
+            "`connector_id`, `op_id`, and `approval_request_id` to see the state "
+            "of that request; nothing runs."
         ),
         inputSchema={
             "type": "object",
@@ -854,11 +846,8 @@ register_mcp_tool(
                 "target": {
                     "type": ["string", "object", "null"],
                     "description": (
-                        "Target `name` from `list_targets`, as "
-                        '`"<target-name>"` or `{"name": "<target-name>"}`. '
-                        "Do not guess it. Use the dict form with `fqdn` "
-                        "only when you must override the host name for "
-                        "this call. Null for operations without a target."
+                        'Target `name` from `list_targets`: `"<name>"` or `{"name": "<name>"}` '
+                        "(add `fqdn` to override host for this call). Null if targetless."
                     ),
                     "minLength": 1,
                     "properties": {
@@ -866,34 +855,30 @@ register_mcp_tool(
                         "fqdn": {
                             "type": "string",
                             "minLength": 1,
-                            "description": "Host name to use for this call only.",
+                            "description": "Host name for this call only.",
                         },
                     },
                 },
                 "params": {
                     "type": "object",
                     "description": (
-                        "The operation's parameters. Unknown fields are "
-                        "refused. Secret-named fields are hidden by default, "
-                        "and a secret read hides every value. " + REVEAL_FLAG_TEXT
+                        "Operation parameters. Unknown fields are refused; "
+                        "secrets are hidden. " + REVEAL_FLAG_TEXT
                     ),
                 },
                 "work_ref": {
                     "type": "string",
                     "minLength": 1,
                     "description": (
-                        "Optional change-ticket reference (e.g. "
-                        '`"gh:org/repo#7"`), stored on the audit row.'
+                        'Optional change-ticket ref (e.g. `"gh:org/repo#7"`), audited.'
                     ),
                 },
                 "preview_hash": {
                     "type": "string",
                     "minLength": 1,
                     "description": (
-                        "REQUIRED for a `destructive` operation: the "
-                        "`preview_hash` from `preview_operation` called with "
-                        "the same `connector_id`, `op_id`, `target` and "
-                        "`params`. Ignored otherwise."
+                        "REQUIRED for `destructive` ops: `preview_hash` from "
+                        "`preview_operation` with identical arguments."
                     ),
                 },
                 "idempotency_key": {
@@ -901,23 +886,19 @@ register_mcp_tool(
                     "minLength": 1,
                     "maxLength": 200,
                     "description": (
-                        "Optional retry key for a call that waits for "
-                        "approval. The same key with the same call returns "
-                        "the same approval request instead of a new one."
+                        "Optional retry key for approval-gated calls; reuses the "
+                        "same approval request."
                     ),
                 },
                 "async": {
                     "type": "boolean",
                     "default": False,
-                    "description": "Start the call in the background. See the tool description.",
+                    "description": "Run in background (see description).",
                 },
                 "run_id": {
                     "type": "string",
                     "format": "uuid",
-                    "description": (
-                        "Check a call started with `async: true` (send its "
-                        "`extras.run_id`). Nothing is run again."
-                    ),
+                    "description": "Poll an `async: true` call (`extras.run_id`). Nothing re-runs.",
                 },
                 "wait_seconds": {
                     "type": "integer",
@@ -925,18 +906,15 @@ register_mcp_tool(
                     "maximum": MAX_RUN_WAIT_SECONDS,
                     "default": 0,
                     "description": (
-                        "Only with `run_id`. Wait up to this many seconds for "
-                        "the call to end, then answer. The answer comes as "
-                        "soon as the call ends. 0 answers at once."
+                        "With `run_id`: wait up to N seconds for completion (0 = immediate)."
                     ),
                 },
                 APPROVAL_REQUEST_ID: {
                     "type": "string",
                     "format": "uuid",
                     "description": (
-                        "To follow your own approval request: its `extras.approval_request_id`. "
-                        "Send only `connector_id`, `op_id` and this. MEHO runs nothing and makes "
-                        "no new request. It answers with the state of the request."
+                        "Check your approval request (`extras.approval_request_id`). "
+                        "Send only `connector_id`, `op_id` and this; nothing runs."
                     ),
                 },
             },

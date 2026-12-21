@@ -33,9 +33,18 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.connectors.result_handle_store import result_profile_scope
 from meho_backplane.connectors.schemas import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import OperationRun, OperationRunStatus
+from meho_backplane.db.models import (
+    ApprovalRequestStatus,
+    AuditEventClass,
+    OperationRun,
+    OperationRunStatus,
+)
+from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.mcp.server import McpInvalidParamsError
-from meho_backplane.mcp.tools._call_operation_status import request_visible_to_profile
+from meho_backplane.mcp.tools._call_operation_status import (
+    read_own_request_by_id,
+    request_visible_to_profile,
+)
 from meho_backplane.operations.approval_queue import ApprovalNotFoundError, get_request
 from meho_backplane.operations.delivery_budget import bound_complete_response
 from meho_backplane.operations.operation_run import OperationRunNotFoundError
@@ -98,6 +107,147 @@ def _envelope(
         "handle": None,
         "extras": extras,
     }
+
+
+def _approval_run_status(answer: dict[str, Any]) -> str:
+    """Accurate ``extras.run_status`` for an async run that parked for approval.
+
+    Never reports ``succeeded`` while a request is still waiting, denied,
+    or failed (#7673).
+    """
+    status = answer.get("status")
+    answer_extras = answer.get("extras")
+    result_state = answer_extras.get("result_state") if isinstance(answer_extras, dict) else None
+    if status == "awaiting_approval":
+        return "awaiting_approval"
+    if status == "pending":
+        return OperationRunStatus.RUNNING
+    if status == "ok":
+        return OperationRunStatus.SUCCEEDED
+    if status == "denied":
+        return "denied"
+    if result_state == "uncertain":
+        return OperationRunStatus.UNCERTAIN
+    return OperationRunStatus.FAILED
+
+
+def _parse_parked_request_id(stored: dict[str, Any]) -> uuid.UUID | None:
+    """Return the ``approval_request_id`` UUID from a parked run result, or ``None``."""
+    stored_extras = stored.get("extras")
+    if not isinstance(stored_extras, dict):
+        return None
+    raw = stored_extras.get("approval_request_id")
+    if not raw:
+        return None
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError:
+        return None
+
+
+_MAX_APPROVAL_CHAIN_HOPS = 16
+
+
+async def _unreadable_parked_approval(
+    operator: Operator,
+    row: OperationRun,
+    extras: dict[str, Any],
+) -> dict[str, Any]:
+    await write_mcp_audit_row(
+        event_class=AuditEventClass.POLICY_DECISION,
+        operator=operator,
+        method="APPROVAL",
+        path="approval.status",
+        status_code=422,
+        duration_ms=0.0,
+        payload={"outcome": "approval_result_unreadable", "run_id": str(row.id)},
+        audit_query=False,
+    )
+    return _envelope(
+        row.op_id,
+        status="error",
+        duration_ms=0.0,
+        error=(
+            "approval_result_unreadable: This run waited for approval, but MEHO "
+            "cannot read its approval request chain. Do not send this call again. "
+            "Ask a person to look at the run in the console."
+        ),
+        extras={
+            **extras,
+            "error_code": "approval_result_unreadable",
+            "result_state": "uncertain",
+            "retry": False,
+            "run_status": OperationRunStatus.UNCERTAIN,
+        },
+    )
+
+
+async def _poll_parked_approval(
+    operator: Operator,
+    row: OperationRun,
+    stored: dict[str, Any],
+    extras: dict[str, Any],
+) -> dict[str, Any]:
+    """Resolve an async run whose initial dispatch parked for approval (#7673).
+
+    Delegates to :func:`read_own_request_by_id` at every hop so ownership,
+    tenant, MCP profile, agent connector-list, composite parent binding,
+    ``reveal_secret`` refusal, synchronous audit logging, and wire-size
+    bounding all run on the single shared path. Follows chained approvals
+    when an approved multi-step resume parks again at a later step, failing
+    closed on missing/malformed ids, cycles, or chain depth overflow.
+    """
+    req_id = _parse_parked_request_id(stored)
+    seen: set[uuid.UUID] = set()
+    while True:
+        if req_id is None or req_id in seen or len(seen) >= _MAX_APPROVAL_CHAIN_HOPS:
+            return await _unreadable_parked_approval(operator, row, extras)
+        seen.add(req_id)
+        answer = await read_own_request_by_id(
+            operator,
+            connector_id=row.connector_id,
+            op_id=row.op_id,
+            request_id=req_id,
+            allow_composite_parent=True,
+        )
+        answer_extras = answer.get("extras")
+        if (
+            answer.get("status") == "awaiting_approval"
+            and isinstance(answer_extras, dict)
+            and answer_extras.get("approval_status") == ApprovalRequestStatus.APPROVED.value
+        ):
+            req_id = _parse_parked_request_id(answer)
+            continue
+        err_code = (
+            answer_extras.get("error_code")
+            if isinstance(answer_extras, dict) and isinstance(answer_extras.get("error_code"), str)
+            else None
+        )
+        if (
+            answer.get("status") == "denied"
+            and err_code
+            in (
+                "approval_request_rejected",
+                "approval_request_expired",
+                "approval_request_withdrawn",
+            )
+            and (len(seen) > 1 or answer.get("op_id") != row.op_id)
+        ):
+            safe_answer = {
+                **answer,
+                "error": (
+                    f"{err_code}: This approval step did not run, but earlier steps of this "
+                    "operation may have already made changes. Do not send this call again; "
+                    "inspect the run and audit log in the console first."
+                ),
+            }
+            return _stored_result_with_run_details(
+                safe_answer,
+                {**extras, "retry": False, "run_status": _approval_run_status(safe_answer)},
+            )
+        return _stored_result_with_run_details(
+            answer, {**extras, "run_status": _approval_run_status(answer)}
+        )
 
 
 def _stored_result_with_run_details(
@@ -230,6 +380,8 @@ async def poll_call(
 
     extras = _run_extras(row)
     if row.status == OperationRunStatus.SUCCEEDED and isinstance(row.result, dict):
+        if row.result.get("status") == "awaiting_approval":
+            return await _poll_parked_approval(operator, row, row.result, extras)
         return _stored_result_with_run_details(row.result, extras)
 
     since = _aware(row.started_at) or _aware(row.created_at)

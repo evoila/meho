@@ -79,6 +79,8 @@ _REMOVED_FIELDS = (
     "approval_sign_in_level",
     "agent_grant_required",
     "jsonflux_answer_ready",
+    "connector_list_product_aliases",
+    "result_query_small_form",
 )
 
 #: The upgrade rows: together they name every removed variable.

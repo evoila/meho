@@ -159,8 +159,19 @@ _LIST_FILTER_PROPS: dict[str, Any] = {
         "type": "string",
         "description": "Sort expression, e.g. 'name' or '-creation_time'.",
     },
-    "page": {"type": "integer", "minimum": 1, "description": "1-based page number."},
-    "page_size": {"type": "integer", "minimum": 1, "description": "Rows per page."},
+    "page": {
+        "type": "integer",
+        "minimum": 1,
+        "description": (
+            "1-based page number. Leave it out to read every page; with it, only that page is read."
+        ),
+    },
+    "page_size": {
+        "type": "integer",
+        "minimum": 1,
+        "maximum": 100,
+        "description": "Rows per page (Harbor's largest is 100, the default here).",
+    },
 }
 
 #: Optional artifact ``with_*`` include flags (each defaults false server-side).

@@ -254,8 +254,17 @@ class _Person:
         return self.client.post(path, data=data or {}, headers=self.headers())
 
     def confirm_group_and_line(self, prefer: str) -> tuple[Any, Any]:
-        """Confirm the group with its button, then tick the line "Operations in no group"."""
-        group = self.post(f"{_REVIEW}/groups/resources/confirm-attributes?prefer={prefer}")
+        """Confirm the group with its button, then tick the line "Operations in no group".
+
+        The button sends the check value of the group body it sits in; a
+        body with no button gives none, as a hand-made request would.
+        """
+        body = self.get(f"{_REVIEW}/groups/resources?prefer={prefer}").text
+        shown = re.search(r"hx-vals='\{\"check\": \"([0-9a-f]+)\"\}'", body)
+        group = self.post(
+            f"{_REVIEW}/groups/resources/confirm-attributes?prefer={prefer}",
+            {"check": shown.group(1) if shown else ""},
+        )
         table = self.get(f"{_REVIEW}/waiting-groups?prefer={prefer}").text
         checks = re.findall(r'name="ungrouped"\s+value="([^"]+)"', table)
         line = self.post(

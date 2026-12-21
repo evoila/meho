@@ -511,13 +511,15 @@ def _extract_fields(
     """Pull *fields* out of the secret data dict as a flat ``{field: str}``.
 
     A missing field raises :class:`VaultCredentialsReadError` naming the
-    target + field + ``secret_ref`` — never a bare ``KeyError``. Present
+    target and field only (never the ``secret_ref`` and never a bare
+    ``KeyError``). Present
     values run through :func:`strip_credential_value` (coerced to ``str``
     and surrounding-whitespace-stripped) so a numeric secret field
     round-trips as a string and a trailing newline — the most common
     secret-storage artifact — never reaches a vendor Basic-auth header or
     token-request body as a verbatim ``\n``.
     """
+    del secret_ref  # Never echo the target's secret_ref in errors or server logs.
     credentials: dict[str, str] = {}
     for field in fields:
         if field not in secret_data:
@@ -527,7 +529,7 @@ def _extract_fields(
                 else ""
             )
             raise VaultCredentialsReadError(
-                f"vault secret for target {target_name!r} (secret_ref={secret_ref!r}) "
+                f"vault secret for target {target_name!r} "
                 f"is missing required field {field!r}{mapped}"
             )
         credentials[field] = strip_credential_value(secret_data[field])
@@ -832,13 +834,17 @@ async def load_basic_credentials(
     # scheme-stripped ref, named in a missing-field error.
     store_ref, secret_data = await _resolve_and_load(target, operator, mount=mount)
     field_map = _field_map_for_read(target)
+    mapped_data = _apply_secret_field_map(secret_data, field_map)
     credentials = _extract_fields(
-        _apply_secret_field_map(secret_data, field_map),
+        mapped_data,
         fields,
         target_name=target.name,
         secret_ref=store_ref,
         field_map=field_map,
     )
+    from meho_backplane.redaction.call_secrets import note_store_secret_data
+
+    note_store_secret_data({field: mapped_data[field] for field in fields if field in mapped_data})
 
     # Log only non-secret attribution: target / host / the field *names*
     # requested — never a credential value. The returned dict is
@@ -890,6 +896,9 @@ async def load_vault_secret_data(
     """
     _store_ref, raw_data = await _resolve_and_load(target, operator, mount=mount)
     secret_data = _apply_secret_field_map(raw_data, _field_map_for_read(target))
+    from meho_backplane.redaction.call_secrets import note_store_secret_data
+
+    note_store_secret_data(secret_data)
 
     # Log only the field-name set (no values). Sorted for a stable log
     # shape that diff-friendly observability tooling can pattern-match
@@ -1013,7 +1022,13 @@ def _tenant_has_own_vault_role(operator: Operator) -> bool:
     return tenant_has_own_vault_role(operator)
 
 
-def _enforce_vault_tenant_scope(operator: Operator, *, mount: str, path: str) -> None:
+def _enforce_vault_tenant_scope(
+    operator: Operator,
+    *,
+    mount: str,
+    path: str,
+    allow_platform_exempt: bool = True,
+) -> None:
     """Run the Vault tenant path check for one read.
 
     Imported here, not at module level: importing the ``vault`` connector
@@ -1021,7 +1036,13 @@ def _enforce_vault_tenant_scope(operator: Operator, *, mount: str, path: str) ->
     """
     from meho_backplane.connectors.vault.tenant_scope import enforce_tenant_scope
 
-    enforce_tenant_scope(operator, mount=mount, path=path, read_only=True)
+    enforce_tenant_scope(
+        operator,
+        mount=mount,
+        path=path,
+        read_only=True,
+        allow_platform_exempt=allow_platform_exempt,
+    )
 
 
 def check_param_secret_ref(
@@ -1068,7 +1089,12 @@ def check_param_secret_ref(
         if operator is None:
             return
         try:
-            _enforce_vault_tenant_scope(operator, mount=mount, path=store_ref)
+            _enforce_vault_tenant_scope(
+                operator,
+                mount=mount,
+                path=store_ref,
+                allow_platform_exempt=False,
+            )
         except VaultTenantScopeError as exc:
             raise SecretRefScopeError(param=param, secret_ref=ref, reason=exc.reason) from exc
         return

@@ -1,16 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""The ``CONNECTOR_LIST_PRODUCT_ALIASES`` switch of ``meho_connector_list`` (#6560).
+"""Other product names in the ``product`` filter of ``meho_connector_list`` (#6560).
 
 These tests check:
 
-* switch off: the answer is the same as before, for every filter case,
-  also on the MCP wire and for a long list behind a handle;
-* switch on: a filter by another product name (``vcenter``) finds the
-  connector and says which name matched; case is ignored;
-* switch on: a filter that matches nothing lists the products that exist
-  and a hint;
+* a filter by another product name (``vcenter``) finds the connector and
+  says which name matched; case is ignored. A leftover
+  ``CONNECTOR_LIST_PRODUCT_ALIASES=false`` changes nothing;
+* a filter that matches nothing lists the products that exist and a hint;
 * the names come from the connector classes, and only from the classes
   registered for that product;
 * a long list in the ``product_filter`` block is stored behind a handle;
@@ -47,7 +45,7 @@ from tests.mcp_test_fixtures import (
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
 
-_SWITCH = "CONNECTOR_LIST_PRODUCT_ALIASES"
+_OLD_SWITCH = "CONNECTOR_LIST_PRODUCT_ALIASES"
 
 
 class _VmwareConnector(Connector):
@@ -122,26 +120,9 @@ def _stub_list_and_registry(
 
     monkeypatch.setattr(ca_mod, "list_ingested_connectors", _fake_list)
     monkeypatch.setattr(pf_mod, "connectors_for_tenant", _fake_registry)
-    monkeypatch.delenv(_SWITCH, raising=False)
     get_settings.cache_clear()
     yield asked
     get_settings.cache_clear()
-
-
-def _switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv(_SWITCH, "true")
-    get_settings.cache_clear()
-
-
-def _old_answer(product: str, detail: str = "short") -> dict[str, Any]:
-    """The answer of the filter before #6560: exact product, no extra block."""
-    return {
-        "connectors": [
-            ca_mod._connector_row(item, detail)
-            for item in _ITEMS
-            if not product or item.product == product
-        ]
-    }
 
 
 def _ids(result: dict[str, Any]) -> list[str]:
@@ -149,96 +130,19 @@ def _ids(result: dict[str, Any]) -> list[str]:
 
 
 # ---------------------------------------------------------------------------
-# Switch off: nothing changes
+# Other names, case, and the product_filter block
 # ---------------------------------------------------------------------------
 
 
-def test_switch_is_off_by_default() -> None:
-    assert pf_mod.connector_list_product_aliases() is False
-
-
-@pytest.mark.parametrize("product", ["", "vmware", "vcenter", "VMware", "nothing"])
-@pytest.mark.parametrize("detail", ["short", "full"])
-async def test_switch_off_answer_is_the_same_as_before(product: str, detail: str) -> None:
-    operator = build_operator(TenantRole.OPERATOR)
-    result = await ca_mod.list_connector_rows(operator, {"product": product, "detail": detail})
-    assert json.dumps(result) == json.dumps(_old_answer(product, detail))
-
-
-async def test_switch_off_does_not_read_the_registry(
-    _stub_list_and_registry: list[UUID | None],
-) -> None:
-    await ca_mod.list_connector_rows(build_operator(TenantRole.OPERATOR), {"product": "vcenter"})
-    assert _stub_list_and_registry == []
-
-
-async def test_switch_off_with_target_keeps_the_old_keys(monkeypatch: pytest.MonkeyPatch) -> None:
-    target = SimpleNamespace(
-        name="t1", product="vmware", version=None, fingerprint=None, preferred_impl_id=None
-    )
-
-    async def _fake_load(_operator: Operator, _name: str) -> Any:
-        return target
-
-    monkeypatch.setattr(ca_mod, "_load_target", _fake_load)
-    result = await ca_mod.list_connector_rows(
-        build_operator(TenantRole.OPERATOR), {"product": "vcenter", "target": "t1"}
-    )
-    assert list(result) == ["connectors", "target_fit"]
-    assert result["connectors"] == []
-
-
-async def test_switch_off_long_list_handle_is_the_same(monkeypatch: pytest.MonkeyPatch) -> None:
-    many = [_item(f"vmware-rest-{n}.0", "vmware", f"{n}.0", "vmware-rest") for n in range(80)]
-
-    async def _fake_list(**_kwargs: Any) -> list[ConnectorListItem]:
-        return many
-
-    captured: list[dict[str, Any]] = []
-
-    async def _fake_reduce(rows: dict[str, Any], *_args: Any) -> tuple[dict[str, Any], Any]:
-        captured.append(rows)
-        return {"preview": "p"}, SimpleNamespace(model_dump=lambda mode: {"id": "h"})
-
-    monkeypatch.setattr(ca_mod, "list_ingested_connectors", _fake_list)
-    monkeypatch.setattr(ca_mod._CONNECTOR_LIST_REDUCER, "reduce", _fake_reduce)
-    operator = build_operator(TenantRole.OPERATOR)
-    reduced = await ca_mod.reduce_connector_list(
-        operator, await ca_mod.list_connector_rows(operator, {"product": "vmware"})
-    )
-    assert reduced == {"preview": "p", "handle": {"id": "h"}}
-    assert list(captured[0]) == ["connectors"]
-
-
-@pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-def test_switch_off_mcp_wire_answer_is_the_same(
-    client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-) -> None:
-    client, _op = client_with_operator
-    response = post_mcp(
-        client,
-        {
-            "jsonrpc": "2.0",
-            "id": 1,
-            "method": "tools/call",
-            "params": {"name": "meho_connector_list", "arguments": {"product": "vcenter"}},
-        },
-    )
-    assert response.status_code == 200
-    [content] = response.json()["result"]["content"]
-    assert json.loads(content["text"]) == {"connectors": []}
-
-
-# ---------------------------------------------------------------------------
-# Switch on: other names, case, and the product_filter block
-# ---------------------------------------------------------------------------
-
-
-async def test_switch_on_vcenter_finds_the_vmware_connectors(
+@pytest.mark.parametrize("old_switch", [None, "false"])
+async def test_vcenter_finds_the_vmware_connectors(
     monkeypatch: pytest.MonkeyPatch,
     _stub_list_and_registry: list[UUID | None],
+    old_switch: str | None,
 ) -> None:
-    _switch_on(monkeypatch)
+    if old_switch is not None:
+        monkeypatch.setenv(_OLD_SWITCH, old_switch)
+        get_settings.cache_clear()
     operator = build_operator(TenantRole.OPERATOR)
     result = await ca_mod.list_connector_rows(operator, {"product": "vcenter"})
     assert _ids(result) == ["vmware-rest-9.0", "vmware-pyvmomi-7.0"]
@@ -253,10 +157,7 @@ async def test_switch_on_vcenter_finds_the_vmware_connectors(
     ("query", "matched_name"),
     [("VCENTER", "vcenter"), ("vsphere", "vSphere"), ("VMware", "vmware"), ("vmware", "vmware")],
 )
-async def test_switch_on_ignores_case(
-    monkeypatch: pytest.MonkeyPatch, query: str, matched_name: str
-) -> None:
-    _switch_on(monkeypatch)
+async def test_ignores_case(monkeypatch: pytest.MonkeyPatch, query: str, matched_name: str) -> None:
     result = await ca_mod.list_connector_rows(
         build_operator(TenantRole.OPERATOR), {"product": query}
     )
@@ -266,10 +167,9 @@ async def test_switch_on_ignores_case(
     ]
 
 
-async def test_switch_on_no_match_names_the_products_that_exist(
+async def test_no_match_names_the_products_that_exist(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _switch_on(monkeypatch)
     result = await ca_mod.list_connector_rows(
         build_operator(TenantRole.OPERATOR), {"product": "esxi"}
     )
@@ -281,29 +181,27 @@ async def test_switch_on_no_match_names_the_products_that_exist(
     assert "known_products" in block["hint"]
 
 
-async def test_switch_on_blank_product_is_no_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_blank_product_is_no_filter(monkeypatch: pytest.MonkeyPatch) -> None:
     """A blank ``product`` is no filter, as before; the blank names are never matched."""
-    _switch_on(monkeypatch)
     result = await ca_mod.list_connector_rows(build_operator(TenantRole.OPERATOR), {"product": " "})
     # Blank text is "no filter", as before, with no product_filter block.
     assert "product_filter" not in result
     assert len(result["connectors"]) == 3
 
 
-async def test_switch_on_without_product_answer_is_the_same(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _switch_on(monkeypatch)
-    result = await ca_mod.list_connector_rows(build_operator(TenantRole.OPERATOR), {})
-    assert json.dumps(result) == json.dumps(_old_answer(""))
+@pytest.mark.parametrize("detail", ["short", "full"])
+async def test_without_product_every_row_and_no_block(detail: str) -> None:
+    result = await ca_mod.list_connector_rows(
+        build_operator(TenantRole.OPERATOR), {"detail": detail}
+    )
+    assert result == {"connectors": [ca_mod._connector_row(item, detail) for item in _ITEMS]}
 
 
-async def test_switch_on_no_rows_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_no_rows_at_all(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _empty(**_kwargs: Any) -> list[ConnectorListItem]:
         return []
 
     monkeypatch.setattr(ca_mod, "list_ingested_connectors", _empty)
-    _switch_on(monkeypatch)
     result = await ca_mod.list_connector_rows(
         build_operator(TenantRole.OPERATOR), {"product": "vcenter"}
     )
@@ -320,7 +218,7 @@ def test_names_of_one_product_never_match_another() -> None:
     assert block["known_products"] == ["vault"]
 
 
-async def test_switch_on_long_list_keeps_the_block_next_to_the_handle(
+async def test_long_list_keeps_the_block_next_to_the_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     many = [_item(f"vmware-rest-{n}.0", "vmware", f"{n}.0", "vmware-rest") for n in range(80)]
@@ -342,7 +240,6 @@ async def test_switch_on_long_list_keeps_the_block_next_to_the_handle(
     monkeypatch.setattr(ca_mod, "list_ingested_connectors", _fake_list)
     monkeypatch.setattr(pf_mod, "connectors_for_tenant", _registry)
     monkeypatch.setattr(ca_mod._CONNECTOR_LIST_REDUCER, "reduce", _fake_reduce)
-    _switch_on(monkeypatch)
     operator = build_operator(TenantRole.OPERATOR)
     reduced = await ca_mod.reduce_connector_list(
         operator, await ca_mod.list_connector_rows(operator, {"product": "vcenter"})
@@ -369,7 +266,7 @@ class _Valkey:
         return self.values.get(name)
 
 
-async def test_switch_on_many_products_go_behind_a_handle(
+async def test_many_products_go_behind_a_handle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """160 products and no match: ``known_products`` is stored behind a handle."""
@@ -386,7 +283,6 @@ async def test_switch_on_many_products_go_behind_a_handle(
     store = ResultHandleStore(_Valkey())  # type: ignore[arg-type]
     monkeypatch.setattr(ca_mod, "list_ingested_connectors", _fake_list)
     monkeypatch.setattr(ca_mod, "_CONNECTOR_LIST_REDUCER", JsonFluxReducer(store=store))
-    _switch_on(monkeypatch)
     operator = build_operator(TenantRole.OPERATOR)
     raw = await ca_mod.list_connector_rows(operator, {"product": "vcenter"})
     assert len(json.dumps(raw["product_filter"]["known_products"])) > 4096
@@ -407,8 +303,7 @@ async def test_switch_on_many_products_go_behind_a_handle(
     assert [row["product"] for row in stored.rows] == sorted(item.product for item in many)
 
 
-async def test_switch_on_short_block_lists_stay_inline(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch_on(monkeypatch)
+async def test_short_block_lists_stay_inline(monkeypatch: pytest.MonkeyPatch) -> None:
     operator = build_operator(TenantRole.OPERATOR)
     reduced = await ca_mod.reduce_connector_list(
         operator, await ca_mod.list_connector_rows(operator, {"product": "esxi"})
@@ -418,12 +313,11 @@ async def test_switch_on_short_block_lists_stay_inline(monkeypatch: pytest.Monke
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-def test_switch_on_mcp_wire_answer(
+def test_mcp_wire_answer(
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     client, _op = client_with_operator
-    _switch_on(monkeypatch)
     response = post_mcp(
         client,
         {
@@ -451,7 +345,6 @@ def test_switch_on_mcp_wire_answer(
 
 
 async def test_allow_list_keeps_matches_of_allowed_rows(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch_on(monkeypatch)
     result = await ca_mod.list_connector_rows(
         build_operator(TenantRole.OPERATOR), {"product": "vcenter"}
     )
@@ -466,7 +359,6 @@ async def test_allow_list_names_only_the_products_the_agent_may_use(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """No allowed match: ``known_products`` keeps vault (allowed), hides vmware."""
-    _switch_on(monkeypatch)
     operator = build_operator(TenantRole.OPERATOR)
     for query in ("vcenter", "esxi"):
         result = await ca_mod.list_connector_rows(operator, {"product": query})
@@ -485,20 +377,11 @@ async def test_allow_list_names_only_the_products_the_agent_may_use(
 async def test_allow_list_with_no_allowed_connector_names_no_product(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _switch_on(monkeypatch)
     result = await ca_mod.list_connector_rows(
         build_operator(TenantRole.OPERATOR), {"product": "esxi"}
     )
     narrowed = keep_allowed_connectors(result, frozenset({"not-listed-1.0"}))
     assert narrowed["product_filter"]["known_products"] == []
-
-
-async def test_allow_list_switch_off_has_no_block() -> None:
-    result = await ca_mod.list_connector_rows(
-        build_operator(TenantRole.OPERATOR), {"product": "vcenter"}
-    )
-    narrowed = keep_allowed_connectors(result, frozenset({"vault-1.x"}))
-    assert narrowed == {"connectors": []}
 
 
 async def test_allow_list_with_target_says_none_fits_the_target(
@@ -513,7 +396,6 @@ async def test_allow_list_with_target_says_none_fits_the_target(
         return target
 
     monkeypatch.setattr(ca_mod, "_load_target", _fake_load)
-    _switch_on(monkeypatch)
     result = await ca_mod.list_connector_rows(
         build_operator(TenantRole.OPERATOR), {"product": "vcenter", "target": "t1"}
     )
@@ -585,7 +467,6 @@ def test_a_bad_value_next_to_a_good_one_keeps_the_good_one(
 
 async def test_a_wrong_value_never_fails_the_list_call(monkeypatch: pytest.MonkeyPatch) -> None:
     _registry_with(monkeypatch, {("vmware", "9.0", "vmware-rest"): _class_with("vmware", 7)})
-    _switch_on(monkeypatch)
     result = await ca_mod.list_connector_rows(
         build_operator(TenantRole.OPERATOR), {"product": "vmware"}
     )

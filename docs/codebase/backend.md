@@ -540,8 +540,9 @@ this stage it exposes:
   connector without the hook has nothing to drop. The repeat never loops: at most two sign-ins
   per call. The audit row has `session_relogin` (MEHO dropped the kept
   session), `session_resent` (MEHO sent the operation again),
-  `result_unknown` (true when MEHO did not send it again: the change may
-  or may not have been made) and `session_relogin_status`; the trace has one `session_relogin` span.
+  `result_unknown` (true when the operation was not safe to repeat, so the
+  change may or may not have been made; false when a safe read failed before
+  sending again) and `session_relogin_status`; the trace has one `session_relogin` span.
   Details: `docs/architecture/connector-auth.md`.
 * Spec ingestion + connector review (G0.7-T6 #406) —
   `src/meho_backplane/api/v1/connectors_ingest.py` exposes the twelve
@@ -1338,19 +1339,16 @@ agent-facing switch by env name, sorted, with its current value:
   Decide if the setting changes what the AI sees. If yes, mark it and
   put it in the agent-facing group. If no, put it in the other group.
 - The list is not on `meho_status`, `tools/list` or any tool text.
-- Ten agent-facing switches are on by default since release 0.50:
+- Nine agent-facing switches are on by default since release 0.50:
   `APPROVAL_RETRY_OWN_AUDIT_ROW`, `APPROVAL_SAME_CALL_REUSE`,
-  `AUDIT_SECRET_READ_AS`, `EMBEDDING_MODEL_HEALTH_CHECK`,
+  `EMBEDDING_MODEL_HEALTH_CHECK`,
   `K8S_APPLY_ONE_APPROVAL_HINT`, `K8S_APPLY_PREVIEW_DRY_RUN`,
   `KB_SEARCH_PLAIN_SENTENCES`, `KB_SEARCH_WORD_HINT`,
   `KB_WIKI_FILTERED_SEARCH` and `KB_WIKI_INTERLEAVE`. `/version` lists
-  all ten as on. Every other agent-facing switch is off by default. The
-  same test pins the ten in one set by name (`ON_BY_DEFAULT`).
-  `AUDIT_SECRET_READ_AS` is agent-facing because an audit read over REST,
-  the CLI and the MCP audit tools shows the field `secret_read_as` while
-  it is on.
-  Agents read those, so a new field there would itself change what
-  the AI sees. `/ready` keeps its own `features.mcp.short_tool_texts`.
+  all nine as on. Every other agent-facing switch is off by default. The
+  same test pins them in one set by name (`ON_BY_DEFAULT`).
+  `AUDIT_SECRET_READ_AS` is retired (every audit read always includes
+  `secret_read_as`). `/ready` keeps its own `features.mcp.short_tool_texts`.
 - Limit: `/version` knows no tenant and no agent definition. Settings
   per tenant (such as a tenant's wiki collection) and settings
   per agent definition (such as `meta_tools`) are not on the list.

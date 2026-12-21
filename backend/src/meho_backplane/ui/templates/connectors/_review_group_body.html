@@ -84,6 +84,7 @@
         hx-target="closest [data-group-body]"
         hx-swap="innerHTML"
         hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+        hx-vals='{"check": "{{ attributes.check }}"}'
         hx-confirm="Store the suggested attributes for every imported operation of this group?"
         data-action="confirm-attributes"
       >

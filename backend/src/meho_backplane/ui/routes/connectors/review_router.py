@@ -202,15 +202,18 @@ async def _confirm_handler(
     connector_id: str,
     group_key: str,
     session_ctx: UISessionContext = _require_session_dep,
-    role_probe: OperatorRoleProbe = _role_probe_dep,
     prefer: CopyName | None = _prefer_query,
 ) -> HTMLResponse:
     """``POST .../{connector_id}/review/groups/{group_key}/confirm-attributes``.
 
-    "Confirm as suggested": on success the group body renders again with
-    the new mark, and the ``meho:review-group-confirmed`` event loads the
-    "not confirmed" table again; otherwise a panel says why nothing was
-    stored. The read role of the drawer is checked first, and a refusal
+    "Confirm as suggested", with the form field ``check`` of the group the
+    drawer showed (an absent one is refused as a changed group): on success
+    the group body renders again with the new mark, and the
+    ``meho:review-group-confirmed`` event loads the "not confirmed" table
+    again; otherwise a panel says why nothing was
+    stored. The form is the body, so the role probe is read here, not as a
+    dependency that FastAPI could read as the body. The read role of the
+    drawer is checked first, and a refusal
     that tells about the connector is shown only to a person who may open
     the drawer. The REST handler checks the role against the group's scope.
     """
@@ -218,11 +221,14 @@ async def _confirm_handler(
     if not 0 < len(connector_id) <= CONNECTOR_ID_MAX or not 0 < len(group_key) <= GROUP_KEY_MAX:
         raise HTTPException(status_code=404, detail="group not found")
     _require_operator_role(operator)
+    role_probe = await resolve_role_probe(request, session_ctx)
+    check = (await request.form()).get("check")
     panel = await submit_confirm(
         request,
         connector_id=connector_id,
         group_key=group_key,
         operator=operator,
+        check=check if isinstance(check, str) else "",
         prefer=prefer,
     )
     if panel is not None:

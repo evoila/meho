@@ -261,24 +261,39 @@ _META_TOOL_CATALOG: tuple[MetaToolSpec, ...] = (
 )
 
 
+_OPERATIONS_DEFAULTS: dict[str, tuple[MetaToolSpec, Any, Any]] = {
+    spec.name: (spec, spec.handler, spec.required_role) for spec in _OPERATIONS_META_TOOLS
+}
+
 #: The hosted tool whose text follows ``K8S_APPLY_PREVIEW_DRY_RUN``.
 _PREVIEW_OPERATION = "preview_operation"
+
+
+def _is_stock_operation_spec(spec: MetaToolSpec) -> bool:
+    """Return ``True`` when *spec* is still the untouched catalog entry."""
+    default = _OPERATIONS_DEFAULTS.get(spec.name)
+    if default is None:
+        return False
+    orig_spec, orig_handler, orig_role = default
+    return spec is orig_spec and spec.handler is orig_handler and spec.required_role is orig_role
 
 
 def _active_catalog() -> tuple[MetaToolSpec, ...]:
     """Return the catalog for a run, building dynamic operation and discovery tools.
 
     The three operation tools are always built from the registered MCP tools
-    (:func:`build_operation_meta_tools`). With ``K8S_APPLY_PREVIEW_DRY_RUN``
-    on, ``preview_operation`` gets the text that names the dry run of
-    ``k8s.apply`` (:func:`_preview_with_k8s_apply_dry_run`). With
-    ``TOPOLOGY_ESTATE_GRAPH`` on, ``query_topology`` is built again with the
-    facets the switch adds. With ``KB_WIKI_INTERLEAVE`` or
+    (:func:`build_operation_meta_tools`), while preserving any entry replaced
+    or patched in :data:`_META_TOOL_CATALOG` (for example in unit tests). With
+    ``K8S_APPLY_PREVIEW_DRY_RUN`` on, ``preview_operation`` gets the text that
+    names the dry run of ``k8s.apply`` (:func:`_preview_with_k8s_apply_dry_run`).
+    With ``TOPOLOGY_ESTATE_GRAPH`` on, ``query_topology`` is built again with
+    the facets the switch adds. With ``KB_WIKI_INTERLEAVE`` or
     ``KB_SEARCH_WORD_HINT`` on, ``search_knowledge`` is built again with the
     texts these switches set.
     """
     settings = get_settings()
-    swap: dict[str, MetaToolSpec] = {spec.name: spec for spec in build_operation_meta_tools()}
+    op_swap: dict[str, MetaToolSpec] = {spec.name: spec for spec in build_operation_meta_tools()}
+    swap: dict[str, MetaToolSpec] = {}
     if settings.k8s_apply_preview_dry_run:
         swap[_PREVIEW_OPERATION] = _preview_with_k8s_apply_dry_run()
     if settings.topology_estate_graph:
@@ -287,7 +302,12 @@ def _active_catalog() -> tuple[MetaToolSpec, ...]:
     if settings.kb_wiki_interleave or settings.kb_search_word_hint:
         search_knowledge = build_search_knowledge_meta_tool()
         swap[search_knowledge.name] = search_knowledge
-    return tuple(swap.get(m.name, m) for m in _META_TOOL_CATALOG)
+    return tuple(
+        op_swap[m.name]
+        if m.name in op_swap and _is_stock_operation_spec(m)
+        else swap.get(m.name, m)
+        for m in _META_TOOL_CATALOG
+    )
 
 
 def _preview_with_k8s_apply_dry_run() -> MetaToolSpec:

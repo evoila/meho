@@ -173,6 +173,7 @@ def test_every_contract_test_file_exists() -> None:
 WALKS_SOMETHING_ELSE = {
     "tests/acceptance/test_g41_kb_canary.py": "a sample knowledge folder",
     "tests/test_audit_client_identity.py": "the backend source for removed audit env vars",
+    "tests/test_checks_events.py": "the backend source for removed CHECKS_AGENT_EVENTS",
     "tests/test_connector_overlay_build.py": "a temp output folder of the overlay build",
     "tests/test_connectors_azure_spec_reconcile.py": "the azure spec files",
     "tests/test_connectors_bind9_atomic.py": "a temp folder",

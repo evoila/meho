@@ -835,9 +835,9 @@ register_mcp_tool(
             "`op_id` and that `run_id` to check it. Add `wait_seconds` to "
             "the check so it waits for the call to end instead of checking "
             "again and again.\n\n"
-            "A waiting approval gives `extras.approval_request_id`. Pass "
-            "`connector_id`, `op_id`, and `approval_request_id` to check "
-            "your own request; nothing runs."
+            "A waiting approval gives `extras.approval_request_id`. To see the state "
+            "of that request, pass `connector_id`, `op_id`, and `approval_request_id`; "
+            "nothing runs."
         ),
         inputSchema={
             "type": "object",

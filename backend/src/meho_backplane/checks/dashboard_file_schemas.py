@@ -219,6 +219,9 @@ class DashboardImportResult(BaseModel):
     dashboard_name: str
     dashboard_action: ImportAction
     dashboard_changed_fields: list[str] = Field(default_factory=list)
+    #: Old and new values of each changed Dashboard field (internal audit payload).
+    dashboard_before: dict[str, Any] = Field(default_factory=dict, exclude=True)
+    dashboard_after: dict[str, Any] = Field(default_factory=dict, exclude=True)
     sensors: list[ImportedSensor]
     #: Sensor names that join or leave the Dashboard. A Sensor that leaves
     #: is not deleted.

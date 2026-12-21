@@ -242,7 +242,10 @@ async def test_a_runbook_step_is_refused_before_the_call(
     assert results[0]["extras"]["error_code"] == "audit_row_invalid"
     assert results[0]["extras"]["field"] == "work_ref"
     assert target_calls == []
-    assert await _dispatch_rows() == []
+    rows = await _dispatch_rows()
+    assert len(rows) == 1
+    assert rows[0].payload["result_status"] == "denied"
+    assert rows[0].payload["error"]["error_code"] == "audit_row_invalid"
 
 
 # ---------------------------------------------------------------------------
@@ -347,7 +350,10 @@ async def test_a_hosted_agent_call_is_refused_before_the_call(demo_op: None) -> 
     await invoker.run(_operator(TOO_LONG, PrincipalKind.USER), AGENT_NAME, "go")
 
     _assert_agent_call_refused(tool_returns, "operator_sub")
-    assert await _dispatch_rows() == []
+    rows = await _dispatch_rows()
+    assert len(rows) == 1
+    assert rows[0].payload["result_status"] == "denied"
+    assert rows[0].payload["error"]["error_code"] == "audit_row_invalid"
 
 
 async def test_a_scheduled_agent_call_is_refused_before_the_call(
@@ -384,4 +390,7 @@ async def test_a_scheduled_agent_call_is_refused_before_the_call(
 
     assert launched is True
     _assert_agent_call_refused(tool_returns, "work_ref")
-    assert await _dispatch_rows() == []
+    rows = await _dispatch_rows()
+    assert len(rows) == 1
+    assert rows[0].payload["result_status"] == "denied"
+    assert rows[0].payload["error"]["error_code"] == "audit_row_invalid"

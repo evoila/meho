@@ -96,7 +96,13 @@ Source: `backend/src/meho_backplane/connectors/harbor/`.
   `typed_ops.py`.
 - **`register_harbor_robot_operations`** (`ops.py`) — async lifespan registrar
   that upserts `harbor.robot.create` and `harbor.robot.delete` (also
-  `source_kind="typed"`). Idempotent.
+  `source_kind="typed"`). Idempotent. `harbor.robot.create` writes the new
+  robot secret straight to `vault_target` (`ops_robot_vault.py`) and returns
+  safe metadata (`id`, `name`, `permissions`, `duration`, `expires_at`,
+  `status: "stored"`, `stored_to`, `value_fingerprint`, `length`) — never the
+  secret — which `approval_queue.persist_resume_result` preserves on the
+  approved row (`_VAULT_STORED_MINT_OPS`, #8185) so `meho approvals result`
+  shows what was created while every other `credential_mint` op stays withheld.
 - **`register_harbor_artifact_operations`** (`ops.py`) — async lifespan
   registrar that upserts the standalone typed read `harbor.artifact.vulnerabilities`
   (#2857) into `endpoint_descriptor` (group `harbor-artifacts`, `safety_level=safe`,

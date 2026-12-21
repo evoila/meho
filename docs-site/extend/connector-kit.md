@@ -133,6 +133,10 @@ part that starts with an underscore is private by its name too.
 | Requests | `login_request` | Name the requests sent inside it as a login, so they follow a redirect on the same address. See "Logins and redirects" below. Needs kit 1.13 or higher. |
 | Requests | `send_login_request` | Send one login request for a target through the client of `HttpConnector`, named as a login. See "Logins and redirects" below. Needs kit 1.13 or higher. |
 | Requests | `follow_no_redirect` | Give back a redirect answer to the requests sent inside, unfollowed. See "Logins and redirects" below. Needs kit 1.20 or higher. |
+| Input | `safe_yaml_load` | Read YAML text from a caller or a vendor, like `yaml.safe_load`. It refuses text over 1 MiB, any anchor or alias (`&name`, `*name`), nesting deeper than 64 levels and more than 100 000 values. Needs kit 1.22 or higher. |
+| Input | `YamlTextError` | The refusal of `safe_yaml_load`. Its message names at most a line, never a value. Needs kit 1.22 or higher. |
+| Input | `read_zip_member_bounded` | Read one file of a ZIP archive held in memory. It refuses an archive over 50 MiB or with more than 1000 entries, a file that unpacks to more than 10 MiB or to more than 100 times its packed size, and any file that is not a plain file packed with stored or deflate. Needs kit 1.22 or higher. |
+| Input | `ZipReadError` | The refusal of `read_zip_member_bounded`. Its message never quotes a file name or the data. Needs kit 1.22 or higher. |
 | Audit | `compute_audit_digest_hash` | A hash made with a secret key of MEHO, for a value that lands in an audit or approval row. |
 
 Inside seven classes, the kit also promises some parts:

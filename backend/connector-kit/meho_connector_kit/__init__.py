@@ -39,11 +39,11 @@ from meho_backplane.connectors._shared.cache_key import target_cache_key as _tar
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
 from meho_backplane.connectors._shared.http_client import build_http_client
 from meho_backplane.connectors._shared.login_mark import login_request
+from meho_backplane.connectors._shared.secret_readers import DEFAULT_READ_TTL_SECONDS
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
 )
-from meho_backplane.connectors._shared.secret_readers import DEFAULT_READ_TTL_SECONDS
 from meho_backplane.connectors._shared.token_cache import BaseTokenCache as _BaseTokenCache
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
@@ -57,6 +57,8 @@ from meho_backplane.connectors._shared.vcf_auth import (
     ConnectorAuthError,
     is_acceptable_auth_model,
 )
+from meho_backplane.connectors._shared.yaml_text import YamlTextError, safe_yaml_load
+from meho_backplane.connectors._shared.zip_member import ZipReadError, read_zip_member_bounded
 from meho_backplane.connectors.adapters.http import HttpConnector, follow_no_redirect
 from meho_backplane.connectors.base import (
     Connector,
@@ -364,6 +366,8 @@ __all__ = [
     "TargetField",
     "VaultClientError",
     "VaultCredentialsReadError",
+    "YamlTextError",
+    "ZipReadError",
     "build_http_client",
     "check_before_send",
     "compute_audit_digest_hash",
@@ -377,6 +381,7 @@ __all__ = [
     "load_vault_secret_data",
     "login_request",
     "project_approval_params",
+    "read_zip_member_bounded",
     "refresh_rejected_session",
     "register_connector_catalog",
     "register_connector_v2",
@@ -387,6 +392,7 @@ __all__ = [
     "register_typed_op_registrar",
     "register_typed_operation",
     "require_authenticated_tls",
+    "safe_yaml_load",
     "send_login_request",
     "strip_credential_value",
     "synthesise_system_operator",

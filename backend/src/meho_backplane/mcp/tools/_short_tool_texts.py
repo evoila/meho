@@ -123,7 +123,8 @@ ADD_TO_KNOWLEDGE_SHORT: Final = ShortText(
         "Add an entry to the tenant's knowledge base, or update one: lasting team "
         "knowledge such as a vendor quirk, a working sequence, or the fix for an "
         "error. Save it when you learn it, not only when asked. Session notes go "
-        "to `add_to_memory`.\n"
+        "to `add_to_memory`. Entries with secrets are refused; use placeholders "
+        "like `<password>`.\n"
         "Call `search_knowledge` FIRST. If an entry on the topic exists, update it "
         "(read `meho://kb/{slug}`, add again with the merged body); do not make a "
         "second slug.\n"
@@ -332,7 +333,8 @@ BROADCAST_ANNOUNCE_SHORT: Final = ShortText(
         "`completion` need that `claim_id` and an `idempotency_key`. A claim "
         "locks nothing. Do not send owner, actor or run_id.\n"
         "If `delivery_pending` is true, retry with the same `idempotency_key`. "
-        "At most 10 posts per minute: post real changes, not a loop."
+        "At most 10 posts per minute: post real changes, not a loop. "
+        "Announcements with secrets are refused."
     ),
     inputs={
         "activity": "What you plan, do or finished.",

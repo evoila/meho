@@ -38,7 +38,6 @@ _SWITCHES = [
 
 #: The other switches that are on by default. The chart has no value for them.
 _CODE_DEFAULT_SWITCHES = [
-    "AUDIT_SECRET_READ_AS",
     "EMBEDDING_MODEL_HEALTH_CHECK",
     "K8S_APPLY_ONE_APPROVAL_HINT",
     "K8S_APPLY_PREVIEW_DRY_RUN",

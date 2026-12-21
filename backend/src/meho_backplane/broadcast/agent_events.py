@@ -118,6 +118,8 @@ from uuid import UUID, uuid4
 
 from pydantic import BaseModel, ConfigDict, Field, computed_field
 
+from meho_backplane.redaction.free_text_secret_check import check_free_text_fields
+
 __all__ = [
     "ACTIVITY_MAX_CHARS",
     "ADMISSION_SOURCE_VALUES",
@@ -133,6 +135,7 @@ __all__ = [
     "AgentAnnouncementEvent",
     "PlannedOpClass",
     "announcement_text_problem",
+    "check_announcement_for_secrets",
 ]
 
 
@@ -250,6 +253,25 @@ def announcement_text_problem(
         if value is not None and _has_control_character(value):
             return f"{name}: must not contain control characters"
     return None
+
+
+def check_announcement_for_secrets(
+    *,
+    activity: str,
+    target: str | None,
+    targets: list[str],
+    scope: str | None,
+    work_ref: str | None,
+) -> None:
+    """Refuse secrets in any free-text announcement field before publish or storage."""
+    fields: dict[str, str | None] = {
+        "activity": activity,
+        "target": target,
+        **{f"targets[{index}]": value for index, value in enumerate(targets)},
+        "scope": scope,
+        "work_ref": work_ref,
+    }
+    check_free_text_fields(surface_label="Broadcast announcement", fields=fields)
 
 
 class AgentAnnouncementEvent(BaseModel):

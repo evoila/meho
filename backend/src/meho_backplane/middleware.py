@@ -617,5 +617,5 @@ async def _bind_operator(request: Request, operator: Operator) -> Operator:
         await note_machine_login(session, operator)
     # Signed in, tenant known: the call reads the targets of the whole
     # tenant. REST has no MCP profile and no agent connector list.
-    bind_signed_in_rest_view()
+    bind_signed_in_rest_view(operator)
     return operator

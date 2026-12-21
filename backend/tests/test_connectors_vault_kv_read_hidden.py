@@ -32,7 +32,6 @@ from sqlalchemy import select
 from structlog.testing import capture_logs
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
-from meho_backplane.auth.store_errors import log_holds_store_text
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.registry import clear_registry, register_connector_v2
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeResult
@@ -582,7 +581,6 @@ async def _audit_row_text(audit_id: UUID | None) -> str:
 async def test_a_refused_404_leaves_no_part_of_its_body_anywhere(
     monkeypatch: pytest.MonkeyPatch, body: dict[str, Any]
 ) -> None:
-    assert log_holds_store_text()
     with capture_logs() as logs:
         result = await _read_on_404(monkeypatch, body)
 
@@ -668,14 +666,14 @@ async def test_a_refused_404_gives_the_error_of_an_empty_404(
     for key in ("error_code", "exception_class"):
         assert hidden.extras[key] == plain.extras[key]
     failed = [
-        (event["op_id"], event["error_class"], event["store_status"], event["store_text"])
+        (event["op_id"], event["error_class"], event["store_status"], "store_text" in event)
         for event in logs
         if event["event"] == "vault_request_failed"
     ]
     assert failed == [
-        ("vault.kv.read_hidden", "InvalidPath", 404, ""),
-        ("vault.kv.read_hidden", "InvalidPath", 404, ""),
-        ("vault.kv.read", "InvalidPath", 404, ""),
+        ("vault.kv.read_hidden", "InvalidPath", 404, False),
+        ("vault.kv.read_hidden", "InvalidPath", 404, False),
+        ("vault.kv.read", "InvalidPath", 404, False),
     ]
 
 

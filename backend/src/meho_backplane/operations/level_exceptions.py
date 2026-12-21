@@ -182,7 +182,6 @@ _NO_PREVIEW: Final[dict[str, frozenset[str]]] = {
     ),
     "policy-registry-1.x": frozenset(
         {
-            "policy.apply",
             "policy.classify",
         }
     ),

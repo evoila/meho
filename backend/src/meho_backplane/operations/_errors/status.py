@@ -54,7 +54,12 @@ def wrap_ok_result(
     )
 
 
-def status_code_for_result(result_status: str) -> int:
+#: ``error_code`` values of a call the connector refused for its input,
+#: before anything reached the target. Their rows record ``400``.
+REFUSED_INPUT_ERROR_CODES: frozenset[str] = frozenset({"path_not_allowed"})
+
+
+def status_code_for_result(result_status: str, error_code: str | None = None) -> int:
     """Map a dispatcher ``result_status`` to a synthetic HTTP-shaped status code.
 
     The ``audit_log.status_code`` column is NOT NULL :class:`int` --
@@ -64,7 +69,9 @@ def status_code_for_result(result_status: str) -> int:
     "executed elsewhere", not a failure), ``202`` for awaiting approval /
     pending (accepted but not yet executed — the agent needs-approval
     path), ``403`` for denied, ``429`` for rate_limited (over a
-    per-principal dispatch limit, #3500), ``500`` for error. The synthetic values
+    per-principal dispatch limit, #3500), ``400`` for an error whose
+    *error_code* is in :data:`REFUSED_INPUT_ERROR_CODES`, ``500`` for any
+    other error. The synthetic values
     are not surfaced to operators; the canonical signal lives in
     ``payload["result_status"]`` on the audit row.
     """
@@ -82,4 +89,6 @@ def status_code_for_result(result_status: str) -> int:
         return 202
     if result_status == "not_found":
         return 404
+    if result_status == "error" and error_code in REFUSED_INPUT_ERROR_CODES:
+        return 400
     return 500

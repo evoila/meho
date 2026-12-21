@@ -64,6 +64,10 @@ shapes the REST surface emits, surfaced inline in the modal banner:
   :class:`~meho_backplane.auth.keycloak_admin.KeycloakAdminError`
   -> the bare ``keycloak_admin_error`` code (502; the remediation depends
   on the upstream fault and naming one would speculate).
+* :class:`~meho_backplane.scheduler.vault_credentials.SchedulerVaultNotConfiguredError`
+  -> 503 with
+  :data:`~meho_backplane.auth.agent_principals.AGENT_SECRET_STORE_NOT_SET`:
+  MEHO has no scheduler Vault token, and nothing was made.
 * :class:`~meho_backplane.scheduler.vault_credentials.SchedulerVaultBrokerError`
   -> ``scheduler_vault_write_error`` (502; Vault is configured but the
   credential write failed and the just-created Keycloak client was rolled
@@ -93,6 +97,7 @@ from fastapi.responses import HTMLResponse
 
 from meho_backplane.agents.grant_sets import StartingGrantsError, audit_fields, writes_rows
 from meho_backplane.auth.agent_principals import (
+    AGENT_SECRET_STORE_NOT_SET,
     AgentPrincipalCreate,
     AgentPrincipalExistsError,
     AgentPrincipalNotFoundError,
@@ -108,6 +113,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.scheduler.vault_credentials import (
     SCHEDULER_VAULT_TOKEN_INVALID_DETAIL,
     SchedulerVaultBrokerError,
+    SchedulerVaultNotConfiguredError,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext
 from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
@@ -352,6 +358,10 @@ async def _register(
         )
     except KeycloakAdminError:
         return _RegisterFailure(status.HTTP_502_BAD_GATEWAY, banner="keycloak_admin_error")
+    except SchedulerVaultNotConfiguredError:
+        return _RegisterFailure(
+            status.HTTP_503_SERVICE_UNAVAILABLE, banner=AGENT_SECRET_STORE_NOT_SET
+        )
     except SchedulerVaultBrokerError as exc:
         return _RegisterFailure(
             status.HTTP_502_BAD_GATEWAY,

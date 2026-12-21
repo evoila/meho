@@ -110,8 +110,7 @@ router = APIRouter(prefix="/api/v1", tags=["retrieval"])
 #: it once at import time (rather than inline as
 #: ``operator: Operator = Depends(require_role(TenantRole.OPERATOR))``)
 #: keeps the FastAPI parameterised-dependency pattern compatible with
-#: ruff's B008 rule, matching the convention
-#: :mod:`meho_backplane.api.v1.rbac_test` established.
+#: ruff's B008 rule.
 _require_operator = Depends(require_role(TenantRole.OPERATOR, reads_only=True))
 
 

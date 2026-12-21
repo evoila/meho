@@ -995,6 +995,8 @@ async def test_approve_and_reject_reason_payloads_are_symmetric(
         "approver_relation",
         "approver_may_approve_high_risk",
         "approver_platform_admin",
+        "approver_channel",
+        "approver_azp",
     }
 
 

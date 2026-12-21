@@ -349,10 +349,10 @@ def test_file_write_script_quotes_a_metachar_path() -> None:
 
 def test_service_control_script_shape() -> None:
     script = build_service_control_script("restart", "nginx.service", daemon_reload=True)
-    assert f"systemctl daemon-reload; systemctl restart {shlex.quote('nginx.service')}" in script
+    assert f"systemctl daemon-reload; systemctl restart -- {shlex.quote('nginx.service')}" in script
     no_reload = build_service_control_script("start", "sshd", daemon_reload=False)
     assert "daemon-reload" not in no_reload
-    assert f"systemctl start {shlex.quote('sshd')}" in no_reload
+    assert f"systemctl start -- {shlex.quote('sshd')}" in no_reload
 
 
 def test_bound_service_action_rejects_unknown() -> None:
@@ -723,7 +723,7 @@ async def test_file_write_preview_echoes_shape_never_content() -> None:
 
 
 @pytest.mark.asyncio
-async def test_script_run_preview_shows_script_and_env_values_never_argument_values() -> None:
+async def test_script_run_preview_shows_script_env_values_and_argument_words() -> None:
     ctx = types.SimpleNamespace(
         params={
             "script": _SCRIPT_CANARY,
@@ -747,13 +747,14 @@ async def test_script_run_preview_shows_script_and_env_values_never_argument_val
         "script_sha256": hashlib.sha256(_SCRIPT_CANARY.encode("utf-8")).hexdigest(),
         "use_sudo": True,
         "argument_bytes": len(_ARG_CANARY.encode("utf-8")),
+        "argument_count": 2,
+        "arguments": _ARG_CANARY,
         "env_var_names": ["MEHO_ENV_NAME"],
         "env": {"MEHO_ENV_NAME": _ENV_VALUE_CANARY},
         "env_note": ENV_NOTE,
         "working_directory": "/opt/app",
         "timeout_seconds": 30,
     }
-    assert _ARG_CANARY not in repr(preview)
 
 
 # ---------------------------------------------------------------------------
@@ -858,12 +859,12 @@ async def test_preview_credential_class_writes_show_own_plan_with_switch_on(
     )
     assert envelope["status"] == "ok", envelope
     assert envelope["redacted_body"] is None
-    # No secret rides in the envelope. The script body is the one text that
-    # shows: it is the change the approver decides on, and it is not a secret
-    # value (the builder's own rule).
-    for secret in (_CONTENT_CANARY, _ARG_CANARY):
-        assert secret not in str(envelope)
+    # No secret rides in the envelope. The script and its argument words are
+    # the change the approver decides on, and they are not secret values (the
+    # builder's own rule).
+    assert _CONTENT_CANARY not in str(envelope)
     assert (_SCRIPT_CANARY in str(envelope)) == (op_id == "linux.script.run")
+    assert (_ARG_CANARY in str(envelope)) == (op_id == "linux.script.run")
 
 
 @pytest.mark.asyncio
@@ -1315,3 +1316,76 @@ async def test_park_custodies_secret_env_mapping_only_never_value(
     # (non-secret) reference mapping so the reviewer sees the credential source.
     assert row.proposed_effect is not None
     assert row.proposed_effect["preview"]["secret_env"] == {"APP_DB_CRED": _SECRET_ENV_REF}
+
+
+@pytest.mark.asyncio
+async def test_file_write_timed_out_check_reports_error_in_dispatch_and_audit(
+    linux_write_registered: None,
+) -> None:
+    """A validate_command timeout raises after rollback so dispatch and audit record an error."""
+    from types import SimpleNamespace
+
+    from sqlalchemy import select
+
+    from meho_backplane.connectors.linux.ops_write import _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import AuditLog
+    from meho_backplane.operations import dispatch
+    from meho_backplane.targets.resolver import resolve_target
+
+    sessionmaker = get_sessionmaker()
+    async with sessionmaker() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+
+    proc = SimpleNamespace(
+        stdout="===MEHO_WRITE_CHECK_TIMED_OUT===\n===MEHO_WRITE_VALIDATE_FAILED===\n",
+        stderr="",
+        exit_status=3,
+    )
+    with (
+        patch(
+            "meho_backplane.connectors.linux.ops_write._resolve_sudo_password",
+            AsyncMock(return_value="made-up-sudo-password"),
+        ),
+        patch(
+            "meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo",
+            AsyncMock(return_value=proc),
+        ),
+    ):
+        result = await dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id="linux.file.write",
+            target=target,
+            params={
+                "path": "/etc/app/conf.yaml",
+                "content": "port: 8443\n",
+                "validate_command": "sleep 300",
+            },
+            _approved=True,
+        )
+
+    dumped = result.model_dump(mode="json")
+    assert dumped["status"] == "error", dumped
+    assert dumped["extras"]["exception_class"] == "LinuxWriteOwnMessageError"
+    assert dumped["extras"]["exception_message"] == _FILE_WRITE_CHECK_TIMED_OUT_SENTENCE
+    assert "/etc/app/conf.yaml" not in dumped["extras"]["exception_message"]
+    assert "made-up-sudo-password" not in str(dumped)
+
+    async with sessionmaker() as session:
+        rows = (
+            (
+                await session.execute(
+                    select(AuditLog)
+                    .where(AuditLog.path == "linux.file.write")
+                    .order_by(AuditLog.id.desc())
+                )
+            )
+            .scalars()
+            .all()
+        )
+    assert rows, "expected a committed audit row for timed-out linux.file.write"
+    assert rows[0].payload.get("result_status") == "error", rows[0].payload
+    assert rows[0].status_code >= 400
+    assert "made-up-sudo-password" not in str(rows[0].payload)

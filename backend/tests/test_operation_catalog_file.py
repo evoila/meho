@@ -256,7 +256,7 @@ def test_export_never_uses_the_embedding_model(
     A release runner cannot download the model. So every registrar, also
     one that does not pass the embedding service on, must get the stand-in.
     """
-    monkeypatch.delenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", raising=False)
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", False)
     get_settings.cache_clear()
 
     async def no_model(self: EmbeddingService, texts: list[str]) -> list[list[float]]:

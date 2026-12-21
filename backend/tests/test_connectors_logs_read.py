@@ -336,7 +336,7 @@ async def test_linux_file_that_is_empty_is_an_empty_answer() -> None:
     ("stdout", "message"),
     [
         (MISSING_MARKER + "\n", "does not exist"),
-        (UNREADABLE_MARKER + "\n", "could not be opened"),
+        (UNREADABLE_MARKER + "\n", "could not be read"),
         (_file_output([], size=4096), "gave no content"),
         (_file_output([]).split("MEHO_LOG_LINES")[0], "did not finish cleanly"),
         (_file_output([], before=["x"]).replace("x\n", ""), "did not finish cleanly"),
@@ -366,7 +366,7 @@ async def test_linux_file_refuses_since_and_until() -> None:
 async def test_linux_file_outside_allow_list_is_refused_before_any_command() -> None:
     connector = LinuxSshConnector()
     with patch.object(connector, "_run_command", new_callable=AsyncMock) as run:
-        with pytest.raises(Exception, match=r"allow|root|under"):
+        with pytest.raises(Exception, match=r"allow|root|under|outside the folders"):
             await connector.logs_read(_LINUX_TARGET, {"source": "/etc/shadow-copy/../../root/x"})
         run.assert_not_awaited()
 

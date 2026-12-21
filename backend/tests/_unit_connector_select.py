@@ -76,6 +76,8 @@ NOT_CONNECTORS = frozenset({"adapters", "profiles"})
 CONTRACT_TESTS: tuple[str, ...] = (
     # The app starts and imports every connector folder.
     "tests/cross/test_app_starts.py",
+    # Every admin route rejects non-human callers.
+    "tests/cross/test_admin_routes_human_only.py",
     # Connector registry, old and new tables.
     "tests/cross/test_connectors_registry.py",
     "tests/cross/test_connectors_registry_v2.py",
@@ -172,6 +174,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_reveal_secret_texts.py",
     # Topology populators, declarative rules and the fail-closed discovery guard.
     "tests/cross/test_topology_populator_and_rule_guards.py",
+    # Every topology discovery function, run against each kind of failed read.
+    "tests/cross/test_topology_discovery_fails_closed.py",
     # Places that let a call go ahead under an approval, read from every module in the package.
     "tests/cross/test_go_ahead_under_an_approval.py",
     # The approve rule and the policy part read from every module in the package.
@@ -194,6 +198,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_connector_cache_keys_tenant_scoped.py",
     # The db/models package: names, sibling imports and the one metadata.
     "tests/cross/test_db_models_package.py",
+    # Test-only env vars and routes stay out of the shipped backend package.
+    "tests/cross/test_test_only_hooks_leave_product.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

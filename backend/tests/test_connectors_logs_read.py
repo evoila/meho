@@ -336,7 +336,7 @@ async def test_linux_file_that_is_empty_is_an_empty_answer() -> None:
     ("stdout", "message"),
     [
         (MISSING_MARKER + "\n", "does not exist"),
-        (UNREADABLE_MARKER + "\n", "could not be opened"),
+        (UNREADABLE_MARKER + "\n", "could not be read"),
         (_file_output([], size=4096), "gave no content"),
         (_file_output([]).split("MEHO_LOG_LINES")[0], "did not finish cleanly"),
         (_file_output([], before=["x"]).replace("x\n", ""), "did not finish cleanly"),

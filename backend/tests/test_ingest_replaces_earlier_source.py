@@ -813,7 +813,10 @@ def test_the_console_form_sends_the_field_through_its_route(
     operator = _person()
     sent: list[IngestRequest] = []
 
-    async def _ingest(*, body: IngestRequest, operator: Operator) -> JSONResponse:
+    async def _ingest(
+        *, body: IngestRequest, operator: Operator, llm_client_factory: Any = None
+    ) -> JSONResponse:
+        _ = llm_client_factory
         sent.append(body)
         counts = IngestionResultModel(
             connector_id="widgets-rest-1.0",

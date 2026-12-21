@@ -607,11 +607,11 @@ Left out of the hosted `call_operation` (`LEFT_OUT_FIELDS` in
 | `work_ref` | MEHO sets the run's change reference itself, from the trigger that started the run. The model must not replace it on the audit rows. The same rule holds for `work_ref` on `broadcast_announce`. |
 | `async`, `run_id`, `wait_seconds` | The hosted tool waits until each call ends, also while the call waits for an approval. A background call and its status check are not needed. |
 
-`list_operation_groups` and `search_operations` leave out nothing. Their
-`include_raw` input and its description line follow the `SEARCH_TYPED_FIRST`
-switch, as in `tools/list` (#4712). So the toolset builds the three tools
-for each run, not once at start. The hosted `call_operation` text is the MCP text without the part about `async`,
-plus one sentence that says each call waits until it ends.
+`list_operation_groups` and `search_operations` leave out nothing. Both
+always carry the `include_raw` input and its description line, as in
+`tools/list` (#4712). The hosted `call_operation` text is the MCP text
+without the part about `async`, plus one sentence that says each call
+waits until it ends.
 
 Two checks run before each handler:
 
@@ -785,6 +785,16 @@ agent never approves. A tenant-admin-only operation (for example
 started it. The run row, the budget check and `poll` / `cancel` still use the
 person's own `Operator`. A child run (`invoke_agent`) inherits the narrowed
 identity of its parent.
+
+The narrowed copy keeps the person's token, and Vault reads the role from
+the token, not from MEHO. So when the token gives Admin rights anywhere
+(`tenant_admin` in the current tenant or in any other tenant of the token,
+or a platform admin), `delegated_operator` sets `agent_role_capped`, and
+`auth/vault.py::vault_client_for_operator` refuses the Vault login before
+any network call. A direct run that such a person starts therefore
+cannot read secrets from Vault (each connector's credential read fails with
+`VaultRoleDeniedError`). A run that a person with no Admin rights in any
+tenant starts logs in to Vault as before.
 
 The narrowed copy also has no `role_from_platform_admin`, and the run starts
 without the role note of the person's request

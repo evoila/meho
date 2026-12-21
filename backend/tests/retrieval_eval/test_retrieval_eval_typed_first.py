@@ -276,7 +276,7 @@ async def test_search_only_with_no_task_run_has_no_rates() -> None:
 async def test_report_holds_the_search_switches_of_the_run(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SEARCH_PLAIN_SENTENCES", "true")
+    monkeypatch.setenv("AGENT_READS_CUSTOM_DESCRIPTION", "true")
     get_settings.cache_clear()
 
     async def found(**_: Any) -> OperationSearchResult:
@@ -284,9 +284,7 @@ async def test_report_holds_the_search_switches_of_the_run(
 
     report = await run_search_only(_tasks(("a", ["op.a"])), tenant_id=_TENANT, search_fn=found)
 
-    assert report.search_switches == {
-        "SEARCH_PLAIN_SENTENCES": True,
-    }
+    assert report.search_switches == {}
 
 
 @pytest.mark.asyncio

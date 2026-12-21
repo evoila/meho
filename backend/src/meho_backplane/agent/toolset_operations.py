@@ -15,11 +15,9 @@ builds the three tools from the registered MCP tools instead, like
 * the description is the MCP description. ``call_operation`` drops the part
   about the left-out ``async`` mode and adds one hosted sentence instead;
 * the role floor and capability are the MCP tool's own;
-* ``list_operation_groups`` and ``search_operations`` follow the
-  ``SEARCH_TYPED_FIRST`` switch like ``tools/list`` does
-  (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`):
-  with it off they have no ``include_raw`` input and no line about it. So
-  the toolset builds these tools for each run, not once at import;
+* ``list_operation_groups`` and ``search_operations`` always include the
+  ``include_raw`` input and its description line
+  (:func:`~meho_backplane.mcp.tools._include_raw.include_raw_for_settings`);
 * ``list_operation_groups`` follows the ``GROUP_LISTING_OPERATIONS`` switch
   the same way
   (:func:`~meho_backplane.mcp.tools._group_operations.group_operations_for_settings`):
@@ -104,8 +102,7 @@ LEFT_OUT_FIELDS: dict[str, tuple[str, ...]] = {
     _CALL_OPERATION: ("work_ref", "async", "run_id", "wait_seconds"),
 }
 
-#: The tools whose ``include_raw`` input follows the ``SEARCH_TYPED_FIRST``
-#: switch.
+#: The discovery tools that carry the ``include_raw`` input.
 INCLUDE_RAW_TOOLS: frozenset[str] = frozenset({_LIST_OPERATION_GROUPS, _SEARCH_OPERATIONS})
 
 #: Where the MCP ``call_operation`` text starts to explain ``async`` mode.

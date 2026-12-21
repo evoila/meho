@@ -170,11 +170,10 @@ def test_hosted_tools_always_come_from_mcp_even_when_removed_env_is_false(
     ]
 
 
-@pytest.mark.parametrize("typed_first", [False, True])
-def test_include_raw_follows_the_typed_first_switch(
-    monkeypatch: pytest.MonkeyPatch, typed_first: bool
+def test_include_raw_is_always_present_on_discovery_tools(
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("SEARCH_TYPED_FIRST", "true" if typed_first else "false")
+    monkeypatch.setenv("SEARCH_TYPED_FIRST", "false")
     monkeypatch.setenv("K8S_APPLY_PREVIEW_DRY_RUN", "false")
     monkeypatch.setenv("KB_WIKI_INTERLEAVE", "false")
     monkeypatch.setenv("KB_SEARCH_WORD_HINT", "false")
@@ -182,8 +181,8 @@ def test_include_raw_follows_the_typed_first_switch(
     tools = {t.name: t for t in toolset_mod.resolve_agent_tools({}, _operator())}
     for name in ("list_operation_groups", "search_operations"):
         tool_def = tools[name].tool_def
-        assert ("include_raw" in tool_def.parameters_json_schema["properties"]) is typed_first
-        assert (INCLUDE_RAW_LINE in (tool_def.description or "")) is typed_first
+        assert "include_raw" in tool_def.parameters_json_schema["properties"]
+        assert INCLUDE_RAW_LINE in (tool_def.description or "")
     call = tools["call_operation"].tool_def
     assert "include_raw" not in call.parameters_json_schema["properties"]
     assert INCLUDE_RAW_LINE not in (call.description or "")

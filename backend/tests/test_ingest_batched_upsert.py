@@ -263,7 +263,7 @@ async def test_one_import_inserts_updates_and_skips_together(embedding: AsyncMoc
 async def test_the_test_stub_gives_one_zero_vector_per_text(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING", "true")
+    monkeypatch.setattr(embed_module, "STUB_DEFAULT_EMBEDDING", True)
     get_settings.cache_clear()
     vectors = await embed_module.encode_endpoint_texts(["a", "b", "c"])
     assert vectors == [[0.0] * 384] * 3

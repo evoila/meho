@@ -617,7 +617,18 @@ governed by approval, not an interactive shell. It exists so the aborted
 first-boot script can be re-run (or a multi-step fix applied) *through* the
 backplane rather than around it. It returns `stdout` as a list of lines so
 a large output spills to a `result_query` handle through the JSONFlux
-reducer rather than flooding agent context; `stderr` is capped inline.
+reducer rather than flooding agent context; `stderr` is capped inline. If
+the SSH connection drops or the remote process ends by a signal without an
+integer exit code, `script.run` fails closed (`LinuxWriteOwnMessageError`
+marked `execution_outcome: uncertain`, never `status: ok` with
+`exit_code: null`), and pooled SSH connections send keepalives every 30 s
+so long silent scripts up to `timeout_seconds` stay open.
+
+`linux.log.tail` and `linux.logs.read` open the target file first using the
+same error-classifying command as `linux.file.read`, so a file the login
+cannot read or a file under an unsearchable folder raises a
+`permission_denied` error instead of returning empty rows or reporting the
+file as missing.
 When an agent starts `linux.script.run` over MCP with `async: true` and a
 person approves it, polling `call_operation` again with the same `run_id`
 returns the approved run's redacted output or `result_query` handle without
@@ -884,10 +895,21 @@ bytes — `head -c <N>` consumes exactly the script, so `sudo -S` reads only
 the password line and it never lands in the remote `argv`, the shell
 history, `ApprovalRequest.params`, the audit row, a broadcast event, or a
 log line. A `sudo_password` containing a control character (`\n` / `\r` /
-`\x00`) is rejected **before** the connection opens. The password resolves
-from the target's Vault secret (`sudo_password`, then `password`); the
-copied sudo path records no flight-recorder span (it logs lengths + exit
-code only).
+`\x00`) is rejected **before** the connection opens. The password resolves from the target's Vault secret (`sudo_password`, then
+`password`); the copied sudo path records no flight-recorder span (it logs
+lengths + exit code only). Every always-root Linux write (`linux.file.write`,
+`linux.service.control`, `linux.sysctl.write`, `linux.firewall.load`,
+`linux.firewall.confirm`, `linux.power.reboot`, `linux.packages.upgrade`) and
+`linux.script.run` with `use_sudo=true` also checks before waiting for approval
+(`_refuse_missing_sudo_credential`) whether the target's secret carries a
+non-empty `sudo_password` or `password`: a key-only target is refused at once
+with `refused_before_approval` so no human spends an approval on a doomed root
+run. If the secret store cannot be reached at park time, the pre-approval check
+fails soft and runtime execution still fails closed — raising MEHO's own fixed
+`LinuxWriteOwnMessageError` (`ConnectorOwnMessage`) when the secret lacks a
+sudo credential (so the caller sees the reason instead of
+`<vendor text withheld>`), or failing closed with a store read error if the
+secret-store outage persists at run time.
 
 ### Split preview posture
 
@@ -1124,9 +1146,16 @@ host), exactly the un-governed footgun this connector exists to retire.
   The dispatcher checks the schema before the policy gate, so a bad or
   reserved name or too many entries fail at once with `invalid_params`, and
   no approval is asked for. The pattern ends with `(?![\s\S])`, not `$`, so a
-  name with a trailing newline also fails here. The handler
-  (`_validate_secret_env`) still checks every rule at run time. The clash
-  with `env` and the reference shape are checked only there.
+  name with a trailing newline also fails here. Before the call waits for
+  approval, `_refuse_unreadable_secret_env` also validates the reference shape
+  and `env` clash, checks tenant scope (`check_param_secret_ref`) and KV-v2
+  API-path shape, and runs one batched Vault `sys/capabilities-self` read
+  capability check (`vault_capabilities_preflight`, reading zero secret values).
+  An out-of-scope, API-path-shaped, or policy-denied `secret_env` path is
+  refused at once with `refused_before_approval`, naming the `secret_env` key
+  and `<vault-path>#<field>` reference so no human approves a call that will
+  fail at run time. The handler (`_validate_secret_env` and
+  `_resolve_secret_env`) still enforces every rule at run time.
 - **Resolution at execution time only.** The value is resolved when the handler
   runs — the `_approved=True` resume path (or a non-parking dispatch) — never at
   park time. Each field is read through the connector's single Vault seam
@@ -1142,9 +1171,13 @@ host), exactly the un-governed footgun this connector exists to retire.
   mapping (a non-secret pointer) so the reviewer can see *which* credential each
   env var will receive, but no value exists at park to leak.
 - **Fail closed.** A missing field, a forbidden / API-path-shaped path, or any
-  Vault resolution error raises a structured error **before** any remote
-  command is built or run (no partial execution). The error names the `ENV`
-  and the `<vault-path>#<field>` reference — never a resolved value.
+  Vault resolution error raises `LinuxWriteOwnMessageError`
+  (`ConnectorOwnMessage`) **before** any remote command is built or run (no
+  partial execution). Because the message is MEHO's own fixed text (never raw
+  store error text or a secret value), the dispatcher preserves it instead of
+  replacing it with `<vendor text withheld>`. The error names the `ENV` and
+  the `<vault-path>#<field>` reference — never a resolved value or the
+  target's own `secret_ref`.
 
 `secret_env` is `script.run`-scoped; the connector has no `command.run` verb
 to extend it to.

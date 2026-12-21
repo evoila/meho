@@ -17,13 +17,14 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 from uuid import UUID
 
 import jsonschema
 import pytest
-from pydantic_ai import ModelRetry, RunContext
+from pydantic_ai import RunContext
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.usage import RunUsage
 from sqlalchemy import select
@@ -39,7 +40,6 @@ from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._search_typed_first import (
     INCLUDE_RAW_LINE,
     connector_has_typed_operations,
-    search_typed_first,
 )
 from meho_backplane.operations.meta_tools import list_operation_groups, search_operations
 from meho_backplane.settings import get_settings
@@ -184,37 +184,6 @@ def _ids(answer: dict[str, Any]) -> list[str]:
     return [hit["op_id"] for hit in answer["hits"]]
 
 
-def test_switch_is_off_by_default() -> None:
-    assert search_typed_first() is False
-
-
-# ---------------------------------------------------------------------------
-# Switch off: nothing changes
-# ---------------------------------------------------------------------------
-
-
-async def test_switch_off_search_shows_raw_and_ignores_the_flag(
-    mixed_connector: dict[str, UUID],
-) -> None:
-    plain = await _search("delete content library item")
-    flagged = await _search("delete content library item", include_raw=True)
-    assert _RAW_DELETE in _ids(plain)
-    assert "raw_operations" not in plain
-    flagged.pop("query_duration_ms")
-    plain.pop("query_duration_ms")
-    assert flagged == plain
-
-
-async def test_switch_off_groups_count_every_operation(
-    mixed_connector: dict[str, UUID],
-) -> None:
-    answer = await _groups()
-    counts = {g["group_key"]: g["operation_count"] for g in answer["groups"]}
-    assert counts == {"library": 3, "tagging": 1}
-    assert "raw_operations" not in answer
-    assert await _groups(include_raw=True) == answer
-
-
 # ---------------------------------------------------------------------------
 # Hosted agent runs with the hand-written tools (the default form)
 # ---------------------------------------------------------------------------
@@ -228,26 +197,12 @@ def _ctx() -> RunContext[Operator]:
     return RunContext(deps=_operator(), model=TestModel(), usage=RunUsage())
 
 
-async def test_hosted_switch_off_tools_take_no_include_raw(
-    mixed_connector: dict[str, UUID],
-) -> None:
-    tools = _hosted_tools()
-    with pytest.raises(ModelRetry, match="invalid arguments"):
-        await tools["search_operations"].function(
-            _ctx(), connector_id=_CONNECTOR, query="delete content library item", include_raw=True
-        )
-    answer = await tools["search_operations"].function(
-        _ctx(), connector_id=_CONNECTOR, query="delete content library item"
-    )
-    assert _RAW_DELETE in _ids(answer)
-    assert "raw_operations" not in answer
-
-
 async def test_hosted_retry_with_include_raw_shows_raw(
     monkeypatch: pytest.MonkeyPatch, mixed_connector: dict[str, UUID]
 ) -> None:
-    """The note names ``include_raw``; the hosted tool must take it (#4712)."""
-    _switch_on(monkeypatch)
+    """The note names ``include_raw``; the hosted tool always takes it (#4712)."""
+    monkeypatch.setenv("SEARCH_TYPED_FIRST", "false")
+    get_settings.cache_clear()
     tools = _hosted_tools()
     first = await tools["search_operations"].function(
         _ctx(), connector_id=_CONNECTOR, query="attach tag"
@@ -483,21 +438,46 @@ async def test_rest_routes_pass_include_raw(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("on", [False, True])
-def test_tool_text_follows_the_switch(monkeypatch: pytest.MonkeyPatch, on: bool) -> None:
+def test_tool_text_always_includes_raw_flag(monkeypatch: pytest.MonkeyPatch) -> None:
     from meho_backplane.mcp import registry as mcp_registry
 
-    if on:
-        _switch_on(monkeypatch)
+    monkeypatch.setenv("SEARCH_TYPED_FIRST", "false")
+    get_settings.cache_clear()
     for name in ("search_operations", "list_operation_groups"):
         registered = mcp_registry._TOOLS[name][0]
         shown = include_raw_for_settings(registered)
-        assert ("include_raw" in shown.inputSchema["properties"]) is on
-        assert (INCLUDE_RAW_LINE in shown.description) is on
-        assert ("raw_operations" in str(shown.outputSchema)) is on
-        if on:
-            assert shown.inputSchema == registered.inputSchema
-            assert shown.outputSchema == registered.outputSchema
+        assert "include_raw" in shown.inputSchema["properties"]
+        assert INCLUDE_RAW_LINE in shown.description
+        assert "raw_operations" in str(shown.outputSchema)
+        assert shown.inputSchema == registered.inputSchema
+        assert shown.outputSchema == registered.outputSchema
+
+
+def test_retired_search_discovery_switches_absent_from_backend_src() -> None:
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "SEARCH_CLEAR_LEAD",
+        "SEARCH_TYPED_FIRST",
+        ".search_clear_lead",
+        "search_clear_lead:",
+        ".search_typed_first",
+        "search_typed_first:",
+        ".search_plain_sentences",
+        "search_plain_sentences:",
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        rel = path.relative_to(src_root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        cleaned = text.replace("KB_SEARCH_PLAIN_SENTENCES", "").replace(
+            "kb_search_plain_sentences", ""
+        )
+        for token in retired:
+            if token in cleaned:
+                hits.append(f"{rel}: {token}")
+        if "SEARCH_PLAIN_SENTENCES" in cleaned:
+            hits.append(f"{rel}: SEARCH_PLAIN_SENTENCES")
+    assert hits == []
 
 
 async def test_stored_rows_are_unchanged(

@@ -246,33 +246,22 @@ def _column_has_tenant_row(
     tenant_id: uuid.UUID,
     tenant_slug: str,
 ) -> bool:
-    preparer = bind.dialect.identifier_preparer
-    quoted_table = (
-        f"{preparer.quote_identifier(ref.schema)}.{preparer.quote_identifier(ref.table)}"
-        if ref.schema
-        else preparer.quote_identifier(ref.table)
-    )
-    quoted_col = preparer.quote_identifier(ref.column)
+    col = sa.column(sa.sql.quoted_name(ref.column, quote=True))
+    schema_name = sa.sql.quoted_name(ref.schema, quote=True) if ref.schema else None
+    tbl = sa.table(sa.sql.quoted_name(ref.table, quote=True), col, schema=schema_name)
 
     if ref.referred_column == "slug":
-        row = bind.execute(
-            sa.text(f"SELECT 1 FROM {quoted_table} WHERE {quoted_col} = :slug LIMIT 1"),
-            {"slug": tenant_slug},
-        ).first()
+        stmt = sa.select(sa.literal(1)).select_from(tbl).where(col == tenant_slug).limit(1)
     elif ref.value_kind == "uuid":
-        row = bind.execute(
-            sa.text(f"SELECT 1 FROM {quoted_table} WHERE {quoted_col} = :tid LIMIT 1"),
-            {"tid": tenant_id},
-        ).first()
+        stmt = sa.select(sa.literal(1)).select_from(tbl).where(col == tenant_id).limit(1)
     else:
-        row = bind.execute(
-            sa.text(
-                f"SELECT 1 FROM {quoted_table} "
-                f"WHERE LOWER({quoted_col}) IN (:tid_hex, :tid_str) LIMIT 1"
-            ),
-            {"tid_hex": tenant_id.hex.lower(), "tid_str": str(tenant_id).lower()},
-        ).first()
-    return row is not None
+        stmt = (
+            sa.select(sa.literal(1))
+            .select_from(tbl)
+            .where(sa.func.lower(col).in_([tenant_id.hex.lower(), str(tenant_id).lower()]))
+            .limit(1)
+        )
+    return bind.execute(stmt).first() is not None
 
 
 def upgrade() -> None:

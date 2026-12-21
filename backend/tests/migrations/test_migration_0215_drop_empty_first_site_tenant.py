@@ -390,8 +390,13 @@ def test_postgres_path_locks_row_checks_cross_schema_fks_and_rowcount(
             self._delete_rowcount = delete_rowcount
 
         def execute(self, stmt: Any, params: dict[str, Any] | None = None) -> _FakeResult:
-            sql_text = str(stmt)
-            bound = dict(params or {})
+            if isinstance(stmt, sa.sql.Executable) and not isinstance(stmt, sa.TextClause):
+                compiled = stmt.compile(dialect=self.dialect)
+                sql_text = str(compiled)
+                bound = dict(compiled.params)
+            else:
+                sql_text = str(stmt)
+                bound = dict(params or {})
             executed.append((sql_text, bound))
             if "FROM tenant WHERE slug = :slug FOR UPDATE" in sql_text:
                 return _FakeResult(scalar_val=tid)
@@ -401,7 +406,7 @@ def test_postgres_path_locks_row_checks_cross_schema_fks_and_rowcount(
                 return _FakeResult(rows=[("audit_ext", "extra_refs", "tenant_id", "uuid", "id")])
             if '"audit_ext"."extra_refs"' in sql_text:
                 return _FakeResult(rows=[(1,)] if self._cross_schema_hit else [])
-            if sql_text.startswith("SELECT 1 FROM"):
+            if sql_text.startswith("SELECT ") and "FROM " in sql_text:
                 return _FakeResult(rows=[])
             if sql_text.startswith("DELETE FROM tenant"):
                 return _FakeResult(rowcount=self._delete_rowcount)
@@ -427,7 +432,7 @@ def test_postgres_path_locks_row_checks_cross_schema_fks_and_rowcount(
         mod.upgrade()
     assert any("FOR UPDATE" in sql for sql, _ in executed)
     assert any(
-        '"audit_ext"."extra_refs"' in sql and bound.get("tid") == tid for sql, bound in executed
+        '"audit_ext"."extra_refs"' in sql and tid in bound.values() for sql, bound in executed
     )
     assert not any(sql.startswith("DELETE FROM tenant") for sql, _ in executed)
     assert any("audit_ext.extra_refs.tenant_id" in r.getMessage() for r in caplog.records)

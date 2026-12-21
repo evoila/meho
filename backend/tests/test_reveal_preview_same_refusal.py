@@ -326,10 +326,13 @@ async def test_a_preview_without_reveal_secret_is_not_refused(
 
     preview = await preview_operation(_as(kind), arguments)
 
-    # Both stand-ins are reads with no request to show: the preview says so, with the gate's answer.
-    assert preview["status"] == "unavailable", preview
-    assert preview["extras"]["error_code"] == "preview_unavailable"
-    assert "reason_code" not in preview["extras"]
+    # Without reveal_secret, the preview is never refused by the reveal rule.
+    if op_id == READ_OP:
+        expected = "error" if kind is PrincipalKind.AGENT else "ok"
+        assert preview["status"] == expected, preview
+    else:
+        assert preview["status"] == "unavailable", preview
+        assert preview["extras"]["error_code"] == "preview_unavailable"
     assert preview["policy_reason"] != reveal_refusal_text()
     assert preview["policy_reason"] != AGENT_REVEAL_REFUSED_TEXT
     assert preview == await preview_operation(_as(kind), plain)

@@ -659,7 +659,7 @@ async def test_a_group_change_card_names_its_reason(keycloak: _Keycloak) -> None
 
 
 @pytest.mark.asyncio
-async def test_the_agent_preview_carries_no_grant_block(keycloak: _Keycloak) -> None:
+async def test_the_agent_preview_carries_grant_block(keycloak: _Keycloak) -> None:
     from dataclasses import replace
 
     ctx = _ctx(
@@ -672,4 +672,4 @@ async def test_the_agent_preview_carries_no_grant_block(keycloak: _Keycloak) -> 
     effect = await build_proposed_effect(replace(ctx, agent_preview=True))
 
     assert effect is not None
-    assert "grant" not in effect["preview"]
+    assert "grant" in effect["preview"]

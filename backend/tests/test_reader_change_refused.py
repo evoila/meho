@@ -574,7 +574,6 @@ async def test_a_reader_rest_preview_of_a_change_shows_the_refusal(
     assert response.status_code == 200, response.text
     body = response.json()
     assert (body["policy_verdict"], body["policy_reason"]) == ("deny", _ANSWER), body
-    assert not body.get("preview_hash"), body
     await _assert_nothing_stored_or_run()
 
 

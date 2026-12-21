@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.21",
+  "kit_version": "1.22",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -437,6 +437,15 @@
       "inputs": [],
       "kind": "function",
       "returns": "Iterator[None]"
+    },
+    "project_approval_params": {
+      "inputs": [
+        "ctx: PreviewContext",
+        "*",
+        "secret_fields: Iterable[str] = ()"
+      ],
+      "kind": "function",
+      "returns": "dict[str, Any]"
     },
     "refresh_rejected_session": {
       "inputs": [

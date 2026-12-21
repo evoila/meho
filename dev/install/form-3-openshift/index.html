@@ -4139,7 +4139,8 @@
 when it worked. It works with and without internet on the cluster.</p>
 <p>You type no host names by hand. <a href="#step-0-the-variables">Step 0</a> reads
 them from the cluster and keeps them in shell variables, and every later
-command uses those. Copy each block as it is.</p>
+command uses those. Copy each block as it is. Every block works in zsh
+and in bash. In a new terminal, run Step 0 again.</p>
 <ul>
 <li><strong>Tested with:</strong> MEHO v0.45.0 (chart 0.45.0) on a single-node
   OpenShift 4.22, online, in November 2026, with <code>REL=meho</code>. An admin
@@ -4204,15 +4205,15 @@ cluster (<code>oc login</code>). Change only the first line, and only if you wan
 another project name, release name or version.</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">NS</span><span class="o">=</span>meho<span class="w"> </span><span class="nv">REL</span><span class="o">=</span>meho<span class="w"> </span><span class="nv">VER</span><span class="o">=</span><span class="m">0</span>.45.0
 <span class="nb">export</span><span class="w"> </span><span class="nv">APPS</span><span class="o">=</span><span class="k">$(</span>oc<span class="w"> </span>whoami<span class="w"> </span>--show-console<span class="w"> </span><span class="p">|</span><span class="w"> </span>sed<span class="w"> </span>-E<span class="w"> </span><span class="s1">'s#^https://[^.]+\.##'</span><span class="k">)</span>
-<span class="nb">export</span><span class="w"> </span><span class="nv">HOST</span><span class="o">=</span>meho.<span class="nv">$APPS</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">MEHO_HOST</span><span class="o">=</span>meho.<span class="nv">$APPS</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">API</span><span class="o">=</span><span class="k">$(</span>oc<span class="w"> </span>whoami<span class="w"> </span>--show-server<span class="k">)</span>
 <span class="nb">export</span><span class="w"> </span><span class="nv">W</span><span class="o">=</span><span class="nv">$HOME</span>/meho-install-<span class="nv">$NS</span>
 mkdir<span class="w"> </span>-p<span class="w"> </span><span class="s2">"</span><span class="nv">$W</span><span class="s2">"</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span><span class="s2">"</span><span class="nv">$W</span><span class="s2">"</span>
-<span class="nb">echo</span><span class="w"> </span><span class="s2">"project=</span><span class="nv">$NS</span><span class="s2"> release=</span><span class="nv">$REL</span><span class="s2"> version=</span><span class="nv">$VER</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"apps=</span><span class="nv">$APPS</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"host=</span><span class="nv">$HOST</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"api=</span><span class="nv">$API</span><span class="s2">"</span>
+<span class="nb">echo</span><span class="w"> </span><span class="s2">"project=</span><span class="nv">$NS</span><span class="s2"> release=</span><span class="nv">$REL</span><span class="s2"> version=</span><span class="nv">$VER</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"apps=</span><span class="nv">$APPS</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"host=</span><span class="nv">$MEHO_HOST</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"api=</span><span class="nv">$API</span><span class="s2">"</span>
 </code></pre></div>
 <ul>
 <li><code>APPS</code> is the apps domain of the cluster. OpenShift's router answers
-  every name under it, so <code>HOST</code> needs no DNS record of its own. The
+  every name under it, so <code>MEHO_HOST</code> needs no DNS record of its own. The
   command takes it from the address of the web console, which every
   logged-in user may read.</li>
 <li><code>W</code> is a folder for the files of this install: values files, scripts
@@ -4225,7 +4226,7 @@ host=meho.apps.&lt;your cluster&gt;.&lt;your domain&gt;
 api=https://api.&lt;your cluster&gt;.&lt;your domain&gt;:6443
 </code></pre></div>
 <p>If <code>apps=</code> is empty, <code>oc</code> is not logged in. To use a name outside the
-apps domain, set <code>HOST</code> by hand and make a DNS record for it that points
+apps domain, set <code>MEHO_HOST</code> by hand and make a DNS record for it that points
 to the router.</p>
 <h2 id="step-1-what-the-cluster-admin-does-first">Step 1: What the cluster admin does first<a class="headerlink" href="#step-1-what-the-cluster-admin-does-first" title="Permanent link">&para;</a></h2>
 <p>The cluster admin does this once, logged in as a cluster admin.</p>
@@ -4316,15 +4317,15 @@ either mark one as the default:</p>
 <p>or give its name to the installer for <a href="#32-the-files-you-need-only-in-some-cases">Step 3.2</a>.</p>
 <h3 id="14-the-certificate">1.4 The certificate<a class="headerlink" href="#14-the-certificate" title="Permanent link">&para;</a></h3>
 <p><strong>For a test: skip this step.</strong></p>
-<p>MEHO answers on HTTPS at <code>https://$HOST</code>, and HTTPS needs a certificate
+<p>MEHO answers on HTTPS at <code>https://$MEHO_HOST</code>, and HTTPS needs a certificate
 for that name. There are two ways to get one:</p>
 <ul>
 <li><strong>Self-signed (a test).</strong> You do nothing here. The install makes its
-  own certificate for <code>$HOST</code>, in the Secret <code>$REL-core-tls</code>. No laptop
+  own certificate for <code>$MEHO_HOST</code>, in the Secret <code>$REL-core-tls</code>. No laptop
   trusts it by itself, so <a href="#52-trust-the-certificate">Step 5.2</a> saves it
   to a file and makes <code>curl</code> and your laptop trust it.</li>
 <li><strong>Your company's certificate (a real install).</strong> Your security or PKI
-  team gives you a certificate for <code>$HOST</code> as two files: <code>tls.crt</code>
+  team gives you a certificate for <code>$MEHO_HOST</code> as two files: <code>tls.crt</code>
   (the certificate) and <code>tls.key</code> (its private key). Browsers that
   trust your company's authority then trust MEHO with no extra step.</li>
 </ul>
@@ -4363,14 +4364,15 @@ one too.</p>
 <h3 id="22-check-what-your-registry-already-has">2.2 Check what your registry already has<a class="headerlink" href="#22-check-what-your-registry-already-has" title="Permanent link">&para;</a></h3>
 <p>Log in with any login that may pull, then check every image:</p>
 <div class="highlight"><pre><span></span><code>skopeo<span class="w"> </span>login<span class="w"> </span><span class="nv">$REG_HOST</span>
-<span class="k">while</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span><span class="nb">source</span><span class="w"> </span>path<span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<span class="w">  </span>skopeo<span class="w"> </span>inspect<span class="w"> </span>--raw<span class="w"> </span><span class="s2">"docker://</span><span class="nv">$REG</span><span class="s2">/</span><span class="si">${</span><span class="nv">path</span><span class="p">%%:*</span><span class="si">}</span><span class="s2">@</span><span class="si">${</span><span class="nv">source</span><span class="p">##*@</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>&gt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
-<span class="w">    </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"OK      </span><span class="nv">$path</span><span class="s2">"</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"MISSING </span><span class="nv">$path</span><span class="s2">"</span>
+<span class="k">while</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span>src<span class="w"> </span>dst<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>skopeo<span class="w"> </span>inspect<span class="w"> </span>--raw<span class="w"> </span><span class="s2">"docker://</span><span class="nv">$REG</span><span class="s2">/</span><span class="si">${</span><span class="nv">dst</span><span class="p">%%:*</span><span class="si">}</span><span class="s2">@</span><span class="si">${</span><span class="nv">src</span><span class="p">##*@</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>&gt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
+<span class="w">    </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"OK      </span><span class="nv">$dst</span><span class="s2">"</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"MISSING </span><span class="nv">$dst</span><span class="s2">"</span>
 <span class="k">done</span><span class="w"> </span>&lt;<span class="w"> </span><span class="nv">$W</span>/meho-chart/images.txt
 skopeo<span class="w"> </span>inspect<span class="w"> </span>--raw<span class="w"> </span>docker://<span class="nv">$REG</span>/evoila/meho:v<span class="nv">$VER</span><span class="w"> </span>&gt;/dev/null<span class="w"> </span><span class="m">2</span>&gt;<span class="p">&amp;</span><span class="m">1</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"OK      evoila/meho:v</span><span class="nv">$VER</span><span class="s2">"</span><span class="w"> </span><span class="o">||</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"MISSING evoila/meho:v</span><span class="nv">$VER</span><span class="s2">"</span>
 </code></pre></div>
-<p>Every line should say <code>OK</code>. If all say <code>MISSING</code>, check the login first:
+<p>Every line should say <code>OK</code>. If all say <code>MISSING</code>, check that <code>skopeo</code>
+runs (<code>command -v skopeo</code>) and check the login first:
 run one <code>skopeo inspect</code> without <code>&gt;/dev/null 2&gt;&amp;1</code>. <code>unauthorized</code>
 means the login is wrong.</p>
 <h3 id="23-copy-the-missing-images">2.3 Copy the missing images<a class="headerlink" href="#23-copy-the-missing-images" title="Permanent link">&para;</a></h3>
@@ -4380,8 +4382,8 @@ MEHO image has one layer of about 240 MB, and a slow or cut connection
 stops the upload. <code>--all</code> and <code>--preserve-digests</code> keep each image's
 digest, which the chart pins.</p>
 <div class="highlight"><pre><span></span><code>skopeo<span class="w"> </span>login<span class="w"> </span><span class="nv">$REG_HOST</span>
-<span class="k">while</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span><span class="nb">source</span><span class="w"> </span>path<span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<span class="w">  </span>skopeo<span class="w"> </span>copy<span class="w"> </span>--all<span class="w"> </span>--preserve-digests<span class="w"> </span>--retry-times<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="s2">"docker://</span><span class="nv">$source</span><span class="s2">"</span><span class="w"> </span><span class="s2">"docker://</span><span class="nv">$REG</span><span class="s2">/</span><span class="nv">$path</span><span class="s2">"</span>
+<span class="k">while</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span>src<span class="w"> </span>dst<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>skopeo<span class="w"> </span>copy<span class="w"> </span>--all<span class="w"> </span>--preserve-digests<span class="w"> </span>--retry-times<span class="w"> </span><span class="m">5</span><span class="w"> </span><span class="s2">"docker://</span><span class="nv">$src</span><span class="s2">"</span><span class="w"> </span><span class="s2">"docker://</span><span class="nv">$REG</span><span class="s2">/</span><span class="nv">$dst</span><span class="s2">"</span>
 <span class="k">done</span><span class="w"> </span>&lt;<span class="w"> </span><span class="nv">$W</span>/meho-chart/images.txt
 skopeo<span class="w"> </span>copy<span class="w"> </span>--all<span class="w"> </span>--preserve-digests<span class="w"> </span>--retry-times<span class="w"> </span><span class="m">5</span><span class="w"> </span>docker://ghcr.io/evoila/meho:v<span class="nv">$VER</span><span class="w"> </span>docker://<span class="nv">$REG</span>/evoila/meho:v<span class="nv">$VER</span>
 </code></pre></div>
@@ -4430,7 +4432,7 @@ shell history.</p>
 <h2 id="step-3-the-values-files">Step 3: The values files<a class="headerlink" href="#step-3-the-values-files" title="Permanent link">&para;</a></h2>
 <p>From here on, use the installer's login. Check it, and that the
 variables of Step 0 are set:</p>
-<div class="highlight"><pre><span></span><code>oc<span class="w"> </span>whoami<span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$NS</span><span class="s2"> </span><span class="nv">$HOST</span><span class="s2"> </span><span class="nv">$VER</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span><span class="s2">"</span><span class="nv">$W</span><span class="s2">"</span>
+<div class="highlight"><pre><span></span><code>oc<span class="w"> </span>whoami<span class="p">;</span><span class="w"> </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="nv">$NS</span><span class="s2"> </span><span class="nv">$MEHO_HOST</span><span class="s2"> </span><span class="nv">$VER</span><span class="s2">"</span><span class="p">;</span><span class="w"> </span><span class="nb">cd</span><span class="w"> </span><span class="s2">"</span><span class="nv">$W</span><span class="s2">"</span>
 </code></pre></div>
 <p>Every values file in this step goes into <code>$W</code>.</p>
 <h3 id="31-the-two-files-everyone-needs">3.1 The two files everyone needs<a class="headerlink" href="#31-the-two-files-everyone-needs" title="Permanent link">&para;</a></h3>
@@ -4461,11 +4463,11 @@ install:</p>
 <span class="s">image:</span>
 <span class="s">  tag: v$VER</span>
 <span class="s">ingress:</span>
-<span class="s">  host: $HOST</span>
+<span class="s">  host: $MEHO_HOST</span>
 <span class="s">  tls:</span>
 <span class="s">    secretName: $REL-core-tls</span>
 <span class="s">coreKeycloak:</span>
-<span class="s">  hostname: $HOST</span>
+<span class="s">  hostname: $MEHO_HOST</span>
 <span class="s">  firstTenantId: "$(uuidgen | tr A-Z a-z)"</span>
 <span class="s">uiConsole:</span>
 <span class="s">  enabled: true</span>
@@ -4568,10 +4570,13 @@ helm<span class="w"> </span>template<span class="w"> </span><span class="nv">$RE
 </code></pre></div>
 <p>You should see the files you made after <code>extra files:</code> (or nothing),
 then the image list of the install, and no error. With your own
-registry, every image starts with <code>$REG</code>. Run Step 4 in this same
-terminal: it uses <code>EXTRA</code>.</p>
+registry, every image starts with <code>$REG</code>.</p>
 <h2 id="step-4-install">Step 4: Install<a class="headerlink" href="#step-4-install" title="Permanent link">&para;</a></h2>
-<div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">INSTALL_START_TS</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>-u<span class="w"> </span>+%s<span class="k">)</span>
+<div class="highlight"><pre><span></span><code><span class="nv">EXTRA</span><span class="o">=()</span>
+<span class="k">for</span><span class="w"> </span>f<span class="w"> </span><span class="k">in</span><span class="w"> </span>values-tls.yaml<span class="w"> </span>values-registry.yaml<span class="w"> </span>values-storage.yaml<span class="w"> </span>values-targets.yaml<span class="w"> </span>values-ci.yaml<span class="w"> </span>values-openbao-ubi.yaml<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span><span class="o">[</span><span class="w"> </span>-f<span class="w"> </span><span class="s2">"</span><span class="nv">$f</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nv">EXTRA</span><span class="o">+=(</span>-f<span class="w"> </span><span class="s2">"</span><span class="nv">$f</span><span class="s2">"</span><span class="o">)</span>
+<span class="k">done</span>
+<span class="nb">export</span><span class="w"> </span><span class="nv">INSTALL_START_TS</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>-u<span class="w"> </span>+%s<span class="k">)</span>
 helm<span class="w"> </span>install<span class="w"> </span><span class="nv">$REL</span><span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span>--version<span class="w"> </span><span class="nv">$VER</span><span class="w"> </span>-n<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>-f<span class="w"> </span>values-openshift.yaml<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">EXTRA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--wait<span class="w"> </span>--wait-for-jobs<span class="w"> </span>--timeout<span class="w"> </span>20m
@@ -4656,8 +4661,8 @@ secret.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">CA</span><span class="o">=()</span>
 </code></pre></div>
 <h3 id="53-health-through-the-router">5.3 Health, through the router<a class="headerlink" href="#53-health-through-the-router" title="Permanent link">&para;</a></h3>
-<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>https://<span class="nv">$HOST</span>/healthz<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
-curl<span class="w"> </span>-s<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>https://<span class="nv">$HOST</span>/ready<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-c<span class="w"> </span><span class="s1">'[.status, (.checks[] | "\(.name)=\(.ok)")]'</span>
+<div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-s<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>https://<span class="nv">$MEHO_HOST</span>/healthz<span class="p">;</span><span class="w"> </span><span class="nb">echo</span>
+curl<span class="w"> </span>-s<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>https://<span class="nv">$MEHO_HOST</span>/ready<span class="w"> </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-c<span class="w"> </span><span class="s1">'[.status, (.checks[] | "\(.name)=\(.ok)")]'</span>
 </code></pre></div>
 <p>You should see:</p>
 <div class="highlight"><pre><span></span><code>{"status":"ok"}
@@ -4670,7 +4675,7 @@ check Step 5.2.</p>
 install. Take the script of your version:</p>
 <div class="highlight"><pre><span></span><code>curl<span class="w"> </span>-fsSLO<span class="w"> </span>https://raw.githubusercontent.com/evoila/meho/v<span class="nv">$VER</span>/scripts/acceptance/install-verify.sh
 <span class="nv">COMMIT</span><span class="o">=</span><span class="k">$(</span>helm<span class="w"> </span>show<span class="w"> </span>chart<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span>--version<span class="w"> </span><span class="nv">$VER</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>sed<span class="w"> </span>-n<span class="w"> </span><span class="s1">'s/^appVersion: //p'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>tr<span class="w"> </span>-d<span class="w"> </span><span class="s1">'"'</span><span class="k">)</span>
-bash<span class="w"> </span>install-verify.sh<span class="w"> </span>--host<span class="w"> </span><span class="nv">$HOST</span><span class="w"> </span>--namespace<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>--release<span class="w"> </span><span class="nv">$REL</span><span class="w"> </span>--expected-git-sha<span class="w"> </span><span class="s2">"</span><span class="nv">$COMMIT</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span>
+bash<span class="w"> </span>install-verify.sh<span class="w"> </span>--host<span class="w"> </span><span class="nv">$MEHO_HOST</span><span class="w"> </span>--namespace<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>--release<span class="w"> </span><span class="nv">$REL</span><span class="w"> </span>--expected-git-sha<span class="w"> </span><span class="s2">"</span><span class="nv">$COMMIT</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span>
 </code></pre></div>
 <p>You should see six lines that start with <code>[ok]</code>, and at the end:</p>
 <div class="highlight"><pre><span></span><code>install-verify.sh: 6 passed, 0 failed, 1 warned
@@ -4685,10 +4690,10 @@ the login <code>meho-ci</code> and runs the check again. The token lasts 5
 minutes, so run the block in one go.</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">MEHO_ACCESS_TOKEN</span><span class="o">=</span><span class="k">$(</span><span class="nb">printf</span><span class="w"> </span><span class="s1">'grant_type=client_credentials&amp;client_id=meho-ci&amp;client_secret=%s'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="s2">"</span><span class="k">$(</span>kubectl<span class="w"> </span>-n<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>get<span class="w"> </span>secret<span class="w"> </span><span class="nv">$REL</span>-core-ci-login<span class="w"> </span>-o<span class="w"> </span><span class="nv">jsonpath</span><span class="o">=</span><span class="s1">'{.data.client_secret}'</span><span class="w"> </span><span class="p">|</span><span class="w"> </span>base64<span class="w"> </span>-d<span class="k">)</span><span class="s2">"</span><span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="p">|</span><span class="w"> </span>curl<span class="w"> </span>-sS<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>-d<span class="w"> </span>@-<span class="w"> </span>https://<span class="nv">$HOST</span>/auth/realms/meho/protocol/openid-connect/token<span class="w"> </span><span class="se">\</span>
+<span class="w">  </span><span class="p">|</span><span class="w"> </span>curl<span class="w"> </span>-sS<span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>-d<span class="w"> </span>@-<span class="w"> </span>https://<span class="nv">$MEHO_HOST</span>/auth/realms/meho/protocol/openid-connect/token<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span><span class="p">|</span><span class="w"> </span>jq<span class="w"> </span>-r<span class="w"> </span>.access_token<span class="k">)</span>
 <span class="nb">echo</span><span class="w"> </span><span class="si">${#</span><span class="nv">MEHO_ACCESS_TOKEN</span><span class="si">}</span>
-bash<span class="w"> </span>install-verify.sh<span class="w"> </span>--host<span class="w"> </span><span class="nv">$HOST</span><span class="w"> </span>--namespace<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>--release<span class="w"> </span><span class="nv">$REL</span><span class="w"> </span>--expected-git-sha<span class="w"> </span><span class="s2">"</span><span class="nv">$COMMIT</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span>
+bash<span class="w"> </span>install-verify.sh<span class="w"> </span>--host<span class="w"> </span><span class="nv">$MEHO_HOST</span><span class="w"> </span>--namespace<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>--release<span class="w"> </span><span class="nv">$REL</span><span class="w"> </span>--expected-git-sha<span class="w"> </span><span class="s2">"</span><span class="nv">$COMMIT</span><span class="s2">"</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span>
 <span class="nb">unset</span><span class="w"> </span>MEHO_ACCESS_TOKEN
 </code></pre></div>
 <p>The <code>echo</code> prints a number well over 500. If it prints <code>4</code>, the token is
@@ -4709,7 +4714,7 @@ cat<span class="w"> </span><span class="nv">$W</span>/first-login.txt
 <p>Keep this login apart from any other MEHO you use. The command line
 then keeps it in its own folder:</p>
 <div class="highlight"><pre><span></span><code><span class="nb">export</span><span class="w"> </span><span class="nv">XDG_CONFIG_HOME</span><span class="o">=</span><span class="nv">$W</span>/cli<span class="w"> </span><span class="nv">MEHO_KEYRING_DISABLE</span><span class="o">=</span><span class="m">1</span>
-meho<span class="w"> </span>login<span class="w"> </span>https://<span class="nv">$HOST</span>
+meho<span class="w"> </span>login<span class="w"> </span>https://<span class="nv">$MEHO_HOST</span>
 </code></pre></div>
 <p>The command prints an address and a short code. Open the address in a
 <strong>normal</strong> browser window on any device, enter the code and sign in as
@@ -4731,7 +4736,7 @@ a secret. A warning that the command line is newer or older than the
 install is harmless, but keep both at the same version when you can.</p>
 <h3 id="62-log-in-as-admin-in-the-web-console">6.2 Log in as <code>admin</code> in the web console<a class="headerlink" href="#62-log-in-as-admin-in-the-web-console" title="Permanent link">&para;</a></h3>
 <p>Go to this address and sign in as <code>admin</code> with the password you set in 6.1:</p>
-<div class="highlight"><pre><span></span><code><span class="nb">echo</span><span class="w"> </span>https://<span class="nv">$HOST</span>/ui/
+<div class="highlight"><pre><span></span><code><span class="nb">echo</span><span class="w"> </span>https://<span class="nv">$MEHO_HOST</span>/ui/
 </code></pre></div>
 <p>The install notes also name a second login, the <strong>console admin</strong>: a
 user of Keycloak's own realm <code>master</code>, for Keycloak's admin page (for
@@ -4760,7 +4765,7 @@ OpenBao, see <a href="../openbao-unseal-key/#save-the-key-now">OpenBao unseal ke
 until it is green again. It stops after 3 minutes at the latest.</p>
 <div class="highlight"><pre><span></span><code><span class="nv">T0</span><span class="o">=</span><span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span><span class="p">;</span><span class="w"> </span>kubectl<span class="w"> </span>-n<span class="w"> </span><span class="nv">$NS</span><span class="w"> </span>delete<span class="w"> </span>pod<span class="w"> </span><span class="nv">$REL</span>-vault-0<span class="w"> </span>--wait<span class="o">=</span>false<span class="p">;</span><span class="w"> </span><span class="nv">red</span><span class="o">=</span>
 <span class="k">while</span><span class="w"> </span>:<span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<span class="w">  </span><span class="nv">code</span><span class="o">=</span><span class="k">$(</span>curl<span class="w"> </span>-s<span class="w"> </span>-o<span class="w"> </span>/dev/null<span class="w"> </span>-w<span class="w"> </span><span class="s1">'%{http_code}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>https://<span class="nv">$HOST</span>/ready<span class="k">)</span>
+<span class="w">  </span><span class="nv">code</span><span class="o">=</span><span class="k">$(</span>curl<span class="w"> </span>-s<span class="w"> </span>-o<span class="w"> </span>/dev/null<span class="w"> </span>-w<span class="w"> </span><span class="s1">'%{http_code}'</span><span class="w"> </span><span class="s2">"</span><span class="si">${</span><span class="nv">CA</span><span class="p">[@]</span><span class="si">}</span><span class="s2">"</span><span class="w"> </span>https://<span class="nv">$MEHO_HOST</span>/ready<span class="k">)</span>
 <span class="w">  </span><span class="nb">echo</span><span class="w"> </span><span class="s2">"</span><span class="k">$((</span><span class="w"> </span><span class="k">$(</span>date<span class="w"> </span>+%s<span class="k">)</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="nv">T0</span><span class="w"> </span><span class="k">))</span><span class="s2">s  /ready=</span><span class="nv">$code</span><span class="s2">"</span>
 <span class="w">  </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="nv">$code</span><span class="s2">"</span><span class="w"> </span>!<span class="o">=</span><span class="w"> </span><span class="m">200</span><span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="nv">red</span><span class="o">=</span><span class="m">1</span>
 <span class="w">  </span><span class="o">[</span><span class="w"> </span>-n<span class="w"> </span><span class="s2">"</span><span class="nv">$red</span><span class="s2">"</span><span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="o">[</span><span class="w"> </span><span class="s2">"</span><span class="nv">$code</span><span class="s2">"</span><span class="w"> </span><span class="o">=</span><span class="w"> </span><span class="m">200</span><span class="w"> </span><span class="o">]</span><span class="w"> </span><span class="o">&amp;&amp;</span><span class="w"> </span><span class="k">break</span>
@@ -4862,10 +4867,10 @@ kubectl<span class="w"> </span>get<span class="w"> </span>pv<span class="w"> </s
 </tr>
 <tr>
 <td>An OpenShift page "Application is not available"</td>
-<td>The router has no Route for the name. Check <code>kubectl -n $NS get ingress,route</code>: the host must equal <code>$HOST</code>, and the class must be <code>openshift-default</code>.</td>
+<td>The router has no Route for the name. Check <code>kubectl -n $NS get ingress,route</code>: the host must equal <code>$MEHO_HOST</code>, and the class must be <code>openshift-default</code>.</td>
 </tr>
 <tr>
-<td><code>https://$HOST/ui/</code> shows an error 503</td>
+<td><code>https://$MEHO_HOST/ui/</code> shows an error 503</td>
 <td>The web console is off. Check the <code>uiConsole</code> lines of <code>values.yaml</code> (Step 3.1), then run <code>helm upgrade</code> with the same files as Step 4.</td>
 </tr>
 <tr>

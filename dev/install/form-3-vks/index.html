@@ -3937,7 +3937,8 @@
 <p>This page takes you from an empty namespace on a VKS cluster to a
 working <code>meho login</code>, one command at a time. VKS is vSphere Kubernetes
 Service, the Kubernetes that VMware Cloud Foundation (VCF) runs. Each
-step says what you should see when it worked.</p>
+step says what you should see when it worked. Every block works in zsh
+and in bash.</p>
 <ul>
 <li><strong>Tested with:</strong> MEHO v0.45.0 (chart 0.45.0), Kubernetes v1.35.5 on
   VCF 9.1, on 10 November 2026. The install itself took 2 minutes and
@@ -4186,10 +4187,11 @@ the events:</p>
 <p><code>VirtualMachineService IP not found</code> means the Supervisor cannot give
 the address. Most often, <code>loadBalancerIP</code> is not in the Supervisor's
 range, or another service already uses it. Fix the address in
-<code>traefik-values.yaml</code>, then delete the Service and install it again, so
-that the Supervisor gets a new request:</p>
+<code>traefik-values.yaml</code>, then delete the Service, wait 60 seconds so the
+load balancer frees the old address, and install it again so that the
+Supervisor gets a new request:</p>
 <div class="highlight"><pre><span></span><code>kubectl<span class="w"> </span>-n<span class="w"> </span>traefik<span class="w"> </span>delete<span class="w"> </span>service<span class="w"> </span>traefik
-sleep<span class="w"> </span><span class="m">60</span><span class="w">   </span><span class="c1"># the load balancer can need up to 60 seconds to free the old address</span>
+sleep<span class="w"> </span><span class="m">60</span>
 helm<span class="w"> </span>upgrade<span class="w"> </span>traefik<span class="w"> </span>traefik/traefik<span class="w"> </span>--version<span class="w"> </span><span class="m">42</span>.3.1<span class="w"> </span>-n<span class="w"> </span>traefik<span class="w"> </span>-f<span class="w"> </span>traefik-values.yaml<span class="w"> </span>--wait
 </code></pre></div>
 <p>Note the address under <code>EXTERNAL-IP</code>. You need it in Step 1.6.</p>
@@ -4335,8 +4337,8 @@ the upload.</p>
 <span class="o">}</span>
 </code></pre></div>
 <p>Then copy the images:</p>
-<div class="highlight"><pre><span></span><code><span class="k">while</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span><span class="nb">source</span><span class="w"> </span>path<span class="p">;</span><span class="w"> </span><span class="k">do</span>
-<span class="w">  </span>crane<span class="w"> </span>copy<span class="w"> </span><span class="s2">"</span><span class="nv">$source</span><span class="s2">"</span><span class="w"> </span><span class="s2">"registry.example.com/meho/</span><span class="nv">$path</span><span class="s2">"</span>
+<div class="highlight"><pre><span></span><code><span class="k">while</span><span class="w"> </span><span class="nb">read</span><span class="w"> </span>-r<span class="w"> </span>src<span class="w"> </span>dst<span class="p">;</span><span class="w"> </span><span class="k">do</span>
+<span class="w">  </span>crane<span class="w"> </span>copy<span class="w"> </span><span class="s2">"</span><span class="nv">$src</span><span class="s2">"</span><span class="w"> </span><span class="s2">"registry.example.com/meho/</span><span class="nv">$dst</span><span class="s2">"</span>
 <span class="k">done</span><span class="w"> </span>&lt;<span class="w"> </span>meho-chart/images.txt
 crane<span class="w"> </span>copy<span class="w"> </span>ghcr.io/evoila/meho:v0.45.0<span class="w"> </span>registry.example.com/meho/evoila/meho:v0.45.0
 crane<span class="w"> </span>digest<span class="w"> </span>ghcr.io/evoila/meho:v0.45.0

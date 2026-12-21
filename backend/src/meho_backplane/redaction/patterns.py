@@ -230,7 +230,8 @@ _LINE_LABEL_SECRET: Final[str] = (
     + r"|olcRootPW::?[ \t]*"
     + _NOT_HIDDEN_YET
     + r"\S[^\r\n]*(?:\r?\n [^\r\n]*)*"
-    + r"|(?-i:(?:(?:machine|default|login|account)[ \t](?:[^\r\n]*?[ \t])?password[ \t]+|password[ \t]+(?![=:])))"
+    + r"|(?-i:(?:(?:machine|default|login|account)[ \t](?:[^\r\n]*?[ \t])?password[ \t]+"
+    + r"|password[ \t]+(?![=:])))"
     + _NOT_HIDDEN_YET
     + r"""(?:"[^"\r\n]*"?|[^\s"]\S*))"""
 )

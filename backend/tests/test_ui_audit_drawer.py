@@ -947,9 +947,9 @@ def test_drawer_shows_via_from_the_client_block() -> None:
     assert "data-via" not in older.text
 
 
-def test_drawer_shows_secret_read_as_with_the_switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With AUDIT_SECRET_READ_AS on, the drawer names the login the store accepted."""
-    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "true")
+def test_drawer_always_shows_secret_read_as(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The drawer always names the login the store accepted, even if old env var is false."""
+    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "false")
     get_settings.cache_clear()
     _seed_tenant(_TENANT_A, "tenant-a")
     with_read = _seed_audit_row(tenant_id=_TENANT_A, secret_read_as="approver-sub")
@@ -969,23 +969,6 @@ def test_drawer_shows_secret_read_as_with_the_switch_on(monkeypatch: pytest.Monk
     assert no_read.status_code == 200, no_read.text
     assert "Secret read as" not in no_read.text
     assert "data-secret-read-as" not in no_read.text
-
-
-def test_drawer_hides_secret_read_as_with_the_switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    """With AUDIT_SECRET_READ_AS off, the drawer of a row with a value shows nothing new."""
-    monkeypatch.setenv("AUDIT_SECRET_READ_AS", "false")
-    get_settings.cache_clear()
-    _seed_tenant(_TENANT_A, "tenant-a")
-    row_id = _seed_audit_row(tenant_id=_TENANT_A, secret_read_as="approver-sub")
-    session_id = _seed_session_sync(tenant_id=_TENANT_A)
-    with respx.mock(assert_all_called=False):
-        client = _authenticated_client(session_id)
-        shown = client.get(f"/ui/audit/show/{row_id}")
-
-    assert shown.status_code == 200, shown.text
-    assert "Secret read as" not in shown.text
-    assert "data-secret-read-as" not in shown.text
-    assert "approver-sub" not in shown.text
 
 
 # ===========================================================================

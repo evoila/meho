@@ -129,6 +129,7 @@ from meho_backplane.kb.schemas import (
     KbReservedMetadataError,
     validate_slug,
 )
+from meho_backplane.kb.secret_check import check_entry_for_secrets
 from meho_backplane.kb.shared import (
     check_may_share,
     refuse_shared_slug,
@@ -209,6 +210,7 @@ class KbService:
         tenant_id: uuid.UUID,
         *,
         dry_run: bool = False,
+        actor_sub: str | None = None,
     ) -> KbIngestionResult:
         """Ingest every ``.md`` file under *directory* (see :mod:`.directory_ingest`).
 
@@ -217,7 +219,7 @@ class KbService:
         the run continues. Raises :class:`KbIngestRootError` when
         *directory* resolves outside ``<KB_INGEST_ROOT>/<tenant_id>`` (#101).
         """
-        return await _ingest_directory(directory, tenant_id, dry_run=dry_run)
+        return await _ingest_directory(directory, tenant_id, dry_run=dry_run, actor_sub=actor_sub)
 
     async def list_entries(
         self,
@@ -421,6 +423,7 @@ class KbService:
             metadata,
             may_set_curation_keys=may_set_curation_keys,
         )
+        check_entry_for_secrets(slug=slug, body=body, metadata=metadata)
 
         doc, revision_id, created = await write_entry(
             tenant_id=tenant_id,

@@ -231,8 +231,7 @@ class UISessionContext:
     tenant_name: str | None = None
     tenant_chosen: bool = True
     can_switch_tenant: bool = False
-    #: The ``client`` block of the session's last token check
-    #: (AUDIT_CLIENT_IDENTITY), or ``None``.
+    #: The ``client`` block of the session's last token check, or ``None``.
     client: dict[str, Any] | None = None
     #: The person's name from the login token, or ``None`` when
     #: the token had none. Pages show it for the signed-in person in
@@ -777,7 +776,7 @@ async def require_ui_session(request: Request) -> UISessionContext:
             tenant_id=str(session_context.tenant_id),
         )
     # The audit middleware reset the ``client`` block after the session
-    # middleware's token check; bind it again (AUDIT_CLIENT_IDENTITY).
+    # middleware's token check; bind it again.
     bind_request_client_block(session_context.client)
     # The role note for every console request, also for a route that checks
     # no role. A route that checks the role checks the token again and binds

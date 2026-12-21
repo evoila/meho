@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/spf13/cobra"
+	"golang.org/x/oauth2"
 
 	"github.com/evoila/meho/cli/internal/api"
 )
@@ -366,5 +368,106 @@ func TestRunConfirmGroupOffersOnlyTheCopiesThe409Names(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// stubConfirmFreshSignIn stands in for the browser sign-in and counts its runs.
+func stubConfirmFreshSignIn(t *testing.T, token string, fail error) *int {
+	t.Helper()
+	calls := 0
+	old := startFreshSignIn
+	startFreshSignIn = func(context.Context, *api.AuthedClient) (oauth2.TokenSource, error) {
+		calls++
+		if fail != nil {
+			return nil, fail
+		}
+		return oauth2.StaticTokenSource(&oauth2.Token{AccessToken: token}), nil
+	}
+	t.Cleanup(func() { startFreshSignIn = old })
+	return &calls
+}
+
+// freshSignInBackplane asks for a fresh sign-in until the call carries
+// "Bearer fresh-token", then confirms. It keeps the bearer of each call.
+func freshSignInBackplane(t *testing.T, bearers *[]string) string {
+	t.Helper()
+	srv := mockBackplane(t, map[string]mockHandler{
+		confirmGroupPath: func(w http.ResponseWriter, r *http.Request) {
+			*bearers = append(*bearers, r.Header.Get("Authorization"))
+			if r.Header.Get("Authorization") != "Bearer fresh-token" {
+				w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_user_authentication", max_age=300`)
+				writeJSON(t, w, 401, map[string]string{"detail": "needs_fresh_sign_in: sign in again"})
+				return
+			}
+			writeJSON(t, w, 200, api.ConfirmGroupAttributesResponse{
+				ConnectorId: "vmware-rest-9.0", GroupKey: "vm", OperationsConfirmed: 1,
+				AttributesConfirmedBy: "person-1",
+				AttributesConfirmedAt: time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC),
+			})
+		},
+	})
+	t.Cleanup(srv.Close)
+	primeToken(t, srv.URL)
+	return srv.URL
+}
+
+// The backplane asks for a recent sign-in: the command opens the browser
+// sign-in once and sends the confirm again with its token.
+func TestRunConfirmGroupSignsInAgainWhenAsked(t *testing.T) {
+	var bearers []string
+	url := freshSignInBackplane(t, &bearers)
+	calls := stubConfirmFreshSignIn(t, "fresh-token", nil)
+	cmd, out, errBuf := newConfirmGroupTestCmd()
+
+	err := runConfirmGroup(cmd, confirmGroupOptions{
+		ConnectorID: "vmware-rest-9.0", GroupKey: "vm", AsSuggested: true, BackplaneOverride: url,
+	})
+	if err != nil {
+		t.Fatalf("runConfirmGroup: %v %s", err, errBuf.String())
+	}
+	if *calls != 1 {
+		t.Errorf("fresh sign-ins = %d, want 1", *calls)
+	}
+	if len(bearers) != 2 || bearers[0] != "Bearer test-bearer" || bearers[1] != "Bearer fresh-token" {
+		t.Errorf("bearers = %v", bearers)
+	}
+	if !strings.Contains(out.String(), "confirmed 1 operation(s)") {
+		t.Errorf("output: %q", out.String())
+	}
+}
+
+// A failed browser sign-in confirms nothing: the confirm is not sent again.
+func TestRunConfirmGroupStopsWhenTheSignInFails(t *testing.T) {
+	var bearers []string
+	url := freshSignInBackplane(t, &bearers)
+	stubConfirmFreshSignIn(t, "", errors.New("the browser sign-in was closed"))
+	cmd, _, _ := newConfirmGroupTestCmd()
+
+	err := runConfirmGroup(cmd, confirmGroupOptions{
+		ConnectorID: "vmware-rest-9.0", GroupKey: "vm", AsSuggested: true, BackplaneOverride: url,
+	})
+	if err == nil {
+		t.Fatal("expected an error when the sign-in fails")
+	}
+	if len(bearers) != 1 {
+		t.Errorf("confirm calls = %d, want 1", len(bearers))
+	}
+}
+
+// A sign-in that gives no token sends nothing more.
+func TestRunConfirmGroupRefusesAnEmptySignInToken(t *testing.T) {
+	var bearers []string
+	url := freshSignInBackplane(t, &bearers)
+	stubConfirmFreshSignIn(t, "", nil)
+	cmd, _, _ := newConfirmGroupTestCmd()
+
+	err := runConfirmGroup(cmd, confirmGroupOptions{
+		ConnectorID: "vmware-rest-9.0", GroupKey: "vm", AsSuggested: true, BackplaneOverride: url,
+	})
+	if err == nil {
+		t.Fatal("expected an error for an empty sign-in token")
+	}
+	if len(bearers) != 1 {
+		t.Errorf("confirm calls = %d, want 1", len(bearers))
 	}
 }

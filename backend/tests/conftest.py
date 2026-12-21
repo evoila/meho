@@ -1838,3 +1838,50 @@ def _target_view_of_listed_test_files(request: pytest.FixtureRequest) -> Iterato
         return
     with bound_target_view(WHOLE_TENANT):
         yield
+
+
+_DEFAULT_TEST_WEB_CLIENT_BLOCK: Final[dict[str, Any]] = {
+    "azp": "meho-web",
+    "channel": "web",
+    "principal_kind": "user",
+    "sid_hash": None,
+}
+_CLIENT_BLOCK_REVALIDATION_TEST_FILES: Final[frozenset[str]] = frozenset(
+    {
+        "tests/test_audit_client_identity.py",
+        "tests/test_ui_read_revalidation_map.py",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _seed_test_session_client_block(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Provide a default web ``client_block`` for test sessions that bypass OAuth.
+
+    Production callers always pass ``client_block=build_client_block(operator)``
+    from the OAuth callback (``ui/auth/routes.py``). Unit tests that seed a
+    session directly with :func:`create_session` and a placeholder access token
+    rely on ``mark_session_validated`` avoiding an OIDC round-trip on the first
+    read, while tests specifically covering missing-``client_block`` revalidation
+    opt out via :data:`_CLIENT_BLOCK_REVALIDATION_TEST_FILES`.
+    """
+    test_file = Path(str(request.node.path)).resolve()
+    if (
+        test_file.is_relative_to(_BACKEND_DIR)
+        and test_file.relative_to(_BACKEND_DIR).as_posix() in _CLIENT_BLOCK_REVALIDATION_TEST_FILES
+    ):
+        return
+
+    from meho_backplane.ui.auth import revalidation
+
+    original = revalidation.mark_session_validated
+
+    def _wrapped(*args: Any, **kwargs: Any) -> None:
+        if kwargs.get("client_block") is None:
+            kwargs["client_block"] = dict(_DEFAULT_TEST_WEB_CLIENT_BLOCK)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(revalidation, "mark_session_validated", _wrapped)

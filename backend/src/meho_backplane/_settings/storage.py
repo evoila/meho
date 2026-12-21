@@ -198,25 +198,6 @@ class StorageSettings(BaseModel):
         When set, one event is written per request and a daily job deletes
         events older than this many days. Range ``[1, 3650]``. Env var
         ``REQUEST_USAGE_RETENTION_DAYS``; an empty value counts as unset.
-    audit_secret_read_as:
-        Show the field ``secret_read_as`` in every audit read (REST, CLI, MCP
-        and the web console): the login under which the secret the call used
-        was read from the store, in this call or in an earlier call of the
-        same caller (a login MEHO kept in memory names who read it, or
-        ``kept-login:reader-unknown``); empty when the call used no secret.
-        MEHO writes the column on every install. Default
-        ``True``. When off, no audit read shows the field. Env var
-        ``AUDIT_SECRET_READ_AS``.
-    audit_client_identity:
-        Write a ``client`` block into every audit row: the login client
-        (``azp``), the channel (``web`` or ``token``), the principal kind
-        and a short hash of the sign-in session. An approval request and an
-        approval decision also name the client of the person, and a new
-        MCP session writes one ``mcp.session_open`` row with the client
-        name and version the tool sent about itself. Default
-        ``False``: the rows stay as before. See
-        :mod:`meho_backplane.auth.client_identity`. Env var
-        ``AUDIT_CLIENT_IDENTITY``.
     result_cache_redis_url:
         Connection URL for the dedicated result-cache Valkey that holds
         result-handle rows, apart from the broadcast store. Env
@@ -487,10 +468,6 @@ class StorageSettings(BaseModel):
     # Request usage events (#3734). ``None`` = collection off. There is no
     # default window on purpose: the operator chooses how long to keep them.
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
-    # Off by default; with it off the audit rows stay as before.
-    audit_client_identity: bool = False
-    # On by default; with it off no audit read shows ``secret_read_as``.
-    audit_secret_read_as: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: str | None = Field(default=None, repr=False)
     result_cache_writer_enabled: bool = Field(default=False)
@@ -650,12 +627,6 @@ def storage_env() -> dict[str, Any]:
         ),
         feed_stream_max_seconds=int(os.environ.get("FEED_STREAM_MAX_SECONDS", "3600")),
         request_usage_retention_days=request_usage_retention_days,
-        audit_client_identity=parse_bool_env(
-            os.environ.get("AUDIT_CLIENT_IDENTITY", "false"),
-        ),
-        audit_secret_read_as=parse_bool_env(
-            os.environ.get("AUDIT_SECRET_READ_AS", "true"),
-        ),
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,
         result_cache_writer_enabled=parse_bool_env(

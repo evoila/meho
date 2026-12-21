@@ -532,8 +532,8 @@ async def _write_audit_row(
     ``legacy_request`` before the cutover (#3733), a decision or execution
     class after it (#3757).
 
-    With ``AUDIT_CLIENT_IDENTITY`` on, the ``client`` block the login check
-    bound for this request (:mod:`meho_backplane.auth.client_identity`) is
+    The ``client`` block the login check bound for this request
+    (:mod:`meho_backplane.auth.client_identity`) is added to the payload.
     added to *payload*. A request without a checked login has none.
     """
     row = _build_audit_row(
@@ -1057,7 +1057,7 @@ class AuditMiddleware:
         """Audit one HTTP request: bind the work-ref, run the inner app, write the row."""
         start = time.monotonic()
         # The ``client`` block of an earlier request on this task must not
-        # reach this request's row (AUDIT_CLIENT_IDENTITY).
+        # reach this request's row.
         reset_request_client()
         # Nor the login of an earlier request (the kind of caller).
         reset_request_caller()

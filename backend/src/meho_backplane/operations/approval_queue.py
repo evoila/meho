@@ -110,7 +110,6 @@ from meho_backplane.auth.client_identity import (
     build_client_block,
     channel_of,
     clean_client_text,
-    client_identity_enabled,
 )
 from meho_backplane.auth.current_tenant import tenant_role_source_payload
 from meho_backplane.auth.delegation import resolve_actor_sub
@@ -1627,8 +1626,7 @@ async def _write_audit_row(
     if operator.bound_kind is not None:
         payload["bound_kind"] = operator.bound_kind.value
     # The login client of the person who acted on this row (the requester on
-    # a "request" row, the reviewer on a "decision" row), when
-    # AUDIT_CLIENT_IDENTITY is on.
+    # a "request" row, the reviewer on a "decision" row).
     apply_client_block(payload, operator)
     # The login client and tool of a personal agent who acted. An approval
     # row is never the row of an audit query, also when it is about one.
@@ -1758,8 +1756,8 @@ class ResumeRequester(NamedTuple):
     #: The requester's ``principal_kind`` (#3885). ``None`` on a row parked
     #: before migration 0149.
     kind: str | None = None
-    #: The requester's ``client`` block from the stored effect
-    #: (AUDIT_CLIENT_IDENTITY). ``None`` when the request has none.
+    #: The requester's ``client`` block from the stored effect, or ``None``
+    #: when an older request has none.
     client: dict[str, Any] | None = None
     #: MEHO's own record of who asked (:func:`requester_of`), so a re-park
     #: keeps it (#6314). ``None`` when the card has none.
@@ -2041,14 +2039,13 @@ async def create_pending_request(
             proposed_effect["op_class"] = op_class
         if target_id is not None:
             proposed_effect["target_id"] = str(target_id)
-    # The requester's login client and channel (AUDIT_CLIENT_IDENTITY), so
-    # every approval surface can say through which tool the change was asked
-    # for. A re-park on behalf of an earlier requester keeps that requester's
-    # block: *operator* is then the reviewer, not the requester.
-    if client_identity_enabled():
-        client = build_client_block(operator) if requester is None else requester.client
-        if client is not None:
-            proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
+    # The requester's login client and channel, so every approval surface
+    # can say through which tool the change was asked for. A re-park on
+    # behalf of an earlier requester keeps that requester's block: *operator*
+    # is then the reviewer, not the requester.
+    client = build_client_block(operator) if requester is None else requester.client
+    if client is not None:
+        proposed_effect = {**proposed_effect, CLIENT_PAYLOAD_KEY: client}
     proposed_effect = _with_caller_kind(proposed_effect, operator, requester)
     proposed_effect = _with_requester_record(proposed_effect, operator, requester)
     # The steps of the card that may ask for their own approval; no note on a
@@ -2453,16 +2450,14 @@ _USER_AGENT_MAX_LENGTH: Final[int] = 256
 
 
 def _approver_client_fields(operator: Operator, user_agent: str | None) -> dict[str, Any]:
-    """Name the approver's login client on the decision row (AUDIT_CLIENT_IDENTITY).
+    """Name the approver's login client on the decision row.
 
     ``approver_azp`` and ``approver_channel`` come from the checked login.
     ``approver_user_agent`` is the ``User-Agent`` header of a REST approve,
     cleaned like every client text and cut to 256 characters. The tool sends
     it about itself and MEHO cannot check it, so it is marked
-    ``"self_declared": true``. Empty when the switch is off.
+    ``"self_declared": true``.
     """
-    if not client_identity_enabled():
-        return {}
     fields: dict[str, Any] = {
         "approver_azp": operator.azp,
         "approver_channel": channel_of(operator),
@@ -2556,9 +2551,9 @@ async def approve_request(
             web console. Recorded in the audit payload as
             ``approval_auth``. One sign-in approves any number of
             requests. Every production approve path passes it.
-        user_agent: The ``User-Agent`` header of a REST approve. With
-            ``AUDIT_CLIENT_IDENTITY`` on it is stored on the decision row,
-            marked as what the tool says about itself. ``None`` elsewhere.
+        user_agent: The ``User-Agent`` header of a REST approve. Stored on
+            the decision row, marked as what the tool says about itself.
+            ``None`` elsewhere.
 
     Returns:
         The updated, flushed :class:`ApprovalRequest`.
@@ -4177,6 +4172,41 @@ async def _refuse_resume(
     )
 
 
+#: Extras flag set on a stored refusal recorded before an approved run started.
+REFUSED_BEFORE_RUN_KEY: Final[str] = "refused_before_run"
+
+#: Error code of the params-unavailable refusal that stays re-runnable once params are supplied.
+RESUME_PARAMS_UNAVAILABLE_CODE: Final[str] = "approval_resume_params_unavailable"
+
+#: Pre-run refusal error codes that stay re-runnable once inputs or dependencies recover.
+RERUNNABLE_PRE_RUN_CODES: Final[frozenset[str]] = frozenset(
+    {
+        RESUME_PARAMS_UNAVAILABLE_CODE,
+        "principal_block_check_unavailable",
+    }
+)
+
+#: Final pre-run refusal error codes from rows persisted before REFUSED_BEFORE_RUN_KEY existed.
+LEGACY_FINAL_PRE_RUN_REFUSAL_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "release_changed_while_waiting",
+        "target_changed_since_approval",
+        "target_gone_since_approval",
+        "target_not_recorded",
+        "preview_changed_since_approval",
+        "object_changed_since_approval",
+        "principal_blocked",
+    }
+)
+
+#: Final pre-run refusal reason codes from legacy rows that stored ``error_code="denied"``.
+LEGACY_FINAL_PRE_RUN_REASON_CODES: Final[frozenset[str]] = frozenset(
+    {
+        "not_the_approved_call",
+    }
+)
+
+
 async def _record_refusal(
     operator: Operator,
     request: ApprovalRequest,
@@ -4187,6 +4217,10 @@ async def _record_refusal(
 ) -> OperationResult:
     """The steps of :func:`_refuse_resume` after its claim: input deleted, audit row, result."""
     error_code = str((refusal.extras or {}).get("error_code"))
+    if error_code not in RERUNNABLE_PRE_RUN_CODES:
+        refusal = refusal.model_copy(
+            update={"extras": {**(refusal.extras or {}), REFUSED_BEFORE_RUN_KEY: True}}
+        )
     await _discard_refused_handoff(request)
     errors: list[Exception] = []
     audit_id: uuid.UUID | None = None
@@ -4300,7 +4334,7 @@ async def refuse_resume_if_preview_changed(
             request.op_id,
             earlier_sent=earlier_step_sent(request),
         )
-        return await _store_preview_refusal(operator, request, refusal)
+        return await _store_preview_refusal(operator, request, refusal, final=False)
     if preview_changed:
         refusal = result_preview_changed_since_approval(
             request.op_id, approval_request_id=request.id
@@ -4322,13 +4356,24 @@ async def refuse_resume_if_preview_changed(
 
 
 async def _store_preview_refusal(
-    operator: Operator, request: ApprovalRequest, refusal: OperationResult
+    operator: Operator,
+    request: ApprovalRequest,
+    refusal: OperationResult,
+    *,
+    final: bool = True,
 ) -> OperationResult:
     """Store the refusal of :func:`refuse_resume_if_preview_changed` as the run result.
 
     A request whose card names the target the call changes first gets the
-    ``approval.resume`` audit row of the refusal.
+    ``approval.resume`` audit row of the refusal. Final pre-run refusals
+    (preview/object/grant/state changed) are marked with
+    :data:`REFUSED_BEFORE_RUN_KEY` so they cannot be re-run under the original
+    approval.
     """
+    if final:
+        refusal = refusal.model_copy(
+            update={"extras": {**(refusal.extras or {}), REFUSED_BEFORE_RUN_KEY: True}}
+        )
     if card_target_id(request.op_id, request.proposed_effect) is not None:
         # The card names the target the call changes: the refused run gets
         # an audit row, so the history of that target shows it.

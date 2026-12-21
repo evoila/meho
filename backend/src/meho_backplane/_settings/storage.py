@@ -431,11 +431,6 @@ class StorageSettings(BaseModel):
     #: that ``helm rollback`` serves again (#5024). NEVER set in production:
     #: the pod never starts.
     test_fail_start_after_registration: bool = False
-    # On by default. When on and the stored vectors come from another model
-    # than ``RETRIEVAL_EMBEDDING_MODEL``, the start adds the readiness check
-    # ``embedding_model`` (seen in ``/ready`` and ``meho_status``). The start
-    # warning is logged either way. Set via ``EMBEDDING_MODEL_HEALTH_CHECK``.
-    embedding_model_health_check: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     database_url: str = Field(min_length=1)
     database_pool_size: int = Field(default=10, gt=0)
     database_pool_timeout: float = Field(default=30.0, gt=0)
@@ -632,9 +627,6 @@ def storage_env() -> dict[str, Any]:
         ),
         test_fail_start_after_registration=parse_bool_env(
             os.environ.get("MEHO_TEST_FAIL_START_AFTER_REGISTRATION"),
-        ),
-        embedding_model_health_check=parse_bool_env(
-            os.environ.get("EMBEDDING_MODEL_HEALTH_CHECK", "true")
         ),
         database_url=os.environ["DATABASE_URL"],
         database_pool_size=int(os.environ.get("DATABASE_POOL_SIZE", "10")),

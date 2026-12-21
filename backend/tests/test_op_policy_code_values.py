@@ -47,7 +47,7 @@ from meho_backplane.operations.service_grants import (
     delete_grant_reason,
     descriptor_credential_reason,
 )
-from meho_backplane.operations.switch_params import FILE_REF_PARAMS_SWITCH, SWITCH_MARKER
+from meho_backplane.operations.switch_params import SWITCH_MARKER
 from meho_backplane.operations.typed_register import run_typed_op_registrars
 from meho_backplane.settings import get_settings
 
@@ -297,7 +297,16 @@ async def test_an_admin_raise_to_destructive_is_not_a_delete_sign() -> None:
 
 
 @pytest.mark.asyncio
-async def test_a_caller_address_that_a_switch_hides_still_counts() -> None:
+async def test_a_caller_address_that_a_switch_hides_still_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from meho_backplane.operations import switch_params, switch_registration
+
+    demo_switches = {**switch_params.KNOWN_SWITCHES, "demo_off_switch": "yolo_mode"}
+    monkeypatch.setattr(switch_params, "KNOWN_SWITCHES", demo_switches)
+    monkeypatch.setattr(switch_registration, "KNOWN_SWITCHES", demo_switches)
+    monkeypatch.setenv("YOLO_MODE", "false")
+    get_settings.cache_clear()
     op_id = "fixturepets.pet.fetch"
     schema = {
         "type": "object",
@@ -305,7 +314,7 @@ async def test_a_caller_address_that_a_switch_hides_still_counts() -> None:
             "source_url": {
                 "type": "string",
                 "x-meho-caller-address": True,
-                SWITCH_MARKER: FILE_REF_PARAMS_SWITCH,
+                SWITCH_MARKER: "demo_off_switch",
             }
         },
     }

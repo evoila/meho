@@ -704,13 +704,11 @@ async def _run_lifespan_startup() -> None:
     ensure_static_dist_dir()
     # Embedding model preload (G0.4-T2 #259); loud-but-non-fatal.
     await _preload_embedding_model()
-    # Warn when the stored vectors come from another model than the set one.
-    # The readiness check is added only then, and only with the switch
-    # EMBEDDING_MODEL_HEALTH_CHECK on (the default). With the same model, or
-    # with the switch off, the health answer (and so meho_status) has no
-    # such check.
+    # Warn when the stored vectors come from another model than the set one
+    # and register the advisory readiness check ``embedding_model``. With the
+    # same model, the health answer (and so meho_status) has no such check.
     model_differs = await check_embedding_model_at_start()
-    if model_differs and get_settings().embedding_model_health_check:
+    if model_differs:
         register_probe("embedding_model", embedding_model_probe)
     # #5030: an approval covers one exact release. End every waiting
     # approval made under another release before MEHO serves a request.

@@ -46,13 +46,9 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "audit_session_links",
         "checks_agent_events",
         "checks_failed_call_details",
-        "embedding_model_health_check",
         "group_listing_operations",
         "k8s_apply_one_approval_hint",
         "k8s_apply_preview_dry_run",
-        "k8s_node_list_resources",
-        "keycloak_answer_realm",
-        "file_ref_params",
         "kb_search_plain_sentences",
         "kb_search_word_hint",
         "kb_similar_check",
@@ -90,7 +86,6 @@ ON_BY_DEFAULT: frozenset[str] = frozenset(
     {
         "approval_retry_own_audit_row",
         "approval_same_call_reuse",
-        "embedding_model_health_check",
         "k8s_apply_one_approval_hint",
         "k8s_apply_preview_dry_run",
         "kb_search_plain_sentences",
@@ -409,7 +404,7 @@ def test_version_lists_each_switch_at_its_default(
 
 
 def test_on_by_default_names_are_known_settings() -> None:
-    assert len(ON_BY_DEFAULT) == 9
+    assert len(ON_BY_DEFAULT) == 8
     assert ON_BY_DEFAULT <= AGENT_FACING_SETTINGS
     assert not ON_BY_DEFAULT & INT_SETTINGS
 

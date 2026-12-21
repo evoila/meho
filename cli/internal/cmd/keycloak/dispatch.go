@@ -74,9 +74,8 @@ func fallbackResultRender(w io.Writer, r *CallResult) {
 	fmt.Fprintln(w, output.SafeLines(string(r.Result)))
 }
 
-// printManagedRealm prints the realm the call acted on, when the answer
-// names it (`managed_realm`). The server adds that field only while
-// KEYCLOAK_ANSWER_REALM is on; without it nothing is printed.
+// printManagedRealm prints the realm the call acted on when the answer
+// names it (`managed_realm`). Without it nothing is printed.
 func printManagedRealm(w io.Writer, r *CallResult) {
 	var envelope struct {
 		ManagedRealm any `json:"managed_realm"`

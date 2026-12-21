@@ -147,6 +147,7 @@ def _values_file(tmp_path: Path, values: dict[str, Any]) -> str:
 _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.approvalAllowSelfApproval": ("false", "approvalAllowSelfApproval"),
     "config.approvalSignInLevel": ("auto", "approvalSignInLevel"),
+    "config.fileRefParams": ("false", "fileRefParams"),
     "config.freshSignInMaxAgeSeconds": ("900", "freshSignInMaxAgeSeconds"),
     "config.policy.classification": ("false", "policy"),
     "config.policy.engineShadow": ("false", "policy"),
@@ -164,6 +165,7 @@ _REMOVED_VARIABLES = (
     "APPROVAL_ALLOW_SELF_APPROVAL",
     "APPROVAL_SIGN_IN_LEVEL",
     "CUSTOM_POLICY",
+    "FILE_REF_PARAMS",
     "FRESH_SIGN_IN_MAX_AGE_SECONDS",
     "MEHO_SANDBOX_DELETE_GRANTS_FROM_API",
     "MEHO_SANDBOX_MODE",

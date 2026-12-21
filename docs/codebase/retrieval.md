@@ -388,12 +388,10 @@ MEHO says nothing about it except the warning at start.
 2. At start MEHO compares the setting with the table `embedding_state`
    (one row: `model`, `dimension`, `updated_at`; migration `0182` writes the
    model the install runs at upgrade). On a difference it logs
-   `embedding_model_mismatch` with both names and still starts. Only when
-   the switch `EMBEDDING_MODEL_HEALTH_CHECK` is on (on by default) does it
-   also add the readiness check `embedding_model` with the same text. With
-   the switch off, or when the models match, there is no such check in the
-   health answer (and the `meho_status` tool).
-   `GET /version` lists the switch with the other agent switches.
+   `embedding_model_mismatch` with both names and still starts, and adds
+   the advisory readiness check `embedding_model` with the same text. When
+   the models match, there is no such check in the health answer (and the
+   `meho_status` tool).
 3. In the backplane container run
    `python -m meho_backplane.retrieval.reembed`. Options: `--dry-run`
    counts the rows and writes nothing; `--batch-size N` sets the batch
@@ -428,11 +426,9 @@ MEHO says nothing about it except the warning at start.
    1, run it again; the record stays on the old model until a run ends
    with every row done. MEHO checks the record only at start, so after a
    successful run the last line says "Restart MEHO to clear the start
-   warning." Restart MEHO to clear the warning (and, with the switch on,
-   the readiness check).
+   warning." Restart MEHO to clear the warning and the readiness check.
 
-Keep the switch `EMBEDDING_MODEL_HEALTH_CHECK` on (the default) when you
-change the model, and run the re-embed command.
+When you change the model, run the re-embed command and restart MEHO.
 
 The command runs only inside the backplane container, like the database
 migration. It has no REST route, no CLI verb and no MCP tool, so it writes

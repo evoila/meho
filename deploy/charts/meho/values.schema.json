@@ -548,11 +548,6 @@
           "enum": ["true", "false"],
           "description": "`search_knowledge` mixes wiki hits into the knowledge hits in turns. Rendered into `KB_WIKI_INTERLEAVE`. Default `\"true\"`; `\"false\"` turns it off. See `docs/codebase/kb.md`."
         },
-        "fileRefParams": {
-          "type": "string",
-          "enum": ["true", "false"],
-          "description": "Show the operation parameters that wait behind this switch, and accept them. Rendered into `FILE_REF_PARAMS`. Default `\"false\"`: off until model tests show it helps. See `docs/codebase/mcp.md`."
-        },
         "mcpShortToolTexts": {
           "type": "string",
           "enum": ["true", "false"],

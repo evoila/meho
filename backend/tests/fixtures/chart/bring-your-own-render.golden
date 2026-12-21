@@ -404,7 +404,6 @@ data:
   KB_SEARCH_WORD_HINT: "true"
   KB_WIKI_FILTERED_SEARCH: "true"
   KB_WIKI_INTERLEAVE: "true"
-  FILE_REF_PARAMS: "false"
   MCP_SHORT_TOOL_TEXTS: "false"
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"
@@ -1199,7 +1198,6 @@ data:
   KB_SEARCH_WORD_HINT: "true"
   KB_WIKI_FILTERED_SEARCH: "true"
   KB_WIKI_INTERLEAVE: "true"
-  FILE_REF_PARAMS: "false"
   MCP_SHORT_TOOL_TEXTS: "false"
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"

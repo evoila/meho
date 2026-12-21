@@ -5540,8 +5540,18 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Check events (<code>check.sensor.changed</code>, <code>check.dashboard.changed</code>, <code>check.sensor.parked</code>) can always start a scheduled agent trigger that an admin set up for them; <code>CHECKS_AGENT_EVENTS</code> is gone.</td>
+<td>Remove <code>CHECKS_AGENT_EVENTS</code> from <code>extraEnv</code> if you set it previously.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Credential-class operations (<code>credential_read</code>, <code>credential_mint</code>, <code>credential_write</code>, <code>credential_use</code>) without a dedicated preview builder can now mark specific non-secret scalar inputs with <code>x-meho-approval-detail: true</code> in <code>parameter_schema</code> so approval cards and agent previews show those allowlisted fields through MEHO's full redaction pipeline while keeping all unmarked inputs hidden. Marks on secret-named inputs, object containers, non-booleans, or positions outside <code>properties</code> are rejected at registration and fail closed at call time.</td>
 <td>No action needed. Unmarked credential-class operations keep their existing redacted behavior.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
+<td><code>ALEMBIC_CONFIG</code>, <code>MIGRATION_DB_WAIT_SECONDS</code>, <code>DATABASE_POOL_TIMEOUT</code> (chart key <code>config.databasePoolTimeout</code>), and <code>SCHEDULER_AGENT_SECRET_ENV_PATTERN</code> are now fixed at their defaults (shipped <code>alembic.ini</code>, 300 s, 30 s, and <code>MEHO_AGENT_SECRET_{tenant_id}_{client_id}</code>).</td>
+<td>Remove <code>config.databasePoolTimeout</code> from your Helm values file and remove those four variables from <code>extraEnv</code>.</td>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>

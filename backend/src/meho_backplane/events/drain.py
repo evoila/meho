@@ -108,7 +108,6 @@ from meho_backplane.db.advisory import advisory_lock
 from meho_backplane.db.engine import get_engine, get_sessionmaker
 from meho_backplane.db.models import EVENT_OUTBOX_NOTIFY_CHANNEL, EventOutbox
 from meho_backplane.metrics import note_loop_tick
-from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
     # Type-only: the concrete import (and the matcher import in

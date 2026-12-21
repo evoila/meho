@@ -52,10 +52,9 @@ Two properties make this safe to run in an untrusted segment:
   never self-authorizes: central mints the assignment, central holds the
   audit ledger, central runs the approval queue. A compromised satellite
   cannot run anything it was not sent, but it can skip its work or send
-  false results. With `RUNNER_CHECKS_ENABLED` off (the default), its
-  results are stored apart and do not change any check. With it on, a
-  result for a check bound to this runner sets the state of that check;
-  MEHO reads the check's rule itself, so the runner never sends a state.
+  false results. A result for a check bound to this runner sets the state of
+  that check; MEHO reads the check's rule itself, so the runner never sends a
+  state.
 
 Resilience is built in for the flaky-uplink reality of a remote segment:
 results that fail to post are written to an on-disk **spool** and
@@ -69,10 +68,9 @@ checks while the uplink is down.
 
 A check (a sensor) can run on a runner instead of in the central pod. Set
 `runner_name` when you create the sensor. The name must be a runner of the
-same tenant that is not revoked. This needs the switch
-`RUNNER_CHECKS_ENABLED`, which is off by default.
+same tenant that is not revoked.
 
-With the switch **on**:
+How checks bound to a runner behave:
 
 - The runner's list holds one item for each active sensor with its name.
   `check_ref` is the sensor id. The item carries the sensor's interval or
@@ -310,8 +308,7 @@ Do not confuse the satellite with the **in-process check runner** that
 evaluates [sensors](sensors-quickstart.md) inside the central pod.
 A sensor without a `runner_name` runs in the central pod, on targets
 central can reach directly. A sensor with a `runner_name` runs on that
-runner while `RUNNER_CHECKS_ENABLED` is on; with the switch off the central
-pod runs it too (the background-credential story is in
+runner (the background-credential story is in
 [Sensors and your credential backend](sensors-quickstart.md#sensors-and-your-credential-backend)).
 A check that runs at a site is a sensor with a `runner_name` (see
 [Checks that run at a site](#checks-that-run-at-a-site)). The list that a
@@ -327,7 +324,7 @@ tenant_admin writes for each runner (step 4 above) also still works.
 | The runner exits 1 with "must start with https://" | The address of central or of the login server is plain `http://`. | Use the `https://` address. |
 | The runner shows `unknown` on `/ui/runners` after the satellite stops | The dead-man sweep flipped its assignments stale because `last_seen_at` fell behind — working as designed, not a false green. | Bring the satellite back; restart it or check its outbound path to `MEHO_RUNNER_CENTRAL_URL`. |
 | A work item comes back `refused` | The satellite declined it — most often because the `safety_level` is not `safe`. | Only `safe` reads run on a satellite; run changes centrally through the approval path (see [Changes through a satellite](#changes-through-a-satellite-not-built-yet)). |
-| Results are stored after the uplink comes back | The uplink was down; results spooled to disk and re-posted when it recovered. With `RUNNER_CHECKS_ENABLED` on, results of a sensor with a `runner_name` count as check results. | Nothing — this is the spool working. If the spool fills (`SPOOL_MAX_FILES`), fix the uplink. |
+| Results are stored after the uplink comes back | The uplink was down; results spooled to disk and re-posted when it recovered. Results of a sensor with a `runner_name` count as check results. | Nothing — this is the spool working. If the spool fills (`SPOOL_MAX_FILES`), fix the uplink. |
 | `403` registering a runner principal | `meho runner-principal register` needs a person with **tenant_admin**; `revoke` needs **tenant_admin**. A service login or an agent login gets `403 human_principal_required` on register, and a runner login gets `403 runner_scope_violation`. | Register with your own sign-in as a person with tenant_admin; `show` / `list` are operator-level. |
 | The runner exits 1 with `runner_login_error` and "has mode", "Set its mode to 0600" | The group or other users have rights to the key file in `MEHO_RUNNER_KEY_DIR`. In a Kubernetes pod with `fsGroup`, Kubernetes can add group rights to the key file at each mount. | Run `chmod 600` on the file and start the runner again. In a pod, mount the key so that it keeps mode `0600`: set no `fsGroup` for that pod, or use a volume driver that does not change file rights. `fsGroupChangePolicy: OnRootMismatch` keeps the mode only when the top folder of the volume already has the `fsGroup` group and the rights Kubernetes expects; else Kubernetes changes the rights of every file in the volume. |
 

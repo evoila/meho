@@ -760,15 +760,9 @@ five-state rollup #2506 defines (`UNKNOWN → degraded`). #2501 landed the
 marker + audit trail only; the flip is observable on the
 `runner_assignments` row and in the `gateway.runner.stale` audit path.
 
-### Checks that run at a site (`RUNNER_CHECKS_ENABLED`)
+### Checks that run at a site
 
-Off by default. The switch changes the input of the MCP tool
-`meho_sensor_create`, so `GET /version` lists it under `agent_switches`.
-Off: `POST /api/v1/checks/results` only stores the rows, the
-runner's list holds only the hand-written items, a dead runner flips only
-`stale_at`, and `runner_name` is refused on a Sensor create.
-
-On, a Sensor with `runner_name = <runner>` is a check of that runner:
+A Sensor with `runner_name = <runner>` is a check of that runner:
 
 - **List.** `gateway/assignment_service.py::materialize_assignment` adds one
   work item for each active Sensor of the runner, after the hand-written
@@ -992,23 +986,21 @@ On, a Sensor with `runner_name = <runner>` is a check of that runner:
   transaction. When that save fails, MEHO keeps nothing of the notices and
   the post answers 503 with `detail.code` `set_aside_not_saved`; the results
   of the same post are stored before. The runner keeps its notices and sends
-  them again on the next tick. With
-  `RUNNER_CHECKS_ENABLED` on, the console page `/ui/runners` has a "Set
+  them again on the next tick. The console page `/ui/runners` has a "Set
   aside" column with both, and the list and get answers of
   `/api/v1/runner-principals` hold `set_aside_count` for every runner and
   `set_aside_last_at` only for a runner that has set a batch aside. A runner
   that has never set a batch aside has the count `0` and no time key; no
   answer holds the time as `null`. `meho runner-principal list` and `show`
   print both (`-` for a missing time), and their `--json` output holds the
-  same keys as the answer. With the switch off the page has no such column
-  and the answers and the CLI output have neither field.
+  same keys as the answer.
 - **Measure.** `runner_check_results_total{outcome}` with `counted`,
   `not_in_list`, `too_large`, `future_time`, `no_time`, `old`. A stored
   result is added after its transaction commits, so a result that rolls
   back and is sent again counts once.
-- **Clean-up.** While the switch is on, raw rows older than
-  `RUNNER_CHECK_RESULTS_RETENTION_DAYS` (7) are deleted by the evidence prune
-  tick (`checks/evidence_retention.py`). With the switch off it deletes none.
+- **Clean-up.** Raw rows older than `RUNNER_CHECK_RESULTS_RETENTION_DAYS`
+  (7) are deleted by the evidence prune
+  tick (`checks/evidence_retention.py`). With `0` days it deletes none.
 
 The hand-written list (`PUT /api/v1/checks/assignment/{runner}`) still works;
 the docs call it the old way.

@@ -3,10 +3,9 @@
 
 """Make a runner's results count like the results of a central check.
 
-With ``RUNNER_CHECKS_ENABLED`` on, a result that a runner posts for one of its
-own Sensors sets the state of that Sensor. The runner sends only the answer of
-its operation. MEHO reads the Sensor's rule on that answer, so a runner never
-chooses a state.
+A result that a runner posts for one of its own Sensors sets the state of
+that Sensor. The runner sends only the answer of its operation. MEHO reads
+the Sensor's rule on that answer, so a runner never chooses a state.
 
 Steps for one result batch (see :func:`screen_batch` and
 :func:`ingest_and_count`):

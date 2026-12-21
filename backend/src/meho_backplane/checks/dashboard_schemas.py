@@ -219,8 +219,7 @@ class DashboardMemberView(BaseModel):
     connector_id: str
     op_id: str
     #: The runner that runs this check at its site, or ``None`` for a check
-    #: that the central check loop runs (also every check while
-    #: ``RUNNER_CHECKS_ENABLED`` is off). Left out of the answer when ``None``.
+    #: that the central check loop runs. Left out of the answer when ``None``.
     runner_name: str | SkipJsonSchema[None] = Field(default=None, exclude_if=_is_none)
     #: The member's current derived state (paused -> ``skip``, stale ->
     #: ``unknown``, else the persisted ``last_state``).

@@ -44655,7 +44655,7 @@
           "duplicates"
         ],
         "title": "ResultIngestResponse",
-        "description": "``POST /checks/results`` response \u2014 idempotency accounting.\n\n``accepted`` counts rows newly persisted; ``duplicates`` counts rows\nwhose ``result_uid`` was already ingested for this runner (a re-posted\nspool batch). ``refused`` names the results MEHO refused and did not\nstore (with ``RUNNER_CHECKS_ENABLED`` on: a runner time later than\nMEHO's clock). It is left out of the answer when there is none.\n``accepted + duplicates + len(refused)`` equals the batch length."
+        "description": "``POST /checks/results`` response \u2014 idempotency accounting.\n\n``accepted`` counts rows newly persisted; ``duplicates`` counts rows\nwhose ``result_uid`` was already ingested for this runner (a re-posted\nspool batch). ``refused`` names the results MEHO refused and did not\nstore (for example, a runner time later than MEHO's clock). It is left out\nof the answer when there is none.\n``accepted + duplicates + len(refused)`` equals the batch length."
       },
       "ResultQueryBody": {
         "properties": {

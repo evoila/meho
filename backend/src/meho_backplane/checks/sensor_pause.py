@@ -25,7 +25,6 @@ from sqlalchemy import select
 from meho_backplane.checks.schemas import SensorRead
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Sensor, SensorStatus
-from meho_backplane.settings import get_settings
 
 __all__ = ["PAUSED_BY_OPERATOR", "SensorStatusResult", "set_sensor_status"]
 
@@ -85,7 +84,7 @@ async def set_sensor_status(
         result = SensorStatusResult(
             SensorRead.model_validate(row, from_attributes=True), before, after
         )
-    if status is SensorStatus.ACTIVE and has_runner and get_settings().runner_checks_enabled:
+    if status is SensorStatus.ACTIVE and has_runner:
         try:
             await _mark_if_runner_stale(tenant_id, sensor_id, now)
         except Exception:

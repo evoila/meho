@@ -185,6 +185,16 @@ unit and `firewall_state`. In order:
      `ENABLED="false"`. A missing file, or one without a `UMASK` line,
      stops the build, because `sa1` would then use 0022. A build VM
      without sysstat (no `/usr/lib/sysstat/sa1`) skips this.
+   - An update in place (`install.sh --os-packages`) ends with the fix of
+     CIS 6.1.4.1 (#8254): every file in `/var/log` goes to 0640 or less,
+     like the rule's own fix in the build. apt, RKE2 and the MEHO core run
+     again in the update and may write logs with 0644. The login records
+     (`wtmp`, `btmp`, `lastlog`) stay as they are, as in the rule. The
+     update names each file it changes (the first 50), and it stops with a
+     `[FAIL]` line when it cannot change one or when `/var/log` is a link
+     or no folder. `chmod` runs from each file's own folder
+     (`find -execdir`), so it never follows a link. A plain Linux server
+     (no `--os-packages`) keeps its log modes.
 5. **The firewall blocks by default.** The form-2 file has the chains
    `input`, `forward` and `output` with `policy accept`; `harden.sh` sets
    all three to `drop` (CIS 4.3.5 to 4.3.8; ADR 0009 decision 1). Each line

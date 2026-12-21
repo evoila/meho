@@ -496,25 +496,47 @@ upgrade_os_packages() {
 # install_os_packages <file>: only on the appliance (form-2 design, section
 # 7, step 3; form-1 design, section 7).
 install_os_packages() {
-    local log
     unpack_os_packages "$1"
     read_os_packages_index "$OS_PACKAGES_WORK"
     upgrade_os_packages "$OS_PACKAGES_WORK"
-    # CIS 6.1.4.1 wants files in /var/log at 0640 or less, but apt sets
-    # history.log and eipp.log.xz back to 0644, eipp.log.xz even on the dry
-    # run in upgrade_os_packages. The first start set them to 0640 once
-    # (at_most_0640 in firststart.sh), so the update does it again after the
-    # last apt run. Links stay as they are, so chmod never follows one.
-    for log in "${HOST_ROOT}"/var/log/apt/*; do
-        if [[ -f $log && ! -L $log ]]; then
-            chmod u-x,g-wx,o-rwx "$log"
-        fi
-    done
     remove_os_packages_work
     trap - EXIT
     if [[ -f ${HOST_ROOT}${REBOOT_REQUIRED_FILE} ]]; then
         note "the new OS packages need a restart of this machine. Restart it after the update; RKE2 and MEHO start again by themselves."
     fi
+}
+
+# logs_at_most_0640: only on the appliance. CIS 6.1.4.1 (the rule
+# permissions_local_var_log) wants every file in /var/log at 0640 or less.
+# The build sets them with the rule's own fix (cis/harden.sh), and the first
+# start sets the logs it writes (at_most_0640 in firststart.sh). The update
+# runs apt, RKE2 and the MEHO core again, and each of them may write a log
+# with 0644, so the update ends with the rule's fix. Like the rule, it
+# leaves the login records alone (wtmp, btmp, lastlog): the group utmp
+# writes them. A /var/log that is a link or no folder fails the update,
+# because find would check nothing there. -type f skips links, and -execdir
+# runs chmod from each file's own folder, so chmod never follows a link,
+# also not one that replaces a folder while find runs.
+logs_at_most_0640() {
+    local log_dir="${HOST_ROOT}/var/log" changed names
+    local fix="run: sudo find -P /var/log -type f -perm /u+xs,g+xws,o+xwrt ! -name '[bw]tmp*' ! -name 'lastlog*' -execdir chmod u-xs,g-xws,o-xwrt -- {} +"
+    [[ -d $log_dir && ! -L $log_dir ]] ||
+        fail "/var/log is a link or no folder, so the update cannot check the CIS rule 6.1.4.1. MEHO itself is updated." \
+            "make /var/log a plain folder, then $fix"
+    changed=$(find -P "$log_dir" -type f -perm /u+xs,g+xws,o+xwrt \
+        ! -name '[bw]tmp' ! -name '[bw]tmp.*' ! -name '[bw]tmp-*' ! -name 'lastlog' ! -name 'lastlog.*' \
+        -print -execdir chmod u-xs,g-xws,o-xwrt -- {} +) ||
+        fail "The update could not set the files in /var/log to 0640 or less, so the CIS rule 6.1.4.1 fails. MEHO itself is updated." "$fix"
+    if [[ -z $changed ]]; then
+        ok "every file in /var/log is at 0640 or less (CIS 6.1.4.1)"
+        return 0
+    fi
+    mapfile -t names <<<"$changed"
+    names=("${names[@]#"${HOST_ROOT}"}")
+    if ((${#names[@]} > 50)); then
+        names=("${names[@]:0:50}" "and $((${#names[@]} - 50)) more")
+    fi
+    ok "set these files in /var/log to 0640 or less (CIS 6.1.4.1): $(join_by ', ' "${names[@]}")"
 }
 
 # refresh_console_banner <download folder>: the banner shows the connector

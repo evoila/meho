@@ -164,6 +164,7 @@ REAL_TOOLS = (
     "tar",
     "flock",
     "stat",
+    "find",
 )
 
 # What "nft list chain inet meho prerouting" prints for the file install.sh

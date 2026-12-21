@@ -32,15 +32,13 @@ fi
 
 cd "$BACKEND"
 set -a
+# shellcheck source=/dev/null
 source dev/.env.dev
 set +a
 
 docker start meho-redis-dev >/dev/null 2>&1 || true
 
-# The runner waits up to 300 s for a database that is still starting (right
-# for a pod, not for a local file): fail at once unless told otherwise.
-MIGRATION_DB_WAIT_SECONDS="${MIGRATION_DB_WAIT_SECONDS:-0}" \
-  uv run python -m meho_backplane.db.migrate
+uv run python -m meho_backplane.db.migrate
 
 "$BACKEND/dev/bin/tailwindcss" \
   -i "$BACKEND/src/meho_backplane/ui/static/src/styles.css" \

@@ -72,6 +72,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from meho_backplane.api.v1.connectors_ingest import (
     catalog_endpoint,
     get_ingest_job_endpoint,
+    get_llm_client_factory,
     ingest_endpoint,
 )
 from meho_backplane.auth.operator import Operator
@@ -561,7 +562,11 @@ async def submit_ingest(
         )
 
     try:
-        response = await ingest_endpoint(body=body, operator=operator)
+        response = await ingest_endpoint(
+            body=body,
+            operator=operator,
+            llm_client_factory=get_llm_client_factory(),
+        )
     except HTTPException as exc:
         return _panel_from_http_exception(request, exc)
 

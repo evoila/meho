@@ -375,7 +375,6 @@
         "vaultTimeoutSeconds",
         "credentialBackend",
         "databasePoolSize",
-        "databasePoolTimeout",
         "retrievalEmbeddingModel",
         "retrievalModelCacheDir",
         "kbIngestRoot",
@@ -422,7 +421,6 @@
           "description": "Optional service account email the GSM backend impersonates when reading Secret Manager (Initiative #2227), rendered as `GSM_IMPERSONATE_SA`. Empty (default) reads directly under the pod's GKE Workload Identity ADC; a non-empty value wraps that ADC source in impersonated credentials (the GcloudConnector chain). No service-account JSON key is ever used. Harmless empty on a Vault install."
         },
         "databasePoolSize": { "type": "string", "pattern": "^[0-9]+$" },
-        "databasePoolTimeout": { "type": "string", "pattern": "^[0-9]+(\\.[0-9]+)?$" },
         "retrievalEmbeddingModel": {
           "type": "string",
           "minLength": 1,
@@ -598,21 +596,6 @@
               "type": "string",
               "pattern": "^(|[1-9][0-9]*)$",
               "description": "Days a tenant's sessions are kept when the tenant set no period; a whole number of at least 1. Rendered into `SESSION_STORE_RETENTION_DAYS_DEFAULT`. Empty: 90."
-            },
-            "maxUploadBytes": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Largest compressed archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UPLOAD_BYTES`. Empty: 25 MiB."
-            },
-            "maxUnpackedBytes": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Largest unpacked archive in bytes; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_UNPACKED_BYTES`. Empty: 256 MiB."
-            },
-            "maxFiles": {
-              "type": "string",
-              "pattern": "^(|[1-9][0-9]*)$",
-              "description": "Most entries (files and folders) in one archive; a whole number of at least 1. Rendered into `SESSION_STORE_MAX_FILES`. Empty: 2000."
             },
             "cleanupEnabled": {
               "type": "string",

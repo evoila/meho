@@ -39,6 +39,7 @@ spec:
       ports:
         - port: 6379
           protocol: TCP
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -88,6 +89,7 @@ spec:
       ports:
         - port: http
           protocol: TCP
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -126,6 +128,7 @@ spec:
       ports:
         - port: 5432
           protocol: TCP
+
 ---
 # Source: meho-chart/charts/coreVault/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -162,6 +165,7 @@ spec:
       ports:
         - port: http
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/core-keycloak-networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -190,6 +194,7 @@ spec:
       ports:
         - port: http
           protocol: TCP
+
 ---
 # Source: meho-chart/templates/networkpolicy.yaml
 apiVersion: networking.k8s.io/v1
@@ -284,6 +289,7 @@ spec:
       ports:
         - port: 53
           protocol: UDP
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: v1
@@ -312,6 +318,7 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
 automountServiceAccountToken: false
+
 ---
 # Source: meho-chart/charts/broadcast/templates/secret.yaml
 apiVersion: v1
@@ -328,6 +335,7 @@ metadata:
 type: Opaque
 data:
   requirepass: "<random>"
+
 ---
 # Source: meho-chart/templates/metrics-auth-secret.yaml
 apiVersion: v1
@@ -343,6 +351,7 @@ metadata:
 type: Opaque
 data:
   token: "<random>"
+
 ---
 # Source: meho-chart/charts/broadcast/templates/configmap.yaml
 apiVersion: v1
@@ -389,6 +398,7 @@ data:
     save ""
     appendonly no
     maxmemory-policy allkeys-lru
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/configmap-realm.yaml
 # The MEHO realm, imported by Keycloak at its first start (`--import-realm`).
@@ -2014,6 +2024,8 @@ data:
       "identityProviders": [],
       "identityProviderMappers": []
     }
+
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/configmap.yaml
 apiVersion: v1
@@ -2113,6 +2125,7 @@ data:
       sleep "$interval" &
       wait $!
     done
+
 ---
 # Source: meho-chart/charts/coreVault/templates/configmap.yaml
 apiVersion: v1
@@ -2150,6 +2163,7 @@ data:
         file_path = "stdout"
       }
     }
+
 ---
 # Source: meho-chart/templates/configmap.yaml
 apiVersion: v1
@@ -2245,7 +2259,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -2430,6 +2443,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/templates/core-ca-configmap.yaml
 apiVersion: v1
@@ -2443,6 +2457,7 @@ metadata:
     app.kubernetes.io/version: "0.1.0"
     app.kubernetes.io/managed-by: Helm
     app.kubernetes.io/component: core-ca
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: v1
@@ -2682,6 +2697,7 @@ subjects:
   - kind: ServiceAccount
     name: golden-core-bootstrap
     namespace: meho
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -2726,6 +2742,7 @@ spec:
   selector:
     app.kubernetes.io/name: broadcast
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/service.yaml
 apiVersion: v1
@@ -2749,6 +2766,7 @@ spec:
   selector:
     app.kubernetes.io/name: keycloak
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/service.yaml
 apiVersion: v1
@@ -2774,6 +2792,7 @@ spec:
   selector:
     app.kubernetes.io/name: postgres
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/coreVault/templates/service.yaml
 # Both Services also reach a pod that is not ready (locked or not started
@@ -2829,6 +2848,7 @@ spec:
   selector:
     app.kubernetes.io/name: openbao
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/templates/service.yaml
 apiVersion: v1
@@ -2851,6 +2871,7 @@ spec:
   selector:
     app.kubernetes.io/name: meho
     app.kubernetes.io/instance: golden
+
 ---
 # Source: meho-chart/charts/broadcast/templates/deployment.yaml
 apiVersion: apps/v1
@@ -2978,6 +2999,7 @@ spec:
             name: golden-broadcast-config
         - name: data
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/deployment.yaml
 apiVersion: apps/v1
@@ -3017,7 +3039,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: e317bfad350dd7ad3c73a6319fc447e10c7121dff4425677dc03d90ed7ba1472
+        checksum/config: 58c4be75cd0324041db6ac8594afe33115724a156f88ce1b239b57504b3e88d3
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -3042,9 +3064,9 @@ spec:
         # The pre-install hook Job (templates/migration-job.yaml) would run
         # before Helm creates the database, so in this mode the Job is not
         # rendered and every backplane pod migrates before it starts. The
-        # runner waits for the database (`MIGRATION_DB_WAIT_SECONDS`,
-        # default 300 s) and holds a PostgreSQL advisory lock while it
-        # migrates, so a second replica waits and then changes nothing. A
+        # runner waits for the database (up to 300 s) and holds a PostgreSQL
+        # advisory lock while it migrates, so a second replica waits and then
+        # changes nothing. A
         # failed migration keeps the pod out of Ready: `helm --wait` fails.
         # With the default Recreate strategy the old pod has already stopped,
         # so MEHO is down until `helm rollback` (docs/acceptance/rollback.md).
@@ -3195,6 +3217,13 @@ spec:
                 secretKeyRef:
                   name: "golden-core-params-hash"
                   key: "params_hash_key"
+            # The install CA of the TLS Secret the chart made (#8181). Added
+            # to Python's system trust bundle (never replaces it) so first-start
+            # checks trust the chart's own certificate without losing public
+            # CAs. Skipped when extraEnv already sets CONSOLE_CA_FILE (for
+            # example Form 2's meho-console-trust).
+            - name: CONSOLE_CA_FILE
+              value: /var/run/meho/core-ca/ca.crt
           # Probes target the backplane's chassis health endpoints (Task #19,
           # `backend/src/meho_backplane/health.py`): `/healthz` for liveness
           # (returns 200 unconditionally; failure → pod restart) and `/ready`
@@ -3275,6 +3304,12 @@ spec:
             - name: vault-scheduler
               mountPath: /var/run/meho/vault-scheduler
               readOnly: true
+            # The install CA ConfigMap `<release>-core-ca` (#8181). No subPath:
+            # a subPath mount never sees the `ca.crt` that the post-install
+            # `ca-publish` Job writes after the pod starts.
+            - name: core-ca
+              mountPath: /var/run/meho/core-ca
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir: {}
@@ -3287,6 +3322,13 @@ spec:
             items:
               - key: token
                 path: token
+        # Filled by the post-install `ca-publish` Job; `optional` lets the pod
+        # start before the Job writes `ca.crt` (#8181).
+        - name: core-ca
+          configMap:
+            name: "golden-core-ca"
+            optional: true
+
 ---
 # Source: meho-chart/charts/coreKeycloak/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -3501,6 +3543,7 @@ spec:
         - name: realm
           configMap:
             name: golden-keycloak-realm
+
 ---
 # Source: meho-chart/charts/corePostgres/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -3734,6 +3777,7 @@ spec:
         resources:
           requests:
             storage: "10Gi"
+
 ---
 # Source: meho-chart/charts/coreVault/templates/statefulset.yaml
 apiVersion: apps/v1
@@ -3922,6 +3966,7 @@ spec:
         resources:
           requests:
             storage: "10Gi"
+
 ---
 # Source: meho-chart/templates/core-vault-init.yaml
 apiVersion: batch/v1
@@ -4011,6 +4056,7 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+
 ---
 # Source: meho-chart/templates/ingress.yaml
 apiVersion: networking.k8s.io/v1
@@ -4171,7 +4217,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -4356,6 +4401,7 @@ data:
   BROADCAST_ANNOUNCEMENT_RETENTION_DAYS: "90"
   BROADCAST_ANNOUNCEMENT_PRUNE_INTERVAL_SECONDS: "604800"
   BROADCAST_ANNOUNCEMENT_PRUNE_ENABLED: "true"
+
 ---
 # Source: meho-chart/templates/core-secrets-rbac.yaml
 apiVersion: rbac.authorization.k8s.io/v1
@@ -4425,6 +4471,7 @@ subjects:
   - kind: ServiceAccount
     name: golden-core-bootstrap
     namespace: meho
+
 ---
 # Source: meho-chart/templates/tests/test-pgvector.yaml
 apiVersion: v1
@@ -4529,6 +4576,7 @@ spec:
         capabilities:
           drop:
             - ALL
+
 ---
 # Source: meho-chart/templates/core-bootstrap-job.yaml
 apiVersion: batch/v1
@@ -4652,6 +4700,7 @@ spec:
         - name: realm
           configMap:
             name: golden-keycloak-realm
+
 ---
 # Source: meho-chart/templates/core-ca-publish-job.yaml
 apiVersion: batch/v1
@@ -4748,6 +4797,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/core-keycloak-role-check.yaml
 apiVersion: batch/v1
@@ -4829,6 +4879,7 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+
 ---
 # Source: meho-chart/templates/core-secrets-job.yaml
 apiVersion: batch/v1
@@ -4911,3 +4962,4 @@ spec:
       volumes:
         - name: tmp
           emptyDir: {}
+

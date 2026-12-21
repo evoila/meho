@@ -486,7 +486,9 @@ async def test_direct_dispatch_is_refused_before_the_call(embedding: AsyncMock) 
         work_ref_var.reset(token)
     _assert_refused(result, "work_ref")
     assert "ticket" not in (result.error or "")
-    assert await _count(AuditLog) == 0
+    # Pre-policy refusal audit commits one sanitized policy_decision row while the op never ran.
+    assert await _count(AuditLog) == 1
+    assert result.audit_id is not None
 
 
 async def test_refused_call_makes_no_approval_request(embedding: AsyncMock) -> None:

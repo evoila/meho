@@ -53,6 +53,10 @@ from typing import Any
 import structlog
 
 from meho_backplane.auth.operator import Operator
+from meho_backplane.connectors.adapters.http import (
+    DEFAULT_ASYNC_HTTP_READ_TIMEOUT_SECONDS,
+    async_operation_read_timeout_var,
+)
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import (
     ApprovalRequest,
@@ -366,6 +370,9 @@ class OperationRunService:
             if not await self._mark_running(run_id):
                 # The run was cancelled before it started; do not dispatch.
                 return
+            timeout_token = async_operation_read_timeout_var.set(
+                DEFAULT_ASYNC_HTTP_READ_TIMEOUT_SECONDS
+            )
             try:
                 envelope = await coro_factory()
             except asyncio.CancelledError:
@@ -382,6 +389,8 @@ class OperationRunService:
                 )
                 await self._finalize_failure(run_id, error=f"{type(exc).__name__}: {exc}")
                 return
+            finally:
+                async_operation_read_timeout_var.reset(timeout_token)
             await self._finalize_success(run_id, result=_normalize_envelope(envelope))
         finally:
             heartbeat.cancel()

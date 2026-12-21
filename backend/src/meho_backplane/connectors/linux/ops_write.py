@@ -2043,7 +2043,8 @@ async def _refuse_before_wait(ctx: PreviewContext) -> str | None:
     )
     if reason is not None:
         return reason
-    if ctx.descriptor is not None and ctx.descriptor.op_id == "linux.script.run_as_root":
+    descriptor = getattr(ctx, "descriptor", None)
+    if descriptor is not None and getattr(descriptor, "op_id", None) == "linux.script.run_as_root":
         return await _refuse_missing_sudo_credential(ctx)
     return None
 

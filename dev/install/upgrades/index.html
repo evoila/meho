@@ -5643,6 +5643,11 @@ Rows of the next release are in this table at once.</p>
 <td>A session that may use only some connectors gets no <code>query_topology</code> answer: an MCP session whose profile has a connector list, and a hosted agent with a <code>connectors</code> list. The topology links the objects of every connector. A hosted agent with a <code>connectors</code> list no longer gets <code>query_topology</code> at all, and MEHO no longer reads <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code>.</td>
 <td>Remove <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code> from your settings if you set it. An agent or profile that needs the topology must have no connector list.</td>
 </tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
+<td>The scheduler, the checks runner (and its watchdog), the event drain, and the topology refresh always run at fixed intervals (30 s, 10 s, 10 s, and 3600 s), knowledge upkeep runs weekly (604800 s), and <code>SCHEDULER_ENABLED</code>, <code>SCHEDULER_TICK_INTERVAL_SECONDS</code>, <code>SENSOR_RUNNER_ENABLED</code>, <code>SENSOR_RUNNER_TICK_INTERVAL_SECONDS</code>, <code>EVENT_DRAIN_ENABLED</code>, <code>EVENT_DRAIN_TICK_INTERVAL_SECONDS</code>, <code>TOPOLOGY_REFRESH_INTERVAL_SECONDS</code>, and <code>KNOWLEDGE_UPKEEP_INTERVAL_SECONDS</code> (Helm key <code>config.knowledgeUpkeepIntervalSeconds</code>) are gone.</td>
+<td>Remove <code>config.knowledgeUpkeepIntervalSeconds</code> from your Helm values file and remove those eight variables from <code>extraEnv</code>.</td>
+</tr>
 </tbody>
 </table>
 <p>New rows come from one small file per row in

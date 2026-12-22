@@ -4207,7 +4207,7 @@ six months unless someone confirms it. The weekly upkeep marks such a
 candidate retired. The upkeep is off by default, so this happens only
 after you turn it on (see below).</p>
 <h3 id="instance-settings">Instance settings<a class="headerlink" href="#instance-settings" title="Permanent link">&para;</a></h3>
-<p>Three chart values (Helm values) change how knowledge works on the whole
+<p>Two chart values (Helm values) change how knowledge works on the whole
 instance:</p>
 <table>
 <thead>
@@ -4226,12 +4226,7 @@ instance:</p>
 <tr>
 <td><code>config.knowledgeUpkeepEnabled</code></td>
 <td><code>"false"</code></td>
-<td>Set it to <code>"true"</code> to run the weekly upkeep: it merges duplicate entries, retires expired ones and writes one report per tenant (<code>meho audit query</code>, principal <code>system:knowledge-upkeep</code>). It is off by default because it changes which entries a knowledge search returns.</td>
-</tr>
-<tr>
-<td><code>config.knowledgeUpkeepIntervalSeconds</code></td>
-<td><code>604800</code> (one week)</td>
-<td>How often the upkeep runs, from <code>60</code> to <code>604800</code> seconds.</td>
+<td>Set it to <code>"true"</code> to run the weekly upkeep (fixed 7-day cadence): it merges duplicate entries, retires expired ones and writes one report per tenant (<code>meho audit query</code>, principal <code>system:knowledge-upkeep</code>). It is off by default because it changes which entries a knowledge search returns.</td>
 </tr>
 </tbody>
 </table>

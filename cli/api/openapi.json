@@ -17002,6 +17002,103 @@
         }
       }
     },
+    "/ui/topology/api/expand": {
+      "get": {
+        "tags": [
+          "ui-topology"
+        ],
+        "summary": "Ui Topology Expand",
+        "description": "One page of the nodes inside a group or a node, with their edges.",
+        "operationId": "ui_topology_expand_ui_topology_api_expand_get",
+        "parameters": [
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "const": "unassigned",
+                  "type": "string"
+                }
+              ],
+              "nullable": true,
+              "title": "Group"
+            }
+          },
+          {
+            "name": "parent",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "nullable": true,
+              "title": "Parent"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 250,
+              "minimum": 1,
+              "default": 150,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 1024,
+              "nullable": true,
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TopologyExpansion"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "The cursor was changed, or is for another group or node."
+          },
+          "404": {
+            "description": "The group or node is not in this tenant's live graph."
+          },
+          "503": {
+            "description": "The database cannot answer. Nothing is known."
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/ui/topology/edges/annotate": {
       "get": {
         "tags": [
@@ -38971,6 +39068,101 @@
         "title": "EventSourceUpdate",
         "description": "PATCH body. Every field optional; ``name`` / ``slug`` are absent.\n\n``name`` and ``slug`` are immutable (rename or re-slug = delete +\nre-create) because ``slug`` is a live routing key external senders are\nalready pointed at. Sending ``secret`` rotates the Vault secret in\nplace at the source's existing ``secret_ref`` -- a new KV-v2 version at\nthe same path, so the ingest path reads the new value on its next\nlookup with no downtime (#2880 acceptance criterion 2). Omitting\n``secret`` leaves the stored secret untouched."
       },
+      "ExpandedEdge": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "from_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Node Id"
+          },
+          "to_node_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "To Node Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "relation_class": {
+            "type": "string",
+            "enum": [
+              "containment",
+              "placement",
+              "dependency",
+              "unknown"
+            ],
+            "title": "Relation Class"
+          },
+          "crosses_boundary": {
+            "type": "boolean",
+            "title": "Crosses Boundary",
+            "description": "One end is not inside the opened group or node, at any depth."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "from_node_id",
+          "to_node_id",
+          "kind",
+          "relation_class",
+          "crosses_boundary"
+        ],
+        "title": "ExpandedEdge",
+        "description": "One live edge with at least one end on this page."
+      },
+      "ExpandedNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "parent_state": {
+            "type": "string",
+            "enum": [
+              "one",
+              "none",
+              "many",
+              "loop",
+              "missing"
+            ],
+            "title": "Parent State",
+            "description": "Why the node is where it is. `many`, `loop` and `missing` mean that MEHO knows of a parent but cannot nest the node in it."
+          },
+          "child_count": {
+            "type": "integer",
+            "title": "Child Count",
+            "description": "Nodes directly inside this one. Open it to list them."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "parent_state",
+          "child_count"
+        ],
+        "title": "ExpandedNode",
+        "description": "One node directly inside the opened place."
+      },
       "ExplainApprovers": {
         "properties": {
           "roles": {
@@ -42745,6 +42937,54 @@
         ],
         "title": "OrderBy",
         "description": "One ``ORDER BY`` term: a known column plus a direction."
+      },
+      "OtherNode": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Parent Id",
+            "description": "The node it is inside; null is the group."
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "kind",
+          "name",
+          "group",
+          "parent_id"
+        ],
+        "title": "OtherNode",
+        "description": "The end of a listed edge that is not on this page."
       },
       "OutcomeCheckRequestBody": {
         "properties": {
@@ -50341,6 +50581,121 @@
         ],
         "title": "TopologyEdgeEndpoint",
         "description": "One endpoint of a :class:`TopologyEdge` \u2014 the ``from`` or ``to`` node.\n\nCompact node identity for the flat edge-listing helper. Carries the\nthree fields a human-readable edge summary needs: the node ``id``\n(caller may follow it back to the full :class:`TopologyNode`), the\n``kind`` (the closed enum from migration ``0007``), and the\n``name`` (unique within ``(tenant_id, kind)``). The full node\n``properties`` bag is intentionally **not** included \u2014 an edge\nlisting is a survey of relationships, not a node dump; callers that\nneed the bag look the node up separately via\n:func:`meho_backplane.topology.resolvers.resolve_node`.\n\n``source_scope`` (#3760) is the node's stored source scope, so an\nedge answer says which source each end came from."
+      },
+      "TopologyExpansion": {
+        "properties": {
+          "group": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "string",
+                "const": "unassigned"
+              }
+            ],
+            "title": "Group"
+          },
+          "group_label": {
+            "type": "string",
+            "title": "Group Label"
+          },
+          "parent_id": {
+            "type": "string",
+            "format": "uuid",
+            "nullable": true,
+            "title": "Parent Id",
+            "description": "The opened node; null for a whole group."
+          },
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/ExpandedNode"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "returned_count": {
+            "type": "integer",
+            "title": "Returned Count",
+            "description": "Nodes on this page."
+          },
+          "total_count": {
+            "type": "integer",
+            "title": "Total Count",
+            "description": "Nodes directly inside the opened place now."
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete",
+            "description": "True only when this page and the ones before it hold every node and edge."
+          },
+          "limit_reason": {
+            "type": "string",
+            "enum": [
+              "page_limit",
+              "changed",
+              "edge_limit"
+            ],
+            "nullable": true,
+            "title": "Limit Reason",
+            "description": "Why `complete` is false."
+          },
+          "next_cursor": {
+            "type": "string",
+            "nullable": true,
+            "title": "Next Cursor",
+            "description": "Gets the next page. Null on the last page."
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/ExpandedEdge"
+            },
+            "type": "array",
+            "title": "Edges"
+          },
+          "edges_returned_count": {
+            "type": "integer",
+            "title": "Edges Returned Count"
+          },
+          "edges_total_count": {
+            "type": "integer",
+            "title": "Edges Total Count",
+            "description": "Edges of this page's nodes, also those left out."
+          },
+          "edges_complete": {
+            "type": "boolean",
+            "title": "Edges Complete",
+            "description": "False when edges of this page were left out."
+          },
+          "other_nodes": {
+            "items": {
+              "$ref": "#/components/schemas/OtherNode"
+            },
+            "type": "array",
+            "title": "Other Nodes"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "group",
+          "group_label",
+          "parent_id",
+          "nodes",
+          "returned_count",
+          "total_count",
+          "complete",
+          "limit_reason",
+          "next_cursor",
+          "edges",
+          "edges_returned_count",
+          "edges_total_count",
+          "edges_complete",
+          "other_nodes"
+        ],
+        "title": "TopologyExpansion",
+        "description": "One page of what is directly inside a group or a node."
       },
       "TopologyHistoryEntry": {
         "properties": {

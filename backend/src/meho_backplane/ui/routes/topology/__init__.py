@@ -39,8 +39,11 @@ Module layout:
   ``edges`` / ``annotate`` segments are registered **before** the detail
   router's ``node/{node_id}`` param route so the first-match-wins lookup
   never binds them as a node id.
+* :mod:`~meho_backplane.ui.routes.topology.expand` -- the
+  ``GET /ui/topology/api/expand`` JSON route that lists what is inside
+  a group or a node, a page at a time.
 
-The umbrella :func:`build_router` aggregates all three. It is mounted
+The umbrella :func:`build_router` aggregates all of them. It is mounted
 **before** :func:`meho_backplane.ui.routes.stubs.build_stubs_router`
 in :func:`meho_backplane.ui.routes.build_router` so the real
 ``/ui/topology`` handler wins the first-match-wins lookup -- a later
@@ -57,6 +60,7 @@ from fastapi import APIRouter
 from meho_backplane.ui.routes.topology.batch import build_batch_router
 from meho_backplane.ui.routes.topology.detail import build_detail_router
 from meho_backplane.ui.routes.topology.edges import build_edges_router
+from meho_backplane.ui.routes.topology.expand import build_expand_router
 from meho_backplane.ui.routes.topology.table import build_table_router
 from meho_backplane.ui.routes.topology.temporal import build_temporal_router
 
@@ -74,6 +78,7 @@ def build_router() -> APIRouter:
     """
     router = APIRouter()
     router.include_router(build_table_router())
+    router.include_router(build_expand_router())
     # Edge-write routes BEFORE the detail router: the literal
     # ``/ui/topology/edges/annotate`` must win the first-match-wins lookup
     # against ``detail.py``'s ``/ui/topology/node/{node_id}`` param route.

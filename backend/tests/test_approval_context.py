@@ -27,8 +27,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
@@ -37,9 +39,14 @@ from meho_backplane.db.models import (
     ApprovalRequestStatus,
     AuditLog,
     EndpointDescriptor,
+    OperationPolicyOverride,
     Target,
 )
-from meho_backplane.operations.approval_context import resolve_reviewer_context
+from meho_backplane.operations import approval_context as _approval_context
+from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
+    resolve_reviewer_context,
+)
 from meho_backplane.settings import get_settings
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -92,6 +99,8 @@ async def _seed_descriptor(
     summary: str,
     product: str = "vmware",
     version: str = "9.0",
+    level: str = "dangerous",
+    tenant_id: uuid.UUID | None = None,
 ) -> None:
     session.add(
         EndpointDescriptor(
@@ -100,11 +109,11 @@ async def _seed_descriptor(
             impl_id="vmware-rest",
             op_id=op_id,
             source_kind="ingested",
-            safety_level="dangerous",
+            safety_level=level,
             requires_approval=False,
             parameter_schema={},
             summary=summary,
-            tenant_id=None,
+            tenant_id=tenant_id,
         )
     )
     await session.flush()
@@ -363,6 +372,98 @@ async def test_resolves_parent_composite_op_via_lineage(session: AsyncSession) -
 
     ctx = await resolve_reviewer_context(session, request)
     assert ctx.parent_composite_op_id == "vmware.composite.vm.power"
+
+
+_COMPOSITE = "vmware.composite.folder.delete"
+
+
+async def _seed_step_of_composite(session: AsyncSession) -> ApprovalRequest:
+    composite_audit_id, child_audit_id = uuid.uuid4(), uuid.uuid4()
+    await _seed_audit(
+        session, audit_id=composite_audit_id, path=_COMPOSITE, payload={"op_id": _COMPOSITE}
+    )
+    await _seed_audit(
+        session,
+        audit_id=child_audit_id,
+        path="approval.request",
+        parent_audit_id=composite_audit_id,
+    )
+    return await _seed_request(session, request_audit_id=child_audit_id)
+
+
+@pytest.mark.asyncio
+async def test_the_level_of_the_composite_is_the_highest_of_its_rows(session: AsyncSession) -> None:
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="destructive")
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", version="8.0", level="caution")
+    ctx = await resolve_reviewer_context(session, await _seed_step_of_composite(session))
+    assert ctx.parent_composite_level == "destructive"
+
+
+@pytest.mark.asyncio
+async def test_a_policy_override_raises_the_level_of_the_composite(session: AsyncSession) -> None:
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="caution")
+    session.add(
+        OperationPolicyOverride(
+            tenant_id=_TENANT,
+            product="vmware",
+            version="9.0",
+            impl_id="vmware-rest",
+            op_id=_COMPOSITE,
+            safety_level="destructive",
+            set_by_sub="admin-a",
+        )
+    )
+    await session.flush()
+    ctx = await resolve_reviewer_context(session, await _seed_step_of_composite(session))
+    assert ctx.parent_composite_level == "destructive"
+
+
+@pytest.mark.asyncio
+async def test_the_level_of_the_composite_never_comes_from_another_tenant(
+    session: AsyncSession,
+) -> None:
+    await _seed_descriptor(
+        session, op_id=_COMPOSITE, summary="s", level="destructive", tenant_id=_OTHER_TENANT
+    )
+    ctx = await resolve_reviewer_context(session, await _seed_step_of_composite(session))
+    assert ctx.parent_composite_op_id == _COMPOSITE
+    # MEHO has no row this tenant may read, so it does not know the level.
+    assert ctx.parent_composite_level is None
+
+
+@pytest.mark.asyncio
+async def test_composite_risk_lookup_error_fails_closed_instead_of_returning_none(
+    session: AsyncSession,
+) -> None:
+    """A policy lookup error propagates instead of collapsing to empty context or None."""
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="destructive")
+    step = await _seed_step_of_composite(session)
+    with (
+        patch.object(
+            _approval_context,
+            "load_overrides",
+            AsyncMock(side_effect=OperationalError("SELECT", {}, RuntimeError("db down"))),
+        ),
+        pytest.raises(CompositeRiskLookupError),
+    ):
+        await resolve_reviewer_context(session, step)
+
+
+@pytest.mark.asyncio
+async def test_display_metadata_failure_still_preserves_composite_context(
+    session: AsyncSession,
+) -> None:
+    """A fail-open display metadata error never drops the composite name or risk level."""
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="destructive")
+    step = await _seed_step_of_composite(session)
+    with patch.object(
+        _approval_context,
+        "_resolve_target",
+        AsyncMock(side_effect=OperationalError("SELECT", {}, RuntimeError("db down"))),
+    ):
+        ctx = await resolve_reviewer_context(session, step)
+    assert ctx.parent_composite_op_id == _COMPOSITE
+    assert ctx.parent_composite_level == "destructive"
 
 
 @pytest.mark.asyncio

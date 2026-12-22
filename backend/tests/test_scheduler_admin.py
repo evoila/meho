@@ -1335,8 +1335,7 @@ async def test_durability_trigger_survives_scheduler_restart(
     # transitions and fire on the next tick.
     from meho_backplane.scheduler import start_scheduler, stop_scheduler
 
-    monkeypatch.setenv("SCHEDULER_TICK_INTERVAL_SECONDS", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr(scheduler_loop, "TICK_INTERVAL_SECONDS", 1)
 
     # Stub the actual invoker so the fire path doesn't dispatch over
     # the network.

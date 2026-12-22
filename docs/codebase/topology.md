@@ -787,7 +787,7 @@ shutdown before the DB/redis pools dispose). Each iteration:
   a `finally`. Success clears backoff; failure increments it
   (`2^n × interval`, capped at 4 h) and is swallowed so one bad target
   never stalls the sweep.
-- Sleep `TOPOLOGY_REFRESH_INTERVAL_SECONDS` (default 3600), repeat. A
+- Sleep 3600 s (`REFRESH_INTERVAL_SECONDS`), repeat. A
   sweep-level exception is logged and the loop continues — only
   `CancelledError` stops it.
 

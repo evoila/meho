@@ -83,6 +83,7 @@ __all__ = [
     "ResultQuerySpec",
     "SmallFormFilterPredicate",
     "SmallFormQuerySpec",
+    "aggregate_output_name",
     "compile_query",
 ]
 

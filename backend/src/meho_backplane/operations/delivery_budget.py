@@ -50,6 +50,7 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import Mapping
 from typing import Any, Literal
 from uuid import UUID
 
@@ -204,6 +205,16 @@ _UNAVAILABLE_REMEDIATION = (
 )
 
 
+def _source_key(result: OperationResult) -> str | None:
+    """Return the reduced list's ``source_key`` when present on *result*."""
+    if isinstance(result.result, Mapping):
+        key = result.result.get("source_key")
+        if isinstance(key, str) and key:
+            return key
+    key = result.extras.get("source_key")
+    return key if isinstance(key, str) and key else None
+
+
 def _trimmed(
     result: OperationResult,
     delivery: Literal["partial", "unavailable"],
@@ -219,6 +230,10 @@ def _trimmed(
     if result.status == "ok":
         # The operation already ran; running it again could repeat a change.
         extras["retry"] = False
+    if delivery == "partial" and result.handle is not None and result.handle.sample_rows:
+        source_key = _source_key(result)
+        if source_key is not None:
+            extras["source_key"] = source_key
     return OperationResult(
         status=result.status,
         op_id=result.op_id,

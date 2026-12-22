@@ -134,18 +134,24 @@ def _wrap_summary(summary: Mapping[str, Any], names: frozenset[str]) -> dict[str
     """
     source_key = summary.get("source_key")
     list_declared = isinstance(source_key, str) and source_key in names
+    is_rows_summary = "sample_rows_returned" in summary
     out: dict[str, Any] = {}
     for key, value in summary.items():
         if key in _SUMMARY_KEYS:
             out[key] = value
-        elif key == "counts" and isinstance(value, Mapping):
+        elif is_rows_summary and key == "counts" and isinstance(value, Mapping):
             out[key] = {
                 column: wrap_text_keys(tally)
                 if (list_declared or column in names) and isinstance(tally, Mapping)
                 else _wrap_named(tally, names)
                 for column, tally in value.items()
             }
-        elif key == "status_counts" and list_declared and isinstance(value, Mapping):
+        elif (
+            is_rows_summary
+            and key == "status_counts"
+            and list_declared
+            and isinstance(value, Mapping)
+        ):
             out[key] = wrap_text_keys(value)
         elif key in names or (list_declared and key in _ROW_VALUE_KEYS):
             out[key] = wrap_vendor_strings(value)
@@ -161,7 +167,7 @@ def _wrap_result(result: Any, names: frozenset[str], *, has_handle: bool) -> Any
         return _wrap_named(result, names)
     if isinstance(result, list) and NO_NAME_FIELD in names:
         return [
-            wrap_vendor_strings(item) if isinstance(item, str) else _wrap_named(item, names)
+            wrap_vendor_strings(item) if not isinstance(item, Mapping) else _wrap_named(item, names)
             for item in result
         ]
     return _wrap_named(result, names)
@@ -182,7 +188,12 @@ def wrapped_answer(answer: Mapping[str, Any]) -> dict[str, Any]:
         result, handle = out.get("result"), out.get("handle")
         out["result"] = _wrap_result(result, names, has_handle=handle is not None)
         if isinstance(handle, Mapping) and handle.get("sample_rows"):
-            source_key = result.get("source_key") if isinstance(result, Mapping) else None
+            extras = out.get("extras")
+            source_key = (
+                result.get("source_key")
+                if isinstance(result, Mapping)
+                else (extras.get("source_key") if isinstance(extras, Mapping) else None)
+            )
             out["handle"] = {
                 **handle,
                 "sample_rows": _wrap_rows(handle["sample_rows"], names, source_key),

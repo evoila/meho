@@ -10265,8 +10265,8 @@ type ResolvedTargetDescriptor struct {
 // “accepted“ counts rows newly persisted; “duplicates“ counts rows
 // whose “result_uid“ was already ingested for this runner (a re-posted
 // spool batch). “refused“ names the results MEHO refused and did not
-// store (with “RUNNER_CHECKS_ENABLED“ on: a runner time later than
-// MEHO's clock). It is left out of the answer when there is none.
+// store (for example, a runner time later than MEHO's clock). It is left out
+// of the answer when there is none.
 // “accepted + duplicates + len(refused)“ equals the batch length.
 type ResultIngestResponse struct {
 	Accepted   int              `json:"accepted"`

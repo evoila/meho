@@ -75,6 +75,9 @@ from meho_backplane.api.v1.agent_principals import (
 )
 from meho_backplane.api.v1.agent_runs import router as api_v1_agent_runs_router
 from meho_backplane.api.v1.agents import router as api_v1_agents_router
+from meho_backplane.api.v1.approval_chatops_channels import (
+    router as api_v1_approval_chatops_channels_router,
+)
 from meho_backplane.api.v1.approvals import router as api_v1_approvals_router
 from meho_backplane.api.v1.ask_docs import router as api_v1_ask_docs_router
 from meho_backplane.api.v1.audit import router as api_v1_audit_router
@@ -1585,6 +1588,10 @@ app.include_router(api_v1_sensor_acknowledgements_router)
 app.include_router(api_v1_checks_dashboards_router)
 # Export a Dashboard and its Sensors to a file, and import it at another site.
 app.include_router(api_v1_checks_dashboard_files_router)
+# Chat channels for approval notices: /approvals/chatops-channels, for a person
+# with the tenant_admin role. Before the approvals router, so the fixed path
+# is never read as an /approvals/{request_id}.
+app.include_router(api_v1_approval_chatops_channels_router)
 # G11.2-T4/T5 (#817/#818) -- approval queue + surfacing channel.
 # GET /approvals (list pending), GET /approvals/{id} (inspect — T5 #818),
 # POST /approvals/{id}/approve (approve + re-dispatch via the ``_approved``

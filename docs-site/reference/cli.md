@@ -534,6 +534,89 @@ meho approvals mark-checked <id> [flags]
 - `--note` — what you checked (required)
 - `--outcome` — what you found: happened or did-not-happen (required)
 
+### `meho approvals notifications`
+
+Manage the chat channels for approval notices (list / show / add / update / delete / test)
+
+```
+meho approvals notifications
+```
+
+#### `meho approvals notifications add`
+
+Add a chat channel
+
+```
+meho approvals notifications add [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--disabled` — save the channel turned off
+- `--json` — print JSON
+- `--label` — the name people see, unique in the tenant (required)
+- `--min-risk-level` — lowest risk level that causes a notice: safe, caution, dangerous or destructive (default: every level)
+- `--provider` — slack, teams_workflows or mattermost (required)
+
+#### `meho approvals notifications delete`
+
+Delete a chat channel and its saved webhook address
+
+```
+meho approvals notifications delete <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--confirm` — delete without asking
+- `--json` — print JSON
+
+#### `meho approvals notifications list`
+
+List every chat channel of the tenant
+
+```
+meho approvals notifications list [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications show`
+
+Show one chat channel
+
+```
+meho approvals notifications show <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications test`
+
+Send a fixed test message to a saved chat channel
+
+```
+meho approvals notifications test <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--json` — print JSON
+
+#### `meho approvals notifications update`
+
+Change a chat channel
+
+```
+meho approvals notifications update <channel-id> [flags]
+```
+
+- `--backplane` — backplane URL (defaults to the URL from `meho login`)
+- `--enabled` — turn the channel on, or off with --enabled=false
+- `--json` — print JSON
+- `--label` — the new name
+- `--min-risk-level` — safe, caution, dangerous, destructive, or all for every level
+- `--new-webhook-url` — replace the webhook address: from MEHO_CHAT_WEBHOOK_URL, or MEHO asks for it
+
 ### `meho approvals reject`
 
 Reject a pending approval request

@@ -124,7 +124,7 @@ class WebhookProvider(StrEnum):
     """The chat products MEHO can send to."""
 
     SLACK = "slack"
-    TEAMS = "teams"
+    TEAMS_WORKFLOWS = "teams_workflows"
     MATTERMOST = "mattermost"
 
 
@@ -200,7 +200,7 @@ def parse_webhook_url(provider: str, url: str) -> CheckedWebhook:
     """Check the shape of *url* for *provider*, with no name lookup."""
     if provider not in tuple(WebhookProvider):
         raise WebhookRefusedError(
-            "provider", "The chat product must be slack, teams or mattermost."
+            "provider", "The chat product must be slack, teams_workflows or mattermost."
         )
     provider = WebhookProvider(provider)
     match = _URL.fullmatch(url) if isinstance(url, str) and len(url) <= _MAX_URL_LENGTH else None
@@ -219,7 +219,7 @@ def parse_webhook_url(provider: str, url: str) -> CheckedWebhook:
     good: object
     if provider is WebhookProvider.SLACK:
         good = (host, port, query) == ("hooks.slack.com", 443, None) and _SLACK_PATH.fullmatch(path)
-    elif provider is WebhookProvider.TEAMS:
+    elif provider is WebhookProvider.TEAMS_WORKFLOWS:
         good = (
             port == 443
             and _TEAMS_HOST.fullmatch(host)

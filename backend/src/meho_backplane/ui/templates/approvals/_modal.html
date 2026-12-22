@@ -144,10 +144,15 @@
                              Approve. Every other approve needs no new sign-in
     sign_in_url           -- str: the console login that asks for the password
                              again and comes back to the approvals page
-    approve_with_touch    -- bool (#6215): the approve of this request goes
-                             through the passkey touch card
-                             (``GET /ui/approvals/{id}/touch``), which shows the
-                             match code
+    approve_with_touch    -- bool (#6215): the approve of this request needs a
+                             passkey touch. Without ``inline_touch`` it goes
+                             through the touch card, which shows the match code
+    inline_touch          -- bool: the person has a MEHO passkey, so Approve
+                             asks for it at once, right in this window
+    card_hash             -- str: the hash of the request as this window shows
+                             it, sent with that touch; else ""
+    touch_required        -- bool: ``APPROVAL_PRESENCE_TOUCH`` is ``required``,
+                             so there is no other way to approve
     operator_sub          -- str: the reviewing operator's subject
     status_pill_class     -- dict[str, str]: status -> DaisyUI badge modifier
     result_state_pill     -- dict[str, tuple[str, str]]: run state of an

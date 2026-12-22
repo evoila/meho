@@ -416,7 +416,7 @@ MOVED_READS: Final[dict[str, int]] = {
     "operations/_composite_preview.py": 1,
     "operations/_preview.py": 1,
     "operations/agent_run.py": 1,
-    "operations/ingest/service.py": 3,
+    "operations/ingest/service.py": 4,
     "operations/meta_tools.py": 1,
     "operations/operation_run.py": 1,
     "session_store/rights.py": 1,

@@ -3968,7 +3968,7 @@ first, then match the row:</p>
 <tbody>
 <tr>
 <td><code>invalid_audience</code></td>
-<td>The token's <code>aud</code> does not include the MCP resource URI (<code>MCP_RESOURCE_URI</code>, i.e. <code>https://&lt;host&gt;/mcp</code>).</td>
+<td>The token's <code>aud</code> does not include the MCP resource URI (<code>BACKPLANE_URL</code> + <code>/mcp</code>, i.e. <code>https://&lt;host&gt;/mcp</code>).</td>
 <td>Confirm the <code>meho-mcp-audience</code> mapper is on the client that issues the operator's token (<strong>W2</strong>). A reverse proxy that rewrites the request path can also leave the audience pointing at the wrong URI — capture the issued token via the realm's introspection endpoint and read <code>aud</code>.</td>
 </tr>
 <tr>

@@ -3480,15 +3480,15 @@ every agent token must be issued <em>for</em> that URI as its audience. This
 is why <a href="../keycloak-realm/">Keycloak realm setup</a> has you paste the
 exact backplane URL (no trailing slash) into the <code>meho-mcp-audience</code>
 mapper.</p>
-<p>Three values can supply the URI, in override order:
-<code>config.mcpResourceUri</code>, <code>config.backplaneUrl</code>, or derivation from
-<code>ingress.host</code>. If <strong>none</strong> of the three resolves — say, ingress is
+<p>The URI is always the backplane address + <code>/mcp</code>. The address is
+<code>config.backplaneUrl</code> when you set it, else it comes from
+<code>ingress.host</code>. If <strong>neither</strong> gives an address — say, ingress is
 disabled and no URL is set — the chart <strong>fails at render time</strong>
-(<code>helm template</code> / <code>helm install</code>) with a message naming all three
-knobs. It will not deploy an MCP endpoint that silently rejects every
+(<code>helm template</code> / <code>helm install</code>) with a message naming both
+values. It will not deploy an MCP endpoint that silently rejects every
 token. To see what a values file resolves to before installing:</p>
 <div class="highlight"><pre><span></span><code>helm<span class="w"> </span>template<span class="w"> </span>meho<span class="w"> </span>oci://ghcr.io/evoila/meho-chart<span class="w"> </span>-f<span class="w"> </span>values.yaml<span class="w"> </span><span class="se">\</span>
-<span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>-A1<span class="w"> </span>MCP_RESOURCE_URI
+<span class="w">  </span><span class="p">|</span><span class="w"> </span>grep<span class="w"> </span>BACKPLANE_URL:
 </code></pre></div>
 <p>If you change the hostname later, remember the audience mapper in the
 realm must change with it.</p>

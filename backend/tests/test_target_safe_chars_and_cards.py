@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import json
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime, timedelta
@@ -391,7 +392,8 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
     assert "\x1b" not in str(qv)
     assert "\n" not in qv["name"]
 
-    # Restricted MCP/agent view (whole=False) NEVER exposes secret_ref or background_secret_ref.
+    # Restricted MCP/agent view (whole=False) NEVER exposes secret_ref or background_secret_ref
+    # anywhere in the projected card (params_echo, preview.target, quoted_values, target_warnings).
     agent_reader = _op(kind=PrincipalKind.AGENT, role=TenantRole.OPERATOR, sub="agent-1")
     agent_view = card_for_reader(
         TARGETS_REGISTER_OP_ID, unsafe_register_effect, reader=agent_reader, whole=False
@@ -401,13 +403,32 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
     assert agent_qv["aliases"] == ["'ok-alias'", "'$(whoami)'"]
     assert "secret_ref" not in agent_qv
     assert "background_secret_ref" not in agent_qv
+    assert "secret_ref" not in agent_view["params_echo"]
+    assert "background_secret_ref" not in agent_view["params_echo"]
+    assert "secret_ref" not in agent_view["preview"]["target"]
+    assert "background_secret_ref" not in agent_view["preview"]["target"]
     agent_warnings = agent_view["target_warnings"]
     assert len(agent_warnings) == 2
     assert all(
         "secret_ref" not in w and "bad ref" not in w and "bad bg" not in w for w in agent_warnings
     )
+    agent_serialized = json.dumps(agent_view)
+    assert "tenants/tid/bad ref" not in agent_serialized
+    assert "tenants/tid/bad bg" not in agent_serialized
+    # Stored effect dict must not be mutated.
+    assert unsafe_register_effect["params_echo"]["background_secret_ref"] == "tenants/tid/bad bg"
+    assert (
+        unsafe_register_effect["preview"]["target"]["background_secret_ref"] == "tenants/tid/bad bg"
+    )
+    # Human view still displays both fields in full.
+    assert human_view["params_echo"]["background_secret_ref"] == "tenants/tid/bad bg"
+    assert human_view["preview"]["target"]["background_secret_ref"] == "tenants/tid/bad bg"
 
-    # targets.update view: whole=True includes both secret refs; whole=False omits both.
+    # targets.update view: whole=True includes both secret refs (including stored from values);
+    # whole=False omits both from params_echo, preview.target, preview.changes, quoted_values,
+    # and target_warnings.
+    stored_old_main = "tenants/tid/stored-old-main"
+    stored_old_bg = "tenants/tid/stored-old-bg"
     unsafe_update_effect = {
         "op_id": TARGETS_UPDATE_OP_ID,
         "params_echo": {
@@ -420,8 +441,8 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
             "target": {"id": str(uuid.uuid4()), "name": "legacy;name", "host": "10.0.0.1"},
             "changes": {
                 "aliases": {"from": [], "to": ["bad;alias"]},
-                "secret_ref": {"from": None, "to": "-bad-ref"},
-                "background_secret_ref": {"from": None, "to": "-bad-bg"},
+                "secret_ref": {"from": stored_old_main, "to": "-bad-ref"},
+                "background_secret_ref": {"from": stored_old_bg, "to": "-bad-bg"},
             },
         },
     }
@@ -430,17 +451,37 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
     assert upd_human["preview"]["quoted_values"]["aliases"] == ["'bad;alias'"]
     assert upd_human["preview"]["quoted_values"]["secret_ref"] == "'-bad-ref'"
     assert upd_human["preview"]["quoted_values"]["background_secret_ref"] == "'-bad-bg'"
+    assert upd_human["preview"]["changes"]["secret_ref"] == {
+        "from": stored_old_main,
+        "to": "-bad-ref",
+    }
+    assert upd_human["preview"]["changes"]["background_secret_ref"] == {
+        "from": stored_old_bg,
+        "to": "-bad-bg",
+    }
     assert len(upd_human["target_warnings"]) == 4
     assert all(UNSAFE_CARD_VALUE_WARNING in w for w in upd_human["target_warnings"])
 
     upd_restricted = targets_update_card_as_read(unsafe_update_effect, whole=False)
     assert "secret_ref" not in upd_restricted["preview"]["quoted_values"]
     assert "background_secret_ref" not in upd_restricted["preview"]["quoted_values"]
+    assert "secret_ref" not in upd_restricted["params_echo"]
+    assert "background_secret_ref" not in upd_restricted["params_echo"]
+    assert "secret_ref" not in upd_restricted["preview"]["changes"]
+    assert "background_secret_ref" not in upd_restricted["preview"]["changes"]
+    assert "aliases" in upd_restricted["preview"]["changes"]
     assert len(upd_restricted["target_warnings"]) == 2
     assert all(
         "secret_ref" not in w and "-bad-ref" not in w and "-bad-bg" not in w
         for w in upd_restricted["target_warnings"]
     )
+    upd_serialized = json.dumps(upd_restricted)
+    for leaked in (stored_old_main, stored_old_bg, "-bad-ref", "-bad-bg"):
+        assert leaked not in upd_serialized
+    assert unsafe_update_effect["preview"]["changes"]["background_secret_ref"] == {
+        "from": stored_old_bg,
+        "to": "-bad-bg",
+    }
 
     # Console view projection + modal template render quoted values and warning cleanly.
     from meho_backplane.operations.approval_context import ReviewerContext

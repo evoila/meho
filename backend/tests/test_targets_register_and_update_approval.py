@@ -404,3 +404,182 @@ async def test_every_op_that_makes_or_changes_a_target_needs_approval() -> None:
     for row in writes:
         # requires_approval keeps an agent grant from running the call at once.
         assert row.requires_approval is True, row.op_id
+
+
+@pytest.mark.parametrize("preview_typed_writes", ["false", "true"])
+async def test_rest_and_mcp_approval_views_hide_background_secret_ref_for_restricted_readers(
+    monkeypatch: pytest.MonkeyPatch,
+    preview_typed_writes: str,
+) -> None:
+    """REST agent and MCP approval responses omit background_secret_ref (and secret_ref).
+
+    Covers both ``targets.register`` (including ``params_echo`` and ``preview.target``)
+    and ``targets.update`` (including stored ``from`` and proposed ``to`` values in
+    ``preview.changes``), while human REST views (``whole=True``) still show them.
+    """
+    from fastapi.testclient import TestClient
+
+    from meho_backplane.main import app
+    from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+    from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE
+    from meho_backplane.mcp.session_binding import issue_session_id
+    from meho_backplane.middleware import verify_jwt_and_bind
+
+    monkeypatch.setenv("PREVIEW_TYPED_WRITES", preview_typed_writes)
+    get_settings.cache_clear()
+
+    reg_main_ref = tenant_secret_ref(_TENANT_ID, "canary-reg-main")
+    reg_bg_ref = tenant_secret_ref(_TENANT_ID, "canary-reg-bg")
+    upd_old_main_ref = tenant_secret_ref(_TENANT_ID, "canary-upd-main-old")
+    upd_new_main_ref = tenant_secret_ref(_TENANT_ID, "canary-upd-main-new")
+    upd_old_bg_ref = tenant_secret_ref(_TENANT_ID, "canary-upd-bg-old")
+    upd_new_bg_ref = tenant_secret_ref(_TENANT_ID, "canary-upd-bg-new")
+
+    # 1. Park targets.register with explicit secret_ref and background_secret_ref.
+    reg_res = await _register(
+        _operator("person-token"),
+        _new_target("bg-reg-target", secret_ref=reg_main_ref, background_secret_ref=reg_bg_ref),
+    )
+    assert reg_res.status == "awaiting_approval", reg_res
+    reg_req_id = str(reg_res.extras["approval_request_id"])
+
+    # 2. Seed an existing target with stored secret_ref + background_secret_ref and park update.
+    existing = await _insert_target(
+        tenant_id=_TENANT_ID,
+        name="bg-upd-target",
+        host="bg-upd.example",
+        secret_ref=upd_old_main_ref,
+        background_secret_ref=upd_old_bg_ref,
+        notes="before",
+    )
+    upd_res = await dispatch(
+        operator=_operator("person-token"),
+        connector_id=TARGETS_REGISTRY_CONNECTOR_ID,
+        op_id=TARGETS_UPDATE_OP_ID,
+        target=None,
+        params={
+            "target_id": str(existing.id),
+            "secret_ref": upd_new_main_ref,
+            "background_secret_ref": upd_new_bg_ref,
+            "notes": "after",
+        },
+    )
+    assert upd_res.status == "awaiting_approval", upd_res
+    upd_req_id = str(upd_res.extras["approval_request_id"])
+
+    all_secret_refs = (
+        reg_main_ref,
+        reg_bg_ref,
+        upd_old_main_ref,
+        upd_new_main_ref,
+        upd_old_bg_ref,
+        upd_new_bg_ref,
+    )
+
+    human_reader = _operator(
+        "human-admin", kind=PrincipalKind.USER, role=TenantRole.TENANT_ADMIN
+    ).model_copy(update={"scopes": frozenset({MCP_ADMIN_SCOPE})})
+    agent_reader = _operator(
+        "agent-reader", kind=PrincipalKind.AGENT, role=TenantRole.OPERATOR
+    ).model_copy(update={"scopes": frozenset({MCP_ADMIN_SCOPE})})
+
+    def _set_reader(who: Operator) -> dict[str, str]:
+        async def _verify() -> Operator:
+            return who
+
+        app.dependency_overrides[verify_jwt_and_bind] = _verify
+        app.dependency_overrides[verify_mcp_jwt_and_bind] = _verify
+        return {"Mcp-Session-Id": str(issue_session_id(who))}
+
+    client = TestClient(app)
+    try:
+        # Human REST views (whole=True) still display both secret_ref and background_secret_ref.
+        _set_reader(human_reader)
+        h_reg = client.get(
+            f"/api/v1/approvals/{reg_req_id}", headers={"Authorization": "Bearer stub"}
+        )
+        assert h_reg.status_code == 200, h_reg.text
+        h_reg_preview = h_reg.json()["proposed_effect"]["preview"]
+        assert h_reg_preview["target"]["secret_ref"] == reg_main_ref
+        assert h_reg_preview["target"]["background_secret_ref"] == reg_bg_ref
+        assert h_reg_preview["quoted_values"]["background_secret_ref"] == f"'{reg_bg_ref}'"
+
+        h_upd = client.get(
+            f"/api/v1/approvals/{upd_req_id}", headers={"Authorization": "Bearer stub"}
+        )
+        assert h_upd.status_code == 200, h_upd.text
+        h_upd_preview = h_upd.json()["proposed_effect"]["preview"]
+        assert h_upd_preview["changes"]["secret_ref"] == {
+            "from": upd_old_main_ref,
+            "to": upd_new_main_ref,
+        }
+        assert h_upd_preview["changes"]["background_secret_ref"] == {
+            "from": upd_old_bg_ref,
+            "to": upd_new_bg_ref,
+        }
+        assert h_upd_preview["quoted_values"]["background_secret_ref"] == f"'{upd_new_bg_ref}'"
+
+        # Agent REST views (whole=False) must NOT leak any secret_ref or background_secret_ref.
+        mcp_headers = _set_reader(agent_reader)
+        a_reg = client.get(
+            f"/api/v1/approvals/{reg_req_id}", headers={"Authorization": "Bearer stub"}
+        )
+        a_upd = client.get(
+            f"/api/v1/approvals/{upd_req_id}", headers={"Authorization": "Bearer stub"}
+        )
+        a_list = client.get(
+            "/api/v1/approvals",
+            params={"status": "pending"},
+            headers={"Authorization": "Bearer stub"},
+        )
+        assert (a_reg.status_code, a_upd.status_code, a_list.status_code) == (200, 200, 200)
+        assert a_upd.json()["proposed_effect"]["preview"]["changes"] == {
+            "notes": {"from": "before", "to": "after"}
+        }
+        for resp in (a_reg, a_upd, a_list):
+            for leaked in all_secret_refs:
+                assert leaked not in resp.text, (leaked, resp.text)
+
+        # MCP approval responses (whole=False) must NOT leak either secret_ref path.
+        for tool_name, arguments in (
+            ("meho_approvals_get", {"approval_request_id": reg_req_id}),
+            ("meho_approvals_get", {"approval_request_id": upd_req_id}),
+            ("meho_approvals_list", {"status": "pending"}),
+        ):
+            mcp_resp = client.post(
+                "/mcp",
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {"name": tool_name, "arguments": arguments},
+                },
+                headers=mcp_headers,
+            )
+            assert mcp_resp.status_code == 200, mcp_resp.text
+            body = mcp_resp.json()
+            assert "error" not in body, body
+            assert not body["result"].get("isError"), body
+            if tool_name == "meho_approvals_get":
+                assert arguments["approval_request_id"] in mcp_resp.text
+            else:
+                assert reg_req_id in mcp_resp.text
+                assert upd_req_id in mcp_resp.text
+            for leaked in all_secret_refs:
+                assert leaked not in mcp_resp.text, (tool_name, leaked, mcp_resp.text)
+
+        # Stored DB rows stay intact for the human approval view and execution.
+        stored_by_id = {str(r.id): r for r in await _requests()}
+        assert stored_by_id[reg_req_id].proposed_effect is not None
+        assert (
+            stored_by_id[reg_req_id].proposed_effect["preview"]["target"]["background_secret_ref"]
+            == reg_bg_ref
+        )
+        assert stored_by_id[upd_req_id].proposed_effect is not None
+        assert stored_by_id[upd_req_id].proposed_effect["preview"]["changes"][
+            "background_secret_ref"
+        ] == {"from": upd_old_bg_ref, "to": upd_new_bg_ref}
+    finally:
+        app.dependency_overrides.pop(verify_jwt_and_bind, None)
+        app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
+        get_settings.cache_clear()

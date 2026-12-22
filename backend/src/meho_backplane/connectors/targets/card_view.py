@@ -33,6 +33,51 @@ __all__ = [
     "targets_update_card_as_read",
 ]
 
+_RESTRICTED_SECRET_REF_KEYS: frozenset[str] = frozenset({"secret_ref", "background_secret_ref"})
+
+
+def _without_secret_ref_keys(mapping: Mapping[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in mapping.items() if key not in _RESTRICTED_SECRET_REF_KEYS}
+
+
+def _strip_restricted_secret_refs(effect: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of *effect* omitting secret-ref paths on restricted views."""
+    out = dict(effect)
+    echo = out.get("params_echo")
+    if isinstance(echo, Mapping):
+        out["params_echo"] = _without_secret_ref_keys(echo)
+
+    preview = out.get("preview")
+    if isinstance(preview, Mapping):
+        clean_preview = dict(preview)
+        preview_echo = clean_preview.get("params_echo")
+        if isinstance(preview_echo, Mapping):
+            clean_preview["params_echo"] = _without_secret_ref_keys(preview_echo)
+        target = clean_preview.get("target")
+        if isinstance(target, Mapping):
+            clean_preview["target"] = _without_secret_ref_keys(target)
+        changes = clean_preview.get("changes")
+        if isinstance(changes, Mapping):
+            clean_preview["changes"] = _without_secret_ref_keys(changes)
+        quoted_values = clean_preview.get("quoted_values")
+        if isinstance(quoted_values, Mapping):
+            clean_quoted = _without_secret_ref_keys(quoted_values)
+            if clean_quoted:
+                clean_preview["quoted_values"] = clean_quoted
+            else:
+                clean_preview.pop("quoted_values", None)
+        out["preview"] = clean_preview
+
+    top_quoted = out.get("quoted_values")
+    if isinstance(top_quoted, Mapping):
+        clean_top_quoted = _without_secret_ref_keys(top_quoted)
+        if clean_top_quoted:
+            out["quoted_values"] = clean_top_quoted
+        else:
+            out.pop("quoted_values", None)
+
+    return out
+
 
 def _append_unique_warnings(effect: dict[str, Any], new_warnings: list[str]) -> dict[str, Any]:
     if not new_warnings:
@@ -154,6 +199,7 @@ def _project_card(
     aliases: Any,
     secret_ref: Any,
     background_secret_ref: Any,
+    whole: bool,
 ) -> dict[str, Any]:
     quoted, warnings = _build_quoted_and_warnings(
         name=name,
@@ -161,7 +207,7 @@ def _project_card(
         secret_ref=secret_ref,
         background_secret_ref=background_secret_ref,
     )
-    out = dict(effect)
+    out = dict(effect) if whole else _strip_restricted_secret_refs(effect)
     if quoted:
         preview = out.get("preview")
         if isinstance(preview, Mapping):
@@ -176,7 +222,8 @@ def targets_register_card_as_read(effect: dict[str, Any], whole: bool) -> dict[s
 
     ``secret_ref`` and ``background_secret_ref`` are included only on ``whole=True``
     (human Console/REST) views so MCP and non-human/agent readers never receive
-    them via ``quoted_values`` or ``target_warnings``.
+    them via ``params_echo``, ``preview.target``, ``quoted_values``, or
+    ``target_warnings``.
     """
     name, aliases, secret_ref, background_secret_ref = _collect_register_fields(
         effect, include_secret_ref=whole
@@ -187,6 +234,7 @@ def targets_register_card_as_read(effect: dict[str, Any], whole: bool) -> dict[s
         aliases=aliases,
         secret_ref=secret_ref,
         background_secret_ref=background_secret_ref,
+        whole=whole,
     )
 
 
@@ -194,7 +242,9 @@ def targets_update_card_as_read(effect: dict[str, Any], whole: bool) -> dict[str
     """Attach quoted target identity fields and unsafe-char warnings for ``targets.update``.
 
     ``secret_ref`` and ``background_secret_ref`` are included only on ``whole=True``
-    (human Console/REST) views.
+    (human Console/REST) views so MCP and non-human/agent readers never receive
+    them via ``params_echo``, ``preview.target``, ``preview.changes`` (including
+    stored ``from``/``to`` values), ``quoted_values``, or ``target_warnings``.
     """
     name, aliases, secret_ref, background_secret_ref = _collect_update_fields(
         effect, include_secret_ref=whole
@@ -205,4 +255,5 @@ def targets_update_card_as_read(effect: dict[str, Any], whole: bool) -> dict[str
         aliases=aliases,
         secret_ref=secret_ref,
         background_secret_ref=background_secret_ref,
+        whole=whole,
     )

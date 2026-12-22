@@ -3900,8 +3900,8 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.44.0</strong></td>
-<td>The public image has no VMware connectors. They come as a separate, signed connector package that runs on top of the public image. The chart turns on request limits per person, counted in the chart's Valkey store (<code>broadcast.enabled</code>, on by default). <code>/metrics</code> and the <code>features</code> block of <code>/ready</code> need the metrics token from the Secret <code>&lt;release&gt;-metrics-auth</code>.</td>
-<td><strong>VMware users:</strong> run an overlay image built on this release that adds the VMware connector package. Keep <code>broadcast.enabled</code> on, or set <code>config.dispatchRateLimitPerMinute</code>, <code>config.dispatchMaxConcurrentOps</code> and <code>config.mcpSessionStartLimitPerMinute</code> to <code>"0"</code>. Give any scraper other than the chart's ServiceMonitor the token from <code>&lt;release&gt;-metrics-auth</code>.</td>
+<td>The public image has no VMware connectors. They come as a separate, signed connector package that runs on top of the public image. The chart turns on request limits per person, counted in the chart's Valkey store (<code>broadcast.enabled</code>, on by default). <code>/metrics</code> and the <code>features</code> block of <code>/ready</code> need the metrics token from the Secret <code>&lt;release&gt;-metrics-auth</code>. On a Google Secret Manager (<code>config.credentialBackend: gsm</code>) install, <code>gsm:</code> target logins are read only from projects listed in <code>GSM_PARAM_ALLOWED_PROJECTS</code> (chart <code>gsm.allowedProjects</code>), which defaults to empty.</td>
+<td><strong>VMware users:</strong> run an overlay image built on this release that adds the VMware connector package. <strong>Google Secret Manager users:</strong> set <code>gsm.allowedProjects</code> (or <code>GSM_PARAM_ALLOWED_PROJECTS</code>) in the same <code>helm upgrade</code>, otherwise every <code>gsm:</code> target is refused from the first minute. Keep <code>broadcast.enabled</code> on, or set <code>config.dispatchRateLimitPerMinute</code>, <code>config.dispatchMaxConcurrentOps</code> and <code>config.mcpSessionStartLimitPerMinute</code> to <code>"0"</code>. Give any scraper other than the chart's ServiceMonitor the token from <code>&lt;release&gt;-metrics-auth</code>.</td>
 </tr>
 <tr>
 <td><strong>v0.45.0</strong></td>
@@ -5582,6 +5582,11 @@ Rows of the next release are in this table at once.</p>
 <td><strong>v0.53.0</strong></td>
 <td>A hosted agent run that a person with Admin rights starts by hand (for example with <code>meho agent run</code>) cannot read secrets from Vault. This covers a <code>tenant_admin</code> of the current tenant, a person who is <code>tenant_admin</code> in any other tenant of the same login, and a platform admin. Vault reads the rights from the person's own token, while the run acts with the <code>operator</code> role. MEHO refuses the run's Vault login before it contacts Vault. A run that a person with no Admin rights starts, and a run through the scheduler, read secrets as before.</td>
 <td>If a hosted agent needs secrets, start its runs with a login that has no Admin rights in any tenant, or run it through the scheduler.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
+<td>A tenant can no longer import an API file under the name of a connector that has built-in operations (REST returns HTTP <code>422</code> and MCP returns <code>-32602</code> with <code>builtin_connector_tenant_import</code>; a platform admin can still run an install-wide import with no <code>tenant_id</code>). An agent login, a service login, and a hosted agent run of a person's login can no longer start an import (REST returns HTTP <code>403</code> and MCP returns a permission refusal). Rows from imports stored before the upgrade stay as they are.</td>
+<td>None. Use a connector's built-in operations or import custom specs under a distinct connector name, and run imports with a personal login.</td>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>

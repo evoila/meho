@@ -2227,16 +2227,21 @@ Rules:
 
 - The loaders keep the last 4 different reads per tenant, target and secret
   reference in memory (at most 4096 entries, the one used longest ago goes
-  first). So a call on a cached login, which reads no secret, is covered, and
-  so is a password that was just changed. A call never uses a value of another
-  tenant's target.
+  first). Targets with calls in flight stay pinned while those calls run,
+  concurrent calls pick up newly loaded login secrets before scrubbing, and
+  warm connector caches (`SecretReaders` and pooled SSH connections) carry
+  their login secrets so LRU eviction never leaves a cached login uncovered.
+  A call never uses a value of another tenant's target.
 - A match of 8 or more characters is replaced anywhere. A shorter one is
   replaced only where no letter, digit or `_` stands next to it: the password
   `admin` is removed from `user admin`, and `administrator` stays.
 - Text keys are scrubbed too. When two keys become the same, the later one
   gets ` (2)`. When a secret-named key changes, its value is hidden as well,
   because the later passes can no longer see the name.
-- When the secrets of a call could not all be read, the answer is refused.
+- When the secrets of a call could not all be read, the answer is refused
+  (including empty or non-text answers and handler-built results). The broken
+  read stays on that call only so a later call recovers once the stored secret
+  is fixed.
 
 Known limits: a secret of 1 to 3 characters, a secret that comes back as a
 number or in another encoding (hex, for example), previews made before a

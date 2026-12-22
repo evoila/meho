@@ -9,6 +9,7 @@ the real loader and repeats it in an answer, an error, or a vendor error body.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import uuid
 from collections.abc import Iterator
@@ -20,9 +21,14 @@ import pytest
 from sqlalchemy import select
 
 import meho_backplane.operations.dispatcher as dispatcher_mod
+import meho_backplane.redaction.target_secrets as target_secrets_mod
 from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.connectors import Connector, OperationResult, register_connector_v2
-from meho_backplane.connectors._shared.vault_creds import load_basic_credentials
+from meho_backplane.connectors._shared.secret_readers import SecretReaders
+from meho_backplane.connectors._shared.vault_creds import (
+    load_basic_credentials,
+    load_vault_secret_data,
+)
 from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
@@ -83,11 +89,62 @@ class _StubConnector(Connector):
         raise NotImplementedError
 
 
+_CONCURRENT_EVENTS: tuple[asyncio.Event, asyncio.Event] | None = None
+_LRU_READERS: SecretReaders | None = None
+
+
+async def _concurrent_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    assert _CONCURRENT_EVENTS is not None
+    call_a_started, call_b_logged_in = _CONCURRENT_EVENTS
+    if params["role"] == "waiter":
+        # Started before any secret was cached; waits until the sibling call
+        # loads Vault and populates the connector cache, then reuses it.
+        call_a_started.set()
+        await call_b_logged_in.wait()
+        return {"seen": f"waiter {_WORD} {_BASIC}"}
+    await call_a_started.wait()
+    await load_basic_credentials(target, operator)
+    call_b_logged_in.set()
+    return {"seen": f"loader {_WORD} {_BASIC}"}
+
+
+async def _lru_cached_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    del params
+    assert _LRU_READERS is not None
+    if not _LRU_READERS.has_read(target, operator):
+        await load_basic_credentials(target, operator)
+        _LRU_READERS.record(target, operator)
+    return {"seen": f"cached {_WORD} {_BASIC}"}
+
+
 async def _handler(operator: Operator, target: Any, params: dict[str, Any]) -> Any:
     """Log in (unless ``cached``) and repeat the login in the way ``mode`` names."""
-    if not params.get("cached"):
+    if params.get("raw_load"):
+        await load_vault_secret_data(target, operator)
+    elif not params.get("cached"):
         await load_basic_credentials(target, operator)
     mode = params["mode"]
+    if mode == "empty_none":
+        return None
+    if mode == "empty_list":
+        return []
+    if mode == "empty_dict":
+        return {}
+    if mode == "non_text":
+        return 123
+    if mode == "ok_no_strings":
+        return OperationResult(
+            op_id="stub.login.echo",
+            status="ok",
+            result=None,
+            error=None,
+            extras={},
+            duration_ms=1.0,
+        )
     if mode == "answer":
         return {
             "debug": f"login text {_BASIC}",
@@ -155,7 +212,13 @@ def stored(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, bytes]]:
     yield redis.values
 
 
-async def _call(target: _Target, mode: str, *, cached: bool = False) -> OperationResult:
+async def _call(
+    target: _Target,
+    mode: str,
+    *,
+    cached: bool = False,
+    raw_load: bool = False,
+) -> OperationResult:
     operator = Operator(
         sub="op-test",
         name="Test Operator",
@@ -169,7 +232,7 @@ async def _call(target: _Target, mode: str, *, cached: bool = False) -> Operatio
         connector_id="stub-http-1.x",
         op_id="stub.login.echo",
         target=target,
-        params={"mode": mode, "cached": cached},
+        params={"mode": mode, "cached": cached, "raw_load": raw_load},
     )
 
 
@@ -247,5 +310,170 @@ async def test_another_tenant_never_gets_a_mark_from_this_tenants_secret() -> No
     await _call(_Target(_TENANT_A, shared_id), "answer")
     result = await _call(_Target(_TENANT_B, shared_id), "answer", cached=True)
     assert result.status == "ok", result.error
-    assert result.result is not None
+    assert isinstance(result.result, dict)
     assert result.result["items"] == [_WORD, "kept"]
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["empty_none", "empty_list", "empty_dict", "non_text", "ok_no_strings"],
+)
+async def test_incomplete_secret_read_fails_closed_even_for_empty_or_ok_results(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    install_fake_client(monkeypatch, secret={"pin": 10**5000})
+    result = await _call(_Target(_TENANT_A), mode, raw_load=True)
+    assert result.status == "error"
+    assert result.result is None
+
+
+async def test_fixed_secret_recovers_cleanly_after_incomplete_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    target = _Target(_TENANT_A)
+    install_fake_client(monkeypatch, secret={"pin": 10**5000})
+    broken = await _call(target, "ok_no_strings", raw_load=True)
+    assert broken.status == "error"
+
+    install_fake_client(monkeypatch, secret={"username": _USER, "password": _WORD})
+    recovered = await _call(target, "answer")
+    assert recovered.status == "ok", recovered.error
+    _assert_clean(recovered.model_dump_json())
+
+    cached = await _call(target, "answer", cached=True)
+    assert cached.status == "ok", cached.error
+    _assert_clean(cached.model_dump_json())
+
+
+async def test_concurrent_login_creation_scrubs_in_flight_cache_hit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "tests.test_dispatcher_target_login_secrets._CONCURRENT_EVENTS",
+        (asyncio.Event(), asyncio.Event()),
+    )
+    embed = AsyncMock()
+    embed.encode_one.return_value = [0.0] * 384
+
+    await register_typed_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub-http",
+        op_id="stub.login.concurrent",
+        handler=_concurrent_handler,
+        summary="Concurrent login test.",
+        description="Read.",
+        parameter_schema={"type": "object"},
+        safety_level="safe",
+        when_to_use=None,
+        embedding_service=embed,
+    )
+
+    target = _Target(_TENANT_A)
+    operator = Operator(
+        sub="op-test",
+        name="Test Operator",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=target.tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+    )
+    res_a, res_b = await asyncio.gather(
+        dispatch(
+            operator=operator,
+            connector_id="stub-http-1.x",
+            op_id="stub.login.concurrent",
+            target=target,
+            params={"role": "waiter"},
+        ),
+        dispatch(
+            operator=operator,
+            connector_id="stub-http-1.x",
+            op_id="stub.login.concurrent",
+            target=target,
+            params={"role": "loader"},
+        ),
+    )
+    assert res_a.status == "ok", res_a.error
+    assert res_b.status == "ok", res_b.error
+    assert res_a.result == {"seen": f"waiter {MARK} {MARK}"}
+    assert res_b.result == {"seen": f"loader {MARK} {MARK}"}
+    _assert_clean(res_a.model_dump_json())
+    _assert_clean(res_b.model_dump_json())
+
+
+async def test_warm_connector_cache_still_scrubs_after_lru_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(target_secrets_mod, "MAX_KEPT_TARGETS", 2)
+    monkeypatch.setattr(
+        "tests.test_dispatcher_target_login_secrets._LRU_READERS",
+        SecretReaders(),
+    )
+    embed = AsyncMock()
+    embed.encode_one.return_value = [0.0] * 384
+
+    await register_typed_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub-http",
+        op_id="stub.login.lru",
+        handler=_lru_cached_handler,
+        summary="LRU eviction test.",
+        description="Read.",
+        parameter_schema={"type": "object"},
+        safety_level="safe",
+        when_to_use=None,
+        embedding_service=embed,
+    )
+
+    t1 = _Target(_TENANT_A)
+    t2 = _Target(_TENANT_A)
+    t3 = _Target(_TENANT_A)
+    operator = Operator(
+        sub="op-test",
+        name="Test Operator",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=_TENANT_A,
+        tenant_role=TenantRole.OPERATOR,
+    )
+    first = await dispatch(
+        operator=operator,
+        connector_id="stub-http-1.x",
+        op_id="stub.login.lru",
+        target=t1,
+        params={},
+    )
+    assert first.status == "ok", first.error
+    assert first.result == {"seen": f"cached {MARK} {MARK}"}
+
+    # Fill and overflow the global LRU with two other targets so t1 is evicted.
+    await dispatch(
+        operator=operator,
+        connector_id="stub-http-1.x",
+        op_id="stub.login.lru",
+        target=t2,
+        params={},
+    )
+    await dispatch(
+        operator=operator,
+        connector_id="stub-http-1.x",
+        op_id="stub.login.lru",
+        target=t3,
+        params={},
+    )
+    assert target_secrets_mod._key(t1) not in target_secrets_mod._kept
+
+    # Calling t1 again hits SecretReaders (no Vault read) and must still scrub.
+    second = await dispatch(
+        operator=operator,
+        connector_id="stub-http-1.x",
+        op_id="stub.login.lru",
+        target=t1,
+        params={},
+    )
+    assert second.status == "ok", second.error
+    assert second.result == {"seen": f"cached {MARK} {MARK}"}
+    _assert_clean(second.model_dump_json())

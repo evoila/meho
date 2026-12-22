@@ -41,7 +41,7 @@ import json
 import math
 import re
 import urllib.parse
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any, Final, cast
@@ -306,7 +306,16 @@ class CallSecrets:
     this instance only and are never placed in Python's global regex cache.
     """
 
-    __slots__ = ("_compiled", "_forms", "_incomplete", "_seen", "_store_reads", "_values")
+    __slots__ = (
+        "_compiled",
+        "_forms",
+        "_incomplete",
+        "_on_exit",
+        "_seen",
+        "_store_reads",
+        "_target_keys",
+        "_values",
+    )
 
     def __init__(self, values: Sequence[str] = ()) -> None:
         self._values: list[str] = []
@@ -315,6 +324,8 @@ class CallSecrets:
         self._compiled: re.Pattern[str] | None = None
         self._incomplete: bool = False
         self._store_reads: list[CallSecrets] = []
+        self._target_keys: list[tuple[str, str, str]] = []
+        self._on_exit: list[Callable[[], None]] = []
         for value in values:
             self.add(value)
 
@@ -369,6 +380,28 @@ class CallSecrets:
     def store_reads(self) -> tuple[CallSecrets, ...]:
         """The secret-store reads of this call, each with its own values."""
         return tuple(self._store_reads)
+
+    @property
+    def target_keys(self) -> tuple[tuple[str, str, str], ...]:
+        """The target secret cache keys attached to this call."""
+        return tuple(self._target_keys)
+
+    def add_target_key(self, key: tuple[str, str, str]) -> bool:
+        """Attach *key* to this call; return True when *key* was not already attached."""
+        if key in self._target_keys:
+            return False
+        self._target_keys.append(key)
+        return True
+
+    def add_on_exit(self, callback: Callable[[], None]) -> None:
+        """Register *callback* to run when the owning :func:`call_secrets_scope` exits."""
+        self._on_exit.append(callback)
+
+    def close(self) -> None:
+        """Run and clear exit callbacks registered on this scope."""
+        callbacks, self._on_exit = self._on_exit, []
+        for callback in callbacks:
+            callback()
 
     def add_store_read(self, read: CallSecrets) -> None:
         """Add one secret-store read to this call, unless the same values are there."""
@@ -543,3 +576,4 @@ def call_secrets_scope(
         yield secrets
     finally:
         _CURRENT_CALL_SECRETS.reset(token)
+        secrets.close()

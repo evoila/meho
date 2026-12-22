@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import contextvars
 import html
 import json
 import urllib.parse
@@ -188,3 +189,134 @@ def test_unreadable_secrets_fail_closed(monkeypatch: pytest.MonkeyPatch) -> None
         withheld = redact_error_result(result)
     assert withheld.error == ERROR_TEXT_WITHHELD
     assert withheld.extras == {"error_code": "e"}
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [None, [], {}, "", 123, True],
+)
+def test_incomplete_secret_fails_closed_on_empty_and_non_text_answers(payload: Any) -> None:
+    broken = CallSecrets()
+    broken._incomplete = True
+    with call_secrets_scope({}) as call:
+        call.add_store_read(broken)
+        with pytest.raises(CallSecretsIncompleteError):
+            scrub_login_secrets(payload)
+
+
+def test_incomplete_secret_fails_closed_on_handler_built_ok_result_without_strings() -> None:
+    from meho_backplane.connectors.schemas import OperationResult
+
+    broken = CallSecrets()
+    broken._incomplete = True
+    ok_empty = OperationResult(
+        status="ok", op_id="x.y", result=None, error=None, extras={}, duration_ms=1
+    )
+    ok_list = OperationResult(
+        status="ok", op_id="x.y", result=[], error=None, extras={}, duration_ms=1
+    )
+    with call_secrets_scope({}) as call:
+        call.add_store_read(broken)
+        with pytest.raises(CallSecretsIncompleteError):
+            scrub_login_secrets(ok_empty)
+        with pytest.raises(CallSecretsIncompleteError):
+            scrub_login_secrets(ok_list)
+
+
+def test_concurrent_login_secret_recorded_while_call_in_flight_is_scrubbed() -> None:
+    target = _target()
+    other_tenant = _target(tenant="b")
+    with call_secrets_scope({}):
+        # Call A starts before any login secret for ``target`` is cached.
+        use_kept_login_secrets(target)
+        # Sibling calls run in separate contexts and populate ``_kept`` while Call A is in flight.
+        contextvars.Context().run(
+            note_login_secrets, target, {"username": _USER, "password": _WORD}
+        )
+        contextvars.Context().run(
+            note_login_secrets, other_tenant, {"password": "other-tenant-secret-9999"}
+        )
+        assert scrub_login_secrets(f"leaked {_WORD}") == f"leaked {MARK}"
+        assert scrub_login_secrets("other-tenant-secret-9999") == "other-tenant-secret-9999"
+
+
+def test_active_target_is_pinned_against_lru_eviction_while_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ts, "MAX_KEPT_TARGETS", 2)
+    t1 = _target(target_id="1")
+    with call_secrets_scope({}):
+        use_kept_login_secrets(t1)
+        # Sibling calls in separate contexts load t1's secret, then overflow MAX_KEPT_TARGETS.
+        contextvars.Context().run(note_login_secrets, t1, {"password": _WORD})
+        contextvars.Context().run(
+            note_login_secrets, _target(target_id="2"), {"password": "other-secret-2222"}
+        )
+        contextvars.Context().run(
+            note_login_secrets, _target(target_id="3"), {"password": "other-secret-3333"}
+        )
+        # t1 stayed pinned despite being oldest and exceeding MAX_KEPT_TARGETS.
+        assert scrub_login_secrets(f"seen {_WORD}") == f"seen {MARK}"
+    # After the call exits, pins are cleared and the LRU trims back to the cap.
+    assert not ts._active_keys
+    assert len(ts._kept) <= 2
+
+
+def test_warm_secret_readers_restores_login_secret_after_lru_eviction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import uuid
+
+    from meho_backplane.auth.operator import Operator, TenantRole
+    from meho_backplane.connectors._shared.secret_readers import SecretReaders
+
+    monkeypatch.setattr(ts, "MAX_KEPT_TARGETS", 2)
+    tenant = uuid.UUID("00000000-0000-0000-0000-00000000a223")
+    operator = Operator(
+        sub="op-test",
+        name="Test Operator",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=tenant,
+        tenant_role=TenantRole.OPERATOR,
+    )
+    readers = SecretReaders()
+    t1 = _target(tenant=str(tenant), target_id="1")
+    with call_secrets_scope({}):
+        use_kept_login_secrets(t1)
+        note_login_secrets(t1, {"username": _USER, "password": _WORD})
+        readers.record(t1, operator)
+
+    # Evict t1 from the global LRU by loading two other targets.
+    note_login_secrets(_target(tenant=str(tenant), target_id="2"), {"password": "other-2222"})
+    note_login_secrets(_target(tenant=str(tenant), target_id="3"), {"password": "other-3333"})
+    assert ts._key(t1) not in ts._kept
+
+    # A later call gets a SecretReaders cache hit without reading Vault again.
+    with call_secrets_scope({}):
+        use_kept_login_secrets(t1)
+        assert readers.has_read(t1, operator) is True
+        assert scrub_login_secrets(f"token {_WORD} {_basic(_USER, _WORD)}") == (
+            f"token {MARK} {MARK}"
+        )
+
+
+def test_incomplete_secret_does_not_poison_kept_cache_after_secret_is_fixed() -> None:
+    target = _target()
+    # First read hits Python's integer-to-string safety bound -> incomplete read.
+    with call_secrets_scope({}):
+        use_kept_login_secrets(target)
+        note_login_secrets(target, {"pin": 10**5000})
+        with pytest.raises(CallSecretsIncompleteError):
+            scrub_login_secrets({"ok": True})
+
+    # Secret is fixed in the store; the next read succeeds and is not poisoned.
+    with call_secrets_scope({}):
+        use_kept_login_secrets(target)
+        note_login_secrets(target, {"password": _WORD})
+        assert scrub_login_secrets(f"fixed {_WORD}") == f"fixed {MARK}"
+
+    # Subsequent cached call also succeeds and scrubs the fixed secret cleanly.
+    with call_secrets_scope({}):
+        use_kept_login_secrets(target)
+        assert scrub_login_secrets(f"cached {_WORD}") == f"cached {MARK}"

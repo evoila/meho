@@ -70,8 +70,8 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   approvals plane. The ``sub``-keyed self-approval refusal (#1401) is
   unchanged — an approver still cannot approve a request it parked.
 * ``scopes`` — the OAuth 2.0 scopes granted to *this session*, lifted
-  from the standard ``scope`` claim (RFC 9068 §2.2.3; space-delimited,
-  configurable via ``JWT_SCOPES_CLAIM_NAME``). Drives the MCP
+  from the standard ``scope`` claim (RFC 9068 §2.2.3; space-delimited).
+  Drives the MCP
   agent-surface filter (Initiative #3153, #3154): the default working
   surface is always listed, and the operator planes are additionally
   listed only when the set carries ``mcp:admin``
@@ -85,7 +85,7 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   carries no ``scope`` claim sees only the working surface (fail-closed —
   a missing/garbage claim never elevates).
 * ``runner_id`` — the satellite runner principal's row UUID, lifted from
-  a configurable JWT claim (default ``runner_id``) when
+  the ``runner_id`` claim when
   ``principal_kind`` is :attr:`PrincipalKind.RUNNER`. Optional and
   defaults to ``None`` so every non-runner token (user / service /
   agent) materialises with ``runner_id is None``. The claim/kind pair is
@@ -114,8 +114,7 @@ Field choices reflect what G2.2 / G2.3 / G0.1 consumers actually need:
   ``principal_kind=user`` so the policy gate still auto-executes the ``safe``
   ops sensors are restricted to.
 * ``tenants`` — every tenant the person is in, with the login group
-  (and so the role) in each (#5236). Read from the ``meho_tenants`` claim
-  (``JWT_TENANTS_CLAIM_NAME``) by
+  (and so the role) in each (#5236). Read from the ``meho_tenants`` claim by
   :func:`~meho_backplane.auth.jwt._extract_tenants`. One login can list
   several tenants (``docs/decisions/2026-10-28-several-tenants-per-person.md``).
   Empty for a token without the claim and always empty for a machine

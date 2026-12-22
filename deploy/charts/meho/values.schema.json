@@ -441,12 +441,7 @@
         "backplaneUrl": {
           "type": "string",
           "pattern": "^(|https?://.+)$",
-          "description": "MCP audience binding (G0.8-T4 #633). Public base URL of the backplane, no trailing slash. Leave blank for the common ingress-fronted deploy: the chart derives `https://<ingress.host>` (scheme follows `ingress.tls.enabled`). Set explicitly when the public URL differs from the Ingress host. Must be empty or an `http(s)://` URL."
-        },
-        "mcpResourceUri": {
-          "type": "string",
-          "pattern": "^(|https?://.+)$",
-          "description": "MCP audience binding (G0.8-T4 #633). Canonical MCP resource URI, no trailing slash. Leave blank to derive `${BACKPLANE_URL}/mcp` (the documented default). Set explicitly only for a non-default MCP mount point. Must match the Keycloak oidc-audience-mapper value — see `docs/cross-repo/mcp-client-setup.md` Step 1. Must be empty or an `http(s)://` URL."
+          "description": "Public base URL of the backplane, no trailing slash. The MCP audience is always this URL + `/mcp`; the Keycloak oidc-audience-mapper must carry it (see `docs/cross-repo/mcp-client-setup.md` Step 1). Leave blank for the common ingress-fronted deploy: the chart derives `https://<ingress.host>` (scheme follows `ingress.tls.enabled`). Set explicitly when the public URL differs from the Ingress host. Must be empty or an `http(s)://` URL."
         },
         "forwardedAllowIps": {
           "type": "string",

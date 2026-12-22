@@ -55,6 +55,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
     TargetSecretReadFailedError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors._shared.vcf_auth import ConnectorAuthError
 from meho_backplane.connectors.schemas import FingerprintResult, ProbeFailureReason
@@ -330,7 +331,11 @@ def secret_read_answer(
     if isinstance(exc, CaughtSecretReadError):
         caught = exc
     else:
-        own = (TargetSecretNotFoundError, TargetSecretForbiddenError)
+        own = (
+            TargetSecretNotFoundError,
+            TargetSecretForbiddenError,
+            TargetSecretUnconfiguredError,
+        )
         if isinstance(exc, own) or any(
             f.error is exc and f.fault != "store_error" for f in failed_reads
         ):
@@ -431,6 +436,10 @@ async def fingerprint_or_unreachable(
         # failed read that no good read cleared is the one that ended it.
         ended = secret_read_failures[-1]
         if isinstance(ended.error, (TargetSecretNotFoundError, TargetSecretForbiddenError)):
+            raise ended.error
+        if isinstance(ended.error, TargetSecretUnconfiguredError) and not any(
+            f.fault == "store_error" for f in secret_read_failures
+        ):
             raise ended.error
         raise CaughtSecretReadError(ended)
     if target_errors is not None:

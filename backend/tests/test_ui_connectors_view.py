@@ -2594,6 +2594,10 @@ def _main_answer(fault: str, after: str) -> _Outcome:
     """Main's answer when a read fails with *fault* and the connector then does *after*."""
     if after == "ends":
         return ("stores", 200, "")
+    if fault == "missing" and after in {"let_out", "not_reachable"}:
+        # Changed on purpose (#8183): a target with no secret_ref answers 422
+        # ``target_no_login`` uniformly across connectors instead of HTTP 500.
+        return ("answers", 422, "target_no_login")
     if fault == "store_http_status":
         return ("answers", 503, SECRET_READ_CAUGHT_MESSAGE)
     return _FIXED_LEAVES

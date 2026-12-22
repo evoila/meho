@@ -690,7 +690,7 @@ async def _run_lifespan_startup() -> None:
     # Without PARAMS_HASH_KEY the first-start destination check does not
     # run, and the params hashes use a key made from DATABASE_URL. Warn,
     # but start.
-    warn_if_params_hash_key_missing(get_settings().params_hash_key)
+    warn_if_params_hash_key_missing(get_settings().params_hash_key.get_secret_value())
     # Without the Keycloak admin client, MEHO does not read the role of the
     # person who approved a run approval at the call. Warn, but start.
     warn_if_role_is_not_read(get_settings())

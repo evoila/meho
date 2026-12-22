@@ -11,7 +11,7 @@ import os
 from typing import Any, Final
 from uuid import UUID
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -355,7 +355,7 @@ class RuntimeSettings(BaseModel):
     # rather than starting a loop with no credentials. ``agent_default_model``
     # is the pinned model id the loop uses when an ``AgentDefinition`` does
     # not override it (full id in config, not a moving ``-latest`` tag).
-    anthropic_api_key: str = Field(default="", repr=False)
+    anthropic_api_key: SecretStr = SecretStr("")
     agent_default_model: str = Field(default="anthropic:claude-sonnet-5-5", min_length=1)
     # #3997 -- output-token limit for each Anthropic agent request. Since
     # pydantic-ai 2.52 an unset ``max_tokens`` means the model's maximum
@@ -408,7 +408,7 @@ class RuntimeSettings(BaseModel):
     # and never touch these settings. Empty defaults are fail-closed: a
     # deploy whose policy never registers an OpenAI-compat backend reads
     # none of these knobs (the bare ``Anthropic``-only path is unchanged).
-    openai_api_key: str = Field(default="", repr=False)
+    openai_api_key: SecretStr = SecretStr("")
     openai_base_url: str = ""
     openai_default_model: str = Field(default="openai:gpt-4o-mini", min_length=1)
     # G11.5-T6 #1080 — pre-execution budget enforcement knobs. The
@@ -454,7 +454,7 @@ class RuntimeSettings(BaseModel):
     vcf_paif_model: str = Field(default="openai:meta-llama/Llama-3.1-8B-Instruct", min_length=1)
     vcf_paif_oidc_token_url: str = ""
     vcf_paif_oidc_client_id: str = ""
-    vcf_paif_oidc_client_secret: str = Field(default="", repr=False)
+    vcf_paif_oidc_client_secret: SecretStr = SecretStr("")
     vcf_paif_oidc_scope: str = ""
     # G11.3-T2 #823 — cron + one-off trigger scheduler. ``tick_interval``
     # bounds how often the loop scans for due triggers; the default
@@ -532,7 +532,7 @@ class RuntimeSettings(BaseModel):
     # by disabling verification.
     mail_smtp_ca_bundle: str = Field(default="")
     mail_smtp_username: str = Field(default="")
-    mail_smtp_password: str = Field(default="", repr=False)
+    mail_smtp_password: SecretStr = SecretStr("")
     mail_from: str = Field(default="")
     mail_recipient_allowlist: str = Field(default="")
     # G11.3-T2 #823 / G0.19-T2 #1478 — autonomous-agent credential
@@ -739,7 +739,7 @@ def runtime_env() -> dict[str, Any]:
         gateway_unreported_mint_tick_interval_seconds=int(
             os.environ.get("GATEWAY_UNREPORTED_MINT_TICK_INTERVAL_SECONDS", "60"),
         ),
-        anthropic_api_key=os.environ.get("ANTHROPIC_API_KEY", "").strip(),
+        anthropic_api_key=SecretStr(os.environ.get("ANTHROPIC_API_KEY", "").strip()),
         agent_default_model=os.environ.get(
             "AGENT_DEFAULT_MODEL",
             "anthropic:claude-sonnet-5-5",
@@ -759,7 +759,7 @@ def runtime_env() -> dict[str, Any]:
         agent_approval_wait_timeout_seconds=float(
             os.environ.get("AGENT_APPROVAL_WAIT_TIMEOUT_SECONDS", "1800.0"),
         ),
-        openai_api_key=os.environ.get("OPENAI_API_KEY", "").strip(),
+        openai_api_key=SecretStr(os.environ.get("OPENAI_API_KEY", "").strip()),
         openai_base_url=os.environ.get("OPENAI_BASE_URL", "").strip(),
         openai_default_model=os.environ.get(
             "OPENAI_DEFAULT_MODEL",
@@ -782,7 +782,9 @@ def runtime_env() -> dict[str, Any]:
         ),
         vcf_paif_oidc_token_url=os.environ.get("VCF_PAIF_OIDC_TOKEN_URL", "").strip(),
         vcf_paif_oidc_client_id=os.environ.get("VCF_PAIF_OIDC_CLIENT_ID", "").strip(),
-        vcf_paif_oidc_client_secret=os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip(),
+        vcf_paif_oidc_client_secret=SecretStr(
+            os.environ.get("VCF_PAIF_OIDC_CLIENT_SECRET", "").strip()
+        ),
         vcf_paif_oidc_scope=os.environ.get("VCF_PAIF_OIDC_SCOPE", "").strip(),
         scheduler_tick_interval_seconds=int(
             os.environ.get("SCHEDULER_TICK_INTERVAL_SECONDS", "30"),
@@ -820,7 +822,7 @@ def runtime_env() -> dict[str, Any]:
         ),
         mail_smtp_ca_bundle=os.environ.get("MAIL_SMTP_CA_BUNDLE", "").strip(),
         mail_smtp_username=os.environ.get("MAIL_SMTP_USERNAME", "").strip(),
-        mail_smtp_password=os.environ.get("MAIL_SMTP_PASSWORD", "").strip(),
+        mail_smtp_password=SecretStr(os.environ.get("MAIL_SMTP_PASSWORD", "").strip()),
         mail_from=os.environ.get("MAIL_FROM", "").strip(),
         mail_recipient_allowlist=os.environ.get("MAIL_RECIPIENT_ALLOWLIST", ""),
         scheduler_agent_vault_path_pattern=os.environ.get(

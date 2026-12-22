@@ -580,3 +580,79 @@ async def test_a_target_error_code_the_route_does_not_know_gives_a_plain_refusal
         "code": "cannot_run",
         "reason": "MEHO refuses a call of this test read.",
     }
+
+
+@pytest.mark.asyncio
+async def test_two_classes_of_one_product_look_up_the_target_once(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With two connector classes and a target name, the route resolves the target once."""
+    v2 = type("_RunFakeV2", (_RunFake,), {"version": "2.x"})
+    monkeypatch.setitem(connector_registry._REGISTRY_V2, (_PRODUCT, "2.x", _IMPL), v2)
+    await _add(_row(version=_VERSION), _row(version="2.x"))
+    await _target("shared-box")
+
+    calls = 0
+    real_resolve = run_now_check._resolve_target_or_error
+
+    async def _counting_resolve(*args: Any, **kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        return await real_resolve(*args, **kwargs)
+
+    monkeypatch.setattr(run_now_check, "_resolve_target_or_error", _counting_resolve)
+    headers = {"Authorization": f"Bearer {_token()}"}
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(_KEY))
+        found = client.get(
+            _FORM, params={"product": _PRODUCT, "target": "shared-box"}, headers=headers
+        )
+        missing = client.get(
+            _FORM, params={"product": _PRODUCT, "target": "no-such-box"}, headers=headers
+        )
+    assert found.status_code == 200, found.text
+    found_classes = found.json()["classes"]
+    assert len(found_classes) == 2
+    assert all(
+        c["test_operation_run"] == {"can_run": True, "code": None, "reason": None}
+        for c in found_classes
+    )
+    assert missing.status_code == 200, missing.text
+    missing_classes = missing.json()["classes"]
+    assert len(missing_classes) == 2
+    assert all(
+        c["test_operation_run"]["can_run"] is False
+        and c["test_operation_run"]["code"] == "no_target"
+        for c in missing_classes
+    )
+    # 1 lookup for the found-target request + 1 lookup for the missing-target request.
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_no_target_lookup_when_no_class_declares_a_test_read(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """When no class of the product has an active test read, the target is not looked up."""
+    no_test_v1 = type("_NoTestV1", (_RunFake,), {"test_operation": None})
+    no_test_v2 = type("_NoTestV2", (_RunFake,), {"version": "2.x", "test_operation": None})
+    monkeypatch.setitem(connector_registry._REGISTRY_V2, (_PRODUCT, _VERSION, _IMPL), no_test_v1)
+    monkeypatch.setitem(connector_registry._REGISTRY_V2, (_PRODUCT, "2.x", _IMPL), no_test_v2)
+
+    calls = 0
+
+    async def _should_not_run(*_args: Any, **_kwargs: Any) -> Any:
+        nonlocal calls
+        calls += 1
+        raise AssertionError("target lookup should not run when no class has a test read")
+
+    monkeypatch.setattr(run_now_check, "_resolve_target_or_error", _should_not_run)
+    headers = {"Authorization": f"Bearer {_token()}"}
+    with respx.mock as mock_router:
+        mock_discovery_and_jwks(mock_router, public_jwks(_KEY))
+        resp = client.get(_FORM, params={"product": _PRODUCT, "target": "any-box"}, headers=headers)
+    assert resp.status_code == 200, resp.text
+    classes = resp.json()["classes"]
+    assert len(classes) == 2
+    assert all(c["test_operation_run"] is None for c in classes)
+    assert calls == 0

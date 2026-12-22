@@ -117,3 +117,28 @@ func TestVersion_UnreachableBackplaneWarnsAndSucceeds(t *testing.T) {
 		t.Fatalf("want a warning on stderr, got %q", stderr.String())
 	}
 }
+
+func TestVersion_UnstampedSourceChartSaysUnstamped(t *testing.T) {
+	for _, chartVersion := range []string{"0.2.0", "0.1.0"} {
+		t.Run(chartVersion, func(t *testing.T) {
+			withTempXDG(t)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write(mustJSON(map[string]any{
+					"git_sha": "0123456789abcdef", "build_date": "2026-10-01T00:00:00Z", "chart_version": chartVersion,
+				}))
+			}))
+			t.Cleanup(srv.Close)
+
+			stdout, stderr := runVersion(t, "--backplane", srv.URL)
+
+			want := "backplane unknown (unstamped chart " + chartVersion + ", commit 0123456789abcdef, built 2026-10-01T00:00:00Z) at " + srv.URL + "\n"
+			if !strings.Contains(stdout.String(), want) {
+				t.Fatalf("stdout missing %q:\n%s", want, stdout.String())
+			}
+			if stderr.Len() != 0 {
+				t.Fatalf("unexpected stderr: %q", stderr.String())
+			}
+		})
+	}
+}

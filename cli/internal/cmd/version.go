@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -95,12 +96,21 @@ func printBackplaneVersion(ctx context.Context, backplaneURL string, out, errOut
 			backplaneURL, redactedError(err))
 		return
 	}
-	release := "unknown"
-	if bp.ChartVersion != nil && *bp.ChartVersion != "" {
-		release = *bp.ChartVersion
+	chartVersion := ""
+	if bp.ChartVersion != nil {
+		chartVersion = strings.TrimSpace(*bp.ChartVersion)
 	}
-	fmt.Fprintf(out, "backplane %s (commit %s, built %s) at %s\n",
-		release, bp.GitSHA, bp.BuildDate, backplaneURL)
+	if version.IsUnstampedChartVersion(chartVersion) {
+		fmt.Fprintf(out, "backplane unknown (unstamped chart %s, commit %s, built %s) at %s\n",
+			chartVersion, bp.GitSHA, bp.BuildDate, backplaneURL)
+	} else {
+		release := "unknown"
+		if chartVersion != "" {
+			release = chartVersion
+		}
+		fmt.Fprintf(out, "backplane %s (commit %s, built %s) at %s\n",
+			release, bp.GitSHA, bp.BuildDate, backplaneURL)
+	}
 	// A backplane older than #5036 sends no list; say nothing then.
 	if bp.ConnectorPackages != nil {
 		fmt.Fprint(out, output.FormatConnectorPackages("", bp.ConnectorPackages))

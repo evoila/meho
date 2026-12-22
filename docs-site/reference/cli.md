@@ -3147,7 +3147,8 @@ meho kb add <slug> [flags]
 - `--dry-run` — write nothing; list the similar entries and say whether the write would go through
 - `--expected-revision` — revision_id of the entry as you read it (required to update an existing slug)
 - `--json` — emit raw KbEntry JSON instead of the human summary
-- `--metadata` — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook)
+- `--metadata` — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook; tags=... splits on spaces or semicolons into a list)
+- `--tag` — tag to attach under metadata.tags; repeat for multiple tags
 
 ### `meho kb delete`
 

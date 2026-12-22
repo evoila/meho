@@ -27,7 +27,9 @@ and in bash. In a new terminal, run Step 0 again.
 
     The `values-openshift.yaml` of v0.52.0 and older turns off the network
     rules of MEHO and Keycloak, because those charts cannot let OpenShift's
-    router in. The install works, but those two rules do not protect it.
+    router in. Before v0.52.0, the rule of OpenBao is off too. That
+    includes v0.50.0, the version this page installs. The install works,
+    but other pods in the cluster can reach the parts whose rule is off.
     Newer versions turn every network rule on.
 
 ## Who does what
@@ -489,9 +491,12 @@ EOF
 ```
 
 **MEHO's own address and the systems it manages.** Make this file for
-every version newer than v0.52.0. With the network rules on, MEHO may
-reach only its own parts and DNS. List everything else in
-`networkPolicy.extraEgress`, one rule for each network and port:
+every version newer than v0.52.0. For v0.52.0 and older, make it when
+MEHO will manage a system on a private address: `targetSsrfAllowlist`
+is needed there too, and the `networkPolicy` part has no effect. With
+the network rules on, MEHO may reach only its own parts and DNS. List
+everything else in `networkPolicy.extraEgress`, one rule for each
+network and port:
 
 - **MEHO's own address**, on port 443. The `certificate` line of the
   [first-start list](first-start-checks.md) opens a connection to

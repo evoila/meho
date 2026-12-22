@@ -175,6 +175,11 @@ _TRUNCATE_TABLES: tuple[str, ...] = (
     # ``operation_policy_override`` (migration ``0120``, #4711) holds the
     # operator's stricter risk levels; reset it with the descriptors.
     "operation_policy_override",
+    # ``operation_setup_proposal`` (migration ``0216``) carries a real
+    # ``REFERENCES endpoint_descriptor(id) ON DELETE CASCADE`` FK. PG
+    # rejects truncating ``endpoint_descriptor`` unless every referencing
+    # table is listed in the same statement.
+    "operation_setup_proposal",
     # ``event_outbox.tenant_id`` is a real ``REFERENCES tenant(id)`` FK from
     # migration ``0027`` (G11.3-T3 #824). PG rejects truncating ``tenant``
     # unless every referencing table is listed in the same statement, so

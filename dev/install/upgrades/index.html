@@ -5630,6 +5630,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td><code>SEARCH_HIT_CALL_HINTS</code>, <code>OPERATION_CONTRACT_GUIDANCE</code>, and <code>GROUP_LISTING_OPERATIONS</code> are retired and always on. <code>search_operations</code> ranked hits now always include <code>required_params</code> and <code>target_required</code>, exact-op contracts always include bounded <code>guidance</code> when present, and <code>list_operation_groups</code> always includes each group's typed/multi-step <code>operations</code> and supports the <code>group</code> filter.</td>
+<td>Remove <code>SEARCH_HIT_CALL_HINTS</code>, <code>OPERATION_CONTRACT_GUIDANCE</code>, and <code>GROUP_LISTING_OPERATIONS</code> from your backplane environment or Helm values.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>The server log events <code>vault_login_failed</code>, <code>vault_request_failed</code>, <code>vault_capability_preflight_failed</code> and <code>targets_discover_connector_failed</code> hold no text of the error and no traceback. They keep the error class; the three Vault events also keep the store's HTTP status and request id. <code>vault_login_failed</code> no longer logs the login mount, and names why a login failed in a new field <code>store_reason</code> only when the reason is on MEHO's list of login reasons (for example <code>token is expired</code>). The field <code>store_text</code> is gone.</td>
 <td>A log search or an alert that reads <code>store_text</code>, <code>login_mount</code> or <code>error</code> from these events reads <code>error_class</code>, <code>store_status</code> and <code>store_reason</code> instead. To see the store's own text, find the request id in the log of Vault or OpenBao.</td>
 </tr>

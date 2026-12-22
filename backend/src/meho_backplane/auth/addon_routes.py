@@ -40,7 +40,7 @@ import structlog
 from fastapi import Request
 from sqlalchemy import and_, or_, select
 
-from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.role_refusal import RoleRefusedError
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AddonPairing
@@ -53,6 +53,7 @@ __all__ = [
     "CLOSED_MESSAGE",
     "NO_OPERATIONS_CODE",
     "NO_OPERATIONS_MESSAGE",
+    "STALE_TOKEN_MESSAGE",
     "UNPAIRED_CODE",
     "UNPAIRED_MESSAGE",
     "is_paired_addon",
@@ -116,6 +117,13 @@ NO_OPERATIONS_CODE: Final[str] = "insufficient_role"
 NO_OPERATIONS_MESSAGE: Final[str] = (
     "This login has no access to operations. A person can ask for it with "
     "`meho addon set-operations <name> --on`; an Admin approves the request."
+)
+STALE_TOKEN_MESSAGE: Final[str] = (
+    "This token has the Reader role. Operations access is turned on for this add-on; "
+    "fetch a new token with the Operator role to use operations routes."
+)
+_OPERATIONS_TOKEN_ROLES: Final[frozenset[TenantRole]] = frozenset(
+    {TenantRole.OPERATOR, TenantRole.TENANT_ADMIN}
 )
 UNPAIRED_CODE: Final[str] = "addon_login_not_paired"
 UNPAIRED_MESSAGE: Final[str] = (
@@ -219,9 +227,10 @@ async def reject_paired_addon_off_its_routes(operator: Operator, request: Reques
     if route in ADDON_ROUTES:
         return
     if route in ADDON_OPERATIONS_ROUTES:
-        if pairing.operations_access:
+        if pairing.operations_access and operator.effective_tenant_role in _OPERATIONS_TOKEN_ROLES:
             return
-        code, message = NO_OPERATIONS_CODE, NO_OPERATIONS_MESSAGE
+        code = NO_OPERATIONS_CODE
+        message = STALE_TOKEN_MESSAGE if pairing.operations_access else NO_OPERATIONS_MESSAGE
     else:
         code, message = CLOSED_CODE, CLOSED_MESSAGE
     structlog.get_logger(__name__).warning(

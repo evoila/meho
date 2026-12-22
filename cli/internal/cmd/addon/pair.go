@@ -129,6 +129,8 @@ func checkAddonName(name string) string {
 	switch {
 	case name == "":
 		return "<name> must not be empty"
+	case name == "." || name == "..":
+		return fmt.Sprintf("<name> %q must not be a dot path segment", name)
 	case len(name) > addonNameMaxLength:
 		return fmt.Sprintf("<name> must be at most %d characters", addonNameMaxLength)
 	case !addonNamePattern.MatchString(name):

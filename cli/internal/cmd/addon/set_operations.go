@@ -40,7 +40,7 @@ func newSetOperationsCmd() *cobra.Command {
 			"operations routes open with the next token the add-on gets. With " +
 			"--off its login gets the read_only role, and the operations routes " +
 			"are closed at once.\n\n" +
-			"You need the operator role to ask. The request waits until an Admin " +
+			"You need the tenant_admin role to ask. The request waits until an Admin " +
 			"approves it in the web console; nothing changes before that. The " +
 			"command prints the id of the approval request and exits 0.",
 		Example:       "  meho addon set-operations automation --on",

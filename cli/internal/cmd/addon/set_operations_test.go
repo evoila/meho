@@ -94,6 +94,8 @@ func TestSetOperationsNeedsExactlyOneChoiceAndASafeName(t *testing.T) {
 		{"automation", "--on", "--off"},
 		{"automation", "--on=false"},
 		{"", "--on"},
+		{".", "--on"},
+		{"..", "--on"},
 		{"a/b", "--on"},
 	} {
 		_, stderr, err := runSetOperationsArgs(t, append(args, "--json")...)
@@ -108,7 +110,7 @@ func TestSetOperationsErrors(t *testing.T) {
 		wantCode string
 		wantText string
 	}{
-		{"reader", writeDetail(http.StatusForbidden, "insufficient_role"), "insufficient_role", setOperationsRoleAdvice},
+		{"not admin", writeDetail(http.StatusForbidden, "insufficient_role"), "insufficient_role", setOperationsRoleAdvice},
 		{"not paired", writeDetail(http.StatusNotFound, "addon_not_paired"), "unexpected_response", "no add-on named"},
 		{"no approval id", func(w http.ResponseWriter, _ *http.Request) {
 			w.Header().Set("Content-Type", "application/json")

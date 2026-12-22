@@ -7,13 +7,13 @@ Through the real REST routes, the real dispatcher and the real approval
 queue. Keycloak is a fake admin API that keeps the protocol mappers of each
 client, so a token of the add-on carries the role Keycloak holds now.
 
-* **On:** an Operator asks, an Admin approves in the web console, and the
+* **On:** an Admin asks, an Admin approves in the web console, and the
   add-on's next token reaches the operations routes. Its login, read limits
   and standing grants are the same rows as before.
 * **Off:** the operations routes answer 403 at once, also for a token that
   still has the Operator role.
-* **Who:** a Reader, a machine login and an add-on cannot ask; an Operator
-  cannot approve, and an Admin cannot approve outside the web console.
+* **Who:** a Reader, an Operator, a machine login and an add-on cannot ask; an
+  Operator cannot approve, and an Admin cannot approve outside the web console.
 * **Bad cases:** another tenant, a wrong body, a Keycloak failure at each
   step, and a pairing that changed while the request waited. Each leaves the
   add-on with no more access than before.
@@ -32,9 +32,14 @@ import pytest
 import respx
 from sqlalchemy import select
 
-from meho_backplane.auth.addon_routes import NO_OPERATIONS_CODE, NO_OPERATIONS_MESSAGE
+from meho_backplane.auth.addon_routes import (
+    NO_OPERATIONS_CODE,
+    NO_OPERATIONS_MESSAGE,
+    STALE_TOKEN_MESSAGE,
+)
 from meho_backplane.auth.keycloak_admin import KeycloakAdminClient, KeycloakAdminError
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
+from meho_backplane.auth.runner_principals import NAME_MAX_LENGTH
 from meho_backplane.connectors.addon.ops import (
     ADDON_REGISTRY_CONNECTOR_ID,
     ADDON_SET_OPERATIONS_OP_ID,
@@ -77,6 +82,7 @@ _ADMIN_URL = "https://keycloak.test/admin/realms/meho"
 #: A made-up secret of MEHO's Keycloak admin client: it must show up nowhere.
 _ADMIN_SECRET = "made-up-" + "admin-value-314"
 _NO_OPERATIONS = {"detail": NO_OPERATIONS_CODE, "message": NO_OPERATIONS_MESSAGE}
+_STALE_TOKEN = {"detail": NO_OPERATIONS_CODE, "message": STALE_TOKEN_MESSAGE}
 
 
 def _mapper(value: str, *, mapper_id: str = "m-role") -> dict[str, Any]:
@@ -242,7 +248,7 @@ async def _ask(
     wanted: Any,
     *,
     name: str = "ops",
-    role: TenantRole = TenantRole.OPERATOR,
+    role: TenantRole = TenantRole.TENANT_ADMIN,
     tenant: uuid.UUID = TENANT,
 ) -> httpx.Response:
     ac, key = client
@@ -386,6 +392,35 @@ async def test_off_closes_the_operations_routes_at_once(
     assert alive.status_code == 200
 
 
+async def test_pre_approval_reader_token_cannot_call_operations_routes_after_on(
+    client: tuple[httpx.AsyncClient, Any], keycloak: _FakeKeycloak
+) -> None:
+    ac, key = client
+    await _pairing(keycloak, operations=False)
+    pre_on_token = await _addon(key, keycloak)
+
+    result = await _approve(await _ask(client, True))
+    assert result.status == "ok", result
+    assert (await _row()).operations_access is True
+
+    preview_body = _call(True)
+    for method, path, body in (
+        ("POST", "/api/v1/operations/preview", preview_body),
+        ("GET", "/api/v1/targets", None),
+        ("GET", "/api/v1/operations/groups", None),
+    ):
+        refused = await ac.request(method, path, json=body, headers=pre_on_token)
+        assert (refused.status_code, refused.json()) == (403, _STALE_TOKEN)
+    assert (await ac.get("/api/v1/health/live", headers=pre_on_token)).status_code == 200
+
+    post_on_token = await _addon(key, keycloak)
+    assert (await ac.get("/api/v1/targets", headers=post_on_token)).status_code == 200
+    preview_ok = await ac.post(
+        "/api/v1/operations/preview", json=preview_body, headers=post_on_token
+    )
+    assert preview_ok.status_code == 200, preview_ok.text
+
+
 @pytest.mark.parametrize("wanted", [True, False])
 async def test_the_card_names_the_pairing_and_what_it_reaches_after(
     client: tuple[httpx.AsyncClient, Any], keycloak: _FakeKeycloak, wanted: bool
@@ -411,14 +446,15 @@ async def test_the_card_names_the_pairing_and_what_it_reaches_after(
 # ---------------------------------------------------------------------------
 
 
-async def test_a_reader_cannot_ask(
-    client: tuple[httpx.AsyncClient, Any], keycloak: _FakeKeycloak
+@pytest.mark.parametrize("role", [TenantRole.READ_ONLY, TenantRole.OPERATOR])
+async def test_a_reader_or_operator_cannot_ask(
+    client: tuple[httpx.AsyncClient, Any], keycloak: _FakeKeycloak, role: TenantRole
 ) -> None:
     await _pairing(keycloak)
-    refused = await _ask(client, True, role=TenantRole.READ_ONLY)
+    refused = await _ask(client, True, role=role)
     assert (refused.status_code, refused.json()["detail"]) == (403, "insufficient_role")
     # The same through the dispatcher, without the route.
-    call = await call_operation(_decider(TenantRole.READ_ONLY, web=False), _call(True))
+    call = await call_operation(_decider(role, web=False), _call(True))
     assert call["status"] == "denied", call
     assert await _requests() == []
 
@@ -440,11 +476,11 @@ async def test_a_machine_login_cannot_ask(
     refused = await ac.put(
         "/api/v1/addons/pairings/ops/operations-access",
         json={"operations_access": True},
-        headers=_person(key, TenantRole.OPERATOR, principal_kind=kind),
+        headers=_person(key, TenantRole.TENANT_ADMIN, principal_kind=kind),
     )
     assert refused.status_code == 403, refused.text
     assert "human_principal_required" in refused.text
-    machine = _decider(TenantRole.OPERATOR, web=False).model_copy(
+    machine = _decider(TenantRole.TENANT_ADMIN, web=False).model_copy(
         update={"principal_kind": PrincipalKind(kind)}
     )
     call = await call_operation(machine, _call(True))
@@ -522,7 +558,7 @@ async def test_another_tenant_cannot_ask_and_its_addon_of_the_same_name_is_untou
     missing = await _ask(client, True, name="only-one", tenant=_OTHER_TENANT)
     assert (missing.status_code, missing.json()["detail"]) == (404, "addon_not_paired")
     call = await call_operation(
-        _decider(TenantRole.OPERATOR, web=False, tenant=_OTHER_TENANT), _call(True, "only-one")
+        _decider(TenantRole.TENANT_ADMIN, web=False, tenant=_OTHER_TENANT), _call(True, "only-one")
     )
     assert call["status"] != "awaiting_approval", call
     assert await _requests() == []
@@ -555,7 +591,21 @@ async def test_a_wrong_body_is_refused(
     refused = await ac.put(
         "/api/v1/addons/pairings/ops/operations-access",
         json=body,
-        headers=_person(key, TenantRole.OPERATOR),
+        headers=_person(key, TenantRole.TENANT_ADMIN),
+    )
+    assert refused.status_code == 422, refused.text
+    assert await _requests() == []
+
+
+async def test_an_overlong_name_is_refused(
+    client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    ac, key = client
+    long_name = "a" * (NAME_MAX_LENGTH + 1)
+    refused = await ac.put(
+        f"/api/v1/addons/pairings/{long_name}/operations-access",
+        json={"operations_access": True},
+        headers=_person(key, TenantRole.TENANT_ADMIN),
     )
     assert refused.status_code == 422, refused.text
     assert await _requests() == []
@@ -591,6 +641,24 @@ async def test_on_that_fails_in_keycloak_opens_nothing(
     assert row.operations_access is False
     assert keycloak.role(row.keycloak_internal_id) == TenantRole.READ_ONLY.value
     assert _ADMIN_SECRET not in await _everything_stored() + str(result)
+
+
+async def test_repeated_on_that_fails_in_keycloak_keeps_existing_access_and_reports_it(
+    client: tuple[httpx.AsyncClient, Any], keycloak: _FakeKeycloak
+) -> None:
+    ac, key = client
+    await _pairing(keycloak, operations=True)
+    existing_token = await _addon(key, keycloak)
+    assert (await ac.get("/api/v1/targets", headers=existing_token)).status_code == 200
+
+    answer = await _ask(client, True)
+    keycloak.get_status = 500
+    result = await _approve(answer)
+    assert result.status == "error", result
+    assert "still has operations access" in str(result.extras), result
+    assert "still has no access" not in str(result.extras), result
+    assert (await _row()).operations_access is True
+    assert (await ac.get("/api/v1/targets", headers=existing_token)).status_code == 200
 
 
 async def test_off_that_fails_in_keycloak_still_closes_and_a_new_request_finishes(
@@ -748,3 +816,40 @@ async def test_a_network_error_is_a_keycloak_error(method: str) -> None:
         async with KeycloakAdminClient.from_settings() as kc:
             with pytest.raises(KeycloakAdminError, match="network error"):
                 await kc.set_client_tenant_role("kc-1", "read_only")
+
+
+@pytest.mark.parametrize(
+    "bad_mapper_id",
+    [".", "..", "a/b", "a\\b", "%2e%2e", "%2F", "m\x00role", "m\x7frole"],
+)
+async def test_invalid_mapper_id_is_rejected_before_put(bad_mapper_id: str) -> None:
+    with respx.mock(assert_all_called=False) as router:
+        router.post(url__regex=r".*/token$").mock(
+            return_value=httpx.Response(200, json={"access_token": "admin-tok"})
+        )
+        router.get(url__regex=r".*/protocol-mappers/models$").mock(
+            return_value=httpx.Response(200, json=[_mapper("operator", mapper_id=bad_mapper_id)])
+        )
+        put = router.put(url__regex=r".*").mock(return_value=httpx.Response(204))
+        async with KeycloakAdminClient.from_settings() as kc:
+            with pytest.raises(KeycloakAdminError, match="single path segment"):
+                await kc.set_client_tenant_role("kc-1", "read_only")
+    assert put.called is False
+
+
+@pytest.mark.parametrize(
+    "bad_client_id",
+    ["", ".", "..", "../other", "a/b", "a\\b", "%2e%2e", "%2F", "kc\x00id", "kc\n1"],
+)
+async def test_invalid_client_id_is_rejected_before_get(bad_client_id: str) -> None:
+    with respx.mock(assert_all_called=False) as router:
+        router.post(url__regex=r".*/token$").mock(
+            return_value=httpx.Response(200, json={"access_token": "admin-tok"})
+        )
+        get = router.get(url__regex=r".*").mock(return_value=httpx.Response(200, json=[]))
+        put = router.put(url__regex=r".*").mock(return_value=httpx.Response(204))
+        async with KeycloakAdminClient.from_settings() as kc:
+            with pytest.raises(KeycloakAdminError, match="single path segment"):
+                await kc.set_client_tenant_role(bad_client_id, "read_only")
+    assert get.called is False
+    assert put.called is False

@@ -13,7 +13,7 @@ and the command is ``meho addon set-operations <name> --on`` or ``--off``.
 
 * It is a change of rights: every call waits, and only an Admin approves it,
   in the web console. The Admin may be the person who asked.
-* Only a person asks, with the Operator role or higher. A Reader cannot ask
+* Only a person with the Admin role asks. A Reader or an Operator cannot ask
   for a change.
 * The approval card names the pairing by its id and its login, and says what
   the add-on reaches after the change. The approved run changes only a
@@ -99,10 +99,14 @@ NO_CARD_PAIRING: Final[str] = (
 )
 CHANGED: Final[str] = (
     "addon.set_operations: the pairing is not the one on the approval card any more. "
-    "The operations access was not turned on. Send a new request."
+    "The operations access was not changed. Send a new request."
 )
-_KEYCLOAK_ON: Final[str] = (
+_KEYCLOAK_ON_STILL_OFF: Final[str] = (
     "The add-on still has no access to operations. Fix the cause and send a new request."
+)
+_KEYCLOAK_ON_STILL_ON: Final[str] = (
+    "Nothing was changed: the add-on still has operations access. "
+    "Fix the cause and send a new request."
 )
 _KEYCLOAK_OFF: Final[str] = (
     "The operations routes are closed to the add-on, but its login may still have the "
@@ -167,8 +171,8 @@ _LLM_INSTRUCTIONS: Final[dict[str, Any]] = {
         "without pairing the add-on anew."
     ),
     "preconditions": (
-        "Only a person with the `operator` role or higher asks; an agent login is refused. "
-        "Each call waits until an Admin approves it in the web console."
+        "Only a person with the `tenant_admin` role asks; a Reader, an Operator, or an "
+        "agent login is refused. Each call waits until an Admin approves it in the web console."
     ),
     "parameter_hints": {
         "name": "Required. The name of the paired add-on.",
@@ -225,7 +229,7 @@ def _approved_pairing() -> dict[str, object] | None:
     return state
 
 
-def _keycloak_error(exc: KeycloakAdminError, *, wanted: bool) -> ValueError:
+def _keycloak_error(exc: KeycloakAdminError, *, wanted: bool, was_on: bool) -> ValueError:
     """The plain error of a Keycloak failure: what happened, and what the add-on reaches now."""
     if isinstance(exc, KeycloakAdminNotConfiguredError):
         cause = "the Keycloak admin client of MEHO is not set up"
@@ -233,7 +237,13 @@ def _keycloak_error(exc: KeycloakAdminError, *, wanted: bool) -> ValueError:
         cause = "Keycloak has no login of this add-on"
     else:
         cause = f"Keycloak could not change the role of the login ({type(exc).__name__})"
-    return ValueError(f"addon.set_operations: {cause}. {_KEYCLOAK_ON if wanted else _KEYCLOAK_OFF}")
+    if not wanted:
+        after = _KEYCLOAK_OFF
+    elif was_on:
+        after = _KEYCLOAK_ON_STILL_ON
+    else:
+        after = _KEYCLOAK_ON_STILL_OFF
+    return ValueError(f"addon.set_operations: {cause}. {after}")
 
 
 async def addon_set_operations(
@@ -248,8 +258,9 @@ async def addon_set_operations(
     del target
     name, wanted = _params(params)
     expected = _approved_pairing()
+    service = AddonPairingService()
     try:
-        entry = await AddonPairingService().set_operations_access(
+        entry = await service.set_operations_access(
             operator.tenant_id, name, wanted, expected=expected
         )
     except AddonNotPairedError as exc:
@@ -263,7 +274,12 @@ async def addon_set_operations(
             operations_access=wanted,
             reason=type(exc).__name__,
         )
-        raise _keycloak_error(exc, wanted=wanted) from exc
+        if expected is not None and isinstance(expected.get("operations_access"), bool):
+            was_on = bool(expected["operations_access"])
+        else:
+            current = await service.get(operator.tenant_id, name)
+            was_on = bool(current and current.operations_access)
+        raise _keycloak_error(exc, wanted=wanted, was_on=was_on) from exc
     return {
         "pairing_id": str(entry.id),
         "name": entry.name,

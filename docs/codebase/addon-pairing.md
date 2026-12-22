@@ -70,9 +70,10 @@ The route changes nothing itself. It sends the call to the typed operation
 `addon.set_operations` of MEHO's own connector `addon-registry-1.x`
 (`connectors/addon/ops.py`), and answers 202 with the approval request id.
 
-- **Who asks:** a person with the Operator role or higher. A Reader gets 403
-  `insufficient_role`. A service, agent or runner login gets 403
-  `human_principal_required` on the route and `denied` through
+- **Who asks:** a person with the Admin role (`tenant_admin`). A Reader or an
+  Operator gets 403 `insufficient_role` on the route and `denied` through
+  `call_operation` (`register_role_floor`). A service, agent or runner login
+  gets 403 `human_principal_required` on the route and `denied` through
   `call_operation`, so no add-on asks for more rights. An add-on that is not
   paired in the caller's tenant answers 404, and no request is made.
 - **Who approves:** it is a change of rights (`register_rights_change_op`), so
@@ -84,23 +85,28 @@ The route changes nothing itself. It sends the call to the typed operation
   has these values. MEHO checks this before the run and once more on the
   locked row, so a pairing made anew under the same name is not changed.
 - **The order of the two writes** (`AddonPairingService.set_operations_access`)
-  keeps the add-on closed when a step fails:
+  never widens access when a step fails:
 
 | Change | First | Then | When Keycloak fails |
 |---|---|---|---|
 | Off | store "no operations" and commit: the operations routes are closed at once, also for a token that still has the Operator role | give the login the Reader role | The routes stay closed; the error says that the login may still have the Operator role. A new request finishes the change. |
-| On | give the login the Operator role | store "operations" and commit | Nothing is opened. |
+| On | give the login the Operator role | store "operations" and commit | Nothing is changed: an add-on without operations stays closed, and one that already had them keeps them (the error reports which). |
 
 - **In Keycloak** only the value of one protocol mapper changes: the
   hardcoded-claim mapper for `tenant_role` that pairing made
   (`KeycloakAdminClient.set_client_tenant_role`). When the client does not have
   exactly one mapper for that claim, MEHO writes nothing and the call fails.
 - **Turned on**, the operations routes open with the next token the add-on
-  gets. Its current token still has the Reader role.
+  gets. Its current token still has the Reader role, and `addon_routes.py`
+  refuses Reader-role tokens on operations routes with 403 `insufficient_role`
+  until the add-on fetches a new Operator token.
 
-To go back to an older release, first turn operations access off for every
-add-on that has it: an older release does not know the short list and gives
-an add-on login with the Operator role every route of that role.
+To go back to v0.49.0 or an older release, first complete an approved
+`meho addon set-operations <name> --off` change (approved in the web console
+and finished in Keycloak) for every add-on that has operations access, and wait
+for previously issued Operator tokens to expire before downgrading: an older
+release does not know the short list and gives an add-on login with the
+Operator role every route of that role.
 
 ### The short list of routes
 

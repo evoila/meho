@@ -469,10 +469,12 @@ class AddonPairingService:
         sessionmaker = get_sessionmaker()
         async with sessionmaker() as session:
             result = await session.execute(
-                select(AddonPairing).where(
+                select(AddonPairing)
+                .where(
                     AddonPairing.tenant_id == tenant_id,
                     AddonPairing.name == name,
                 )
+                .with_for_update()
             )
             row = result.scalar_one_or_none()
             if row is None:
@@ -480,19 +482,18 @@ class AddonPairingService:
             keycloak_internal_id = row.keycloak_internal_id
             row_id = row.id
 
-        kc_client = KeycloakAdminClient.from_settings()
-        try:
-            async with kc_client:
-                await kc_client.delete_client(keycloak_internal_id)
-        except KeycloakClientNotFoundError:
-            self._log.warning(
-                "addon_unpair_keycloak_not_found",
-                tenant_id=str(tenant_id),
-                name=name,
-                keycloak_internal_id=keycloak_internal_id,
-            )
+            kc_client = KeycloakAdminClient.from_settings()
+            try:
+                async with kc_client:
+                    await kc_client.delete_client(keycloak_internal_id)
+            except KeycloakClientNotFoundError:
+                self._log.warning(
+                    "addon_unpair_keycloak_not_found",
+                    tenant_id=str(tenant_id),
+                    name=name,
+                    keycloak_internal_id=keycloak_internal_id,
+                )
 
-        async with sessionmaker() as session:
             await session.execute(delete(AddonPairing).where(AddonPairing.id == row_id))
             await session.commit()
 
@@ -519,13 +520,13 @@ class AddonPairingService:
         and its open requests stay. *expected* is the :func:`pairing_state`
         the approver saw; the pairing must still have it.
 
-        The order keeps the add-on closed when a step fails:
+        The order never widens access when a step fails:
 
         * **Off:** the stored choice is committed first, so the operations
           routes are closed at once, also for a token with the Operator role.
           Then the login gets the Reader role.
         * **On:** the login gets the Operator role first; then the choice is
-          stored.
+          stored. If Keycloak fails, the stored choice is left unchanged.
 
         The row stays locked while MEHO calls Keycloak, so two changes of one
         pairing, and an unpair of it, run one after the other. The Keycloak

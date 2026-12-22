@@ -101,7 +101,7 @@ One command changes the choice of a paired add-on:
 - Turn operations on: `meho addon set-operations <name> --on`.
 - Turn operations off: `meho addon set-operations <name> --off`.
 
-You need the Operator role to ask. The command prints the id of an approval
+You need the Admin role to ask. The command prints the id of an approval
 request, and nothing changes yet. An Admin approves the request in the web
 console. The approval card names the add-on and says what it reaches after
 the change.
@@ -110,18 +110,26 @@ The add-on keeps its login and its client secret. Its read limits, its
 standing grants and its open requests stay as they are. When you turn
 operations on, standing grants that the login already has count again, so
 look at them first:
-`meho service-principals grants list --principal <login-sub>`.
+`meho service-principals grants list --principal <login-sub> --limit 100 --offset 0`
+(repeat with `--offset 100`, `200`, and so on until a page returns fewer than
+100 grants).
 
-- **On:** the add-on can use operations with the next token it gets.
+- **On:** the add-on can use operations with the next token it gets. A Reader
+  token issued before the approval cannot call operations routes.
 - **Off:** the operations routes are closed at once, also for the token the
   add-on has now.
 
-If Keycloak cannot be reached while the change runs, the add-on has no access
-to operations, and the result of the request says what to do.
+If Keycloak cannot be reached while turning operations on, nothing is changed
+(an add-on without operations stays closed, and one that already had them keeps
+them). While turning operations off, the operations routes are closed at once,
+and the result of the request says how to finish the role change in Keycloak.
 
-To go back to an older MEHO release, first turn operations off for every
-add-on that has it. An older release does not know the short list: it gives
-an add-on login with the Operator role every route of that role.
+To go back to v0.49.0 or an older MEHO release, first complete an approved
+`meho addon set-operations <name> --off` change (approved in the web console
+and finished in Keycloak) for every add-on that has operations access, and wait
+for any previously issued Operator tokens to expire before downgrading. An
+older release does not know the short list: it gives an add-on login with the
+Operator role every route of that role.
 
 ## The two add-ons
 

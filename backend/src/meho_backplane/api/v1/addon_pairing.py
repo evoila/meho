@@ -33,7 +33,7 @@ Route inventory
   operations access of a paired add-on on or off, on the same login. It never
   changes anything at once: it waits for approval as ``addon.set_operations``
   (202 with the approval request id), and only an Admin approves it, in the web
-  console. 404 when absent / cross-tenant. Role: ``operator``, and a person
+  console. 404 when absent / cross-tenant. Role: ``tenant_admin``, and a person
   only (403 ``human_principal_required`` for a machine login).
 * ``POST /api/v1/addons/pairings/{name}/heartbeat`` — the paired add-on
   reports liveness (stamps ``last_seen_at``). Requires a **service**
@@ -64,6 +64,7 @@ from meho_backplane.auth.keycloak_admin import (
 )
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.rbac import ensure_human_principal, require_role
+from meho_backplane.auth.runner_principals import NAME_MAX_LENGTH
 from meho_backplane.middleware import verify_jwt_and_bind
 from meho_backplane.operations.addon_pairing import (
     AddonAlreadyPairedError,
@@ -111,7 +112,7 @@ def _require_person(operator: Operator = _require_jwt) -> Operator:
 
 _SET_OPERATIONS_NEEDS_PERSON: Final[str] = (
     "only a person can ask to change the operations access of an add-on, because it "
-    "changes the rights of a login. A person with the operator role runs "
+    "changes the rights of a login. A person with the tenant_admin role runs "
     "`meho addon set-operations <name> --on` or `--off` with their own sign-in."
 )
 
@@ -275,9 +276,9 @@ async def unpair_addon(
     responses=AWAITING_APPROVAL_RESPONSES,
 )
 async def set_operations_access(
-    name: Annotated[str, Path()],
+    name: Annotated[str, Path(min_length=1, max_length=NAME_MAX_LENGTH)],
     payload: SetOperationsAccessRequest,
-    operator: Operator = _require_operator,
+    operator: Operator = _require_admin,
 ) -> JSONResponse:
     """Ask to turn the operations access of a paired add-on on or off.
 
@@ -297,18 +298,19 @@ async def set_operations_access(
         audit_op_id=_OP_IDS["set_operations"],
         audit_op_class="write",
         row_is_audit_query=False,
-        audit_addon_name=name,
     )
-    if await AddonPairingService().get(operator.tenant_id, name) is None:
+    entry = await AddonPairingService().get(operator.tenant_id, name)
+    if entry is None:
         raise HTTPException(
             status_code=http_status.HTTP_404_NOT_FOUND,
             detail="addon_not_paired",
         )
+    structlog.contextvars.bind_contextvars(audit_addon_name=entry.name)
     return await dispatch_rest_write(
         operator,
         connector_id=ADDON_REGISTRY_CONNECTOR_ID,
         op_id=ADDON_SET_OPERATIONS_OP_ID,
-        params={"name": name, "operations_access": payload.operations_access},
+        params={"name": entry.name, "operations_access": payload.operations_access},
     )
 
 

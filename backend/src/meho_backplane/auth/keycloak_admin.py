@@ -216,6 +216,28 @@ def _agent_protocol_mappers(
     return mappers
 
 
+def _encode_path_segment(value: str, *, what: str) -> str:
+    """Validate and percent-encode one single URL path segment.
+
+    Rejects empty values, dot-segments (``.`` / ``..``), path separators
+    (``/`` and ``\\``), pre-encoded slash/dot escapes (case-insensitive
+    ``%2f`` / ``%2e``), and ASCII control characters (``< 0x20`` or ``0x7f``),
+    then percent-encodes the segment (including ``.`` -> ``%2E``).
+    """
+    lowered = value.lower()
+    if (
+        not value
+        or value in (".", "..")
+        or "/" in value
+        or "\\" in value
+        or "%2f" in lowered
+        or "%2e" in lowered
+        or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in value)
+    ):
+        raise KeycloakAdminError(f"Keycloak {what} is not a valid single path segment")
+    return quote(value, safe="").replace(".", "%2E")
+
+
 def _tenant_role_mapper(resp: httpx.Response) -> dict[str, Any]:
     """The one hardcoded ``tenant_role`` mapper in a client's list of protocol mappers.
 
@@ -835,7 +857,8 @@ class KeycloakAdminClient:
         """
         assert self._http is not None
         assert self._token
-        url = f"{self._admin_url}/clients/{keycloak_internal_id}/protocol-mappers/models"
+        encoded_client_id = _encode_path_segment(keycloak_internal_id, what="client id")
+        url = f"{self._admin_url}/clients/{encoded_client_id}/protocol-mappers/models"
         try:
             resp = await self._http.get(url, headers=self._auth_headers())
         except httpx.HTTPError as exc:
@@ -849,10 +872,11 @@ class KeycloakAdminClient:
                 f"Keycloak set_client_tenant_role GET failed: HTTP {resp.status_code}"
             )
         mapper = _tenant_role_mapper(resp)
+        encoded_mapper_id = _encode_path_segment(mapper["id"], what="mapper id")
         mapper["config"] = {**mapper["config"], "claim.value": tenant_role}
         try:
             put_resp = await self._http.put(
-                f"{url}/{quote(mapper['id'], safe='')}",
+                f"{url}/{encoded_mapper_id}",
                 content=json.dumps(mapper),
                 headers={**self._auth_headers(), "Content-Type": "application/json"},
             )

@@ -13,7 +13,7 @@
 //   - `meho addon list` — GET /api/v1/addons/pairings. Role: operator.
 //   - `meho addon show <name>` — GET /api/v1/addons/pairings/{name}. Role: operator.
 //   - `meho addon set-operations <name>` — PUT
-//     /api/v1/addons/pairings/{name}/operations-access. Role: operator; an
+//     /api/v1/addons/pairings/{name}/operations-access. Role: tenant_admin; an
 //     Admin approves the request.
 //   - `meho addon unpair <name>` — DELETE /api/v1/addons/pairings/{name}. Role: tenant_admin.
 //
@@ -47,8 +47,8 @@ func NewRootCmd() *cobra.Command {
 			"a separate product that works with MEHO, for example the " +
 			"automation add-on. Pairing gives the add-on its own login to " +
 			"MEHO: a client id and a client secret. MEHO shows the secret " +
-			"only once. pair and unpair need the tenant_admin role; list, " +
-			"show and set-operations need the operator role. Pairing health is part of " +
+			"only once. pair, set-operations and unpair need the tenant_admin role; " +
+			"list and show need the operator role. Pairing health is part of " +
 			"`meho status --json`.",
 	}
 	cmd.AddCommand(newPairCmd())
@@ -136,13 +136,13 @@ func renderRequestError(
 	)
 }
 
-// Role advice for a 403, per verb. pair and unpair are tenant_admin
-// actions; list and show are operator reads. An operator asks for
+// Role advice for a 403, per verb. pair, set-operations and unpair are
+// tenant_admin actions; list and show are operator reads. An Admin asks for
 // set-operations, and an Admin approves it.
 const (
 	adminRoleAdvice         = "pair and unpair need the tenant_admin role"
 	operatorRoleAdvice      = "list and show need the operator role"
-	setOperationsRoleAdvice = "set-operations needs a person with the operator role"
+	setOperationsRoleAdvice = "set-operations needs a person with the tenant_admin role"
 )
 
 // renderHTTPStatus turns a non-success answer into a structured error.

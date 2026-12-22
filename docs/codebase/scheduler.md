@@ -470,20 +470,19 @@ lock — see "Known issues / limitations" (#1502).
 - **`SELECT ... FOR UPDATE SKIP LOCKED`** — SQLAlchemy 2.0
   `with_for_update(skip_locked=True)`; emitted only on PG.
 
-## Settings
+## Cadence
 
-| Setting (env var) | Default | Notes |
-|---|---|---|
-| `SCHEDULER_ENABLED` | `true` | Lifespan skips starting the loop when `false`. Operators with an external orchestrator can opt out. |
-| `SCHEDULER_TICK_INTERVAL_SECONDS` | `30` | Cadence of the scan-for-due loop. Floor 1 s, ceiling 3600 s. 30 s is the consumer-doc-accepted granularity (cron's finest field is a minute). |
+The scheduler loop always runs in the FastAPI lifespan on a fixed 30 s tick
+(`TICK_INTERVAL_SECONDS` in `scheduler/loop.py`), matching cron's one-minute
+finest granularity.
 
 ## Fire-time latency contract (#2245)
 
 `fire_at` / `next_fire_at` are a **floor, not an exact dispatch time**. The
-loop scans on a fixed grid every `SCHEDULER_TICK_INTERVAL_SECONDS` (default
-30 s) and claims rows whose `next_fire_at <=` the tick instant, so a trigger
-fires on the **first tick at or after** its requested time and dispatch can
-trail that time by **up to one whole tick interval** (worst case).
+loop scans on a fixed 30 s grid and claims rows whose `next_fire_at <=` the
+tick instant, so a trigger fires on the **first tick at or after** its
+requested time and dispatch can trail that time by **up to one whole 30 s
+tick interval** (worst case).
 `last_fired_at` is stamped with the *claiming tick instant*, not with
 `fire_at`/`next_fire_at`, so two consecutive fires read back exactly
 tick-aligned. That quantization — not failure fallout — is what produced the
@@ -498,11 +497,6 @@ The window is now part of the **API contract**, not just this internal doc:
 `ScheduledTriggerRead.{fire_at,next_fire_at,last_fired_at}` carry it in their
 OpenAPI field `description` (`scheduler/schemas.py`), so consumers can plan
 SLAs against it directly from the generated client/spec.
-
-**Tuning knob.** An SLA-sensitive deployment that needs tighter fire
-resolution lowers `SCHEDULER_TICK_INTERVAL_SECONDS` per deployment (floor
-1 s, e.g. via the chart's `extraEnv`); worst-case latency drops to the chosen
-interval at the cost of one extra scan query per elapsed tick.
 
 ## A scheduled run's requests and the people behind them
 

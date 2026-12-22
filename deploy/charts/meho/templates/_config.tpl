@@ -252,7 +252,6 @@ The settings of MEHO. Two ConfigMaps carry the same data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: {{ .Values.config.kbSharedTenantIds | quote }}
   KNOWLEDGE_UPKEEP_ENABLED: {{ .Values.config.knowledgeUpkeepEnabled | quote }}
-  KNOWLEDGE_UPKEEP_INTERVAL_SECONDS: {{ .Values.config.knowledgeUpkeepIntervalSeconds | int | quote }}
   # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
   # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
   # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that

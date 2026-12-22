@@ -36,8 +36,7 @@ operator (or an agent, before recommending a destructive op) can ask
   mid-reconcile crash never leaves the graph half-applied). The
   scheduled loop is `start_topology_refresh_scheduler()`
   (`topology/scheduler.py`), a lifespan-owned `asyncio` task that
-  sweeps every tenant's targets on the
-  `TOPOLOGY_REFRESH_INTERVAL_SECONDS` cadence (default 3600), per-target
+  sweeps every tenant's targets on a fixed 3600 s cadence, per-target
   guarded by a PG advisory lock so two replicas don't stampede the same
   target, with per-target exponential backoff on failure.
   **The scheduled loop does not update Kubernetes targets whose

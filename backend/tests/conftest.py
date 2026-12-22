@@ -432,6 +432,40 @@ def dispatch_and_mcp_limit_counter(
     return fake
 
 
+@pytest.fixture
+def no_background_jobs(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Replace ``_start_background_tasks`` so lifespan starts no background loop."""
+    from meho_backplane import main as main_module
+
+    def _start_none(_started: list[Any]) -> main_module._BackgroundTasks:
+        return main_module._BackgroundTasks(
+            topology_scheduler=None,
+            memory_expiry=None,
+            knowledge_upkeep=None,
+            topology_history=None,
+            announcement_retention=None,
+            evidence_retention=None,
+            request_usage_retention=None,
+            session_store_cleanup=None,
+            audit_raw_payload_retention=None,
+            stored_answer_retention=None,
+            grant_expiry=None,
+            approval_expiry=None,
+            approval_presence_cleanup=None,
+            scheduler=None,
+            sensor_runner=None,
+            sensor_watchdog=None,
+            agent_run_reaper=None,
+            operation_run_reaper=None,
+            flight_recorder_reaper=None,
+            event_drain=None,
+            gateway_deadman=None,
+            gateway_unreported_mint=None,
+        )
+
+    monkeypatch.setattr(main_module, "_start_background_tasks", _start_none)
+
+
 @pytest.fixture(scope="session")
 def _shared_model_cache_dir(tmp_path_factory: pytest.TempPathFactory) -> str:
     """A single fastembed cache dir reused by every test in the worker.

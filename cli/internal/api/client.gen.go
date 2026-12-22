@@ -7407,11 +7407,9 @@ type HTTPValidationError struct {
 // helper so both surfaces stay consistent).
 //
 // “sensor_runner“ (#2763) carries the checks evaluation-loop's
-// liveness (:class:`SensorRunnerStatus`), and is “None“ exactly
-// when “SENSOR_RUNNER_ENABLED=false“ — a deliberately disabled
-// runner must not read as stalled. The “None“ default keeps
-// response decoders generated against the pre-#2763 shape working;
-// the handler always populates it on an enabled runner.
+// liveness (:class:`SensorRunnerStatus`). The handler always populates
+// it; the “None“ default keeps response decoders generated against
+// the pre-#2763 shape working.
 //
 // “mcp_protocol_version“ (G0.14-T13 #1202) reports the server's
 // pinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.
@@ -11132,7 +11130,7 @@ type ScheduledTriggerCreate struct {
 	CronExpr    *string                 `json:"cron_expr"`
 	EventFilter *map[string]interface{} `json:"event_filter"`
 
-	// FireAt One-off fire time (UTC); required for kind=one_off and must be null for cron / event triggers. The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
+	// FireAt One-off fire time (UTC); required for kind=one_off and must be null for cron / event triggers. The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval.
 	FireAt      *time.Time `json:"fire_at"`
 	IdentitySub *string    `json:"identity_sub,omitempty"`
 
@@ -11277,7 +11275,7 @@ type ScheduledTriggerRead struct {
 	CronExpr          *string                 `json:"cron_expr"`
 	EventFilter       *map[string]interface{} `json:"event_filter"`
 
-	// FireAt Stored one-off fire time (UTC), echoed from create; null for cron / event triggers. The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
+	// FireAt Stored one-off fire time (UTC), echoed from create; null for cron / event triggers. The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval.
 	FireAt      *time.Time         `json:"fire_at"`
 	Id          openapi_types.UUID `json:"id"`
 	IdentitySub string             `json:"identity_sub"`
@@ -11338,7 +11336,7 @@ type ScheduledTriggerRead struct {
 	// unit-test time.
 	Kind ScheduledTriggerKind `json:"kind"`
 
-	// LastFiredAt Timestamp of the most recent fire (UTC), stamped with the scheduler tick that claimed the row -- not the trigger's fire_at / next_fire_at. Because fires are tick-aligned, successive last_fired_at values sit on the tick grid and can trail the requested time by up to one tick interval (SCHEDULER_TICK_INTERVAL_SECONDS, default 30 s); null until the first fire.
+	// LastFiredAt Timestamp of the most recent fire (UTC), stamped with the scheduler tick that claimed the row -- not the trigger's fire_at / next_fire_at. Because fires are tick-aligned, successive last_fired_at values sit on the fixed 30 s tick grid and can trail the requested time by up to one tick interval; null until the first fire.
 	LastFiredAt *time.Time `json:"last_fired_at"`
 
 	// LastSkipReason Machine tag of the most recent tick the scheduler skipped this trigger without firing -- one of 'definition_missing', 'definition_disabled', 'credentials_unresolved' (a park also stamps 'invalid_cron_expr' / 'unknown_kind'). null when the trigger has never skipped since its last successful fire (cleared to null on the next fire). A non-null value on an 'active' trigger means it looks healthy but is silently not firing -- fix the named cause. (#2327)
@@ -11347,7 +11345,7 @@ type ScheduledTriggerRead struct {
 	// LastSkippedAt UTC timestamp of the most recent skipped tick; null until the first skip and cleared on the next successful fire. (#2327)
 	LastSkippedAt *time.Time `json:"last_skipped_at"`
 
-	// NextFireAt Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
+	// NextFireAt Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed 30 s grid and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one 30 s tick interval.
 	NextFireAt *time.Time `json:"next_fire_at"`
 
 	// Notice Optional informational notice set on the create answer when present.

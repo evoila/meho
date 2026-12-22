@@ -2367,7 +2367,6 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  KNOWLEDGE_UPKEEP_INTERVAL_SECONDS: "604800"
   # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
   # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
   # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that
@@ -3014,7 +3013,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 5cd12c5b4ab3475a1d55d40cd492fc0207aefc26902c6c7f7309d306817b5c6e
+        checksum/config: 9e95b5b1ea475aa33f8c27b513aeff838c2a70be3d58135e5cc6b5f4a3bbcab1
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -4309,7 +4308,6 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  KNOWLEDGE_UPKEEP_INTERVAL_SECONDS: "604800"
   # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
   # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
   # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that

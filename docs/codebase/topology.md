@@ -787,7 +787,7 @@ shutdown before the DB/redis pools dispose). Each iteration:
   a `finally`. Success clears backoff; failure increments it
   (`2^n × interval`, capped at 4 h) and is swallowed so one bad target
   never stalls the sweep.
-- Sleep `TOPOLOGY_REFRESH_INTERVAL_SECONDS` (default 3600), repeat. A
+- Sleep 3600 s (`REFRESH_INTERVAL_SECONDS`), repeat. A
   sweep-level exception is logged and the loop continues — only
   `CancelledError` stops it.
 
@@ -2298,12 +2298,13 @@ shape.
   `test_scheduler_advisory_lock_skips_and_releases_on_real_pg` in
   `backend/tests/integration/test_topology_concurrency.py`.
 
-## Estate-graph switch (`TOPOLOGY_ESTATE_GRAPH`, default `false`)
+## Estate-graph switch (`TOPOLOGY_ESTATE_GRAPH`, default `true`)
 
 Migration `0205` adds `graph_node_identity` and nullable
 `sensor.graph_node_id`. All agent-facing and cross-target estate-graph
-behaviour is gated behind `Settings.topology_estate_graph`
-(`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `false`):
+behaviour is controlled by `Settings.topology_estate_graph`
+(`TOPOLOGY_ESTATE_GRAPH`, `AGENT_FACING`, default `true`; set
+`TOPOLOGY_ESTATE_GRAPH=false` to turn off):
 
 - **Open node and edge kinds:** Both node and edge kinds follow the open
   lowercase slug pattern (`KIND_SLUG_PATTERN`); well-known enum sets are

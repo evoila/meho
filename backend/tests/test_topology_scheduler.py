@@ -672,7 +672,7 @@ async def test_locked_target_is_skipped() -> None:
 
 
 @pytest.mark.asyncio
-async def test_loop_sleeps_configured_interval(
+async def test_loop_sleeps_fixed_interval(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setenv("TOPOLOGY_REFRESH_INTERVAL_SECONDS", "1234")
@@ -695,7 +695,7 @@ async def test_loop_sleeps_configured_interval(
     ):
         await sched._scheduler_loop()
 
-    assert sleeps == [1234]
+    assert sleeps == [3600]
 
 
 @pytest.mark.asyncio
@@ -714,8 +714,7 @@ async def test_start_and_stop_scheduler_lifecycle() -> None:
 async def test_loop_survives_sweep_exception(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setenv("TOPOLOGY_REFRESH_INTERVAL_SECONDS", "5")
-    get_settings.cache_clear()
+    monkeypatch.setattr(sched, "REFRESH_INTERVAL_SECONDS", 5)
 
     sweep_calls = 0
 

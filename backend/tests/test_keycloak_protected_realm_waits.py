@@ -302,6 +302,22 @@ async def _call(
         response = await ac.post("/api/v1/operations/call", json=body, headers=headers)
         assert response.status_code == 200, response.text
         return str(response.json()["status"])
+    init = await ac.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+        headers=headers,
+    )
+    assert init.status_code == 200, init.text
+    headers = {**headers, "Mcp-Session-Id": init.headers["mcp-session-id"]}
     response = await ac.post(
         "/mcp",
         json={

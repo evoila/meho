@@ -57,6 +57,7 @@ from meho_backplane.policy.fixed_rules import DELETE_WAITS, fixed_rule_for
 from meho_backplane.redaction.flight_recorder.families import classify_body_exclusion
 from tests.mcp_test_fixtures import (
     OPERATOR_TENANT_ID,
+    _McpSessionTestClient,
     isolated_registry,  # noqa: F401 — pytest-discovered autouse fixture
     required_settings_env,  # noqa: F401 — pytest-discovered autouse fixture
 )
@@ -266,7 +267,7 @@ def _service_client() -> Iterator[TestClient]:
 
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
-        with TestClient(app) as client:
+        with _McpSessionTestClient(app, _service_operator()) as client:
             yield client
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)

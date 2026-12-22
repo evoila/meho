@@ -3,17 +3,20 @@
 
 """MEHO lists a per-tool login client only when Keycloak has it.
 
-With ``MCP_CLIENT_PER_TOOL_KIND`` on, ``GET /api/v1/auth-config`` names the
-clients ``meho-mcp-code`` and ``meho-mcp-desktop``. These tests check that
-MEHO first asks Keycloak (recorded admin answers, no running Keycloak), lists
-only what exists, lists nothing when it cannot ask, and says so on
+``GET /api/v1/auth-config`` always names the clients ``meho-mcp-code`` and
+``meho-mcp-desktop`` when they exist in Keycloak (#7380). These tests check
+that MEHO first asks Keycloak (recorded admin answers, no running Keycloak),
+lists only what exists, lists nothing when it cannot ask, and says so on
 ``/ready``.
 """
 
 from __future__ import annotations
 
+import shutil
+import subprocess
 import time
 from collections.abc import Iterator
+from pathlib import Path
 
 import httpx
 import pytest
@@ -45,7 +48,6 @@ def _settings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ADMIN_URL", _ADMIN_URL)
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_ID", "meho-admin")
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "made-up-secret")
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "true")
     # Lets /ready show `features` without a token.
     monkeypatch.delenv("METRICS_AUTH_TOKEN", raising=False)
     monkeypatch.setenv("METRICS_ALLOW_UNAUTHENTICATED", "true")
@@ -160,7 +162,7 @@ async def test_without_the_admin_client_nothing_is_listed_and_ready_says_unknown
 ) -> None:
     monkeypatch.delenv("KEYCLOAK_ADMIN_URL")
     get_settings.cache_clear()
-    assert await listed_tool_clients(get_settings()) == {}
+    assert await listed_tool_clients(get_settings()) is None
     report = tool_clients_report(get_settings())
     assert report is not None
     assert report["state"] == "unknown"
@@ -173,7 +175,7 @@ async def test_when_keycloak_fails_nothing_is_listed() -> None:
     with respx.mock as r:
         r.post(_TOKEN_URL).mock(return_value=httpx.Response(200, json={"access_token": "tok"}))
         r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(503))
-        assert await listed_tool_clients(get_settings()) == {}
+        assert await listed_tool_clients(get_settings()) is None
     report = tool_clients_report(get_settings())
     assert report is not None
     assert report["state"] == "unknown"
@@ -195,8 +197,8 @@ async def test_an_unexpected_token_answer_lists_nothing_and_is_kept(
     with respx.mock as r:
         token = r.post(_TOKEN_URL).mock(return_value=token_reply)
         lookup = r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(200, json=[]))
-        assert await listed_tool_clients(get_settings()) == {}
-        assert await listed_tool_clients(get_settings()) == {}
+        assert await listed_tool_clients(get_settings()) is None
+        assert await listed_tool_clients(get_settings()) is None
     # The failed answer is kept: the second call does not ask Keycloak again.
     assert token.call_count == 1
     assert lookup.call_count == 0
@@ -206,13 +208,75 @@ async def test_an_unexpected_token_answer_lists_nothing_and_is_kept(
     assert report["detail"].startswith("Keycloak admin auth ")
 
 
-def test_auth_config_route_answers_200_when_the_token_answer_is_unexpected() -> None:
+@pytest.mark.parametrize(
+    ("case_name", "setup_mock"),
+    [
+        (
+            "unexpected_token_html",
+            lambda r: r.post(_TOKEN_URL).mock(return_value=httpx.Response(200, text="<html>")),
+        ),
+        (
+            "keycloak_503",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(503)),
+            ),
+        ),
+        (
+            "keycloak_network_error",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(side_effect=httpx.ConnectError("down")),
+            ),
+        ),
+        (
+            "keycloak_malformed_null_entry",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(200, json=[None])),
+            ),
+        ),
+        (
+            "keycloak_malformed_empty_object_entry",
+            lambda r: (
+                r.post(_TOKEN_URL).mock(
+                    return_value=httpx.Response(200, json={"access_token": "tok"})
+                ),
+                r.get(f"{_ADMIN_URL}/clients").mock(return_value=httpx.Response(200, json=[{}])),
+            ),
+        ),
+    ],
+)
+def test_auth_config_route_reports_unknown_on_keycloak_outage(
+    case_name: str, setup_mock: object
+) -> None:
     with respx.mock(assert_all_called=False) as r:
         r.route(host="testserver").pass_through()
-        r.post(_TOKEN_URL).mock(return_value=httpx.Response(200, text="<html>"))
+        assert callable(setup_mock)
+        setup_mock(r)
+        response = TestClient(app).get("/api/v1/auth-config")
+    assert response.status_code == 200, case_name
+    body = response.json()
+    assert body["mcp_clients"] is None, case_name
+    assert body["mcp_clients_status"] == "unknown", case_name
+    assert "made-up-secret" not in response.text
+
+
+def test_auth_config_route_reports_ok_empty_when_zero_clients_exist() -> None:
+    with respx.mock(assert_all_called=False) as r:
+        r.route(host="testserver").pass_through()
+        _mock_keycloak(r, set())
         response = TestClient(app).get("/api/v1/auth-config")
     assert response.status_code == 200
-    assert response.json()["mcp_clients"] == {}
+    body = response.json()
+    assert body["mcp_clients"] == {}
+    assert body["mcp_clients_status"] == "ok"
 
 
 @pytest.mark.asyncio
@@ -239,14 +303,16 @@ async def test_an_old_answer_is_checked_again(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.asyncio
-async def test_switch_off_asks_keycloak_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_old_switch_env_var_is_ignored_and_clients_still_listed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
     get_settings.cache_clear()
     with respx.mock as r:
         route = _mock_keycloak(r, {"meho-mcp-code", "meho-mcp-desktop"})
-        assert await listed_tool_clients(get_settings()) == {}
-        assert tool_clients_report(get_settings()) is None
-    assert route.call_count == 0
+        assert await listed_tool_clients(get_settings()) == MCP_TOOL_CLIENTS
+        assert tool_clients_report(get_settings()) == {"state": "ok", "missing": [], "detail": None}
+    assert route.call_count == len(MCP_TOOL_CLIENTS)
 
 
 @pytest.mark.asyncio
@@ -276,9 +342,12 @@ def test_auth_config_route_lists_only_existing_clients() -> None:
         response = TestClient(app).get("/api/v1/auth-config")
     assert response.status_code == 200
     assert response.json()["mcp_clients"] == {"claude-desktop": "meho-mcp-desktop"}
+    assert response.json()["mcp_clients_status"] == "ok"
 
 
-def test_ready_shows_the_check_only_with_the_switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_ready_always_shows_tool_clients_even_with_old_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     monkeypatch.setattr(
         tool_clients,
         "_last",
@@ -288,14 +357,49 @@ def test_ready_shows_the_check_only_with_the_switch_on(monkeypatch: pytest.Monke
             checked_at=time.monotonic(),
         ),
     )
-    body = TestClient(app).get("/ready").json()
-    assert body["features"]["mcp"]["tool_clients"] == {
+    expected = {
         "state": "missing",
         "missing": ["meho-mcp-desktop"],
         "detail": None,
     }
+    body = TestClient(app).get("/ready").json()
+    assert body["features"]["mcp"]["tool_clients"] == expected
 
     monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
     get_settings.cache_clear()
     body = TestClient(app).get("/ready").json()
-    assert "tool_clients" not in body["features"]["mcp"]
+    assert body["features"]["mcp"]["tool_clients"] == expected
+
+
+def test_retired_mcp_switches_do_not_appear_in_backend_src() -> None:
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "MCP_REQUIRE_SESSION_ID",
+        "mcp_require_session_id",
+        "MCP_CLIENT_PER_TOOL_KIND",
+        "mcp_client_per_tool_kind",
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        text = path.read_text(encoding="utf-8")
+        for token in retired:
+            if token in text:
+                hits.append(f"{path.relative_to(src_root)}: {token}")
+    assert hits == []
+
+
+def test_chart_rejects_removed_mcp_client_per_tool_kind_value() -> None:
+    helm = shutil.which("helm")
+    if helm is None:
+        pytest.skip("helm binary not installed")
+    repo_root = Path(__file__).resolve().parents[2]
+    chart_dir = repo_root / "deploy" / "charts" / "meho"
+    proc = subprocess.run(
+        [helm, "template", "meho", str(chart_dir), "--set", "config.mcpClientPerToolKind=true"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode != 0
+    assert "mcpClientPerToolKind" in proc.stderr
+    assert "not allowed" in proc.stderr.lower()

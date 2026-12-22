@@ -34,6 +34,7 @@ from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import get_tool
 from meho_backplane.mcp.schemas import INVALID_PARAMS
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.operations.role_floors import READER_CHANGE_CODE, READER_CHANGE_SENTENCE
 from meho_backplane.settings import get_settings
 from tests._kb_embedding_stub import fake_embedding_service
@@ -120,6 +121,7 @@ async def _add(ac: httpx.AsyncClient, caller: Operator, arguments: dict[str, Any
             "method": "tools/call",
             "params": {"name": "add_to_knowledge", "arguments": arguments},
         },
+        headers={"Mcp-Session-Id": str(issue_session_id(caller))},
     )
     assert response.status_code == 200, response.text
     return response.json()

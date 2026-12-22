@@ -443,7 +443,8 @@ _QUERY_TOPOLOGY_INPUT_SCHEMA: Final[dict[str, Any]] = {
 
 _QUERY_TOPOLOGY_DESCRIPTION: Final[str] = (
     "Read the tenant topology graph (what depends on what). Call "
-    "`kind=dependents` with `target` before recommending delete/shutdown/detach.\n\n"
+    "`kind=dependents` with `target` *before* recommending a destructive op "
+    "(delete, shutdown, detach).\n\n"
     "KINDS:\n"
     "- `dependents` / `dependencies`: what needs `target` / what it needs.\n"
     "- `path`: route from `from_name` to `to_name`.\n"

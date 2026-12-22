@@ -57,7 +57,7 @@ REST route. The apply owns its transaction:
 request's one audit row to the same transaction as the settings and the
 revision, and commits all of them together. The row is the one the audit
 middleware would write (``legacy_request``, or ``operation_execution``
-with ``AUDIT_WRAPPER_ROWS_RETIRED=true``), with the target, the login
+when request counting is on), with the target, the login
 details and the duration; the middleware then writes no row of its own.
 When any step of the apply fails (a read, a write, the revision or the
 commit), MEHO rolls everything back, keeps only the audit keys that name the
@@ -104,7 +104,7 @@ from meho_backplane.instance_settings.service import (
 from meho_backplane.targets.schemas import TargetCreate
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.reason import MAX_REASON_CHARS, clean_reason
 from meho_backplane.ui.roles import resolve_ui_operator
 from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
@@ -332,14 +332,7 @@ def _render(
     response = get_templates().TemplateResponse(
         request, template, {"csrf_token": csrf_token, **context}, status_code=status_code
     )
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

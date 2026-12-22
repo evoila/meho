@@ -77,7 +77,7 @@ user, so ``max`` is capped. A user whose credentials cannot be read gets
 from __future__ import annotations
 
 import asyncio
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import httpx
 
@@ -107,6 +107,7 @@ from meho_backplane.operations._preview import (
     PreviewContext,
     register_preview_builder,
 )
+from meho_backplane.operations._redirect_outcome import register_redirect_read_back
 from meho_backplane.targets.keycloak_realm_warnings import (
     backplane_login_realms as _backplane_login_realms,
 )
@@ -731,8 +732,75 @@ async def _refuse_unknown_names(ctx: PreviewContext) -> str | None:
     return None
 
 
+async def _required_actions_redirect_read_back(
+    connector: KeycloakConnector,
+    operator: Operator,
+    target: KeycloakTargetLike,
+    params: dict[str, Any],
+) -> Literal["verified", "not_verified", "unknown"]:
+    """Confirm whether ``keycloak.user.required_actions.update`` took effect after a 301/302.
+
+    Makes strictly **one** GET request (either ``/users/{id}`` when an ``id`` is
+    present, or ``/users?username=...&exact=true`` when only ``username`` is
+    given). Keycloak updates ``requiredActions`` synchronously, so a usable
+    ``requiredActions`` list surely distinguishes ``verified`` from
+    ``not_verified``.
+    """
+    from meho_backplane.connectors.keycloak._paths import _USER_PATH, _USERS_PATH, fill_path
+    from meho_backplane.connectors.keycloak.ops_write_user_identity import card_user_id
+    from meho_backplane.operations._preview import approved_preview
+
+    try:
+        add, remove = _parse_change(params)
+        realm = resolve_realm_config(target).managed_realm
+        card = approved_preview(REQUIRED_ACTIONS_UPDATE_OP_ID)
+        raw_id = (
+            card_user_id(REQUIRED_ACTIONS_UPDATE_OP_ID, card, "id")
+            if card is not None
+            else params.get("id")
+        )
+        uid = raw_id.strip() if isinstance(raw_id, str) and raw_id.strip() else None
+        raw_uname = params.get("username")
+        username = raw_uname.strip() if isinstance(raw_uname, str) and raw_uname.strip() else None
+        if uid is not None:
+            path = fill_path(_USER_PATH, {"realm": realm, "user-id": uid})
+            user = await connector._single_get_json_no_redirect(target, path, operator=operator)
+            if not isinstance(user, dict):
+                return "unknown"
+            if username is not None and str(user.get("username") or "").lower() != username.lower():
+                return "unknown"
+        elif username is not None:
+            path = fill_path(_USERS_PATH, {"realm": realm})
+            rows = await connector._single_get_json_no_redirect(
+                target,
+                path,
+                params={"username": username, "exact": "true"},
+                operator=operator,
+            )
+            if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+                return "unknown"
+            user = rows[0]
+            if str(user.get("username") or "").lower() != username.lower():
+                return "unknown"
+        else:
+            return "unknown"
+    except Exception:
+        return "unknown"
+    current = _string_list(user.get("requiredActions"))
+    if current is None:
+        return "unknown"
+    if all(name in current for name in add) and all(name not in current for name in remove):
+        return "verified"
+    return "not_verified"
+
+
 register_park_check(
     REQUIRED_ACTIONS_UPDATE_OP_ID,
     refuse_other_user_check(REQUIRED_ACTIONS_UPDATE_OP_ID, then=_refuse_unknown_names),
 )
 register_preview_builder(REQUIRED_ACTIONS_UPDATE_OP_ID, _required_actions_update_preview)
+register_redirect_read_back(
+    REQUIRED_ACTIONS_UPDATE_OP_ID,
+    _required_actions_redirect_read_back,
+    not_verified_is_sure=True,
+)

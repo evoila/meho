@@ -18,7 +18,7 @@ works in tenant C, where it has no group.
 
 Five writes run on both ways in: the settings file apply, a convention
 create, a target create, a person block and an operation edit. Each
-runs with ``AUDIT_WRAPPER_ROWS_RETIRED`` off and on. The same login in tenant
+runs with request counting off and on. The same login in tenant
 A (where it has a role group) and a login that is no platform admin leave no
 note.
 
@@ -142,9 +142,11 @@ def _reset() -> None:
 
 
 def _audit_mode(monkeypatch: pytest.MonkeyPatch, *, retired: bool) -> None:
-    """``AUDIT_WRAPPER_ROWS_RETIRED`` off or on (on needs a usage retention)."""
-    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true" if retired else "false")
+    """Wrapper rows kept or retired: request counting off or on."""
+    if retired:
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    else:
+        monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
     get_settings.cache_clear()
 
 

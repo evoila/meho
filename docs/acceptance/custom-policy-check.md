@@ -53,8 +53,8 @@ Set up the test install once:
 - The service login has a standing grant for `CPC_OP_GRANTED` and one for
   `CPC_OP_GRANTED_CREDENTIAL`. It has no other standing grant for an
   operation of the run.
-- The setting `AUDIT_WRAPPER_ROWS_RETIRED` is off (the default). See
-  "The setting `AUDIT_WRAPPER_ROWS_RETIRED`" below.
+- The setting `REQUEST_USAGE_RETENTION_DAYS` is unset (the default: request counting off). See
+  "The setting `REQUEST_USAGE_RETENTION_DAYS`" below.
 - The targets of `CPC_OP_DESTRUCTIVE` and `CPC_OP_DESTRUCTIVE_RUN` are
   disposable systems, and each of the two calls has an object of its own.
 - The `meho` command line is signed in (`meho login`) to the same install,
@@ -142,21 +142,21 @@ Then it reads the install. It stops with exit code 2 when:
 
 It prints the install's address and version (`GET /version`).
 
-## The setting `AUDIT_WRAPPER_ROWS_RETIRED`
+## The setting `REQUEST_USAGE_RETENTION_DAYS`
 
-The script needs this setting off. Some checks prove a refusal by the audit
+The script needs this setting unset. With it set, request counting is on and routine requests write a request counting record instead of an audit row. Some checks prove a refusal by the audit
 row of the refused request: the refused edit of check 8 (HTTP 400) and the
-refused standing grant of check 13 (HTTP 422). With the setting on, MEHO
+refused standing grant of check 13 (HTTP 422). With the setting set, MEHO
 writes no audit row for such a request, so the check fails although the
 refusal is right.
 
 No answer of MEHO shows this setting itself. So the script looks at its
 own requests. At the start it sends one GET for each token and reads the
-audit rows of these GETs. With the setting on, MEHO writes no row for a
+audit rows of these GETs. With the setting set, MEHO writes no row for a
 GET. When the audit rows can be read and none of these GETs has a row, the
 script stops with exit code 2:
 "refused: MEHO wrote no audit row for the script's own GET requests. MEHO
-writes none while the setting AUDIT_WRAPPER_ROWS_RETIRED is on."
+writes none while the setting REQUEST_USAGE_RETENTION_DAYS is set."
 
 The fail line of check 8 and of check 13 also names the setting when the
 audit row of the refused request is missing.

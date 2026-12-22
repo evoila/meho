@@ -112,15 +112,6 @@ class AgentSurfaceSettings(BaseModel):
         object (:mod:`meho_backplane.mcp_profile_config`). Empty by default.
         A bad value stops the start. Read only when
         ``mcp_profile_connector_lists`` is on. Env ``MCP_CONNECTOR_PROFILES``.
-    audit_session_links:
-        Off by default. When on, an upload of an agent session links its
-        MCP calls and ``meho`` commands to their audit rows. Then
-        ``GET /api/v1/audit/show/{id}``, ``meho audit show`` and the
-        console's audit drawer name the stored session of a row, the session
-        read lists its MCP sessions, and the upload audit row counts the new
-        links. When off, MEHO stores no new link and these answers are the
-        same as before. It stays off until model tests show it helps. Env
-        ``AUDIT_SESSION_LINKS``.
     """
 
     # Tenants whose knowledge entries marked ``shared`` every tenant on this
@@ -151,7 +142,6 @@ class AgentSurfaceSettings(BaseModel):
     mcp_call_flow_guide: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_profile_connector_lists: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_connector_profiles: dict[str, ConnectorProfile] = Field(default_factory=dict)
-    audit_session_links: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Absolute URL of the external vendor-document corpus search
     #: endpoint the ``search_docs`` add-on (G4.5 #1518) federates to via a
     #: forwarded operator JWT. Empty ("") means the add-on is not
@@ -202,15 +192,16 @@ class AgentSurfaceSettings(BaseModel):
     #: ``True`` — fail-closed scope discipline. Consumed by T3, not by the
     #: transport in this Task.
     corpus_require_filters: bool = True
-    #: Opt-in debug logging of docs query text (#3915). Off by default: the
-    #: docs surfaces log chunk ids and counts, never the question (the audit
-    #: row stores its SHA-256). When true, the query strings a docs call ran
-    #: (the ``ask_docs`` expansion variants, the operator's question first)
-    #: are written as one debug-severity ``docs_query_text`` record, even
-    #: under the INFO log floor
+    #: Keep the words of a search question (#3915, #4750). Off by default:
+    #: MEHO keeps only a SHA-256 hash of the question, because the words
+    #: can show what someone was working on. When true, the record of a
+    #: ``search_operations`` call keeps the query text, and a docs call
+    #: writes its query strings (the ``ask_docs`` expansion variants, the
+    #: question first) as one debug-severity ``docs_query_text`` record,
+    #: even under the INFO log floor
     #: (:func:`~meho_backplane.docs_search.call_log.log_query_text`). Set via
-    #: ``DOCS_DEBUG_LOG_QUERY_TEXT``.
-    docs_debug_log_query_text: bool = False
+    #: ``KEEP_SEARCH_QUESTION_TEXT``.
+    keep_search_question_text: bool = False
     #: Word half of the knowledge search (#6784). ``False``: a passage
     #: needs every word of the question. ``True`` (default): only
     #: when that finds no passage, a second word search keeps passages that
@@ -389,9 +380,6 @@ def agent_surface_env() -> dict[str, Any]:
         mcp_connector_profiles=parse_connector_profiles(
             os.environ.get("MCP_CONNECTOR_PROFILES", ""),
         ),
-        audit_session_links=parse_bool_env(
-            os.environ.get("AUDIT_SESSION_LINKS"),
-        ),
         corpus_url=os.environ.get("CORPUS_URL", "").strip(),
         corpus_audience=os.environ.get("CORPUS_AUDIENCE", "").strip(),
         corpus_service_token=os.environ.get("CORPUS_SERVICE_TOKEN", "").strip(),
@@ -405,8 +393,8 @@ def agent_surface_env() -> dict[str, Any]:
         corpus_require_filters=parse_bool_env(
             os.environ.get("CORPUS_REQUIRE_FILTERS", "true"),
         ),
-        docs_debug_log_query_text=parse_bool_env(
-            os.environ.get("DOCS_DEBUG_LOG_QUERY_TEXT"),
+        keep_search_question_text=parse_bool_env(
+            os.environ.get("KEEP_SEARCH_QUESTION_TEXT"),
         ),
         kb_search_plain_sentences=parse_bool_env(
             os.environ.get("KB_SEARCH_PLAIN_SENTENCES", "true"),

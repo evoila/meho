@@ -2625,6 +2625,9 @@ jobs:
     timeout-minutes: 20
     permissions:
       contents: read
+    env:
+      # The Python base image of backend/Dockerfile (same digest).
+      IMAGE: python:3.14-slim@sha256:d3400aa122fa42cf0af0dbe8ec3091b047eac5c8f7e3539f7135e86d855dc015
     steps:
       - name: Checkout
         # Pull request run: HEAD is the merge commit of the pull request into
@@ -2678,11 +2681,16 @@ jobs:
           enable-cache: true
           add-problem-matchers: false
 
+      - name: Pull the Python image
+        # Its own step, with Docker's output in the log: it holds no secret
+        # (a proxy name is masked). A failed pull, or a Docker service that
+        # does not answer, then fails here with Docker's own message, and is
+        # never read as a failure of the pull request.
+        shell: bash
+        run: docker pull "${MEHO_TEST_PYTHON_IMAGE:-${IMAGE}}"
+
       - name: Build and judge the records of the base and of the pull request
         shell: bash
-        env:
-          # The Python base image of backend/Dockerfile (same digest).
-          IMAGE: python:3.14-slim@sha256:d3400aa122fa42cf0af0dbe8ec3091b047eac5c8f7e3539f7135e86d855dc015
         run: |
           set -euo pipefail
           base="$(git rev-parse --verify "HEAD^1^{commit}")"
@@ -2749,16 +2757,33 @@ jobs:
           rm -rf "${stage}/backend/tests"
           git archive "${base}" backend/tests | tar -x -C "${stage}"
           cp "${dir}/redaction_compare.py" "$(command -v uv)" "${stage}/"
+          # Docker must answer before the input goes in. A Docker service
+          # that hangs would otherwise stop tar after one full pipe, and the
+          # job would blame the pull request. Docker's own message is shown.
+          if ! timeout 60 docker image inspect "${MEHO_TEST_PYTHON_IMAGE:-${IMAGE}}" > /dev/null; then
+            echo "Docker on the runner failed: it does not answer or does not have the pulled image. Run the job again."
+            exit 1
+          fi
           # The container's error output goes to a file that is never
           # printed: the job log is public.
-          if ! tar -c -C "${stage}" . | docker run --rm -i -e UV_PYTHON_DOWNLOADS=0 "${MEHO_TEST_PYTHON_IMAGE:-${IMAGE}}" sh -euc '
+          set +e
+          tar -c -C "${stage}" . | docker run --rm -i -e UV_PYTHON_DOWNLOADS=0 "${MEHO_TEST_PYTHON_IMAGE:-${IMAGE}}" sh -euc '
             work="$(mktemp -d)"
             tar -x -C "${work}"
             cd "${work}/backend"
             "${work}/uv" sync --frozen >&2
             "${work}/uv" run python "${work}/redaction_compare.py" --records "${work}/head.jsonl" >&2
             cat "${work}/head.jsonl"
-          ' > "${dir}/head.jsonl" 2> "${dir}/head.err"; then
+          ' > "${dir}/head.jsonl" 2> "${dir}/head.err"
+          codes=("${PIPESTATUS[@]}")
+          set -e
+          # docker run ends with 125 when Docker itself failed and the
+          # container did not run.
+          if [ "${codes[1]}" -eq 125 ]; then
+            echo "Docker on the runner failed (exit code 125: the container did not start). Run the job again."
+            exit 1
+          fi
+          if [ "${codes[0]}" -ne 0 ] || [ "${codes[1]}" -ne 0 ]; then
             echo "The records of the pull request could not be built. Run the compare locally to see why (docs/codebase/redaction.md, \"Compare with main\")."
             exit 1
           fi

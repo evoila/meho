@@ -7,6 +7,7 @@ import (
 	"bufio"
 	"fmt"
 	"io"
+	"net/url"
 	"os"
 	"strings"
 
@@ -52,11 +53,37 @@ func scriptSHA256(preview map[string]interface{}) string {
 	return strings.TrimSpace(sha)
 }
 
+// shownServer is the address of the MEHO a prompt asks about, without a
+// login that the address may hold.
+func shownServer(backplaneURL string) string {
+	trimmed := strings.TrimSpace(backplaneURL)
+	if trimmed == "" {
+		return "unknown"
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.String() == "" {
+		return "unknown"
+	}
+	u.User = nil
+	if s := output.SafeText(u.String()); s != "" {
+		return s
+	}
+	return "unknown"
+}
+
+// serverLine is the line that names the server under the header of a
+// prompt (see showRequest).
+func serverLine(backplaneURL string) string {
+	return "\n  Server:       " + shownServer(backplaneURL)
+}
+
 // printScriptBlock prints the short script block of a one-id approve: the
-// size, the SHA-256 (or why there is none), the reviewed copy, the check
+// server, the size, the SHA-256 (or why there is none), the reviewed copy, the check
 // result, and where to read the whole script. It does not print the text.
-func printScriptBlock(w io.Writer, idArg string, preview map[string]interface{}) {
+func printScriptBlock(w io.Writer, backplaneURL, idArg string, preview map[string]interface{}) {
+	server := shownServer(backplaneURL)
 	fmt.Fprintln(w, "\nThis request runs a script.")
+	fmt.Fprintf(w, "  Server:           %s\n", server)
 	if size, ok := preview["script_bytes"].(float64); ok {
 		fmt.Fprintf(w, "  Size:             %d bytes\n", int64(size))
 	}
@@ -75,7 +102,7 @@ func printScriptBlock(w io.Writer, idArg string, preview map[string]interface{})
 	if check, _ := preview["script_check"].(string); check != "" {
 		fmt.Fprintf(w, "  SHA-256 check:    %s\n", output.SafeText(check))
 	}
-	fmt.Fprintf(w, "  Read the whole script: `meho approvals show %s`, or the approvals page of the console.\n", idArg)
+	fmt.Fprintf(w, "  Read the whole script: `meho approvals show %s --backplane %s`, or the approvals page of the console.\n", idArg, server)
 }
 
 // scriptRequest returns the script preview of a request (nil when MEHO
@@ -89,7 +116,7 @@ func scriptRequest(d *api.ApprovalRequestView) (map[string]interface{}, bool) {
 
 // confirmScript shows the script block of a one-id approve and asks. It
 // returns "" when the person may approve, or the plain reason why not.
-func confirmScript(cmd *cobra.Command, idArg string, detail *api.ApprovalRequestView) string {
+func confirmScript(cmd *cobra.Command, backplaneURL, idArg string, detail *api.ApprovalRequestView) string {
 	preview, isScript := scriptRequest(detail)
 	if !isScript {
 		return ""
@@ -98,7 +125,7 @@ func confirmScript(cmd *cobra.Command, idArg string, detail *api.ApprovalRequest
 		preview = map[string]interface{}{"script_unavailable": noPreviewReason}
 	}
 	w := cmd.ErrOrStderr()
-	printScriptBlock(w, idArg, preview)
+	printScriptBlock(w, backplaneURL, idArg, preview)
 	in := cmd.InOrStdin()
 	return askScript(bufio.NewReader(in), inputIsTerminal(in), w, preview, scriptQuestion)
 }

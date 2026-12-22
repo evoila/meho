@@ -210,6 +210,46 @@ The watcher writes to the same `static/dist/` path the image build
 populates; no `npm` / `pnpm` / `node` enters this loop. The Tailwind
 download (~38 MB binary) is the one-time cost.
 
+### Browser tests
+
+`backend/tests/browser/` opens the real console app in headless Chromium,
+driven from Python with Playwright. One command does all of it: it installs
+the `browser` dependency group and the browser, builds the CSS and runs the
+tests.
+
+```bash
+./scripts/browser-tests.sh             # all browser tests
+./scripts/browser-tests.sh -k dense    # more pytest options go at the end
+```
+
+On a computer that is not Linux on x86-64, set `TAILWIND_BIN` to a Tailwind
+CLI of the pinned version (see "Local dev workflow").
+
+No file there starts with `test_`, so the normal test jobs collect none of
+them. The workflow `topology-browser.yml` runs them on a pull request that
+changes the console, the topology code or the harness. Nothing is skipped: a
+missing browser or a missing CSS file is a failure.
+
+- **Data.** `tests/fixtures/topology_estate_10k.py` builds a made-up estate of
+  10,000 nodes and 30,000 edges per tenant, always with the same ids. It has
+  dense clusters, the same names on every target, nodes whose parent is
+  missing, nodes that a person added, cycles, and sensors in every state.
+  Each part has its own name prefix, so `?q=dense-01-` opens one part alone.
+  `tests/test_topology_estate_10k_fixture.py` checks the data itself in the
+  normal test jobs.
+- **Console.** `_console.py` signs in one person and opens pages in the Light
+  theme, the Dark theme, or `evoila-system` on a light and on a dark
+  computer. A script error, an answer with an error status, or a request to
+  any address other than the console fails the test.
+- **Contrast.** `_contrast.py` measures all visible text, hints in empty
+  fields and graph labels included, and asks for 4.5:1 (WCAG AA). It reads
+  the background from a picture of the page, so gradients and
+  half-transparent layers count as they are drawn. Labels of the graph are
+  measured on their own background, not on a node or line they may cross.
+
+To test another page, add a file next to `topology_browser.py`, name it in
+`scripts/browser-tests.sh`, and add its paths to the workflow.
+
 ## Session storage (Task #864)
 
 The BFF (Backend-for-Frontend) shape locked by
@@ -2827,8 +2867,8 @@ was checked in a real browser at 390 px and 1366 px wide.
   `Last-Event-Id` start resolver is reused from `/api/v1/feed` (covered
   by `test_api_v1_feed`); the UI suite asserts the bridge resumes from a
   checkpoint with its filters, starts fresh on a stale `Last-Event-Id`,
-  and rejects a bad `since` with 400. A browser-level Playwright reconnect test is
-  out of scope (the repo ships no Node/browser test harness).
+  and rejects a bad `since` with 400. There is no browser test of the
+  reconnect yet; [Browser tests](#browser-tests) has the harness for one.
 
 ## Topology surface (Task #880)
 

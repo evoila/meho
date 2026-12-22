@@ -1419,8 +1419,7 @@ async def test_retry_of_an_approved_request_says_it_is_approved(embedding: list[
 
 
 _GUIDE_LINK = (
-    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
-    "#changes-of-rights-need-another-admin"
+    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights"
 )
 #: The whole rights note, word for word: who must approve the change and why,
 #: then the two parts that stay true after an approval.

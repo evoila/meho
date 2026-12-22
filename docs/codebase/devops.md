@@ -400,7 +400,7 @@ egress rules to:
   Keycloak (`coreKeycloak.enabled`) instead `tcp/8080` to a `podSelector`
   matching its pod (`app.kubernetes.io/name: keycloak` and the release),
   and `keycloakCIDR` is not used (#4591)
-- Broadcast subchart — `tcp/<broadcast.service.port>` (default 6379) to a
+- Broadcast subchart — `tcp/6379` (the Pod port, whatever `broadcast.service.port` is) to a
   `podSelector` matching the in-cluster broadcast subchart's selector
   labels (`app.kubernetes.io/name: broadcast`); the rule is conditional
   on `broadcast.enabled: true` and is omitted when the broadcast subchart
@@ -3539,9 +3539,17 @@ fails when that job did not succeed on such a run.
 1-3" in the `changes` job (`scripts/ci/pick_pr_hosted.sh`) writes
 `pr_hosted=on` only when all of these hold: the variable is exactly `on`,
 the event is `pull_request` from this repository (not a fork), it is the
-first attempt of the run, and all six shards really run (not docs-only, a
-backend change, not a one-connector run, not a test map run). Every doubt
-gives today's pool. Its notice says why.
+first attempt of the run, all six shards really run (not docs-only, a
+backend change, not a one-connector run, not a test map run), and at most
+`max_hosted_waiting` (3) jobs wait for a GitHub-hosted runner in the
+open-run job lists that `scripts/ci/pick_second_site.sh` already read.
+`pick_pr_hosted.sh` makes no extra GitHub API reads of its own (so total
+reads per pick stay capped at 16 with all switches on): if the runner-site
+pick did not run, read no open `ci.yml` runs, stopped early or hit the
+8-run read cap before reading every open `ci.yml` run, or hit a read error,
+`pr_hosted` stays empty (today's pool).
+With the switch off, `pick_pr_hosted.sh` exits immediately with no read.
+Every doubt gives today's pool. Its notice says why.
 
 **Which shard runs where.**
 
@@ -3558,8 +3566,11 @@ gives today's pool. Its notice says why.
 
 "Second site on" means that the pick of the run said `on`. When the site
 is switched on but the pick says today's pool (for example, more than 3
-jobs already wait there), the run is in the "second site off" row. The
-third site and the extra shards of the sites change this table: a shard
+jobs already wait there), the run is in the "second site off" row. At
+least one runner site (`MEHO_CI_SECOND_SITE` or `MEHO_CI_THIRD_SITE`) must
+be switched on and pass its smoke check so `pick_second_site.sh` reads the
+open `ci.yml` job lists; otherwise `pr_hosted` stays empty (today's pool).
+The third site and the extra shards of the sites change this table: a shard
 that a site takes does not run here. The full table is under "Third runner
 site".
 
@@ -3585,7 +3596,10 @@ slots; this switch moves none of them. With the switch on, the shards that
 still run on our heavy pool wait for it as before: shards 4-6 when the
 second site is off, shards 1 and 4 when it is on.
 
-**Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`.
+**Switch on.** Set the repository variable `MEHO_CI_PR_HOSTED` to `on`. At
+least one runner site (`MEHO_CI_SECOND_SITE` or `MEHO_CI_THIRD_SITE`) must
+also be switched on and pass its smoke check so `pick_second_site.sh`
+reads the open `ci.yml` job lists that `pick_pr_hosted.sh` reuses.
 
 **Switch off (the way back).** Set it to any other value, or delete it. The
 next run puts shards 1-3 back on our heavy pool. Shards 4-6 run on our
@@ -4389,6 +4403,7 @@ their isolation posture:
 | `security-weekly.yml` | no (`schedule` and `workflow_dispatch` only; trivy reads the lock files of `main`) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; the findings go to a private repo with a separate token (repository secrets `SECURITY_FINDINGS_REPO` and `SECURITY_FINDINGS_TOKEN`, so the log masks the repo name), so a finding is never public before its fix. all severities are reported. `scripts/ci/vex_filter.py` drops the findings `.vex.json` marks as not affecting MEHO, then `scripts/ci/security_weekly_issue.py` opens one issue or comments only the new findings |
 | `base-image-compare.yml` | yes (on a pull request it runs `scripts/ci/base_image_compare.py` from the pull request checkout, and trivy pulls public base images from their registries; no secrets, read-only token) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; runs only for a pull request that changes the workflow or the script, and by hand. It compares the advisories of the runtime base image of `backend/Dockerfile` with minimal images, see `docs/security/base-image-comparison.md` |
 | `fuzz-nightly.yml` | no (`schedule` and `workflow_dispatch` only; fuzzes the code of `main`) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; the log shows only counts, and the crash report is kept only encrypted with the repository secret `FUZZ_REPORT_KEY`, so a crash input is never public before its fix. See "Nightly fuzz run" |
+| `topology-browser.yml` | yes (runs the browser tests of `backend/tests/browser/` on the pull request checkout; no secrets, read-only token) | GitHub-hosted `ubuntu-latest`; built-in token is `contents: read`; runs only for a pull request that changes the console, the topology code or the harness, and by hand. Not required, and not in the merge queue. See [ui.md](ui.md#browser-tests) |
 | `unit-test-map-check.yml` | no (`workflow_run` after a nightly CI run; checks out nothing and only reads the API) | GitHub-hosted `ubuntu-latest`; job token `actions: read` only (the job's own `permissions` list replaces the workflow's `contents: read`) |
 | `docs-site.yml`, `quality-gate.yml` | n/a | already on GitHub-hosted `ubuntu-latest` / `workflow_run` (trusted); `docs-site.yml` `build` stays in the merge queue on a hosted runner (#6350) |
 

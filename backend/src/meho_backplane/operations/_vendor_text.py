@@ -40,7 +40,7 @@ envelope before the reducer stores the envelope behind a result handle.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any, Final
 
 from meho_backplane.broadcast.events import resolve_op_class
@@ -58,6 +58,7 @@ from meho_backplane.redaction.key_value_secrets import hide_secret_key_value_lea
 from meho_backplane.redaction.policy import RedactionPolicy
 from meho_backplane.redaction.resolver import get_default_policy
 from meho_backplane.redaction.secret_fields import scrub_secret_fields
+from meho_backplane.untrusted_text import wrap_vendor_strings, wrap_vendor_text
 
 __all__ = [
     "ERROR_TEXT_WITHHELD",
@@ -66,6 +67,7 @@ __all__ = [
     "redact_error_result",
     "sends_secret",
     "withhold_vendor_text",
+    "wrap_vendor_error_text",
 ]
 
 #: The text put in place of each vendor text of an operation that sends a secret.
@@ -98,21 +100,55 @@ def sends_secret(op_id: str, tags: Iterable[str] | None, op_class: str | None = 
     )
 
 
-def _summary_without_vendor_text(error: str | None) -> str | None:
-    """Cut the summary at the first marker in the text, whichever marker it is.
+def _split_summary(error: str) -> tuple[str, str] | None:
+    """Split the summary after the first marker in the text, whichever marker it is.
+
+    Returns MEHO's part with the marker, and the vendor's part; ``None``
+    when the summary has no vendor part.
 
     The vendor text itself can hold a later marker (a Vault message that
     says "Upstream said:"). Cutting at the first marker found in list order
     would keep the vendor text in front of that later marker.
     """
-    if error is None:
-        return None
     hits = [(error.find(marker), marker) for marker in _SUMMARY_MARKERS]
     found = [(index, marker) for index, marker in hits if index != -1]
     if not found:
-        return error
+        return None
     index, marker = min(found)
-    return f"{error[:index]}{marker}{VENDOR_TEXT_WITHHELD}"
+    cut = index + len(marker)
+    return error[:cut], error[cut:]
+
+
+def _summary_without_vendor_text(error: str | None) -> str | None:
+    """The summary with the vendor's part replaced by the fixed mark."""
+    parts = _split_summary(error) if error is not None else None
+    return error if parts is None else f"{parts[0]}{VENDOR_TEXT_WITHHELD}"
+
+
+def wrap_vendor_error_text(
+    error: str | None, extras: Mapping[str, Any]
+) -> tuple[str | None, dict[str, Any]]:
+    """Return *error* and *extras* with the vendor's text in the vendor envelope.
+
+    It covers the same places :func:`withhold_vendor_text` hides: the part of
+    the summary after the marker, the message keys, the fault text and the
+    vendor's validation errors. MEHO's own part of the summary, the error
+    code, the remediation and a message MEHO wrote stay as they are.
+    """
+    parts = _split_summary(error) if error is not None else None
+    if parts is not None:
+        error = f"{parts[0]}{wrap_vendor_text(parts[1])}"
+    out = dict(extras)
+    own_message = out.get(MESSAGE_SOURCE_KEY) == MESSAGE_SOURCE_MEHO
+    for key in _VENDOR_TEXT_KEYS:
+        if key in out and not (own_message and key == "exception_message"):
+            out[key] = wrap_vendor_strings(out[key])
+    fault = out.get("upstream_fault")
+    if isinstance(fault, Mapping) and "faultstring" in fault:
+        out["upstream_fault"] = {**fault, "faultstring": wrap_vendor_strings(fault["faultstring"])}
+    if out.get("error_code") == "connector_http_422" and out.get("validation_errors"):
+        out["validation_errors"] = wrap_vendor_strings(out["validation_errors"])
+    return error, out
 
 
 def _extras_without_vendor_text(extras: dict[str, Any]) -> dict[str, Any]:

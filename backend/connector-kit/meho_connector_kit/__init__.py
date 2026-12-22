@@ -104,6 +104,7 @@ from meho_backplane.operations.typed_register import (
 from meho_backplane.operations.typed_register import (
     register_typed_operation as _register_typed_operation,
 )
+from meho_backplane.operations.untrusted_fields import register_untrusted_text_fields
 from meho_backplane.retrieval.embedding import EmbeddingService
 
 
@@ -391,6 +392,7 @@ __all__ = [
     "register_retired_operations",
     "register_typed_op_registrar",
     "register_typed_operation",
+    "register_untrusted_text_fields",
     "require_authenticated_tls",
     "safe_yaml_load",
     "send_login_request",

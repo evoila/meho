@@ -127,8 +127,7 @@ NO_ADMIN: Final[str] = "This tenant has no admin."
 
 #: The guide part that explains who approves a change of rights.
 RIGHTS_CHANGE_GUIDE_URL: Final[str] = (
-    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
-    "#changes-of-rights-need-another-admin"
+    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights"
 )
 
 #: The whole read gives up after this many seconds.

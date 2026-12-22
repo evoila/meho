@@ -79,10 +79,7 @@ _GROUP = "33333333-3333-3333-3333-333333333333"
 _VAULT = "vault:secret/meho/example#password"
 _MEMBER_ADD = "keycloak.group.member.add"
 
-_GUIDE = (
-    "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
-    "#changes-of-rights-need-another-admin"
-)
+_GUIDE = "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/#changes-of-rights"
 _NOTE = (
     "A platform admin must approve this change. It is in MEHO's own login realm, in "
     "`master` or in the target's admin realm, or MEHO could not make sure that it is not. "

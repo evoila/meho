@@ -61,7 +61,7 @@ _FULL_NOTE = (
     "A platform admin who asked for it may approve it themselves. "
     "MEHO found no platform admin in this tenant. See "
     "https://evoila.github.io/meho/latest/guides/approvals-and-break-glass/"
-    "#changes-of-rights-need-another-admin"
+    "#changes-of-rights"
 )
 
 

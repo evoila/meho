@@ -94,6 +94,7 @@ from meho_backplane.operations.typed_register import (
     register_typed_operation,
     run_typed_op_registrars,
 )
+from meho_backplane.operations.untrusted_fields import register_untrusted_text_fields
 
 __all__ = [
     "AgentRunAuditMeta",
@@ -119,6 +120,7 @@ __all__ = [
     "register_plain_fields",
     "register_typed_op_registrar",
     "register_typed_operation",
+    "register_untrusted_text_fields",
     "reset_dispatcher_caches",
     "run_id_var",
     "run_typed_op_registrars",

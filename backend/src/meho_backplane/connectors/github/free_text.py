@@ -13,8 +13,9 @@ plain: a later call needs them.
 
 The ingested operations have the op id ``<METHOD>:<path>`` of GitHub's own
 API description, so their names are listed here and not next to a handler.
-An edit (``PATCH``) is listed too: it answers with the whole issue or pull
-request, not only with the part the caller sent.
+An edit (``PATCH``) or sub-issue link (``POST`` / ``DELETE``) is listed too:
+it answers with the whole issue or pull request, not only with the part the
+caller sent.
 """
 
 from __future__ import annotations
@@ -65,6 +66,8 @@ INGESTED_TEXT_OPS: Final[tuple[str, ...]] = (
     f"GET:{_ISSUE}/events",
     f"GET:{_ISSUE}/parent",
     f"GET:{_ISSUE}/sub_issues",
+    f"POST:{_ISSUE}/sub_issues",
+    f"DELETE:{_ISSUE}/sub_issue",
     f"GET:{_ISSUE}/timeline",
     f"PATCH:{_ISSUE}",
     f"GET:{_REPO}/pulls",
@@ -93,3 +96,6 @@ register_untrusted_text_fields("gh.composite.project_view", ("title",))
 register_untrusted_text_fields(
     "gh.composite.pr_status_summary", (*INGESTED_TEXT_FIELDS, "summary", "text")
 )
+# Both return GitHub's verbatim parent issue under ``parent``.
+for _op_id in ("gh.composite.sub_issue_add", "gh.composite.sub_issue_move"):
+    register_untrusted_text_fields(_op_id, INGESTED_TEXT_FIELDS)

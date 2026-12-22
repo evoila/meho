@@ -184,15 +184,17 @@ decision and its reasons:
 | `linux.journal.tail`, `linux.logs.read` | the message or line, `warning` | `unit`, times, `continuation` |
 | `linux.log.tail`, `linux.file.read` | each log line, the file `content` | `path` |
 | `loki.query`, `loki.query_range`, `loki.get` | log lines and the extra fields of a line; `pattern` of `/patterns` | times, metric values, the labels under `stream` |
-| `gh.composite.issue_search`, `issue_view`, `project_view`, `pr_status_summary` | titles, texts, comments, reviews, check output | numbers, node ids, SHAs, links, logins, label and branch names |
+| `gh.composite.issue_search`, `issue_view`, `project_view`, `pr_status_summary`, `sub_issue_add`, `sub_issue_move` | titles, texts, comments, reviews, check output, verbatim parent issue | numbers, node ids, SHAs, links, logins, label and branch names |
 | the ingested GitHub operations for issues, pull requests, reviews and comments (`connectors/github/free_text.py`) | the same | the same |
 
 Not declared yet: the output of a command (`k8s.exec`, `linux.script.run`,
 `linux.script.run_as_root`), ConfigMap `data`, GitHub commits and file
-patches, the free text of the other connectors, and an ingested Kubernetes
-API. A Loki query with a parser (`| json`) can turn a part of a log line into
-a label; labels stay plain, because the next selector needs them. The rule
-and `data_notice` still cover all of these.
+patches, `gh.composite.project_view` `items[].field_values` (which mixes
+single-select option names with text fields), the free text of the other
+connectors, and an ingested Kubernetes API. A Loki query with a parser
+(`| json`) can turn a part of a log line into a label; labels stay plain,
+because the next selector needs them. The rule and `data_notice` still cover
+all of these.
 
 ### The conformance test
 

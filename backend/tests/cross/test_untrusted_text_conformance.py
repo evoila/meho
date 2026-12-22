@@ -98,7 +98,11 @@ def _k8s_events(count: int) -> Any:
     return {"rows": rows, "total": count, "complete": True}
 
 
-def _custom_resource(index: int) -> dict[str, Any]:
+def _custom_resource(
+    index: int, count: int = 1, *, fields: list[str] | None = None
+) -> dict[str, Any]:
+    annotations = {f"example.test/note-{i}": _ATTACK for i in range(count)}
+    annotations["example.test/rev"] = "7"
     return custom_resource_row(
         {
             "apiVersion": "example.test/v1",
@@ -109,17 +113,20 @@ def _custom_resource(index: int) -> dict[str, Any]:
                 "uid": f"uid-{index}",
                 "resourceVersion": str(index),
                 "labels": {"app": "web"},
-                "annotations": {"example.test/note": _ATTACK, "example.test/rev": "7"},
+                "annotations": annotations,
             },
             "spec": {"description": _ATTACK},
             "status": {"conditions": [{"type": "Ready", "message": _ATTACK}]},
         },
-        ["status.conditions"],
+        fields,
     )
 
 
 def _custom_resources(count: int) -> Any:
-    return {"rows": [_custom_resource(i) for i in range(count)], "total": count}
+    return {
+        "rows": [_custom_resource(i, fields=["status.conditions"]) for i in range(count)],
+        "total": count,
+    }
 
 
 def _configmap(count: int) -> Any:
@@ -150,6 +157,31 @@ def _k8s_pod(count: int) -> Any:
     }
 
 
+def _k8s_deployment(count: int) -> Any:
+    return {
+        "name": "web",
+        "namespace": "web",
+        "replicas_desired": 2,
+        "age_seconds": 300,
+        "labels": {"app": "web"},
+        "strategy": {
+            "type": "RollingUpdate",
+            "rolling_update": {"max_surge": "25%", "max_unavailable": "25%"},
+        },
+        "containers": [{"name": "app", "image": "app:1"}],
+        "image_pull_secrets": ["regcred"],
+        "status": {
+            "replicas": 2,
+            "ready_replicas": 1,
+            "available_replicas": 1,
+            "updated_replicas": 2,
+            "unavailable_replicas": 1,
+            "observed_generation": 3,
+        },
+        "conditions": _conditions(count),
+    }
+
+
 def _k8s_job(count: int) -> Any:
     return {
         "name": "backup-1",
@@ -172,15 +204,18 @@ def _k8s_logs(count: int) -> Any:
     }
 
 
-def _log_read(count: int) -> Any:
+def _log_read(count: int, *, warning: bool = False) -> Any:
     time = "2026-12-22T10:00:00Z"
-    return {
+    answer: dict[str, Any] = {
         "rows": [{"time": time, "line": _ATTACK, "line_truncated": False}] * count,
         "total": count,
         "truncated": True,
         "covered": {"from": time, "to": time},
         "continuation": time,
     }
+    if warning:
+        answer["warning"] = _ATTACK
+    return answer
 
 
 def _linux_journal(count: int) -> Any:
@@ -305,6 +340,25 @@ def _gh_pr_status(count: int) -> Any:
     }
 
 
+def _gh_sub_issue(status: str) -> Callable[[int], Any]:
+    def _build(count: int) -> Any:
+        parent = {
+            **_gh_issue(100),
+            "labels": [{"name": f"bug-{i}", "description": _ATTACK} for i in range(count)],
+            "milestone": {"number": 1, "title": _ATTACK, "description": _ATTACK},
+            "sub_issues_summary": {"total": count, "completed": 0, "percent_completed": 0},
+        }
+        return {
+            "parent": parent,
+            "parent_number": 100,
+            "sub_issue_number": 101,
+            "sub_issue_id": 9101,
+            "status": status,
+        }
+
+    return _build
+
+
 @dataclass(frozen=True)
 class _Case:
     """One operation: its answer with *count* texts, and how to read a stored one.
@@ -326,15 +380,20 @@ class _Case:
 _CASES: dict[str, _Case] = {
     "k8s.event.list": _Case(_k8s_events, select=("name", "message")),
     "k8s.cr.list": _Case(_custom_resources, select=("uid", "status_excerpt"), mixed="fields"),
-    "k8s.cr.info": _Case(lambda count: _custom_resource(1), path="/annotations", mixed="fields"),
+    "k8s.cr.info": _Case(
+        lambda count: _custom_resource(1, count),
+        path="/annotations",
+        mixed="fields",
+        extra=(lambda count: _custom_resource(1, count, fields=["status.conditions"]),),
+    ),
     "k8s.configmap.info": _Case(_configmap, path="/metadata/annotations"),
     "k8s.pod.info": _Case(_k8s_pod, path="/conditions/0", partial=True),
-    "k8s.deployment.info": _Case(_k8s_pod, path="/conditions/0/message", partial=True),
+    "k8s.deployment.info": _Case(_k8s_deployment, path="/conditions/0/message"),
     "k8s.job.info": _Case(_k8s_job, path="/conditions/0", partial=True),
     "k8s.logs": _Case(_k8s_logs, select=("value",)),
     "k8s.logs.read": _Case(_log_read, select=("time", "line")),
     "linux.journal.tail": _Case(_linux_journal, select=("unit", "message")),
-    "linux.logs.read": _Case(_log_read, select=("time", "line")),
+    "linux.logs.read": _Case(lambda count: _log_read(count, warning=True), select=("time", "line")),
     "linux.log.tail": _Case(_linux_log_tail, select=("value",)),
     "linux.file.read": _Case(_linux_file, path="/content"),
     "loki.query": _Case(_loki, path="/data/result/0/values/0"),
@@ -344,6 +403,8 @@ _CASES: dict[str, _Case] = {
     "gh.composite.issue_view": _Case(_gh_issue_view, path="/comments/0"),
     "gh.composite.project_view": _Case(_gh_board, select=("item_id", "title")),
     "gh.composite.pr_status_summary": _Case(_gh_pr_status, path="/pr"),
+    "gh.composite.sub_issue_add": _Case(_gh_sub_issue("linked"), path="/parent"),
+    "gh.composite.sub_issue_move": _Case(_gh_sub_issue("moved"), path="/parent"),
 }
 #: The ingested GitHub operations share one declaration, so two shapes stand for them.
 _INGESTED_CASES: dict[str, _Case] = {
@@ -552,10 +613,8 @@ async def _check_every_read_path(call: Any, op_id: str, case: _Case) -> None:
         _assert_attack_only_inside(inline)
 
     big = case.build(_BIG)
-    if len(json.dumps(big)) < 4096:
-        return  # one object with bounded fields: always inline
     answer, stored = await call(op_id, big)
-    assert answer["handle"], answer
+    assert answer["handle"] and stored, answer
     assert not any(text.startswith(VENDOR_VALUE_START) for text in _strings(stored))
     if any(_MARK in text for text in _strings(answer)):
         _assert_attack_only_inside(answer)
@@ -655,6 +714,9 @@ def _text_fields(schema: Any) -> Iterator[str]:
         yield from _text_fields(part)
     for key in ("items", "additionalProperties"):
         yield from _text_fields(schema.get(key))
+    for key in ("anyOf", "oneOf", "allOf"):
+        for branch in schema.get(key) or ():
+            yield from _text_fields(branch)
 
 
 async def test_the_operations_declare_every_free_text_field(embedding: AsyncMock) -> None:

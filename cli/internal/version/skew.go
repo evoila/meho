@@ -105,6 +105,16 @@ func olderThan(a, b [3]int) bool {
 	return false
 }
 
+// IsUnstampedChartVersion reports whether v is a placeholder version from
+// an unpackaged source Chart.yaml ("0.1.0" or "0.2.0"). GET /version did
+// not exist in releases v0.1.0 or v0.2.0, so a backplane reporting either
+// value was installed from a source chart folder rather than a packaged
+// release chart.
+func IsUnstampedChartVersion(v string) bool {
+	trimmed := strings.TrimPrefix(strings.TrimSpace(v), "v")
+	return trimmed == "0.1.0" || trimmed == "0.2.0"
+}
+
 // SkewWarning returns a one-line warning when the CLI and the backplane
 // are too far apart, or "" when they are in the supported range or
 // cannot be compared.
@@ -112,13 +122,16 @@ func olderThan(a, b [3]int) bool {
 // A CLI older than the backplane always gets a warning, even when it
 // is only one minor or one patch version behind. A newer CLI gets a
 // warning when its major or minor version differs. Dev builds,
-// pre-release versions and main-branch backplane builds are never
-// compared.
+// pre-release versions, main-branch backplane builds, and unstamped
+// source chart installs (0.1.0 / 0.2.0) are never compared.
 func SkewWarning(cliVersion string, bp Backplane) string {
 	if bp.ChartVersion == nil {
 		return ""
 	}
 	bpVersion := strings.TrimSpace(*bp.ChartVersion)
+	if IsUnstampedChartVersion(bpVersion) {
+		return ""
+	}
 	cli, ok := release(cliVersion)
 	if !ok {
 		return ""

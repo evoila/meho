@@ -3605,7 +3605,7 @@ tests and its <code>pyproject.toml</code>.</p>
 <p>Your package imports MEHO only through one module:</p>
 <div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">meho_connector_kit</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">kit</span>
 </code></pre></div>
-<p>The kit version this page describes: <strong>1.22</strong>.</p>
+<p>The kit version this page describes: <strong>1.23</strong>.</p>
 <p>The names below are the promise. Every other MEHO module is private. It
 can change in any MEHO release, without notice. A module whose path has a
 part that starts with an underscore is private by its name too.</p>
@@ -3932,6 +3932,11 @@ part that starts with an underscore is private by its name too.</p>
 <td>Input</td>
 <td><code>ZipReadError</code></td>
 <td>The refusal of <code>read_zip_member_bounded</code>. Its message never quotes a file name or the data. Needs kit 1.22 or higher.</td>
+</tr>
+<tr>
+<td>Answers</td>
+<td><code>register_untrusted_text_fields</code></td>
+<td>Name the answer fields of an operation that hold free text somebody else wrote, for example a comment or a log line. An agent gets each of these values between two markers, so it can tell the text from MEHO's own words. Filters and stored results keep the plain value. Do not name an id that a later call needs. Call it at import. Needs kit 1.23 or higher.</td>
 </tr>
 <tr>
 <td>Audit</td>

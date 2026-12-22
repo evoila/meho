@@ -5660,6 +5660,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>An agent gets the free text of some operation answers between two markers, <code>&lt;&lt;UNTRUSTED_VENDOR_TEXT</code> and <code>END_UNTRUSTED_VENDOR_TEXT&gt;&gt;</code>. In this release this is the <code>message</code> of each event in <code>k8s.event.list</code>, and the vendor's text in an error of that operation. It applies to <code>call_operation</code> and <code>result_query</code> over MCP and to hosted agent runs. REST, the command line tool and stored results keep the plain text.</td>
+<td>Nothing for most installs. A script that reads the event <code>message</code> over MCP must take the two marker lines off.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>The scheduler, the checks runner (and its watchdog), the event drain, and the topology refresh always run at fixed intervals (30 s, 10 s, 10 s, and 3600 s), knowledge upkeep runs weekly (604800 s), and <code>SCHEDULER_ENABLED</code>, <code>SCHEDULER_TICK_INTERVAL_SECONDS</code>, <code>SENSOR_RUNNER_ENABLED</code>, <code>SENSOR_RUNNER_TICK_INTERVAL_SECONDS</code>, <code>EVENT_DRAIN_ENABLED</code>, <code>EVENT_DRAIN_TICK_INTERVAL_SECONDS</code>, <code>TOPOLOGY_REFRESH_INTERVAL_SECONDS</code>, and <code>KNOWLEDGE_UPKEEP_INTERVAL_SECONDS</code> (Helm key <code>config.knowledgeUpkeepIntervalSeconds</code>) are gone.</td>
 <td>Remove <code>config.knowledgeUpkeepIntervalSeconds</code> from your Helm values file and remove those eight variables from <code>extraEnv</code>.</td>
 </tr>

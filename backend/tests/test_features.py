@@ -389,6 +389,7 @@ def test_features_block_carries_all_six_entries() -> None:
         "approval_queue",
         "approval_custody",
         "vault_tenant_scope",
+        "gsm_allowed_projects",
         "mcp",
     }
 
@@ -402,6 +403,7 @@ def test_features_block_carries_all_six_entries() -> None:
         "approval_queue",
         "approval_custody",
         "vault_tenant_scope",
+        "gsm_allowed_projects",
         "mcp",
     ],
 )
@@ -435,6 +437,38 @@ def test_vault_tenant_scope_unconfigured_with_empty_prefix() -> None:
 
 
 # ---------------------------------------------------------------------------
+# gsm_allowed_projects
+# ---------------------------------------------------------------------------
+
+
+def test_gsm_allowed_projects_configured_on_vault_backend() -> None:
+    entry = build_features_block(_settings_with(credential_backend="vault"))["gsm_allowed_projects"]
+    assert entry["configured"] is True
+    assert entry["allowed_projects_empty"] is False
+    assert entry["missing_env"] == []
+
+
+@pytest.mark.parametrize("raw", ["", "   ", " , , "])
+def test_gsm_allowed_projects_warns_when_empty_on_gsm_backend(raw: str) -> None:
+    entry = build_features_block(
+        _settings_with(credential_backend="gsm", gsm_param_allowed_projects=raw)
+    )["gsm_allowed_projects"]
+    assert entry["configured"] is False
+    assert entry["allowed_projects_empty"] is True
+    assert entry["missing_env"] == ["GSM_PARAM_ALLOWED_PROJECTS"]
+    assert entry["docs"] == "docs/codebase/connectors-shared-vault-creds.md"
+
+
+def test_gsm_allowed_projects_configured_when_listed_on_gsm_backend() -> None:
+    entry = build_features_block(
+        _settings_with(credential_backend="gsm", gsm_param_allowed_projects="proj-a,proj-b")
+    )["gsm_allowed_projects"]
+    assert entry["configured"] is True
+    assert entry["allowed_projects_empty"] is False
+    assert entry["missing_env"] == []
+
+
+# ---------------------------------------------------------------------------
 # Feature-maturity registry (#2674)
 # ---------------------------------------------------------------------------
 
@@ -453,6 +487,7 @@ READY_ENTRY_FEATURE_CONTRACT = {
     "approval_queue": "approvals",
     "approval_custody": "approvals",
     "vault_tenant_scope": "auth_tenancy",
+    "gsm_allowed_projects": "auth_tenancy",
 }
 
 _ISSUE_URL_RE = re.compile(r"^https://github\.com/evoila/meho/issues/\d+$")

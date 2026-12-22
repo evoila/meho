@@ -539,13 +539,27 @@ def test_the_job_lists_the_changed_package_files_from_git() -> None:
 def test_the_job_keeps_the_container_error_output_out_of_the_log() -> None:
     step = _compare_step_text()
     # The error output of the container goes to a file, and a failure prints one fixed line.
-    assert '> "${dir}/head.jsonl" 2> "${dir}/head.err"; then' in step
-    assert "if ! tar -c" in step
+    assert '> "${dir}/head.jsonl" 2> "${dir}/head.err"\n' in step
+    assert 'tar -c -C "${stage}" . | docker run' in step
+    assert 'codes=("${PIPESTATUS[@]}")' in step
+    assert '[ "${codes[0]}" -ne 0 ] || [ "${codes[1]}" -ne 0 ]' in step
     assert "could not be built" in step
     assert "exit 1" in step
     # Nothing prints that file.
     assert not re.search(r"(cat|tail|head|echo|<)\s+\"?\$\{dir\}/head\.err", step)
     assert "head.err" not in step.replace('2> "${dir}/head.err"', "")
+
+
+def test_a_docker_failure_is_named_and_not_blamed_on_the_pull_request() -> None:
+    step = _compare_step_text()
+    # The pull has its own step; Docker must answer before the input goes in.
+    assert "- name: Pull the Python image" in step
+    assert "timeout 60 docker image inspect" in step
+    # Exit code 125 of docker run is Docker's own failure.
+    assert '[ "${codes[1]}" -eq 125 ]' in step
+    assert step.count("Docker on the runner failed") == 2
+    head_failed = step.index("The records of the pull request could not be built")
+    assert step.index("-eq 125 ]") < head_failed
 
 
 _DOCS = Path(__file__).resolve().parents[2] / "docs" / "codebase" / "redaction.md"

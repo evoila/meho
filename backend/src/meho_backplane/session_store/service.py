@@ -23,7 +23,6 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentRun, AuditEventClass
 from meho_backplane.session_store.audit import add_audit_row, write_audit_row
-from meho_backplane.session_store.audit_links import session_links_on
 from meho_backplane.session_store.config import SessionStoreConfig
 from meho_backplane.session_store.hosted_runs import HOSTED_RUN_APP
 from meho_backplane.session_store.models import (
@@ -156,7 +155,7 @@ async def read_session(operator: Operator, session_id: str, *, path: str) -> Ses
                 .order_by(AgentSessionUpload.seq)
             )
         )
-        mcp_sessions = await _mcp_sessions(session, record) if session_links_on() else None
+        mcp_sessions = await _mcp_sessions(session, record)
         add_audit_row(
             session,
             operator,

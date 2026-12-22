@@ -42,7 +42,7 @@ Query text only behind a flag
 -----------------------------
 The question is never logged in the clear: the audit row stores its
 SHA-256. The query strings a call actually ran (the local expansion
-variants) are logged only when ``DOCS_DEBUG_LOG_QUERY_TEXT=true``, by
+variants) are logged only when ``KEEP_SEARCH_QUESTION_TEXT=true``, by
 :func:`log_query_text`, as one ``docs_query_text`` record at debug severity.
 The upstream answer path logs no query text yet: the backend does not return
 its rewritten query, and then that
@@ -196,9 +196,9 @@ def log_query_text(
     """Log the query strings a docs call ran, only under the opt-in flag.
 
     Writes one debug-severity ``docs_query_text`` record when
-    ``DOCS_DEBUG_LOG_QUERY_TEXT`` is true, and nothing otherwise.
+    ``KEEP_SEARCH_QUESTION_TEXT`` is true, and nothing otherwise.
     """
-    if not get_settings().docs_debug_log_query_text:
+    if not get_settings().keep_search_question_text:
         return
     _query_text_log.debug(
         "docs_query_text",

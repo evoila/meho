@@ -139,6 +139,7 @@ from typing import Final
 from urllib.parse import parse_qs, urlsplit
 
 import structlog
+from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from meho_backplane.auth.current_tenant import TENANT_HEADER
@@ -158,6 +159,7 @@ __all__ = [
     "CSRF_HEADER_NAME",
     "CSRFMiddleware",
     "mint_csrf_token",
+    "set_csrf_cookie",
     "verify_csrf_token",
 ]
 
@@ -314,6 +316,24 @@ def mint_csrf_token(session_id: str) -> str:
     payload = session_id.encode("ascii") + nonce
     mac = hmac.new(_csrf_secret(), payload, _HMAC_ALG).hexdigest()
     return f"{mac}.{nonce.hex()}"
+
+
+def set_csrf_cookie(response: Response, csrf_token: str) -> None:
+    """Set the ``meho_csrf`` double-submit cookie on *response*.
+
+    Uses the SameSite=Strict, Secure, non-HttpOnly, ``path=/ui`` posture
+    required by HTMX and :class:`CSRFMiddleware`: JavaScript reads the
+    cookie to echo ``X-CSRF-Token``, while the HMAC binding to the
+    session id defeats cookie injection.
+    """
+    response.set_cookie(
+        key=CSRF_COOKIE_NAME,
+        value=csrf_token,
+        httponly=False,
+        secure=True,
+        samesite="strict",
+        path="/ui",
+    )
 
 
 def verify_csrf_token(session_id: str, token: str) -> bool:

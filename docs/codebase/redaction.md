@@ -1600,6 +1600,12 @@ before a reviewer reads the pull request.
   record builds goes to a file in the job's temporary folder that the job
   never prints. When a record build fails, the job prints one fixed line
   that says so and points to the local run below, and the job fails.
+  Docker's own errors are not hidden: the step "Pull the Python image"
+  pulls the image first and shows Docker's output, and the build step
+  checks that Docker answers before it sends the input. When Docker
+  fails (no answer, or `docker run` ends with code 125), the job says
+  "Docker on the runner failed ... Run the job again", not that the pull
+  request's records could not be built.
 - **See the differences locally.** With `--full-list` the judge
   prints each difference that is not approved (input id, step, kind) and
   the counts. From the repo root, with the pull request branch checked out

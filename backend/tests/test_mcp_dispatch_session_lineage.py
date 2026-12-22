@@ -35,6 +35,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AgentPermission, AuditLog
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.schemas import INVALID_REQUEST
 from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.operations import register_typed_operation, reset_dispatcher_caches
 from meho_backplane.operations.ingest.boot_stamp import BOOT_STAMP_OPERATOR_SUB
@@ -167,6 +168,7 @@ def _call_tool(
             "params": {"name": name, "arguments": arguments},
         },
         headers=headers,
+        session=session_id is not None,
     )
     assert response.status_code == 200, response.text
     return response.json()
@@ -292,23 +294,20 @@ async def test_operation_an_mcp_tool_runs_inside_carries_the_mcp_session_id(
 
 
 # ---------------------------------------------------------------------------
-# Without the header nothing changes
+# Without the header the call is refused before dispatch (#7380)
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.usefixtures("stub_ops")
-async def test_without_the_header_the_operation_row_has_no_session_id(
+async def test_without_the_header_the_call_is_refused_before_dispatch(
     mcp_client: tuple[TestClient, dict[str, Operator]],
 ) -> None:
     client, _holder = mcp_client
 
-    _call_operation(client, _OK_OP, session_id=None)
+    body = _call_operation(client, _OK_OP, session_id=None)
 
-    rows = await _audit_rows()
-    assert _one(rows, method="MCP", path=_TOOL_ROW_PATH).agent_session_id is None
-    op_row = _one(rows, method="DISPATCH", path=_OK_OP)
-    assert op_row.agent_session_id is None
-    assert "agent_session_id" not in op_row.payload
+    assert body["error"]["code"] == INVALID_REQUEST
+    assert await _audit_rows() == []
 
 
 # ---------------------------------------------------------------------------

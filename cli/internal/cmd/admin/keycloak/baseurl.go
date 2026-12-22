@@ -19,6 +19,10 @@ import (
 // asked for it with --insecure-allow-http and the host is this machine
 // (localhost, 127.0.0.0/8 or ::1), e.g. a `kubectl port-forward` — the
 // same rule `meho login` applies to the backplane URL.
+//
+// A URL with a user part, a query or a fragment is refused too: each can
+// hold a password or token, and the base URL is shown in the --dry-run
+// output and gets the admin API paths added to its end.
 func checkKeycloakBaseURL(raw string, allowHTTPLoopback bool) error {
 	u, err := url.Parse(raw)
 	if err != nil || u.Hostname() == "" {
@@ -26,6 +30,15 @@ func checkKeycloakBaseURL(raw string, allowHTTPLoopback bool) error {
 		// password or token in its user part or query.
 		return errors.New(
 			"--keycloak-base-url is not a full URL like https://keycloak.example.com")
+	}
+	// The raw text is searched for "?" and "#", so an empty query or
+	// fragment is caught as well. As above, nothing given is echoed.
+	if u.User != nil || strings.ContainsAny(raw, "?#") {
+		return errors.New(
+			"--keycloak-base-url must not carry a user name, password, query " +
+				"or fragment; give only the address, like " +
+				"https://keycloak.example.com, and put the admin login in " +
+				"--admin-username and KEYCLOAK_ADMIN_PASSWORD")
 	}
 	switch strings.ToLower(u.Scheme) {
 	case "https":

@@ -34,6 +34,7 @@ from meho_backplane.db.models import (
     Tenant,
 )
 from meho_backplane.settings import get_settings
+from meho_backplane.topology import drift as drift_service
 from meho_backplane.topology.query import TopologyNodeListEntry
 from meho_backplane.ui.auth import SESSION_COOKIE_NAME, UISessionMiddleware
 from meho_backplane.ui.auth import build_router as build_ui_auth_router
@@ -653,7 +654,7 @@ async def test_compute_graph_drift_enforces_ghost_caps_and_scan_truncation(
 
     monkeypatch.setattr(drift_mod, "_MAX_GHOST_NODES", 3)
     monkeypatch.setattr(drift_mod, "_MAX_GHOST_EDGES", 2)
-    monkeypatch.setattr(drift_mod, "_MAX_HISTORY_SCAN", 4)
+    monkeypatch.setattr(drift_service, "_MAX_CHANGED", 4)
 
     removed_node_ids = [uuid.uuid4() for _ in range(6)]
     maker = get_sessionmaker()
@@ -721,6 +722,8 @@ async def test_compute_graph_drift_enforces_ghost_caps_and_scan_truncation(
         )
 
     assert drift.truncated is True
+    assert drift.ghosts_cut is True
+    assert drift.summary["removed"] == 4
     assert len(drift.removed_nodes) == 3
     # Newest removals win (valid_from DESC ordering).
     returned_names = [n["data"]["name"] for n in drift.removed_nodes]  # type: ignore[index]
@@ -729,10 +732,10 @@ async def test_compute_graph_drift_enforces_ghost_caps_and_scan_truncation(
 
 
 @pytest.mark.asyncio
-async def test_compute_graph_drift_marks_window_capped_when_only_ghost_limits_cut(
+async def test_compute_graph_drift_counts_stay_whole_when_only_ghost_limits_cut(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The removed-node and removed-edge limits alone set the capped mark."""
+    """The drawing limits cut the drawn list and set their own mark, never the counts."""
     now = datetime.now(UTC)
     since = now - timedelta(hours=24)
     tenant_id = uuid.uuid4()
@@ -804,24 +807,25 @@ async def test_compute_graph_drift_marks_window_capped_when_only_ghost_limits_cu
                 target_group_by_id={},
             )
 
-    # Both limits cut; the history scan limit (2000) is far away.
+    # Both drawing limits cut: the counts still hold every removal.
     drift = await _drift()
-    assert drift.summary["removed"] == 3
-    assert drift.summary["edges_removed"] == 2
-    assert drift.truncated is True
+    assert (len(drift.removed_nodes), len(drift.removed_edges)) == (3, 2)
+    assert drift.summary["removed"] == 6
+    assert drift.summary["edges_removed"] == 3
+    assert (drift.ghosts_cut, drift.truncated) == (True, False)
 
     # Only the removed-edge limit cuts.
     monkeypatch.setattr(drift_mod, "_MAX_GHOST_NODES", 10)
     drift = await _drift()
-    assert drift.summary["removed"] == 6
-    assert drift.summary["edges_removed"] == 2
-    assert drift.truncated is True
+    assert (len(drift.removed_nodes), len(drift.removed_edges)) == (6, 2)
+    assert drift.summary["edges_removed"] == 3
+    assert (drift.ghosts_cut, drift.truncated) == (True, False)
 
     # No limit cuts: no mark.
     monkeypatch.setattr(drift_mod, "_MAX_GHOST_EDGES", 10)
     drift = await _drift()
-    assert drift.summary["edges_removed"] == 3
-    assert drift.truncated is False
+    assert len(drift.removed_edges) == 3
+    assert (drift.ghosts_cut, drift.truncated) == (False, False)
 
 
 # ---------------------------------------------------------------------------
@@ -1114,12 +1118,27 @@ def test_http_drift_validation_custom_iso_and_truncation_banner(
         assert ">Custom (" in anc.text
         assert "2020-01-01" not in anc.text
 
-        # Truncated history scan surfaces "(window capped)" badge
-        monkeypatch.setattr(drift_mod, "_MAX_HISTORY_SCAN", 2)
+        # More changed assets than one report reads surfaces "(window capped)" badge
+        monkeypatch.setattr(drift_service, "_MAX_CHANGED", 2)
         capped = client.get("/ui/topology?view=graph&drift=24h")
         assert capped.status_code == 200
         assert 'data-test="drift-truncated"' in capped.text
         assert "(window capped)" in capped.text
+        assert 'data-test="drift-older-than-history"' not in capped.text
+        assert 'data-test="drift-ghosts-cut"' not in capped.text
+
+        # The drawing limit and the kept history each have their own badge
+        monkeypatch.setattr(drift_mod, "_MAX_GHOST_NODES", 1)
+        monkeypatch.setenv("TOPOLOGY_HISTORY_RETENTION_DAYS", "1")
+        get_settings.cache_clear()
+        both = client.get("/ui/topology?view=graph&drift=7d")
+        assert both.status_code == 200
+        assert 'data-test="drift-older-than-history"' in both.text
+        assert 'data-test="drift-ghosts-cut"' in both.text
+        assert 'data-drift-older-than-history="true"' in both.text
+        # A window as long as the kept history is still inside it
+        exact = client.get("/ui/topology?view=graph&drift=24h")
+        assert 'data-test="drift-older-than-history"' not in exact.text
 
 
 def test_http_drift_empty_live_graph_htmx_polling_and_estate_switch(
@@ -1204,6 +1223,7 @@ def test_http_target_labels_and_drift_scope_badge_across_cap_and_filters(
     target_z_id = uuid.uuid4()
     target_other_tenant_id = uuid.uuid4()
     aa_vm_id = uuid.uuid4()
+    off_page_id = uuid.uuid4()
 
     async def _seed() -> None:
         async with get_sessionmaker()() as session, session.begin():
@@ -1289,7 +1309,7 @@ def test_http_target_labels_and_drift_scope_badge_across_cap_and_filters(
                     ),
                     # Sorts after GRAPH_NODE_CAP=3 so it is omitted from the 3-node slice
                     GraphNode(
-                        id=uuid.uuid4(),
+                        id=off_page_id,
                         tenant_id=_TENANT_A,
                         target_id=target_z_id,
                         kind="target",
@@ -1302,18 +1322,22 @@ def test_http_target_labels_and_drift_scope_badge_across_cap_and_filters(
                     ),
                 ]
             )
-            session.add(
-                GraphNodeHistory(
-                    tenant_id=_TENANT_A,
-                    node_id=aa_vm_id,
-                    change_kind=GraphHistoryChangeKind.CREATED.value,
-                    valid_from=now - timedelta(hours=1),
-                    snapshot={
-                        "before": None,
-                        "after": {"id": str(aa_vm_id), "name": "aa-vm", "kind": "vm"},
-                    },
+            for node_id, name, kind in (
+                (aa_vm_id, "aa-vm", "vm"),
+                (off_page_id, "zzz-vcenter", "target"),
+            ):
+                session.add(
+                    GraphNodeHistory(
+                        tenant_id=_TENANT_A,
+                        node_id=node_id,
+                        change_kind=GraphHistoryChangeKind.CREATED.value,
+                        valid_from=now - timedelta(hours=1),
+                        snapshot={
+                            "before": None,
+                            "after": {"id": str(node_id), "name": name, "kind": kind},
+                        },
+                    )
                 )
-            )
 
     asyncio.run(_seed())
     session_a = _seed_session_sync(tenant_id=_TENANT_A)
@@ -1327,6 +1351,9 @@ def test_http_target_labels_and_drift_scope_badge_across_cap_and_filters(
         assert 'data-test="drift-scope-capped"' in capped.text
         assert "(shown 3 nodes only)" in capped.text
         assert "other-tenant-target" not in capped.text
+        # The change on the node the page leaves out is counted all the same
+        assert "+2 added" in capped.text
+        assert str(off_page_id) not in capped.text
         elements = _extract_data_island(capped.text, "topology-graph-data")
         aa_el = next(e for e in elements if e["data"]["id"] == str(aa_vm_id))
         assert aa_el["data"].get("group_label") == "zzz-vcenter"
@@ -1344,8 +1371,8 @@ def test_http_target_labels_and_drift_scope_badge_across_cap_and_filters(
 async def test_compute_graph_drift_resurrection_exact_under_high_churn(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Resurrected nodes/edges are never missed as ghosts even when churn exceeds scan cap."""
-    monkeypatch.setattr(drift_mod, "_MAX_HISTORY_SCAN", 3)
+    """Resurrected nodes/edges are never missed as ghosts even when churn exceeds the asset cap."""
+    monkeypatch.setattr(drift_service, "_MAX_CHANGED", 3)
     now = datetime.now(UTC)
     nid_later = uuid.uuid4()
     nid_same_ts = uuid.uuid4()
@@ -1385,7 +1412,7 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
             ]
         )
         await session.flush()
-        # Exactly 3 removed nodes (<= _MAX_HISTORY_SCAN=3) so ALL 3 enter resurrection check!
+        # Exactly 3 removed nodes (<= _MAX_CHANGED=3) so ALL 3 enter resurrection check!
         session.add(
             GraphNodeHistory(
                 tenant_id=_TENANT_A,
@@ -1441,7 +1468,7 @@ async def test_compute_graph_drift_resurrection_exact_under_high_churn(
         )
         await session.flush()
 
-        # 6 non-removed churn rows on nid_later (> _MAX_HISTORY_SCAN=3) plus an exact same-ts
+        # 6 non-removed churn rows on nid_later (> _MAX_CHANGED=3) plus an exact same-ts
         # tie on nid_same_ts whose timestamp is older than nid_later's churn so a flat LIMIT 4
         # scan would miss nid_same_ts and wrongly render it as a ghost.
         for idx in range(6):

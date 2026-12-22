@@ -57,6 +57,7 @@ from __future__ import annotations
 
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from typing import Final
 
@@ -654,6 +655,8 @@ def _build_overlay_template_context(
         },
         "drift_truncated": False,
         "drift_scope_capped": False,
+        "drift_older_than_history": False,
+        "drift_ghosts_cut": False,
         "drift_presets": DRIFT_PRESET_LABELS,
         # The polling-refresh target URL the HTMX wrapper hits every
         # 30s (G10.5-T3 (#882) work-item #3).
@@ -686,6 +689,8 @@ def _build_full_template_context(
     drift_summary: dict[str, int] | None = None,
     drift_truncated: bool = False,
     drift_scope_capped: bool = False,
+    drift_older_than_history: bool = False,
+    drift_ghosts_cut: bool = False,
 ) -> dict[str, object]:
     """Wrap :func:`_build_template_context` with the full-view overlay
     bindings set to their inactive defaults.
@@ -731,6 +736,8 @@ def _build_full_template_context(
             },
             "drift_truncated": drift_truncated,
             "drift_scope_capped": drift_scope_capped,
+            "drift_older_than_history": drift_older_than_history,
+            "drift_ghosts_cut": drift_ghosts_cut,
             "drift_presets": DRIFT_PRESET_LABELS,
             # Polling-refresh URL: on the full inventory branch the
             # refresh re-fetches the inventory with the same kind +
@@ -881,7 +888,8 @@ async def _render_full_inventory(
         db_session, tenant_id=session_ctx.tenant_id, nodes=nodes
     )
 
-    drift_window, drift_since = parse_drift_window(drift)
+    now = datetime.now(UTC)
+    drift_window, drift_since = parse_drift_window(drift, now=now)
     drift_overlay: DriftOverlay | None = None
     if drift_since is not None:
         drift_overlay = await compute_graph_drift(
@@ -894,6 +902,7 @@ async def _render_full_inventory(
             target_group_by_id=target_group_by_id,
             kind=kind,
             name_contains=name_contains,
+            now=now,
         )
 
     elements = _build_elements(
@@ -917,6 +926,8 @@ async def _render_full_inventory(
         drift_summary=drift_overlay.summary if drift_overlay is not None else None,
         drift_truncated=drift_overlay.truncated if drift_overlay is not None else False,
         drift_scope_capped=truncated,
+        drift_older_than_history=drift_overlay is not None and drift_overlay.older_than_history,
+        drift_ghosts_cut=drift_overlay is not None and drift_overlay.ghosts_cut,
     )
     context["health_summary"] = _summarize_health(node_ids, edges, health_map)
     template_name = "topology/_graph_data_island.html" if htmx_fragment else "topology/graph.html"

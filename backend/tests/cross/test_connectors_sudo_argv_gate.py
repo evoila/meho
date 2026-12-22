@@ -65,6 +65,9 @@ def test_sudo_is_only_referenced_via_the_safe_primitive() -> None:
     # (``"sudo"`` is a Vault policy capability on root-protected ``sys/auth/*``
     # endpoints, never a shell sudo argv).
     vault_acl_capability_file = connectors_root / "vault" / "ops_sys_bootstrap.py"
+    vault_acl_capability_line = (
+        'SYS_AUTH_CAPABILITIES: frozenset[str] = frozenset({"update", "sudo"})'
+    )
     sudo_argv_re = re.compile(r"""(?<=["'])sudo(?=["'\s\\])""")
     offenders: list[str] = []
     for py_file in connectors_root.rglob("*.py"):
@@ -72,11 +75,7 @@ def test_sudo_is_only_referenced_via_the_safe_primitive() -> None:
             continue
         content = py_file.read_text(encoding="utf-8")
         for lineno, line in enumerate(content.splitlines(), start=1):
-            if (
-                py_file == vault_acl_capability_file
-                and "SYS_AUTH_CAPABILITIES" in line
-                and 'frozenset({"update", "sudo"})' in line
-            ):
+            if py_file == vault_acl_capability_file and line.strip() == vault_acl_capability_line:
                 continue
             if sudo_argv_re.search(line):
                 offenders.append(f"{py_file.relative_to(connectors_root)}:{lineno}: {line!r}")

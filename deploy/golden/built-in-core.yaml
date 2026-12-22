@@ -2363,8 +2363,6 @@ data:
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"
   MCP_CONNECTOR_PROFILES: ""
-  # Claude Code and Claude Desktop sign in with their own login client.
-  MCP_CLIENT_PER_TOOL_KIND: "false"
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).
@@ -3017,7 +3015,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 7717839e51a1aff33c62cc206a5e1233a0b3e6801ad11911fcb49f233f81992e
+        checksum/config: 3b26e3554616daec9243cc01cb5fc66cd8f10bb7ba073c2a48ec6631ad8e35ff
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -4308,8 +4306,6 @@ data:
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"
   MCP_CONNECTOR_PROFILES: ""
-  # Claude Code and Claude Desktop sign in with their own login client.
-  MCP_CLIENT_PER_TOOL_KIND: "false"
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).

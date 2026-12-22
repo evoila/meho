@@ -35,7 +35,9 @@ on tags — a tag always publishes). `cli-release.yml` is **tag-only**: a
 main push never cuts a release. Docs versions are cut **per minor** — a
 patch tag republishes its minor's docs in place.
 
-Only the newest release tag moves the default docs page (`latest`). So the guide a
+Only a tag moves the default docs page (`latest`), and only a final tag
+of the newest release by version number: a patch tag of an older release
+line publishes that line's pages and leaves `latest` alone. So the guide a
 person reads comes from the same commit as the release they install. A
 docs merge on main goes to the version `dev` ("next release (not
 released yet)"), which is never the default. So a guide fix for a

@@ -17,7 +17,7 @@ Safety rules enforced here:
   characters, and stored as text values — never as dictionary keys.
 - When the row commits, :func:`~meho_backplane.audit_cutover.note_request_record`
   marks the request scope so REST/MCP wrapper writers do not emit a duplicate
-  ``legacy_request`` row while ``AUDIT_WRAPPER_ROWS_RETIRED`` is off.
+  ``legacy_request`` row.
 - Flood protection: for top-level unapproved calls, when a per-principal
   dispatch rate limit is configured (``DISPATCH_RATE_LIMIT_PER_MINUTE`` or
   per-tenant override), each refusal counts against that per-minute bucket;
@@ -292,8 +292,7 @@ async def audit_pre_policy_refusal(
     """Commit one synchronous ``policy_decision`` audit row for a pre-policy refusal.
 
     Returns *result* with ``audit_id`` set when the row committed. Never stores
-    parameter values and never emits a duplicate REST/MCP wrapper row when
-    ``AUDIT_WRAPPER_ROWS_RETIRED`` is off.
+    parameter values and never emits a duplicate REST/MCP wrapper row.
     """
     if _suppress_pre_policy_refusal_var.get():
         return result

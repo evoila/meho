@@ -10,7 +10,7 @@ Part of :class:`meho_backplane.settings.Settings`.
 import os
 from typing import Any, Final
 
-from pydantic import BaseModel, Field, ValidationInfo, field_validator
+from pydantic import BaseModel, Field, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -192,25 +192,6 @@ class StorageSettings(BaseModel):
         When set, one event is written per request and a daily job deletes
         events older than this many days. Range ``[1, 3650]``. Env var
         ``REQUEST_USAGE_RETENTION_DAYS``; an empty value counts as unset.
-    audit_wrapper_rows_retired:
-        Stop writing the routine REST and MCP request rows into
-        ``audit_log`` (#3757). Default ``False``: every authenticated
-        request still writes one ``legacy_request`` row. When ``True``,
-        reads, searches, lists, resource reads and ordinary validation
-        failures write only a request usage event; a refused request
-        (401 / 403) writes a ``policy_decision`` row; a MEHO change with no
-        record of its own writes an ``operation_execution`` row. See
-        :mod:`meho_backplane.audit_cutover`. Needs
-        ``REQUEST_USAGE_RETENTION_DAYS``: without usage collection, routine
-        activity would leave no record at all, so the pod refuses to start.
-        Env var ``AUDIT_WRAPPER_ROWS_RETIRED``.
-    operation_search_store_query_text:
-        Also store the query text of each ``search_operations`` call in its
-        search record (#4750). Default ``False``: the record keeps only a
-        SHA-256 hash of the query, because the text can show what someone
-        was working on. The records exist only when
-        ``REQUEST_USAGE_RETENTION_DAYS`` is set, and the same daily job
-        deletes them. Env var ``OPERATION_SEARCH_STORE_QUERY_TEXT``.
     result_cache_redis_url:
         Connection URL for the dedicated result-cache Valkey that holds
         result-handle rows, apart from the broadcast store. Env
@@ -448,11 +429,6 @@ class StorageSettings(BaseModel):
     # Request usage events (#3734). ``None`` = collection off. There is no
     # default window on purpose: the operator chooses how long to keep them.
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
-    # #3757: off by default. Must stay declared after
-    # ``request_usage_retention_days``: its validator reads that value.
-    audit_wrapper_rows_retired: bool = False
-    # #4750: off by default; the search record keeps only the query hash.
-    operation_search_store_query_text: bool = False
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
     result_cache_redis_password: str | None = Field(default=None, repr=False)
     result_cache_writer_enabled: bool = Field(default=False)
@@ -542,25 +518,6 @@ class StorageSettings(BaseModel):
             )
         return value
 
-    @field_validator("audit_wrapper_rows_retired")
-    @classmethod
-    def _wrapper_cutover_needs_request_usage(cls, value: bool, info: ValidationInfo) -> bool:
-        """Refuse to start when the wrapper rows are retired without usage events (#3757).
-
-        After the cutover, routine REST and MCP activity is recorded only
-        as request usage events. Those are written only when
-        ``REQUEST_USAGE_RETENTION_DAYS`` is set. Retiring the rows without
-        it would make that activity leave no trace, so this fails closed.
-        """
-        if value and info.data.get("request_usage_retention_days") is None:
-            raise ValueError(
-                "AUDIT_WRAPPER_ROWS_RETIRED=true needs REQUEST_USAGE_RETENTION_DAYS. "
-                "Without request usage events, routine REST and MCP activity would "
-                "leave no record. Set REQUEST_USAGE_RETENTION_DAYS, or set "
-                "AUDIT_WRAPPER_ROWS_RETIRED=false."
-            )
-        return value
-
 
 def storage_env() -> dict[str, Any]:
     """Read the fields of :class:`StorageSettings` from the environment."""
@@ -619,12 +576,6 @@ def storage_env() -> dict[str, Any]:
         ),
         feed_stream_max_seconds=int(os.environ.get("FEED_STREAM_MAX_SECONDS", "3600")),
         request_usage_retention_days=request_usage_retention_days,
-        audit_wrapper_rows_retired=parse_bool_env(
-            os.environ.get("AUDIT_WRAPPER_ROWS_RETIRED", "false"),
-        ),
-        operation_search_store_query_text=parse_bool_env(
-            os.environ.get("OPERATION_SEARCH_STORE_QUERY_TEXT", "false"),
-        ),
         result_cache_redis_url=result_cache_redis_url,
         result_cache_redis_password=result_cache_redis_password,
         result_cache_writer_enabled=parse_bool_env(

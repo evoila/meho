@@ -41,6 +41,7 @@ explicit call site exists.
 from __future__ import annotations
 
 import importlib
+import inspect
 from collections.abc import Iterator
 from typing import Any
 from uuid import UUID
@@ -54,6 +55,7 @@ from meho_backplane.db.models import DocCollection, Tenant
 from meho_backplane.main import app
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
 from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE, clear_registries
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.operations.approval_queue import (
     approve_request,
     resume_dispatch_after_approval,
@@ -427,6 +429,35 @@ def isolated_registry() -> Iterator[None]:
     clear_registries()
 
 
+class _McpSessionTestClient(TestClient):
+    """``TestClient`` that signs ``Mcp-Session-Id`` on non-``initialize`` ``/mcp`` calls."""
+
+    def __init__(self, app_obj: Any, operator: Operator) -> None:
+        super().__init__(app_obj)
+        self._meho_test_operator = operator
+
+    def post(self, url: Any, *args: Any, **kwargs: Any) -> Any:
+        skip = kwargs.pop("_meho_skip_session", False)
+        url_str = str(url)
+        if not skip and (url_str == "/mcp" or url_str.startswith("/mcp?")):
+            body = kwargs.get("json")
+            raw = kwargs.get("content")
+            raw_text = (
+                raw.decode("utf-8", errors="ignore")
+                if isinstance(raw, (bytes, bytearray))
+                else (raw if isinstance(raw, str) else "")
+            )
+            is_initialize = (isinstance(body, dict) and body.get("method") == "initialize") or (
+                body is None and '"method"' in raw_text and '"initialize"' in raw_text
+            )
+            headers = dict(kwargs.get("headers") or {})
+            has_session_header = any(k.lower() == "mcp-session-id" for k in headers)
+            if not is_initialize and not has_session_header:
+                headers["Mcp-Session-Id"] = str(issue_session_id(self._meho_test_operator))
+                kwargs["headers"] = headers
+        return super().post(url, *args, **kwargs)
+
+
 @pytest.fixture
 def client_with_operator(
     request: pytest.FixtureRequest,
@@ -462,7 +493,7 @@ def client_with_operator(
 
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
-        with TestClient(app) as client:
+        with _McpSessionTestClient(app, op) as client:
             yield client, op
     finally:
         app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)
@@ -489,19 +520,80 @@ async def seeded_operator_tenant() -> None:
         )
 
 
+def _extract_operator(val: Any) -> Operator | None:
+    if isinstance(val, Operator):
+        return val
+    attr = getattr(val, "operator", None)
+    if isinstance(attr, Operator):
+        return attr
+    if isinstance(val, dict):
+        for item in val.values():
+            if isinstance(item, Operator):
+                return item
+    if isinstance(val, (list, tuple)):
+        for item in val:
+            if isinstance(item, Operator):
+                return item
+    return None
+
+
+def _operator_from_client(client: TestClient) -> Operator | None:
+    op = getattr(client, "_meho_test_operator", None)
+    if isinstance(op, Operator):
+        return op
+    override = getattr(client.app, "dependency_overrides", {}).get(verify_mcp_jwt_and_bind)
+    if override is None:
+        return None
+    if inspect.iscoroutinefunction(override):
+        for cell in getattr(override, "__closure__", None) or ():
+            try:
+                val = cell.cell_contents
+            except ValueError:
+                continue
+            found = _extract_operator(val)
+            if found is not None:
+                return found
+        globals_map = getattr(override, "__globals__", None)
+        code = getattr(override, "__code__", None)
+        if isinstance(globals_map, dict) and code is not None:
+            for name in code.co_names:
+                if name in globals_map:
+                    found = _extract_operator(globals_map[name])
+                    if found is not None:
+                        return found
+        return None
+    try:
+        val = override()
+    except TypeError:
+        return None
+    return _extract_operator(val)
+
+
 def post_mcp(
     client: TestClient,
     body: Any,
     *,
     headers: dict[str, str] | None = None,
+    session: bool = True,
 ) -> Any:
     """POST a JSON-RPC envelope to ``/mcp`` and return the ``Response``.
 
     ``headers`` lets a test exercise transport-level header handling
     (e.g. ``Mcp-Session-Id`` capture, G8.2-T2 #1010) without bypassing
-    the shared helper.
+    the shared helper. Non-``initialize`` calls automatically carry a valid
+    ``Mcp-Session-Id`` for the fixture operator unless ``session=False`` or
+    the caller already provided the header.
     """
-    return client.post("/mcp", json=body, headers=headers)
+    out_headers = dict(headers) if headers is not None else {}
+    has_session_header = any(k.lower() == "mcp-session-id" for k in out_headers)
+    is_initialize = isinstance(body, dict) and body.get("method") == "initialize"
+    if session and not has_session_header and not is_initialize:
+        op = _operator_from_client(client)
+        if op is not None:
+            out_headers["Mcp-Session-Id"] = str(issue_session_id(op))
+    if isinstance(client, _McpSessionTestClient) and not session:
+        return client.post("/mcp", json=body, headers=out_headers or None, _meho_skip_session=True)
+    return client.post("/mcp", json=body, headers=out_headers or None)
 
 
 async def approve_and_run(payload: dict[str, Any]) -> Any:

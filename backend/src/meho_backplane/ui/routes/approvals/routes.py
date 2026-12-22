@@ -231,7 +231,7 @@ from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
     verify_access_token_with_refresh,
 )
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
@@ -239,7 +239,6 @@ from meho_backplane.ui.routes.approvals.render import (
     operation_of,
     operations_for,
     project_request_to_view,
-    set_csrf_cookie,
 )
 from meho_backplane.ui.routes.approvals.run_watch import (
     POLL_SECONDS,

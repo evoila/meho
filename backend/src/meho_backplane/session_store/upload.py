@@ -22,9 +22,9 @@ The steps of :func:`upload_session`:
    transaction. When the commit fails, the archive is deleted again, so a
    session is stored complete or not at all. When a private key of the new
    part can start in an earlier upload of the same file, that upload moves
-   to ``quarantine/`` in the same transaction. With the switch
-   ``AUDIT_SESSION_LINKS`` on, the same transaction stores the links of
-   the new MCP tool calls and ``meho`` commands (:mod:`.audit_links`).
+   to ``quarantine/`` in the same transaction. The same transaction stores
+   the links of the new MCP tool calls and ``meho`` commands
+   (:mod:`.audit_links`).
 
 Every upload, also a refused or unchanged one, writes an audit row.
 """
@@ -47,7 +47,6 @@ from meho_backplane.session_store.audit import add_audit_row, write_audit_row
 from meho_backplane.session_store.audit_links import (
     link_cli_calls,
     link_mcp_sessions,
-    session_links_on,
 )
 from meho_backplane.session_store.config import SessionStoreConfig
 from meho_backplane.session_store.hosted_runs import HOSTED_RUN_APP
@@ -413,13 +412,12 @@ async def upload_session(
             }
             if moved:
                 payload["quarantined_earlier"] = [seq for seq, _ in moved]
-            if session_links_on():
-                payload["linked_mcp_sessions"] = await link_mcp_sessions(
-                    session, record, prepared.tool_calls, now=now
-                )
-                payload["linked_cli_rows"] = await link_cli_calls(
-                    session, record, prepared.cli_calls, now=now
-                )
+            payload["linked_mcp_sessions"] = await link_mcp_sessions(
+                session, record, prepared.tool_calls, now=now
+            )
+            payload["linked_cli_rows"] = await link_cli_calls(
+                session, record, prepared.cli_calls, now=now
+            )
             call.audit(session, payload)
             await _commit(session, call, stored, copies=copies)
             committed = True

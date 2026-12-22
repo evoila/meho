@@ -63,6 +63,7 @@ from typing import Any
 from meho_backplane.broadcast.events import resolve_op_class
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
 from meho_backplane.operations.uncertain_outcome import (
+    KNOWN_EXECUTION_OUTCOMES,
     UNCERTAIN_ADVICE,
     UNCERTAIN_OUTCOME,
     envelope_is_uncertain,
@@ -214,13 +215,20 @@ def resume_outcome_from_envelope(
     guidance = _str_or_none(extras.get(_GUIDANCE_KEY))
     if uncertain and guidance is None:
         guidance = UNCERTAIN_ADVICE
+    raw_outcome = _str_or_none(extras.get("execution_outcome"))
+    if uncertain:
+        resolved_outcome: str | None = UNCERTAIN_OUTCOME
+    elif raw_outcome in KNOWN_EXECUTION_OUTCOMES:
+        resolved_outcome = raw_outcome
+    else:
+        resolved_outcome = None
     return ResumeOutcome(
         resumed_at=resumed_at,
         result_status=_str_or_none(data.get("status")),
         error_code=_str_or_none(extras.get("error_code")),
         audit_id=_uuid_or_none(data.get("audit_id")),
         guidance=guidance,
-        execution_outcome=UNCERTAIN_OUTCOME if uncertain else None,
+        execution_outcome=resolved_outcome,
         exit_code=_exit_code_or_none(data),
         waiting_request_id=(
             _uuid_or_none(extras.get("approval_request_id"))

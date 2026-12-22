@@ -44,13 +44,51 @@ def _settings_files() -> set[Path]:
     return {_SRC / "settings.py", *(_SRC / "_settings").glob("*.py")}
 
 
+_VALIDATOR_DECORATORS = frozenset({"field_validator", "model_validator"})
+
+
+def _docstring_ids(tree: ast.AST) -> set[int]:
+    """Object ids of docstring string nodes on modules, classes and functions."""
+    ids: set[int] = set()
+    for node in ast.walk(tree):
+        if (
+            isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.body
+        ):
+            first = node.body[0]
+            if (
+                isinstance(first, ast.Expr)
+                and isinstance(first.value, ast.Constant)
+                and isinstance(first.value.value, str)
+            ):
+                ids.add(id(first.value))
+    return ids
+
+
+def _decorator_name(decorator: ast.expr) -> str | None:
+    target = decorator.func if isinstance(decorator, ast.Call) else decorator
+    if isinstance(target, ast.Name):
+        return target.id
+    if isinstance(target, ast.Attribute):
+        return target.attr
+    return None
+
+
+def _is_validator(node: ast.FunctionDef) -> bool:
+    return any(_decorator_name(dec) in _VALIDATOR_DECORATORS for dec in node.decorator_list)
+
+
 def _env_name(node: ast.AST) -> str | None:
     """The variable that *node* reads with ``os.environ.get``, ``os.getenv`` or ``os.environ[]``."""
     if isinstance(node, ast.Call) and node.args:
         reader, name = ast.unparse(node.func), node.args[0]
         if reader not in ("os.environ.get", "os.getenv"):
             return None
-    elif isinstance(node, ast.Subscript) and ast.unparse(node.value) == "os.environ":
+    elif (
+        isinstance(node, ast.Subscript)
+        and isinstance(node.ctx, ast.Load)
+        and ast.unparse(node.value) == "os.environ"
+    ):
         name = node.slice
     else:
         return None
@@ -59,12 +97,14 @@ def _env_name(node: ast.AST) -> str | None:
 
 def _names_read(tree: ast.AST) -> set[str]:
     """What *tree* reads: attribute names, whole texts, and variables in lower case."""
+    docstrings = _docstring_ids(tree)
     names: set[str] = set()
     for node in ast.walk(tree):
         if isinstance(node, ast.Attribute) and isinstance(node.ctx, ast.Load):
             names.add(node.attr)
         elif isinstance(node, ast.Constant) and isinstance(node.value, str):
-            names.add(node.value)
+            if id(node) not in docstrings:
+                names.add(node.value)
         elif (variable := _env_name(node)) is not None:
             names.add(variable.lower())
     return names
@@ -81,8 +121,7 @@ def _fields_and_methods(settings_texts: Iterable[str]) -> tuple[set[str], dict[s
             for item in cls.body:
                 if isinstance(item, ast.AnnAssign) and isinstance(item.target, ast.Name):
                     fields.add(item.target.id)
-                elif isinstance(item, ast.FunctionDef):
-                    # The body only: a decorator such as ``field_validator("x")`` reads nothing.
+                elif isinstance(item, ast.FunctionDef) and not _is_validator(item):
                     body = ast.Module(body=item.body, type_ignores=[])
                     methods.setdefault(item.name, set()).update(_names_read(body))
     return fields, methods
@@ -162,13 +201,40 @@ def test_a_mention_is_not_a_read() -> None:
     mentions = [
         "# settings.old_field\n",
         '"""See :attr:`Settings.old_field`."""\n',
+        '"""old_field"""\n',
+        'class C:\n    """old_field"""\n',
+        'def f() -> None:\n    """old_field"""\n',
+        'async def g() -> None:\n    """old_field"""\n',
         "Settings(old_field='x')\n",
         "settings.old_field = 'x'\n",
         "settings.old_field_two\n",
+        'os.environ["OLD_FIELD"] = "1"\n',
+        'del os.environ["OLD_FIELD"]\n',
         "REMOVED = {'OLD_FIELD': 'nothing replaces it'}\n",
         "x = other.get('OLD_FIELD')\n",
     ]
     assert _unread_fields([_CLASS], mentions) == ["old_field"]
+
+
+def test_a_validator_never_marks_a_field_as_read() -> None:
+    with_validators = (
+        _CLASS
+        + """
+    @model_validator(mode="after")
+    def _validate_all(self) -> Self:
+        _ = self.old_field
+        return self
+
+    @pydantic.field_validator("old_field")
+    @classmethod
+    def _check_again(cls, value: str) -> str:
+        _ = cls.old_field
+        return value
+"""
+    )
+    assert _unread_fields([with_validators], ["x._validate_all()", "x._check_again('a')"]) == [
+        "old_field"
+    ]
 
 
 def test_a_read_through_a_property_counts_only_when_the_property_is_read() -> None:

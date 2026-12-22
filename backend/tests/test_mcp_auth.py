@@ -42,7 +42,7 @@ with warnings.catch_warnings():
 
 from meho_backplane.auth.jwt import clear_jwks_cache
 from meho_backplane.main import app
-from meho_backplane.mcp.auth import mcp_resource_uri
+from meho_backplane.mcp.auth import mcp_resource_uri, www_authenticate_header
 from meho_backplane.mcp.schemas import PROTOCOL_VERSION
 from meho_backplane.settings import get_settings
 
@@ -656,3 +656,17 @@ def test_the_mcp_uri_comes_from_backplane_url(
     monkeypatch.setenv("BACKPLANE_URL", backplane_url)
     get_settings.cache_clear()
     assert mcp_resource_uri() == expected
+
+
+def test_www_authenticate_header_strips_whitespace(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Leading/trailing whitespace on ``BACKPLANE_URL`` matches ``mcp_resource_uri``."""
+    monkeypatch.setenv("BACKPLANE_URL", "  ")
+    get_settings.cache_clear()
+    assert www_authenticate_header() == "Bearer"
+
+    monkeypatch.setenv("BACKPLANE_URL", " https://meho.test/ \n")
+    get_settings.cache_clear()
+    header = www_authenticate_header()
+    assert 'resource_metadata="https://meho.test/.well-known/oauth-protected-resource"' in header

@@ -122,7 +122,7 @@ def www_authenticate_header(settings: Settings | None = None) -> str:
     response that doesn't leak a malformed URL.
     """
     settings = settings or get_settings()
-    base = settings.backplane_url.rstrip("/")
+    base = settings.backplane_url.strip().rstrip("/")
     if not base:
         return "Bearer"
     metadata_url = f"{base}/.well-known/oauth-protected-resource"

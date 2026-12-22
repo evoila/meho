@@ -150,16 +150,14 @@ _CONNECTOR_TABLES: Final[tuple[Any, ...]] = (
 )
 #: The start of the confirming id of a connector package; it is no person.
 _PACKAGE_ID_PREFIX: Final[str] = "pack:"
-#: Built-in internal non-human actor sentinels MEHO itself writes to audit and
-#: metadata columns; they are fixed MEHO names, never a person's login id.
-_INTERNAL_ACTOR_SENTINELS: Final[frozenset[str]] = frozenset(
+#: Built-in internal non-human actor sentinels (beyond ``system`` and ``system:<job>``)
+#: that MEHO writes to ``audit_log`` under ``caller_kind == "system"``.
+_INTERNAL_AUDIT_SENTINELS: Final[frozenset[str]] = frozenset(
     {
         "__checks_investigator__",
         "__ingest__",
         "__scheduler__",
         "__sensor__",
-        "<unknown>",
-        "unknown",
     }
 )
 
@@ -417,12 +415,10 @@ async def _overrides(
     return found
 
 
-def _is_internal_actor(value: str) -> bool:
-    """True for MEHO's built-in non-human actor sentinels (never a real login id)."""
-    return (
-        value.startswith(_PACKAGE_ID_PREFIX)
-        or is_system_name(value)
-        or value in _INTERNAL_ACTOR_SENTINELS
+def _is_internal_audit_row(operator_sub: str, caller_kind: str | None) -> bool:
+    """True when *caller_kind* proves a system row and *operator_sub* is a built-in sentinel."""
+    return caller_kind == "system" and (
+        is_system_name(operator_sub) or operator_sub in _INTERNAL_AUDIT_SENTINELS
     )
 
 
@@ -431,13 +427,28 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
 
     An install row (no tenant) of the connector of *scope*, for example the
     import record of a built-in import, holds the login id of the person
-    who made it. MEHO's own built-in internal actor sentinels (such as
-    ``system``, ``system:<job>``, ``__sensor__``, and ``pack:<product>/<version>``)
-    are excluded so ordinary words in connector text do not stop an export;
-    real human, service-account, agent, and runner login ids stay included.
+    who made it. On ``audit_log``, a row is excluded only when MEHO recorded
+    ``caller_kind == "system"`` and ``operator_sub`` is one of MEHO's built-in
+    internal actor sentinels (``system``, ``system:<job>``, ``__sensor__``,
+    ``__scheduler__``, ``__ingest__``, ``__checks_investigator__``). On
+    ``operation_group``, ``pack:`` package confirmers are excluded. Every
+    other row — including any real user, service, agent, runner, or
+    ambiguous (``caller_kind IS NULL``) row whose subject matches a sentinel —
+    stays included.
     """
     found: set[str] = set()
+    if tenants:
+        audit_stmt = (
+            select(AuditLog.operator_sub, AuditLog.caller_kind)
+            .where(AuditLog.tenant_id.in_(tenants), AuditLog.operator_sub.is_not(None))
+            .distinct()
+        )
+        for operator_sub, caller_kind in (await session.execute(audit_stmt)).all():
+            if not _is_internal_audit_row(operator_sub, caller_kind):
+                found.add(operator_sub)
     for model, column in _LOGIN_ID_COLUMNS:
+        if model is AuditLog:
+            continue
         rows = model.tenant_id.in_(tenants)
         if model in _CONNECTOR_TABLES:
             install_rows = and_(
@@ -448,8 +459,12 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
             )
             rows = or_(rows, install_rows)
         stmt = select(column).where(rows, column.is_not(None)).distinct()
-        found.update((await session.execute(stmt)).scalars())
-    return {value for value in found if not _is_internal_actor(value)}
+        values = (await session.execute(stmt)).scalars()
+        if model is OperationGroup:
+            found.update(v for v in values if not v.startswith(_PACKAGE_ID_PREFIX))
+        else:
+            found.update(values)
+    return found
 
 
 def _nfkc(text: str) -> str:

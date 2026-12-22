@@ -25,12 +25,12 @@ Three writers take the login directly and call :func:`caller_columns` and
 approval rows. Every other row gets its kind from the listener
 :func:`_fill_caller_kind`, when the row is built:
 
-* a row under MEHO's own name (``system`` or ``system:<job>``) gets
-  ``system`` (a writer with another name of its own uses
-  :func:`system_columns`);
 * a row under the name of the login of the current request (bound by the
   token check with :func:`bind_request_caller`) gets that login's kind, or
-  ``service_agent`` when an agent acted for the login (``actor_sub``).
+  ``service_agent`` when an agent acted for the login (``actor_sub``);
+* otherwise, a row under MEHO's own name (``system`` or ``system:<job>``)
+  gets ``system`` (a writer with another name of its own uses
+  :func:`system_columns`).
 
 Any other row keeps ``NULL``.
 
@@ -220,12 +220,12 @@ async def session_tool_name(operator: Operator, session_id: uuid.UUID) -> str | 
 def _kind_of_new_row(kwargs: dict[str, Any]) -> CallerKind | None:
     """The kind of a row its writer built without one, or ``None``."""
     operator_sub = kwargs.get("operator_sub")
+    bound = _request_caller.get()
+    if bound is not None and bound.sub == operator_sub:
+        return "service_agent" if kwargs.get("actor_sub") else bound.kind
     if is_system_name(operator_sub):
         return "system"
-    bound = _request_caller.get()
-    if bound is None or bound.sub != operator_sub:
-        return None
-    return "service_agent" if kwargs.get("actor_sub") else bound.kind
+    return None
 
 
 @event.listens_for(AuditLog, "init")

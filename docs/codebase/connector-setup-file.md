@@ -193,13 +193,15 @@ of value:
    - the id and the secret path (`secret_ref`) of each target of the tenant;
    - the login id of each person of the tenant MEHO holds: the caller, and
      the ids in the audit rows of the tenant, in the API file and sign-in
-     records of its imports, in the group confirmations (not a connector
-     package), in the overrides and in the policy document. MEHO's own
-     built-in internal actor names (`system`, `system:<job>`, `__sensor__`,
-     `__scheduler__`, `__ingest__`, `__checks_investigator__`, `unknown`,
-     `<unknown>`, and `pack:` package confirmers) are left out so ordinary
-     words such as `system` or `unknown` do not block an export, while real
-     user, service-account, agent, and runner login ids still count;
+     records of its imports, in the group confirmations (not a `pack:`
+     connector package confirmer), in the overrides and in the policy
+     document. On `audit_log`, a row is left out only when MEHO recorded
+     `caller_kind = "system"` and `operator_sub` is one of MEHO's built-in
+     internal actor names (`system`, `system:<job>`, `__sensor__`,
+     `__scheduler__`, `__ingest__`, `__checks_investigator__`), so ordinary
+     words such as `system` do not block an export. Any real user, service,
+     agent, runner, or ambiguous (`caller_kind IS NULL`) row — even if its
+     subject matches a sentinel — still counts;
    - the login id on each install row (no tenant) of the same connector
      (product, version and implementation): its API file and sign-in
      records, group confirmations and overrides. So a built-in import does

@@ -1860,7 +1860,7 @@ async def test_redaction_marker_with_extra_value_or_wide_spoof_still_stops_expor
 async def test_internal_non_human_sentinels_do_not_stop_the_export(
     client: TestClient,
 ) -> None:
-    """MEHO's built-in internal actor sentinels never block ordinary words like ``system``."""
+    """MEHO's built-in internal audit rows (``caller_kind='system'``) do not block ``system``."""
     tenant = uuid.uuid4()
     await _seed(tenant)
     sentinels = (
@@ -1871,8 +1871,6 @@ async def test_internal_non_human_sentinels_do_not_stop_the_export(
         "__scheduler__",
         "__ingest__",
         "__checks_investigator__",
-        "unknown",
-        "<unknown>",
     )
     async with get_sessionmaker()() as session:
         session.add_all(
@@ -1880,6 +1878,7 @@ async def test_internal_non_human_sentinels_do_not_stop_the_export(
                 AuditLog(
                     tenant_id=tenant,
                     operator_sub=sub,
+                    caller_kind="system",
                     method="INTERNAL",
                     path="/internal/test",
                     status_code=200,
@@ -1887,40 +1886,23 @@ async def test_internal_non_human_sentinels_do_not_stop_the_export(
                 for sub in sentinels
             ]
         )
-        session.add(
-            OperationPolicyOverride(
-                tenant_id=tenant,
-                product=_PRODUCT,
-                version=_VERSION,
-                impl_id=_IMPL_ID,
-                op_id="GET:/loose",
-                safety_level="caution",
-                set_by_sub="system:policy-0.50",
-            )
-        )
         await session.execute(
             update(OperationGroup)
             .where(OperationGroup.tenant_id == tenant, OperationGroup.group_key == "reads")
             .values(
                 name="System Inventory",
-                when_to_use="Use for system checks and unknown states.",
+                when_to_use="Use for system checks and status reads.",
             )
-        )
-        await session.execute(
-            update(SpecProvenance)
-            .where(SpecProvenance.tenant_id == tenant)
-            .values(operator_sub="system:ingested-profile-restore")
         )
         await session.commit()
 
     await _set_description(
         tenant,
         "GET:/items",
-        custom_description="List system widgets and unknown items (__sensor__ / system:test-mode).",
+        custom_description="List system widgets (__sensor__ / system:test-mode).",
         llm_instructions={
             "when_to_call": (
-                "Inspect system status from __scheduler__, __ingest__, "
-                "__checks_investigator__, or <unknown>."
+                "Inspect system status from __scheduler__, __ingest__, or __checks_investigator__."
             )
         },
     )
@@ -1933,6 +1915,137 @@ async def test_internal_non_human_sentinels_do_not_stop_the_export(
     assert reads_group["name"] == "System Inventory"
     ops = _by_path(body)
     assert ops[("GET", "/items")]["custom_description"].startswith("List system widgets")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("sentinel_sub", "caller_kind", "text"),
+    [
+        ("system", "person", "List system widgets."),
+        ("system", "personal_agent", "List system widgets."),
+        ("system", "service_agent", "List system widgets."),
+        ("system", "runner", "List system widgets."),
+        ("system", None, "List system widgets."),
+        ("__sensor__", "person", "Ask __sensor__ first."),
+        ("__sensor__", "service_agent", "Ask __sensor__ first."),
+        ("__sensor__", None, "Ask __sensor__ first."),
+        ("system:test-mode", "service_agent", "Owned by system:test-mode."),
+        ("unknown", "person", "Returns unknown on error."),
+        ("unknown", None, "Returns unknown on error."),
+    ],
+    ids=[
+        "system-person",
+        "system-personal-agent",
+        "system-service-agent",
+        "system-runner",
+        "system-ambiguous-null",
+        "sensor-person",
+        "sensor-service-agent",
+        "sensor-ambiguous-null",
+        "system-colon-service-agent",
+        "unknown-person",
+        "unknown-ambiguous-null",
+    ],
+)
+async def test_real_or_ambiguous_actor_matching_a_sentinel_still_stops_the_export(
+    client: TestClient, sentinel_sub: str, caller_kind: str | None, text: str
+) -> None:
+    """Real or ambiguous actors matching a sentinel stay protected next to internal rows."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        # Also seed a trusted internal row with the exact same sub: the non-internal row must win.
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=sentinel_sub,
+                caller_kind="system",
+                method="INTERNAL",
+                path="/internal/test",
+                status_code=200,
+            )
+        )
+        real_row = AuditLog(
+            tenant_id=tenant,
+            operator_sub=sentinel_sub,
+            caller_kind=caller_kind or "person",
+            method="GET",
+            path="/api/v1/example",
+            status_code=200,
+        )
+        session.add(real_row)
+        await session.flush()
+        if caller_kind is None:
+            # Simulate a legacy/ambiguous row with caller_kind IS NULL (bypassing ORM listener).
+            await session.execute(
+                update(AuditLog).where(AuditLog.id == real_row.id).values(caller_kind=None)
+            )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description=text)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, sentinel_sub, "/items")
+
+
+@pytest.mark.asyncio
+async def test_sentinel_sub_in_non_audit_metadata_tables_still_stops_the_export(
+    client: TestClient,
+) -> None:
+    """Non-audit tables lack caller_kind evidence, so a sentinel-named sub stays protected."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    async with get_sessionmaker()() as session:
+        await session.execute(
+            update(SpecProvenance)
+            .where(SpecProvenance.tenant_id == tenant)
+            .values(operator_sub="system")
+        )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description="List system widgets.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, "/items")
+
+
+@pytest.mark.asyncio
+async def test_non_sentinel_login_on_system_caller_kind_audit_row_still_stops_the_export(
+    client: TestClient,
+) -> None:
+    """An in-code dispatch (``caller_kind='system'``) with a real user sub stays protected."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    person = "real-user-7c4d"
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub=person,
+                caller_kind="system",
+                method="INTERNAL",
+                path="/internal/check",
+                status_code=200,
+            )
+        )
+        await session.commit()
+
+    await _set_description(tenant, "GET:/items", custom_description=f"Ask {person} first.")
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, person, "/items")
 
 
 @pytest.mark.asyncio
@@ -1961,7 +2074,18 @@ async def test_real_user_and_service_account_login_ids_still_stop_the_export(
     """Real human, UUID, service-account, mixed-case, and unknown dunder logins stay blocked."""
     tenant = uuid.uuid4()
     await _seed(tenant)
-    await _login_id(tenant, "system")
+    async with get_sessionmaker()() as session:
+        session.add(
+            AuditLog(
+                tenant_id=tenant,
+                operator_sub="system",
+                caller_kind="system",
+                method="INTERNAL",
+                path="/internal/test",
+                status_code=200,
+            )
+        )
+        await session.commit()
     await _login_id(tenant, stored_login)
     await _set_description(tenant, "GET:/items", custom_description=written_text)
 
@@ -1986,13 +2110,38 @@ async def test_cross_tenant_login_id_isolation_with_internal_sentinels(
         session.add(group_b)
         await session.flush()
         session.add(_op(group_b.id, "items", tenant_id=tenant_b, enabled=True))
+        session.add_all(
+            [
+                AuditLog(
+                    tenant_id=tenant_a,
+                    operator_sub="system",
+                    caller_kind="system",
+                    method="INTERNAL",
+                    path="/internal/test",
+                    status_code=200,
+                ),
+                AuditLog(
+                    tenant_id=tenant_a,
+                    operator_sub="__sensor__",
+                    caller_kind="system",
+                    method="INTERNAL",
+                    path="/internal/test",
+                    status_code=200,
+                ),
+                AuditLog(
+                    tenant_id=tenant_b,
+                    operator_sub="system",
+                    caller_kind="system",
+                    method="INTERNAL",
+                    path="/internal/test",
+                    status_code=200,
+                ),
+            ]
+        )
         await session.commit()
     tenant_a_user = "tenant-a-user-9c2f"
     tenant_b_user = "tenant-b-user-8a1e"
-    await _login_id(tenant_a, "system")
-    await _login_id(tenant_a, "__sensor__")
     await _login_id(tenant_a, tenant_a_user)
-    await _login_id(tenant_b, "system")
     await _login_id(tenant_b, tenant_b_user)
 
     # Tenant A's text mentions "system" and Tenant B's user id (not a login of Tenant A): exports.

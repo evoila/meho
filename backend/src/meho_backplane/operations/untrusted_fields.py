@@ -142,7 +142,7 @@ def _wrap_counts(
     for column, tally in counts.items():
         if (list_declared or column in names) and isinstance(tally, Mapping):
             wrapped: Any = wrap_text_keys(tally)
-        elif counts_declared:
+        elif counts_declared or column in names:
             wrapped = wrap_vendor_strings(tally)
         else:
             wrapped = _wrap_named(tally, names)

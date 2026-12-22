@@ -8156,7 +8156,9 @@ level, whether it needs approval, and why no grant or run approval can
 cover it:
 
 - `never_covered`: every kind of reason why no grant covers it, as a sorted
-  list (empty when a grant can). `never_covered_reason` stops at the first
+  list. An empty list does not promise that a grant covers a call: see
+  [What an empty `never_covered` means](#what-an-empty-never_covered-means).
+  `never_covered_reason` stops at the first
   of its five checks; the table asks each check itself
   (`descriptor_credential_reason`, `per_call_approval_grant_reason`,
   `caller_address_grant_reason`, `always_wait_grant_reason` and
@@ -8278,6 +8280,54 @@ repository, no operation made from an API file at run time.
   space or a tab starts a comment, which is not part of the value.
 - **The judge tests.** `backend/tests/test_approval_table_judge.py` runs the
   judge on hand-made table pairs.
+
+### What an empty `never_covered` means
+
+An empty list (`[]`; an older table has `null`) means: no mark of the
+operation itself keeps a standing grant out. It does not mean that a grant
+covers every call of it. For example, no grant covers a call whose level in
+force is `destructive`, and many changes on a high-risk target have that
+level.
+
+Two more checks look at the call itself: who asks, on which target, with
+which values. The table has one row for each operation, not for each call,
+so it cannot show their answer.
+
+**1. The Keycloak login-realm check.** A Keycloak write needs a person when
+it changes MEHO's own login realm, `master` or the target's admin realm. No
+standing grant and no run approval covers it there. When MEHO cannot read
+which realm the call changes, the call waits too. The table has no column
+for this check.
+
+Example: `keycloak.group.create` has `never_covered: []`. A service login
+has a standing grant for it on each of two targets. Neither is high-risk.
+
+| The target manages the realm | What happens |
+|---|---|
+| `shop`, an ordinary realm | The grant covers the call. It runs with no wait. |
+| `master` | The grant does not count. The call waits for a person. |
+
+The code is `_grant_cover_check` in
+`connectors/keycloak/ops_write_login_realm_rule.py`. The full rule is in
+[connectors-keycloak.md](connectors-keycloak.md).
+
+**2. The check "only a person may ask".** Some operations refuse a call
+that an agent login, a service login or a hosted agent run asks for. The
+call is refused at once. It does not wait, so nobody can approve it, and a
+grant does not help. The table shows `requester_check: true` for an
+operation with a check of who may ask, but not what the check says. That
+can be another rule: `targets.unmark_high_risk` lets an agent login ask, and
+refuses a person who is not a platform admin.
+
+Example: `tools.sign_out` has `never_covered: []` and
+`requester_check: true`.
+
+| Who asks | What happens |
+|---|---|
+| A tenant admin, in their own session | The call waits for approval. |
+| An agent login, a service login or a hosted agent run | The call is refused. No approval request is made. |
+
+The code is `tools_sign_out_requester_refusal` in `connectors/tools/ops.py`.
 
 ### Rules on the values of one call
 

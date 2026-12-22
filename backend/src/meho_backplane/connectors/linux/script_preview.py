@@ -63,6 +63,7 @@ __all__ = [
     "SCRIPT_CHECK_MATCHES",
     "SCRIPT_CHECK_MISMATCH",
     "SCRIPT_MAX_BYTES",
+    "SCRIPT_OP_IDS",
     "SCRIPT_SHOWN_MAX_BYTES",
     "ScriptPageOutOfRangeError",
     "ShownScript",
@@ -79,6 +80,9 @@ __all__ = [
     "shown_script",
     "shown_script_page_fields",
 ]
+
+#: The two operations that run a script: as the SSH login, and as root.
+SCRIPT_OP_IDS: Final[frozenset[str]] = frozenset({"linux.script.run", "linux.script.run_as_root"})
 
 #: The most script text, in UTF-8 bytes, one page of the approval preview holds.
 SCRIPT_SHOWN_MAX_BYTES: Final[int] = 65_536
@@ -172,7 +176,7 @@ def script_too_large_message(size: int) -> str:
     """The plain refusal text for a script of *size* bytes (more than the limit)."""
     return (
         f"The script is {size:,} bytes. MEHO accepts at most {SCRIPT_MAX_BYTES:,} bytes "
-        "(1 MiB) for linux.script.run. Keep the script shorter, for example copy a "
+        "(1 MiB) for a script. Keep the script shorter, for example copy a "
         "large file to the host first."
     )
 

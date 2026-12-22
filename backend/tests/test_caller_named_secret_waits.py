@@ -456,6 +456,7 @@ _BUILT_IN_MARKS: dict[str, frozenset[str]] = {
     "keycloak.realm.update": frozenset({"smtp_password_secret_ref"}),
     "vault.auth.userpass.write": frozenset({"password_secret_ref"}),
     "linux.script.run": frozenset({"secret_env"}),
+    "linux.script.run_as_root": frozenset({"secret_env"}),
     "msad.user.set-password": frozenset({"password_ref"}),
 }
 

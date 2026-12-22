@@ -349,7 +349,7 @@ async def test_secret_env_runtime_failure_names_key_and_path_never_withheld(
 @pytest.mark.parametrize(
     ("op_id", "params"),
     [
-        ("linux.script.run", {"script": "id", "use_sudo": True}),
+        ("linux.script.run_as_root", {"script": "id"}),
         ("linux.file.write", {"path": "/etc/example.conf", "content": "ok=1\n"}),
         ("linux.service.control", {"unit": "nginx.service", "action": "reload"}),
     ],
@@ -398,7 +398,7 @@ async def test_non_root_script_run_on_key_only_target_still_parks_for_approval(
     seeded_linux_target: TargetORM,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """linux.script.run without use_sudo does not require sudo_password and still parks."""
+    """linux.script.run does not require sudo_password and still parks."""
     install_fake_client(
         monkeypatch,
         secret={"username": "ops", "private_key": _CANARY_KEY},
@@ -408,7 +408,7 @@ async def test_non_root_script_run_on_key_only_target_still_parks_for_approval(
         connector_id=_CONNECTOR_ID,
         op_id="linux.script.run",
         target=seeded_linux_target,
-        params={"script": "id", "use_sudo": False},
+        params={"script": "id"},
         _approved=False,
     )
     assert res.status == "awaiting_approval"
@@ -433,9 +433,9 @@ async def test_approved_root_op_on_key_only_target_surfaces_meho_reason_never_wi
         res = await dispatch(
             operator=_operator(),
             connector_id=_CONNECTOR_ID,
-            op_id="linux.script.run",
+            op_id="linux.script.run_as_root",
             target=seeded_linux_target,
-            params={"script": "id", "use_sudo": True},
+            params={"script": "id"},
             _approved=True,
         )
 
@@ -538,13 +538,24 @@ async def test_sudo_precheck_fails_soft_on_hvac_outage_then_runtime_fails_closed
         read_exc=read_exc,
     )
 
+    from meho_backplane.operations._request_preview import preview_dispatch
+
+    envelope = await preview_dispatch(
+        operator=_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="linux.script.run_as_root",
+        target=seeded_linux_target,
+        params={"script": "id"},
+    )
+    assert envelope["status"] == "ok", envelope
     parked = await dispatch(
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
-        op_id="linux.script.run",
+        op_id="linux.script.run_as_root",
         target=seeded_linux_target,
-        params={"script": "id", "use_sudo": True},
+        params={"script": "id"},
         _approved=False,
+        preview_hash=envelope["preview_hash"],
     )
     assert parked.status == "awaiting_approval", parked
     assert await _approval_count() == 1
@@ -559,9 +570,9 @@ async def test_sudo_precheck_fails_soft_on_hvac_outage_then_runtime_fails_closed
         res = await dispatch(
             operator=_operator(),
             connector_id=_CONNECTOR_ID,
-            op_id="linux.script.run",
+            op_id="linux.script.run_as_root",
             target=seeded_linux_target,
-            params={"script": "id", "use_sudo": True},
+            params={"script": "id"},
             _approved=True,
         )
 
@@ -586,13 +597,24 @@ async def test_sudo_precheck_fails_soft_on_outage_and_continuing_outage_fails_cl
         secret={"username": "ops", "private_key": _CANARY_KEY},
         read_exc=hvac.exceptions.VaultDown("vault still sealed"),
     )
+    from meho_backplane.operations._request_preview import preview_dispatch
+
+    envelope = await preview_dispatch(
+        operator=_operator(),
+        connector_id=_CONNECTOR_ID,
+        op_id="linux.script.run_as_root",
+        target=seeded_linux_target,
+        params={"script": "id"},
+    )
+    assert envelope["status"] == "ok", envelope
     parked = await dispatch(
         operator=_operator(),
         connector_id=_CONNECTOR_ID,
-        op_id="linux.script.run",
+        op_id="linux.script.run_as_root",
         target=seeded_linux_target,
-        params={"script": "id", "use_sudo": True},
+        params={"script": "id"},
         _approved=False,
+        preview_hash=envelope["preview_hash"],
     )
     assert parked.status == "awaiting_approval", parked
 
@@ -601,9 +623,9 @@ async def test_sudo_precheck_fails_soft_on_outage_and_continuing_outage_fails_cl
         res = await dispatch(
             operator=_operator(),
             connector_id=_CONNECTOR_ID,
-            op_id="linux.script.run",
+            op_id="linux.script.run_as_root",
             target=seeded_linux_target,
-            params={"script": "id", "use_sudo": True},
+            params={"script": "id"},
             _approved=True,
         )
 

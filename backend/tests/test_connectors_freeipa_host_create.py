@@ -62,7 +62,7 @@ from meho_backplane.connectors.freeipa.host_create import (
 )
 from meho_backplane.connectors.freeipa.rpc import API_VERSION
 from meho_backplane.connectors.linux.ops_write import (
-    _linux_script_run_preview,
+    _linux_script_run_as_root_preview,
     _refuse_before_wait,
     _validate_env,
     _validate_secret_env,
@@ -737,10 +737,9 @@ async def test_documented_join_call_passes_the_linux_checks_and_the_card_shows_t
         "expected_sha256": hashlib.sha256(_SCRIPT.read_bytes()).hexdigest(),
         "env": env,
         "secret_env": {"IPA_OTP": f"{otp_vault_path(make_operator(), Target(), HOST)}#otp"},
-        "use_sudo": True,
     }
     ctx = PreviewContext(
-        descriptor=EndpointDescriptor(op_id="linux.script.run"),
+        descriptor=EndpointDescriptor(op_id="linux.script.run_as_root"),
         connector_instance=None,
         operator=make_operator(),
         target=Target(),
@@ -749,8 +748,9 @@ async def test_documented_join_call_passes_the_linux_checks_and_the_card_shows_t
 
     assert await _refuse_before_wait(ctx) is None
     _validate_secret_env(params["secret_env"], env_names=set(_validate_env(env)))
-    card = await _linux_script_run_preview(ctx)
+    card = await _linux_script_run_as_root_preview(ctx)
     assert card is not None
+    assert card["use_sudo"] is True
     assert card["env"] == env
     assert card["secret_env"] == params["secret_env"]
     assert card["script_check"] == "matches"

@@ -314,7 +314,7 @@ separate from the op class, because an op id has only one class.
   can still cover a marked operation.
 
 Marked today: the writes of `linux-ssh` that run through its sudo helper
-(`linux.file.write`, `linux.service.control`, `linux.script.run`,
+(`linux.file.write`, `linux.service.control`, `linux.script.run_as_root`,
 `linux.sysctl.write`, `linux.firewall.load`, `linux.firewall.confirm`,
 `linux.packages.upgrade`, `linux.power.reboot`), the record and config writes of `bind9-ssh`, and the writes of
 `rke2-ssh` (`rke2.token.rotate`, `rke2.node.service.restart`,

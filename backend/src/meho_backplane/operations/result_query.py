@@ -81,6 +81,7 @@ from meho_backplane.jsonflux.query.contract import (
     CompiledQuery,
     QueryContractError,
     ResultQuerySpec,
+    aggregate_output_name,
     compile_query,
 )
 from meho_backplane.jsonflux.query.engine import QueryEngine
@@ -107,6 +108,7 @@ from meho_backplane.operations.result_read_admission import (
     admit_result_read,
     run_on_result_read_executor,
 )
+from meho_backplane.operations.untrusted_fields import StoredText
 from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import with_data_notice
 
@@ -174,6 +176,8 @@ async def read_result_window(
     handle_id: UUID,
     offset: int = 0,
     limit: int | None = None,
+    *,
+    for_agent: bool = False,
 ) -> dict[str, Any]:
     """Return the ``[offset : offset+limit]`` window of a spilled handle.
 
@@ -201,6 +205,11 @@ async def read_result_window(
     store is read when the read is not admitted, and
     :class:`ResultQueryTimeoutError` when the fetch and decode run past the
     time budget (#3640).
+
+    *for_agent* is set by the MCP tool: the declared free-text fields of the
+    rows then come back in their envelope
+    (:mod:`~meho_backplane.operations.untrusted_fields`). The stored rows and
+    the REST answer keep the plain value.
     """
     page_limit = _page_limit(limit)
     store = get_result_handle_store()
@@ -221,9 +230,7 @@ async def read_result_window(
         # Byte ceiling shared with the query path (#3387): even a window
         # within the row cap can serialize past the output budget when rows
         # are wide or deeply nested, and no agent may receive an over-budget
-        # page (CLAUDE.md postulate 6). Encoding is for the size check only —
-        # the window rows are returned verbatim, so an in-budget read is
-        # byte-for-byte unchanged.
+        # page (CLAUDE.md postulate 6). Encoding is for the size check only.
         output_bytes = len(msgspec.json.encode(window.rows))
         if output_bytes > max_bytes:
             raise ResultQueryOutputTooLargeError(
@@ -232,9 +239,12 @@ async def read_result_window(
                 max_bytes,
                 remediation=_paging_remediation(window.rows, offset, max_bytes),
             )
+        rows = window.rows
+        if for_agent:
+            rows = StoredText(window.op_id, window.source_key).rows(rows)
         payload = {
             "handle_id": str(handle_id),
-            "rows": window.rows,
+            "rows": rows,
             "offset": offset,
             "limit": page_limit,
             "returned_rows": len(window.rows),
@@ -631,6 +641,7 @@ async def run_result_query(
     offset: int = 0,
     limit: int | None = None,
     small_form: bool = False,
+    for_agent: bool = False,
 ) -> dict[str, Any]:
     """Run a bounded, validated structured query over a spilled handle (#3366).
 
@@ -661,9 +672,15 @@ async def run_result_query(
     *small_form* is set by the MCP tool (the REST route keeps its own body):
     a filter that matched no stored row then adds a ``no_match`` block with
     values the filter fields really have.
+
+    *for_agent* is set by the MCP tool. The query itself always runs on the
+    plain stored values; only the rows of the answer get the envelope around
+    declared free text, also a ``MIN`` / ``MAX`` of such a field.
     """
     if spec.path is not None:
-        return await _read_document_path(operator, handle_id, spec.path, offset, limit)
+        return await _read_document_path(
+            operator, handle_id, spec.path, offset, limit, for_agent=for_agent
+        )
 
     store = get_result_handle_store()
     settings = get_settings()
@@ -691,6 +708,11 @@ async def run_result_query(
             raise ResultQueryOutputTooLargeError(handle_id, len(encoded_rows), max_bytes)
         json_safe_rows: list[dict[str, Any]] = msgspec.json.decode(encoded_rows)
         guard.check()
+        if for_agent:
+            stored_text = StoredText(row_set.op_id, row_set.source_key)
+            renamed = {aggregate_output_name(agg): agg.field for agg in spec.aggregate if agg.field}
+            json_safe_rows = stored_text.rows(json_safe_rows, renamed=renamed)
+            no_match = stored_text.no_match(no_match) if no_match is not None else None
         payload = _query_payload(handle_id, row_set, json_safe_rows, truncated, effective_limit)
         if no_match is not None:
             payload["no_match"] = no_match
@@ -746,6 +768,8 @@ async def _read_document_path(
     path: str,
     offset: int,
     limit: int | None,
+    *,
+    for_agent: bool = False,
 ) -> dict[str, Any]:
     """Resolve the RFC 6901 *path* against a handle's document (#3633).
 
@@ -761,6 +785,8 @@ async def _read_document_path(
     resolve, or a rows handle with nothing kept beside its rows, is a
     :class:`QueryContractError`. The output byte budget is the same as for
     paging and queries, and so are admission and the deadline (#3640).
+    With *for_agent* the envelope goes around declared free text last, so
+    ``returned_chars`` and ``offset`` count the characters of the plain text.
     """
     try:
         tokens = parse_json_pointer(path)
@@ -817,6 +843,11 @@ async def _read_document_path(
                 stored_rows=1,
             )
             _check_output_budget(node, handle_id, max_bytes)
+        if for_agent:
+            stored_text = StoredText(stored.op_id)
+            for key in ("rows", "value"):
+                if key in result:
+                    result[key] = stored_text.at_path(result[key], tokens, stored.document)
         _check_wire_ceiling(result, handle_id, _PATH_REMEDIATION)
         return result
 

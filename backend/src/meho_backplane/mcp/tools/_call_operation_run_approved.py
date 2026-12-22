@@ -55,8 +55,8 @@ from meho_backplane.operations.approved_reveal import (
     run_approved_call_for_requester,
 )
 from meho_backplane.operations.requester_run_text import RUN_APPROVED_REQUEST
+from meho_backplane.operations.untrusted_fields import agent_answer
 from meho_backplane.settings import get_settings
-from meho_backplane.untrusted_text import with_data_notice
 
 __all__ = ["run_approved_for_settings", "run_approved_over_mcp"]
 
@@ -166,4 +166,4 @@ async def run_approved_over_mcp(operator: Operator, arguments: dict[str, Any]) -
         return refused_approved_call(op_id, request_id, "not_request_owner")
     except RevealFetchRefusedError as exc:
         return refused_approved_call(op_id, request_id, exc.code, exc.message)
-    return with_data_notice(result.model_dump(mode="json"))
+    return agent_answer(result.model_dump(mode="json"))

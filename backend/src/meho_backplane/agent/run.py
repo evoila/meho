@@ -137,6 +137,7 @@ from meho_backplane.agent.toolset import (
 from meho_backplane.auth.operator import Operator
 from meho_backplane.operations.identity_budget import TokenUsage
 from meho_backplane.operations.meta_tools import call_operation, list_operation_groups
+from meho_backplane.operations.untrusted_fields import wrapped_answer
 from meho_backplane.settings import get_settings
 
 if TYPE_CHECKING:
@@ -1009,13 +1010,13 @@ def _register_default_meta_tools(agent: Agent[Operator, Any]) -> None:
             # this code path is the T1 default surface used by definitions
             # that didn't declare a toolset.
             settings = get_settings()
-            return await resume_or_surface_awaiting_approval(
+            result = await resume_or_surface_awaiting_approval(
                 operator=ctx.deps,
                 call_arguments=call_arguments,
                 awaiting_envelope=result,
                 timeout_seconds=settings.agent_approval_wait_timeout_seconds,
             )
-        return result
+        return wrapped_answer(result)
 
     @agent.tool
     async def list_operation_groups_tool(

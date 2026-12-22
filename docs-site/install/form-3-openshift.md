@@ -9,24 +9,26 @@ them from the cluster and keeps them in shell variables, and every later
 command uses those. Copy each block as it is. Every block works in zsh
 and in bash. In a new terminal, run Step 0 again.
 
-- **Tested with:** MEHO v0.45.0 (chart 0.45.0) on a single-node
-  OpenShift 4.22, online, in November 2026, with `REL=meho`. An admin
-  of one project installed MEHO, every pod ran under OpenShift's
-  default security rule `restricted-v2` with no extra rights, and
-  `install-verify.sh` and `check-openbao-unseal.sh` passed. That run
-  took the usual path: Steps 0, 1.1, 1.2 A, 1.3 (a default class
-  existed), 3.1, 3.4, 4, 5.1 to 5.4, 6 and 7. Not run on OpenShift
-  yet: Step 1.2 B, your own certificate (1.4), Step 2 (no internet),
-  the files of 3.2 and 3.3, Step 5.5 and Step 8.
+- **Tested with:** MEHO v0.50.0 on a single-node OpenShift 4.22, in
+  December 2026, with `REL=meho` and every network rule on. The chart was
+  v0.50.0 plus the OpenShift router rule (#8179), which is in no release
+  up to v0.52.0. An admin of one project installed MEHO, every pod ran
+  under OpenShift's default security rule `restricted-v2` with no extra
+  rights, and `install-verify.sh` and `check-openbao-unseal.sh` passed.
+  A pod that is not part of MEHO could not reach MEHO's PostgreSQL,
+  OpenBao, Keycloak or Valkey. A `helm upgrade` of that install to the
+  development build of 22 December 2026 passed too. Not run on OpenShift
+  yet: Step 1.2 B and your own certificate (1.4).
 - **The general guide:** [Form 3: your Kubernetes](form-3-your-kubernetes.md)
   explains the same install for any Kubernetes. This page is the
   OpenShift version, with every command.
 
-!!! warning "Use v0.45.0 on OpenShift for now"
+!!! warning "Up to v0.52.0, MEHO's own network rule is off on OpenShift"
 
-    From v0.46.0 on, the chart uses the plain OpenBao image, and OpenShift
-    needs the UBI one. With v0.46.0 or newer, also make the file of
-    [Step 3.3](#33-only-for-v0460-or-newer-the-openbao-image).
+    The `values-openshift.yaml` of v0.52.0 and older turns off the network
+    rules of MEHO and Keycloak, because those charts cannot let OpenShift's
+    router in. The install works, but those two rules do not protect it.
+    Newer versions turn every network rule on.
 
 ## Who does what
 
@@ -48,8 +50,7 @@ Two people take part. They can be the same person.
   alone is not enough.
 - [Helm](https://helm.sh/) 3.8 or newer.
 - `curl`, `jq` and `uuidgen`.
-- `skopeo`, only for Step 2 (no internet) and Step 3.3 (v0.46.0 or
-  newer).
+- `skopeo`, for Step 2 (no internet) and Step 3.3 (v0.46.0 or newer).
 - The `meho` command line, the same version as the install. See
   [Tools for your laptop](laptop-tools.md#step-2-install-the-meho-command-line).
 
@@ -60,7 +61,7 @@ cluster (`oc login`). Change only the first line, and only if you want
 another project name, release name or version.
 
 ```bash
-export NS=meho REL=meho VER=0.45.0
+export NS=meho REL=meho VER=0.50.0
 export APPS=$(oc whoami --show-console | sed -E 's#^https://[^.]+\.##')
 export MEHO_HOST=meho.$APPS
 export API=$(oc whoami --show-server)
@@ -79,7 +80,7 @@ echo "project=$NS release=$REL version=$VER"; echo "apps=$APPS"; echo "host=$MEH
 You should see four lines like:
 
 ```text
-project=meho release=meho version=0.45.0
+project=meho release=meho version=0.50.0
 apps=apps.<your cluster>.<your domain>
 host=meho.apps.<your cluster>.<your domain>
 api=https://api.<your cluster>.<your domain>:6443
@@ -148,7 +149,12 @@ export ADMIN_CONTEXT=$(kubectl config current-context)
 oc login $API -u $INSTALLER
 ```
 
-Back to the admin login later with `kubectl config use-context $ADMIN_CONTEXT`.
+If `oc login` says that the server's certificate is not trusted, get the
+cluster's certificate authority from the cluster admin as a file, and add
+`--certificate-authority=<file>` to the command.
+
+Steps 1.3 and 2.4 need the admin login again. Go back to it with
+`kubectl config use-context $ADMIN_CONTEXT`.
 
 **B. An account, only when no person login fits.** Skip this when you did A.
 
@@ -203,6 +209,10 @@ everything in the project, and nothing outside it.
 
 MEHO's two disks (PostgreSQL and OpenBao, 10 GiB each) need a default
 storage class, or a class named in a values file.
+
+Use the cluster admin's login here. After Step 1.2 A, go back to it with
+`kubectl config use-context $ADMIN_CONTEXT`. After Step 1.2 B, run
+`unset KUBECONFIG`.
 
 ```bash
 kubectl get storageclass
@@ -269,18 +279,19 @@ cat $W/meho-chart/images.txt
 ```
 
 You should see five lines. Each line has an image, fixed by its digest,
-and its path in your registry. For chart 0.45.0:
+and its path in your registry. For chart 0.50.0:
 
 ```text
 busybox@sha256:bdf57e528e45e4433820e045b29b4597825a1c9e38353532d90a01445013f82e library/busybox:1.37
 pgvector/pgvector@sha256:ac08538c6f8b9904c33c8224c5e5706dbe760aca29db1d096972b4052c22a75d pgvector/pgvector:0.8.7-pg17-bookworm
 quay.io/keycloak/keycloak@sha256:79c623a22abacf3fe6c00a5fb30f5b7843d717b234033b80995891c06116d244 keycloak/keycloak:26.8.1
-quay.io/openbao/openbao-ubi@sha256:33c4c3a7aeb8b812d570939bd7275f829901031e0a6b3e655207d8f0945bd248 openbao/openbao-ubi:2.7.1
+quay.io/openbao/openbao@sha256:6d2b93856e3fcf7b18ad855a0b51eaba474dc8b79cf554379ea32034797d2acf openbao/openbao:2.7.1
 valkey/valkey@sha256:2d04268dfa26ab31cfa3fdc538866e76438b2d00e41db41b8cb86d780ac5a416 valkey/valkey:9.0-alpine
 ```
 
 The list has every image of the chart except MEHO's own. You copy that
-one too.
+one too. OpenShift also needs the UBI version of the OpenBao image, which
+is not in this list: see [Step 3.3](#33-only-for-v0460-or-newer-the-openbao-image).
 
 ### 2.2 Check what your registry already has
 
@@ -322,7 +333,8 @@ copy of an image that is already there only adds what is missing.
 
 ### 2.4 The nodes must trust your registry
 
-The cluster admin does this. If your registry has a certificate from an
+The cluster admin does this, with the admin login (see Step 1.3). The
+installer's login gets `Forbidden`. If your registry has a certificate from an
 internal authority, the nodes must trust it. Otherwise every pull fails
 with `x509: certificate signed by unknown authority`. See what the
 cluster trusts today:
@@ -405,10 +417,11 @@ This file:
 - names the Secret `meho-core-tls` for the certificate, the one the
   install makes when you bring none. Your `values.yaml` below sets the
   same name with your release name, `$REL-core-tls`;
-- turns every network rule on (#4050). The router reaches MEHO and
-  Keycloak by the label OpenShift sets for it, also when it runs on the
-  host network. MEHO itself may reach only its own parts and DNS, so you
-  list the systems it manages below.
+- in versions newer than v0.52.0, turns every network rule on (#4050).
+  The router reaches MEHO and Keycloak by the label OpenShift sets for
+  it, also when it runs on the host network. MEHO itself may reach only
+  its own parts and DNS, so you list its own address and the systems it
+  manages in [Step 3.2](#32-the-files-you-need-only-in-some-cases).
 
 `values.yaml` holds your install's own values. The command fills in the
 host and makes a new tenant id, a UUID you keep for the life of the
@@ -475,17 +488,35 @@ coreVault:
 EOF
 ```
 
-**The systems MEHO manages.** MEHO may reach only its own parts and
-DNS. List every system MEHO must reach in `networkPolicy.extraEgress`,
-one rule for each network and port. MEHO also refuses a target on a
-private address (for example `192.168.x.x` or `10.x.x.x`) by default, so
-list the same networks in `config.targetSsrfAllowlist`, separated by
-commas. Never `0.0.0.0/0`:
+**MEHO's own address and the systems it manages.** Make this file for
+every version newer than v0.52.0. With the network rules on, MEHO may
+reach only its own parts and DNS. List everything else in
+`networkPolicy.extraEgress`, one rule for each network and port:
+
+- **MEHO's own address**, on port 443. The `certificate` line of the
+  [first-start list](first-start-checks.md) opens a connection to
+  `$MEHO_HOST`. Without this rule, that line is red. The first command
+  finds the address: it is where OpenShift's router answers.
+- **Every system MEHO manages.** MEHO also refuses a target on a private
+  address (for example `192.168.x.x` or `10.x.x.x`) by default, so list
+  the same networks in `config.targetSsrfAllowlist`, separated by commas.
+
+Never use `0.0.0.0/0`. Change the `192.0.2.` example addresses to yours:
 
 ```bash
+ROUTER_IP=$(curl -sk -o /dev/null -w '%{remote_ip}' https://$MEHO_HOST/)
+echo "router: $ROUTER_IP"
 cat > values-targets.yaml <<EOF
 networkPolicy:
   extraEgress:
+    # MEHO's own address, through OpenShift's router
+    - to:
+        - ipBlock:
+            cidr: $ROUTER_IP/32
+      ports:
+        - port: 443
+          protocol: TCP
+    # A system MEHO manages
     - to:
         - ipBlock:
             cidr: 192.0.2.10/32
@@ -496,6 +527,10 @@ config:
   targetSsrfAllowlist: "192.0.2.0/24"
 EOF
 ```
+
+`router:` must show an address. If it is empty, your laptop cannot reach
+the router: ask the cluster admin for its address and set `ROUTER_IP` by
+hand.
 
 **A test install** with the check of [Step 5.5](#55-the-install-check-with-a-login):
 this makes a service login for the checks. Do not use it on a real
@@ -651,14 +686,9 @@ pod (for example `1000750000`). It is never `999` or `1001`.
 **With the self-signed certificate**, save its authority:
 
 ```bash
-kubectl -n $NS get secret $REL-core-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > $W/meho-ca.crt
+kubectl -n $NS get configmap $REL-core-ca -o jsonpath='{.data.ca\.crt}' > $W/meho-ca.crt
 CA=(--cacert $W/meho-ca.crt)
 ```
-
-This page installs chart 0.45.0, which keeps the CA only in that Secret.
-From chart 0.50.0 on, the CA is also in the ConfigMap `$REL-core-ca`, and a
-person who may not read Secrets gets it with
-`kubectl -n $NS get configmap $REL-core-ca -o jsonpath='{.data.ca\.crt}' > $W/meho-ca.crt`.
 
 Then add `$W/meho-ca.crt` to the trust store of your laptop. `meho login`
 in Step 6 needs that: `curl` gets `--cacert`, but `meho` uses the
@@ -855,10 +885,12 @@ while :; do
   [ $(( $(date +%s) - T0 )) -gt 180 ] && { echo "TIMEOUT"; break; }
   sleep 2
 done
+kubectl -n $NS wait --for=condition=Ready pod/$REL-vault-0 --timeout=120s
 ```
 
 You should see some lines with `503`, then `/ready=200`, within 2
-minutes.
+minutes. The last line says `condition met`: the OpenBao pod itself gets
+ready a few seconds after MEHO does, and Step 7.3 needs it ready.
 
 ### 7.3 The full unseal check
 
@@ -900,17 +932,26 @@ kubectl -n $NS get all,pvc,secrets,configmaps,serviceaccounts,roles,rolebindings
 You should see `release "meho" uninstalled` (with your release name),
 then the two disks, the `$REL-core-*` Secrets and the objects of the
 setup Jobs deleted. The
-Routes go with the Ingress. The last command shows only:
+Routes go with the Ingress. One pod can still show `Terminating` for a few
+seconds: run the last command again. Then it shows only:
 
 - what Step 1 and Step 2 made: the installer's RoleBinding (and
-  account), the pull secret and the TLS Secret;
+  account), the pull secret, and the TLS Secret if you did Step 1.4;
 - what OpenShift puts in every project: the accounts `builder`,
-  `default` and `deployer` with their Secrets and RoleBindings, and the
-  ConfigMaps `kube-root-ca.crt` and `openshift-service-ca.crt`.
+  `default` and `deployer` with their RoleBindings (older OpenShift
+  versions also give them Secrets), and the ConfigMaps `kube-root-ca.crt`
+  and `openshift-service-ca.crt`.
 
-Leave those. Remove `$W/meho-ca.crt` from your laptop's trust store
-(on a Mac: `sudo security remove-trusted-cert -d $W/meho-ca.crt`), and
-delete `$W` when you no longer need it.
+Leave those. If you did Step 5.2 with the self-signed certificate, remove
+it from your laptop. On a Mac, the first command removes the trust and the
+second one the certificate itself:
+
+```bash
+sudo security remove-trusted-cert -d $W/meho-ca.crt
+sudo security delete-certificate -Z "$(openssl x509 -in $W/meho-ca.crt -noout -fingerprint -sha1 | sed 's/.*=//; s/://g')" /Library/Keychains/System.keychain
+```
+
+Delete `$W` when you no longer need it.
 
 **To start from an empty cluster again**, the cluster admin deletes the
 whole project. That also removes what Step 1 and Step 2 made in it:
@@ -925,6 +966,9 @@ kubectl get pv | grep " $NS/" || echo "no disk left"
 | What you see | Why, and what to do |
 |---|---|
 | `install-verify.sh` fails `no Deployment matching ...` and `helm release status='unknown'`, but the HTTP checks pass | Your `oc login` has ended: an OpenShift login lasts 24 hours by default. `oc whoami` then says `Unauthorized`. Run `oc login $API -u <your user>` again, then the check again. |
+| `The connection to the server localhost:8080 was refused` | `kubectl` has no login. Run `oc login $API -u <your user>`, then Step 0 again. |
+| `oc login` says the server's certificate is not trusted (`x509: certificate signed by unknown authority`) | Your laptop does not trust the OpenShift API's certificate. Get the cluster's certificate authority from the cluster admin and add `--certificate-authority=<file>` to `oc login`. |
+| The `certificate` line of the first-start list is red | MEHO cannot reach its own address: check the router rule in `values-targets.yaml` (Step 3.2). Or the line says "not trusted": up to v0.52.0, MEHO does not trust the certificate the install makes. MEHO works all the same. |
 | `apps=` is empty in Step 0 | `oc` is not logged in. Run `oc login $API` (or the **Copy login command** of the web console), then Step 0 again. |
 | A pod never appears; an event says `unable to validate against any security context constraint` | A pod asks for a fixed user id. Check that you passed `values-openshift.yaml` first in Step 4 (`global.openshift: true`). Do not give the project `anyuid`. |
 | `$REL-vault-0` does not start, or restarts again and again | With v0.46.0 or newer: the plain OpenBao image does not run with OpenShift's user ids. Make the file of Step 3.3. `kubectl -n $NS logs $REL-vault-0 -c bao --tail=20` shows the reason. |

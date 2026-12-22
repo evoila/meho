@@ -1271,7 +1271,8 @@ versions:
   The CLI and the backplane share release tags, so the backplane's
   version names the CLI release to install.
 - No warning when the comparison makes no sense: a `dev` CLI build, a
-  backplane without `chart_version`, or any version that is not a plain
+  backplane without `chart_version`, an unstamped source chart
+  placeholder (`0.1.0` or `0.2.0`), or any version that is not a plain
   `X.Y.Z` release (a release candidate, a main-branch build such as
   `0.1.<YYYYMMDD>-<sha>` or `0.1.0-main-<sha>`, or a number too large
   to read).

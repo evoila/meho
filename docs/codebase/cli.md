@@ -3457,7 +3457,10 @@ the CA cert is available.
 any request). A plain `http://` URL is taken only with
 `--insecure-allow-http` and only when the host is this machine
 (`localhost`, `127.0.0.0/8`, `::1`) — the same rule `meho login` uses
-for the backplane URL. `Bootstrap` also wraps its HTTP client with
+for the backplane URL. A URL with a user part, a query or a fragment
+is refused with a fixed error that does not repeat it, because each can
+hold a password or token and `--dry-run` prints the base URL.
+`Bootstrap` also wraps its HTTP client with
 `withoutRedirects`: any 3xx answer stops the run with a fixed error,
 because a 307/308 would resend the admin password form to the redirect
 target. The error names neither the redirect target nor the answer
@@ -3499,7 +3502,9 @@ in-memory state maps) through these scenarios, among others:
   login flow. A real re-run on a matching realm sends no client PUT.
 - Skip-user-provisioning: 2 clients land, 5 groups, 0 users.
 - `baseurl_test.go`: `http://` to a routed host is refused even with
-  `--insecure-allow-http`, loopback `http://` needs the flag, and a
+  `--insecure-allow-http`, loopback `http://` needs the flag, a URL
+  with a user part, query or fragment is refused with no request and no
+  made-up secret in the output, and a
   301/302/307/308 on the admin login or on a later admin API call
   stops the run with no request to the redirect target and no
   password or `Location` secret in the output.

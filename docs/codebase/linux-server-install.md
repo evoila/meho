@@ -136,6 +136,44 @@ they are, with no escaping.
 `getent -s dns ahostsv4`, which uses only the `dns` source of the name
 service.
 
+**The machine's own host name.** From systemd 256 on (for example on Ubuntu
+26.04), `systemd-resolved` never sends a query for the host name of the
+machine itself to a DNS server. With `--synthesize=no` nothing is left, so
+`resolvectl` finds no address, also when the record exists. The default
+console name is `hostname -f`, so this is the normal case. The check then
+asks the DNS servers itself (`ask_dns_servers` in `lib/checks.sh`):
+
+- **When:** `systemd-resolved` runs, `resolvectl` gave no address, and the
+  name is what `hostname` or `hostname -f` prints (in any case, with or
+  without a final dot). Another name is asked only with `resolvectl`. Up to
+  systemd 255, `resolvectl` finds the record of the own host name too, and
+  then no direct query runs.
+- **Which servers:** the `nameserver` lines of
+  `/run/systemd/resolve/resolv.conf`, in their order. `systemd-resolved`
+  writes its real DNS servers there, never its own address 127.0.0.53.
+  IPv4 and IPv6 addresses both work, also a link-local IPv6 address with its
+  interface (`fe80::1%2`). A line with anything else is left out, because
+  bash would look it up as a name.
+- **The query:** one DNS query for type A over UDP port 53, with a random id,
+  through bash's `/dev/udp`. `dd` sends it, because each write to the socket
+  is a packet of its own, and bash's `printf` starts a new write after every
+  byte 10, which is also the length of a label with 10 letters. The script
+  waits 3 seconds for one reply from each server.
+- **Who decides:** the first server that answers. An answer is a list of
+  records, an empty list, or "this name does not exist" (NXDOMAIN). The last
+  two mean that there is no record, and no other server is asked. No reply,
+  a reply with another id or another question, a broken or cut reply, and an
+  error of the server (such as SERVFAIL or REFUSED) are no answer, so the
+  next server is asked.
+- **The reply is not trusted.** It comes from the network and `install.sh`
+  runs as root. `dns_reply_addresses` checks every length and offset against
+  the size of the reply. It takes every type A record of the answer section,
+  also after a CNAME. It never follows a compression pointer, it only steps
+  over it, so pointers cannot make a loop.
+
+The direct query does not use DNS over TCP, DNS over TLS or the DNS servers
+of a single network link (split DNS).
+
 ### Step 2: what is written
 
 | Path | Mode | Content |
@@ -1284,6 +1322,9 @@ machine for each test:
 - `MEHO_TEST_ROOT` makes the script read and write below a temporary root
   folder instead of `/`. It is a test seam only. On a real machine it is not
   set;
+- `MEHO_TEST_DNS_PORT` names the port of the fake DNS servers
+  (`tests/dns_server.py`, on 127.0.0.1). The script reads it only when
+  `MEHO_TEST_ROOT` is set. Without it, the port is always 53;
 - `PATH` holds only stub commands and links to a few real tools (`bash`,
   `awk`, `sed`, `grep` and some coreutils). Each stub answers from one file
   and logs its arguments, so a test changes one answer and reads the calls.
@@ -1294,6 +1335,14 @@ machine for each test:
   files of `/etc/sysctl.d` into the fake `/proc/sys` on
   `restart systemd-sysctl.service`, and the `useradd` and `groupadd` stubs
   add their lines to the fake `/etc/passwd` and `/etc/group`.
+
+`tests/test_checks.py` covers step 1: the passing line and the failing case
+of each check. `tests/test_dns_check.py` covers the DNS check for the
+machine's own host name: the `resolvectl` stub finds nothing, and the fake
+DNS servers answer. It covers the bytes of the query, an address after a
+CNAME with compression pointers, the order of the servers, "no such name",
+an empty answer, no reply in time, an IPv6 server, and the cases with no
+direct query. It also gives broken replies to `dns_reply_addresses`.
 
 `tests/test_firewall.py` covers the admin network check, the three
 firewall files, the order of step 2, firewalld and ufw, the port list and
@@ -1629,3 +1678,14 @@ Install:
   https://github.com/rancher/local-path-provisioner/blob/v0.0.37/deploy/local-path-storage.yaml
 - `resolvectl --synthesize`: https://www.freedesktop.org/software/systemd/man/latest/resolvectl.html
 - `ReadEtcHosts=` of systemd-resolved: https://www.freedesktop.org/software/systemd/man/latest/resolved.conf.html
+- systemd-resolved does not ask DNS for the own host name:
+  `dns_scope_good_domain()` in v259,
+  https://github.com/systemd/systemd/blob/v259/src/resolve/resolved-dns-scope.c,
+  and in v255, which still asks,
+  https://github.com/systemd/systemd/blob/v255/src/resolve/resolved-dns-scope.c
+- `/run/systemd/resolve/resolv.conf`: https://www.freedesktop.org/software/systemd/man/latest/systemd-resolved.service.html
+- DNS messages: RFC 1035, sections 4.1 and 4.2.1,
+  https://www.rfc-editor.org/rfc/rfc1035#section-4.1; which reply fits a
+  query: RFC 5452, section 9.1, https://www.rfc-editor.org/rfc/rfc5452#section-9.1;
+  a cut reply: RFC 2181, section 9, https://www.rfc-editor.org/rfc/rfc2181#section-9
+- bash's `/dev/udp`: https://www.gnu.org/software/bash/manual/html_node/Redirections.html

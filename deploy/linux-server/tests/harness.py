@@ -17,6 +17,8 @@ network, and they change nothing on the machine that runs them:
 - PATH holds only stub commands and links to the few real tools the script
   needs. Each stub answers from one file in the "fake" folder and writes its
   arguments to calls.log, so a test changes one answer and reads the calls.
+- MEHO_TEST_DNS_PORT points the DNS query of the script to a fake DNS server
+  of the test (use_dns_servers). It counts only together with MEHO_TEST_ROOT.
 - SSH_CONNECTION says that an admin at 10.0.0.9 runs the script over SSH.
   A test sets ssh_connection to None for a run on the machine's console.
 - Standard input is empty and not a terminal. A test gives terminal_input
@@ -165,6 +167,9 @@ REAL_TOOLS = (
     "flock",
     "stat",
     "find",
+    "timeout",
+    "dd",
+    "od",
 )
 
 # What "nft list chain inet meho prerouting" prints for the file install.sh
@@ -191,7 +196,12 @@ STUBS = {
     "pgrep": 'grep -qxF -- "$2" "$MEHO_FAKE/processes"',
     "ss": 'case "$*" in *-t*) cat "$MEHO_FAKE/ss_tcp" ;; *-u*) cat "$MEHO_FAKE/ss_udp" ;; esac',
     "timedatectl": 'cat "$MEHO_FAKE/ntp_synchronized"',
-    "hostname": 'cat "$MEHO_FAKE/hostname_fqdn"',
+    "hostname": textwrap.dedent("""\
+        case "$1" in
+          -f) cat "$MEHO_FAKE/hostname_fqdn" ;;
+          *) cat "$MEHO_FAKE/hostname" ;;
+        esac
+        """),
     "systemctl": textwrap.dedent(r"""
         case "$1" in
           is-active) grep -qxF -- "$3" "$MEHO_FAKE/active_units" ;;
@@ -346,6 +356,7 @@ DEFAULT_ANSWERS = {
     "ss_tcp": "LISTEN 0 128 0.0.0.0:22 0.0.0.0:*\nLISTEN 0 4096 127.0.0.53%lo:53 0.0.0.0:*\n",
     "ss_udp": "UNCONN 0 0 127.0.0.53%lo:53 0.0.0.0:*\nUNCONN 0 0 10.0.0.5:123 0.0.0.0:*\n",
     "ntp_synchronized": "yes",
+    "hostname": "meho",
     "hostname_fqdn": "meho.example.com",
     "active_units": "systemd-resolved\n",
     "enabled_units": "meho-firewall.service\n",
@@ -470,6 +481,7 @@ class FakeMachine:
             self.host_file(kernel_path(key), value + "\n")
         self.host_path("/run/systemd/system").mkdir(parents=True)
         self.ssh_connection: str | None = SSH_SESSION
+        self.dns_port: int | None = None
 
     def close(self) -> None:
         self._tempdir.cleanup()
@@ -543,6 +555,16 @@ class FakeMachine:
         archive.write_text(f"fake MEHO images {meho}\n")
         _write_script(self.download / "bin" / "meho", MEHO_CLI_STUB.format(version=meho))
 
+    def use_dns_servers(self, port: int, *addresses: str) -> None:
+        """Make these the DNS servers that systemd-resolved asks, on this port
+        (a real machine uses port 53). dns_server.py has fake servers."""
+        self.dns_port = port
+        lines = "".join(f"nameserver {address}\n" for address in addresses)
+        self.host_file(
+            "/run/systemd/resolve/resolv.conf",
+            f"# This is a dynamic resolv.conf file.\n\n{lines}search example.com\n",
+        )
+
     def install_rke2_files(self) -> None:
         """What RKE2's installer leaves on the disk that install.sh reads:
         RKE2's kernel settings file for the CIS profile."""
@@ -570,6 +592,8 @@ class FakeMachine:
         }
         if self.ssh_connection is not None:
             env["SSH_CONNECTION"] = self.ssh_connection
+        if self.dns_port is not None:
+            env["MEHO_TEST_DNS_PORT"] = str(self.dns_port)
         if terminal_input is None:
             return subprocess.run(
                 command,
@@ -637,6 +661,7 @@ class InstallTestCase(unittest.TestCase):
         inputs = {
             "etc/os-release",
             "etc/hosts",
+            "run/systemd/resolve/resolv.conf",
             "etc/passwd",
             "etc/group",
             "proc/meminfo",

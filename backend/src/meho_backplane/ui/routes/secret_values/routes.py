@@ -58,8 +58,7 @@ from meho_backplane.operations.approved_reveal import (
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.auth.refresh import load_fresh_session, verify_access_token_with_refresh
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.secret_values.audit import (
     SIGN_IN_TOO_OLD,
     run_reason,

@@ -108,6 +108,12 @@ const (
 	AuditEventClassSecurityEvent      AuditEventClass = "security_event"
 )
 
+// Defines values for AuthConfigResponseMcpClientsStatus.
+const (
+	AuthConfigResponseMcpClientsStatusOk      AuthConfigResponseMcpClientsStatus = "ok"
+	AuthConfigResponseMcpClientsStatusUnknown AuthConfigResponseMcpClientsStatus = "unknown"
+)
+
 // Defines values for AuthModel.
 const (
 	AuthModelImpersonation        AuthModel = "impersonation"
@@ -2634,7 +2640,7 @@ type AuditEntryDetail struct {
 	SecretReadAs     *string                `json:"secret_read_as"`
 	StatusCode       int                    `json:"status_code"`
 
-	// StoredSessionId The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only with the switch AUDIT_SESSION_LINKS on, to a person who may read sessions, for a row with a stored session.
+	// StoredSessionId The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only to a person who may read sessions, for a row with a stored session.
 	StoredSessionId *string             `json:"stored_session_id"`
 	TargetId        *openapi_types.UUID `json:"target_id"`
 	TargetName      *string             `json:"target_name"`
@@ -2672,7 +2678,7 @@ type AuditEntryDetail struct {
 //   - :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every
 //     row written before migration “0106“ reads as this class; it is never
 //     guessed from “method“ / “path“. The REST and MCP request wrapper
-//     rows also keep this class while “AUDIT_WRAPPER_ROWS_RETIRED“ is off;
+//     rows also keep this class while request counting is off;
 //     with it on they write a decision or execution class, or no row
 //     (#3757, :mod:`meho_backplane.audit_cutover`).
 type AuditEventClass string
@@ -2718,7 +2724,7 @@ type AuditQueryRequest struct {
 	// * :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every
 	//   row written before migration ``0106`` reads as this class; it is never
 	//   guessed from ``method`` / ``path``. The REST and MCP request wrapper
-	//   rows also keep this class while ``AUDIT_WRAPPER_ROWS_RETIRED`` is off;
+	//   rows also keep this class while request counting is off;
 	//   with it on they write a decision or execution class, or no row
 	//   (#3757, :mod:`meho_backplane.audit_cutover`).
 	EventClass    *AuditEventClass    `json:"event_class,omitempty"`
@@ -2874,12 +2880,16 @@ type AuditTraceSearchResult struct {
 // empty-string from absent-key and emits the same actionable
 // public-client error in both cases.
 type AuthConfigResponse struct {
-	Audience           string             `json:"audience"`
-	CliApproveClientId *string            `json:"cli_approve_client_id,omitempty"`
-	CliClientId        string             `json:"cli_client_id"`
-	KeycloakIssuer     string             `json:"keycloak_issuer"`
-	McpClients         *map[string]string `json:"mcp_clients,omitempty"`
+	Audience           string                              `json:"audience"`
+	CliApproveClientId *string                             `json:"cli_approve_client_id,omitempty"`
+	CliClientId        string                              `json:"cli_client_id"`
+	KeycloakIssuer     string                              `json:"keycloak_issuer"`
+	McpClients         *map[string]string                  `json:"mcp_clients"`
+	McpClientsStatus   *AuthConfigResponseMcpClientsStatus `json:"mcp_clients_status,omitempty"`
 }
+
+// AuthConfigResponseMcpClientsStatus defines model for AuthConfigResponse.McpClientsStatus.
+type AuthConfigResponseMcpClientsStatus string
 
 // AuthModel Per-target identity model per v0.1-spec L447-454.
 type AuthModel string
@@ -7378,24 +7388,9 @@ type HTTPValidationError struct {
 // HealthResponse “GET /api/v1/health“ response body.
 //
 // “mcp_session_id_capture“ (G0.14-T6 #1147) reports the deploy's
-// audit-replay capture mode in a single field:
-//
-//   - “"when_negotiated"“ — a “Mcp-Session-Id“ header is captured
-//     into “audit_log.agent_session_id“ only when the client
-//     negotiated a session via the “initialize“ handshake and echoes
-//     the server-issued id; a header-less call is accepted and its row's
-//     session id lands as NULL (invisible to session-lineage replay).
-//     This is the default. It reads “"when_negotiated"“ rather than
-//     “"always"“ because capture is not a guarantee — #2700 reported
-//     the former “"always"“ label as misleading, since header-less
-//     callers stay out of lineage. Distinguish an empty forest from an
-//     empty history via the replay surface's
-//     “excluded_null_session_count“.
-//   - “"enforced"“ — capture works the same way **plus** a missing
-//     header is a JSON-RPC “-32600“ reject before any audit row is
-//     written, so every accepted MCP call carries a session id. Flipped
-//     on by “MCP_REQUIRE_SESSION_ID=true“ in compliance deploys that
-//     forbid header-less calls.
+// audit-replay capture mode (always “"enforced"“: every non-“initialize“
+// MCP call requires a valid “Mcp-Session-Id“ header, otherwise it is
+// rejected with JSON-RPC “-32600“ before any audit row is written).
 //
 // The field is the canonical operator-facing surface for the
 // capture state until T7 #1148's “/ready“ features block ships
@@ -12000,7 +11995,7 @@ type SessionDetail struct {
 	// LastSeenAt When MEHO last got an upload for this session.
 	LastSeenAt time.Time `json:"last_seen_at"`
 
-	// McpSessions The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session. Sent only with the switch AUDIT_SESSION_LINKS on.
+	// McpSessions The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session.
 	McpSessions   *[]SessionMcpLink   `json:"mcp_sessions"`
 	Outcome       *string             `json:"outcome"`
 	Project       string              `json:"project"`

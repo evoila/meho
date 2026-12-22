@@ -106,7 +106,6 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ADMIN_URL", _ADMIN_URL)
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_ID", "meho-admin")
     monkeypatch.setenv("KEYCLOAK_ADMIN_CLIENT_SECRET", "made-up-admin-secret")
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "true")
     _reset()
     yield
     _reset()
@@ -120,11 +119,6 @@ def _reset() -> None:
     clear_discovery_cache()
     clear_jwks_cache()
     reset_engine_for_testing()
-
-
-def _switch_off(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
-    get_settings.cache_clear()
 
 
 def _app() -> FastAPI:
@@ -285,24 +279,25 @@ def _post(client: TestClient, csrf: str, tool: str, **extra: str) -> Any:
 
 
 # ---------------------------------------------------------------------------
-# The switch
+# Always on
 # ---------------------------------------------------------------------------
 
 
-def test_switch_off_hides_the_section_and_the_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    _switch_off(monkeypatch)
+def test_old_switch_env_var_still_shows_your_tools_and_allows_sign_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", "false")
+    get_settings.cache_clear()
     client, csrf = _client_for(_ME)
     with respx.mock(assert_all_called=False) as router:
         kc = _FakeKeycloak(router, {(_ME, "meho-mcp-desktop")})
         page = client.get(_PAGE)
         response = _post(client, csrf, "claude-desktop")
     assert page.status_code == 200, page.text
-    assert "Your tools" not in page.text
-    assert 'data-field="your-tools"' not in page.text
-    assert response.status_code == 404
-    assert kc.deletes == []
-    assert kc.session_deletes == []
-    assert _sign_out_rows() == []
+    assert "Your tools" in page.text
+    assert 'data-field="your-tools"' in page.text
+    assert response.status_code == 200, response.text
+    assert not kc.can_renew(_ME, "meho-mcp-desktop")
 
 
 # ---------------------------------------------------------------------------

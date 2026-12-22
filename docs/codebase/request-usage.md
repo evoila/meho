@@ -14,9 +14,10 @@ What is true today:
 - When it is on, every authenticated HTTP request (REST and `POST /mcp`)
   writes exactly one `request_finished` event.
 - A daily job deletes events older than the retention window.
-- By default the wrapper `audit_log` rows for REST and MCP are still
-  written too. Set `AUDIT_WRAPPER_ROWS_RETIRED=true` to stop the routine
-  ones (#3757). See [Retiring the wrapper rows](#retiring-the-wrapper-rows).
+- When it is on, the routine wrapper `audit_log` rows for REST and MCP
+  are no longer written: the usage event is their record (#3757). When it
+  is off, every request still writes its `legacy_request` row. See
+  [Retiring the wrapper rows](#retiring-the-wrapper-rows).
 - The retrieval usage, retirement checklist and reflex adoption reports
   read these events (`source="request_usage"`). Their REST and console
   routes switched to them in #3747. When collection is off, those
@@ -83,9 +84,11 @@ is never stored. A request with no known route is stored as `<unmatched>`.
 
 ## Retiring the wrapper rows
 
-`AUDIT_WRAPPER_ROWS_RETIRED=true` (#3757) makes the audit log hold only
-actions and decisions. Routine REST and MCP activity is then recorded only
-as usage events. `backend/src/meho_backplane/audit_cutover.py` decides,
+With collection on (#3757), the audit log holds only actions and
+decisions. Routine REST and MCP activity is then recorded only as usage
+events. With collection off there are no usage events, so the wrapper
+keeps writing one `legacy_request` row per request: no request goes
+unrecorded. There is no separate switch. `backend/src/meho_backplane/audit_cutover.py` decides,
 for each REST request and each MCP tool call or resource read:
 
 | The request | What goes into `audit_log` |
@@ -138,19 +141,27 @@ file page of the console uses it for its apply.
 
 The cutover is fail closed:
 
-- The setting needs `REQUEST_USAGE_RETENTION_DAYS`. Without it, routine
-  activity would leave no record at all, so the pod refuses to start with
-  a message that names both settings.
+- The cutover follows `REQUEST_USAGE_RETENTION_DAYS`. Without it, routine
+  activity would leave no record at all, so the wrapper rows stay. A
+  settings error also keeps them.
 - `tests/cross/test_audit_wrapper_cutover.py` checks the code side: the two
   wrapper writers take the class as an argument, no writer except the
   `approval.result` read row hard-codes `legacy_request`, the three
   reports read usage events, and the route lists match the app. It also
   runs the same cases through REST and MCP.
-- With the setting off (the default), nothing changes: every
-  authenticated request still writes one `legacy_request` row.
+- With `REQUEST_USAGE_RETENTION_DAYS` unset (the default), nothing
+  changes: every authenticated request still writes one `legacy_request`
+  row.
 
-Before you turn it on, set `REQUEST_USAGE_RETENTION_DAYS`. Old rows are
-not deleted or reclassified.
+Old rows are not deleted or reclassified.
+
+What is not fail closed: a routine request is counted, not audited. Its
+usage event is written after the answer is sent, and a failed write is
+logged (`request_usage_write_failed`) and dropped, so that request can
+leave no record at all. This holds only for routine requests (reads,
+searches, dry runs, lists, input mistakes). A change and a refusal still
+write their audit row before the answer, and the answer fails when that
+row does not commit.
 
 The reflex advisory ("did this agent session read the broadcast feed?")
 reads both the `meho_broadcast_recent` wrapper row and the session's
@@ -165,7 +176,7 @@ They are two small tables of their own, not request usage events: one row per
 operation ids in rank order, a hash of the query) and one row per
 `call_operation` call (connector, `op_id`, outcome, the search it followed and
 the rank of `op_id` in it). The query text is stored only when
-`OPERATION_SEARCH_STORE_QUERY_TEXT` is on (off by default). The retention job
+`KEEP_SEARCH_QUESTION_TEXT` is on (off by default). The retention job
 below deletes them with the same cutoff. The fields, the link rule and the
 report (`meho retrieval picks`) are in
 [operation-picks.md](operation-picks.md).
@@ -218,8 +229,7 @@ the loop goes on.
   `session_id` index for the reflex advisory.
 - `backend/src/meho_backplane/audit_cutover.py` — which wrapper rows are
   still written (#3757).
-- `backend/src/meho_backplane/settings.py` — `request_usage_retention_days`,
-  `audit_wrapper_rows_retired`.
+- `backend/src/meho_backplane/settings.py` — `request_usage_retention_days`.
 - Tests: `backend/tests/test_request_usage.py`,
   `backend/tests/cross/test_audit_wrapper_cutover.py`, plus the
   `source="request_usage"` cases in `test_retrieval_usage.py`,

@@ -36,7 +36,7 @@ from meho_backplane.operations.tenant_operation_settings import (
     tenant_setting_reaches,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.review_copy import (
     copy_query,
     op_policy_shared,
@@ -44,7 +44,6 @@ from meho_backplane.ui.routes.connectors.review_copy import (
 )
 from meho_backplane.ui.routes.connectors.review_drawer import (
     _render_error_panel,
-    _set_csrf_cookie,
 )
 from meho_backplane.ui.templating import get_templates
 
@@ -149,7 +148,7 @@ async def render_ungrouped_list(
         {**context, "operations": operations},
     )
     if session_ctx is not None:
-        _set_csrf_cookie(response, csrf_token)
+        set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -205,5 +204,5 @@ async def render_ungrouped_row(
         "connectors/_review_ungrouped_switch.html",
         {**context, "op": row, "state_changed": state_changed},
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response

@@ -67,7 +67,7 @@ func runShow(cmd *cobra.Command, sessionID string, jsonOut bool, backplaneOverri
 	}
 	if jsonOut {
 		// Print the server's JSON, not the decoded struct: a field the
-		// server leaves out (mcp_sessions with AUDIT_SESSION_LINKS off)
+		// server leaves out (mcp_sessions on an older server)
 		// stays out instead of turning into null.
 		var pretty bytes.Buffer
 		if err := json.Indent(&pretty, resp.Body, "", "  "); err != nil {

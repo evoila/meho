@@ -40,6 +40,11 @@ Scope + authorization:
   :func:`~meho_backplane.auth.rbac.require_role` -- the same gate the target
   PATCH and the tenant-convention writes use. ``operator`` / ``read_only``
   callers get 403 ``insufficient_role``.
+* **A change needs a person.** The three PATCH routes use
+  :func:`~meho_backplane.auth.rbac.require_human_admin`, as the settings
+  import that writes the same columns needs a person too. A machine login
+  (agent, service, runner) gets 403 ``human_principal_required``. The reads
+  stay open to a machine login with ``tenant_admin``.
 
 Audit + cache: every applied change binds ``audit_*`` contextvars naming
 field / old / new, which :class:`~meho_backplane.audit.AuditMiddleware` folds
@@ -61,7 +66,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.auth.operator import Operator, TenantRole
-from meho_backplane.auth.rbac import require_role
+from meho_backplane.auth.rbac import require_human_admin, require_role
 from meho_backplane.auth.tenant_admins import platform_admin_count
 from meho_backplane.connectors.mail.allowlist import parse_recipient_allowlist
 from meho_backplane.db.engine import get_session
@@ -87,6 +92,9 @@ router = APIRouter(prefix="/api/v1/tenants", tags=["tenants"])
 #: satisfy ruff's B008 rule. Capture policy is governance config, gated at the
 #: admin tier (same as the target PATCH and tenant-convention writes).
 _require_tenant_admin = Depends(require_role(TenantRole.TENANT_ADMIN))
+
+#: The check of the routes that change a policy: a person with ``tenant_admin``.
+_require_human_admin = Depends(require_human_admin)
 
 
 class TenantFlightRecorderPolicy(BaseModel):
@@ -209,7 +217,7 @@ class TenantFlightRecorderPolicyUpdate(BaseModel):
 @router.patch("/flight-recorder-policy", response_model=TenantFlightRecorderPolicy)
 async def update_flight_recorder_policy(
     body: TenantFlightRecorderPolicyUpdate,
-    operator: Operator = _require_tenant_admin,
+    operator: Operator = _require_human_admin,
     session: AsyncSession = Depends(get_session),
 ) -> TenantFlightRecorderPolicy:
     """Partially update the caller's tenant flight-recorder policy (#3272).
@@ -307,7 +315,7 @@ class TenantMailRecipientPolicyUpdate(BaseModel):
 @router.patch("/mail-recipient-policy", response_model=TenantMailRecipientPolicy)
 async def update_mail_recipient_policy(
     body: TenantMailRecipientPolicyUpdate,
-    operator: Operator = _require_tenant_admin,
+    operator: Operator = _require_human_admin,
     session: AsyncSession = Depends(get_session),
 ) -> TenantMailRecipientPolicy:
     """Set or clear the caller's per-tenant mail-recipient allowlist (#3499).
@@ -413,7 +421,7 @@ async def get_model_prices(
 @router.patch("/model-prices", response_model=TenantModelPrices)
 async def update_model_price(
     body: TenantModelPriceUpdate,
-    operator: Operator = _require_tenant_admin,
+    operator: Operator = _require_human_admin,
     session: AsyncSession = Depends(get_session),
 ) -> TenantModelPrices:
     """Set or remove the caller's tenant price for one agent model (#5853).

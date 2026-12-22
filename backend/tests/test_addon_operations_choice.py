@@ -422,6 +422,23 @@ async def test_an_old_addon_login_reaches_nothing_after_the_unpair(
     assert _RUNS == []
 
 
+async def test_a_person_token_from_an_addon_client_reaches_nothing(
+    client: tuple[httpx.AsyncClient, Any],
+) -> None:
+    """A person-kind token has no client id, so the check reads its ``azp`` claim."""
+    ac, key = client
+    await _pair(client, "ops", operations=True)
+    token = mint_token(
+        key,
+        sub="person-admin",
+        tenant_role=TenantRole.TENANT_ADMIN.value,
+        tenant_id=str(TENANT),
+        principal_kind="user",
+        extra_claims={"azp": "addon:ops"},
+    )
+    await _refused_everywhere(ac, {"Authorization": f"Bearer {token}"})
+
+
 async def test_the_client_id_counts_only_for_a_pairing_with_no_login_id(
     client: tuple[httpx.AsyncClient, Any],
 ) -> None:

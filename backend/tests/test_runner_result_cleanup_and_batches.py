@@ -153,6 +153,48 @@ async def test_the_retry_file_holds_no_secret_value_of_a_check_without_a_due_tim
     assert _SECRET not in spooled[0]
 
 
+async def test_a_handler_resolution_error_is_cleaned_before_spooling_and_storing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def _fail_import(_ref: str) -> object:
+        raise ImportError(f'cannot import handler with {{"password": "{_SECRET}"}}')
+
+    monkeypatch.setattr(executor, "import_handler", _fail_import)
+    monkeypatch.setattr(executor, "_verify_signature", lambda _item, **_ids: None)
+
+    store_dir = tmp_path / "commands"
+    store = ExecutedCommandStore(store_dir)
+    command_result = await execute_command_once(str(uuid.uuid4()), _item(), store)
+
+    assert command_result.status == "error"
+    assert command_result.error is not None
+    assert command_result.error.startswith("handler_unresolved:")
+    assert _SECRET not in command_result.model_dump_json()
+    stored = b"".join(path.read_bytes() for path in store_dir.glob("*.json"))
+    assert b"handler_unresolved:" in stored
+    assert _SECRET.encode() not in stored
+
+    spool_dir = tmp_path / "spool"
+    state = RunnerState(
+        summary_sent=True,
+        assignment=RunnerAssignment(assignment_version="v1", items=[_item()]),
+        assignment_version="v1",
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/assignment"):
+            return httpx.Response(304)
+        return httpx.Response(503)
+
+    spool = ResultSpool(spool_dir, max_files=100)
+    await _run_tick(handler, spool, state)
+
+    spooled = [batch.model_dump_json() for _path, batch in spool.load_oldest_first()]
+    assert len(spooled) == 1
+    assert "handler_unresolved:" in spooled[0]
+    assert _SECRET not in spooled[0]
+
+
 # ---------------------------------------------------------------------------
 # At most 1,000 results in one batch
 # ---------------------------------------------------------------------------

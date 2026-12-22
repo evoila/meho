@@ -23,9 +23,17 @@ from meho_backplane.runner.wire import RunnerResult
 __all__ = ["clean_answer", "clean_error_text", "clean_result"]
 
 
-def clean_error_text(text: str) -> str:
+#: Length cap for a runner refusal message. MEHO's own refusal naming two
+#: SHA-256 connector package set digests is ~315 characters, so 512 keeps it
+#: intact while still bounding length after secret redaction.
+_REFUSAL_MESSAGE_CAP = 512
+
+
+def clean_error_text(text: str, *, cap: int | None = None) -> str:
     """*text* redacted and shortened like the error text of a central call."""
-    return _sanitize_free_text(text)
+    if cap is None:
+        return _sanitize_free_text(text)
+    return _sanitize_free_text(text, cap=cap)
 
 
 def clean_answer(
@@ -55,5 +63,6 @@ def clean_result(
             item.op_id, item.result, connector_id=connector_id, tenant=tenant
         )
     if item.error:
-        update["error"] = clean_error_text(item.error)
+        cap = _REFUSAL_MESSAGE_CAP if item.status == "refused" else None
+        update["error"] = clean_error_text(item.error, cap=cap)
     return item.model_copy(update=update) if update else item

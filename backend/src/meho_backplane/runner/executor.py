@@ -102,8 +102,13 @@ def _result(
     error: str | None,
     error_code: str | None = None,
 ) -> RunnerResult:
-    """Build the result of *item*."""
-    return RunnerResult(
+    """Build the result of *item* with secret values taken out.
+
+    Every result's answer and error text are cleaned before they go anywhere:
+    the retry file, the file of run commands, and the post never hold a secret
+    value.
+    """
+    result = RunnerResult(
         result_uid=uuid.uuid4().hex,
         check_ref=item.check_ref,
         op_id=item.op_id,
@@ -113,15 +118,6 @@ def _result(
         produced_at=datetime.now(UTC),
         error_code=error_code,
     )
-
-
-def _cleaned(item: RunnerWorkItem, result: RunnerResult) -> RunnerResult:
-    """*result* of the handler call with secret values taken out.
-
-    The answer and the error text of the call come from the vendor, so they
-    are cleaned before they go anywhere: the retry file, the file of run
-    commands and the post never hold a secret value.
-    """
     return clean_result(result, connector_id=None, tenant=str(item.principal.tenant_id))
 
 
@@ -360,18 +356,15 @@ async def _invoke(handler: Callable[..., Awaitable[Any]], item: RunnerWorkItem) 
             error_type=type(exc).__name__,
             error=clean_error_text(error if redirect else str(exc)),
         )
-        return _cleaned(
+        return _result(
             item,
-            _result(
-                item,
-                "error",
-                payload=None,
-                error=error,
-                error_code=AUTH_FAILED_ERROR_CODE if _is_refused_login(exc) else None,
-            ),
+            "error",
+            payload=None,
+            error=error,
+            error_code=AUTH_FAILED_ERROR_CODE if _is_refused_login(exc) else None,
         )
     if isinstance(payload, dict) or (isinstance(payload, list) and item.next_due_at is not None):
-        return _cleaned(item, _result(item, "ok", payload=payload, error=None))
+        return _result(item, "ok", payload=payload, error=None)
     return _result(
         item, "error", payload=None, error=f"handler returned non-dict {type(payload).__name__}"
     )

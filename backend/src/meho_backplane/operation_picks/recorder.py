@@ -10,7 +10,7 @@ call, then writes the record. The answer is returned unchanged.
 
 * A search record holds the connector, group, limit, outcome, the
   returned operation ids in rank order, and a SHA-256 hash of the query.
-  The query text only when ``OPERATION_SEARCH_STORE_QUERY_TEXT`` is on.
+  The query text only when ``KEEP_SEARCH_QUESTION_TEXT`` is on.
 * A call record holds the connector, ``op_id`` and outcome, and links to
   the newest search of the same tenant, caller, session and connector
   within :data:`LINK_WINDOW`. ``rank`` is the place of ``op_id`` in that
@@ -155,7 +155,7 @@ def _search_row(
     outcome, op_ids = _search_result(answer, error, op_id)
     raw_query = arguments.get("query")
     query = raw_query if op_id is None and isinstance(raw_query, str) else None
-    store_text = query is not None and get_settings().operation_search_store_query_text
+    store_text = query is not None and get_settings().keep_search_question_text
     return OperationSearchRecord(
         id=uuid.uuid4(),
         occurred_at=occurred_at,

@@ -409,9 +409,9 @@ async def test_cross_tenant_audit_row_carries_mcp_session_without_cutover(
 ) -> None:
     """The row keeps the MCP session id even with the wrapper-row cutover off.
 
-    The cutover listener fills lineage only when ``AUDIT_WRAPPER_ROWS_RETIRED``
-    is on. The writer must set the session itself so a session search
-    finds this cross-tenant action under the default settings.
+    The cutover listener fills lineage only when request counting is on.
+    The writer must set the session itself so a session search finds this
+    cross-tenant action under the default settings.
     """
     assert wrapper_rows_retired() is False
 

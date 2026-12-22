@@ -1141,7 +1141,6 @@ async def test_abort_run_audit_row_names_the_role_source(
     must reach it through the request context.
     """
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     get_settings.cache_clear()
     tenant_id = uuid.uuid4()
     await _seed_published_template(tenant_id, "d", body=_two_step_template())

@@ -147,11 +147,15 @@ def _values_file(tmp_path: Path, values: dict[str, Any]) -> str:
 _REMOVED_KEYS: dict[str, tuple[Any, str]] = {
     "config.approvalAllowSelfApproval": ("false", "approvalAllowSelfApproval"),
     "config.approvalSignInLevel": ("auto", "approvalSignInLevel"),
+    "config.databasePoolTimeout": (30.0, "databasePoolTimeout"),
     "config.freshSignInMaxAgeSeconds": ("900", "freshSignInMaxAgeSeconds"),
     "config.policy.classification": ("false", "policy"),
     "config.policy.engineShadow": ("false", "policy"),
     "config.policy.approverRouting": ("true", "policy"),
     "config.policy.customPolicy": ("true", "policy"),
+    "config.sessionStore.maxFiles": ("2000", "maxFiles"),
+    "config.sessionStore.maxUnpackedBytes": ("67108864", "maxUnpackedBytes"),
+    "config.sessionStore.maxUploadBytes": ("26214400", "maxUploadBytes"),
     "sandboxMode.enabled": (False, "sandboxMode"),
     "sandboxMode.confirmHost": (_HOST, "sandboxMode"),
     "sandboxMode.deleteGrantsFromApi": (True, "sandboxMode"),
@@ -164,6 +168,7 @@ _REMOVED_VARIABLES = (
     "APPROVAL_ALLOW_SELF_APPROVAL",
     "APPROVAL_SIGN_IN_LEVEL",
     "CUSTOM_POLICY",
+    "DATABASE_POOL_TIMEOUT",
     "FRESH_SIGN_IN_MAX_AGE_SECONDS",
     "MEHO_SANDBOX_DELETE_GRANTS_FROM_API",
     "MEHO_SANDBOX_MODE",
@@ -171,6 +176,9 @@ _REMOVED_VARIABLES = (
     "POLICY_APPROVER_ROUTING",
     "POLICY_CLASSIFICATION",
     "POLICY_ENGINE_SHADOW",
+    "SESSION_STORE_MAX_FILES",
+    "SESSION_STORE_MAX_UNPACKED_BYTES",
+    "SESSION_STORE_MAX_UPLOAD_BYTES",
 )
 
 #: Helm's refusal of a key the schema does not know. The words differ by Helm version.
@@ -223,6 +231,7 @@ def test_the_values_file_and_its_schema_name_no_removed_key() -> None:
         assert "sandboxMode" not in text, name
         assert "approvalAllowSelfApproval" not in text, name
         assert "approvalSignInLevel" not in text, name
+        assert "databasePoolTimeout" not in text, name
         assert "freshSignInMaxAgeSeconds" not in text, name
         for variable in _REMOVED_VARIABLES:
             assert variable not in text, (name, variable)

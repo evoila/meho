@@ -608,7 +608,7 @@ longer count a `call_operation` that failed or was refused. The
 retrieval usage numbers do not change: they filter on
 `status_code = 200` only for the search tools.
 
-With `AUDIT_WRAPPER_ROWS_RETIRED=true` the cut-over rules in
+With request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) the cut-over rules in
 `audit_cutover.py` decide what is written:
 
 - `500`: no tool-call row. The dispatcher already wrote its operation
@@ -1120,12 +1120,12 @@ Every other result has an `outcome` field:
   second hit cannot hide. The returned list is then cut to `limit`.
 - The near-tie band is `SEARCH_NEAR_TIE_BAND`: one list position at the
   top of one ranking signal.
-- **Plain sentences, behind a switch (#5490).** The keyword half of the
+- **Plain sentences (#5490).** The keyword half of the
   search needs every word of the query in the operation's text. A
   sentence of several words almost never has that, so its top hit has no
-  keyword score and the answer is `ambiguous`, even when the top hit is
-  right. The backplane switch `SEARCH_PLAIN_SENTENCES` (an env var, off by
-  default) changes only the outcome, never the hits or their order:
+  keyword score and the answer would be `ambiguous`, even when the top hit
+  is right. Two outcome rules fix this without changing the hits or their
+  order:
   - A top hit without a keyword score counts as a word match when its
     `summary` or `description` (the text the agent reads) holds any word
     of the query, with the same word rules as the keyword index (stemmed,
@@ -1133,7 +1133,6 @@ Every other result has an `outcome` field:
   - A search with a `group` filter that leaves exactly one enabled
     operation answers `matched`. The count uses the same tenant, enabled
     and installed rules as the search.
-  - Off: the same answers as before the switch existed.
   - Why the ranking does not change: a local test that let any word count
     in the ranking put the right operation first less often (hit@1 0.757
     → 0.657 when the query is the words of the op id, over the 580
@@ -1142,43 +1141,34 @@ Every other result has an `outcome` field:
     `_run_search` in `operations/meta_tools.py`. Tests:
     `tests/test_search_plain_sentences.py` and
     `tests/integration/test_search_plain_sentences_pg.py`.
-  - **Before turning it on:** compare the benchmark lane with the switch
-    off and on, for a small model and for Claude, then one live run on a
-    test install (see the pull request of #5490).
-- **A stricter `matched`, behind a switch (#6014).** A search can answer
+- **A stricter `matched` (#6014).** A search can answer
   `matched` when the top hit won the score list by a little, while
   another hit is closer in meaning. A live search for "list virtual
   machines" did this: the top hit was about one VM, and the right
-  operation was fifth. The backplane switch `SEARCH_CLEAR_LEAD` (an env
-  var, off by default) changes only the outcome, never the hits or their
-  order:
+  operation was fifth. One outcome rule catches this without changing the
+  hits or their order:
   - When another hit has a better meaning score (`cosine_score`) than the
     top hit, the answer is `ambiguous`. A top hit with no meaning score
     counts as behind any hit that has one.
-  - With the switch on, the search also reads the candidate with the best
-    meaning score, even when it ranks below `limit` (for example eleventh,
-    below ten keyword hits). The top hit is compared against it. The
-    returned list is still cut to `limit`.
-  - Off: the same answers as before the switch existed.
+  - The search also reads the candidate with the best meaning score, even
+    when it ranks below `limit` (for example eleventh, below ten keyword
+    hits). The top hit is compared against it. The returned list is still
+    cut to `limit`.
   - Why not a wider near-tie band: a band of two list positions took
     `matched` away from six right top hits for each wrong one, over the
     operations MEHO registers from code. It also cannot work with
-    `SEARCH_PLAIN_SENTENCES`, because a search with no keyword hits has
+    plain-sentence outcomes, because a search with no keyword hits has
     its top two exactly one list position apart.
   - Code: `operations/_search_clear_lead.py` and `_run_search` in
     `operations/meta_tools.py`. Tests: `tests/test_search_clear_lead.py`
     and `tests/integration/test_search_clear_lead_pg.py`.
-  - **Before turning it on:** compare the benchmark lane with the switch
-    off and on, for a small model and for Claude, then one live run on a
-    test install (see the pull request of #6014).
-- **Typed and multi-step operations first, behind a switch (#4712).** A
+- **Typed and multi-step operations first (#4712).** A
   big connector holds many more raw operations (made from a vendor API
   description, `source_kind='ingested'`) than typed and multi-step ones,
   in the same groups. So a search often finds a raw call first, even
-  when a safer typed or multi-step operation exists. The backplane
-  switch `SEARCH_TYPED_FIRST` (an env var, off by default) changes what
-  `search_operations` and `list_operation_groups` show (MCP, REST and
-  CLI the same):
+  when a safer typed or multi-step operation exists. `search_operations`
+  and `list_operation_groups` therefore show typed and multi-step
+  operations by default (MCP, REST and CLI the same):
   - Ranked search returns only `source_kind` `typed` and `composite`
     rows. The filter is in the candidate queries, so raw rows cannot
     push typed ones out of the top hits.
@@ -1198,14 +1188,9 @@ Every other result has an `outcome` field:
   - Not changed: exact-op mode (`op_id`) finds any operation; calling,
     policy and approval are the same. The operator console search still
     shows every operation.
-  - Off: no `include_raw` input, no `raw_operations` field and no
-    description line in `tools/list`
-    (`mcp/tools/_include_raw.py`); the REST and CLI flag change nothing.
-    Hosted agent runs follow the switch the same way, with the setting
-    `agent_operation_tools_from_mcp` on or off. On: their tools are built
-    for each run (`agent/toolset_operations.py`). Off: the hand-written
-    tools get the `include_raw` input and the line while the switch is on
-    (`with_include_raw_input`), so a hosted run can follow the note.
+  - Hosted agent runs always carry the `include_raw` input and description
+    line too (`agent/toolset_operations.py`), so a hosted run can follow
+    the note.
   - Code: `operations/_search_typed_first.py`, `typed_only` in
     `operations/_search.py`, `search_operations` and
     `list_operation_groups` in `operations/meta_tools.py`. Tests:
@@ -1831,7 +1816,7 @@ session (on top of the Role + Extra-gate columns).
 | `meho_runbook_publish_template` | tenant_admin | — | Publish a draft template. |
 | `meho_runbook_reassign` | tenant_admin | — | Reassign an in-progress run to another operator. |
 | `meho_scheduler_cancel` | tenant_admin | — | Cancel a scheduled trigger by id. |
-| `meho_scheduler_create` | tenant_admin | — | Create a scheduled trigger (cron / one-off / event). While `CHECKS_AGENT_EVENTS` is on, an event trigger can take `check_source` (a Sensor or a Dashboard, optionally only when it gets worse) instead of `event_filter`; while it is off, the tool shows and accepts no `check_source`. |
+| `meho_scheduler_create` | tenant_admin | — | Create a scheduled trigger (cron / one-off / event). An event trigger can take `check_source` (a Sensor or a Dashboard, optionally only when it gets worse) instead of `event_filter`. |
 | `meho_scheduler_list` | operator | — | List scheduled triggers. |
 | `meho_sensor_create` | tenant_admin | — | Create a sensor (op + assertion + cadence + severity). |
 | `meho_sensor_delete` | tenant_admin | — | Hard-delete a sensor by id. |
@@ -2597,7 +2582,7 @@ them for everyone.
   sessions apart. Other rows do not have the key.
 - The request usage event of every request of such a session has
   `tool_texts = short` (column added by migration `0158`). With
-  `AUDIT_WRAPPER_ROWS_RETIRED=true`, a read or `call_operation` writes no
+  request counting on, a read or `call_operation` writes no
   audit row, so this event is then the record of the choice. See
   [request-usage.md](request-usage.md).
 - Like the profile, the parameter is read on each request. A client

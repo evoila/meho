@@ -1227,6 +1227,18 @@
             }
           },
           {
+            "name": "unsafe_names",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "boolean",
+              "description": "When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set.",
+              "default": false,
+              "title": "Unsafe Names"
+            },
+            "description": "When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set."
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -4847,11 +4859,11 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.",
+              "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.",
               "default": false,
               "title": "Include Raw"
             },
-            "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`."
+            "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`."
           },
           {
             "name": "group",
@@ -5019,11 +5031,11 @@
             "required": false,
             "schema": {
               "type": "boolean",
-              "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.",
+              "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.",
               "default": false,
               "title": "Include Raw"
             },
-            "description": "Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`."
+            "description": "Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`."
           },
           {
             "name": "authorization",
@@ -8914,7 +8926,7 @@
           "audit"
         ],
         "summary": "Show",
-        "description": "Fetch a single audit row by id, scoped to the operator's tenant.\n\nCross-tenant probe semantics: the substrate's first WHERE clause\nis always ``tenant_id = operator.tenant_id``, so a request for an\n``audit_id`` that exists but belongs to another tenant returns\nzero rows. The route then surfaces 404 \u2014 never 403 \u2014 so a probing\noperator cannot distinguish \"row doesn't exist\" from \"row belongs\nto another tenant\".\n\n``stored_session_id`` names the stored agent session of the row (#4904).\nIt is sent only with the switch ``AUDIT_SESSION_LINKS`` on, to a person\nwho may read sessions\n(:func:`~meho_backplane.session_store.audit_links.may_read_sessions`).\nFor anyone else, and for a row with no stored session, the answer has\nno such field: it is the same as before the switch existed.",
+        "description": "Fetch a single audit row by id, scoped to the operator's tenant.\n\nCross-tenant probe semantics: the substrate's first WHERE clause\nis always ``tenant_id = operator.tenant_id``, so a request for an\n``audit_id`` that exists but belongs to another tenant returns\nzero rows. The route then surfaces 404 \u2014 never 403 \u2014 so a probing\noperator cannot distinguish \"row doesn't exist\" from \"row belongs\nto another tenant\".\n\n``stored_session_id`` names the stored agent session of the row (#4904).\nIt is sent only to a person who may read sessions\n(:func:`~meho_backplane.session_store.audit_links.may_read_sessions`).\nFor anyone else, and for a row with no stored session, the answer has\nno such field.",
         "operationId": "show_api_v1_audit_show__audit_id__get",
         "parameters": [
           {
@@ -28186,7 +28198,7 @@
             }
           },
           "404": {
-            "description": "The MCP_CLIENT_PER_TOOL_KIND switch is off, or the tool form field names no tool kind that can be signed out.",
+            "description": "The tool form field names no tool kind that can be signed out.",
             "content": {
               "text/html": {}
             }
@@ -31272,7 +31284,7 @@
             "type": "string",
             "nullable": true,
             "title": "Stored Session Id",
-            "description": "The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only with the switch AUDIT_SESSION_LINKS on, to a person who may read sessions, for a row with a stored session."
+            "description": "The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only to a person who may read sessions, for a row with a stored session."
           }
         },
         "type": "object",
@@ -31315,7 +31327,7 @@
           "legacy_request"
         ],
         "title": "AuditEventClass",
-        "description": "What kind of accountable event one ``audit_log`` row records (#3733).\n\nThe set is closed. The database CHECK ``ck_audit_log_event_class``\nrejects any other value, so a new class needs a code change and a\nmigration together.\n\n* :attr:`OPERATION_EXECUTION` -- an action ran: a dispatched operation\n  (success or failure), or an internal action such as a topology\n  edit, a retention sweep or a reaper.\n* :attr:`POLICY_DECISION` -- a gate decided about a call before it ran:\n  a policy deny, a rate-limit refusal, or a park for approval.\n* :attr:`APPROVAL_DECISION` -- a person (or a standing grant) approved,\n  rejected, or let an approval request expire, or its sender withdrew\n  it (#5717). The operation did not run on any of these rows.\n* :attr:`SECURITY_EVENT` -- a security-relevant signal, such as a\n  refresh-token replay or a broken satellite effect chain. The\n  ``mcp.session_open`` row of a new MCP session has this class too.\n* :attr:`CONFIG_CHANGE` -- an operator changed the settings of\n  operations, and none of them ran. Two writers: an edit of one\n  operation with ``meho_connector_edit_op`` (turned it on or off, or\n  changed its risk level, approval rule, description or guidance,\n  #5791), and a tenant's own on or off switch with\n  ``meho_connector_tenant_setting``, for one operation or a whole\n  group (#5864). The row's ``payload[\"op_id\"]`` names the edited\n  operation; a group switch names ``payload[\"group_key\"]`` instead.\n* :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every\n  row written before migration ``0106`` reads as this class; it is never\n  guessed from ``method`` / ``path``. The REST and MCP request wrapper\n  rows also keep this class while ``AUDIT_WRAPPER_ROWS_RETIRED`` is off;\n  with it on they write a decision or execution class, or no row\n  (#3757, :mod:`meho_backplane.audit_cutover`)."
+        "description": "What kind of accountable event one ``audit_log`` row records (#3733).\n\nThe set is closed. The database CHECK ``ck_audit_log_event_class``\nrejects any other value, so a new class needs a code change and a\nmigration together.\n\n* :attr:`OPERATION_EXECUTION` -- an action ran: a dispatched operation\n  (success or failure), or an internal action such as a topology\n  edit, a retention sweep or a reaper.\n* :attr:`POLICY_DECISION` -- a gate decided about a call before it ran:\n  a policy deny, a rate-limit refusal, or a park for approval.\n* :attr:`APPROVAL_DECISION` -- a person (or a standing grant) approved,\n  rejected, or let an approval request expire, or its sender withdrew\n  it (#5717). The operation did not run on any of these rows.\n* :attr:`SECURITY_EVENT` -- a security-relevant signal, such as a\n  refresh-token replay or a broken satellite effect chain. The\n  ``mcp.session_open`` row of a new MCP session has this class too.\n* :attr:`CONFIG_CHANGE` -- an operator changed the settings of\n  operations, and none of them ran. Two writers: an edit of one\n  operation with ``meho_connector_edit_op`` (turned it on or off, or\n  changed its risk level, approval rule, description or guidance,\n  #5791), and a tenant's own on or off switch with\n  ``meho_connector_tenant_setting``, for one operation or a whole\n  group (#5864). The row's ``payload[\"op_id\"]`` names the edited\n  operation; a group switch names ``payload[\"group_key\"]`` instead.\n* :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every\n  row written before migration ``0106`` reads as this class; it is never\n  guessed from ``method`` / ``path``. The REST and MCP request wrapper\n  rows also keep this class while request counting is off;\n  with it on they write a decision or execution class, or no row\n  (#3757, :mod:`meho_backplane.audit_cutover`)."
       },
       "AuditQueryRequest": {
         "properties": {
@@ -31560,7 +31572,17 @@
               "type": "string"
             },
             "type": "object",
+            "nullable": true,
             "title": "Mcp Clients"
+          },
+          "mcp_clients_status": {
+            "type": "string",
+            "enum": [
+              "ok",
+              "unknown"
+            ],
+            "title": "Mcp Clients Status",
+            "default": "ok"
           }
         },
         "type": "object",
@@ -37087,6 +37109,11 @@
           "status": {
             "$ref": "#/components/schemas/SensorStatus"
           },
+          "status_reason": {
+            "type": "string",
+            "nullable": true,
+            "title": "Status Reason"
+          },
           "state_since": {
             "type": "string",
             "format": "date-time",
@@ -39813,6 +39840,11 @@
             "format": "date-time",
             "nullable": true,
             "title": "Server Time"
+          },
+          "unsafe_target_names_count": {
+            "type": "integer",
+            "nullable": true,
+            "title": "Unsafe Target Names Count"
           }
         },
         "type": "object",
@@ -39823,7 +39855,7 @@
           "mcp_session_id_capture"
         ],
         "title": "HealthResponse",
-        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode in a single field:\n\n* ``\"when_negotiated\"`` \u2014 a ``Mcp-Session-Id`` header is captured\n  into ``audit_log.agent_session_id`` only when the client\n  negotiated a session via the ``initialize`` handshake and echoes\n  the server-issued id; a header-less call is accepted and its row's\n  session id lands as NULL (invisible to session-lineage replay).\n  This is the default. It reads ``\"when_negotiated\"`` rather than\n  ``\"always\"`` because capture is not a guarantee \u2014 #2700 reported\n  the former ``\"always\"`` label as misleading, since header-less\n  callers stay out of lineage. Distinguish an empty forest from an\n  empty history via the replay surface's\n  ``excluded_null_session_count``.\n* ``\"enforced\"`` \u2014 capture works the same way **plus** a missing\n  header is a JSON-RPC ``-32600`` reject before any audit row is\n  written, so every accepted MCP call carries a session id. Flipped\n  on by ``MCP_REQUIRE_SESSION_ID=true`` in compliance deploys that\n  forbid header-less calls.\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`), and is ``None`` exactly\nwhen ``SENSOR_RUNNER_ENABLED=false`` \u2014 a deliberately disabled\nrunner must not read as stalled. The ``None`` default keeps\nresponse decoders generated against the pre-#2763 shape working;\nthe handler always populates it on an enabled runner.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
+        "description": "``GET /api/v1/health`` response body.\n\n``mcp_session_id_capture`` (G0.14-T6 #1147) reports the deploy's\naudit-replay capture mode (always ``\"enforced\"``: every non-``initialize``\nMCP call requires a valid ``Mcp-Session-Id`` header, otherwise it is\nrejected with JSON-RPC ``-32600`` before any audit row is written).\n\nThe field is the canonical operator-facing surface for the\ncapture state until T7 #1148's ``/ready`` features block ships\nthe richer enumeration (T7's ``audit_replay`` block pulls from\nthe same\n:func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`\nhelper so both surfaces stay consistent).\n\n``sensor_runner`` (#2763) carries the checks evaluation-loop's\nliveness (:class:`SensorRunnerStatus`), and is ``None`` exactly\nwhen ``SENSOR_RUNNER_ENABLED=false`` \u2014 a deliberately disabled\nrunner must not read as stalled. The ``None`` default keeps\nresponse decoders generated against the pre-#2763 shape working;\nthe handler always populates it on an enabled runner.\n\n``mcp_protocol_version`` (G0.14-T13 #1202) reports the server's\npinned :data:`~meho_backplane.mcp.schemas.PROTOCOL_VERSION`.\nMirrors the ``mcp_session_id_capture`` precedent: single-field\noperator visibility into the MCP layer's runtime state. The\nmatching ``mcp.protocol_version`` entry on ``/ready``'s features\nblock (see :func:`meho_backplane.features.build_features_block`)\nsurfaces the same value on the unauthenticated readiness probe so\na deploy operator can answer \"which MCP revision will this server\nnegotiate with my clients?\" without an authenticated GET.\n\n``pairings`` (#3025) carries the tenant's active add-on pairings \u2014\neach add-on's negotiated contract version, whether it is still\ncontract-compatible with this backplane build, and its last liveness\nheartbeat. The list is empty when nothing is paired; the empty-default\nkeeps response decoders generated against the pre-#3025 shape working.\n\n``granted_scopes`` (#3666) lists the OAuth scope names on the caller's\ntoken, sorted. It carries scope names only, never token material.\n``surface_summary`` (#3666) compares the working-surface tools the\nserver registers with the ones this session lists\n(:class:`SurfaceSummary`). Both have empty defaults so older response\ndecoders keep working; the handler always fills them.\n\n``yolo_mode`` is ``\"on\"`` or ``\"off\"``: whether test mode\n(``YOLO_MODE``, :mod:`meho_backplane.yolo_mode`) is on for this\ninstall. With it on, one robot login approves waiting requests in the\nweb console. ``meho status`` and ``meho login`` print a warning then.\n\n``readiness``, ``approvals`` and ``features`` (#4830) let an operator\nconfirm an upgrade through MEHO: the same checks ``/ready`` returns\n(:class:`ReadinessStatus`), the approval settings in force\n(:class:`ApprovalsStatus`) and the gated features with the names of\nthe settings they still need (:class:`FeatureStatus`). The route is\nOPERATOR-gated, so unlike ``/ready`` no metrics token is needed.\n``None`` / empty defaults keep older response decoders working; the\nhandler always fills them.\n\n``connector_packages`` (#5036) lists the connector packages this image\ncarries, the same list ``GET /version`` shows. It is empty for the\nplain public image.\n\n``operation_catalog`` (#5019) names the release that wrote the shared\noperation rows and says whether it is this pod's release\n(:class:`OperationCatalogStatus`). The ``None`` default keeps older\nresponse decoders working; the handler always fills it.\n\n``agent_model_spend`` (#5771) says whether the spend limits count the\ncost of runs on the default agent model (:class:`AgentModelSpend`).\nThe ``None`` default keeps older response decoders working; the\nhandler always fills it.\n\n``server_time`` (#5504) is the server's time now, in UTC, to the\nsecond (ISO 8601 with a ``Z`` suffix). An agent with no shell has no\nother clock, so it reads this when it must write down the time. Both\nanswers fill it, also the one for a login that chose no tenant. The\n``None`` default keeps older response decoders working."
       },
       "ImportedConnectorRow": {
         "properties": {
@@ -40172,7 +40204,7 @@
           "phase_started_at"
         ],
         "title": "IngestJobStatusResponse",
-        "description": "Response body for ``GET /api/v1/connectors/ingest/jobs/{job_id}``.\n\nMirrors the in-memory\n:class:`~meho_backplane.operations.ingest.jobs.IngestJob` row,\nprojecting it into a Pydantic-typed shape the route returns.\nThree field clusters:\n\n* **Identity** -- ``job_id`` + the originator's request descriptors\n  (``catalog_entry`` / ``product`` / ``version`` / ``impl_id`` /\n  ``spec_uris``). Echo so the polling caller doesn't need to\n  correlate against their own state.\n* **Lifecycle** -- ``status`` + ``started_at`` + optional\n  ``ended_at``. Status moves ``running`` \u2192 one of ``succeeded`` /\n  ``degraded`` / ``failed`` exactly once. ``phase`` is the step the\n  job is on (``parse`` \u2192 ``register`` \u2192 ``grouping``) and\n  ``phase_started_at`` is when that step started (#5786), so a slow\n  import can be told from a stuck one. A finished job keeps the step\n  it ended in.\n* **Result vs error** -- keyed on status. ``succeeded`` populates\n  ``ingestion`` (with optional ``grouping``) and leaves ``error``\n  ``None``; ``failed`` populates ``error`` / ``error_class`` and\n  leaves ``ingestion`` ``None`` (the pipeline raised, no result).\n  ``degraded`` populates **both** \u2014 the pipeline returned a result\n  (so ``ingestion`` carries the counts that landed) but a\n  postcondition found it non-dispatchable (so ``error`` /\n  ``error_class`` carry the reason). ``running`` leaves them ``None``\n  so polling clients branch on ``status`` rather than presence.\n\n``error`` is the capped message; ``error_class`` is the structured\ndiscriminator -- the Python exception class name for ``failed``\n(``VersionMismatchError`` vs ``LlmClientUnavailable``), or the fixed\n``ingested_not_dispatchable`` token for ``degraded`` -- so agents\nbranch without parsing prose. The structured 422 envelopes the\nsynchronous ingest path used to return (the error-shape convention's\nclassifier + ``detail`` body) are NOT available off the request\nthread; the polling response is the new error surface for the async\npath."
+        "description": "Response body for ``GET /api/v1/connectors/ingest/jobs/{job_id}``.\n\nMirrors the in-memory\n:class:`~meho_backplane.operations.ingest.jobs.IngestJob` row,\nprojecting it into a Pydantic-typed shape the route returns.\nThree field clusters:\n\n* **Identity** -- ``job_id`` + the originator's request descriptors\n  (``catalog_entry`` / ``product`` / ``version`` / ``impl_id`` /\n  ``spec_uris``). Echo so the polling caller doesn't need to\n  correlate against their own state.\n* **Lifecycle** -- ``status`` + ``started_at`` + optional\n  ``ended_at``. Status moves ``running`` \u2192 one of ``succeeded`` /\n  ``degraded`` / ``failed`` exactly once. ``phase`` is the step the\n  job is on (``parse`` \u2192 ``register`` \u2192 ``grouping``) and\n  ``phase_started_at`` is when that step started (#5786), so a slow\n  import can be told from a stuck one. A finished job keeps the step\n  it ended in.\n* **Result vs error** -- keyed on status. ``succeeded`` populates\n  ``ingestion`` (with optional ``grouping``) and leaves ``error``\n  ``None``; ``failed`` populates ``error`` / ``error_class`` and may\n  also carry ``ingestion`` (with ``grouping`` set to ``None``) when\n  the register step already committed before grouping raised (#8330),\n  or leaves ``ingestion`` ``None`` when the failure happened before\n  register committed.\n  ``degraded`` populates **both** \u2014 the pipeline returned a result\n  (so ``ingestion`` carries the counts that landed) but a\n  postcondition found it non-dispatchable (so ``error`` /\n  ``error_class`` carry the reason). ``running`` leaves them ``None``\n  so polling clients branch on ``status`` rather than presence.\n\n``error`` is the capped message; ``error_class`` is the structured\ndiscriminator -- the Python exception class name for ``failed``\n(``VersionMismatchError`` vs ``LlmClientUnavailable``), or the fixed\n``ingested_not_dispatchable`` token for ``degraded`` -- so agents\nbranch without parsing prose. The structured 422 envelopes the\nsynchronous ingest path used to return (the error-shape convention's\nclassifier + ``detail`` body) are NOT available off the request\nthread; the polling response is the new error surface for the async\npath."
       },
       "IngestKbRequest": {
         "properties": {
@@ -46200,7 +46232,7 @@
           "check_source": {
             "$ref": "#/components/schemas/CheckSource",
             "nullable": true,
-            "description": "Only for kind=event, and not together with event_filter. Starts the agent on a Sensor or a Dashboard change: {kind: sensor|dashboard, id or name (none = any), only_worsening}. MEHO turns it into the event filter and stores the id. Such a trigger fires only when CHECKS_AGENT_EVENTS is on."
+            "description": "Only for kind=event, and not together with event_filter. Starts the agent on a Sensor or a Dashboard change: {kind: sensor|dashboard, id or name (none = any), only_worsening}. MEHO turns it into the event filter and stores the id."
           },
           "timezone": {
             "type": "string",
@@ -46395,7 +46427,7 @@
             "type": "string",
             "nullable": true,
             "title": "Notice",
-            "description": "Set only on the create answer, when the trigger will not fire yet (a check_source trigger while CHECKS_AGENT_EVENTS is off)."
+            "description": "Optional informational notice set on the create answer when present."
           }
         },
         "type": "object",
@@ -47616,7 +47648,7 @@
             "type": "array",
             "nullable": true,
             "title": "Mcp Sessions",
-            "description": "The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session. Sent only with the switch AUDIT_SESSION_LINKS on."
+            "description": "The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session."
           }
         },
         "type": "object",

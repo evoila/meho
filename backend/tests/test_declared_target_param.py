@@ -285,7 +285,14 @@ async def test_a_target_of_another_tenant_gets_the_answer_of_a_missing_target() 
         assert call["extras"]["matches"] == []
     assert _ASKED == []
     assert await _fingerprint_of(other.id) is None
-    assert await _dispatch_rows() == []
+    rows = await _dispatch_rows()
+    assert len(rows) == 2
+    assert all(
+        r.target_id is None
+        and r.payload["result_status"] == "denied"
+        and r.payload["error"]["error_code"] == "no_target"
+        for r in rows
+    )
 
 
 async def test_a_name_both_tenants_use_finds_the_callers_own_target() -> None:
@@ -336,7 +343,11 @@ async def test_a_name_that_is_not_a_text_is_refused_before_the_policy_check(name
     assert _code(preview) == _code(call) == "invalid_params", (preview, call)
     assert "name" in str(call["extras"]["validation_errors"])
     assert _ASKED == []
-    assert await _dispatch_rows() == []
+    rows = await _dispatch_rows()
+    assert len(rows) == 1
+    assert rows[0].target_id is None
+    assert rows[0].payload["result_status"] == "denied"
+    assert rows[0].payload["error"]["error_code"] == "invalid_params"
 
 
 async def test_a_call_that_carries_another_target_is_refused() -> None:
@@ -351,7 +362,12 @@ async def test_a_call_that_carries_another_target_is_refused() -> None:
     assert "Name the target only in `name`" in str(call)
     assert same["status"] == "ok", same
     assert _ASKED == ["box-named"]
-    assert [r.target_id for r in await _dispatch_rows()] == [named.id]
+    rows = await _dispatch_rows()
+    denied = [r for r in rows if r.payload.get("result_status") == "denied"]
+    ran = [r for r in rows if r.payload.get("result_status") != "denied"]
+    assert len(denied) == 1
+    assert denied[0].payload["error"]["error_code"] == "invalid_params"
+    assert [r.target_id for r in ran] == [named.id]
 
 
 @pytest.mark.parametrize("refused", ["missing name", "another target", "not a text"])

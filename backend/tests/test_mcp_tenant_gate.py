@@ -193,7 +193,7 @@ async def test_meho_status_without_a_tenant_writes_no_audit_row(
     unchosen_client: TestClient,
 ) -> None:
     """With the default audit settings the wrapper row would name the placeholder tenant."""
-    assert get_settings().audit_wrapper_rows_retired is False
+    assert get_settings().request_usage_retention_days is None
     response = _call(unchosen_client, "meho_status")
     assert response.status_code == 200
     assert response.json()["result"]["isError"] is False

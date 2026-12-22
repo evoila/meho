@@ -175,8 +175,7 @@ func newSearchCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&scores, "scores", false,
 		"add ranking scores to each hit (honoured for tenant_admin only)")
 	cmd.Flags().BoolVar(&includeRaw, "include-raw", false,
-		"also show raw operations made from the vendor API description "+
-			"(matters only while the backplane switch SEARCH_TYPED_FIRST is on)")
+		"also show raw operations made from the vendor API description")
 	cmd.Flags().BoolVar(&jsonOut, "json", false,
 		"emit machine-readable JSON to stdout instead of the human table")
 	cmd.Flags().StringVar(&backplaneOverride, "backplane", "",

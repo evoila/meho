@@ -38,6 +38,7 @@ from ._install_card_readers_helpers import (
     console_pages,
     console_session,
     mcp_cards,
+    mcp_session_headers,
     reader,
     rest_cards,
     switches_fixture,  # noqa: F401
@@ -107,7 +108,7 @@ def _preview(client: TestClient, card: dict[str, Any]) -> Any:
         "method": "tools/call",
         "params": {"name": "preview_operation", "arguments": arguments},
     }
-    return client.post("/mcp", json=body).json()
+    return client.post("/mcp", json=body, headers=mcp_session_headers()).json()
 
 
 @pytest.mark.asyncio

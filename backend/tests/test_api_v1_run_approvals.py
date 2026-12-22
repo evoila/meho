@@ -66,6 +66,7 @@ from meho_backplane.db.models import (
 from meho_backplane.main import app
 from meho_backplane.mcp import registry as mcp_registry
 from meho_backplane.mcp.auth import verify_mcp_jwt_and_bind
+from meho_backplane.mcp.session_binding import issue_session_id
 from meho_backplane.operations import (
     approval_queue,
     register_typed_operation,
@@ -960,7 +961,10 @@ def test_a_call_whose_cover_cannot_read_the_block_list_gets_the_answer_on_mcp(
         patched.setattr(principal_block, "_load_entries", _unreadable_block_list)
         response = TestClient(app, raise_server_exceptions=False).post(
             "/mcp",
-            headers={"Meho-Work-Ref": "run-0001"},
+            headers={
+                "Meho-Work-Ref": "run-0001",
+                "Mcp-Session-Id": str(issue_session_id(service)),
+            },
             json={
                 "jsonrpc": "2.0",
                 "id": 1,

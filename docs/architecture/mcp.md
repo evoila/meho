@@ -48,14 +48,13 @@ Before G0.15-T4 #1213, MEHO captured the header end of the chain but never issue
 
 - Header present, a parseable UUID, and given to this login in this tenant → bind it.
 - Header present and a parseable UUID, but not given to this login in this tenant → HTTP 404 with a JSON-RPC `-32600` body, before dispatch and before any audit row. The client starts a new session with `initialize` (spec *Session Management* rule 3).
-- Header present but malformed (non-UUID) → treated as absent (a malformed *client* header never 500s the call; a non-UUID can't go in a `uuid` column). The audit row's `agent_session_id` lands as NULL.
-- Header absent/empty → contextvar stays unbound. The audit row's `agent_session_id` lands as NULL; the G8.2 replay route's session walk treats NULLs as "not part of any session," which is correct for a stateless-client call.
+- Header absent, empty, or malformed (non-UUID) on any non-`initialize` request → HTTP 200 with a JSON-RPC `-32600` Invalid Request **before** dispatch — no audit row is written for the rejected call. The error names the `Mcp-Session-Id` header and `initialize`. (`initialize` is exempt when absent so the client can obtain its session id.)
 
 [`write_mcp_audit_row`](../../backend/src/meho_backplane/mcp/audit.py) reads the contextvar via [`_resolve_uuid_contextvar`](../../backend/src/meho_backplane/mcp/audit.py) and writes `audit_log.agent_session_id`. The structlog contextvar propagates down the async call chain inside one request, so the write picks up the binding without threading the value through every handler signature.
 
 **Session id bound to the login (B-031).** MEHO keeps no table of open sessions, so it signs each id instead: the id is a version-8 UUID whose first 8 bytes are random and whose last 8 bytes are an HMAC-SHA256 of those bytes, the tenant the caller works in, and the login (`Operator.sub`), under a server key made from `PARAMS_HASH_KEY` ([`mcp/session_binding.py`](../../backend/src/meho_backplane/mcp/session_binding.py)). On every request MEHO computes the HMAC again for the calling login and tenant. So a caller that sends the session id of another person — same tenant or another tenant — its own id from another tenant, or an id MEHO never gave out is refused, and none of its calls show up in that person's audit replay. The CLI's `Meho-Session-Id` header is not signed, so the audit middleware does not read it on `/mcp` and ignores a version-8 id in it on every route.
 
-`MCP_REQUIRE_SESSION_ID=true` ([`Settings.mcp_require_session_id`](../../backend/src/meho_backplane/settings.py), default `false`) turns a missing/empty header into a JSON-RPC `-32600` Invalid Request **before** dispatch — no audit row is written for the rejected call. A present-but-malformed header is not a rejection in require-mode (the client did send an id, just an unparseable one); the audit row lands NULL and a structured `mcp_malformed_session_id` warning surfaces the misbehaving client without breaking client retry logic.
+Session ID enforcement is always on (`mcp_session_id_capture_mode()` always returns `"enforced"`). The former `MCP_REQUIRE_SESSION_ID` switch was retired in v0.53.0 (#7380).
 
 ### `initialize.instructions` — session preamble
 
@@ -98,7 +97,7 @@ Response shapes per the spec's *Sending Messages to the Server* section:
 | Parse error | HTTP 200 + `error: { code: -32700, ... }` |
 | Invalid request | HTTP 200 + `error: { code: -32600, ... }` |
 | Unsupported `MCP-Protocol-Version` | **HTTP 400** + JSON-RPC error envelope (spec MUST) |
-| Missing `Mcp-Session-Id` **and** `MCP_REQUIRE_SESSION_ID=true` | HTTP 200 + `error: { code: -32600, ... }` (no audit row written) |
+| Missing, empty, or malformed `Mcp-Session-Id` (non-`initialize`) | HTTP 200 + `error: { code: -32600, ... }` (no audit row written) |
 | Missing/invalid Bearer token | HTTP 401 + `WWW-Authenticate: Bearer resource_metadata="...", scope="mcp:read mcp:execute offline_access"` |
 | Insufficient scope/role | HTTP 403 |
 | GET on `/mcp` | HTTP 405 (FastAPI default; SSE-on-GET unimplemented in v0.2) |

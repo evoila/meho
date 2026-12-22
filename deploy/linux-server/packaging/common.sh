@@ -11,10 +11,10 @@
 # shellcheck disable=SC2034
 
 # Pinned inputs. A change here changes every later download.
-readonly RKE2_VERSION=v1.37.1+rke2r1
+readonly RKE2_VERSION=v1.37.4+rke2r1
 # The sha256 of sha256sum-amd64.txt of that release. That file holds the
 # sha256 of every other RKE2 file, so this one value pins all of them.
-readonly RKE2_CHECKSUMS_SHA256=bf32819ee12342c4982a7417312be1128a0d91938a3dcf6abd41834d77feb1d4
+readonly RKE2_CHECKSUMS_SHA256=b1f4768ec43242903371ffb1fe1892085ac046ca82b7538f2151cf5ef0af1774
 # RKE2's installer as it is in the RKE2 repository at the release tag.
 # get.rke2.io serves the newest copy from the main branch, which changes
 # between RKE2 releases, so the download takes the copy of the tag.
@@ -33,7 +33,7 @@ readonly OIDC_ISSUER=https://token.actions.githubusercontent.com
 readonly DEFAULT_MAX_BYTES=$((19 * 1024 * 1024 * 1024 / 10))
 
 # RKE2 reads a zstd archive with at most 32 MiB of decoder memory
-# (rancher/wharfie v0.7.1, pkg/tarfile, which RKE2 v1.37.1 uses), so the
+# (rancher/wharfie v0.7.1, pkg/tarfile, which RKE2 v1.37.4 uses), so the
 # window of the image archive must fit in that.
 readonly ZSTD_DECODER_MEMORY=32MiB
 

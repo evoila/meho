@@ -19,7 +19,7 @@ They cover:
 fixtures/rke2-pod-security-cis.yaml is restrictedPSAConfig of
 pkg/rke2/psa.go, and fixtures/rke2-cis-sysctl.conf is
 bundle/share/rke2/rke2-cis-sysctl.conf, both from the RKE2 version that
-packaging/common.sh pins (v1.37.1+rke2r1). The CI job compares both with
+packaging/common.sh pins (v1.37.4+rke2r1). The CI job compares both with
 the RKE2 source of that version.
 """
 

@@ -5545,6 +5545,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>The key in a Slack, Teams or Mattermost webhook address is now hidden as <code>[REDACTED:url_secret]</code> in answers, approval cards, traces and audit rows. A call that waits for approval and whose inputs hold such an address keeps its inputs only in the encrypted one-time store. Without <code>APPROVAL_HANDOFF_ENCRYPTION_KEY</code> MEHO refuses such a call instead of letting it wait. See https://github.com/evoila/meho/blob/main/docs/codebase/redaction.md.</td>
+<td>Set <code>APPROVAL_HANDOFF_ENCRYPTION_KEY</code> (Helm chart: <code>approvalHandoff</code>) if it is not set and you send webhook addresses through MEHO.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>Check events (<code>check.sensor.changed</code>, <code>check.dashboard.changed</code>, <code>check.sensor.parked</code>) can always start a scheduled agent trigger that an admin set up for them; <code>CHECKS_AGENT_EVENTS</code> is gone.</td>
 <td>Remove <code>CHECKS_AGENT_EVENTS</code> from <code>extraEnv</code> if you set it previously.</td>
 </tr>

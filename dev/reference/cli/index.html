@@ -20337,12 +20337,13 @@
 <li><code>--target</code> — Harbor target slug</li>
 </ul>
 <h4 id="meho-harbor-robot-list"><code>meho harbor robot list</code><a class="headerlink" href="#meho-harbor-robot-list" title="Permanent link">&para;</a></h4>
-<p>List Harbor system-level robot accounts</p>
+<p>List Harbor robot accounts: system-level, or of one project with --project</p>
 <div class="highlight"><pre><span></span><code>meho harbor robot list [flags]
 </code></pre></div>
 <ul>
 <li><code>--backplane</code> — backplane URL (defaults to the URL recorded by the most recent <code>meho login</code>)</li>
 <li><code>--json</code> — emit the full OperationResult envelope as JSON</li>
+<li><code>--project</code> — list the robots of this Harbor project (default: the system-level robots)</li>
 <li><code>--target</code> — Harbor target slug</li>
 </ul>
 <h2 id="meho-hetzner-robot"><code>meho hetzner-robot</code><a class="headerlink" href="#meho-hetzner-robot" title="Permanent link">&para;</a></h2>

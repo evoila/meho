@@ -122,7 +122,7 @@ was closed as not planned).
   history list).
 - *Recent operations.* The dashboard tray (`GET /ui/dashboard/recent-operations`,
   newest 50 via the audit reader) and the connector card
-  (`GET /ui/connectors/{name}/recent-operations`, newest 10) render on
+  (`GET /ui/connectors/target/{name}/recent-operations`, newest 10) render on
   the server from `operation_execution` audit rows. `recent-ops-refresh.js`
   swaps in a fresh copy every 5 seconds while the page is visible; the
   card shows when it was updated. Both need the `operator` role, the

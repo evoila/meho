@@ -1823,6 +1823,15 @@ own structured code:
   string. The only realistic 400 today is an invalid SSE cursor
   the operator hand-edited in a wrapper script.
 
+A `403` can carry a plain sentence next to its code, for example for a
+Reader who asks for a change: `{"detail": "insufficient_role", "message":
+"You have the Reader role. ..."}`. Every command prints that sentence
+after the code, and with `--json` the error object has it as `message`.
+The error codes and the exit codes stay. One helper does it for all
+commands: `StructuredError.WithRefusal` (`internal/output/format.go`). A
+new command that prints a server refusal must call it;
+`internal/cmd/refusal_message_test.go` checks the source.
+
 ### Output discipline
 
 Same Goal #11 §5 split as one-shot status:

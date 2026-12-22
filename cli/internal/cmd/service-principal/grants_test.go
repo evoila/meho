@@ -6,6 +6,7 @@ package serviceprincipal
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -17,6 +18,7 @@ import (
 
 	"github.com/evoila/meho/cli/internal/api"
 	"github.com/evoila/meho/cli/internal/auth"
+	"github.com/evoila/meho/cli/internal/output"
 )
 
 const testGrantID = "11111111-1111-1111-1111-111111111111"
@@ -397,5 +399,50 @@ func TestRevokeWiresOptionalReason(t *testing.T) {
 				t.Errorf("output: %s", stdout.String())
 			}
 		})
+	}
+}
+
+func TestCreateRefusedForAReaderPrintsTheSentence(t *testing.T) {
+	const sentence = "You have the Reader role. A Reader cannot ask for changes, so MEHO did not store or run this call. " +
+		"Ask an admin for a role that may make this change."
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusForbidden)
+		_ = json.NewEncoder(w).Encode(map[string]string{"detail": "insufficient_role", "message": sentence})
+	}))
+	defer srv.Close()
+	for _, jsonOut := range []bool{false, true} {
+		seedCredentials(t, srv.URL)
+		cmd := NewGrantsCmd()
+		args := []string{"create", "--principal", "svc:automation", "--op-id", "vmware.vm.power", "--connector-id", "vmware-rest-9.0", "--reason", "planned run"}
+		if jsonOut {
+			args = append(args, "--json")
+		}
+		cmd.SetArgs(args)
+		cmd.SilenceErrors, cmd.SilenceUsage = true, true
+		var stdout, stderr bytes.Buffer
+		cmd.SetOut(&stdout)
+		cmd.SetErr(&stderr)
+		err := cmd.Execute()
+		var coder output.ExitCoder
+		if !errors.As(err, &coder) || coder.ExitCode() != output.ExitInsufficientRole {
+			t.Errorf("json=%t: want exit %d, got %v", jsonOut, output.ExitInsufficientRole, err)
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("json=%t: stdout must stay empty: %q", jsonOut, stdout.String())
+		}
+		if !jsonOut {
+			if got, want := stderr.String(), "meho: insufficient_role: "+sentence+"\n"; got != want {
+				t.Errorf("got  %q\nwant %q", got, want)
+			}
+			continue
+		}
+		var got map[string]any
+		if err := json.Unmarshal(stderr.Bytes(), &got); err != nil {
+			t.Fatalf("stderr is not one JSON document: %v: %q", err, stderr.String())
+		}
+		if got["error"] != "insufficient_role" || got["message"] != sentence || got["exit_code"] != float64(5) {
+			t.Errorf("json error: %v", got)
+		}
 	}
 }

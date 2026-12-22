@@ -184,12 +184,12 @@ async def resolve_role_probe(
     """FastAPI dependency: project the BFF session's operator role into
     the booleans the detail template reads.
 
-    Used by the read-only ``GET /ui/connectors/{name}`` handler. Fails
+    Used by the read-only ``GET /ui/connectors/target/{name}`` handler. Fails
     **soft** for a *transient* JWT-validation hiccup (session row gone,
     JWKS endpoint unreachable from this deploy, malformed/bad-signature
     stored token, token swapped): projects to a "no privileges" probe
     rather than 5xx-ing the page. The probe handler
-    (``POST /ui/connectors/{name}/probe``) remains the server-side
+    (``POST /ui/connectors/target/{name}/probe``) remains the server-side
     authority -- a soft "no privileges" hint just hides the re-probe
     button optimistically; an attacker who crafts the POST with a forged
     form still hits the 403 gate on the write surface. The read surface
@@ -232,7 +232,7 @@ async def resolve_operator_or_403(
 ) -> Operator:
     """FastAPI dependency: lift the operator + gate to tenant_admin.
 
-    Used by ``POST /ui/connectors/{name}/probe``. A non-admin call
+    Used by ``POST /ui/connectors/target/{name}/probe``. A non-admin call
     raises 403 with the structured detail the HTMX response carries
     back to the template's ``hx-on::after-request`` so the surface
     can render the "insufficient privilege" alert without losing the

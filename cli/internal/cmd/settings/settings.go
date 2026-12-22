@@ -159,7 +159,7 @@ func classifyHTTP(backplaneURL string, he *HTTPError) *output.StructuredError {
 	case http.StatusUnauthorized:
 		return output.AuthExpired(fmt.Sprintf("backplane rejected the stored token; run `meho login %s`", backplaneURL))
 	case http.StatusForbidden:
-		return output.InsufficientRole(detail)
+		return output.InsufficientRole(detail).WithRefusal(http.StatusForbidden, string(he.Body))
 	default:
 		return output.Unexpected(fmt.Sprintf("call %s: HTTP %d: %s", backplaneURL, he.Status, detail))
 	}

@@ -245,7 +245,7 @@ def test_edit_modal_shows_the_stored_extras() -> None:
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        response = client.get("/ui/connectors/e1/edit")
+        response = client.get("/ui/connectors/target/e1/edit")
     finally:
         mock.stop()
     assert response.status_code == 200, response.text
@@ -271,7 +271,7 @@ def test_edit_submit_changes_declared_values_and_keeps_other_extras() -> None:
     )
     try:
         response = client.patch(
-            "/ui/connectors/e1",
+            "/ui/connectors/target/e1",
             headers=_form_headers(csrf),
             data={
                 "product": "declprod",
@@ -385,7 +385,7 @@ def test_edit_switch_away_and_back_keeps_the_stored_setting() -> None:
     fields = "/ui/connectors/target-form/edit/t1/fields"
     try:
         _create_twoprod(client, csrf, "twoprod-b")
-        modal = client.get("/ui/connectors/t1/edit")
+        modal = client.get("/ui/connectors/target/t1/edit")
         away = client.get(fields, params={"product": "twoprod", "preferred_impl_id": "twoprod-a"})
         other = client.get(fields, params={"product": "declprod"})
         back = client.get(fields, params={"product": "twoprod", "preferred_impl_id": "twoprod-b"})
@@ -398,7 +398,7 @@ def test_edit_switch_away_and_back_keeps_the_stored_setting() -> None:
             },
         )
         saved = client.patch(
-            "/ui/connectors/t1",
+            "/ui/connectors/target/t1",
             headers=_form_headers(csrf),
             data=_edit_data("twoprod-b-1.0", _input_value(back.text, "extra__b_field")),
         )
@@ -423,9 +423,9 @@ def test_a_stored_versioned_class_id_stays_selected_and_saved() -> None:
     client, mock, csrf = _admin()
     try:
         _create_twoprod(client, csrf, "twoprod-b-1.0")
-        modal = client.get("/ui/connectors/t1/edit")
+        modal = client.get("/ui/connectors/target/t1/edit")
         saved = client.patch(
-            "/ui/connectors/t1",
+            "/ui/connectors/target/t1",
             headers=_form_headers(csrf),
             data=_edit_data("twoprod-b-1.0", "kept"),
         )
@@ -496,7 +496,7 @@ def test_a_target_named_like_the_form_path_opens_its_page() -> None:
         tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
     )
     try:
-        page = client.get("/ui/connectors/target-fields")
+        page = client.get("/ui/connectors/target/target-fields")
     finally:
         mock.stop()
     assert page.status_code == 200, page.text

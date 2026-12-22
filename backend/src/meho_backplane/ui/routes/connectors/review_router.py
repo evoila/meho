@@ -41,8 +41,8 @@ request names the connector and the op id
 (:func:`~meho_backplane.ui.routes.connectors.review_drawer.name_op_in_audit_row`).
 
 The umbrella :func:`~meho_backplane.ui.routes.connectors.build_router`
-includes this router **before** the ``GET /ui/connectors/{name}`` detail
-catch-all (so the literal ``registry`` segment is never captured as a
+includes this router **before** the old address
+``GET /ui/connectors/{name}`` (so the literal ``registry`` segment is never captured as a
 target ``name``). The ``.../review`` and ``.../review/operation`` routes
 carry literal segments after ``{connector_id}``, so they are unambiguous
 against the registry-actions router's ``.../{connector_id}/enable`` etc.
@@ -344,7 +344,7 @@ def build_review_router() -> APIRouter:
     ``operator`` (soft-hide); the PATCH gates on ``tenant_admin`` and
     reads the op id from the form. The include order in
     :func:`~meho_backplane.ui.routes.connectors.build_router` registers
-    this router before the ``GET /ui/connectors/{name}`` detail catch-all
+    this router before the old address ``GET /ui/connectors/{name}``
     (first-match-wins) so the literal ``registry`` segment is never
     captured as a target ``name``.
     """

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 evoila Group
 
-"""``POST /ui/connectors/{name}/probe`` -- tenant_admin re-probe action.
+"""``POST /ui/connectors/target/{name}/probe`` -- tenant_admin re-probe action.
 
 Initiative #340 (G10.3 Connectors + Targets UI), Task #873 (T1) work
 item #6. The re-probe button on the detail page (fingerprint card)
@@ -300,7 +300,7 @@ async def _do_probe(
 def build_probe_router() -> APIRouter:
     """Construct the re-probe :class:`APIRouter`.
 
-    Registers the single ``POST /ui/connectors/{name}/probe`` route.
+    Registers the single ``POST /ui/connectors/target/{name}/probe`` route.
     The chassis :class:`~meho_backplane.ui.csrf.CSRFMiddleware`
     enforces the double-submit cookie chain on every state-changing
     UI verb; the template's ``hx-headers`` directive (set on the
@@ -316,7 +316,7 @@ def build_probe_router() -> APIRouter:
         db_session: AsyncSession = _get_session_dep,
         operator: Operator = _require_admin_operator_dep,
     ) -> HTMLResponse:
-        """``POST /ui/connectors/{name}/probe``."""
+        """``POST /ui/connectors/target/{name}/probe``."""
         if not name or len(name) > 200:
             raise HTTPException(status_code=404, detail=f"target {name!r} not found")
         return await _do_probe(
@@ -328,7 +328,7 @@ def build_probe_router() -> APIRouter:
         )
 
     router.add_api_route(
-        "/ui/connectors/{name}/probe",
+        "/ui/connectors/target/{name}/probe",
         _handler,
         methods=["POST"],
         name="ui_connectors_reprobe",

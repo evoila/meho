@@ -530,10 +530,10 @@ def build_registry_actions_router() -> APIRouter:
     build parallel routers without shared route state -- the list /
     detail / corpus router convention. Every route is literal-suffixed
     (``/{connector_id}/enable`` etc.) so it is unambiguous against the
-    bare ``GET /ui/connectors/{name}`` detail route, but the include
+    bare ``GET /ui/connectors/target/{name}`` detail route, but the include
     order in :func:`~meho_backplane.ui.routes.connectors.build_router`
-    still registers this router (and the list router) before the detail
-    router so the literal ``registry`` segment wins the first-match-wins
+    still registers this router (and the list router) before the old
+    address ``/ui/connectors/{name}`` so ``registry`` wins the first-match-wins
     lookup over ``{name}``.
     """
     router = APIRouter(tags=["ui-connectors"])

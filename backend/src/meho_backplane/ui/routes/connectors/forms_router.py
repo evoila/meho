@@ -21,19 +21,19 @@ Route inventory (all gated server-side to a tenant admin who is a person, via
   and the default port the connector of a product declares (HTMX, on a product
   or class change). Three or more parts after ``/ui/connectors/``, so no
   target page path matches them.
-* ``GET   /ui/connectors/{name}/edit``   -- HTMX-loaded edit modal.
-* ``PATCH /ui/connectors/{name}``        -- edit submit handler.
-* ``GET   /ui/connectors/{name}/delete`` -- HTMX-loaded delete-confirm
+* ``GET   /ui/connectors/target/{name}/edit``   -- HTMX-loaded edit modal.
+* ``PATCH /ui/connectors/target/{name}``        -- edit submit handler.
+* ``GET   /ui/connectors/target/{name}/delete`` -- HTMX-loaded delete-confirm
   modal (G0.15-T10 #1218; v0.7.0 dogfood signal #6 closure UI follow-up).
-* ``POST  /ui/connectors/{name}/delete`` -- delete submit handler.
+* ``POST  /ui/connectors/target/{name}/delete`` -- delete submit handler.
 
 Registration order is **load-bearing**: the literal-prefix routes
-(``/ui/connectors/create``, ``/ui/connectors/{name}/edit``) are
+(``/ui/connectors/create``, ``/ui/connectors/target/{name}/edit``) are
 mounted on their own router and the umbrella
 :func:`~meho_backplane.ui.routes.connectors.build_router` includes
-this router **before** the parametrised ``GET /ui/connectors/{name}``
-detail route so the literal ``"create"`` token is never captured as a
-target ``name`` by the detail handler.
+this router **before** the parametrised old address ``GET /ui/connectors/{name}``
+so the literal ``"create"`` token is never captured as a target
+``name`` by the redirect to the target page.
 """
 
 from __future__ import annotations
@@ -266,7 +266,7 @@ async def _edit_modal_handler(
     operator: Operator = _require_admin_dep,
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
-    """``GET /ui/connectors/{name}/edit`` -- pre-populated edit modal fragment."""
+    """``GET /ui/connectors/target/{name}/edit`` -- pre-populated edit modal fragment."""
     return await render_edit_modal(request, session_ctx, operator, db_session, target_name=name)
 
 
@@ -277,7 +277,7 @@ async def _delete_modal_handler(
     operator: Operator = _require_admin_dep,
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
-    """``GET /ui/connectors/{name}/delete`` -- HTMX-loaded confirm modal.
+    """``GET /ui/connectors/target/{name}/delete`` -- HTMX-loaded confirm modal.
 
     G0.15-T10 #1218. Pre-checks the cascade count so the modal can
     show the operator how many topology rows reference the target
@@ -295,7 +295,7 @@ async def _delete_submit_handler(
     operator: Operator = _require_admin_dep,
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
-    """``POST /ui/connectors/{name}/delete[?force=true]`` -- submit handler.
+    """``POST /ui/connectors/target/{name}/delete[?force=true]`` -- submit handler.
 
     G0.15-T10 #1218. Delegates to
     :func:`~meho_backplane.api.v1.targets.delete_target` (the same
@@ -336,7 +336,7 @@ async def _edit_submit_handler(
     operator: Operator = _require_admin_dep,
     db_session: AsyncSession = _get_session_dep,
 ) -> HTMLResponse:
-    """``PATCH /ui/connectors/{name}`` -- update one target via the REST handler."""
+    """``PATCH /ui/connectors/target/{name}`` -- update one target via the REST handler."""
     return await submit_edit(
         request,
         session_ctx,
@@ -362,10 +362,9 @@ def build_forms_router() -> APIRouter:
 
     Factory function (not a module-level constant) so a test app can
     construct parallel routers without sharing route state -- mirrors
-    the list / detail / probe router convention. The literal-prefix
-    ``/ui/connectors/create`` and ``/ui/connectors/{name}/edit`` routes
-    must register before the parametrised ``GET /ui/connectors/{name}``
-    detail route (handled by the include order in
+    the list / detail / probe router convention. The literal
+    ``/ui/connectors/create`` route must register before the old
+    address ``GET /ui/connectors/{name}`` (handled by the include order in
     :func:`~meho_backplane.ui.routes.connectors.build_router`).
     """
     router = APIRouter(tags=["ui-connectors"])
@@ -398,28 +397,28 @@ def build_forms_router() -> APIRouter:
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}/edit",
+        "/ui/connectors/target/{name}/edit",
         _edit_modal_handler,
         methods=["GET"],
         name="ui_connectors_edit_modal",
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}/delete",
+        "/ui/connectors/target/{name}/delete",
         _delete_modal_handler,
         methods=["GET"],
         name="ui_connectors_delete_modal",
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}/delete",
+        "/ui/connectors/target/{name}/delete",
         _delete_submit_handler,
         methods=["POST"],
         name="ui_connectors_delete_submit",
         response_class=HTMLResponse,
     )
     router.add_api_route(
-        "/ui/connectors/{name}",
+        "/ui/connectors/target/{name}",
         _edit_submit_handler,
         methods=["PATCH"],
         name="ui_connectors_edit_submit",

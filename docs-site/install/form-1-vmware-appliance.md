@@ -458,6 +458,8 @@ All commands run as `admin` with `sudo`.
 | `sudo meho-host target-networks <list>` | Changes the networks of the systems that MEHO manages. See [Change the target networks](form-2-linux-server.md#change-the-target-networks). From v0.49.0. |
 | `sudo meho-host log-server <host>` | Sends the logs of the appliance to your log server. See below. |
 | `sudo meho-host reset-second-factor <user>` | For a person who lost the one-time code app and the recovery codes. See [A person lost the one-time code app](form-2-linux-server.md#a-person-lost-the-one-time-code-app). |
+| `sudo meho-host keycloak-console on` | Opens the Keycloak admin console, where you add people. See [Add more people](#add-more-people). From v0.52.0. |
+| `sudo meho-host keycloak-console off` | Closes the Keycloak admin console again. From v0.52.0. |
 | `sudo meho doctor` | Shows the same check list, after its own checks. |
 
 **The password of `admin`** expires after 365 days. When the VM starts in
@@ -466,6 +468,18 @@ appliance writes the warning only at a start, so set a new password in
 time with `passwd`. When
 it has expired for more than 45 days, the account is disabled. Then see
 [A lost password or a locked account](#a-lost-password-or-a-locked-account).
+
+### Add more people
+
+The first start made one MEHO login, the admin. You add more people in the
+Keycloak admin console. Keycloak is the login server of MEHO. The
+appliance keeps the console closed. Open it with
+`sudo meho-host keycloak-console on`, add the people, and close it with
+`sudo meho-host keycloak-console off`. The steps are the same as on a
+Linux server: see
+[Add more people](form-2-linux-server.md#add-more-people) in the form-2
+chapter. An appliance with a MEHO version before v0.52.0 has no
+`meho-host keycloak-console`: update it first.
 
 ### Send the logs to your log server
 

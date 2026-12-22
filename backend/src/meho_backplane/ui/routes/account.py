@@ -73,6 +73,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.db.engine import get_session
 from meho_backplane.db.models import Tenant
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.auth.routes import LOGIN_PATH
 from meho_backplane.ui.auth.session_ref import session_ref
@@ -83,7 +84,6 @@ from meho_backplane.ui.auth.session_store import (
     revoke_other_sessions,
     revoke_session,
 )
-from meho_backplane.ui.auth.tenant import TenantChangedError, TenantRemovedError
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.account_passkeys import (
     build_account_passkeys_router,
@@ -91,7 +91,6 @@ from meho_backplane.ui.routes.account_passkeys import (
 )
 from meho_backplane.ui.routes.account_push import build_account_push_router
 from meho_backplane.ui.routes.account_tools import build_account_tools_router, tools_section
-from meho_backplane.ui.routes.connectors.operator import _lift_operator
 from meho_backplane.ui.routes.tenant import TenantChoice, tenant_choices
 from meho_backplane.ui.templating import get_templates
 from meho_backplane.web_push.keys import push_public_key
@@ -134,18 +133,11 @@ async def _lift_identity(session_ctx: UISessionContext) -> tuple[str, list[Tenan
     """Return the live role and the person's tenants from the freshly-verified token.
 
     The tenants carry the role in each (#5240). Fails soft like the role:
-    an empty list when the token cannot be lifted.
+    an empty list when a transient token-check error happens; terminal
+    session or identity errors propagate via :func:`resolve_ui_operator`.
     """
-    try:
-        operator = await _lift_operator(session_ctx)
-    except (TenantChangedError, TenantRemovedError):
-        raise
-    except Exception as exc:
-        _log.info(
-            "ui_account_role_lift_unavailable",
-            session_ref=session_ref(session_ctx.session_id),
-            reason=type(exc).__name__,
-        )
+    operator = await ui_roles.resolve_ui_operator(session_ctx)
+    if operator is None:
         return _ROLE_UNKNOWN, []
     role = operator.effective_tenant_role
     role_value = role.value if isinstance(role, TenantRole) else str(role)

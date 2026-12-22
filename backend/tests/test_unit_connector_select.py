@@ -186,6 +186,9 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
     "tests/test_operations_custom_description_reaches_agent.py": "backend source for retired vars",
+    "tests/test_search_hit_call_hints.py": (
+        "the backend source for retired search hints, guidance, and group listing switches"
+    ),
     "tests/test_search_typed_first.py": (
         "the backend source for retired search discovery switches"
     ),
@@ -202,6 +205,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ui_csrf_cookie.py": "the UI package source files",
     "tests/test_ui_editor_theme_js.py": "the UI templates",
     "tests/test_ui_error_bar.py": "the UI templates and static source",
+    "tests/test_ui_operator_lift.py": "the UI routes package source files",
     "tests/test_ui_static_assets.py": "the UI templates",
     "tests/test_ui_templates.py": "the UI templates",
     "tests/test_ui_tenant_chip.py": "the UI templates",

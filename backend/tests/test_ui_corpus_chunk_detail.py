@@ -89,10 +89,10 @@ _BACKPLANE_URL = "https://meho.test"
 _TENANT_A = uuid.UUID("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")
 
 #: The search-router operator seam (patched for the search / ask fragment tests).
-_RESOLVE_OPERATOR = "meho_backplane.ui.routes.corpus.routes._resolve_operator"
+_RESOLVE_OPERATOR = "meho_backplane.ui.roles.lift_ui_operator"
 #: The chunk-detail router imports ``_resolve_operator`` into its own namespace,
 #: so the detail-route tests must patch the name bound THERE, not in ``routes``.
-_RESOLVE_OPERATOR_DETAIL = "meho_backplane.ui.routes.corpus.chunk_detail._resolve_operator"
+_RESOLVE_OPERATOR_DETAIL = "meho_backplane.ui.roles.lift_ui_operator"
 _SEARCH_DOCS = "meho_backplane.ui.routes.corpus.routes.search_docs"
 _RUN_ASK = "meho_backplane.ui.routes.corpus.routes.run_ask_pipeline_capturing_retrieval"
 

@@ -96,8 +96,8 @@ from meho_backplane.topology.query import (
 )
 from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundError
 from meho_backplane.topology.timeline_cursor import InvalidTimelineCursorError
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_temporal_router"]
@@ -484,7 +484,7 @@ def build_temporal_router() -> APIRouter:
     ) -> HTMLResponse:
         """``GET /ui/topology/timeline`` — the tenant-wide change feed."""
         _bind_audit_query(_OP_TIMELINE)
-        operator = await lift_operator_from_session(session_ctx)
+        operator = await ui_roles.lift_ui_operator(session_ctx)
         return await _render_timeline(
             request,
             operator=operator,
@@ -505,7 +505,7 @@ def build_temporal_router() -> APIRouter:
     ) -> HTMLResponse:
         """``GET /ui/topology/diff?ts1=&ts2=`` — the point-in-time diff."""
         _bind_audit_query(_OP_DIFF)
-        operator = await lift_operator_from_session(session_ctx)
+        operator = await ui_roles.lift_ui_operator(session_ctx)
         return await _render_diff(
             request,
             operator=operator,
@@ -523,7 +523,7 @@ def build_temporal_router() -> APIRouter:
     ) -> HTMLResponse:
         """``GET /ui/topology/history/{name}`` — per-resource history."""
         _bind_audit_query(_OP_HISTORY)
-        operator = await lift_operator_from_session(session_ctx)
+        operator = await ui_roles.lift_ui_operator(session_ctx)
         return await _render_history(
             request,
             name,

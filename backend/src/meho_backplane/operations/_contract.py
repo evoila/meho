@@ -24,9 +24,8 @@ op_id)`` and builds an :class:`OperationContract`:
   it, so the payload leaves both out.
 * ``recovery`` -- what a good retry looks like.
 * ``guidance`` -- the op's written advice from ``llm_instructions``,
-  size-limited (:mod:`~meho_backplane.operations._contract_guidance`).
-  Only when the ``OPERATION_CONTRACT_GUIDANCE`` switch is on and the op
-  has some; otherwise the key is left out of the payload (#4757).
+  size-limited (:mod:`~meho_backplane.operations._contract_guidance`),
+  when the op has some; otherwise the key is left out of the payload (#4757).
 
 The lookup is deterministic: no ranking, no embedding. It uses the same
 visible-scope rule the dispatcher uses
@@ -61,7 +60,6 @@ from meho_backplane.operations.op_policy import (
     CLASSIFICATION_FIELDS,
     apply_effective_policy,
 )
-from meho_backplane.settings import get_settings
 from meho_backplane.untrusted_text import VENDOR_TEXT_RULE
 
 __all__ = [
@@ -354,9 +352,5 @@ async def build_operation_contract(
             target_required=target_required,
             safety_level=descriptor.safety_level,
         ),
-        guidance=(
-            bounded_guidance(llm_instructions)
-            if get_settings().operation_contract_guidance
-            else None
-        ),
+        guidance=bounded_guidance(llm_instructions),
     )

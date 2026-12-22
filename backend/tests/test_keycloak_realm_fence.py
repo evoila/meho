@@ -698,7 +698,9 @@ async def test_with_the_switch_off_the_texts_an_agent_reads_give_no_new_advice(
     """What discovery returns: the released texts, plus the one rule the code enforces."""
     monkeypatch.delenv("KEYCLOAK_ANSWER_REALM")
     get_settings.cache_clear()
-    answer = await list_operation_groups(operator, {"connector_id": _CONNECTOR_ID})
+    answer = await list_operation_groups(
+        operator, {"connector_id": _CONNECTOR_ID, "group": "realm_write"}
+    )
     groups = {group["group_key"]: group["when_to_use"] for group in answer["groups"]}
     text = groups["realm_write"]
     assert "A target works on its managed realm only. Both require human approval." in text

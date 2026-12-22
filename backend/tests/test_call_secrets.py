@@ -494,8 +494,15 @@ def test_large_integers_do_not_overflow_in_params_or_store() -> None:
     secrets = CallSecrets()
     secrets.add_store_data({"password": huge, "username": huge})
     assert secrets.complete
-    assert secrets.values == (huge_str,)
+    huge_pair = f"{huge_str}:{huge_str}"
+    huge_b64 = base64.b64encode(huge_pair.encode("utf-8")).decode("ascii")
+    assert secrets.values == (huge_str, huge_pair, huge_b64)
     assert len(secrets.find_spans(f"leaked {huge_str} here")) == 1
+    assert len(secrets.find_spans(f"Basic {huge_b64}")) == 1
+
+    overflow_login = CallSecrets()
+    overflow_login.add_store_data({"username": 10**5000, "password": "made-up-password"})
+    assert overflow_login.incomplete
 
 
 def test_unpaired_surrogate_secret_never_raises_or_leaks_in_exception() -> None:

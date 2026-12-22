@@ -320,3 +320,20 @@ def test_incomplete_secret_does_not_poison_kept_cache_after_secret_is_fixed() ->
     with call_secrets_scope({}):
         use_kept_login_secrets(target)
         assert scrub_login_secrets(f"cached {_WORD}") == f"cached {MARK}"
+
+
+def test_numeric_login_pair_is_scrubbed_and_bool_is_ignored() -> None:
+    text = f"98765432 and {_USER}:98765432 and Basic {_basic(_USER, '98765432')}"
+    assert _scrub(text, username=_USER, password=98765432) == f"{MARK} and {MARK} and Basic {MARK}"
+
+    both_numeric = f"user 1001 pw 98765432 Basic {_basic('1001', '98765432')}"
+    assert (
+        _scrub(both_numeric, username=1001, password=98765432)
+        == f"user 1001 pw {MARK} Basic {MARK}"
+    )
+
+    bool_text = f"True {_USER}:True {_basic(_USER, 'True')} {_basic('True', _WORD)}"
+    assert _scrub(bool_text, username=_USER, password=True) == bool_text
+    assert _scrub(f"True {_basic('True', _WORD)}", username=True, password=_WORD) == (
+        f"True {_basic('True', _WORD)}"
+    )

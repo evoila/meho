@@ -301,6 +301,7 @@ import ssl
 import time
 import uuid
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Any, Final, Literal, NamedTuple
 
 import httpx
@@ -972,6 +973,33 @@ def _maybe_bind_method(
     return bound
 
 
+@dataclass(frozen=True, slots=True)
+class _ScrubbedBranchPayload:
+    """Scrubbed handler payload paired with any composite error code detected before scrubbing."""
+
+    payload: Any
+    terminal_error_code: str | None = None
+
+
+def _scrub_branch_output(descriptor: EndpointDescriptor, raw: Any) -> Any:
+    """Detect composite terminal errors before scrubbing target login secrets."""
+    terminal_error_code = _composite_terminal_error_code(descriptor, raw)
+    scrubbed = scrub_login_secrets(raw)
+    if terminal_error_code is None:
+        return scrubbed
+    scrubbed_code = scrub_login_secrets(terminal_error_code)
+    if scrubbed_code != terminal_error_code:
+        terminal_error_code = (
+            "composite_error"
+            if scrub_login_secrets("composite_error") == "composite_error"
+            else scrubbed_code
+        )
+    return _ScrubbedBranchPayload(
+        payload=scrubbed,
+        terminal_error_code=terminal_error_code,
+    )
+
+
 async def _run_source_kind_branch(
     *,
     descriptor: EndpointDescriptor,
@@ -1002,7 +1030,7 @@ async def _run_source_kind_branch(
         raise
     raise_if_step_was_refused()
     # In a worker thread: a large answer takes time to read.
-    return await asyncio.to_thread(scrub_login_secrets, raw)
+    return await asyncio.to_thread(_scrub_branch_output, descriptor, raw)
 
 
 #: The handlers of the Vault connector note each request they send: every
@@ -1291,7 +1319,12 @@ async def _execute_and_audit_inner(
     )
     if isinstance(branch_result, OperationResult):
         return branch_result
-    raw = branch_result
+    pre_scrub_terminal_error_code: str | None = None
+    if isinstance(branch_result, _ScrubbedBranchPayload):
+        raw = branch_result.payload
+        pre_scrub_terminal_error_code = branch_result.terminal_error_code
+    else:
+        raw = branch_result
 
     # Step 7a -- connector-boundary redaction (G11.4-T2 #1071). The raw
     # payload is captured for the audit row before the engine runs;
@@ -1331,7 +1364,9 @@ async def _execute_and_audit_inner(
     # per-item list (``vm.power.bulk`` over hundreds of VMs) comes back as a
     # result handle, not inline (postulate 6). ``status`` / ``summary`` /
     # ``issues`` always stay inline so the caller can see why it failed.
-    terminal_error_code = _composite_terminal_error_code(descriptor, redaction.redacted)
+    terminal_error_code = pre_scrub_terminal_error_code or _composite_terminal_error_code(
+        descriptor, redaction.redacted
+    )
     if terminal_error_code is not None:
         return await _reduce_and_audit_composite_error(
             op_id=op_id,

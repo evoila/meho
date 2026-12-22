@@ -172,6 +172,24 @@ def _number_to_secret_text(value: int | float) -> str | None:
     return None
 
 
+def _login_pair_text(value: object) -> str | None:
+    """Convert a login-pair store field (str or finite number, never bool) to text."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, str):
+        return value
+    if isinstance(value, int):
+        try:
+            return str(value)
+        except ValueError as exc:
+            raise CallSecretsIncompleteError(
+                "integer secret exceeds string conversion limit"
+            ) from exc
+    if isinstance(value, float) and math.isfinite(value):
+        return str(value)
+    return None
+
+
 def _scalar_secret(value: Any, *, allow_number: bool) -> str | None:
     """Extract a qualifying secret string from a scalar value, or ``None``."""
     if value is None or isinstance(value, bool):
@@ -477,8 +495,15 @@ class CallSecrets:
                     self.add(text)
 
         for name_field, secret_field in _LOGIN_PAIRS:
-            login, secret = data.get(name_field), data.get(secret_field)
-            if not isinstance(login, str) or not isinstance(secret, str) or not secret.strip():
+            try:
+                login = _login_pair_text(data.get(name_field))
+                secret = _login_pair_text(data.get(secret_field))
+            except CallSecretsIncompleteError:
+                self._incomplete = True
+                self._forms = None
+                self._compiled = None
+                continue
+            if login is None or secret is None or not secret.strip():
                 continue
             for pair in {f"{login}:{secret}", f"{login.strip()}:{secret.strip()}"}:
                 self.add(pair)

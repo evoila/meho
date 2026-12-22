@@ -33,7 +33,12 @@ from meho_backplane.connectors.registry import clear_registry
 from meho_backplane.connectors.result_handle_store import ResultHandleStore
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import AuditLog
-from meho_backplane.operations import dispatch, register_typed_operation, reset_dispatcher_caches
+from meho_backplane.operations import (
+    dispatch,
+    register_composite_operation,
+    register_typed_operation,
+    reset_dispatcher_caches,
+)
 from meho_backplane.operations.jsonflux_reducer import JsonFluxReducer
 from meho_backplane.redaction.target_secrets import LOGIN_SECRET_MARK as MARK
 from meho_backplane.settings import get_settings
@@ -477,3 +482,175 @@ async def test_warm_connector_cache_still_scrubs_after_lru_eviction(
     assert second.status == "ok", second.error
     assert second.result == {"seen": f"cached {MARK} {MARK}"}
     _assert_clean(second.model_dump_json())
+
+
+async def _composite_error_handler(
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+    dispatch_child: Any,
+) -> dict[str, Any]:
+    del dispatch_child
+    await load_basic_credentials(target, operator)
+    secret_word = params["secret_word"]
+    return {
+        "status": params["envelope_status"],
+        "issues": [
+            {
+                "severity": "error",
+                "message": f"step failed with {secret_word}",
+            }
+        ],
+    }
+
+
+@pytest.mark.parametrize(
+    ("secret_word", "envelope_status", "expected_error_code"),
+    [
+        ("error", "create_error", "create_error"),
+        ("error", "error", "composite_error"),
+        ("issues", "create_error", "create_error"),
+    ],
+)
+async def test_composite_terminal_error_stays_error_when_password_matches_control_field(
+    monkeypatch: pytest.MonkeyPatch,
+    secret_word: str,
+    envelope_status: str,
+    expected_error_code: str,
+) -> None:
+    install_fake_client(monkeypatch, secret={"username": _USER, "password": secret_word})
+    embed = AsyncMock()
+    embed.encode_one.return_value = [0.0] * 384
+    op_id = f"stub.composite.fail.{secret_word}.{envelope_status}"
+    await register_composite_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub-http",
+        op_id=op_id,
+        handler=_composite_error_handler,
+        summary="Composite terminal-error test.",
+        description="Returns a failing issues list.",
+        parameter_schema={"type": "object"},
+        safety_level="safe",
+        requires_approval=False,
+        when_to_use=None,
+        embedding_service=embed,
+    )
+    target = _Target(_TENANT_A)
+    operator = Operator(
+        sub="op-test",
+        name="Test Operator",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=target.tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+    )
+    result = await dispatch(
+        operator=operator,
+        connector_id="stub-http-1.x",
+        op_id=op_id,
+        target=target,
+        params={"secret_word": secret_word, "envelope_status": envelope_status},
+    )
+    assert result.status == "error"
+    assert result.extras["error_code"] == expected_error_code
+    assert isinstance(result.result, dict)
+    if secret_word == "issues":
+        assert "issues" not in result.result
+        assert MARK in result.result
+        assert result.result[MARK] == [{"severity": "error", "message": f"step failed with {MARK}"}]
+    else:
+        assert result.result["issues"] == [
+            {"severity": MARK, "message": f"step failed with {MARK}"}
+        ]
+        if envelope_status == "error":
+            assert result.result["status"] == MARK
+
+    async with get_sessionmaker()() as session:
+        rows = (
+            (await session.execute(select(AuditLog).where(AuditLog.path == op_id))).scalars().all()
+        )
+    assert len(rows) == 1
+    assert rows[0].status_code == 500
+    assert rows[0].payload is not None
+    assert rows[0].payload["result_status"] == "error"
+    error_payload = rows[0].payload["error"]
+    assert isinstance(error_payload, dict)
+    assert error_payload["error_code"] == expected_error_code
+    assert rows[0].raw_payload == result.result
+
+
+async def _numeric_secret_handler(
+    operator: Operator, target: Any, params: dict[str, Any]
+) -> dict[str, Any]:
+    creds = await load_basic_credentials(target, operator)
+    raw_pair = f"{creds['username']}:{creds['password']}"
+    encoded = base64.b64encode(raw_pair.encode()).decode()
+    return {
+        "plain": f"pin {creds['password']}",
+        "pair": f"login {raw_pair}",
+        "header": f"Basic {encoded}",
+        "user": creds["username"],
+        "flag": params["flag"],
+    }
+
+
+async def test_numeric_vault_password_plain_and_basic_are_scrubbed_from_answer_and_audit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    numeric_password = 98765432
+    pair = f"{_USER}:{numeric_password}"
+    basic = base64.b64encode(pair.encode()).decode()
+    install_fake_client(monkeypatch, secret={"username": _USER, "password": numeric_password})
+    embed = AsyncMock()
+    embed.encode_one.return_value = [0.0] * 384
+    op_id = "stub.login.numeric"
+    await register_typed_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub-http",
+        op_id=op_id,
+        handler=_numeric_secret_handler,
+        summary="Numeric password test.",
+        description="Read.",
+        parameter_schema={"type": "object"},
+        safety_level="safe",
+        when_to_use=None,
+        embedding_service=embed,
+    )
+    target = _Target(_TENANT_A)
+    operator = Operator(
+        sub="op-test",
+        name="Test Operator",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=target.tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+    )
+    result = await dispatch(
+        operator=operator,
+        connector_id="stub-http-1.x",
+        op_id=op_id,
+        target=target,
+        params={"flag": True},
+    )
+    assert result.status == "ok", result.error
+    assert result.result == {
+        "plain": f"pin {MARK}",
+        "pair": f"login {MARK}",
+        "header": f"Basic {MARK}",
+        "user": _USER,
+        "flag": True,
+    }
+    answer_text = result.model_dump_json()
+    for leaked in (str(numeric_password), pair, basic, basic.rstrip("=")):
+        assert leaked not in answer_text
+
+    async with get_sessionmaker()() as session:
+        rows = (
+            (await session.execute(select(AuditLog).where(AuditLog.path == op_id))).scalars().all()
+        )
+    assert len(rows) == 1
+    audit_text = f"{rows[0].payload}{rows[0].raw_payload}"
+    for leaked in (str(numeric_password), pair, basic, basic.rstrip("=")):
+        assert leaked not in audit_text

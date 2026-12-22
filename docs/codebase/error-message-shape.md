@@ -366,19 +366,23 @@ One module builds every refusal of an input: `input_refusal.py`.
 - The field path keeps at most 40 characters of each part and 120 in all
   (`refusal_path`, `cut_key`), because a part can be a map key that the
   caller sent.
-- A text that MEHO stores (the stored result of an approved call, an
-  audit row) names a map key that the caller sent by its place, not by its
-  text: `secret_field_map.<key 2>` is the second key the caller sent
-  (`placed_path`, or `refusal_text(exc, sent=...)`). The target operations
-  use it for their model check and for their check before a call can wait,
-  because that check runs again when an approved call starts.
-- The dispatcher's params schema check runs again when an approved call
-  starts, and its `validation_errors` are then stored. There
-  (`validate_params(..., stored=True)`) the `path` and an undeclared
-  property in `expected` name each sent map key by its place
-  (`$.extras.<key 2>`, `undeclared property: <key 2>`). Only a top-level
-  name that the schema declares keeps its text. The answer to a new call
-  keeps the cut key.
+- One rule holds for every key in the refusal of an operation's params, in
+  the answer to a new call and in a stored text alike: a key keeps its name only where the
+  schema declares that name at that spot (in `properties`, also through a
+  local `$ref` or a joined schema such as `allOf`). Every other key is the
+  fixed mark `<key>`: `$.extras.<key>`, `undeclared property: <key>`
+  (`operations/_param_errors.py`, `schema_path`). There is no second mode
+  for stored texts, because the answer to a new call can be stored too: an
+  async run keeps its whole answer. The mark has no number: the database can
+  store the keys of a map in another order than the caller sent them, so a
+  number could point at the wrong key. The hint still lists the names that
+  the op declares.
+- The model check of the target operations writes the same mark for a map
+  key that the caller sent: `secret_field_map.<key>` (`marked_path`, or
+  `refusal_text(exc, sent=...)`). That check also runs before a call can
+  wait and again when an approved call starts, and that answer is stored.
+- The arguments check of an MCP tool and the REST 422 body keep the cut
+  key, so the caller reads which argument was wrong.
 - One rule comes before the schema check, for every operation of every
   connector: a text param with a NUL character (the character with code 0)
   is bad input (`operations/param_text_rule.py`; `validate_params` runs it
@@ -387,7 +391,7 @@ One module builds every refusal of an input: `input_refusal.py`.
   anything of it is stored: nothing waits for approval and nothing runs.
   Each entry has the `validator` `nul_character` and names the param by its
   `path` (`$.name`, `$.labels[1]`). A key name that holds the character is
-  refused too, and is named by its place (`$.spec.<key 2>`). No entry holds
+  refused too, and is the fixed mark (`$.spec.<key>`). No entry holds
   the text. The entries of this rule are then the whole list, at most 10:
   the schema and the op's own check do not run. An operation without a
   schema gets the rule too. A newline, a tab and every other control

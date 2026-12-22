@@ -580,9 +580,10 @@ Two kinds of rows carry a keyed hash of a call's params:
       `redaction/address_secret.py`). The secret parts are: the user
       part before the host of an address with a scheme or that starts
       with two slashes; a user name and a password before the host, also
-      in an address that has no scheme; and the value of a query parameter
+      in an address that has no scheme; the value of a query parameter
       with a secret name (`token`, `sig`, `signature`, `password`,
-      `api_key`, ...), with `&` or `;` between the parameters. A text
+      `api_key`, ...), with `&` or `;` between the parameters; and the key
+      in the path of a chat webhook address (Slack, Teams, Mattermost). A text
       with a list of addresses (`,`, `;` or `|` between them) is read
       address by address. An operation that takes a secret in any other
       part of an address declares that param with

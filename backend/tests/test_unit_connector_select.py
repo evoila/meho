@@ -185,6 +185,9 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
     "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
+    "tests/test_search_hit_call_hints.py": (
+        "the backend source for retired search hints, guidance, and group listing switches"
+    ),
     "tests/test_search_typed_first.py": (
         "the backend source for retired search discovery switches"
     ),

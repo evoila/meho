@@ -994,35 +994,25 @@ async def test_include_raw_is_always_listed_on_discovery_tools(
             assert tool["description"] == registered["description"]
 
 
-@pytest.mark.parametrize("on", [False, True], ids=["group-ops-off", "group-ops-on"])
-async def test_group_operations_follow_their_switch(
-    monkeypatch: pytest.MonkeyPatch, on: bool, short_tool_texts: bool
+async def test_group_operations_are_always_listed(
+    monkeypatch: pytest.MonkeyPatch, short_tool_texts: bool
 ) -> None:
-    """``list_operation_groups`` lists operation lines only with ``GROUP_LISTING_OPERATIONS`` on.
-
-    Off: no ``group`` input, no ``operations`` / ``operations_more`` field of
-    a group, no ``note`` and no description line, so the listing is as before
-    the switch existed. On: all of them (#4713). The input field and the
-    description line follow the switch also when the short texts replace
-    the description. The short texts send no output schema, so there the
-    output fields are not checked.
-    """
-    monkeypatch.setenv("GROUP_LISTING_OPERATIONS", "true" if on else "false")
+    """``list_operation_groups`` always lists group operations and the ``group`` filter (#4713)."""
+    monkeypatch.setenv("GROUP_LISTING_OPERATIONS", "false")
     # The other switch of the tool on, so the full schema shows.
     monkeypatch.setenv("SEARCH_TYPED_FIRST", "true")
     get_settings.cache_clear()
     tool = (await _listed_tools(_operator()))["list_operation_groups"]
-    assert ("group" in tool["inputSchema"]["properties"]) is on
-    assert ("`operations_more`" in tool["description"]) is on
+    assert "group" in tool["inputSchema"]["properties"]
+    assert "`operations_more`" in tool["description"]
     if short_tool_texts:
         assert "outputSchema" not in tool
     else:
         output = tool["outputSchema"]
         group_fields = output["properties"]["groups"]["items"]["properties"]
-        assert ("operations" in group_fields) is on
-        assert ("operations_more" in group_fields) is on
-        assert ("note" in output["properties"]) is on
-    if on and not short_tool_texts:
+        assert "operations" in group_fields
+        assert "operations_more" in group_fields
+        assert "note" in output["properties"]
         registered = mcp_registry._TOOLS["list_operation_groups"][0].to_wire()
         assert tool["inputSchema"] == registered["inputSchema"]
         assert tool["outputSchema"] == registered["outputSchema"]

@@ -14793,7 +14793,7 @@ type GetGroupsApiV1OperationsGroupsGetParams struct {
 	// IncludeRaw Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.
 	IncludeRaw *bool `form:"include_raw,omitempty" json:"include_raw,omitempty"`
 
-	// Group A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.
+	// Group A `group_key`: list only this group. Each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.
 	Group         *string `form:"group,omitempty" json:"group,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }

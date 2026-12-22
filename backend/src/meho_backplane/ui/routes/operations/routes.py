@@ -649,7 +649,7 @@ async def _build_results_context(
     product, version, impl_id = parse_connector_id(connector_id)
     try:
         # The console shows every operation, raw ones too, and every group
-        # on one page: typed-first discovery and ``GROUP_LISTING_OPERATIONS``
+        # on one page: typed-first discovery and group-listing operations
         # are about what an agent sees (#4712, #4713).
         groups_result = await list_operation_groups(
             operator,

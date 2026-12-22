@@ -21,6 +21,7 @@ import json
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -38,7 +39,6 @@ from meho_backplane.operations import reset_dispatcher_caches
 from meho_backplane.operations._search_call_hints import (
     CALL_HINT_FIELDS,
     required_param_names,
-    search_hit_call_hints,
 )
 from meho_backplane.operations.meta_tools import search_operations
 from meho_backplane.settings import get_settings
@@ -201,10 +201,6 @@ async def _hits() -> dict[str, dict[str, Any]]:
 # ---------------------------------------------------------------------------
 
 
-def test_switch_is_off_by_default() -> None:
-    assert search_hit_call_hints() is False
-
-
 @pytest.mark.parametrize(
     ("schema", "expected"),
     [
@@ -225,33 +221,49 @@ def test_required_param_names(schema: Any, expected: list[str]) -> None:
     assert required_param_names(schema) == expected
 
 
-# ---------------------------------------------------------------------------
-# Switch off: nothing changes
-# ---------------------------------------------------------------------------
-
-
-async def test_switch_off_hit_is_the_same_as_before(
+async def test_hits_always_carry_call_hints_even_with_removed_env_false(
     monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
-    def _must_not_run(descriptor: Any) -> bool:
-        raise AssertionError("the target rule must not run while the switch is off")
-
-    monkeypatch.setattr(
-        "meho_backplane.operations.dispatcher.descriptor_requires_target", _must_not_run
-    )
+    monkeypatch.setenv(_SWITCH, "false")
+    get_settings.cache_clear()
     await _seed_ops()
     for hit in (await _hits()).values():
-        assert set(hit) == _OLD_HIT_KEYS
+        assert set(hit) == _OLD_HIT_KEYS | CALL_HINT_FIELDS
 
 
-def test_switch_off_output_schema_is_the_same_as_before() -> None:
+def test_output_schema_always_includes_call_hints(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv(_SWITCH, "false")
+    get_settings.cache_clear()
     registered = get_tool("search_operations")
     assert registered is not None
     definition = tool_for_settings(registered[0], _operator())
     assert definition.outputSchema is not None
     ranked, exact = definition.outputSchema["oneOf"]
-    assert not CALL_HINT_FIELDS & set(ranked["properties"]["hits"]["items"]["properties"])
+    assert set(ranked["properties"]["hits"]["items"]["properties"]) >= CALL_HINT_FIELDS
     assert not CALL_HINT_FIELDS & set(exact["properties"]["operation"]["properties"])
+
+
+def test_retired_search_hints_guidance_and_group_ops_absent_from_backend_src() -> None:
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "SEARCH_HIT_CALL_HINTS",
+        "OPERATION_CONTRACT_GUIDANCE",
+        "GROUP_LISTING_OPERATIONS",
+        ".search_hit_call_hints",
+        "search_hit_call_hints:",
+        ".operation_contract_guidance",
+        "operation_contract_guidance:",
+        ".group_listing_operations",
+        "group_listing_operations:",
+    )
+    hits: list[str] = []
+    for path in sorted(src_root.rglob("*.py")):
+        rel = path.relative_to(src_root).as_posix()
+        text = path.read_text(encoding="utf-8")
+        for token in retired:
+            if token in text:
+                hits.append(f"{rel}: {token}")
+    assert hits == []
 
 
 # ---------------------------------------------------------------------------
@@ -320,15 +332,13 @@ def test_switch_on_output_schema_names_the_fields(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize("client_with_operator", [TenantRole.OPERATOR], indirect=True)
-@pytest.mark.parametrize("switch_on", [False, True])
 async def test_mcp_wire_answer(
     monkeypatch: pytest.MonkeyPatch,
     stub_embedding_service: AsyncMock,
     client_with_operator: tuple[TestClient, Operator],  # noqa: F811
-    switch_on: bool,
 ) -> None:
-    if switch_on:
-        _switch_on(monkeypatch)
+    monkeypatch.setenv(_SWITCH, "false")
+    get_settings.cache_clear()
     await _seed_ops()
     client, operator = client_with_operator
     assert operator.tenant_id == OPERATOR_TENANT_ID
@@ -353,20 +363,16 @@ async def test_mcp_wire_answer(
     [content] = response.json()["result"]["content"]
     hits = {hit["op_id"]: hit for hit in json.loads(content["text"])["hits"]}
     read = hits["demo.secret.read"]
-    if switch_on:
-        assert read["required_params"] == ["path", "mount"]
-        assert read["target_required"] is False
-        assert hits["GET:/v1/secret/{path}"]["target_required"] is True
-    else:
-        assert not CALL_HINT_FIELDS & set(read)
+    assert read["required_params"] == ["path", "mount"]
+    assert read["target_required"] is False
+    assert hits["GET:/v1/secret/{path}"]["target_required"] is True
 
 
-@pytest.mark.parametrize("switch_on", [False, True])
 async def test_rest_search_answer(
-    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock, switch_on: bool
+    monkeypatch: pytest.MonkeyPatch, stub_embedding_service: AsyncMock
 ) -> None:
-    if switch_on:
-        _switch_on(monkeypatch)
+    monkeypatch.setenv(_SWITCH, "false")
+    get_settings.cache_clear()
     await _seed_ops()
     app = FastAPI()
     app.include_router(operations_api.router)
@@ -381,8 +387,5 @@ async def test_rest_search_answer(
     assert response.status_code == 200
     hits = {hit["op_id"]: hit for hit in response.json()["hits"]}
     bound = hits["demo.secret.bound"]
-    if switch_on:
-        assert bound["required_params"] == ["path"]
-        assert bound["target_required"] is True
-    else:
-        assert set(bound) == _OLD_HIT_KEYS
+    assert bound["required_params"] == ["path"]
+    assert bound["target_required"] is True

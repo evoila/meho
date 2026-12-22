@@ -710,6 +710,42 @@ How users get the new version is in the
 
 - [ ] Pick `vX.Y.Z`.
 
+### 1b. Write the page "plan against build"
+
+The page says whether this build decides calls as the policy plan says.
+Write it before the release-cutting pull request (step 3), and add it to
+that pull request. A release candidate has no such pull request, so it
+gets no page.
+
+Take the merge-queue run of the commit on `main` that you release from.
+When it has no JUnit files (they are kept for 14 days), take the nightly
+run that step 1 accepts for that commit, and use the commit of that run.
+
+```bash
+git fetch origin main --tags
+JUNIT_DIR=$(mktemp -d)
+gh run download <run-id> --repo evoila/meho \
+  --pattern 'python-unit-shard-junit-*' --dir "$JUNIT_DIR"
+uv run --project backend python scripts/release/policy_plan_against_build.py \
+  --version vX.Y.Z --commit <full-sha-of-the-run> --junit-dir "$JUNIT_DIR" \
+  --ci-run https://github.com/evoila/meho/actions/runs/<run-id> \
+  --test-install-record "<one plain line: the record of the run on a test install>"
+echo "exit code: $?"
+```
+
+- **Code 0:** no difference. Commit
+  `docs/releases/vX.Y.Z/policy-plan-against-build.md` with the release.
+- **Code 3:** the page names a cell or an operation that differs from the
+  plan. Commit the page too. The release does not ship until the owner
+  agrees in a comment on the release-cutting pull request.
+- **Any other code:** there is no page. The message says why, for example a
+  missing JUnit file. Fix that and run the script again.
+
+The page is public. The line about the test install names no private
+repository, install or person. The script does not write over the page of a
+released version. `--help` lists the cell test files; a new one is added in
+the script.
+
 ### 2. Roll the CHANGELOG — the load-bearing step
 
 This is the step that keeps getting skipped. Do it in the
@@ -1622,6 +1658,9 @@ are left. Each is a follow-up task.
 [ ] 1a. Advisory ledger reconciled: `### Security` headings == ledger rows;
         GHSA count recorded; at a GA tag zero "Owed — decision pending"
         rows (docs/security/advisory-ledger.md; SECURITY.md disclosure steps)
+[ ] 1b. Page "plan against build" written and in the release-cutting PR
+        (scripts/release/policy_plan_against_build.py); a named difference
+        has the owner's word there
 [ ] 2. CHANGELOG: completeness audited, missing bullets backfilled
        (any renamed or removed MCP tool under Breaking changes includes
        "Reconnect your MCP client after the upgrade."),

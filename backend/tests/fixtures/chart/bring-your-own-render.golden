@@ -25,7 +25,7 @@ spec:
   policyTypes:
     - Ingress
   ingress:
-    # Admit tcp/<service.port> (default 6379) only from the backplane Pods.
+    # Admit tcp/6379 only from the backplane Pods.
     # The backplane carries `app.kubernetes.io/name: meho` (the umbrella
     # chart's `meho.selectorLabels`) — `networkPolicy.backplanePodLabels`
     # holds those labels so the selectors line up. `.Release.Name` scopes
@@ -37,6 +37,9 @@ spec:
               app.kubernetes.io/name: meho
               app.kubernetes.io/instance: test
       ports:
+        # Kubernetes checks the policy against the Pod port, not the Service
+        # port. Valkey always listens on 6379; `service.port` only changes
+        # the Service's front port.
         - port: 6379
           protocol: TCP
 ---
@@ -104,7 +107,9 @@ spec:
     # Pods the subchart renders. Egress is conditional on
     # `broadcast.enabled` — when the operator points at an external
     # endpoint the rule disappears and no in-cluster port-6379 traffic
-    # is permitted.
+    # is permitted. The port is the Pod port (Valkey always listens on 6379),
+    # not `broadcast.service.port`: the policy is checked after the Service
+    # forwards the connection to the Pod.
     - to:
         - podSelector:
             matchLabels:

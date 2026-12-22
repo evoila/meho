@@ -1075,11 +1075,12 @@ before the token, every copy of a repeated header. A `Sec-Fetch-Site` of
 `cross-site` or `same-site` gives `403 csrf_token_invalid`; when every
 `Sec-Fetch-Site` is `same-origin` or `none`, the request passes this
 check. Without `Sec-Fetch-Site`, or with an empty or unknown value, an
-`Origin` header that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
+`Origin` header that is not MEHO's own origin (including `Origin: null`) gives the same `403`. With `BACKPLANE_URL`
 set, MEHO's own origin has the scheme, host and port of `BACKPLANE_URL`
 (a port that is not written is the default port of the scheme). With it
 empty, the `Origin` must name the host and port of the request's `Host`
-header, with no scheme check. There, a port that is not written, in the
+header, with no scheme check, and `Host` must be a single plain host with
+an optional port (any `/`, `?`, `#`, or `@` in `Host` gives `403`). There, a port that is not written, in the
 `Origin` or in `Host`, is the default port of the `Origin`'s scheme. The log line `ui_csrf_rejected` of such a
 refusal has an `origin_check` field that names the setting it was
 compared with. Every `ui_csrf_rejected` line names the console area like

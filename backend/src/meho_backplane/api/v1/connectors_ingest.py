@@ -301,6 +301,11 @@ from meho_backplane.operations.ingest.exceptions import (
     ReadsByVerbRetiredError,
 )
 from meho_backplane.operations.ingest.group_attributes import AttributesNotConfirmableError
+from meho_backplane.operations.ingest.import_guard import (
+    TenantImportOfBuiltinConnectorError,
+    build_tenant_import_refused_detail,
+    refuse_tenant_import_of_builtin_connector,
+)
 from meho_backplane.operations.ingest.list_connectors import (
     next_step_for_registered_connector,
 )
@@ -575,6 +580,7 @@ async def ingest_endpoint(
         llm_client_factory=resolved_factory,
     )
     _authorize_write_scope_or_403(service, resolved.tenant_id)
+    await _refuse_tenant_import_or_422(resolved)
     resolved = resolved.model_copy(update={"specs": await _stored_specs_or_400(resolved.specs)})
     _authorize_source_replacement_or_403(operator, resolved.specs)
     if body.dry_run or not body.async_:
@@ -636,6 +642,27 @@ def _authorize_write_scope_or_403(
         service.authorize_scope(tenant_id)
     except PermissionError as exc:
         raise HTTPException(http_status.HTTP_403_FORBIDDEN, str(exc)) from exc
+
+
+async def _refuse_tenant_import_or_422(resolved: IngestRequest) -> None:
+    """Refuse a tenant import under a built-in connector's name before the job row exists.
+
+    The service runs the same check again inside ``ingest()``.
+    """
+    if resolved.product is None or resolved.version is None or resolved.impl_id is None:
+        return
+    try:
+        await refuse_tenant_import_of_builtin_connector(
+            product=resolved.product,
+            version=resolved.version,
+            impl_id=resolved.impl_id,
+            tenant_id=resolved.tenant_id,
+        )
+    except TenantImportOfBuiltinConnectorError as exc:
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            build_tenant_import_refused_detail(exc),
+        ) from exc
 
 
 def _authorize_source_replacement_or_403(operator: Operator, specs: list[SpecSource]) -> None:
@@ -1267,6 +1294,11 @@ async def _run_ingest_with_http_mapping(
         raise HTTPException(
             http_status.HTTP_422_UNPROCESSABLE_CONTENT,
             build_ingested_ops_not_accepted_detail(exc),
+        ) from exc
+    except TenantImportOfBuiltinConnectorError as exc:
+        raise HTTPException(
+            http_status.HTTP_422_UNPROCESSABLE_CONTENT,
+            build_tenant_import_refused_detail(exc),
         ) from exc
     except Exception as exc:
         _raise_ingest_http_error(exc, catalog_entry=catalog_entry)

@@ -123,6 +123,7 @@ CONTRACT_TESTS: tuple[str, ...] = (
     # ``sudo`` command lines in every connector folder.
     "tests/cross/test_connectors_sudo_argv_gate.py",
     # Imports of a leaving VMware folder, read from every module in the package.
+    "tests/cross/test_settings_have_readers.py",
     "tests/cross/test_split_ready_imports.py",
     # Error types that show their own message, read from every module in the package.
     "tests/cross/test_operations_own_message_of_secret_op.py",

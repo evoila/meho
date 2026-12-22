@@ -497,24 +497,17 @@ async def test_tools_call_operator_tool_dispatches_for_elevated_session(
 # ---------------------------------------------------------------------------
 
 
-class _StubSettings:
-    """Minimal settings stand-in carrying only the scopes claim name."""
-
-    def __init__(self, claim_name: str = "scope") -> None:
-        self.jwt_scopes_claim_name = claim_name
-
-
 def test_extract_scopes_space_delimited_string() -> None:
     """The RFC 9068 space-delimited ``scope`` string splits into the set."""
     claims = {"scope": "openid mcp:admin profile"}
-    result = _extract_scopes(claims, _StubSettings())  # type: ignore[arg-type]
+    result = _extract_scopes(claims)
     assert result == frozenset({"openid", "mcp:admin", "profile"})
 
 
 def test_extract_scopes_list_claim_tolerated() -> None:
     """A JSON array of scope strings is tolerated (non-standard realms)."""
     claims = {"scope": ["openid", "mcp:admin"]}
-    result = _extract_scopes(claims, _StubSettings())  # type: ignore[arg-type]
+    result = _extract_scopes(claims)
     assert result == frozenset({"openid", "mcp:admin"})
 
 
@@ -531,14 +524,12 @@ def test_extract_scopes_duplicate_array_does_not_warn() -> None:
 
         dup = _extract_scopes(
             {"scope": ["mcp:admin", "mcp:admin"]},
-            _StubSettings(),  # type: ignore[arg-type]
         )
         assert dup == frozenset({"mcp:admin"})
         mock_log.warning.assert_not_called()
 
         dropped = _extract_scopes(
             {"scope": ["mcp:admin", 42]},
-            _StubSettings(),  # type: ignore[arg-type]
         )
         assert dropped == frozenset({"mcp:admin"})
         mock_log.warning.assert_called_once()
@@ -547,22 +538,13 @@ def test_extract_scopes_duplicate_array_does_not_warn() -> None:
 
 def test_extract_scopes_absent_claim_is_empty_fail_closed() -> None:
     """An absent claim resolves to the empty set (fail-closed — no elevation)."""
-    assert _extract_scopes({}, _StubSettings()) == frozenset()  # type: ignore[arg-type]
+    assert _extract_scopes({}) == frozenset()
 
 
 def test_extract_scopes_malformed_claim_is_empty_fail_closed() -> None:
     """A non-string, non-array claim (e.g. an object) → empty set."""
     claims = {"scope": {"unexpected": "object"}}
-    assert _extract_scopes(claims, _StubSettings()) == frozenset()  # type: ignore[arg-type]
-
-
-def test_extract_scopes_honours_configured_claim_name() -> None:
-    """The claim name is settings-controlled."""
-    claims = {"scp": "mcp:admin"}
-    result = _extract_scopes(claims, _StubSettings(claim_name="scp"))  # type: ignore[arg-type]
-    assert result == frozenset({"mcp:admin"})
-    # The default claim name finds nothing in this token.
-    assert _extract_scopes(claims, _StubSettings()) == frozenset()  # type: ignore[arg-type]
+    assert _extract_scopes(claims) == frozenset()
 
 
 def test_operator_default_scopes_is_empty_frozenset() -> None:

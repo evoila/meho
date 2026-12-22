@@ -2374,27 +2374,13 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
-  # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
-  # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that
-  # sets neither the resolved audience is empty and every /mcp request
-  # 401s with no signal. These keys are only emitted when an effective
-  # value resolves — explicit `config.backplaneUrl` / `config.mcpResourceUri`,
-  # or derived from the Ingress host for the common ingress-fronted
-  # deploy (see `meho.backplaneUrl` / `meho.mcpResourceUri` helpers).
-  # #2394 — when nothing resolves we `fail` at render time (mirroring the
-  # eso/agent guards in externalsecrets.yaml + _helpers.tpl) instead of
-  # emitting an empty audience and letting the pod crash-loop at startup on
-  # `audience_not_configured` (`_assert_mcp_resource_uri_configured` in
-  # main.py). The guard fires only on the ingress-less, nothing-set path —
-  # the ingress-derived default and explicit-value installs both resolve a
-  # non-empty URI and render unchanged. There is deliberately no
-  # `allowNoMcpResourceUri` escape hatch: an operator who wants a
-  # bring-up before ingress/DNS exists sets a placeholder
-  # `config.backplaneUrl` (the documented workaround), which keeps /mcp
-  # per-request fail-closed without a new chart tunable.
+  # The public address of the backplane (#633, #2394): `config.backplaneUrl`,
+  # or made from the Ingress host (see the `meho.backplaneUrl` helper). MEHO
+  # makes the MCP audience from it: a token at /mcp must carry
+  # `aud == ${BACKPLANE_URL}/mcp`. With no address the audience is empty and
+  # the backplane does not start, so the render stops here. For a bring-up
+  # before ingress and DNS exist, set a placeholder `config.backplaneUrl`.
   BACKPLANE_URL: "https://meho.test"
-  MCP_RESOURCE_URI: "https://meho.test/mcp"
   # #3997 — most output tokens the agent asks the model for in one answer.
   # Rendered always; it only matters when the agent runtime is in use.
   AGENT_MAX_OUTPUT_TOKENS: "4096"
@@ -3020,7 +3006,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 35980fddce8ea44a5cef513dce51b875262e0b91c35a21eccfb11ab71596220a
+        checksum/config: f9950b8f665d472a2120df6db923fac135c0cd1795608f5749bbf5ff9cc7f657
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -4317,27 +4303,13 @@ data:
   # shared, upkeep off, once a week when on).
   KB_SHARED_TENANT_IDS: ""
   KNOWLEDGE_UPKEEP_ENABLED: "false"
-  # G0.8-T4 (#633) — the /mcp router is mounted unconditionally; an MCP
-  # request's Bearer token must carry `aud == MCP_RESOURCE_URI`. The
-  # documented default is `${BACKPLANE_URL}/mcp`, but on a deploy that
-  # sets neither the resolved audience is empty and every /mcp request
-  # 401s with no signal. These keys are only emitted when an effective
-  # value resolves — explicit `config.backplaneUrl` / `config.mcpResourceUri`,
-  # or derived from the Ingress host for the common ingress-fronted
-  # deploy (see `meho.backplaneUrl` / `meho.mcpResourceUri` helpers).
-  # #2394 — when nothing resolves we `fail` at render time (mirroring the
-  # eso/agent guards in externalsecrets.yaml + _helpers.tpl) instead of
-  # emitting an empty audience and letting the pod crash-loop at startup on
-  # `audience_not_configured` (`_assert_mcp_resource_uri_configured` in
-  # main.py). The guard fires only on the ingress-less, nothing-set path —
-  # the ingress-derived default and explicit-value installs both resolve a
-  # non-empty URI and render unchanged. There is deliberately no
-  # `allowNoMcpResourceUri` escape hatch: an operator who wants a
-  # bring-up before ingress/DNS exists sets a placeholder
-  # `config.backplaneUrl` (the documented workaround), which keeps /mcp
-  # per-request fail-closed without a new chart tunable.
+  # The public address of the backplane (#633, #2394): `config.backplaneUrl`,
+  # or made from the Ingress host (see the `meho.backplaneUrl` helper). MEHO
+  # makes the MCP audience from it: a token at /mcp must carry
+  # `aud == ${BACKPLANE_URL}/mcp`. With no address the audience is empty and
+  # the backplane does not start, so the render stops here. For a bring-up
+  # before ingress and DNS exist, set a placeholder `config.backplaneUrl`.
   BACKPLANE_URL: "https://meho.test"
-  MCP_RESOURCE_URI: "https://meho.test/mcp"
   # #3997 — most output tokens the agent asks the model for in one answer.
   # Rendered always; it only matters when the agent runtime is in use.
   AGENT_MAX_OUTPUT_TOKENS: "4096"

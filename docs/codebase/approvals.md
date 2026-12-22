@@ -2403,7 +2403,7 @@ shows no platform-admin note there.
   `tenant_id`, or `meho_tenant` `<tenant>:<name>:Admins`) or
   `platform_admin`. A child group takes a missing attribute from its
   parent, as the token does. A service account (a username that starts
-  with `JWT_SERVICE_ACCOUNT_USERNAME_PREFIX`) is not counted: only a
+  with `service-account-`) is not counted: only a
   person may approve. The answer is kept 60 seconds per tenant.
 - The count is "not known" (`None`) when the admin client is not set up,
   a read fails or is refused, platform admins come from a realm role

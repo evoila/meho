@@ -69,7 +69,7 @@ from tests.test_policy_switch_cells import (
 
 _TARGET = "cell-box-01"
 #: The audience of a token for the MCP route.
-_MCP_RESOURCE = "https://testserver/mcp"
+_MCP_RESOURCE = "https://meho.test/mcp"
 _RUN = "run-cells"
 #: The login of an agent.
 _AGENT = "agent:cell-agent"
@@ -92,7 +92,7 @@ _TENANT_FILE = (
 @pytest.fixture(autouse=True)
 def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     start(monkeypatch)
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     get_settings.cache_clear()
     add_connector(_PRODUCT["product"], _PRODUCT["version"], _PRODUCT["impl_id"])
     yield

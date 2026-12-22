@@ -15,17 +15,17 @@ is why [Keycloak realm setup](keycloak-realm.md) has you paste the
 exact backplane URL (no trailing slash) into the `meho-mcp-audience`
 mapper.
 
-Three values can supply the URI, in override order:
-`config.mcpResourceUri`, `config.backplaneUrl`, or derivation from
-`ingress.host`. If **none** of the three resolves — say, ingress is
+The URI is always the backplane address + `/mcp`. The address is
+`config.backplaneUrl` when you set it, else it comes from
+`ingress.host`. If **neither** gives an address — say, ingress is
 disabled and no URL is set — the chart **fails at render time**
-(`helm template` / `helm install`) with a message naming all three
-knobs. It will not deploy an MCP endpoint that silently rejects every
+(`helm template` / `helm install`) with a message naming both
+values. It will not deploy an MCP endpoint that silently rejects every
 token. To see what a values file resolves to before installing:
 
 ```bash
 helm template meho oci://ghcr.io/evoila/meho-chart -f values.yaml \
-  | grep -A1 MCP_RESOURCE_URI
+  | grep BACKPLANE_URL:
 ```
 
 If you change the hostname later, remember the audience mapper in the

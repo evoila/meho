@@ -919,7 +919,9 @@ def _command_signing(
     from meho_backplane.settings import get_settings
 
     try:
-        signing_key = load_signing_key(get_settings().satellite_write_signing_key)
+        signing_key = load_signing_key(
+            get_settings().satellite_write_signing_key.get_secret_value()
+        )
     except SigningKeyUnavailableError as exc:
         return None, str(exc)
     raw_target_id = getattr(target, "id", None) if target is not None else None

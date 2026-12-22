@@ -31,6 +31,7 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
+from pydantic import SecretStr
 from structlog.testing import capture_logs
 
 from meho_backplane import metrics_access
@@ -133,7 +134,7 @@ def test_spaces_token_set_in_code_counts_as_no_token(
 ) -> None:
     # A token that skips the env loader (which strips) must not be matched
     # by a bearer made of the same spaces.
-    spaces = get_settings().model_copy(update={"metrics_auth_token": "   "})
+    spaces = get_settings().model_copy(update={"metrics_auth_token": SecretStr("   ")})
     monkeypatch.setattr(metrics_access, "get_settings", lambda: spaces)
     resp = client.get("/metrics", headers={"Authorization": "Bearer    "})
     assert resp.status_code == 401

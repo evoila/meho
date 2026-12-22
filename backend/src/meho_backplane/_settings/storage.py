@@ -10,7 +10,7 @@ Part of :class:`meho_backplane.settings.Settings`.
 import os
 from typing import Any, Final
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, SecretStr, field_validator
 
 from meho_backplane._settings._env import (
     AGENT_FACING,
@@ -419,7 +419,7 @@ class StorageSettings(BaseModel):
     #: client connects without auth — the pre-auth default and the local-dev
     #: ``redis://localhost:6379`` path. Applied as the ``password`` kwarg on
     #: :func:`redis.asyncio.from_url` in :mod:`meho_backplane.broadcast.client`.
-    broadcast_redis_password: str | None = Field(default=None, repr=False)
+    broadcast_redis_password: SecretStr | None = None
     broadcast_retention_hours: int = Field(default=24, gt=0)
     # Broadcast v2 T2 (#2547) -- durable-announcement retention prune
     # knobs. ``days=0`` is the keep-forever opt-out sentinel;
@@ -435,7 +435,7 @@ class StorageSettings(BaseModel):
     # default window on purpose: the operator chooses how long to keep them.
     request_usage_retention_days: int | None = Field(default=None, ge=1, le=3650)
     result_cache_redis_url: str = Field(default="redis://localhost:6379", min_length=1)
-    result_cache_redis_password: str | None = Field(default=None, repr=False)
+    result_cache_redis_password: SecretStr | None = None
     result_cache_writer_enabled: bool = Field(default=False)
     topology_refresh_interval_seconds: int = Field(default=3600, gt=0)
     memory_user_default_ttl_days: int = Field(default=7, ge=1, le=365)
@@ -524,13 +524,18 @@ class StorageSettings(BaseModel):
         return value
 
 
+def _secret_or_none(raw: str | None) -> SecretStr | None:
+    """Wrap a set env value in :class:`SecretStr`; an unset or empty one is ``None``."""
+    return SecretStr(raw) if raw else None
+
+
 def storage_env() -> dict[str, Any]:
     """Read the fields of :class:`StorageSettings` from the environment."""
     broadcast_redis_url = os.environ.get("BROADCAST_REDIS_URL", "redis://localhost:6379")
     # ``or None`` collapses an empty-string env to no-auth, so an
     # accidentally-blank BROADCAST_REDIS_PASSWORD does not send a
     # zero-length password on the AUTH command.
-    broadcast_redis_password = os.environ.get("BROADCAST_REDIS_PASSWORD") or None
+    broadcast_redis_password = _secret_or_none(os.environ.get("BROADCAST_REDIS_PASSWORD"))
     # An unset RESULT_CACHE_REDIS_URL falls back to the broadcast store (URL
     # and password), so the reader-first result cache is a no-op until the
     # dedicated pod ships.
@@ -539,7 +544,7 @@ def storage_env() -> dict[str, Any]:
         result_cache_redis_url = broadcast_redis_url
         result_cache_redis_password = broadcast_redis_password
     else:
-        result_cache_redis_password = os.environ.get("RESULT_CACHE_REDIS_PASSWORD") or None
+        result_cache_redis_password = _secret_or_none(os.environ.get("RESULT_CACHE_REDIS_PASSWORD"))
     # An unset or blank REQUEST_USAGE_RETENTION_DAYS keeps request usage
     # collection off (#3734).
     request_usage_retention_raw = os.environ.get("REQUEST_USAGE_RETENTION_DAYS", "").strip()

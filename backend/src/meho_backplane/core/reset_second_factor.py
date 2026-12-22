@@ -356,7 +356,7 @@ async def _main(args: argparse.Namespace) -> int:
     settings = get_settings()
     suffix = f"/admin/realms/{REALM}"
     admin_url = settings.keycloak_admin_url.rstrip("/")
-    secret = settings.keycloak_admin_client_secret
+    secret = settings.keycloak_admin_client_secret.get_secret_value()
     if not admin_url.endswith(suffix) or not secret or not settings.keycloak_admin_client_id:
         return _fail(
             f"the MEHO core has no Keycloak admin login for realm {REALM}. Nothing was changed.",

@@ -138,7 +138,15 @@ _VERIFY_HOSTNAME_MISMATCH: int = 62
 _VERIFY_IP_MISMATCH: int = 64
 
 LineStatus = Literal["ok", "fail", "warn", "skipped"]
-ProbeOutcome = Literal["up", "down", "needs_person"]
+ProbeOutcome = Literal[
+    "up",
+    "down",
+    "needs_person",
+    "no_login",
+    "login_refused",
+    "tls_error",
+    "secret_unreadable",
+]
 
 
 class FirstStartLine(BaseModel):
@@ -647,12 +655,32 @@ def _login_needs_person(target: Target, operator: Operator | None) -> bool:
     return not is_human_principal(operator) or target.tenant_id != operator.tenant_id
 
 
+def _outcome_for_reason(reason: str | None) -> ProbeOutcome:
+    """Map a failed probe's ``ProbeFailureReason`` to a first-start outcome."""
+    if reason == "tls_failed":
+        return "tls_error"
+    if reason == "auth_failed":
+        return "login_refused"
+    return "down"
+
+
 async def _probe_one(target: Target, operator: Operator | None) -> ProbeOutcome:
-    """Whether the target answers the fingerprint call. Nothing is stored.
+    """Whether the target answers the fingerprint call, or why it failed. Nothing is stored.
 
     A target whose login MEHO may not read for *operator* is not contacted:
     the outcome is ``needs_person``, not ``down`` (see :func:`_login_needs_person`).
+    Other failures are split by cause (missing login, refused login, TLS
+    certificate error, unreadable secret, or no network answer) so an
+    operator can see the real cause instead of hunting for a network problem.
     """
+    from meho_backplane.connectors._shared.credential_backend import SecretReadFailure
+    from meho_backplane.connectors._shared.fingerprint import (
+        SECRET_READ_PATH_ERRORS,
+        CaughtSecretReadError,
+        failure_reason,
+        fingerprint_or_unreachable,
+    )
+    from meho_backplane.connectors._shared.vault_creds import TargetSecretUnconfiguredError
     from meho_backplane.connectors.resolver import resolve_connector_or_label
 
     if _login_needs_person(target, operator):
@@ -660,14 +688,30 @@ async def _probe_one(target: Target, operator: Operator | None) -> ProbeOutcome:
     cls, label, _message = resolve_connector_or_label(target, for_probe=True)
     if label is not None or cls is None:
         return "down"
+    connector = cls()
+    failed_reads: list[SecretReadFailure] = []
     try:
         fingerprint = await asyncio.wait_for(
-            cls().fingerprint(target, operator=operator),
+            fingerprint_or_unreachable(connector, target, operator, failed_reads=failed_reads),
             _TARGET_TIMEOUT_S,
         )
-    except Exception:
-        return "down"
-    return "up" if fingerprint.reachable else "down"
+    except TargetSecretUnconfiguredError:
+        if any(f.fault == "store_error" for f in failed_reads):
+            return "secret_unreadable"
+        return "no_login"
+    except TimeoutError:
+        return "secret_unreadable" if failed_reads else "down"
+    except Exception as exc:
+        if failed_reads or isinstance(exc, (CaughtSecretReadError, *SECRET_READ_PATH_ERRORS)):
+            return "secret_unreadable"
+        return _outcome_for_reason(failure_reason(exc))
+    finally:
+        if hasattr(connector, "aclose"):
+            with contextlib.suppress(Exception):
+                await connector.aclose()
+    if fingerprint.reachable:
+        return "up"
+    return _outcome_for_reason(fingerprint.reason)
 
 
 async def _live_targets(tenant_id: uuid.UUID | None = None) -> list[Target]:
@@ -710,9 +754,22 @@ def _systems(what: str, names: list[str]) -> str:
 
 
 def _reachability_line(
-    total: int, down: list[str], unchecked: list[str], late: list[str]
+    total: int,
+    down: list[str],
+    unchecked: list[str],
+    late: list[str],
+    *,
+    no_login: list[str] | None = None,
+    login_refused: list[str] | None = None,
+    tls_error: list[str] | None = None,
+    secret_unreadable: list[str] | None = None,
 ) -> FirstStartLine:
-    """Build the reachability line from the systems that are down, unchecked or late."""
+    """Build the reachability line from the per-cause target lists."""
+    no_login = no_login or []
+    login_refused = login_refused or []
+    tls_error = tls_error or []
+    secret_unreadable = secret_unreadable or []
+
     unchecked_note = (
         _systems(
             "could not be checked, because their login is in Vault and MEHO reads it "
@@ -728,20 +785,41 @@ def _reachability_line(
         )
         + " Check them one by one with meho targets probe."
     )
+
+    failure_parts: list[str] = []
     if down:
-        message = (
+        failure_parts.append(
             _systems("did not answer", down)
-            + " Check that each one is switched on, that MEHO can reach its address, "
-            "and that its login in MEHO is right."
+            + " Check that each one is switched on and that MEHO can reach its address."
         )
-        if late:
-            message = f"{message} {late_note}"
-        if unchecked:
-            message = f"{message} {unchecked_note}"
-        return _line("reachability", "fail", message)
+    if tls_error:
+        failure_parts.append(
+            _systems("failed the TLS certificate check", tls_error)
+            + " Check each target's certificate, CA pin, and TLS server name."
+        )
+    if no_login:
+        failure_parts.append(
+            _systems("have no login configured in MEHO", no_login)
+            + " Set a secret path on each target (meho targets update <name> --secret-ref <path>)"
+            " or store a credential in the console."
+        )
+    if login_refused:
+        failure_parts.append(
+            _systems("answered, but refused the login in MEHO", login_refused)
+            + " Check the stored credential for each target."
+        )
+    if secret_unreadable:
+        failure_parts.append(
+            _systems("have a secret MEHO could not read from the secret store", secret_unreadable)
+            + " Check that the secret exists in the store and that MEHO may read its path."
+        )
     if late:
-        message = late_note if not unchecked else f"{late_note} {unchecked_note}"
-        return _line("reachability", "fail", message)
+        failure_parts.append(late_note)
+
+    if failure_parts:
+        if unchecked:
+            failure_parts.append(unchecked_note)
+        return _line("reachability", "fail", " ".join(failure_parts))
     if unchecked:
         answered = total - len(unchecked)
         return _line(
@@ -805,7 +883,16 @@ async def check_reachability(
     def names(wanted: ProbeOutcome | None) -> list[str]:
         return sorted(_label(t, slugs) for t, outcome in paired if outcome == wanted)
 
-    return _reachability_line(len(targets), names("down"), names("needs_person"), names(None))
+    return _reachability_line(
+        len(targets),
+        names("down"),
+        names("needs_person"),
+        names(None),
+        no_login=names("no_login"),
+        login_refused=names("login_refused"),
+        tls_error=names("tls_error"),
+        secret_unreadable=names("secret_unreadable"),
+    )
 
 
 async def _probe_all(

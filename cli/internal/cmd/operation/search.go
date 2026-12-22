@@ -26,9 +26,9 @@ import (
 // asks for them (--scores, #3668); omitempty keeps them out of the
 // --json output when the backend did not send them.
 //
-// RequiredParams and TargetRequired are only on the wire while the
-// backend's SEARCH_HIT_CALL_HINTS switch is on (#4331); omitempty and
-// the pointer keep them out of the --json output otherwise.
+// RequiredParams and TargetRequired are call hints on each ranked hit
+// (#4331); omitempty and the pointer keep them out of --json output when
+// omitted.
 //
 // Kept hand-written for the same reason as GroupSummary (see
 // groups.go): the FastAPI route types its response as

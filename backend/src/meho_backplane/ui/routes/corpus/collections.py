@@ -106,6 +106,7 @@ from meho_backplane.docs_collections import (
     project_doc_collection_create_response,
 )
 from meho_backplane.docs_collections.schemas import DocCollectionBackend
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import (
@@ -119,7 +120,6 @@ from meho_backplane.ui.routes.corpus.collections_form import (
     parse_products,
     validation_errors_by_field,
 )
-from meho_backplane.ui.routes.corpus.routes import _resolve_operator
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_corpus_collections_router"]
@@ -208,7 +208,7 @@ async def _render_table(
     :func:`_resolve_operator` for tenant scope, then the FULL registry is
     listed (no entitlement filter).
     """
-    operator = await _resolve_operator(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     rows = [_project_row(row) for row in await _list_tenant_collections(operator)]
     csrf_token = mint_csrf_token(str(session_ctx.session_id))
     context: dict[str, object] = {

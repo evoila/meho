@@ -107,7 +107,6 @@ from meho_backplane.operations._errors import (
 )
 from meho_backplane.operations._group_listing_operations import (
     add_group_operations,
-    group_listing_operations,
     load_group_operations,
 )
 from meho_backplane.operations._lookup import (
@@ -128,7 +127,6 @@ from meho_backplane.operations._pre_policy_audit import (
 from meho_backplane.operations._principal_block_gate import unavailable_refusal
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._search import hybrid_search, resolve_group_id
-from meho_backplane.operations._search_call_hints import hidden_call_hint_fields
 from meho_backplane.operations._search_clear_lead import top_hit_lead_is_unclear
 from meho_backplane.operations._search_plain_sentences import (
     group_leaves_one_operation,
@@ -447,9 +445,7 @@ class OperationSearchHit(BaseModel):
     reads the classification.
 
     ``required_params`` and ``target_required`` tell the agent how to make
-    a first call. :func:`search_operations` leaves them out while the
-    ``SEARCH_HIT_CALL_HINTS`` switch is off
-    (:mod:`~meho_backplane.operations._search_call_hints`).
+    a first call (:mod:`~meho_backplane.operations._search_call_hints`).
     """
 
     model_config = ConfigDict(frozen=True)
@@ -1073,8 +1069,8 @@ async def list_operation_groups(
 
     *list_operations* puts each group's typed and multi-step operations into
     the answer, with a size limit (:mod:`._group_listing_operations`, #4713).
-    ``None`` (the default) follows the ``GROUP_LISTING_OPERATIONS`` switch.
-    ``group`` is used only then: it keeps one group.
+    ``None`` (the default) includes them; pass ``False`` to omit them.
+    ``group`` is used when *list_operations* is on: it keeps one group.
 
     A group is returned when it is fully enabled
     (``review_status='enabled'``) **or** still ``staged``/``disabled`` at
@@ -1130,7 +1126,7 @@ async def list_operation_groups(
     """
     connector_id = arguments["connector_id"]
     limit, cursor = _coerce_list_operation_groups_pagination(arguments)
-    with_operations = group_listing_operations() if list_operations is None else list_operations
+    with_operations = True if list_operations is None else list_operations
     group_filter = (arguments.get("group") or None) if with_operations else None
     product, version, impl_id = parse_connector_id(connector_id)
     await _require_dispatchable_connector(
@@ -1585,9 +1581,8 @@ async def search_operations(
     **Ranked mode.** Returns ``{"hits": [...], "query_duration_ms":
     float, "outcome": str, "advisory": str | None, "narrowing":
     [str]}``. Each hit carries ``op_id`` / ``summary`` / ``description``
-    / ``group_key`` / ``safety_level`` / ``requires_approval``,
-    and ``required_params`` / ``target_required`` while the
-    ``SEARCH_HIT_CALL_HINTS`` switch is on (#4331). The
+    / ``group_key`` / ``safety_level`` / ``requires_approval``
+    / ``required_params`` / ``target_required`` (#4331). The
     ranking scores are added only when ``include_scores`` is true and
     the caller is ``tenant_admin``; anyone else gets the slim hit. Tenant
     boundary enforced: every candidate query filters on the same
@@ -1718,11 +1713,7 @@ async def search_operations(
         tenant_id=str(operator.tenant_id),
         duration_ms=duration_ms,
     )
-    exclude = (
-        set(CLASSIFICATION_FIELDS)
-        | hidden_call_hint_fields()
-        | (set() if show_scores else set(_SCORE_FIELDS))
-    )
+    exclude = set(CLASSIFICATION_FIELDS) | (set() if show_scores else set(_SCORE_FIELDS))
     answer: dict[str, Any] = {
         "hits": [
             with_caller_waits(operator, h.model_dump(mode="json", exclude=exclude)) for h in hits

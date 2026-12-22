@@ -6,9 +6,11 @@ The `meho` CLI is a single static Go binary and the **starting point**
 for connecting to a backplane. It runs on a VPN-connected workstation,
 verifies TLS against your operating system's trust store, and
 authenticates with the OAuth 2.0 device-code flow. The CLI prints an
-address and a short code. You open the address on any device with a
-browser. So it works on private networks and on machines with no
-browser, because nothing comes back to the CLI.
+address and a short code. Open the address on any device with a browser,
+enter the code, and sign in.
+If the page asks you to grant access, click Yes.
+So it works on private networks and on machines with no browser, because
+nothing comes back to the CLI.
 
 Install it and log in before wiring any MCP client. You register
 targets and secrets with the CLI, the operator console or REST. The
@@ -179,9 +181,13 @@ trusting that CA; commands against another backplane do not.
 
 This runs the device-code flow: the CLI discovers the realm and the
 public `meho-cli` client id from the backplane's
-`/api/v1/auth-config` endpoint, and prints an address and a short code.
-Open the address on any device with a browser, enter the code, and sign
-in as a realm user. No browser opens on the machine where the CLI runs,
+`/api/v1/auth-config` endpoint, and prints two addresses and a short
+code. The first address has the code in it: open it and sign in as a
+realm user. To sign in on another device, such as a phone, open the
+second, short address there, enter the code, and sign in.
+If the page asks you to grant access, click Yes.
+When the login server sends no address with the code in it, the CLI
+prints only the short address and the code. No browser opens on the machine where the CLI runs,
 and nothing comes back to it. The CLI waits, then stores the resulting
 token in your OS keyring (Keychain / Secret Service / Wincred).
 

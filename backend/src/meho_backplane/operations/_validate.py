@@ -178,7 +178,7 @@ def _params_hash_key() -> bytes:
     Without ``PARAMS_HASH_KEY`` the key comes from ``DATABASE_URL`` instead
     (:func:`_database_url_key`), and it changes when ``DATABASE_URL`` changes.
     """
-    own_key = get_settings().params_hash_key
+    own_key = get_settings().params_hash_key.get_secret_value()
     if own_key:
         return _derive_key(own_key)
     return _database_url_key()
@@ -201,7 +201,7 @@ def derive_install_key(label: bytes) -> bytes:
     ``DATABASE_URL``. Without ``PARAMS_HASH_KEY`` it raises
     :class:`InstallKeyMissingError`.
     """
-    own_key = get_settings().params_hash_key
+    own_key = get_settings().params_hash_key.get_secret_value()
     if not own_key:
         raise InstallKeyMissingError
     return hmac.new(_derive_key(own_key), label, hashlib.sha256).digest()
@@ -366,7 +366,7 @@ def params_hash_candidates(params: dict[str, Any]) -> tuple[str, ...]:
     as with the first one alone.
     """
     candidates = [compute_params_hash(params)]
-    if get_settings().params_hash_key:
+    if get_settings().params_hash_key.get_secret_value():
         older = hmac.new(_database_url_key(), _canonical_params(params), hashlib.sha256)
         candidates.append(older.hexdigest())
     candidates.append(_unkeyed_params_hash(params))

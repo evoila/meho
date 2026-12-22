@@ -1361,8 +1361,7 @@ class ReviewService:
         :mod:`meho_backplane.connectors.vault.ops` and
         :mod:`meho_backplane.connectors.bind9.ops_zone`); for ingested connectors the
         operator-review pass writes the same shape via this method. An agent sees
-        the prose keys only in the exact-op contract of :func:`search_operations`,
-        and only while the ``OPERATION_CONTRACT_GUIDANCE`` switch is on (#4757).
+        the prose keys only in the exact-op contract of :func:`search_operations` (#4757).
         Ranked hits never carry it, and ``call_operation`` reads only the machine
         keys (``pagination_hint``, ``result_*``). The argument is a plain ``dict`` (the model's
         ``llm_instructions`` column is ``JSON``); the helper persists it as-is. Passing

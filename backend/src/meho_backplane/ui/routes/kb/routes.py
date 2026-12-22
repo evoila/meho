@@ -162,16 +162,13 @@ from meho_backplane.kb.similar import KbSimilarEntry, check_new_entry
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
 from meho_backplane.lesson_header import header_rows
 from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_admin,
     require_ui_operator,
     require_ui_operator_read,
-)
-from meho_backplane.ui.auth.refresh import (
-    load_fresh_session,
-    verify_access_token_with_refresh,
 )
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.kb.exists import exists_message
@@ -227,28 +224,12 @@ _require_admin = Depends(require_ui_admin)
 async def _require_tenant_admin(session_ctx: UISessionContext) -> None:
     """Verify the session's access token carries at least ``tenant_admin`` role.
 
-    Loads the full :class:`DecryptedSession` and presents its access
-    token to the chassis JWT chain through
-    :func:`~meho_backplane.ui.auth.refresh.verify_access_token_with_refresh`,
-    which silently refreshes once on the ``token_expired`` 401 before
-    re-verifying -- so an expired-but-refreshable token is refreshed
-    rather than 401-ing mid-session. The re-run surfaces the
-    ``tenant_role`` claim off the freshly verified token.
-
-    Raises :class:`fastapi.HTTPException` 403 when the session's role is
-    below ``TENANT_ADMIN`` or when the session has been revoked/expired
-    between the middleware check and this call (extremely rare but
-    possible under concurrent logout).
+    Uses :func:`~meho_backplane.ui.roles.lift_ui_operator` so gone sessions,
+    expired sessions, and token/session identity mismatches answer 401 like
+    every other console surface, then checks ``TENANT_ADMIN`` and person-only
+    write rights.
     """
-    decrypted = await load_fresh_session(session_ctx.session_id)
-    if decrypted is None:
-        raise HTTPException(status_code=403, detail="session_not_found")
-    settings = get_settings()
-    _refreshed, operator = await verify_access_token_with_refresh(
-        decrypted,
-        expected_audience=settings.keycloak_audience,
-        request_tenant=session_ctx.tenant_id,
-    )
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     if operator.effective_tenant_role != TenantRole.TENANT_ADMIN:
         raise HTTPException(status_code=403, detail="tenant_admin_required")
     # A machine login may not change knowledge entries, the same as on REST.

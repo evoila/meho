@@ -510,16 +510,23 @@ func printMigrationNudge(w io.Writer) {
 		len(files), dir)
 }
 
-// stdoutPrompter writes the device-code prompt to w. Format mirrors
-// `gh auth login`: the URL and the user_code on separate lines so
-// operators can copy each cleanly. The verification_uri (not
-// verification_uri_complete) is preferred because the operator's
-// device may not be the same one running the CLI — a QR-code
-// rendering of verification_uri_complete is a v0.2 enhancement.
+// stdoutPrompter writes the device-code prompt to w. Each address and
+// the user_code are on lines of their own, so a person can copy each
+// cleanly. The address with the code in it (verification_uri_complete)
+// comes first when the login server sends one. The short address and the
+// code follow, for a person who types them on another device; RFC 8628
+// §3.3.1 also asks to keep showing the code. verification_uri_complete
+// is optional (§3.2): without it, only the short address and the code
+// are printed.
 func stdoutPrompter(w io.Writer) auth.DeviceFlowPrompter {
 	return func(_ context.Context, resp *oauth2.DeviceAuthResponse) error {
-		fmt.Fprintf(w, "\nTo authenticate, open the following URL:\n  %s\n\nAnd enter the code:\n  %s\n\n",
-			resp.VerificationURI, resp.UserCode)
+		if resp.VerificationURIComplete != "" {
+			fmt.Fprintf(w, "\nTo sign in, open this address. It has the code in it:\n  %s\n\nOr open the short address on any device:\n  %s\n\nAnd enter the code:\n  %s\n\n",
+				resp.VerificationURIComplete, resp.VerificationURI, resp.UserCode)
+		} else {
+			fmt.Fprintf(w, "\nTo authenticate, open the following address:\n  %s\n\nAnd enter the code:\n  %s\n\n",
+				resp.VerificationURI, resp.UserCode)
+		}
 		fmt.Fprint(w, "Waiting for authorisation…")
 		// Tell the operator how long the code lives. Keycloak's
 		// default is ten minutes; a person who knows the deadline can

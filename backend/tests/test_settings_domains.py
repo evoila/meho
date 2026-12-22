@@ -117,7 +117,7 @@ def test_a_domain_validator_still_runs_on_the_flat_model(
         get_settings()
 
 
-#: Env vars that carry a secret. Each value must stay out of repr and str.
+#: Env vars that carry a secret. Each value must stay out of repr, str and dumps.
 _SECRET_ENV_VARS = [
     "KEYCLOAK_ADMIN_CLIENT_SECRET",
     "VAULT_SCHEDULER_TOKEN",
@@ -130,6 +130,10 @@ _SECRET_ENV_VARS = [
     "OPENAI_API_KEY",
     "BROADCAST_REDIS_PASSWORD",
     "RESULT_CACHE_REDIS_PASSWORD",
+    "VCF_PAIF_OIDC_CLIENT_SECRET",
+    "CHECK_RUNNER_CLIENT_SECRET",
+    "METRICS_AUTH_TOKEN",
+    "WEB_PUSH_VAPID_PRIVATE_KEY",
 ]
 
 
@@ -144,6 +148,10 @@ def test_a_made_up_secret_stays_out_of_the_repr(
     monkeypatch.setenv(env_var, secret)
     settings = get_settings()
     # The value was read, so a missing secret in repr is not a vacuous pass.
-    assert secret in str(settings.model_dump())
+    field = getattr(settings, env_var.lower())
+    assert field.get_secret_value() == secret
+    assert str(field) == "**********"
     assert secret not in repr(settings)
     assert secret not in str(settings)
+    assert secret not in str(settings.model_dump())
+    assert secret not in settings.model_dump_json()

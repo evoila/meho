@@ -13,8 +13,7 @@ texts:
   ``search_operations`` answer;
 * a ``when_to_use`` text, a ``dry_run`` parameter hint and an
   ``output_shape`` text. The agent reads them in the ``guidance`` block of an
-  exact-op ``search_operations`` call. That block is there only while
-  ``OPERATION_CONTRACT_GUIDANCE`` is on too (off by default).
+  exact-op ``search_operations`` call.
 
 The first sentence of the ``when_to_use`` text about ``preview_operation``
 follows the switch ``K8S_APPLY_PREVIEW_DRY_RUN`` (on by default):

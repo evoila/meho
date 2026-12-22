@@ -45,6 +45,7 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.first_start import FirstStartLine, may_see_first_start, run_site_checks
 from meho_backplane.operations.ingest.list_connectors import list_ingested_connectors
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.credential_plan import (
@@ -53,7 +54,6 @@ from meho_backplane.ui.routes.connectors.credential_plan import (
     read_stored_status,
 )
 from meho_backplane.ui.routes.connectors.forms import target_page_path
-from meho_backplane.ui.routes.connectors.operator import lift_operator_from_session
 from meho_backplane.ui.routes.vault.routes import _vault_connector_id
 from meho_backplane.ui.templating import get_templates
 from meho_backplane.ui.tested_system import target_to_guide
@@ -166,7 +166,7 @@ async def _get_started(
     session_ctx: UISessionContext = Depends(require_ui_operator),
 ) -> HTMLResponse:
     """``GET /ui/get-started``. *product* is the product picked in step 2."""
-    operator = await lift_operator_from_session(session_ctx)
+    operator = await ui_roles.lift_ui_operator(session_ctx)
     # The same rule as the target form and the connection test: a person with
     # the admin role of the tenant.
     is_admin = may_see_first_start(operator)

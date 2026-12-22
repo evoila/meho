@@ -54,7 +54,7 @@ def _required_settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://auth.example.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-api")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.example.test")
-    monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
     get_settings.cache_clear()
     yield
     get_settings.cache_clear()

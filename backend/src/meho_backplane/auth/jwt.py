@@ -1033,15 +1033,6 @@ def _is_service_account_token(claims: Any, settings: Settings) -> bool:
     return isinstance(username, str) and username.startswith(prefix)
 
 
-#: Claims Keycloak stamps on a token minted from an *interactive* user
-#: session (authorization-code / direct-access grants) and never on a pure
-#: ``client_credentials`` token, which creates no user session. Their
-#: absence — paired with a positive client-identity claim — positively marks
-#: a non-interactive service token (standard OIDC / RFC 9068 claim names, not
-#: realm-configurable, so they are fixed here rather than in Settings).
-_INTERACTIVE_SESSION_CLAIMS: tuple[str, ...] = ("auth_time", "session_state", "sid")
-
-
 def _is_client_credentials_token(claims: Any) -> bool:
     """Positively identify a non-interactive client-credentials token by *shape*.
 
@@ -1057,24 +1048,38 @@ def _is_client_credentials_token(claims: Any) -> bool:
     This marker keys on the token shape instead, independent of the username
     mapper: an OAuth2 ``client_credentials`` grant carries a client-identity
     claim (``azp`` — the authorized party — or the RFC 9068 ``client_id``)
-    but no interactive user session, so it never carries the session claims
-    Keycloak stamps on an authorization-code / direct-grant token
-    (:data:`_INTERACTIVE_SESSION_CLAIMS`). A positive client-identity claim
-    together with the absence of **every** interactive-session claim is a
-    positive signal of a non-interactive service token.
+    but no person signed in, so it carries no ``auth_time`` (the time a
+    person signed in, OIDC Core §2). A token that names a client counts as a
+    person only when it has a positive whole-number ``auth_time``. A session id
+    (``sid``) or ``session_state`` alone does not count: a machine sign-in
+    can carry them too (a client option or another sign-in system), and a
+    person's sign-in always has the sign-in time (Keycloak puts it in every
+    token of a person through the ``basic`` scope, which also gives ``sub``,
+    and MEHO refuses a token with no ``sub``).
 
-    Fail-closed by construction: it returns ``True`` only on that positive
-    shape. An interactive human token always carries a session claim, so it
-    is never upgraded — it stays a ``user``. A
-    degenerate token with no client-identity claim stays ``user`` too (the
-    absence of session claims alone never upgrades).
+    A degenerate token with no client-identity claim stays ``user`` (the
+    absence of ``auth_time`` alone never upgrades).
     """
     has_client_identity = any(
         isinstance(claims.get(name), str) and claims.get(name) for name in ("azp", "client_id")
     )
     if not has_client_identity:
         return False
-    return not any(claims.get(name) is not None for name in _INTERACTIVE_SESSION_CLAIMS)
+    return _read_auth_time(claims) is None
+
+
+def _read_auth_time(claims: Any) -> int | None:
+    """Read ``auth_time``, the time a person signed in, or ``None``.
+
+    It must be a positive whole number (OIDC Core §2 says NumericDate;
+    Keycloak sends an integer). A bool is not a time, even though Python
+    counts it as an ``int``. Zero or below is never a real sign-in time: it
+    is the empty value some sign-in systems write for "not set".
+    """
+    raw_time = claims.get("auth_time")
+    if isinstance(raw_time, int) and not isinstance(raw_time, bool) and raw_time > 0:
+        return raw_time
+    return None
 
 
 def _extract_client_id(
@@ -1169,7 +1174,7 @@ def _extract_principal_kind(claims: Any, settings: Settings) -> PrincipalKind:
     mapper is absent or renamed — the marker-independent token-shape test
     (:func:`_is_client_credentials_token`, S11) that classifies a
     client-credentials token by its ``azp`` / ``client_id`` claim and the
-    absence of interactive-session claims. The inference runs **only** for
+    absence of a whole-number ``auth_time``. The inference runs **only** for
     the absent-claim case and only *upgrades* on a positive marker, so it
     never overrides an explicit claim and never downgrades — the fail-closed
     direction for the policy path.
@@ -1644,12 +1649,9 @@ def _extract_sign_in_claims(claims: Any) -> tuple[int | None, str | None, str | 
 
     The fresh sign-in check (#4711) and the approve check (#3979) need
     them. A value of the wrong type reads as missing, so the check refuses
-    (fail closed). ``auth_time`` must be a whole number (OIDC Core §2 says
-    NumericDate; Keycloak sends an integer). A bool is not a time, even
-    though Python counts it as an ``int``.
+    (fail closed). ``auth_time`` is read by :func:`_read_auth_time`.
     """
-    raw_time = claims.get("auth_time")
-    auth_time = raw_time if isinstance(raw_time, int) and not isinstance(raw_time, bool) else None
+    auth_time = _read_auth_time(claims)
     acr = claims.get("acr")
     sid = claims.get("sid")
     return (

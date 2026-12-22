@@ -142,12 +142,12 @@ from meho_backplane.runbooks.runs_schemas import (
     ReassignRunRequest,
     RunCompletedResponse,
 )
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import (
     UISessionContext,
     require_ui_admin_person,
     require_ui_operator,
 )
-from meho_backplane.ui.roles import resolve_ui_operator
 from meho_backplane.ui.routes.connectors.operator import resolve_role_probe
 from meho_backplane.ui.routes.runbooks.driver_render import (
     StepView,
@@ -269,7 +269,7 @@ async def _advance(
     """
     service = RunbookRunService()
     request_model = _build_next_request(verify_type, answer, retry=retry)
-    caller = await resolve_ui_operator(session) if verify_type != "confirm" else None
+    caller = await ui_roles.resolve_ui_operator(session) if verify_type != "confirm" else None
 
     structlog.contextvars.bind_contextvars(
         operator_sub=session.operator_sub,

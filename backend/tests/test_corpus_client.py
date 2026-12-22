@@ -96,12 +96,12 @@ def _pin_settings(monkeypatch: pytest.MonkeyPatch, **overrides: object) -> Setti
     config explicitly without touching every other field.
 
     ``model_copy`` skips validation, so a plain ``str`` for the session
-    key is wrapped here the way :func:`get_settings` wraps the env value.
+    key or the service token is wrapped here the way :func:`get_settings`
+    wraps the env value.
     """
-    if isinstance(overrides.get("ui_session_encryption_key"), str):
-        overrides["ui_session_encryption_key"] = SecretStr(
-            str(overrides["ui_session_encryption_key"])
-        )
+    for name in ("ui_session_encryption_key", "corpus_service_token"):
+        if isinstance(overrides.get(name), str):
+            overrides[name] = SecretStr(str(overrides[name]))
     settings = get_settings().model_copy(update=overrides)
     monkeypatch.setattr(corpus_mod, "get_settings", lambda: settings)
     return settings

@@ -176,7 +176,7 @@ def build_openai_compat_llm_client() -> OpenAICompatJsonLlmClient:
             "AGENT_MODEL_BACKEND is openai, but OPENAI_BASE_URL is not set; "
             "set it to the address of your OpenAI-compatible model server.",
         )
-    if not settings.openai_api_key:
+    if not settings.openai_api_key.get_secret_value():
         raise LlmClientUnavailable(
             "AGENT_MODEL_BACKEND is openai, but OPENAI_API_KEY is not set; "
             "set it to the key of your OpenAI-compatible model server.",
@@ -191,7 +191,7 @@ def build_openai_compat_llm_client() -> OpenAICompatJsonLlmClient:
     return OpenAICompatJsonLlmClient(
         client=AsyncOpenAI(
             base_url=settings.openai_base_url,
-            api_key=settings.openai_api_key,
+            api_key=settings.openai_api_key.get_secret_value(),
             timeout=_LLM_TIMEOUT_SECONDS,
             max_retries=_LLM_MAX_RETRIES,
         ),

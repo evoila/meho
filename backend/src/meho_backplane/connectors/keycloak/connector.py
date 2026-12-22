@@ -1085,17 +1085,31 @@ class KeycloakConnector(HttpConnector):
     ) -> bool:
         """Return whether *user_id* is already a direct member of *group_id*.
 
-        Reads the user's group membership
+        Reads the user's group membership page by page
         (``GET .../users/{user-id}/groups``) and tests for *group_id*. Backs
         the idempotency contract of the membership writes: an add whose user
         is already a member — or a remove whose user is not — is reported
-        ``unchanged`` rather than re-issuing the mutation. Keycloak returns
-        the membership in its default first page (100 groups); a user in more
-        groups than that is an unrealistic edge for role-group membership.
+        ``unchanged`` rather than re-issuing the mutation.
         """
         path = fill_path(_USER_GROUPS_PATH, {"realm": managed_realm, "user-id": user_id})
-        rows = await self._get_admin_list(target, path, operator=operator)
-        return any(isinstance(row, dict) and row.get("id") == group_id for row in rows)
+        page_size = 100
+        seen = 0
+        for _ in range(1000):
+            rows = await self._get_admin_list(
+                target,
+                path,
+                operator=operator,
+                params={"first": str(seen), "max": str(page_size)},
+                strict=True,
+            )
+            if not all(isinstance(row, dict) for row in rows):
+                raise ValueError(f"GET {path} sent a group row that is not an object")
+            if any(row.get("id") == group_id for row in rows):
+                return True
+            if len(rows) < page_size:
+                return False
+            seen += len(rows)
+        raise RuntimeError(f"GET {path} exceeded pagination limit while checking group membership")
 
     # -- typed-op handler shims (G3.13-T2 #1394) ------------------------
 
@@ -1279,9 +1293,11 @@ class KeycloakConnector(HttpConnector):
         self, operator: Operator, target: KeycloakTargetLike, params: dict[str, Any]
     ) -> dict[str, Any]:
         """Bound-method shim for ``keycloak.group.member.add`` (#3280)."""
+        from meho_backplane.connectors.keycloak.ops_meho_access_lock import meho_access_scope
         from meho_backplane.connectors.keycloak.ops_write_groups import keycloak_group_member_add
 
-        return await keycloak_group_member_add(self, operator, target, params)
+        async with meho_access_scope():
+            return await keycloak_group_member_add(self, operator, target, params)
 
     async def group_member_remove(
         self, operator: Operator, target: KeycloakTargetLike, params: dict[str, Any]

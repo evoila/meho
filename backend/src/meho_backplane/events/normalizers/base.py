@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Final
 
 __all__ = [
     "MAX_EVENT_TYPE_LEN",
@@ -40,6 +40,10 @@ __all__ = [
 #: Max length of the derived ``event_type`` token in ``external.{kind}.{type}``.
 #: Bounds an attacker-influenced ``type`` hint from bloating the event kind.
 MAX_EVENT_TYPE_LEN: int = 64
+
+#: Nesting depth above which :func:`json_block` switches from ``indent=2`` to
+#: compact JSON so deeply nested structures never expand quadratically in size.
+_MAX_INDENT_DEPTH: Final[int] = 32
 
 
 @dataclass(frozen=True)
@@ -90,12 +94,36 @@ def as_text(value: object) -> str | None:
     return None
 
 
-def json_block(value: Any) -> str:
-    """Render *value* as stable, indented JSON for embedding inside a prompt body.
+def _exceeds_depth(value: Any, max_depth: int) -> bool:
+    """Return True when containers in *value* nest deeper than *max_depth*."""
+    if not isinstance(value, (Mapping, list, tuple)):
+        return False
+    stack: list[tuple[Any, int]] = [(value, 1)]
+    while stack:
+        current, depth = stack.pop()
+        if depth > max_depth:
+            return True
+        children = current.values() if isinstance(current, Mapping) else current
+        for child in children:
+            if isinstance(child, (Mapping, list, tuple)):
+                stack.append((child, depth + 1))
+    return False
 
+
+def json_block(value: Any) -> str:
+    """Render *value* as stable JSON for embedding inside a prompt body.
+
+    Uses ``indent=2`` up to :data:`_MAX_INDENT_DEPTH` levels and switches to
+    compact JSON for deeper structures so indentation never expands
+    quadratically (``O(depth**2)`` spaces) from a small deeply-nested payload.
     ``default=str`` keeps a non-JSON scalar (a stray datetime) renderable
     rather than raising while composing the fired agent's prompt.
     """
+    if _exceeds_depth(value, _MAX_INDENT_DEPTH):
+        try:
+            return json.dumps(value, sort_keys=True, separators=(",", ":"), default=str)
+        except RecursionError:
+            return json.dumps({"error": "payload nested too deeply to render"}, sort_keys=True)
     return json.dumps(value, sort_keys=True, indent=2, default=str)
 
 

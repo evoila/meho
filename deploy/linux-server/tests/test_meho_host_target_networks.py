@@ -43,7 +43,7 @@ def install_record(target_line: str | None = '    "target_networks": "",\n') -> 
         "{\n"
         '  "meho_version": "0.36.0",\n'
         '  "chart_version": "0.36.0",\n'
-        '  "rke2_version": "v1.37.1+rke2r1",\n'
+        '  "rke2_version": "v1.37.4+rke2r1",\n'
         '  "installed_at": "2026-11-20T08:00:00Z",\n'
         '  "options": {\n'
         '    "hostname": "meho.example.com",\n'

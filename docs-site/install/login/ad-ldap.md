@@ -232,8 +232,9 @@ three log in through a browser. For `meho login`:
 2. Open the address on any device with a browser.
 3. Enter the short code from the CLI. This is not the authenticator
    code.
-4. Log in with the directory account. Then enter the code from the
+4. Sign in with the directory account. Then enter the code from the
    authenticator app.
+5. If the page asks you to grant access, click Yes.
 
 No browser opens on the machine where the CLI runs, and the browser
 does not send you back to the CLI. The CLI waits and sees the login by

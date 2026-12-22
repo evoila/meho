@@ -508,9 +508,8 @@ _SAFETY_LEVEL_SCHEMA: dict[str, Any] = {
 
 #: Ranked mode: slim hits. The three score fields appear only when a
 #: tenant_admin caller sets ``include_scores`` (#3668). ``category`` and
-#: ``labels`` come from ``_search_classification``. ``required_params`` and ``target_required``
-#: appear only while the ``SEARCH_HIT_CALL_HINTS`` switch is on
-#: (``_search_call_hints_schema``, #4331).
+#: ``labels`` come from ``_search_classification``. ``required_params`` and
+#: ``target_required`` come from ``_search_call_hints_schema`` (#4331).
 _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
@@ -554,8 +553,7 @@ _SEARCH_RANKED_OUTPUT_SCHEMA: dict[str, Any] = {
 }
 
 #: The optional written guidance of an exact-op contract (#4757). Present
-#: only when the ``OPERATION_CONTRACT_GUIDANCE`` switch is on and the op
-#: has some; see ``operations._contract_guidance``.
+#: when the op has some; see ``operations._contract_guidance``.
 _CONTRACT_GUIDANCE_SCHEMA: dict[str, Any] = {
     "type": "object",
     "description": (
@@ -683,95 +681,58 @@ register_mcp_tool(
         surface=ToolSurface.WORKING,
         for_settings=_search_operations_for_settings,
         description=(
-            "Hybrid BM25 + cosine retrieval over a connector's enabled "
-            "operations. Use this AFTER `list_operation_groups` has "
-            "narrowed the connector's surface to one group, or directly "
-            "when the query is specific enough that a group filter would "
-            "exclude relevant hits. Returns the top N operations ranked "
-            "by combined lexical + semantic match. Inspect each hit's "
-            "`safety_level` and `requires_approval` before calling "
-            "`call_operation` on it. Arguments: `connector_id` (required), "
-            "`query` (free-form), `group` (optional, narrows "
-            "to that group's ops), `limit` (default 10, max 50). "
-            "EXACT-OP MODE: once you have an `op_id`, call again with "
-            "`op_id` (instead of `query`) BEFORE `call_operation`. You get "
-            "back one `operation` object, not ranked hits: the exact "
-            "`parameter_schema` `call_operation` checks `params` against, "
-            "small examples, whether a `target` is needed (pass the "
-            "target's NAME, not the id `list_targets` returns), the result "
-            "shape (large results come back as a `handle` you read with "
-            "`result_query`), and retry rules. An unknown op_id is an "
-            "error (`-32602`, `data.reason=unknown_op`). "
-            "`connector_id` is `<impl_id>-<version>` (NOT the bare "
-            "product name); an unknown connector_id is an error "
-            "(`-32602`, `data.reason=unknown_connector`), and a "
-            "registered-but-not-ingested connector is a recoverable error "
-            "(`-32602`, `data.reason=connector_not_ingested` + "
-            "`data.next_step.verb` to run, then retry). Every other result "
-            "carries `outcome`: `matched` (the top hit matched your words "
-            "and is clearly ahead; call it), `ambiguous` (hits are weak or "
-            "nearly tied: do not call any of them, narrow the search "
-            "first), `no_match` (nothing matched; do "
-            "not call an operation this search did not return), "
-            "`unknown_group` (the group does not exist; `narrowing` lists "
-            "valid group keys), `zero_enabled_operations` (nothing on "
-            "this connector is enabled; do not call it, an operator must "
-            "enable operations), `package_not_installed` (the "
-            "connector package the operations come from is not installed; "
-            "do not call it, the advisory names the package to install), "
-            "or `code_not_installed` (the code of this connector is not in "
-            "this MEHO; do not call it; also the answer in exact-op mode). "
-            "`advisory` explains any outcome other than "
-            "`matched`; `narrowing` lists next steps." + INCLUDE_RAW_LINE
+            "Hybrid BM25 + semantic search over a connector's enabled operations "
+            "(narrow with `group` from `list_operation_groups` when broad). "
+            "Check each hit's `safety_level` and `requires_approval` before "
+            "`call_operation`. Args: `connector_id` (`<impl_id>-<version>`, not "
+            "product name), `query`, optional `group`, `limit` (default 10, max 50). "
+            "EXACT-OP MODE: pass `op_id` instead of `query` BEFORE `call_operation` "
+            "for one `operation` contract (`parameter_schema`, examples, whether "
+            "`target` NAME is needed, `result_shape`/`result_query` handle, retry "
+            "rules). Errors (`-32602`): `unknown_op`, `unknown_connector`, "
+            "`connector_not_ingested` (run `data.next_step.verb`, then retry). "
+            "`outcome`: `matched` (call top hit), `ambiguous` (narrow first; do not "
+            "call), `no_match` (do not call), `unknown_group` (see `narrowing`), "
+            "`zero_enabled_operations`, `package_not_installed` (see `advisory`), "
+            "`code_not_installed` (also in exact-op mode). `advisory` and "
+            "`narrowing` explain non-`matched` outcomes." + INCLUDE_RAW_LINE
         ),
         inputSchema={
             "type": "object",
             "properties": {
                 "connector_id": {
                     "type": "string",
-                    "description": "Connector identifier; same shape as `list_operation_groups`.",
+                    "description": "Connector id (`<impl_id>-<version>`).",
                     "minLength": 1,
                 },
                 "query": {
                     "type": "string",
-                    "description": (
-                        "Free-form query. Both BM25 (lexical) and cosine "
-                        "(semantic) signals consume it; ranks are fused via RRF."
-                    ),
+                    "description": "Free-form BM25 + semantic query.",
                     "minLength": 1,
                 },
                 "group": {
                     "type": ["string", "null"],
-                    "description": (
-                        "Optional group_key filter. Narrows results to "
-                        "operations whose `group_id` matches the named group."
-                    ),
+                    "description": "Optional `group_key` filter.",
                 },
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
                     "maximum": 50,
                     "default": 10,
-                    "description": "Maximum number of ranked hits to return.",
+                    "description": "Max ranked hits.",
                 },
                 "op_id": {
                     "type": "string",
                     "minLength": 1,
                     "description": (
-                        "Exact-op mode: return this one operation's call "
-                        "contract instead of ranked hits. `query`, `group` "
-                        "and `limit` are ignored when it is set."
+                        "Exact-op mode: return this op's call contract (`query`, `group`, "
+                        "`limit` ignored)."
                     ),
                 },
                 "include_scores": {
                     "type": "boolean",
                     "default": False,
-                    "description": (
-                        "Add ranking scores to each ranked hit. Only "
-                        "honoured for a tenant_admin caller; ignored "
-                        "otherwise. For tuning descriptions, not for "
-                        "picking an operation."
-                    ),
+                    "description": "Tenant admins only: include ranking scores.",
                 },
                 **INCLUDE_RAW_INPUT_PROPERTY,
             },

@@ -69,6 +69,17 @@ class BackupTests(UpdateTestCase):
 class VersionStepTests(UpdateTestCase):
     """MEHO 0.36.0 with RKE2 v1.37.1+rke2r1 is installed."""
 
+    def setUp(self) -> None:
+        super().setUp()
+        # The machine was installed with RKE2 v1.37.1, the RKE2 of the
+        # downloads before v1.37.4. Each case steps from it to the RKE2 of
+        # another download.
+        path = self.machine.host_path(INSTALL_RECORD)
+        record = path.read_text()
+        current = '"rke2_version": "v1.37.4+rke2r1",'
+        self.assertEqual(1, record.count(current))
+        path.write_text(record.replace(current, '"rke2_version": "v1.37.1+rke2r1",'))
+
     def test_the_same_and_the_next_rke2_minor_version_pass(self) -> None:
         cases = {
             "v1.37.1+rke2r1": "RKE2 v1.37.1+rke2r1 of this download has the same minor version.",

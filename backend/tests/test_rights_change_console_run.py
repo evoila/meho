@@ -171,7 +171,7 @@ def _mount(mock: respx.MockRouter, *, group: dict[str, Any] | None) -> respx.Rou
         mock.get(group_path).respond(200, json={"id": _GROUP_UUID, **group})
     mock.get(f"{group_path}/members").respond(200, json=[])
     mock.get(f"/admin/realms/{_REALM}/users/{_USER_UUID}").respond(
-        200, json={"id": _USER_UUID, "username": "operator-a"}
+        200, json={"id": _USER_UUID, "username": "operator-a", "enabled": True}
     )
     mock.get(f"/admin/realms/{_REALM}/users/{_USER_UUID}/groups").respond(200, json=[])
     return mock.put(f"/admin/realms/{_REALM}/users/{_USER_UUID}/groups/{_GROUP_UUID}").respond(204)

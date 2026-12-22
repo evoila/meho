@@ -106,12 +106,8 @@ from meho_backplane.docs_search import (
 )
 from meho_backplane.docs_search.answer import ANSWER_SOURCE_UPSTREAM
 from meho_backplane.docs_search.target_scope import apply_target_default
-from meho_backplane.settings import get_settings
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator_read
-from meho_backplane.ui.auth.refresh import (
-    load_fresh_session,
-    verify_access_token_with_refresh,
-)
 from meho_backplane.ui.csrf import (
     CSRF_COOKIE_NAME,
     mint_csrf_token,
@@ -167,36 +163,6 @@ _MEHO_DOCS_REF_PREFIX: Final[str] = "meho://docs/"
 #: once (rather than inline) to satisfy ruff B008, matching the convention
 #: the kb / topology / dashboard routes established.
 _require_operator = Depends(require_ui_operator_read)
-
-
-async def _resolve_operator(session: UISessionContext) -> Operator:
-    """Reconstruct the full :class:`Operator` from the BFF session.
-
-    Loads the decrypted session row and presents its access token to the
-    chassis JWT chain (silently refreshing on the ``token_expired`` 401)
-    via :func:`~meho_backplane.ui.auth.refresh.verify_access_token_with_refresh`
-    -- the same seam :func:`~meho_backplane.ui.auth.middleware.require_ui_admin`
-    uses to surface the operator's claims. The returned operator carries
-    the capability set the per-collection entitlement gate reads.
-
-    Raises :class:`fastapi.HTTPException` 401 when the session has been
-    revoked / expired in the gap since the middleware check (the BFF error
-    handler maps the ``session_expired`` detail to a login redirect for
-    HTML requests).
-    """
-    decrypted = await load_fresh_session(session.session_id)
-    if decrypted is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="ui_session_required",
-        )
-    settings = get_settings()
-    _refreshed, operator = await verify_access_token_with_refresh(
-        decrypted,
-        expected_audience=settings.keycloak_audience,
-        request_tenant=session.tenant_id,
-    )
-    return operator
 
 
 async def _list_entitled_collections(
@@ -459,7 +425,7 @@ async def _render_corpus_index(
     sets the ``meho_csrf`` cookie so the search form's ``hx-headers`` echo
     passes the double-submit check.
     """
-    operator = await _resolve_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     collections, unentitled_keys = await _list_entitled_collections(operator)
     # Default-if-one: pre-select the sole entitled collection so an operator
     # with a single corpus can search without first opening the dropdown.
@@ -649,7 +615,7 @@ async def _render_corpus_search(
 
     result_context: dict[str, object] = {}
     if query:
-        operator = await _resolve_operator(session)
+        operator = await ui_roles.lift_ui_operator(session)
         if ask_mode:
             result_context = await _ask_result_context(operator, query, collection_key, target)
         else:

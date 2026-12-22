@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -234,6 +235,12 @@ func newNotificationsTestCmd() *cobra.Command {
 			if err != nil {
 				return routeChannelError(cmd, url, err, f.jsonOut)
 			}
+			if resp.StatusCode() != http.StatusOK {
+				return routeChannelError(cmd, url, &httpResponseError{resp.StatusCode(), resp.Body}, f.jsonOut)
+			}
+			if err := validateChannelTestResponse(resp.Body, id); err != nil {
+				return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), f.jsonOut)
+			}
 			if resp.JSON200 == nil || !resp.JSON200.Delivered {
 				return routeChannelError(cmd, url, &httpResponseError{resp.StatusCode(), resp.Body}, f.jsonOut)
 			}
@@ -267,17 +274,118 @@ func channelCmd(f *notificationFlags, use, short, long string,
 	return cmd
 }
 
-// validateChannelListPage checks that an HTTP 200 list body is a single JSON
-// object with an "items" array and an explicit "next_cursor" (string or null).
-func validateChannelListPage(body []byte) error {
-	const invalidMsg = "unexpected response for chat channels list"
-	dec := json.NewDecoder(bytes.NewReader(body))
+func decodeSingleJSONObject(raw []byte) (map[string]json.RawMessage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
 	var obj map[string]json.RawMessage
 	if err := dec.Decode(&obj); err != nil || obj == nil {
-		return errors.New(invalidMsg)
+		return nil, false
 	}
 	var extra any
 	if err := dec.Decode(&extra); !errors.Is(err, io.EOF) {
+		return nil, false
+	}
+	return obj, true
+}
+
+func parseJSONString(raw json.RawMessage) (string, bool) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || trimmed[0] != '"' {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(trimmed, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+func isJSONBool(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return bytes.Equal(trimmed, []byte("true")) || bytes.Equal(trimmed, []byte("false"))
+}
+
+func isJSONNull(raw json.RawMessage) bool {
+	return bytes.Equal(bytes.TrimSpace(raw), []byte("null"))
+}
+
+// validateChannelObject checks that raw is a single JSON object containing
+// every required ChatopsChannelRead field with the expected JSON type.
+func validateChannelObject(raw json.RawMessage) error {
+	const invalidMsg = "unexpected response for chat channel"
+	obj, ok := decodeSingleJSONObject(raw)
+	if !ok {
+		return errors.New(invalidMsg)
+	}
+	idStr, ok := parseJSONString(obj["id"])
+	if !ok {
+		return errors.New(invalidMsg)
+	}
+	parsedID, err := uuid.Parse(idStr)
+	if err != nil || parsedID == uuid.Nil {
+		return errors.New(invalidMsg)
+	}
+	label, ok := parseJSONString(obj["label"])
+	if !ok || strings.TrimSpace(label) == "" {
+		return errors.New(invalidMsg)
+	}
+	provider, ok := parseJSONString(obj["provider"])
+	if !ok || strings.TrimSpace(provider) == "" {
+		return errors.New(invalidMsg)
+	}
+	if !isJSONBool(obj["enabled"]) {
+		return errors.New(invalidMsg)
+	}
+	rawRisk, hasRisk := obj["min_risk_level"]
+	if !hasRisk {
+		return errors.New(invalidMsg)
+	}
+	if !isJSONNull(rawRisk) {
+		risk, ok := parseJSONString(rawRisk)
+		if !ok || strings.TrimSpace(risk) == "" {
+			return errors.New(invalidMsg)
+		}
+	}
+	for _, field := range []string{"created_at", "updated_at"} {
+		ts, ok := parseJSONString(obj[field])
+		if !ok {
+			return errors.New(invalidMsg)
+		}
+		if _, err := time.Parse(time.RFC3339Nano, ts); err != nil {
+			return errors.New(invalidMsg)
+		}
+	}
+	return nil
+}
+
+// validateChannelTestResponse checks that an HTTP 200 test body is a single
+// JSON object with the expected channel_id UUID and an explicit boolean delivered.
+func validateChannelTestResponse(body []byte, expectedID uuid.UUID) error {
+	const invalidMsg = "unexpected response for chat channel test"
+	obj, ok := decodeSingleJSONObject(body)
+	if !ok {
+		return errors.New(invalidMsg)
+	}
+	idStr, ok := parseJSONString(obj["channel_id"])
+	if !ok {
+		return errors.New(invalidMsg)
+	}
+	parsedID, err := uuid.Parse(idStr)
+	if err != nil || parsedID == uuid.Nil || parsedID != expectedID {
+		return errors.New(invalidMsg)
+	}
+	if !isJSONBool(obj["delivered"]) {
+		return errors.New(invalidMsg)
+	}
+	return nil
+}
+
+// validateChannelListPage checks that an HTTP 200 list body is a single JSON
+// object with an "items" array of valid channels and an explicit "next_cursor"
+// (string or null).
+func validateChannelListPage(body []byte) error {
+	const invalidMsg = "unexpected response for chat channels list"
+	obj, ok := decodeSingleJSONObject(body)
+	if !ok {
 		return errors.New(invalidMsg)
 	}
 	rawItems, ok := obj["items"]
@@ -292,17 +400,17 @@ func validateChannelListPage(body []byte) error {
 	if err := json.Unmarshal(trimmedItems, &items); err != nil || items == nil {
 		return errors.New(invalidMsg)
 	}
+	for _, item := range items {
+		if err := validateChannelObject(item); err != nil {
+			return errors.New(invalidMsg)
+		}
+	}
 	rawNext, ok := obj["next_cursor"]
 	if !ok {
 		return errors.New(invalidMsg)
 	}
-	trimmedNext := bytes.TrimSpace(rawNext)
-	if !bytes.Equal(trimmedNext, []byte("null")) {
-		if len(trimmedNext) == 0 || trimmedNext[0] != '"' {
-			return errors.New(invalidMsg)
-		}
-		var next string
-		if err := json.Unmarshal(trimmedNext, &next); err != nil {
+	if !isJSONNull(rawNext) {
+		if _, ok := parseJSONString(rawNext); !ok {
 			return errors.New(invalidMsg)
 		}
 	}
@@ -375,6 +483,9 @@ func routeChannelError(cmd *cobra.Command, url string, err error, jsonOut bool) 
 func finishChannel(cmd *cobra.Command, url string, channel *api.ChatopsChannelRead, status int, body []byte, jsonOut bool) error {
 	if channel == nil {
 		return routeChannelError(cmd, url, &httpResponseError{status, body}, jsonOut)
+	}
+	if err := validateChannelObject(body); err != nil {
+		return output.RenderError(cmd.ErrOrStderr(), output.Unexpected(err.Error()), jsonOut)
 	}
 	if jsonOut {
 		return output.PrintJSON(cmd.OutOrStdout(), channel)

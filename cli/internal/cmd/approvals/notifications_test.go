@@ -177,6 +177,8 @@ func TestNotificationsListRejectsMalformedPages(t *testing.T) {
 		"next_cursor_bool":    `{"items": [], "next_cursor": true}`,
 		"next_cursor_object":  `{"items": [], "next_cursor": {}}`,
 		"next_cursor_array":   `{"items": [], "next_cursor": []}`,
+		"item_null":           `{"items": [null], "next_cursor": null}`,
+		"item_empty_object":   `{"items": [{}], "next_cursor": null}`,
 	}
 	for name, body := range malformedBodies {
 		t.Run("validator/"+name, func(t *testing.T) {
@@ -206,6 +208,8 @@ func TestNotificationsListRejectsMalformedPages(t *testing.T) {
 		{"missing_next_cursor", `{"items": []}`},
 		{"items_null", `{"items": null, "next_cursor": null}`},
 		{"next_cursor_number", `{"items": [], "next_cursor": 123}`},
+		{"item_null", `{"items": [null], "next_cursor": null}`},
+		{"item_empty_object", `{"items": [{}], "next_cursor": null}`},
 	} {
 		t.Run("second_page/"+tc.name, func(t *testing.T) {
 			out, _, err := runNotifications(t, map[string]mockHandler{
@@ -234,6 +238,63 @@ func TestNotificationsAddRejectsOversizedStdin(t *testing.T) {
 	out, _, err := runNotifications(t, nil, oversized, "add", "--label", "Ops room", "--provider", "slack")
 	if err == nil || out != "" {
 		t.Errorf("oversized stdin: want error and empty stdout, got err=%v out=%q", err, out)
+	}
+}
+
+func TestNotificationsRejectsMalformedSingleResponses(t *testing.T) {
+	malformedChannelBodies := map[string]string{
+		"null":         `null`,
+		"empty_object": `{}`,
+		"zero_uuid":    `{"id":"00000000-0000-0000-0000-000000000000","label":"Ops","provider":"slack","enabled":true,"min_risk_level":null,"created_at":"2026-12-22T10:00:00Z","updated_at":"2026-12-22T10:00:00Z"}`,
+		"missing_risk": `{"id":"22222222-2222-2222-2222-222222222222","label":"Ops","provider":"slack","enabled":true,"created_at":"2026-12-22T10:00:00Z","updated_at":"2026-12-22T10:00:00Z"}`,
+	}
+	cases := []struct {
+		name   string
+		route  string
+		status int
+		stdin  string
+		args   []string
+	}{
+		{"show", "GET " + channelsPath + "/" + channelID, http.StatusOK, "", []string{"show", channelID}},
+		{"add", "POST " + channelsPath, http.StatusCreated, webhookURL + "\n", []string{"add", "--label", "Ops room", "--provider", "slack"}},
+		{"update", "PATCH " + channelsPath + "/" + channelID, http.StatusOK, "", []string{"update", channelID, "--enabled=false"}},
+	}
+	for _, tc := range cases {
+		for bodyName, body := range malformedChannelBodies {
+			t.Run(tc.name+"/"+bodyName, func(t *testing.T) {
+				out, _, err := runNotifications(t, map[string]mockHandler{
+					tc.route: func(w http.ResponseWriter, _ *http.Request) {
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(tc.status)
+						_, _ = w.Write([]byte(body))
+					},
+				}, tc.stdin, tc.args...)
+				if err == nil || out != "" {
+					t.Errorf("%s (%s): want error and empty stdout, got err=%v out=%q", tc.name, bodyName, err, out)
+				}
+			})
+		}
+	}
+	testRoute := "POST " + channelsPath + "/" + channelID + "/test"
+	for bodyName, body := range map[string]string{
+		"null":               `null`,
+		"empty_object":       `{}`,
+		"missing_channel_id": `{"delivered": true}`,
+		"wrong_channel_id":   `{"channel_id": "33333333-3333-3333-3333-333333333333", "delivered": true}`,
+		"delivered_null":     `{"channel_id": "` + channelID + `", "delivered": null}`,
+	} {
+		t.Run("test/"+bodyName, func(t *testing.T) {
+			out, _, err := runNotifications(t, map[string]mockHandler{
+				testRoute: func(w http.ResponseWriter, _ *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.WriteHeader(http.StatusOK)
+					_, _ = w.Write([]byte(body))
+				},
+			}, "", "test", channelID)
+			if err == nil || out != "" {
+				t.Errorf("test (%s): want error and empty stdout, got err=%v out=%q", bodyName, err, out)
+			}
+		})
 	}
 }
 

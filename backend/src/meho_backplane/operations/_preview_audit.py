@@ -8,7 +8,7 @@ as before. A preview whose builder may read the target
 (:func:`~meho_backplane.operations._preview.register_preview_target_read`,
 for example the dry run of ``k8s.apply`` with ``K8S_APPLY_PREVIEW_DRY_RUN``
 on) did contact it. So :func:`write_target_read_row` writes one row for it,
-with or without ``AUDIT_WRAPPER_ROWS_RETIRED``:
+whether request counting is on or not:
 
 * ``event_class`` ``operation_execution``: a request went to the target;
 * ``method`` ``PREVIEW`` and ``path`` the op id, so the row is never read as

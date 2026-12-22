@@ -114,6 +114,12 @@ import yaml
 from frontmatter.default_handlers import JSONHandler, YAMLHandler
 
 from meho_backplane.kb.schemas import validate_slug
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    check_entry_for_secrets,
+    find_secret_in_identifier,
+    safe_kb_refusal_label,
+)
 from meho_backplane.lesson_header import normalise_lesson_header
 
 __all__ = [
@@ -165,6 +171,10 @@ _HEADER_MAX_DEPTH = 32
 _HEADER_MAX_NODES = 2000
 
 
+class _HeaderLimitError(yaml.YAMLError):  # type: ignore[misc]
+    """Static safe limit/anchor refusal raised by :class:`_HeaderYamlLoader` (never echoes text)."""
+
+
 class _HeaderYamlLoader(yaml.SafeLoader):  # type: ignore[misc]
     """Header loader that keeps dates and decimal numbers as the author's text.
 
@@ -195,15 +205,15 @@ class _HeaderYamlLoader(yaml.SafeLoader):  # type: ignore[misc]
         event = self.peek_event()
         line = event.start_mark.line + 1
         if isinstance(event, yaml.AliasEvent) or getattr(event, "anchor", None) is not None:
-            raise yaml.YAMLError(
+            raise _HeaderLimitError(
                 f"anchors (`&`) and aliases (`*`) are not accepted (line {line}); "
                 "write each value out"
             )
         self._header_nodes += 1
         if self._header_nodes > _HEADER_MAX_NODES:
-            raise yaml.YAMLError(f"the header has more than {_HEADER_MAX_NODES} values")
+            raise _HeaderLimitError(f"the header has more than {_HEADER_MAX_NODES} values")
         if self._header_depth >= _HEADER_MAX_DEPTH:
-            raise yaml.YAMLError(
+            raise _HeaderLimitError(
                 f"the header is nested more than {_HEADER_MAX_DEPTH} levels deep (line {line})"
             )
         self._header_depth += 1
@@ -222,7 +232,7 @@ class _HeaderYamlHandler(YAMLHandler):
 
     def load(self, fm: str, **kwargs: object) -> Any:
         if len(fm.encode("utf-8")) > _HEADER_MAX_BYTES:
-            raise yaml.YAMLError(f"the header is larger than {_HEADER_MAX_BYTES} bytes")
+            raise _HeaderLimitError(f"the header is larger than {_HEADER_MAX_BYTES} bytes")
         kwargs.setdefault("Loader", _HeaderYamlLoader)
         return yaml.load(fm, **kwargs)
 
@@ -293,6 +303,8 @@ class KbFileParseError(ValueError):
 def walk_kb_directory(
     root: Path,
     errors: list[str] | None = None,
+    *,
+    secret_refusals: list[tuple[str, KbSecretDetectedError]] | None = None,
 ) -> Iterator[KbFileRecord]:
     """Yield one :class:`KbFileRecord` per ingestible Markdown file under *root*.
 
@@ -363,6 +375,13 @@ def walk_kb_directory(
             continue
         try:
             yield _build_record(path, rel)
+        except KbSecretDetectedError as exc:
+            if secret_refusals is not None:
+                secret_refusals.append((rel, exc))
+            if errors is None:
+                raise
+            safe_rel = safe_kb_refusal_label(rel, force_redact=exc.field == "slug")
+            errors.append(f"{safe_rel}: {exc}")
         except (UnicodeDecodeError, KbFileParseError, ValueError, OSError) as exc:
             # ValueError covers InvalidKbSlugError (subclass).
             # OSError covers PermissionError + other read-time
@@ -374,7 +393,7 @@ def walk_kb_directory(
             # and continue.
             if errors is None:
                 raise
-            errors.append(f"{rel}: {exc}")
+            errors.append(f"{safe_kb_refusal_label(rel)}: {safe_kb_refusal_label(str(exc))}")
 
 
 def _list_markdown_files(root: Path) -> list[tuple[str, Path]]:
@@ -499,6 +518,9 @@ def _build_record(path: Path, rel: str) -> KbFileRecord:
     and a non-empty string) wins over the filename stem. Either way
     the resulting value is validated against the slug regex.
     """
+    path_hit = find_secret_in_identifier(rel)
+    if path_hit is not None:
+        raise KbSecretDetectedError(field="slug", location=path_hit)
     try:
         raw = path.read_text(encoding="utf-8")
     except UnicodeDecodeError as exc:
@@ -518,7 +540,15 @@ def _build_record(path: Path, rel: str) -> KbFileRecord:
         # catch PermissionError and friends.
         raise type(exc)(f"could not read {rel}: {exc.strerror or type(exc).__name__}") from exc
 
+    # Check raw file contents for secrets before front-matter YAML/JSON
+    # parsing or slug validation so malformed headers can never echo secrets.
+    check_entry_for_secrets(slug="", body=raw, metadata=None)
+
     header, body = parse_front_matter(raw, rel)
+    # Scan parsed header metadata before normalise_lesson_header so a malformed
+    # nested mapping (e.g. ``summary: {snmp: {community: ...}}``) raises
+    # KbSecretDetectedError instead of echoing the secret in LessonHeaderError.
+    check_entry_for_secrets(slug="", body="", metadata=header)
     # A wrong header value raises LessonHeaderError (a ValueError), so the
     # file is counted as an error like any other bad file.
     metadata = normalise_lesson_header(header, allowed_reserved=frozenset({"slug", "provenance"}))
@@ -566,8 +596,15 @@ def parse_front_matter(raw: str, rel: str) -> tuple[dict[str, object], str]:
     # text, raises TypeError there. frontmatter.parse returns the pair.
     try:
         header, body = frontmatter.parse(raw, handler=handler)
-    except yaml.YAMLError as exc:
+    except _HeaderLimitError as exc:
         raise KbFileParseError(f"front-matter parse error in {rel}: {exc}") from exc
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        if mark is not None:
+            loc = f"{type(exc).__name__} at line {mark.line + 1}, column {mark.column + 1}"
+        else:
+            loc = type(exc).__name__
+        raise KbFileParseError(f"front-matter parse error in {rel}: {loc}") from exc
     except _HeaderTooDeepError as exc:
         raise KbFileParseError(f"front-matter parse error in {rel}: {exc}") from exc
     except ValueError as exc:

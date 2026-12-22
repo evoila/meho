@@ -56,6 +56,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import hashlib
+import re
 import socket
 import ssl
 import time
@@ -217,8 +218,8 @@ _NET_HTTP_PROBE_RESPONSE_SCHEMA: dict[str, Any] = {
                 "response was received. The body is never included. When "
                 "host_header is set these reflect the vhost-routed virtual "
                 "host (the origin the Host: header selected), not a default "
-                "vhost. The location and content-location values hold only "
-                "the host name of their address."
+                "vhost. The location, content-location, link and refresh "
+                "values hold only the host name of their addresses."
             ),
         },
         "redirect_chain": {
@@ -462,21 +463,167 @@ def _address_host(value: str, base: httpx.URL) -> str:
     return host_for_log(url)
 
 
+#: Valid RFC 8288 §3.3 registered ``rel`` tokens (ASCII SP separated).
+_LINK_REL_TOKEN = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*(?:[ ]+[A-Za-z0-9][A-Za-z0-9.-]*)*")
+
+
+def _split_link_entries(value: str) -> list[str]:
+    """Split a ``Link`` header on top-level commas outside ``<...>`` and ``"..."``."""
+    entries: list[str] = []
+    buf: list[str] = []
+    in_angle = False
+    in_quote = False
+    escaped = False
+    for ch in value:
+        if in_quote:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if in_angle:
+            buf.append(ch)
+            if ch == ">":
+                in_angle = False
+            continue
+        if ch == "<":
+            in_angle = True
+            buf.append(ch)
+        elif ch == '"':
+            in_quote = True
+            buf.append(ch)
+        elif ch == ",":
+            entries.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if in_quote or in_angle:
+        return []
+    entries.append("".join(buf))
+    return entries
+
+
+def _link_rel_param(params_text: str) -> str | None:
+    """Return the first valid registered ``rel`` value in *params_text*, respecting quotes.
+
+    Requires whitespace only before the first ``;``, splits ``;`` outside double quotes
+    (honoring ``\\"`` escapes), accepts only exact parameter name ``rel``, and requires
+    the full unquoted value to match RFC 8288 registered relation tokens so secrets in
+    ``anchor``, ``title``, ``x-rel``, or extension URIs never leak.
+    """
+    segments: list[str] = []
+    buf: list[str] = []
+    in_quote = False
+    escaped = False
+    for ch in params_text:
+        if in_quote:
+            buf.append(ch)
+            if escaped:
+                escaped = False
+            elif ch == "\\":
+                escaped = True
+            elif ch == '"':
+                in_quote = False
+            continue
+        if ch == '"':
+            in_quote = True
+            buf.append(ch)
+        elif ch == ";":
+            segments.append("".join(buf))
+            buf = []
+        else:
+            buf.append(ch)
+    if in_quote:
+        return None
+    segments.append("".join(buf))
+    if segments[0].strip():
+        return None
+    for seg in segments[1:]:
+        if "=" not in seg:
+            continue
+        raw_name, raw_val = seg.split("=", 1)
+        if raw_name.strip().lower() != "rel":
+            continue
+        val = raw_val.strip()
+        if len(val) >= 2 and val[0] == '"' and val[-1] == '"':
+            inner: list[str] = []
+            esc = False
+            for ch in val[1:-1]:
+                if esc:
+                    inner.append(ch)
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                else:
+                    inner.append(ch)
+            val = "".join(inner).strip()
+        if _LINK_REL_TOKEN.fullmatch(val):
+            return val
+        return None
+    return None
+
+
+#: A ``Refresh`` header: the delay, then an optional ``url=<address>``.
+_REFRESH = re.compile(r"\s*(\d+(?:\.\d*)?)\s*(?:[;,]\s*(?:url\s*=\s*)?(.*))?", re.I | re.S)
+
+
+def _link_hosts(value: str, base: httpx.URL) -> str:
+    """Return each address of a ``Link`` header as its host name, with its ``rel``.
+
+    Every other parameter of an entry is left out: it can hold an address too.
+    """
+    entries = []
+    for raw_entry in _split_link_entries(value):
+        stripped = raw_entry.strip()
+        if not stripped.startswith("<"):
+            continue
+        close = stripped.find(">")
+        if close == -1:
+            continue
+        entry = f"<{_address_host(stripped[1:close], base)}>"
+        rel = _link_rel_param(stripped[close + 1 :])
+        if rel is not None:
+            entry += f'; rel="{rel}"'
+        entries.append(entry)
+    return ", ".join(entries) if entries else UNPARSEABLE_ADDRESS
+
+
+def _refresh_host(value: str, base: httpx.URL) -> str:
+    """Return the delay of a ``Refresh`` header and only the host name of its address."""
+    match = _REFRESH.fullmatch(value)
+    if match is None:
+        return UNPARSEABLE_ADDRESS
+    delay, address = match.group(1), (match.group(2) or "").strip().strip("'\"").strip()
+    if not address:
+        return delay
+    return f"{delay}; url={_address_host(address, base)}"
+
+
+def _header_value(name: str, value: str, base: httpx.URL) -> str:
+    """Return *value*; an address in it shows only its host name."""
+    if name in _ADDRESS_HEADERS:
+        return _address_host(value, base)
+    if name == "link":
+        return _link_hosts(value, base)
+    if name == "refresh":
+        return _refresh_host(value, base)
+    return value
+
+
 def _headers_dict(response: httpx.Response) -> dict[str, str]:
     """Flatten the response headers to a lowercased name→value dict.
 
     ``httpx.Headers`` lowercases names already; multi-valued headers are
     comma-joined by :meth:`httpx.Headers.items` semantics. No body, no
     cookies-as-secrets concern beyond what the origin already sent in the
-    clear on a HEAD/GET. The ``location`` and ``content-location`` values
-    hold only the host name of their address.
+    clear on a HEAD/GET. The ``location``, ``content-location``, ``link``
+    and ``refresh`` values hold only the host name of their addresses.
     """
     return {
-        name.lower(): (
-            _address_host(value, response.request.url)
-            if name.lower() in _ADDRESS_HEADERS
-            else value
-        )
+        name.lower(): _header_value(name.lower(), value, response.request.url)
         for name, value in response.headers.items()
     }
 

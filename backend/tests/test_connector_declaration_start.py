@@ -104,7 +104,7 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", "meho-backplane")
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", "false")
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", False)
     _OPS.clear()
     get_settings.cache_clear()
     yield
@@ -385,7 +385,7 @@ async def test_a_retired_test_read_row_is_allowed_with_the_snapshot(
 ) -> None:
     """With the test-only snapshot on, the same start finishes."""
     _retire_the_test_read(monkeypatch)
-    monkeypatch.setenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", "true")
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", True)
     monkeypatch.setattr(typed_register, "_TYPED_OP_SNAPSHOT", None)
     get_settings.cache_clear()
     await _start()

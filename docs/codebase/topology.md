@@ -2383,7 +2383,7 @@ behaviour is gated behind `Settings.topology_estate_graph`
   The approval review window always
   sets `allow_param_anchor=False` so agent params cannot steer what the
   approver sees.
-- **New populators (`keycloak`, `proxmox`):** Marked
+- **New populators (`keycloak`, `proxmox`, `phpipam`):** Marked
   `topology_requires_estate_graph_switch = True`. While the switch is off,
   a refresh or a scope repair of such a target makes no call to it, and the
   refresh changes nothing in the saved graph and records no removal. The
@@ -2410,6 +2410,37 @@ behaviour is gated behind `Settings.topology_estate_graph`
   without `node` or `name`, for example), a Keycloak identity provider
   with no `alias` and no `internalId`, or a Keycloak page that repeats the
   previous page.
+- **Wave C declarative passive coverage (12 in-tree connectors):**
+  `argocd`, `azure`, `freeipa`, `gcloud`, `harbor`, `mongodb`, `phpipam`,
+  `postgres`, `prometheus`, `rabbitmq`, `rke2`, and `vault` register
+  declarative `TOPOLOGY_RULES` in `<connector>/_topology.py` so standard
+  read operations passively enrich `graph_node`, `graph_edge`, and
+  `graph_node_identity` while `TOPOLOGY_ESTATE_GRAPH=true`.
+
+## Operator Console graph view (Topology UI v2)
+
+`ui/routes/topology/drift.py`, `ui/routes/topology/graph.py`,
+`ui/templates/topology/graph.html`, and `ui/static/src/app/topology-graph.js`
+layer large-estate usability and visual drift onto `GET /ui/topology?view=graph`:
+
+- **Large-estate LOD (`topology-graph.js`):** Estates with `>= 60` nodes across
+  multiple targets auto-collapse targets into `.collapsed-group` summary cards
+  (distinguishing live asset counts from removed ghosts and aggregating
+  inter-target summary edges). Clicking a card expands it; double-clicking a
+  `.group-container` collapses it back.
+- **Quick-find, N-hop neighborhood, and PNG export (`topology-graph.js`):**
+  Canvas quick-find matches `name`, `kind`, and `group_label` (auto-expanding
+  collapsed targets on Enter and syncing `?selected=`); **Neighborhood**
+  isolates `1` / `2` / `3` / `All` hops and survives 30s HTMX polling
+  refreshes; **Export PNG** downloads `cy.png({full: true, scale: 2})`.
+- **Visual drift overlay (`drift.py`, `graph.py`):** Enabled when `?drift=`
+  matches `1h` / `24h` / `7d` / `30d` or a non-future ISO-8601 timestamp
+  (clamped to `_MAX_DRIFT_LOOKBACK = 30d`). `compute_graph_drift` issues
+  DB-bounded history queries (`_MAX_HISTORY_SCAN = 2000` per scan, flagging
+  `DriftOverlay.truncated` -> `(window capped)`), excludes `legacy:` snapshots
+  and live/resurrected nodes and edges, enforces `_MAX_GHOST_NODES` (100) /
+  `_MAX_GHOST_EDGES` (200), and mirrors `list_nodes`'s `?kind=` / `?q=`
+  filters on ghost nodes.
 
 ## References
 

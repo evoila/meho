@@ -766,7 +766,7 @@ async def test_a_failed_field_map_read_logs_the_store_error_once(
     lines = [line for line in logs if line.get("event") == "vault_request_failed"]
     assert len(lines) == 1, lines
     assert lines[0]["store_request_id"] == "made-up-request-id"
-    assert not lines[0]["store_text"]
+    assert "store_text" not in lines[0]
     assert status == 500
     assert _PASSWORD not in str(detail)
     assert not hits, [hit[:40] for hit in hits]

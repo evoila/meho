@@ -423,3 +423,8 @@ def test_discover_shows_no_store_text_of_a_failed_store_read(client: TestClient)
     assert "InternalServerError: The secret store returned an error." in resp.text
     assert [e["event"] for e in logs].count("vault_request_failed") == 1
     assert "vault.test" not in str(logs)
+    # The log has the class of the error, never its text.
+    assert "marker-store-words" not in str(logs)
+    (failed,) = [e for e in logs if e["event"] == "targets_discover_connector_failed"]
+    assert failed["error_class"] == "InternalServerError"
+    assert "error" not in failed

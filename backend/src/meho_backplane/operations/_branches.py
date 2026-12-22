@@ -350,6 +350,11 @@ def _profile_pagination(connector: Connector) -> Any:
     return pagination
 
 
+#: Hard page ceiling for declarative ``cursor_token`` pagination loops so a
+#: non-terminating vendor cursor cannot pin a worker or grow memory unboundedly.
+_MAX_INGESTED_CURSOR_PAGES: int = 200
+
+
 async def _dispatch_ingested_cursor_token(
     *,
     request_json: Any,
@@ -357,6 +362,7 @@ async def _dispatch_ingested_cursor_token(
     request: IngestedRequest,
     operator: Operator,
     pagination: Any,
+    timeout: Any = None,
 ) -> dict[str, Any]:
     """Follow a ``cursor_token`` pagination loop, concatenating each page's rows.
 
@@ -364,10 +370,13 @@ async def _dispatch_ingested_cursor_token(
     query under ``pagination.cursor.req_param``, unwraps the rows from the
     literal top-level ``pagination.items_key``, and reads the next cursor
     from the literal top-level ``pagination.cursor.resp_field``. The loop
-    stops when that field is falsy (absent / empty). Returns the assembled
-    set under the same ``items_key`` plus a ``total`` count — the unwrapped,
-    cursor-free shape the reducer / agent consumes, mirroring the hand-coded
-    gcloud paginators (``{rows, total}``).
+    stops when that field is falsy (absent / empty). Fails closed with
+    :exc:`RuntimeError` if a vendor repeats a cursor token (cycle) or exceeds
+    :data:`_MAX_INGESTED_CURSOR_PAGES` pages without terminating, rather than
+    spinning forever or returning a silently truncated slice. Returns the
+    assembled set under the same ``items_key`` plus a ``total`` count — the
+    unwrapped, cursor-free shape the reducer / agent consumes, mirroring the
+    hand-coded gcloud paginators (``{rows, total}``).
 
     A page whose ``items_key`` is missing or not a list is treated as a
     zero-row page (a vendor that signals "no more" with an empty body),
@@ -377,27 +386,41 @@ async def _dispatch_ingested_cursor_token(
     cursor = pagination.cursor
     rows: list[Any] = []
     page_token: str | None = None
-    while True:
+    seen_tokens: set[str] = set()
+    for _page in range(_MAX_INGESTED_CURSOR_PAGES):
         query = dict(request.query or {})
         if page_token:
             query[cursor.req_param] = page_token
+        call_kwargs: dict[str, Any] = {
+            "operator": operator,
+            "params": query or None,
+            "json": request.body,
+            "extra_headers": request.headers,
+        }
+        if timeout is not None:
+            call_kwargs["timeout"] = timeout
         payload = await request_json(
             target,
             request.method,
             request.path,
-            operator=operator,
-            params=query or None,
-            json=request.body,
-            extra_headers=request.headers,
+            **call_kwargs,
         )
         page_rows = payload.get(items_key) if isinstance(payload, dict) else None
         if isinstance(page_rows, list):
             rows.extend(page_rows)
         next_token = payload.get(cursor.resp_field) if isinstance(payload, dict) else None
         if not next_token:
-            break
-        page_token = str(next_token)
-    return {items_key: rows, "total": len(rows)}
+            return {items_key: rows, "total": len(rows)}
+        next_token_str = str(next_token)
+        if next_token_str in seen_tokens:
+            raise RuntimeError(
+                f"ingested cursor pagination repeated token {next_token_str!r} on {request.path}"
+            )
+        seen_tokens.add(next_token_str)
+        page_token = next_token_str
+    raise RuntimeError(
+        f"ingested cursor pagination exceeded {_MAX_INGESTED_CURSOR_PAGES} pages on {request.path}"
+    )
 
 
 async def dispatch_ingested(
@@ -447,6 +470,8 @@ async def dispatch_ingested(
     # transport: the connector's credential loader resolves the per-target
     # secret under the operator's identity (operator-context Vault read).
     # See docs/architecture/connector-auth.md.
+    op_timeout_fn = getattr(connector, "op_timeout", None)
+    op_timeout = op_timeout_fn(descriptor.op_id) if callable(op_timeout_fn) else None
     if request.method in ("GET", "HEAD", "OPTIONS"):
         request_json = getattr(connector, "_request_json", None)
         if request_json is None:
@@ -466,15 +491,21 @@ async def dispatch_ingested(
                 request=request,
                 operator=operator,
                 pagination=pagination,
+                timeout=op_timeout,
             )
+        req_kwargs: dict[str, Any] = {
+            "operator": operator,
+            "params": request.query,
+            "json": request.body,
+            "extra_headers": request.headers,
+        }
+        if op_timeout is not None:
+            req_kwargs["timeout"] = op_timeout
         return await request_json(
             target,
             request.method,
             request.path,
-            operator=operator,
-            params=request.query,
-            json=request.body,
-            extra_headers=request.headers,
+            **req_kwargs,
         )
     # Non-idempotent verb -- POST / PUT / PATCH / DELETE. Routes through
     # ``_post_json`` (no retry), forwarding the *actual* declared verb so a
@@ -489,14 +520,19 @@ async def dispatch_ingested(
             f"connector {type(connector).__name__} has no _post_json "
             f"(ingested non-idempotent dispatch requires HttpConnector)"
         )
+    post_kwargs: dict[str, Any] = {
+        "operator": operator,
+        "verb": request.method,
+        "params": request.query,
+        "json": request.body,
+        "extra_headers": request.headers,
+    }
+    if op_timeout is not None:
+        post_kwargs["timeout"] = op_timeout
     return await post_json(
         target,
         request.path,
-        operator=operator,
-        verb=request.method,
-        params=request.query,
-        json=request.body,
-        extra_headers=request.headers,
+        **post_kwargs,
     )
 
 

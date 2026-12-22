@@ -130,14 +130,12 @@ Every operation call writes an audit row
   person who started the run and `actor_sub` names the agent.
 - In a hosted agent run that MEHO starts on its own (by the scheduler),
   `principal_sub` names the agent and `actor_sub` is empty.
-- With the setting `AUDIT_CLIENT_IDENTITY` on, the `client` block is on
-  the row of each REST request, each operation call and each approval
-  decision. It holds the login client (`azp`), the channel (`web` or
-  `token`) and the kind of login.
-- With the same setting on, MEHO writes one row when a new MCP session
-  starts and the caller has chosen a tenant. The row holds the name and
-  version that the tool sends about itself. They are empty when the tool
-  sends none.
+- The `client` block is written on the row of each REST request, each
+  operation call and each approval decision. It holds the login client
+  (`azp`), the channel (`web` or `token`) and the kind of login.
+- MEHO writes one row when a new MCP session starts and the caller has
+  chosen a tenant. The row holds the name and version that the tool
+  sends about itself. They are empty when the tool sends none.
 - The audit row names the kind of caller in `caller_kind`: `person`, `personal_agent`, `service_agent`,
   `runner` or `system` (MEHO's own work). The row of a personal agent
   also has the block `caller`: the login client (`azp`) and, in an MCP

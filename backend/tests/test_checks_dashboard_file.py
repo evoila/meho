@@ -818,3 +818,73 @@ async def test_no_answer_state_goes_through_the_file(client: TestClient, key: An
     assert resp.status_code == 200, resp.text
     assert resp.json()["dashboard_action"] == "update"
     assert client.get(url_b, headers=headers_b).json()["no_answer_state"] == "degraded"
+
+
+@pytest.mark.asyncio
+async def test_import_audit_row_records_old_and_new_dashboard_field_values(
+    client: TestClient, key: Any
+) -> None:
+    """Updating a Dashboard via file import writes old & new field values to the audit row."""
+    exported = await _setup(client, key)
+    headers_b = _headers(key, tenant_id=_TENANT_B)
+    first = client.post(_IMPORT, json={"file": exported, "target_map": _MAP_B}, headers=headers_b)
+    assert first.status_code == 200, first.text
+
+    updated_file = dict(exported)
+    updated_file["dashboard"] = {
+        **exported["dashboard"],
+        "description": "updated description",
+        "no_answer_state": "critical",
+    }
+    resp = client.post(
+        _IMPORT, json={"file": updated_file, "target_map": _MAP_B}, headers=headers_b
+    )
+    assert resp.status_code == 200, resp.text
+    assert sorted(resp.json()["dashboard_changed_fields"]) == ["description", "no_answer_state"]
+
+    async with get_sessionmaker()() as session:
+        rows = (
+            await session.scalars(
+                select(AuditLog).where(AuditLog.path == _IMPORT, AuditLog.method == "POST")
+            )
+        ).all()
+    assert len(rows) == 2
+    update_rows = [
+        dict(r.payload or {})
+        for r in rows
+        if (r.payload or {}).get("import", {}).get("dashboard") == "update"
+    ]
+    assert len(update_rows) == 1
+    payload = update_rows[0]
+    assert payload["before"] == {
+        "description": exported["dashboard"]["description"],
+        "no_answer_state": "degraded",
+    }
+    assert payload["after"] == {
+        "description": "updated description",
+        "no_answer_state": "critical",
+    }
+    assert sorted(payload["import"]["dashboard_changed_fields"]) == [
+        "description",
+        "no_answer_state",
+    ]
+
+    # Dry-run import must not record before/after mutation fields on its audit row.
+    dry_file = dict(updated_file)
+    dry_file["dashboard"] = {**updated_file["dashboard"], "description": "dry-run only"}
+    dry_resp = client.post(
+        _IMPORT,
+        json={"file": dry_file, "target_map": _MAP_B, "dry_run": True},
+        headers=headers_b,
+    )
+    assert dry_resp.status_code == 200, dry_resp.text
+    async with get_sessionmaker()() as session:
+        all_rows = (
+            await session.scalars(
+                select(AuditLog).where(AuditLog.path == _IMPORT, AuditLog.method == "POST")
+            )
+        ).all()
+    dry_rows = [dict(r.payload or {}) for r in all_rows if (r.payload or {}).get("dry_run") is True]
+    assert len(dry_rows) == 1
+    assert "before" not in dry_rows[0]
+    assert "after" not in dry_rows[0]

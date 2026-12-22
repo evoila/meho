@@ -289,13 +289,15 @@ _TWO_PASSWORDS: Final = [
 _PEM: Final = "pem_private_key"
 
 #: Per payload: the manifest of ``main`` as (pattern, count, path), then the
-#: entries that only the column or time read adds.
+#: entries that only the column or time read adds. ``password:`` is the key
+#: of its line, so its value is the whole next line and the second password
+#: in that line is inside the same match: one ``api_key`` match, not two.
 _MAIN_FIRST: Final[
     dict[str, tuple[object, list[tuple[str, int, str]], list[tuple[str, int, str]]]]
 ] = {
     "two passwords in one field": (
         _TWO_PASSWORDS,
-        [(_PEM, 1, "0.0"), (_PEM, 1, "0.1"), ("api_key", 1, "1.0"), ("api_key", 2, "1.1")],
+        [(_PEM, 1, "0.0"), (_PEM, 1, "0.1"), ("api_key", 1, "1.0"), ("api_key", 1, "1.1")],
         [(_PEM, 1, "1.0")],
     ),
     "a password after the end line": (
@@ -317,7 +319,7 @@ _MAIN_FIRST: Final[
             (_PEM, 1, "0.0"),
             (_PEM, 1, "0.1"),
             ("api_key", 1, "1.0"),
-            ("api_key", 2, "1.1"),
+            ("api_key", 1, "1.1"),
             ("api_key", 1, "2.1"),
         ],
         [(_PEM, 1, "1.0"), (_PEM, 1, "2.0")],
@@ -334,7 +336,7 @@ _MAIN_FIRST: Final[
             (_PEM, 1, "log.rows.1.0"),
             (_PEM, 1, "log.rows.1.1"),
             ("api_key", 1, "log.rows.1.0"),
-            ("api_key", 2, "log.rows.1.1"),
+            ("api_key", 1, "log.rows.1.1"),
         ],
         [(_PEM, 1, "log.rows.1.0"), (_PEM, 1, "log.rows.2.0"), ("api_key", 1, "log.rows.1.1")],
     ),

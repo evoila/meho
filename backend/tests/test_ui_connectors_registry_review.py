@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 import uuid
 import warnings
@@ -1502,7 +1503,12 @@ def _confirm_click(
     group_key: str = "resources",
     platform_admin: bool | None = None,
     connector_id: str = _CONNECTOR_ID,
+    check: str | None = None,
 ) -> Any:
+    """Click "Confirm as suggested" with the check value the group body shows.
+
+    *check* replaces that value, for a click from an older page.
+    """
     import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
 
     async def _sign_in(_operator: Any) -> object | None:
@@ -1515,13 +1521,197 @@ def _confirm_click(
         role=role,
         platform_admin=platform_admin,
     )
+    group_url = f"/ui/connectors/registry/{connector_id}/review/groups/{group_key}"
     try:
+        if check is None:
+            body = client.get(group_url, headers={"HX-Request": "true"}).text
+            shown = _SHOWN_CHECK.search(body)
+            check = shown.group(1) if shown else ""
         return client.post(
-            f"/ui/connectors/registry/{connector_id}/review/groups/{group_key}/confirm-attributes",
-            headers=_edit_headers(csrf),
+            f"{group_url}/confirm-attributes", headers=_edit_headers(csrf), data={"check": check}
         )
     finally:
         mock.stop()
+
+
+#: The check value on the "Confirm as suggested" button of a group body.
+_SHOWN_CHECK = re.compile(r"hx-vals='\{\"check\": \"([0-9a-f]*)\"\}'")
+
+
+def _group_check_shown() -> str:
+    """The check value the group body of ``resources`` shows to an Admin now."""
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        body = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        ).text
+    finally:
+        mock.stop()
+    shown = _SHOWN_CHECK.search(body)
+    assert shown is not None, body
+    return shown.group(1)
+
+
+def _add_delete_to_the_group() -> None:
+    """An import adds a delete operation to ``resources`` after the page was shown."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP_ID)
+                )
+            ).scalar_one()
+            session.add(
+                EndpointDescriptor(
+                    tenant_id=row.tenant_id,
+                    product=row.product,
+                    version=row.version,
+                    impl_id=row.impl_id,
+                    op_id="DELETE:/added/{id}",
+                    source_kind=row.source_kind,
+                    method="DELETE",
+                    path="/added/{id}",
+                    summary="Delete one",
+                    group_id=row.group_id,
+                    tags=[],
+                    parameter_schema={"type": "object"},
+                    safety_level="destructive",
+                    requires_approval=True,
+                    is_enabled=False,
+                    deletes_at_import=True,
+                )
+            )
+
+    asyncio.run(_do())
+
+
+def test_confirm_click_from_a_page_before_a_new_operation_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The page was shown before an import added a delete: "load it again", nothing stored."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    shown = _group_check_shown()
+    _add_delete_to_the_group()
+
+    response = _confirm_click(monkeypatch, fresh=True, check=shown)
+
+    assert response.status_code == 200, response.text
+    assert response.headers["HX-Retarget"] == "next [data-confirm-result]"
+    assert "Not confirmed" in response.text
+    assert "load it again" in response.text
+    assert _read_attributes() == (None, None)
+
+    again = _confirm_click(monkeypatch, fresh=True)
+
+    assert "data-attributes-confirmed" in again.text
+    assert _read_attributes() == ("read", _OP_ADMIN)
+
+
+def test_an_operation_added_while_the_page_is_built_is_not_in_the_shown_check(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An import adds a delete while the group body is built: the page and its check skip it."""
+    import meho_backplane.ui.routes.connectors.review_attributes as attrs_mod
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    real_suggestion_for = attrs_mod.suggestion_for
+    added: list[bool] = []
+
+    def _suggestion_then_import(row: EndpointDescriptor) -> Any:
+        if not added:
+            added.append(True)
+            # The page's event loop runs this call; the import runs in its own.
+            worker = threading.Thread(target=_add_delete_to_the_group)
+            worker.start()
+            worker.join()
+        return real_suggestion_for(row)
+
+    monkeypatch.setattr(attrs_mod, "suggestion_for", _suggestion_then_import)
+    shown = _group_check_shown()
+    monkeypatch.setattr(attrs_mod, "suggestion_for", real_suggestion_for)
+    assert added == [True]
+
+    response = _confirm_click(monkeypatch, fresh=True, check=shown)
+
+    assert "Not confirmed" in response.text
+    assert "load it again" in response.text
+    assert _read_attributes() == (None, None)
+
+
+def _turn_the_operation_around() -> None:
+    """An import turns the shown operation on or off."""
+
+    async def _do() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = (
+                await session.execute(
+                    select(EndpointDescriptor).where(EndpointDescriptor.op_id == _OP_ID)
+                )
+            ).scalar_one()
+            row.is_enabled = not row.is_enabled
+
+    asyncio.run(_do())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [_add_delete_to_the_group, _turn_the_operation_around],
+    ids=["added-delete", "turned-around"],
+)
+def test_a_change_between_the_two_reads_of_the_page_gives_no_check(
+    monkeypatch: pytest.MonkeyPatch, change: Any
+) -> None:
+    """An import runs after the page read its operations: no check value, "load it again"."""
+    import meho_backplane.ui.routes.connectors.review_drawer as drawer_mod
+
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+    real_load = drawer_mod.load_group_attributes
+
+    async def _import_then_load(*args: Any, **kwargs: Any) -> Any:
+        # The page's event loop runs this call; the import runs in its own.
+        worker = threading.Thread(target=change)
+        worker.start()
+        worker.join()
+        return await real_load(*args, **kwargs)
+
+    monkeypatch.setattr(drawer_mod, "load_group_attributes", _import_then_load)
+    client, mock, _csrf = _client_with_role(
+        tenant_id=_TENANT_A, operator_sub=_OP_ADMIN, role=TenantRole.TENANT_ADMIN
+    )
+    try:
+        body = client.get(
+            f"/ui/connectors/registry/{_CONNECTOR_ID}/review/groups/resources",
+            headers={"HX-Request": "true"},
+        ).text
+    finally:
+        mock.stop()
+    monkeypatch.setattr(drawer_mod, "load_group_attributes", real_load)
+
+    assert "Load it again to confirm" in body
+    assert _SHOWN_CHECK.search(body) is None
+    response = _confirm_click(monkeypatch, fresh=True, check="")
+    assert "Not confirmed" in response.text
+    assert _read_attributes() == (None, None)
+
+
+@pytest.mark.parametrize("check", ["", "0" * 64], ids=["none", "made-up"])
+def test_confirm_click_without_the_shown_check_stores_nothing(
+    monkeypatch: pytest.MonkeyPatch, check: str
+) -> None:
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_connector(tenant_id=_TENANT_A)
+
+    response = _confirm_click(monkeypatch, fresh=True, check=check)
+
+    assert "Not confirmed" in response.text
+    assert _read_attributes() == (None, None)
 
 
 def test_group_body_shows_not_confirmed_and_the_suggestion() -> None:

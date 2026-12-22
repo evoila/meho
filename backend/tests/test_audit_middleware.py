@@ -277,8 +277,14 @@ async def test_authenticated_request_writes_one_audit_row(
     assert row.payload == {
         "broadcast_detail_origin": "default",
         "broadcast_detail_effective": "full",
-        # The caller block of a person's token call, with no switch.
+        # The caller and client blocks of a person's token call, always recorded.
         "caller": {"azp": None, "tool": None},
+        "client": {
+            "azp": None,
+            "channel": "token",
+            "principal_kind": "user",
+            "sid_hash": None,
+        },
     }
     # G0.1-T3: tenant_id from the JWT claim lands on the audit row.
     # The default helper-minted token carries DEFAULT_TENANT_ID, which

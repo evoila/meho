@@ -618,7 +618,7 @@ def _stub_descriptor_embedding(
     descriptor through the real fastembed model. That encode is the
     dominant unit-job cost — ~5.5 s locally and 35-47 s on CI per
     app-booting test (#771; confirmed via CI-side ``--durations`` +
-    cold-boot profiling). Setting ``MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING``
+    cold-boot profiling). Setting the hook ``embed.STUB_DEFAULT_EMBEDDING``
     makes :func:`encode_endpoint_text` return a zero vector on the
     default (no explicit service) path, so registration is near-instant.
     Descriptor rows still INSERT with a valid-shaped embedding column;
@@ -632,13 +632,11 @@ def _stub_descriptor_embedding(
     requests :func:`real_descriptor_embeddings` to opt out.
     """
     if "real_descriptor_embeddings" in request.fixturenames:
-        # The opt-out fixture owns the env var for this test.
+        # The opt-out fixture owns the hook for this test.
         yield
         return
-    monkeypatch.setenv("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.embed.STUB_DEFAULT_EMBEDDING", True)
     yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture
@@ -647,14 +645,12 @@ def real_descriptor_embeddings(monkeypatch: pytest.MonkeyPatch) -> Iterator[None
 
     For the rare test that asserts operation semantic-search ranking
     over *lifespan-registered* descriptors (rather than its own
-    explicit-service-seeded corpus). Clears
-    ``MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING`` so registration computes the
+    explicit-service-seeded corpus). Turns the hook
+    ``embed.STUB_DEFAULT_EMBEDDING`` off so registration computes the
     real fastembed embedding for this test.
     """
-    monkeypatch.delenv("MEHO_TEST_STUB_DESCRIPTOR_EMBEDDING", raising=False)
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.embed.STUB_DEFAULT_EMBEDDING", False)
     yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -671,7 +667,7 @@ def _amortize_typed_op_registrars(
     + INSERT + flush). The work is identical on every boot (deterministic
     op set; embeddings already stubbed to a zero vector by
     :func:`_stub_descriptor_embedding`), so it amortizes cleanly. Setting
-    ``MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS`` makes
+    the hook ``typed_register.AMORTIZE_REGISTRARS`` makes
     :func:`~meho_backplane.operations.typed_register.run_typed_op_registrars`
     snapshot the built-in descriptor + group rows on the **first** boot in
     the worker, then replay that snapshot as two bulk inserts on every
@@ -693,10 +689,8 @@ def _amortize_typed_op_registrars(
     if "real_descriptor_embeddings" in request.fixturenames:
         yield
         return
-    monkeypatch.setenv("MEHO_TEST_AMORTIZE_TYPED_OP_REGISTRARS", "1")
-    get_settings.cache_clear()
+    monkeypatch.setattr("meho_backplane.operations.typed_register.AMORTIZE_REGISTRARS", True)
     yield
-    get_settings.cache_clear()
 
 
 @pytest.fixture(autouse=True)
@@ -1838,3 +1832,50 @@ def _target_view_of_listed_test_files(request: pytest.FixtureRequest) -> Iterato
         return
     with bound_target_view(WHOLE_TENANT):
         yield
+
+
+_DEFAULT_TEST_WEB_CLIENT_BLOCK: Final[dict[str, Any]] = {
+    "azp": "meho-web",
+    "channel": "web",
+    "principal_kind": "user",
+    "sid_hash": None,
+}
+_CLIENT_BLOCK_REVALIDATION_TEST_FILES: Final[frozenset[str]] = frozenset(
+    {
+        "tests/test_audit_client_identity.py",
+        "tests/test_ui_read_revalidation_map.py",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def _seed_test_session_client_block(
+    monkeypatch: pytest.MonkeyPatch,
+    request: pytest.FixtureRequest,
+) -> None:
+    """Provide a default web ``client_block`` for test sessions that bypass OAuth.
+
+    Production callers always pass ``client_block=build_client_block(operator)``
+    from the OAuth callback (``ui/auth/routes.py``). Unit tests that seed a
+    session directly with :func:`create_session` and a placeholder access token
+    rely on ``mark_session_validated`` avoiding an OIDC round-trip on the first
+    read, while tests specifically covering missing-``client_block`` revalidation
+    opt out via :data:`_CLIENT_BLOCK_REVALIDATION_TEST_FILES`.
+    """
+    test_file = Path(str(request.node.path)).resolve()
+    if (
+        test_file.is_relative_to(_BACKEND_DIR)
+        and test_file.relative_to(_BACKEND_DIR).as_posix() in _CLIENT_BLOCK_REVALIDATION_TEST_FILES
+    ):
+        return
+
+    from meho_backplane.ui.auth import revalidation
+
+    original = revalidation.mark_session_validated
+
+    def _wrapped(*args: Any, **kwargs: Any) -> None:
+        if kwargs.get("client_block") is None:
+            kwargs["client_block"] = dict(_DEFAULT_TEST_WEB_CLIENT_BLOCK)
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(revalidation, "mark_session_validated", _wrapped)

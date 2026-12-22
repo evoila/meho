@@ -152,6 +152,12 @@ from fastapi.responses import HTMLResponse, Response
 from meho_backplane.auth.operator import TenantRole
 from meho_backplane.kb import KbEntry, KbEntrySearchHit, KbService
 from meho_backplane.kb.schemas import InvalidKbSlugError, KbSharedSlugError
+from meho_backplane.kb.secret_check import (
+    KbSecretDetectedError,
+    audit_kb_secret_refusal,
+    audit_kb_write_execution,
+    safe_kb_refusal_label,
+)
 from meho_backplane.kb.similar import KbSimilarEntry, check_new_entry
 from meho_backplane.kb.stale_revision import KbStaleRevisionError
 from meho_backplane.lesson_header import header_rows
@@ -167,7 +173,7 @@ from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
     verify_access_token_with_refresh,
 )
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.kb.exists import exists_message
 from meho_backplane.ui.routes.kb.render import pygments_css, render_markdown
 from meho_backplane.ui.templating import get_templates
@@ -367,8 +373,8 @@ def _similar_upload_row(
     full (``_similar_entries.html``) and the operator can choose.
     """
     return {
-        "filename": filename,
-        "slug": slug,
+        "filename": safe_kb_refusal_label(filename),
+        "slug": safe_kb_refusal_label(slug),
         "status": "error",
         "message": (
             "Similar entries exist: "
@@ -447,14 +453,7 @@ def build_kb_router() -> APIRouter:
         else:
             response = get_templates().TemplateResponse(request, "kb/index.html", context)
 
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     @router.post("/ui/kb/search", response_class=HTMLResponse)
@@ -532,14 +531,7 @@ def build_kb_router() -> APIRouter:
             "similar_check": get_settings().kb_similar_check,
         }
         response = get_templates().TemplateResponse(request, "kb/upload.html", context)
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     @router.get("/ui/kb/{slug}", response_class=HTMLResponse)
@@ -590,14 +582,7 @@ def build_kb_router() -> APIRouter:
             "page_title": f"{slug} · Knowledge",
         }
         response = get_templates().TemplateResponse(request, "kb/detail.html", context)
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     @router.get("/ui/kb/{slug}/preview", response_class=HTMLResponse)
@@ -695,6 +680,14 @@ def build_kb_router() -> APIRouter:
         """
         await _require_tenant_admin(session)
 
+        clean_slug = slug.strip()
+        structlog.contextvars.bind_contextvars(
+            audit_op_id="kb.create",
+            audit_op_class="write",
+            row_is_audit_query=False,
+            audit_slug=clean_slug,
+        )
+
         # Normalise tags: split on comma, strip whitespace, drop blanks.
         tag_list = [t.strip() for t in tags.split(",") if t.strip()]
 
@@ -709,7 +702,7 @@ def build_kb_router() -> APIRouter:
         try:
             check = await check_new_entry(
                 session.tenant_id,
-                slug.strip(),
+                clean_slug,
                 body,
                 metadata or None,
                 actor_sub=session.operator_sub,
@@ -720,13 +713,33 @@ def build_kb_router() -> APIRouter:
                 similar = check.similar
                 error_message = _SIMILAR_EDITOR_MESSAGE
             else:
-                entry, _created = await kb.create_entry(
+                entry, created = await kb.create_entry(
                     tenant_id=session.tenant_id,
-                    slug=slug.strip(),
+                    slug=clean_slug,
                     body=body,
                     metadata=metadata if metadata else None,
                     actor_sub=session.operator_sub,
                 )
+                structlog.contextvars.bind_contextvars(audit_created=created)
+        except KbSecretDetectedError as exc:
+            safe_slug = safe_kb_refusal_label(clean_slug, force_redact=exc.field == "slug")
+            if safe_slug != clean_slug:
+                structlog.contextvars.bind_contextvars(audit_slug=safe_slug)
+            await audit_kb_secret_refusal(
+                tenant_id=session.tenant_id,
+                actor_sub=session.operator_sub,
+                op_id="kb.create",
+                slug=clean_slug,
+                error=exc,
+                surface="console",
+                method="POST",
+            )
+            error_message = str(exc)
+            # Never echo submitted secrets back in the re-rendered HTML form.
+            body = ""
+            tags = ""
+            if safe_kb_refusal_label(slug, force_redact=exc.field == "slug") != slug:
+                slug = ""
         except (InvalidKbSlugError, KbSharedSlugError) as exc:
             error_message = str(exc)
         except KbStaleRevisionError as exc:
@@ -773,14 +786,7 @@ def build_kb_router() -> APIRouter:
         response = get_templates().TemplateResponse(
             request, "kb/_editor_modal.html", context, status_code=200
         )
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     # -----------------------------------------------------------------
@@ -878,7 +884,7 @@ def build_kb_router() -> APIRouter:
             if not filename.lower().endswith(".md"):
                 rows.append(
                     {
-                        "filename": filename,
+                        "filename": safe_kb_refusal_label(filename),
                         "slug": "",
                         "status": "error",
                         "message": "Only .md files are accepted",
@@ -892,7 +898,7 @@ def build_kb_router() -> APIRouter:
             if len(raw) > _MAX_UPLOAD_BYTES:
                 rows.append(
                     {
-                        "filename": filename,
+                        "filename": safe_kb_refusal_label(filename),
                         "slug": "",
                         "status": "error",
                         "message": f"File exceeds {_MAX_UPLOAD_BYTES // 1024} KiB limit",
@@ -906,7 +912,7 @@ def build_kb_router() -> APIRouter:
             except UnicodeDecodeError:
                 rows.append(
                     {
-                        "filename": filename,
+                        "filename": safe_kb_refusal_label(filename),
                         "slug": "",
                         "status": "error",
                         "message": "File is not valid UTF-8",
@@ -921,8 +927,8 @@ def build_kb_router() -> APIRouter:
             if not effective_slug:
                 rows.append(
                     {
-                        "filename": filename,
-                        "slug": effective_slug,
+                        "filename": safe_kb_refusal_label(filename),
+                        "slug": safe_kb_refusal_label(effective_slug),
                         "status": "error",
                         "message": "Could not derive a valid slug from filename",
                         "entry": None,
@@ -931,18 +937,19 @@ def build_kb_router() -> APIRouter:
                 continue
 
             # Bind audit contextvars so AuditMiddleware writes a row with
-            # the correct op_id / op_class for this write operation.
+            # the correct op_id / op_class / slug for this write operation.
             structlog.contextvars.bind_contextvars(
                 audit_op_id="kb.ui_upload",
                 audit_op_class="write",
                 row_is_audit_query=False,
+                audit_slug=safe_kb_refusal_label(effective_slug),
             )
             try:
                 check = await check_new_entry(
                     tenant_id,  # type: ignore[arg-type]
                     effective_slug,
                     body,
-                    None,
+                    {"source_filename": filename},
                     actor_sub=actor_sub,
                     may_change_any=True,
                     create_anyway=create_anyway,
@@ -950,18 +957,43 @@ def build_kb_router() -> APIRouter:
                 if check is not None:
                     rows.append(_similar_upload_row(filename, effective_slug, check.similar))
                     continue
-                entry, _created = await kb.create_entry(
+                entry, created = await kb.create_entry(
                     tenant_id,  # type: ignore[arg-type]
                     effective_slug,
                     body,
                     metadata={"source_filename": filename},
                     actor_sub=actor_sub,
                 )
+                structlog.contextvars.bind_contextvars(audit_created=created)
+            except KbSecretDetectedError as exc:
+                safe_slug = safe_kb_refusal_label(effective_slug, force_redact=exc.field == "slug")
+                safe_filename = safe_kb_refusal_label(filename)
+                if safe_slug != effective_slug:
+                    structlog.contextvars.bind_contextvars(audit_slug=safe_slug)
+                await audit_kb_secret_refusal(
+                    tenant_id=tenant_id,  # type: ignore[arg-type]
+                    actor_sub=actor_sub,
+                    op_id="kb.ui_upload",
+                    slug=effective_slug,
+                    error=exc,
+                    surface="console_upload",
+                    method="POST",
+                )
+                rows.append(
+                    {
+                        "filename": safe_filename,
+                        "slug": safe_slug,
+                        "status": "error",
+                        "message": str(exc),
+                        "entry": None,
+                    }
+                )
+                continue
             except (InvalidKbSlugError, KbSharedSlugError) as exc:
                 rows.append(
                     {
-                        "filename": filename,
-                        "slug": effective_slug,
+                        "filename": safe_kb_refusal_label(filename),
+                        "slug": safe_kb_refusal_label(effective_slug),
                         "status": "error",
                         "message": str(exc),
                         "entry": None,
@@ -997,6 +1029,17 @@ def build_kb_router() -> APIRouter:
                 )
                 continue
 
+            # Commit synchronous execution audit outside the per-file catch so
+            # an audit failure aborts the upload instead of falsely continuing.
+            await audit_kb_write_execution(
+                tenant_id=tenant_id,  # type: ignore[arg-type]
+                actor_sub=actor_sub,
+                op_id="kb.ui_upload",
+                slug=effective_slug,
+                surface="console_upload",
+                created=created,
+                method="POST",
+            )
             rows.append(
                 {
                     "filename": filename,

@@ -695,8 +695,10 @@ async def _persist_session_from_tokens(
         expected_audience=settings.keycloak_audience,
         allow_unchosen=True,
     )
+    from meho_backplane.auth.client_identity import build_client_block
+
     # The person signs in at the web console in this moment.
-    operator = operator.model_copy(update={"in_code_kind": "person"})
+    operator = operator.model_copy(update={"in_code_kind": "person", "web_session": True})
     lifetime = timedelta(seconds=max(tokens.expires_in - SESSION_TTL_MARGIN_SECONDS, 60))
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session, session.begin():
@@ -720,6 +722,7 @@ async def _persist_session_from_tokens(
                 operator.effective_tenant_role is TenantRole.TENANT_ADMIN
                 and is_human_principal(operator)
             ),
+            client_block=build_client_block(operator),
         )
     # The push messages decide who may approve from these facts.
     await refresh_at_sign_in(operator)
@@ -859,7 +862,7 @@ async def _handle_logout_page(request: Request) -> Response:
     cookie there is nothing to sign out: 302 to the login page.
     """
     # Imported here: ``meho_backplane.ui.csrf`` imports this package.
-    from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+    from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 
     session_id = read_session_cookie(request.scope)
     if not session_id:
@@ -870,14 +873,7 @@ async def _handle_logout_page(request: Request) -> Response:
         "auth/sign_out.html",
         {"csrf_token": csrf_token, "sign_out_url": _LOGOUT_PATH},
     )
-    page.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(page, csrf_token)
     page.headers["cache-control"] = "no-store"
     return page
 

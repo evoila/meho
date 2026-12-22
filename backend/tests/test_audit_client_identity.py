@@ -45,7 +45,6 @@ from meho_backplane.db.models import ApprovalRequest, AuditEventClass, AuditLog
 from meho_backplane.main import app
 from meho_backplane.mcp.audit import write_mcp_audit_row
 from meho_backplane.operations._audit import write_audit_row
-from meho_backplane.operations._preview import without_internal_effect_keys
 from meho_backplane.operations._validate import compute_params_hash
 from meho_backplane.operations.approval_queue import (
     ResumeRequester,
@@ -91,7 +90,8 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 @pytest.fixture
 def switch_on(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "true")
+    """Keep old fixture name; client identity is always on even if env is false."""
+    monkeypatch.setenv("AUDIT_CLIENT_IDENTITY", "false")
     get_settings.cache_clear()
 
 
@@ -260,11 +260,6 @@ def test_no_sid_and_no_azp_give_none() -> None:
     assert sid_hash("") is None
 
 
-def test_request_block_is_none_with_the_switch_off() -> None:
-    bind_request_client(_operator())
-    assert request_client_block() is None
-
-
 def test_request_block_is_reset(switch_on: None) -> None:
     bind_request_client(_operator())
     assert request_client_block() is not None
@@ -311,20 +306,6 @@ async def test_writers_add_the_block_with_the_switch_on(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("operator", "expected"), _CHANNELS)
-async def test_writers_add_nothing_with_the_switch_off(
-    operator: Operator, expected: dict[str, str]
-) -> None:
-    bind_request_client(operator)
-    rest = await _row(await _write_rest_row({}))
-    mcp = await _row(await _write_mcp_row(operator))
-    dispatch = await _row(await _write_dispatch_row(operator))
-    assert rest.payload == {}
-    assert "client" not in mcp.payload
-    assert "client" not in dispatch.payload
-
-
-@pytest.mark.asyncio
 async def test_rest_row_without_a_checked_login_has_no_block(switch_on: None) -> None:
     row = await _row(await _write_rest_row({}))
     assert row.payload == {}
@@ -361,19 +342,6 @@ async def test_request_stores_the_requester_client(switch_on: None) -> None:
     assert client["channel"] == "token"
     request_row = await _row(request.request_audit_id)
     assert request_row.payload["client"]["azp"] == "meho-mcp"
-
-
-@pytest.mark.asyncio
-async def test_request_stores_no_client_with_the_switch_off() -> None:
-    """The card names the kind of caller, with no switch, and nothing about the client."""
-    request = await _park(_operator(sub="op-requester", azp="meho-mcp"))
-    assert without_internal_effect_keys(request.proposed_effect) == {
-        "op_id": "vm.create",
-        "connector_id": "vmware-rest-9.0",
-        "caller_kind": "system",
-        "call_target": {"fqdn": None},
-    }
-    assert "client" not in (await _row(request.request_audit_id)).payload
 
 
 @pytest.mark.asyncio
@@ -414,19 +382,6 @@ async def test_console_approve_names_the_approver_client(switch_on: None) -> Non
     assert payload["approver_channel"] == "web"
     assert "approver_user_agent" not in payload
     assert payload["client"]["channel"] == "web"
-
-
-@pytest.mark.asyncio
-async def test_approve_with_the_switch_off_adds_no_field() -> None:
-    request = await _park(_operator(sub="op-requester"))
-    reviewer = _operator(sub="op-reviewer", azp="meho-ui", web=True, role=TenantRole.TENANT_ADMIN)
-    async with get_sessionmaker()() as session:
-        await approve_request(session, request.id, operator=reviewer, user_agent="meho-cli/1.0")
-        await session.commit()
-
-    payload = await _decision_payload(request.id)
-    for key in ("approver_azp", "approver_channel", "approver_user_agent", "client"):
-        assert key not in payload
 
 
 @pytest.mark.asyncio
@@ -650,12 +605,21 @@ async def test_web_page_row_names_the_web_client(
     assert len(_token_checks) == 1
 
 
-@pytest.mark.asyncio
-async def test_web_page_row_has_no_client_with_the_switch_off(
-    _web_env: None, _token_checks: list[uuid.UUID]
-) -> None:
-    rows = await _web_page_rows(times=1)
+def test_retired_audit_switches_do_not_appear_in_backend_src() -> None:
+    """Guard: neither AUDIT_CLIENT_IDENTITY nor AUDIT_SECRET_READ_AS appears under backend/src."""
+    from pathlib import Path
 
-    assert len(rows) == 1
-    assert "client" not in rows[0].payload
-    assert _token_checks == []
+    src_root = Path(__file__).resolve().parents[1] / "src"
+    retired = (
+        "AUDIT_CLIENT_IDENTITY",
+        "AUDIT_SECRET_READ_AS",
+        "audit_client_identity",
+        "audit_secret_read_as",
+    )
+    hits: list[str] = []
+    for py_file in sorted(src_root.rglob("*.py")):
+        text = py_file.read_text(encoding="utf-8")
+        for token in retired:
+            if token in text:
+                hits.append(f"{py_file.relative_to(src_root)}:{token}")
+    assert hits == []

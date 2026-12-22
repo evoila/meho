@@ -12,6 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 from meho_backplane.connectors import OperationResult
+from meho_backplane.connectors.base import ConnectorInvalidParamsError
 from meho_backplane.operations._errors.common import _sanitize_free_text
 from meho_backplane.operations._left_out import left_out_op
 
@@ -216,6 +217,38 @@ def result_invalid_params(
             "error_code": "invalid_params",
             "validation_errors": validation_errors[:_MAX_VALIDATION_ERRORS],
             "validation_errors_suppressed": suppressed,
+        },
+    )
+
+
+def result_handler_invalid_params(
+    op_id: str,
+    exc: ConnectorInvalidParamsError,
+    duration_ms: float,
+) -> OperationResult:
+    """The handler refused the call: its input does not fit, nothing was done.
+
+    Same shape as :func:`result_invalid_params`, with one entry. Its
+    ``remediation`` is the handler's sentence, and the ``error`` summary
+    holds the sentence too, so the caller reads it in both places.
+    """
+    sentence = _sanitize_free_text(str(exc))
+    return OperationResult(
+        status="error",
+        op_id=op_id,
+        error=f"invalid_params: {sentence}",
+        duration_ms=duration_ms,
+        extras={
+            "error_code": "invalid_params",
+            "validation_errors": [
+                {
+                    "path": _sanitize_free_text(f"$.{exc.param}" if exc.param else "$"),
+                    "validator": "handler_check",
+                    "expected": "input that this operation can use",
+                    "remediation": sentence,
+                }
+            ],
+            "validation_errors_suppressed": 0,
         },
     )
 

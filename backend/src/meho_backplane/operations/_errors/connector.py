@@ -26,6 +26,7 @@ from meho_backplane.connectors import OperationResult
 from meho_backplane.connectors._shared.k8s_api_error import (
     kubernetes_api_error_text,
     kubernetes_status_message,
+    kubernetes_status_reason,
 )
 from meho_backplane.connectors._shared.log_host import (
     REDIRECT_TEXT_WITHHELD,
@@ -84,6 +85,8 @@ def note_failed_call(exc: BaseException) -> None:
         call = FailedCall(http_status=exc.response.status_code)
     elif isinstance(exc, ConnectorUpstreamError):
         call = FailedCall(http_status=exc.http_status)
+    elif isinstance(exc, ApiException) and isinstance(exc.status, int) and exc.status > 0:
+        call = FailedCall(http_status=exc.status)
     elif (phase := transport_phase(exc)) is not None:
         call = FailedCall(phase=phase)
     if call is not None:
@@ -189,6 +192,9 @@ def result_connector_error(
         )
     elif isinstance(exc, ApiException) and isinstance(exc.status, int) and exc.status > 0:
         extras["http_status"] = exc.status
+        upstream_reason = kubernetes_status_reason(exc.body, exc.reason)
+        if upstream_reason is not None:
+            extras["upstream_reason"] = upstream_reason
         upstream = kubernetes_status_message(exc.body)
         extras["upstream_message"] = (
             _sanitize_free_text(upstream, cap=_UPSTREAM_MESSAGE_CAP) if upstream else None

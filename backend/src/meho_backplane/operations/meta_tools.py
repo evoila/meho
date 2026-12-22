@@ -91,6 +91,7 @@ from sqlalchemy import and_, func, select
 
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
 from meho_backplane.auth.principal_block import PrincipalBlockUnavailableError
+from meho_backplane.connectors import OperationResult
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor, OperationGroup, PermissionVerdict, Target
 from meho_backplane.operations._audit import work_ref_var
@@ -120,14 +121,15 @@ from meho_backplane.operations._lookup import (
     parse_connector_id,
     visible_scope_clause,
 )
+from meho_backplane.operations._pre_policy_audit import (
+    audit_pre_policy_refusal,
+    is_db_safe_identifier,
+)
 from meho_backplane.operations._principal_block_gate import unavailable_refusal
 from meho_backplane.operations._request_preview import preview_dispatch
 from meho_backplane.operations._search import hybrid_search, resolve_group_id
 from meho_backplane.operations._search_call_hints import hidden_call_hint_fields
-from meho_backplane.operations._search_clear_lead import (
-    search_clear_lead,
-    top_hit_lead_is_unclear,
-)
+from meho_backplane.operations._search_clear_lead import top_hit_lead_is_unclear
 from meho_backplane.operations._search_plain_sentences import (
     group_leaves_one_operation,
     top_hit_holds_a_query_word,
@@ -758,6 +760,20 @@ class PreviewOperationResponse(BaseModel):
             "`preview_hash` on the governed call of a destructive-tier op."
         ),
     )
+    params_hash: str | None = Field(
+        default=None,
+        description=(
+            "Keyed audit hash of the call parameters (secret-named values scrubbed). "
+            "Matches `payload.params_hash` on the dispatch audit row."
+        ),
+    )
+    approval_params_hash: str | None = Field(
+        default=None,
+        description=(
+            "SHA-256 hash of the canonical call parameters matching `params_hash` on "
+            "a waiting approval request."
+        ),
+    )
     safety_level: str | None = Field(
         default=None,
         description=(
@@ -949,8 +965,8 @@ def _build_operation_groups_query(
     group whose rows all belong to a connector package that is not
     installed (#5037).
 
-    *typed_only* (switch ``SEARCH_TYPED_FIRST``, #4712) also needs a typed
-    or multi-step op in the group, so a group of raw ops only is left out.
+    *typed_only* (#4712) also needs a typed or multi-step op in the group,
+    so a group of raw ops only is left out.
     ``limit=None`` reads every group, for a count. *group_key* keeps only
     that group (#4713).
     """
@@ -1050,11 +1066,10 @@ async def list_operation_groups(
     """Return the operation groups for *connector_id* visible to the agent.
 
     ``arguments`` shape: ``{"connector_id": str, "limit"?: int,
-    "cursor"?: str, "include_raw"?: bool, "group"?: str}``. ``include_raw``
-    matters only while the ``SEARCH_TYPED_FIRST`` switch is on
-    (:mod:`._search_typed_first`): then the counts and the groups are of
-    typed and multi-step ops unless it is set, and the answer also carries
-    ``raw_operations``.
+    "cursor"?: str, "include_raw"?: bool, "group"?: str}``. By default the
+    counts and the groups are of typed and multi-step ops unless
+    ``include_raw`` is set (or the connector has no typed ops), and the
+    answer carries ``raw_operations`` (:mod:`._search_typed_first`).
 
     *list_operations* puts each group's typed and multi-step operations into
     the answer, with a size limit (:mod:`._group_listing_operations`, #4713).
@@ -1136,7 +1151,7 @@ async def list_operation_groups(
         code_missing = await connector_code_missing(
             session, tenant_id=operator.tenant_id, product=product, version=version, impl_id=impl_id
         )
-        plan = await typed_only_for_caller(
+        typed_only, has_typed = await typed_only_for_caller(
             session,
             tenant_id=operator.tenant_id,
             product=product,
@@ -1144,7 +1159,6 @@ async def list_operation_groups(
             impl_id=impl_id,
             include_raw=bool(arguments.get("include_raw")),
         )
-        typed_only = plan is not None and plan[0]
         group_stmt = _build_operation_groups_query(
             **query_args,
             limit=limit,
@@ -1171,10 +1185,10 @@ async def list_operation_groups(
         )
         raw_block = (
             None
-            if plan is None or code_missing
+            if code_missing
             else groups_raw_block(
                 included=not typed_only,
-                has_typed=plan[1],
+                has_typed=has_typed,
                 hidden_groups=(
                     await _raw_only_group_count(session, query_args) if typed_only else 0
                 ),
@@ -1363,9 +1377,9 @@ def _classify_hits(
     :data:`SEARCH_NEAR_TIE_BAND`.
 
     *top_holds_a_word* is ``True`` when the top hit has no BM25 score but
-    its text holds a word of the query (switch ``SEARCH_PLAIN_SENTENCES``,
-    #5490): then it counts as a word match, and only the near-tie check
-    can still make the result ``ambiguous``.
+    its text holds a word of the query (#5490): then it counts as a word
+    match, and only the near-tie check can still make the result
+    ``ambiguous``.
     """
     top = hits[0]
     if top.bm25_score is None and not top_holds_a_word:
@@ -1459,8 +1473,7 @@ async def _run_search(
     from that list; the returned ``hits`` are then cut to *limit* without
     changing their order.
 
-    *typed_only* leaves raw operations out of the candidates (switch
-    ``SEARCH_TYPED_FIRST``, #4712).
+    *typed_only* leaves raw operations out of the candidates (#4712).
     """
     group_id: uuid.UUID | None = None
     if group_key is not None:
@@ -1507,7 +1520,7 @@ async def _run_search(
         group_id=group_id,
         query=query,
         limit=max(limit, SEARCH_CLASSIFY_MIN_HITS),
-        keep_best_meaning=search_clear_lead(),
+        keep_best_meaning=True,
         typed_only=typed_only,
     )
     if hits:
@@ -1526,7 +1539,7 @@ async def _run_search(
             version=version,
             impl_id=impl_id,
         ):
-            # Nothing is left to narrow (#5490, ``SEARCH_PLAIN_SENTENCES``).
+            # Nothing is left to narrow (#5490).
             outcome = "matched"
         return hits[:limit], outcome, None
     has_enabled = await _has_enabled_operation(
@@ -1555,9 +1568,10 @@ async def search_operations(
     ``arguments`` shape: ``{"connector_id": str, "query"?: str,
     "op_id"?: str, "group": str | None, "limit": int = 10,
     "include_scores"?: bool, "include_raw"?: bool}``. One of ``query`` /
-    ``op_id`` is needed. ``include_raw`` matters only while the
-    ``SEARCH_TYPED_FIRST`` switch is on (:mod:`._search_typed_first`); then
-    the ranked answer also carries ``raw_operations``.
+    ``op_id`` is needed. By default only typed and multi-step operations are
+    searched unless ``include_raw`` is set (or the connector has no typed
+    ops), and the ranked answer carries ``raw_operations``
+    (:mod:`._search_typed_first`).
 
     **Exact-op mode (#3668).** When ``op_id`` is set, there is no
     ranking: the handler looks up that one operation and returns
@@ -1661,7 +1675,7 @@ async def search_operations(
     started = time.monotonic()
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
-        plan = await typed_only_for_caller(
+        typed_only, has_typed = await typed_only_for_caller(
             session,
             tenant_id=operator.tenant_id,
             product=product,
@@ -1678,20 +1692,15 @@ async def search_operations(
             "query": query,
             "limit": limit,
         }
-        typed_only = plan is not None and plan[0]
         hits, outcome, detail = await _run_search(session, **search_args, typed_only=typed_only)
-        raw_block = (
-            None
-            if plan is None
-            else search_raw_block(
-                included=not typed_only,
-                has_typed=plan[1],
-                hidden_matches=(
-                    await _hidden_raw_matches(session, search_args)
-                    if typed_only and outcome in ("no_match", "ambiguous")
-                    else 0
-                ),
-            )
+        raw_block = search_raw_block(
+            included=not typed_only,
+            has_typed=has_typed,
+            hidden_matches=(
+                await _hidden_raw_matches(session, search_args)
+                if typed_only and outcome in ("no_match", "ambiguous")
+                else 0
+            ),
         )
     duration_ms = (time.monotonic() - started) * 1000
     advisory, narrowing = _search_guidance(
@@ -1872,6 +1881,8 @@ async def _resolve_target_or_error(
         return None, result_target_host_invalid(op_id).model_dump(mode="json")
 
     name = target_arg["name"]
+    if not is_db_safe_identifier(name):
+        return None, result_no_target(op_id, "", [], 0.0).model_dump(mode="json")
     sessionmaker = get_sessionmaker()
     async with sessionmaker() as session:
         try:
@@ -1961,43 +1972,48 @@ async def _call_operation_impl(
     op_id = arguments["op_id"]
     params: dict[str, Any] = arguments.get("params") or {}
 
-    # #3641: a completed op must deliver its receipt inside the wire
-    # ceiling. The receipt grows with ``op_id``, so an ``op_id`` whose
-    # receipt could never fit is refused here, before the target is
-    # resolved and before anything runs.
-    wire_max_bytes = get_settings().result_complete_response_wire_max_bytes
-    refusal = refuse_undeliverable_receipt(op_id, wire_max_bytes)
-    if refusal is not None:
-        return refusal.model_dump(mode="json")
-
-    if resolved_target is not None:
-        structlog.contextvars.bind_contextvars(audit_target_id=str(resolved_target.id))
-    else:
-        # #136: target-resolution failures ride the dispatcher envelope (a
-        # single ``extras.error_code`` for the consumer), not an HTTP 400/404.
-        resolved_target, target_error = await _resolve_target_or_error(
-            operator, op_id, arguments.get("target"), bind_audit_target=True
-        )
-        if target_error is not None:
-            return target_error
-
-    # work_ref I1-T2 (#1657): bind an explicit per-op ``work_ref`` (the
-    # MCP ``call_operation`` tool arg / the REST ``CallOperationBody``
-    # field) onto :data:`work_ref_var` for the dispatch, so the DISPATCH
-    # ``audit_log`` row the dispatcher writes carries it. Same token +
-    # ``try/finally`` / ``reset(token)`` discipline as the runbook
-    # engine's ``run_id_var`` / ``step_id_var`` bind-around-dispatch
-    # (``run_service._operation_call``) -- the binding never leaks past
-    # this call. It is the per-op OVERRIDE the Goal #1651 design calls
-    # for: gated on a non-empty arg, so a bare ``call_operation`` does
-    # NOT clobber an ambient ``Meho-Work-Ref`` header bound at the
-    # chassis -- ``reset`` restores exactly the prior value, never a
-    # hardcoded default.
     work_ref_arg = arguments.get("work_ref")
     work_ref_token = None
     if isinstance(work_ref_arg, str) and work_ref_arg:
         work_ref_token = work_ref_var.set(work_ref_arg)
     try:
+        # #3641: a completed op must deliver its receipt inside the wire
+        # ceiling. The receipt grows with ``op_id``, so an ``op_id`` whose
+        # receipt could never fit is refused here, before the target is
+        # resolved and before anything runs.
+        wire_max_bytes = get_settings().result_complete_response_wire_max_bytes
+        refusal = refuse_undeliverable_receipt(op_id, wire_max_bytes)
+        if refusal is not None:
+            audited = await audit_pre_policy_refusal(
+                refusal,
+                operator=operator,
+                connector_id=connector_id,
+                op_id=op_id,
+                target=resolved_target,
+                target_raw=arguments.get("target"),
+                approved=approved,
+            )
+            return audited.model_dump(mode="json")
+
+        if resolved_target is not None:
+            structlog.contextvars.bind_contextvars(audit_target_id=str(resolved_target.id))
+        else:
+            # #136: target-resolution failures ride the dispatcher envelope (a
+            # single ``extras.error_code`` for the consumer), not an HTTP 400/404.
+            resolved_target, target_error = await _resolve_target_or_error(
+                operator, op_id, arguments.get("target"), bind_audit_target=True
+            )
+            if target_error is not None:
+                audited = await audit_pre_policy_refusal(
+                    OperationResult.model_validate(target_error),
+                    operator=operator,
+                    connector_id=connector_id,
+                    op_id=op_id,
+                    target_raw=arguments.get("target"),
+                    approved=approved,
+                )
+                return audited.model_dump(mode="json")
+
         async with AsyncExitStack() as linkage_stack:
             # #3028 / #3446 out-of-process parent-linkage: when a
             # client-credential service principal (paired add-on or not)

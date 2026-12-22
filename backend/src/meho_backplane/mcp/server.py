@@ -88,7 +88,6 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ValidationError
 
-from meho_backplane.auth.caller_record import caller_record_on
 from meho_backplane.auth.current_tenant import tenant_not_chosen_detail
 from meho_backplane.auth.operator import Operator
 from meho_backplane.mcp.audit import write_mcp_session_open_row
@@ -298,7 +297,7 @@ class McpPermissionDeniedError(McpInvalidParamsError):
     Same ``-32602`` wire error as its parent, so callers and clients see no
     change. It tells the audit path that a handler refused the call because
     the caller lacks permission (the MCP form of an HTTP 403), not because
-    the params were wrong. With ``AUDIT_WRAPPER_ROWS_RETIRED`` on, such a
+    the params were wrong. With request counting on, such a
     refusal still writes a ``policy_decision`` row, as REST does for a 403.
     """
 
@@ -310,7 +309,7 @@ class McpExecutionFailedError(McpInvalidParamsError):
     change. It tells the audit path that the handler tried to make a change
     and the write failed (Keycloak or Vault unreachable, not configured, or
     refused the write): the MCP form of an HTTP 502 / 503, not a bad
-    argument. With ``AUDIT_WRAPPER_ROWS_RETIRED`` on, the failed attempt
+    argument. With request counting on, the failed attempt
     still writes an ``operation_execution`` row, as REST does for a 5xx.
     """
 
@@ -1680,8 +1679,6 @@ async def _audit_session_open(
     """
     if issued is None or not operator.tenant_chosen:
         return response
-    if not (get_settings().audit_client_identity or caller_record_on()):
-        return response
     client_info = (jrpc.params or {}).get("clientInfo")
     try:
         await write_mcp_session_open_row(
@@ -1729,8 +1726,8 @@ def _maybe_issue_initialize_session_id(
     (e.g. the ``request_completed`` log from
     :class:`~meho_backplane.middleware.RequestContextMiddleware`)
     carries the same correlation key the client will echo on the next
-    request. With ``AUDIT_CLIENT_IDENTITY`` on, the caller also writes
-    one ``mcp.session_open`` audit row for the issued id
+    request. The caller also writes one ``mcp.session_open`` audit row
+    for the issued id
     (:func:`_audit_session_open`, #6209); otherwise ``initialize`` writes
     no audit row. See :func:`_issue_mcp_session_id` for the issuance
     contract.

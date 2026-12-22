@@ -928,7 +928,7 @@ def test_call_meho_connector_enable_reads_is_refused(
             "method": "tools/call",
             "params": {
                 "name": "meho_connector_enable_reads",
-                "arguments": {"connector_id": "vmware-rest-9.0", "prefer": "builtin"},
+                "arguments": {"connector_id": "secret demo-peach-47", "prefer": "builtin"},
             },
         },
     )
@@ -937,12 +937,10 @@ def test_call_meho_connector_enable_reads_is_refused(
     assert body["error"]["code"] == -32602
     assert "MEHO no longer decides by the HTTP verb" in body["error"]["message"]
     assert "meho connector confirm-group" in body["error"]["message"]
-    assert body["error"]["data"] == {
-        "error_code": "reads_by_verb_retired",
-        "connector_id": "vmware-rest-9.0",
-    }
+    assert body["error"]["data"] == {"error_code": "reads_by_verb_retired"}
+    assert "demo-peach-47" not in response.text
     [review] = stubbed_services["review"]
-    assert review.enable_reads_calls == [{"connector_id": "vmware-rest-9.0"}]
+    assert review.enable_reads_calls == [{"connector_id": "secret demo-peach-47"}]
 
 
 @pytest.mark.parametrize(

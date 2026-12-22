@@ -932,6 +932,15 @@ without its body. A per-call `follow_redirects=False` on that client runs
 the same block; a per-call `True` stays ignored. A read that uses a query to
 keep secret fields out of the answer must use it.
 
+From kit 1.23 the kit has the check for a value in a vendor URL path
+(`connectors/_shared/url_safety.py`). `vendor_path("api", "vms", vm_id)`
+builds the path and refuses a part with `/`, `%`, `?`, `#`, a space or a
+control character, and a part that is `..`, `.` or empty. `vendor_segment`
+checks one part. Both raise `UnsafePathSegmentError`, whose text never holds
+the value. The Semgrep rule `meho-url-path-from-params`
+(`.semgrep/rules/meho-url-path.yaml`) flags an input that goes into a URL
+path without a check.
+
 From kit 1.22 the kit has the two readers for input from a caller or a
 vendor. `safe_yaml_load` (`connectors/_shared/yaml_text.py`) reads one YAML
 document like `yaml.safe_load`, through `load_yaml_text`: it refuses text

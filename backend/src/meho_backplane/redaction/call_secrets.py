@@ -23,6 +23,8 @@ Which values count is a closed table:
 * From the secret store: a field under a secret name, both as stored and with
   outer whitespace stripped (:func:`strip_credential_value` semantics). Never
   ``username``, ``bool``, or ``None``.
+* From the secret store: the Basic login text of each pair in
+  :data:`_LOGIN_PAIRS`, plain (``user:password``) and in base64.
 * Never ``True``, ``False``, ``None``, or values shorter than
   :data:`MIN_SECRET_LENGTH` (4 characters).
 
@@ -34,6 +36,7 @@ uncached regex compiler).
 from __future__ import annotations
 
 import base64
+import html
 import json
 import math
 import re
@@ -69,6 +72,12 @@ class CallSecretsIncompleteError(ValueError):
 
 #: Values shorter than 4 characters are never collected (known limit).
 MIN_SECRET_LENGTH: Final[int] = 4
+
+#: Store fields that go out together as ``Authorization: Basic base64(name:secret)``.
+_LOGIN_PAIRS: Final[tuple[tuple[str, str], ...]] = (
+    ("username", "password"),
+    ("client_id", "client_secret"),
+)
 
 #: Defensive recursion cap for untrusted nested parameter trees.
 _MAX_WALK_DEPTH: Final[int] = 32
@@ -106,6 +115,7 @@ def forms_of(value: str) -> tuple[str, ...]:
     * plain value;
     * JSON-escaped (ASCII and non-ASCII);
     * percent-encoded (``quote`` and ``quote_plus``), upper-case and lower-case hex;
+    * HTML-escaped, with ``&#x27;`` or ``&#39;`` for a single quote;
     * standard and URL-safe base64, with and without ``=`` padding.
 
     Mixed-case percent hex, double encoding, and substrings are intentionally
@@ -118,6 +128,9 @@ def forms_of(value: str) -> tuple[str, ...]:
     json_ascii = json.dumps(value, ensure_ascii=True)[1:-1]
     json_utf8 = json.dumps(value, ensure_ascii=False)[1:-1]
     candidates.extend((json_ascii, json_utf8))
+
+    escaped = html.escape(value)
+    candidates.extend((escaped, escaped.replace("&#x27;", "&#39;")))
 
     for encoded in (
         urllib.parse.quote(value, safe="", errors="surrogatepass"),
@@ -293,7 +306,7 @@ class CallSecrets:
     this instance only and are never placed in Python's global regex cache.
     """
 
-    __slots__ = ("_compiled", "_forms", "_incomplete", "_seen", "_values")
+    __slots__ = ("_compiled", "_forms", "_incomplete", "_seen", "_store_reads", "_values")
 
     def __init__(self, values: Sequence[str] = ()) -> None:
         self._values: list[str] = []
@@ -301,6 +314,7 @@ class CallSecrets:
         self._forms: tuple[str, ...] | None = None
         self._compiled: re.Pattern[str] | None = None
         self._incomplete: bool = False
+        self._store_reads: list[CallSecrets] = []
         for value in values:
             self.add(value)
 
@@ -351,6 +365,20 @@ class CallSecrets:
         self._require_complete()
         return tuple(self._values)
 
+    @property
+    def store_reads(self) -> tuple[CallSecrets, ...]:
+        """The secret-store reads of this call, each with its own values."""
+        return tuple(self._store_reads)
+
+    def add_store_read(self, read: CallSecrets) -> None:
+        """Add one secret-store read to this call, unless the same values are there."""
+        if not any(known.same_as(read) for known in self._store_reads):
+            self._store_reads.append(read)
+
+    def same_as(self, other: CallSecrets) -> bool:
+        """True when both hold the same values and both are complete."""
+        return self.complete and other.complete and self._seen == other._seen
+
     def add(self, value: str) -> None:
         """Record one qualifying secret string; ignores values shorter than 4 chars."""
         if not isinstance(value, str) or len(value) < MIN_SECRET_LENGTH:
@@ -388,6 +416,7 @@ class CallSecrets:
     def add_store_data(self, data: Mapping[str, object] | None) -> None:
         """Collect secret-named fields read from the secret store (raw and stripped).
 
+        Also collects the Basic login text of each pair in :data:`_LOGIN_PAIRS`.
         Never records ``username``, non-secret fields, ``bool``, or ``None``.
         """
         if not data:
@@ -413,6 +442,15 @@ class CallSecrets:
                     continue
                 if text is not None:
                     self.add(text)
+
+        for name_field, secret_field in _LOGIN_PAIRS:
+            login, secret = data.get(name_field), data.get(secret_field)
+            if not isinstance(login, str) or not isinstance(secret, str) or not secret.strip():
+                continue
+            for pair in {f"{login}:{secret}", f"{login.strip()}:{secret.strip()}"}:
+                self.add(pair)
+                raw_pair = pair.encode("utf-8", errors="surrogatepass")
+                self.add(base64.b64encode(raw_pair).decode("ascii"))
 
     def _ensure_compiled(self) -> re.Pattern[str] | None:
         if self._incomplete:

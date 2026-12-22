@@ -1,5 +1,5 @@
 {
-  "kit_version": "1.22",
+  "kit_version": "1.23",
   "names": {
     "AUTH_REASON_MISSING_RIGHT": {
       "kind": "value",
@@ -331,6 +331,9 @@
         }
       }
     },
+    "UnsafePathSegmentError": {
+      "kind": "class"
+    },
     "VaultClientError": {
       "kind": "class"
     },
@@ -613,6 +616,20 @@
       ],
       "kind": "function",
       "returns": "tuple[str, str]"
+    },
+    "vendor_path": {
+      "inputs": [
+        "*segments: object"
+      ],
+      "kind": "function",
+      "returns": "str"
+    },
+    "vendor_segment": {
+      "inputs": [
+        "value: object"
+      ],
+      "kind": "function",
+      "returns": "str"
     }
   }
 }

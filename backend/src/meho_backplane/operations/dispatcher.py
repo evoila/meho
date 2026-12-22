@@ -645,6 +645,7 @@ from meho_backplane.redaction import (
     manifest_to_audit_payload,
 )
 from meho_backplane.redaction.call_secrets import call_secrets_scope
+from meho_backplane.redaction.target_secrets import scrub_login_secrets, use_kept_login_secrets
 from meho_backplane.settings import get_settings
 from meho_backplane.targets.caller_view import binds_caller_view
 from meho_backplane.targets.keycloak_realm_warnings import target_managed_realm, target_warnings
@@ -984,6 +985,8 @@ async def _run_source_kind_branch(
 
     Raises that refusal (:exc:`PrincipalBlockedStepError`) also when the
     handler caught the error of the step and went on or failed another way.
+    The login secrets of the call are removed from the answer
+    (:func:`~meho_backplane.redaction.target_secrets.scrub_login_secrets`).
     """
     try:
         raw = await _run_source_kind_handler(
@@ -998,7 +1001,8 @@ async def _run_source_kind_branch(
         raise_if_step_was_refused()
         raise
     raise_if_step_was_refused()
-    return raw
+    # In a worker thread: a large answer takes time to read.
+    return await asyncio.to_thread(scrub_login_secrets, raw)
 
 
 #: The handlers of the Vault connector note each request they send: every
@@ -1219,6 +1223,7 @@ async def _execute_and_audit(
                 agent_name=acting_agent_name(operator),
             ),
         ):
+            use_kept_login_secrets(target)
             result = await _execute_and_audit_inner(
                 op_id=op_id,
                 connector_id=connector_id,

@@ -32,7 +32,12 @@ from dataclasses import dataclass
 from typing import Any, Final
 
 from meho_backplane.operations._vendor_text import wrap_vendor_error_text
-from meho_backplane.untrusted_text import with_data_notice, wrap_text_keys, wrap_vendor_strings
+from meho_backplane.untrusted_text import (
+    neutralise_delimiters,
+    with_data_notice,
+    wrap_text_keys,
+    wrap_vendor_strings,
+)
 
 __all__ = [
     "NO_NAME_FIELD",
@@ -125,6 +130,34 @@ def _wrap_rows(rows: Iterable[Any], names: frozenset[str], source_key: object) -
     return [_wrap_named(row, names) for row in rows]
 
 
+def _wrap_counts(
+    counts: Mapping[Any, Any],
+    names: frozenset[str],
+    *,
+    list_declared: bool,
+    counts_declared: bool,
+) -> dict[Any, Any]:
+    """Wrap a rows-summary ``counts`` mapping, keeping tally keys and a declared ``counts`` safe."""
+    out: dict[Any, Any] = {}
+    for column, tally in counts.items():
+        if (list_declared or column in names) and isinstance(tally, Mapping):
+            wrapped: Any = wrap_text_keys(tally)
+        elif counts_declared:
+            wrapped = wrap_vendor_strings(tally)
+        else:
+            wrapped = _wrap_named(tally, names)
+        key = (
+            neutralise_delimiters(column) if counts_declared and isinstance(column, str) else column
+        )
+        if counts_declared:
+            base, number = key, 2
+            while key in out:
+                key = f"{base} ({number})"
+                number += 1
+        out[key] = wrapped
+    return out
+
+
 def _wrap_summary(summary: Mapping[str, Any], names: frozenset[str]) -> dict[str, Any]:
     """The inline summary of a reduced answer (:mod:`.jsonflux_reducer`).
 
@@ -140,12 +173,9 @@ def _wrap_summary(summary: Mapping[str, Any], names: frozenset[str]) -> dict[str
         if key in _SUMMARY_KEYS:
             out[key] = value
         elif is_rows_summary and key == "counts" and isinstance(value, Mapping):
-            out[key] = {
-                column: wrap_text_keys(tally)
-                if (list_declared or column in names) and isinstance(tally, Mapping)
-                else _wrap_named(tally, names)
-                for column, tally in value.items()
-            }
+            out[key] = _wrap_counts(
+                value, names, list_declared=list_declared, counts_declared=key in names
+            )
         elif (
             is_rows_summary
             and key == "status_counts"

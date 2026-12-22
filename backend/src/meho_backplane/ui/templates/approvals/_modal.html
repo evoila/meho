@@ -1306,6 +1306,33 @@
         </button>
       </form>
     {%- endmacro %}
+    {#- Note, status line, and fallback link for inline passkey approval.
+        Kept with ``touch_form()`` so an out-of-order or blocked step never
+        exposes "Other ways to approve" ahead of the ``approve-early`` confirm. -#}
+    {%- macro inline_touch_footer() -%}
+      <div {% if not approve_needs_care %}x-show="armed === ''" {% endif %}class="space-y-1 text-xs text-muted">
+        <p data-approval-confirm="inline-touch">
+          Approve asks for your passkey right here. If you cancel, MEHO does not approve.
+          {% if approve_right.self_approval and not approve_needs_care %}
+            <span class="font-semibold">This is your own change: the audit log records a self-approval.</span>
+          {% endif %}
+        </p>
+        <p class="text-sm" data-passkey-touch-status role="status" aria-live="polite"></p>
+        {% if not touch_required %}
+        <form
+          method="post"
+          hx-post="/ui/approvals/{{ request.id }}/touch"
+          hx-target="#meho-approvals-modal-container"
+          hx-swap="innerHTML"
+          hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+          hx-include="#meho-approval-reason"
+          hx-disabled-elt="find button"
+        >
+          <button type="submit" class="link" data-action="other-ways-to-approve">Other ways to approve</button>
+        </form>
+        {% endif %}
+      </div>
+    {%- endmacro %}
     <div
       class="modal-action sticky -bottom-6 z-10 -mx-6 -mb-6 mt-3 flex-col items-stretch gap-3 border-t border-base-300 bg-base-100 px-6 pt-3 pb-6"
       data-approval-decision-bar
@@ -1356,29 +1383,8 @@
         {% endif %}
       </div>
 
-      {% if inline_touch %}
-      <div x-show="armed !== 'reject'" class="space-y-1 text-xs text-muted">
-        <p data-approval-confirm="inline-touch">
-          Approve asks for your passkey right here. If you cancel, MEHO does not approve.
-          {% if approve_right.self_approval %}
-            <span class="font-semibold">This is your own change: the audit log records a self-approval.</span>
-          {% endif %}
-        </p>
-        <p class="text-sm" data-passkey-touch-status role="status" aria-live="polite"></p>
-        {% if not touch_required %}
-        <form
-          method="post"
-          hx-post="/ui/approvals/{{ request.id }}/touch"
-          hx-target="#meho-approvals-modal-container"
-          hx-swap="innerHTML"
-          hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
-          hx-include="#meho-approval-reason"
-          hx-disabled-elt="find button"
-        >
-          <button type="submit" class="link" data-action="other-ways-to-approve">Other ways to approve</button>
-        </form>
-        {% endif %}
-      </div>
+      {% if inline_touch and not approve_needs_care %}
+      {{ inline_touch_footer() }}
       {% endif %}
 
       {# Phase 2 -- armed Deny confirm. Only the Confirm button posts; it carries
@@ -1523,6 +1529,9 @@
           </form>
           {% endif %}
         </div>
+        {% if inline_touch and approve_needs_care %}
+        {{ inline_touch_footer() }}
+        {% endif %}
       </div>
       {% endif %}
     </div>

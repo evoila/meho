@@ -635,7 +635,24 @@ def test_when_meho_cannot_tell_about_passkeys_the_window_offers_only_the_card() 
     assert f'hx-post="/ui/approvals/{touch.rid}/approve"' not in window
 
 
-def test_a_step_out_of_order_keeps_its_extra_confirm_before_the_passkey() -> None:
+@pytest.mark.parametrize("mode", ["observe", "required"])
+@pytest.mark.parametrize(
+    ("earlier_state", "warning_marker", "confirm_label"),
+    [
+        ("pending", 'data-approval-confirm="out-of-order"', "Approve step 2 anyway"),
+        ("failed", 'data-approval-confirm="blocked-step"', "Approve anyway"),
+    ],
+    ids=["pending-earlier-step", "failed-earlier-step"],
+)
+def test_earlier_step_warnings_gate_both_passkey_and_other_ways_to_approve(
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+    earlier_state: str,
+    warning_marker: str,
+    confirm_label: str,
+) -> None:
+    """Out-of-order and failed-earlier-step gates cover Approve and Other ways to approve."""
+    _set_mode(monkeypatch, mode)
     touch = _Touch()
     _add_passkey(SoftAuthenticator())
     first = _seed_touch_request()
@@ -647,13 +664,52 @@ def test_a_step_out_of_order_keeps_its_extra_confirm_before_the_passkey() -> Non
                 assert row is not None
                 row.work_ref = "gh:evoila/meho#7"
                 row.created_at = datetime(2026, 6, 1, 9, minute, tzinfo=UTC)
+            if earlier_state == "failed":
+                earlier = await session.get(ApprovalRequest, first)
+                assert earlier is not None
+                earlier.status = _APPROVED
+                earlier.reviewed_by = _REVIEWER_SUB
+                earlier.decided_at = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+                earlier.resumed_at = datetime(2026, 6, 1, 9, 0, tzinfo=UTC)
+                earlier.resume_result = {"status": "error", "error": "connect failed"}
 
     _run(_chain())
     window = _modal(touch)
     assert window.count('id="meho-approval-touch-form"') == 1
-    # The passkey button comes only in the last step, after "Approve step 2 anyway".
-    assert window.index("Approve step 2 anyway") < window.index('id="meho-approval-touch-form"')
-    assert "armed = 'approve-early'" in window
+    assert window.count("data-passkey-touch-status") == 1
+    assert window.count('data-action="other-ways-to-approve"') == (1 if mode == "observe" else 0)
+
+    decision_bar = window.split("data-approval-decision-bar", 1)[1]
+    phase1, after_reject = decision_bar.split("x-show=\"armed === 'reject'\"", 1)
+    _reject_block, after_early = after_reject.split("x-show=\"armed === 'approve-early'\"", 1)
+    early_block, approve_block = after_early.split("x-show=\"armed === 'approve'\"", 1)
+
+    # Phase 1 only arms the extra confirmation: neither passkey nor fallback is exposed.
+    assert "armed = 'approve-early'" in phase1
+    assert 'id="meho-approval-touch-form"' not in phase1
+    assert 'data-action="other-ways-to-approve"' not in phase1
+    assert "Other ways to approve" not in phase1
+
+    # The extra confirmation block shows the earlier-step warning and moves to armed='approve'.
+    assert warning_marker in early_block
+    assert confirm_label in early_block
+    assert "armed = 'approve'" in early_block
+    assert 'id="meho-approval-touch-form"' not in early_block
+    assert 'data-action="other-ways-to-approve"' not in early_block
+    assert "Other ways to approve" not in early_block
+
+    # Only after the extra confirmation is armed are the passkey prompt and (in observe)
+    # "Other ways to approve" reachable.
+    assert 'id="meho-approval-touch-form"' in approve_block
+    assert "data-passkey-touch-status" in approve_block
+    assert window.index(confirm_label) < window.index('id="meho-approval-touch-form"')
+    if mode == "observe":
+        assert 'data-action="other-ways-to-approve"' in approve_block
+        assert "Other ways to approve" in approve_block
+        assert f'hx-post="/ui/approvals/{touch.rid}/touch"' in approve_block
+        assert window.index(confirm_label) < window.index('data-action="other-ways-to-approve"')
+    else:
+        assert "Other ways to approve" not in window
 
 
 # ---------------------------------------------------------------------------

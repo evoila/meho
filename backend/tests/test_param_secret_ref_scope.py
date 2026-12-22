@@ -66,7 +66,6 @@ def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
     monkeypatch.setenv("SENSOR_RUNNER_ENABLED", "false")
     for name in (

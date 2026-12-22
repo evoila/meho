@@ -179,7 +179,6 @@ def servers(monkeypatch: pytest.MonkeyPatch) -> Iterator[_Servers]:
     monkeypatch.setenv("VAULT_ADDR", vault.url)
     monkeypatch.setenv("VAULT_OIDC_ROLE", "meho-mcp")
     monkeypatch.setenv("VAULT_OIDC_MOUNT_PATH", "jwt")
-    monkeypatch.setenv("VAULT_TIMEOUT_SECONDS", "5.0")
     monkeypatch.setenv("MEHO_RUNNER_VAULT_ADDR", vault.url)
     monkeypatch.setenv("VAULT_SCHEDULER_TOKEN", _made_up("scheduler"))
     monkeypatch.delenv("VAULT_SCHEDULER_TOKEN_FILE", raising=False)

@@ -25,6 +25,7 @@ from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretNotFoundError,
     TargetSecretUnconfiguredError,
 )
+from meho_backplane.operations._cli_hint import format_meho_command
 from meho_backplane.operations._errors import result_connector_vault_forbidden
 from meho_backplane.operations._errors.vault_access import safe_target_name_for_output
 
@@ -71,12 +72,24 @@ def target_secret_not_found_parts(
             f"The operation did not run. {remediation}"
         )
         return derived, message, remediation
-    remediation = (
-        f"Store the credential in Vault at {exc.secret_ref!r}, or point the "
-        f"target at the path where the credential is: "
-        f"`meho targets update {exc.target_name} --secret-ref <path>`. "
-        "Then run the operation again."
+    own_line, cmd = format_meho_command(
+        "targets update",
+        value_label="target name",
+        value=exc.target_name,
+        suffix="--secret-ref <path>",
     )
+    if cmd is not None:
+        remediation = (
+            f"Store the credential in Vault at {exc.secret_ref!r}, or point the "
+            f"target at the path where the credential is: {cmd}. "
+            "Then run the operation again."
+        )
+    else:
+        remediation = (
+            f"Store the credential in Vault at {exc.secret_ref!r}, or update the "
+            f"target's secret_ref to point at the path where the credential is. "
+            f"Then run the operation again.{own_line}"
+        )
     message = (
         f"target_secret_not_found: Vault has no secret at secret_ref "
         f"{exc.secret_ref!r} of target {exc.target_name!r}. {origin} "

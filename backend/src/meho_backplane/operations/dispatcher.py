@@ -533,6 +533,7 @@ from meho_backplane.operations._tls_other_host import (
     result_other_host_tls_verify_failed,
 )
 from meho_backplane.operations._tls_presented import probe_presented_leaf
+from meho_backplane.operations._upstream_error_handle import attach_upstream_error_handle
 from meho_backplane.operations._validate import (
     TOKEN_CALL_WAIT,
     InvalidOpSchemaError,
@@ -2560,6 +2561,8 @@ async def _audit_error_and_return(
         op_class=descriptor_op_class(descriptor),
     )
     result = redact_error_result(result)
+    if result.handle is None:
+        handle_metadata = None
     error_extras = _error_extras_for_audit(result)
     if change_may_have_run:
         # The target may have run the change: the audit row says so, with the
@@ -2920,17 +2923,18 @@ async def _handle_http_status_error(
                 if audit_keys:
                     structlog.contextvars.unbind_contextvars(*audit_keys)
 
+    error_result, error_handle = await _classify_and_attach_http_error(
+        http_exc=http_exc,
+        op_id=op_id,
+        descriptor=descriptor,
+        connector_instance=connector_instance,
+        operator=operator,
+        target=target,
+        audit_id=audit_id,
+        duration_ms=duration_ms,
+    )
     return await _audit_error_and_return(
-        _classify_http_status_error(
-            http_exc=http_exc,
-            op_id=op_id,
-            connector_instance=connector_instance,
-            target=target,
-            duration_ms=duration_ms,
-            changes_target=changes_target(descriptor.safety_level),
-            op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-            hide_secret_ref=_hide_secret_ref(operator),
-        ),
+        error_result,
         audit_id=audit_id,
         operator=operator,
         descriptor=descriptor,
@@ -2938,7 +2942,48 @@ async def _handle_http_status_error(
         params=params,
         params_hash=params_hash,
         duration_ms=duration_ms,
+        handle_metadata=_handle_metadata_for_audit(error_handle),
         change_may_have_run=_change_may_have_run(http_exc, descriptor),
+    )
+
+
+async def _classify_and_attach_http_error(
+    *,
+    http_exc: httpx.HTTPStatusError,
+    op_id: str,
+    descriptor: EndpointDescriptor,
+    connector_instance: Any,
+    operator: Operator,
+    target: Any,
+    audit_id: uuid.UUID,
+    duration_ms: float,
+    relogin: Literal["not_available", "reestablished"] = "not_available",
+) -> tuple[OperationResult, ResultHandle | None]:
+    """Classify *http_exc* and spill oversized/multi-message 4xx/5xx bodies to a handle (#3830)."""
+    classified = _classify_http_status_error(
+        http_exc=http_exc,
+        op_id=op_id,
+        connector_instance=connector_instance,
+        target=target,
+        duration_ms=duration_ms,
+        relogin=relogin,
+        changes_target=changes_target(descriptor.safety_level),
+        op_sends_secret=sends_secret(
+            descriptor.op_id, descriptor.tags, descriptor_op_class(descriptor)
+        ),
+        hide_secret_ref=_hide_secret_ref(operator),
+    )
+    return await attach_upstream_error_handle(
+        classified,
+        http_exc.response,
+        op_id=op_id,
+        descriptor=descriptor,
+        operator=operator,
+        target=target,
+        audit_id=audit_id,
+        reducer=_DEFAULT_REDUCER,
+        build_reducer_context=_build_reducer_context,
+        hide_secret_ref=_hide_secret_ref(operator),
     )
 
 
@@ -3073,6 +3118,7 @@ async def _retry_after_expired_session_answer(
     rejected_status = rejected_exc.response.status_code
     await invalidate_session(target, rejected=rejected_exc.request)
     may_have_run = False
+    retry_handle: ResultHandle | None = None
     try:
         # The change was sent once already, so the repeat follows no redirect.
         with change_sent_once_before(), track_operation_send() as op_sent:
@@ -3118,16 +3164,16 @@ async def _retry_after_expired_session_answer(
             )
         else:
             may_have_run = _change_may_have_run(retry_exc, descriptor)
-            result = _classify_http_status_error(
+            result, retry_handle = await _classify_and_attach_http_error(
                 http_exc=retry_exc,
                 op_id=op_id,
+                descriptor=descriptor,
                 connector_instance=connector_instance,
+                operator=operator,
                 target=target,
+                audit_id=audit_id,
                 duration_ms=duration_ms,
                 relogin="reestablished",
-                changes_target=changes_target(descriptor.safety_level),
-                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-                hide_secret_ref=_hide_secret_ref(operator),
             )
     except ConnectorAuthError as retry_exc:
         mark_session_relogin(rejected_status, resent=op_sent[0], result_unknown=False)
@@ -3172,6 +3218,7 @@ async def _retry_after_expired_session_answer(
         params_hash=params_hash,
         duration_ms=_elapsed_ms(started),
         change_may_have_run=may_have_run,
+        handle_metadata=_handle_metadata_for_audit(retry_handle),
     )
 
 
@@ -3253,18 +3300,19 @@ async def _retry_after_session_invalidation(
         # #2400: the re-login SUCCEEDED (invalidate_session ran, the re-dispatch
         # re-established a fresh session) yet the fresh session was still
         # rejected -- ``reestablished`` stamps ``session_dispatch_<s>_after_relogin``.
+        error_result, error_handle = await _classify_and_attach_http_error(
+            http_exc=retry_exc,
+            op_id=op_id,
+            descriptor=descriptor,
+            connector_instance=connector_instance,
+            operator=operator,
+            target=target,
+            audit_id=audit_id,
+            duration_ms=duration_ms,
+            relogin="reestablished",
+        )
         return await _audit_error_and_return(
-            _classify_http_status_error(
-                http_exc=retry_exc,
-                op_id=op_id,
-                connector_instance=connector_instance,
-                target=target,
-                duration_ms=duration_ms,
-                relogin="reestablished",
-                changes_target=changes_target(descriptor.safety_level),
-                op_sends_secret=sends_secret(descriptor.op_id, descriptor.tags),
-                hide_secret_ref=_hide_secret_ref(operator),
-            ),
+            error_result,
             audit_id=audit_id,
             operator=operator,
             descriptor=descriptor,
@@ -3272,6 +3320,7 @@ async def _retry_after_session_invalidation(
             params=params,
             params_hash=params_hash,
             duration_ms=duration_ms,
+            handle_metadata=_handle_metadata_for_audit(error_handle),
             change_may_have_run=_change_may_have_run(retry_exc, descriptor),
         )
     except ConnectorAuthError as retry_exc:

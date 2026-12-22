@@ -100,7 +100,6 @@ from meho_backplane.scheduler.vault_credentials import (
     SCHEDULER_VAULT_TOKEN_INVALID_DETAIL,
     SchedulerVaultBrokerError,
 )
-from meho_backplane.settings import get_settings
 
 __all__ = ["router"]
 
@@ -184,13 +183,10 @@ def _handle_admin_error(exc: Exception) -> HTTPException:
 async def _with_set_aside(
     tenant_id: UUID, principals: list[RunnerPrincipalRead]
 ) -> list[RunnerPrincipalRead]:
-    """*principals* with their set-aside count and time, while runner checks are on.
+    """*principals* with their set-aside count and time.
 
-    A runner without an assignment row has 0 and no time. With
-    ``RUNNER_CHECKS_ENABLED`` off, the principals come back unchanged.
+    A runner without an assignment row has 0 and no time.
     """
-    if not get_settings().runner_checks_enabled:
-        return principals
     async with get_sessionmaker()() as session:
         markers = await get_set_aside_markers(session, tenant_id=tenant_id)
     shown: list[RunnerPrincipalRead] = []

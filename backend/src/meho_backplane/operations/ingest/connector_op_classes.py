@@ -82,8 +82,13 @@ async def lock_connector_op_classes(session: AsyncSession, *, product: str, impl
 
 
 async def lock_marked_connectors(session: AsyncSession) -> None:
-    """Take the lock of every connector a package marked, in the order of the key."""
-    for product, impl_id in sorted(connector_op_class_marks(), key=lambda c: _lock_key(*c)):
+    """Take the lock of every marked or registered connector, in the order of the key."""
+    from meho_backplane.connectors.registry import all_connectors_v2
+
+    pairs: set[tuple[str, str]] = set(connector_op_class_marks())
+    for product, _version, impl_id in all_connectors_v2():
+        pairs.add((product, impl_id))
+    for product, impl_id in sorted(pairs, key=lambda c: _lock_key(*c)):
         await lock_connector_op_classes(session, product=product, impl_id=impl_id)
 
 

@@ -86,3 +86,35 @@ def test_without_a_backplane_url_a_port_not_written_is_the_default_port(
     no_url: None, origin: str, host: str, refused: bool
 ) -> None:
     assert csrf._from_another_origin(_scope(Origin=origin, Host=host)) is refused
+
+
+@pytest.mark.parametrize(
+    ("origin", "host", "refused"),
+    [
+        ("https://meho.example.test", "meho.example.test/ui", True),
+        ("https://meho.example.test", "meho.example.test?a", True),
+        ("https://meho.example.test", "meho.example.test#a", True),
+        ("https://meho.example.test", "x@meho.example.test", True),
+        ("https://meho.example.test", "meho.example.test:443/ui", True),
+        ("https://meho.example.test", "meho.example.test", False),
+        ("https://meho.example.test", "meho.example.test:443", False),
+        ("https://meho.example.test", "MEHO.example.test", False),
+        ("https://[::1]:8443", "[::1]:8443", False),
+        ("null", "meho.example.test", True),
+    ],
+)
+def test_without_a_backplane_url_host_must_be_a_plain_host_and_optional_port(
+    no_url: None, origin: str, host: str, refused: bool
+) -> None:
+    assert csrf._from_another_origin(_scope(Origin=origin, Host=host)) is refused
+
+
+def test_without_a_backplane_url_repeated_host_headers_are_refused(no_url: None) -> None:
+    scope = {
+        "headers": [
+            (b"origin", b"https://meho.example.test"),
+            (b"host", b"meho.example.test"),
+            (b"host", b"meho.example.test"),
+        ]
+    }
+    assert csrf._from_another_origin(scope) is True

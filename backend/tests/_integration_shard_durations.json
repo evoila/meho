@@ -75,6 +75,7 @@
   "tests/integration/test_search_typed_first_pg.py": 4.65,
   "tests/integration/test_service_principal_recipe.py": 20.71,
   "tests/integration/test_settings_import_overlap_pg.py": 7.45,
+  "tests/integration/test_setup_file_one_snapshot_pg.py": 6.0,
   "tests/integration/test_tenant_isolation.py": 7.34,
   "tests/integration/test_tenant_operation_settings_pg.py": 4.55,
   "tests/integration/test_tenant_row_authoritative_pg.py": 4.52,

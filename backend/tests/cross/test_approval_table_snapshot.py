@@ -5,8 +5,8 @@
 
 ``tests/snapshots/approval_table.json`` lists every built-in typed
 operation, one row each. A row holds the operation id and connector id, its
-class, risk level and approval need, the never-covered kind,
-its role floor, its requester check, its
+class, risk level and approval need, every never-covered kind, the
+root-shell mark, its role floor, its requester check, its
 ``hard_to_undo`` mark and its nine facts (``tests/approval_table.py``,
 ``build_rows``). A change of any of them must show up in the diff of that
 file. This test
@@ -27,6 +27,7 @@ from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import EndpointDescriptor
 from meho_backplane.operations.call_level import call_level
 from meho_backplane.operations.governed_subops import governed_subops_for
+from meho_backplane.operations.service_grants import never_covered_reason
 from meho_backplane.operations.typed_register import clear_typed_op_snapshot
 from meho_backplane.operations.write_steps import write_steps
 from meho_backplane.policy.store import connector_id_of
@@ -37,6 +38,7 @@ from tests.approval_table import (
     WRITE_ENV,
     build_rows,
     describe_difference,
+    never_kinds,
     register_all_descriptors,
     render,
 )
@@ -70,6 +72,7 @@ _FIELDS = {
     "risk_level",
     "needs_approval",
     "never_covered",
+    "root_shell",
     "role_floor",
     "requester_check",
     "effect",
@@ -144,6 +147,26 @@ async def test_no_built_in_operation_rises_by_a_declared_write_step() -> None:
     assert sorted(raised) == []
     assert sorted(no_row) == []
     assert [op_id for op_id in with_steps if await write_steps(_TABLE_TENANT, op_id)] == []
+
+
+@pytest.mark.asyncio
+async def test_every_never_covered_kind_agrees_with_the_first_kind_of_the_core() -> None:
+    """The table's kinds hold the kind the core answers, and are empty when it answers none."""
+    built_in = [row for row in await register_all_descriptors() if row.tenant_id is None]
+    two_kinds = 0
+    for row in built_in:
+        kinds = never_kinds(row)
+        first = never_covered_reason(row)
+        assert (first[0] in kinds) if first else kinds == [], row.op_id
+        two_kinds += len(kinds) > 1
+    assert two_kinds > 0, "no operation has two kinds: the list adds nothing to the first kind"
+
+
+def test_the_table_marks_each_root_shell_operation() -> None:
+    rows = json.loads(_TABLE.read_text(encoding="utf-8"))
+    assert any(row["root_shell"] is True for row in rows), "no row has the root-shell mark"
+    assert all(isinstance(row["root_shell"], bool) for row in rows)
+    assert all(row["never_covered"] == sorted(row["never_covered"]) for row in rows)
 
 
 def test_the_checked_in_table_is_sorted_and_whole() -> None:

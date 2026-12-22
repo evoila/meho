@@ -251,6 +251,7 @@ _READY_ENTRY_FEATURE: dict[str, str] = {
     "approval_queue": "approvals",
     "approval_custody": "approvals",
     "vault_tenant_scope": "auth_tenancy",
+    "gsm_allowed_projects": "auth_tenancy",
 }
 
 
@@ -499,6 +500,27 @@ def _vault_tenant_scope_block(settings: Settings) -> dict[str, Any]:
     }
 
 
+def _gsm_allowed_projects_block(settings: Settings) -> dict[str, Any]:
+    """Whether a Google Secret Manager install has allowed Google Cloud projects configured.
+
+    When ``CREDENTIAL_BACKEND=gsm``, MEHO refuses every ``gsm:`` target login
+    whose project is not in ``GSM_PARAM_ALLOWED_PROJECTS``. When the list is
+    empty, ``configured`` is ``False``, ``allowed_projects_empty`` is ``True``,
+    and ``missing_env`` names ``GSM_PARAM_ALLOWED_PROJECTS``. On non-GSM
+    installs, ``configured`` is ``True`` and ``allowed_projects_empty`` is ``False``.
+    """
+    is_gsm = settings.credential_backend == "gsm"
+    raw_allowed = settings.gsm_param_allowed_projects or ""
+    allowed_projects = [item.strip() for item in raw_allowed.split(",") if item.strip()]
+    empty = is_gsm and not allowed_projects
+    return {
+        "configured": not empty,
+        "allowed_projects_empty": empty,
+        "missing_env": ["GSM_PARAM_ALLOWED_PROJECTS"] if empty else [],
+        "docs": "docs/codebase/connectors-shared-vault-creds.md",
+    }
+
+
 def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
     """Return the ``features`` block exposed under ``/ready``.
 
@@ -560,6 +582,7 @@ def build_features_block(settings: Settings) -> dict[str, dict[str, Any]]:
         "approval_queue": _approval_queue_block(settings),
         "approval_custody": _approval_custody_block(settings),
         "vault_tenant_scope": _vault_tenant_scope_block(settings),
+        "gsm_allowed_projects": _gsm_allowed_projects_block(settings),
         "mcp": _mcp_block(settings),
     }
     for entry_name, feature_key in _READY_ENTRY_FEATURE.items():

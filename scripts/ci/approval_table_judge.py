@@ -14,7 +14,13 @@ the base branch, so a pull request cannot weaken the rule that judges it.
 A row is one operation of one connector. A change is one of:
   lowered_level  the risk level is lower (destructive > dangerous > caution > safe)
   lost_approval  "needs approval" went from true to false
-  lost_never     no grant could cover the call before, and one can now
+  lost_never     a kind of ``never_covered`` (why no grant covers the call)
+                 is in the base row and not in the head row; the order of
+                 the kinds does not count (a base row with one kind as a
+                 text, or null for none, reads as a list of that kind)
+  lost_root_shell
+                 the operation ran a command as root on the host, so no run
+                 approval covered it (``root_shell`` true), and it does not now
   lost_never_custom_policy
                  the same with the switch CUSTOM_POLICY on (the column
                  ``never_covered_custom_policy``)
@@ -47,6 +53,11 @@ A row is one operation of one connector. A change is one of:
                  (or the head row dropped ``agent_preview`` or one of its keys)
 A new row passes, and so does a change toward more approval or a higher level.
 A column that the base row does not have is not compared.
+
+The judge stops on a row it cannot read, in both tables: a key (op id and
+connector id) that stands twice, ``needs_approval`` or ``root_shell`` that is
+not true or false, a risk level or class that is not a known word, or a
+``never_covered`` that is not a list of kinds (an empty text is not a kind).
 
 ``answer`` maps each caller column (``person``, ``personal_agent``,
 ``service_agent``) to "run", "wait" or "refuse". Any other answer stops the
@@ -81,6 +92,8 @@ LEVELS = {"safe": 0, "caution": 1, "dangerous": 2, "destructive": 3}
 # The tenant roles, low to high; no role (``None``) is lowest.
 ROLES = {None: 0, "read_only": 1, "operator": 2, "tenant_admin": 3}
 CREDENTIAL_CLASSES = {"credential_read", "credential_write", "credential_mint", "credential_use"}
+# Every op class (``OP_CLASS_ENUM`` in ``broadcast/history.py``).
+CLASSES = CREDENTIAL_CLASSES | {"read", "write", "audit_query", "approval", "checks", "other"}
 # The first character of a YAML value that the judge does not read.
 _UNSUPPORTED_START = set("|>&*!%@`[]{},?")
 # The answers of a caller column that stop short of running the call.
@@ -94,11 +107,39 @@ _NULLS = {"~", "null", "Null", "NULL"}
 
 def load(path: Path) -> dict[tuple[str, str], dict]:
     rows = json.loads(path.read_text(encoding="utf-8"))
+    table: dict[tuple[str, str], dict] = {}
     for row in rows:
-        answers(row)
-        if "agent_preview" in row:
-            agent_preview(row)
-    return {(row["connector_id"], row["op_id"]): row for row in rows}
+        key = (row["connector_id"], row["op_id"])
+        if key in table:
+            sys.exit(f"{path.name}: the row {row['op_id']} ({row['connector_id']}) stands twice")
+        check_values(row)
+        table[key] = row
+    return table
+
+
+def check_values(row: dict) -> None:
+    """Stop on a value of *row* that the judge cannot compare."""
+    name = f"{row['op_id']} ({row['connector_id']})"
+    if not isinstance(row.get("needs_approval"), bool):
+        sys.exit(f"needs_approval is not true or false for {name}: {row.get('needs_approval')!r}")
+    if "root_shell" in row and not isinstance(row["root_shell"], bool):
+        sys.exit(f"root_shell is not true or false for {name}: {row['root_shell']!r}")
+    if row.get("class") not in CLASSES:
+        sys.exit(f"unknown class {row.get('class')!r} for {name}")
+    level(row)
+    never_kinds(row)
+    answers(row)
+    if "agent_preview" in row:
+        agent_preview(row)
+
+
+def never_kinds(row: dict) -> set[str]:
+    """The kinds of ``never_covered``; one text, or null for none, reads as a list."""
+    value = row.get("never_covered")
+    kinds = [] if value is None else [value] if isinstance(value, str) else value
+    if not isinstance(kinds, list) or not all(isinstance(k, str) and k for k in kinds):
+        sys.exit(f"never_covered is not a list of kinds for {row['op_id']} ({row['connector_id']})")
+    return set(kinds)
 
 
 def agent_preview(row: dict) -> dict[str, bool]:
@@ -281,8 +322,10 @@ def differences(base: dict, head: dict) -> list[Change]:
             kinds.append("lowered_level")
         if old["needs_approval"] and not new["needs_approval"]:
             kinds.append("lost_approval")
-        if old["never_covered"] is not None and new["never_covered"] is None:
+        if never_kinds(old) - never_kinds(new):
             kinds.append("lost_never")
+        if old.get("root_shell") is True and new.get("root_shell") is not True:
+            kinds.append("lost_root_shell")
         if old["class"] in CREDENTIAL_CLASSES and new["class"] not in CREDENTIAL_CLASSES:
             kinds.append("left_credential")
         kinds += _lost_who_may(old, new)

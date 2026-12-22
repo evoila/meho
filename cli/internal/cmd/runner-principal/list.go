@@ -128,9 +128,8 @@ func printListTable(w io.Writer, r *api.RunnerPrincipalListResponse) {
 	}
 }
 
-// hasSetAside says whether the answer holds the set-aside counts. The server
-// sends them only with RUNNER_CHECKS_ENABLED on; without them the table has
-// no such columns.
+// hasSetAside says whether the answer holds the set-aside counts; without
+// them (for example against an older server) the table omits those columns.
 func hasSetAside(principals []api.RunnerPrincipalRead) bool {
 	for _, e := range principals {
 		if e.SetAsideCount != nil {

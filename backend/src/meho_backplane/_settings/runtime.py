@@ -250,18 +250,9 @@ class RuntimeSettings(BaseModel):
         scope. Deployments with fine-grained scope enforcement set
         this to the value the IdP expects. Set via
         ``VCF_PAIF_OIDC_SCOPE``.
-    runner_checks_enabled:
-        Off by default. When on, a check bound to a runner counts like a
-        central check: the result a runner posts for its own check sets the
-        state of the check, shows on the dashboard, sends mails on change and
-        recovery and can start the investigator. A dead runner shows its
-        checks as ``unknown``. When off, MEHO only stores runner results.
-        Env ``RUNNER_CHECKS_ENABLED``.
     runner_check_results_retention_days:
-        Days the clean-up job keeps raw runner result rows while
-        ``RUNNER_CHECKS_ENABLED`` is on (default 7; ``0`` keeps them). With
-        the switch off, the job deletes none. Env
-        ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+        Days the clean-up job keeps raw runner result rows (default 7;
+        ``0`` keeps them). Env ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     """
 
     # Checks per-tick evidence retention (#2756, Initiative #2780) -- the
@@ -512,14 +503,8 @@ class RuntimeSettings(BaseModel):
     # answer came. Off by default: the result is as before. Set via
     # ``CHECKS_FAILED_CALL_DETAILS``.
     checks_failed_call_details: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # With this switch on, the results of a runner count like the results of a
-    # central check: they set the state of the check, show on the dashboard,
-    # send mails and can start the investigator. Off by default: results are
-    # only stored. Set via ``RUNNER_CHECKS_ENABLED``.
-    runner_checks_enabled: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    # Days the clean-up job keeps raw ``runner_check_results`` rows while
-    # ``RUNNER_CHECKS_ENABLED`` is on. ``0``, or the switch off, keeps them for
-    # ever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
+    # Days the clean-up job keeps raw ``runner_check_results`` rows.
+    # ``0`` keeps them forever. Set via ``RUNNER_CHECK_RESULTS_RETENTION_DAYS``.
     runner_check_results_retention_days: int = Field(default=7, ge=0, le=3650)
     # #2717 (Initiative #2716) — mail.* typed connector: one deployment-level
     # SMTP block shared by the agent-callable ``mail.send`` op and the checks
@@ -825,7 +810,6 @@ def runtime_env() -> dict[str, Any]:
             os.environ.get("CHECKS_INVESTIGATION_POLL_TIMEOUT_SECONDS", "600"),
         ),
         checks_failed_call_details=parse_bool_env(os.environ.get("CHECKS_FAILED_CALL_DETAILS")),
-        runner_checks_enabled=parse_bool_env(os.environ.get("RUNNER_CHECKS_ENABLED", "false")),
         runner_check_results_retention_days=int(
             os.environ.get("RUNNER_CHECK_RESULTS_RETENTION_DAYS", "7"),
         ),

@@ -1073,6 +1073,20 @@ set).
   `connector_tls_verify_failed` envelope, while other ConnectError failures
   retain their established `connector_error` envelope. Flight-recorder spans
   remain #3408.
+- **Oversized and multi-message upstream HTTP faults (#3830):** When an
+  upstream HTTP 4xx/5xx error body exceeds the inline `upstream_message` cap
+  (2 KB) or carries multiple vendor messages that do not all appear in the
+  inline summary (for example vCenter Supervisor `INVALID_ARGUMENT` with a
+  `messages[]` array), `operations/_upstream_error_handle.py` redacts the
+  bounded body (up to 128 KiB, also hiding `target.secret_ref` for agent
+  callers and approved agent runs),
+  spills it as a tenant- and operator-scoped JSONFlux document handle
+  (`{http_status, error_code, upstream_error, extracted: {messages, count}}`), attaches `handle`
+  and `extras["upstream_error_handle_id"]` (plus
+  `extras["upstream_messages_count"]` when messages were extracted) to the
+  `OperationResult`, and records `handle_id` on the fault audit row. Operations
+  that send secrets (`sends_secret`), 3xx redirects, and redaction failures
+  never spill a handle (fail-closed).
 - **Sibling Tasks that cite this doc:**
   T1 [#1142](https://github.com/evoila/meho/issues/1142) (dispatcher),
   T5 [#1146](https://github.com/evoila/meho/issues/1146) (feed),

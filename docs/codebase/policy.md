@@ -305,7 +305,10 @@ of `docs-site/guides/policy-file.md`.
   of another tenant, goes to the database as before. Outside the card,
   `load_overrides` reads at most 250 connectors per query.
   `_visible_rows` leaves out a connector whose code is missing with one
-  read (`code_missing_connectors`). The card drops the gate's info lines
+  read (`code_missing_connectors`), and loads the rows without the large
+  columns no decision reads (`_COLUMNS_NOT_READ`: the response schema, the
+  hints, the description and the search vector), because each open approval
+  window of an import makes the plan again. The card drops the gate's info lines
   (`quiet_info_lines` in `logging.py`), logs one `policy_card_planned`
   line, and gives the event loop a turn every 250 operations, so the
   health check still answers. `POST /api/v1/policy/validate` and

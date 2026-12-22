@@ -19,6 +19,7 @@ connector. With 10,000 operations a check of a 20-line file took minutes.
 * The gate's info lines are left out of the log while the card runs; a
   single call still logs its line.
 * The card gives the event loop a turn every 250 operations.
+* The card loads no large column that it does not need.
 * A file with a mistake works out no card.
 
 DB is the autouse per-test SQLite + ``alembic upgrade head``.
@@ -287,6 +288,22 @@ async def test_a_preview_reads_the_same_number_of_times_for_twice_the_operations
         bigger = await _preview(TENANT)
     assert len(bigger.diff["runs_at_once"]["Admin"]) > 500
     assert len(more) == len(with_step)
+
+
+@pytest.mark.asyncio
+@pytest.mark.usefixtures("catalog")
+async def test_a_preview_does_not_load_the_large_columns(embedding: AsyncMock) -> None:
+    """Whole rows of 9,000 operations took 300 MB for each plan, also for an open window."""
+    await _seed(embedding)
+    with _count_reads() as statements:
+        plan = await _preview(TENANT)
+    # A step the tenant may not use is looked up by its id: one whole row.
+    reads = [r for r in statements if "endpoint_descriptor.op_id = " not in r]
+    assert len(plan.diff["runs_at_once"]["Admin"]) > 250
+    assert any("endpoint_descriptor.parameter_schema" in r for r in reads)
+    for column in ("response_schema", "llm_instructions", "description", "embedding"):
+        found = [r[:150] for r in reads if f"endpoint_descriptor.{column}" in r]
+        assert not found, f"{column}: {found}"
 
 
 @pytest.mark.asyncio

@@ -42,7 +42,6 @@ from meho_backplane.db.models import (
     Target,
     TenantPolicy,
 )
-from meho_backplane.gateway.deadman import _run_one_tick
 from meho_backplane.runner import wire
 from meho_backplane.settings import get_settings
 
@@ -282,16 +281,6 @@ async def test_a_dashboard_whose_checks_all_run_on_the_runner_gets_the_notice(
 
 
 @pytest.mark.asyncio
-async def test_switch_off_leaves_the_states_alone(client: TestClient) -> None:
-    await _seed_runnable_world()
-    sensor_id = await _seed_sensor()
-
-    _get_assignment(client, features=None)
-
-    assert (await _sensor(sensor_id)).last_state == "ok"
-
-
-@pytest.mark.asyncio
 async def test_a_check_resumed_while_its_runner_is_stale_reads_unknown(
     switch_on: None, notices: list[Any]
 ) -> None:
@@ -324,30 +313,6 @@ async def test_a_resumed_check_of_a_live_runner_keeps_its_state(switch_on: None)
     await set_sensor_status(
         uuid.UUID("00000000-0000-0000-0000-00000000a0a0"), sensor_id, SensorStatus.ACTIVE
     )
-    assert (await _sensor(sensor_id)).last_state == "ok"
-
-
-@pytest.mark.asyncio
-async def test_dead_man_sweep_with_the_switch_off_marks_no_check() -> None:
-    await _seed_identities()
-    sensor_id = await _seed_sensor()
-    async with get_sessionmaker()() as session:
-        from meho_backplane.db.models import RunnerPrincipal
-
-        session.add(
-            RunnerAssignmentRow(
-                tenant_id=uuid.UUID("00000000-0000-0000-0000-00000000a0a0"),
-                runner_name="runner-a",
-                items=[],
-            )
-        )
-        await session.execute(
-            update(RunnerPrincipal).values(last_seen_at=datetime.now(UTC) - timedelta(hours=1))
-        )
-        await session.commit()
-
-    await _run_one_tick()
-
     assert (await _sensor(sensor_id)).last_state == "ok"
 
 

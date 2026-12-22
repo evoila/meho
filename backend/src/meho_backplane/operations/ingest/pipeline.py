@@ -97,6 +97,7 @@ from meho_backplane.connectors._shared.log_host import spec_source_for_log
 from meho_backplane.connectors.profile import AuthSchemeName, ExecutionProfile
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.operations._ingested_owner import assert_ingest_target_accepts
+from meho_backplane.operations.ingest import import_guard
 from meho_backplane.operations.ingest._internals import (
     OP_CROSS_TENANT_INGEST,
     write_audit_row,
@@ -604,7 +605,12 @@ class IngestionPipelineService:
         caller), and :meth:`ingest` re-runs it as defence-in-depth so
         the CLI / MCP siblings that hit the service layer directly
         get the same isolation even if they skip the route gate.
+        Only a person imports: an agent login, a service login and a hosted
+        agent run get
+        :class:`~meho_backplane.operations.ingest.import_guard.ImportNeedsPersonError`
+        (a :class:`PermissionError`) first, in every scope.
         """
+        import_guard.refuse_non_person(self._operator)
         if tenant_id is None:
             if not self._operator.platform_admin:
                 raise PermissionError(
@@ -617,6 +623,23 @@ class IngestionPipelineService:
             raise PermissionError(
                 f"operator tenant_id={self._operator.tenant_id} cannot ingest into "
                 f"tenant_id={tenant_id}",
+            )
+
+    async def assert_tenant_import_allowed(
+        self, *, product: str, version: str, impl_id: str, tenant_id: UUID | None
+    ) -> None:
+        """Refuse a tenant import under the name of a connector that has built-in operations.
+
+        Raises
+        :class:`~meho_backplane.operations.ingest.import_guard.TenantImportOfBuiltinConnectorError`.
+        :meth:`ingest` runs it before any spec fetch or write. The REST
+        route and the MCP tool run the same check before a background
+        import stores its job row
+        (:func:`~meho_backplane.operations.ingest.import_guard.refuse_tenant_import_of_builtin_connector`).
+        """
+        async with self._sessionmaker()() as session:
+            await import_guard.assert_tenant_import_allowed(
+                session, product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
             )
 
     def _validate_spec_versions(
@@ -826,6 +849,9 @@ class IngestionPipelineService:
         # The rows would run on the class that serves this name; refuse when
         # that class runs only its own hand-written operations.
         assert_ingest_target_accepts(product=product, version=version, impl_id=impl_id)
+        await self.assert_tenant_import_allowed(
+            product=product, version=version, impl_id=impl_id, tenant_id=tenant_id
+        )
         # A label that belongs to none of the product's catalog versions is
         # refused before any download (#8129): MEHO cannot tell which safety
         # rules hold for it.

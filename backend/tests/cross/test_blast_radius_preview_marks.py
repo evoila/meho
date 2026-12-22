@@ -688,6 +688,7 @@ MARKED_CASES: Final[Mapping[str, BuilderCase]] = {
     "linux.packages.upgrade": BuilderCase(
         _linux_packages, _target("linux"), {"packages": ["openssl"]}
     ),
+    "linux.script.run_as_root": BuilderCase(_no_connector, _target("linux"), {}),
     "pfsense.alias.delete": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.alias.member.remove": BuilderCase(_pfsense, _target("pfsense"), {}),
     "pfsense.filter.rule.delete": BuilderCase(

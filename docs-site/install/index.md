@@ -193,12 +193,18 @@ show what you type:
 
 ```bash
 kubectl get namespace meho >/dev/null 2>&1 || kubectl create namespace meho
-printf 'Temporary password of admin (16 or more characters): '; IFS= read -rs ADMIN_PASSWORD; echo
-printf '%s' "$ADMIN_PASSWORD" \
-  | kubectl -n meho create secret generic meho-core-first-login \
-      --from-literal=admin_username=admin --from-file=admin_password=/dev/stdin
-unset ADMIN_PASSWORD
-kubectl -n meho label secret meho-core-first-login meho.evoila.com/managed-by=core-bootstrap
+{
+  printf 'Temporary password of admin (16 or more characters): '; IFS= read -rs ADMIN_PASSWORD; echo
+  if [ -n "$ADMIN_PASSWORD" ]; then
+    printf '%s' "$ADMIN_PASSWORD" \
+      | kubectl -n meho create secret generic meho-core-first-login \
+          --from-literal=admin_username=admin --from-file=admin_password=/dev/stdin \
+      && kubectl -n meho label secret meho-core-first-login meho.evoila.com/managed-by=core-bootstrap
+  else
+    echo 'No password was typed. Nothing was made.'
+  fi
+  unset ADMIN_PASSWORD
+}
 ```
 
 The install keeps this Secret. At the first sign-in, the login system

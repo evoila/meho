@@ -560,9 +560,10 @@ _REPORT_NAMES = (
 )
 _PASSED = "steps.hide-proxy-name.outcome == 'success'"
 
-# A made-up proxy name, with a port, under the reserved .invalid domain.
-_FAKE_PROXY = "cache.ci-proxy.invalid:8443/mirror/hub"
-_FAKE_HOST = "cache.ci-proxy.invalid"
+# A made-up proxy name with a port. The host is a loopback address, so the
+# step resolves it without a network.
+_FAKE_PROXY = "127.0.0.2:8443/mirror/hub"
+_FAKE_HOST = "127.0.0.2"
 _SAMPLE = """<?xml version="1.0" encoding="utf-8"?>
 <testsuites><testsuite name="pytest" errors="1" failures="1" skipped="1" tests="3">
 <testcase classname="tests.integration.test_db" name="test_up[{P}/postgres:16]" time="0.1"/>
@@ -572,7 +573,7 @@ _SAMPLE = """<?xml version="1.0" encoding="utf-8"?>
 <failure message="dial tcp: lookup {H}: no such host">ConnectionError at {HP}</failure></testcase>
 <testcase classname="tests.integration.test_db" name="test_error" time="0.3">
 <error message="404 for url http+docker://localhost/v1.47/images/{E}%2Fmongo%3A8/json">
-also {e}%2fvalkey%3a8 and the text cacheXci-proxyXinvalid stays</error></testcase>
+also {e}%2fvalkey%3a8 and the text 127X0X0X2 stays</error></testcase>
 </testsuite></testsuites>
 """
 
@@ -620,10 +621,10 @@ def test_ci_hide_step_takes_the_proxy_name_out_of_the_reports(job_id: str, tmp_p
         check=False,
     )
     assert result.returncode == 0, result.stdout + result.stderr
-    assert "ci-proxy" not in result.stdout + result.stderr
+    assert _FAKE_HOST not in result.stdout + result.stderr
     for name in _REPORTS[job_id]:
         text = (tmp_path / name).read_text()
-        assert "ci-proxy.invalid" not in text.lower(), name
+        assert _FAKE_HOST not in text, name
         assert "mirror%2fhub" not in text.lower(), name
         assert text == expected, name
 
@@ -667,7 +668,7 @@ def test_ci_report_uploads_wait_for_the_hide_step(job_id: str) -> None:
 
 def test_hide_script_reads_the_value_as_text(tmp_path: Path) -> None:
     report = tmp_path / "r.xml"
-    report.write_text("a.b.c/d and aXbXc/d and aXb.c")
+    report.write_text("127.0.0.2/d and 127X0X0X2/d and 127X0.0.2")
     result = subprocess.run(
         [
             "python3",
@@ -676,13 +677,13 @@ def test_hide_script_reads_the_value_as_text(tmp_path: Path) -> None:
             str(report),
             str(tmp_path / "missing.xml"),
         ],
-        env={"CI_IMAGE_PROXY": "a.b.c/d", "PATH": "/usr/bin:/bin"},
+        env={"CI_IMAGE_PROXY": "127.0.0.2/d", "PATH": "/usr/bin:/bin"},
         capture_output=True,
         text=True,
         check=False,
     )
     assert result.returncode == 0, result.stderr
-    assert report.read_text() == "PROXY and aXbXc/d and aXb.c"
+    assert report.read_text() == "PROXY and 127X0X0X2/d and 127X0.0.2"
 
 
 # --- security-scan.yml: the scan image ----------------------------------

@@ -25,8 +25,7 @@ const SessionIDHeader = "Meho-Session-Id"
 // CommandHeader is the request header that carries the command path of
 // the running CLI command without the program name, for example
 // "vmware vm list". Only the command names are sent, never an argument
-// or a flag. With AUDIT_SESSION_LINKS on, the backplane stores it on the
-// audit rows of the request, so an uploaded agent session that ran the
+// or a flag. The backplane stores it on the audit rows of the request, so an uploaded agent session that ran the
 // command can find its rows.
 const CommandHeader = "Meho-Command"
 

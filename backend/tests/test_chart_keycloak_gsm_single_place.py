@@ -270,3 +270,115 @@ def test_gsm_examples_set_each_value_once(name: str) -> None:
     assert data["KEYCLOAK_ISSUER_URL"] == values["keycloak"]["issuer"]
     assert data["GSM_PROJECT"] == values["gsm"]["project"]
     assert data["GSM_PARAM_ALLOWED_PROJECTS"] == values["gsm"]["project"]
+
+
+_NOTES_PROBE = """apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notes-probe
+data:
+  notes: {{ tpl (.Files.Get "notes-probe.txt") . | quote }}
+"""
+
+
+def _notes(tmp_path: Path, *args: str) -> str:
+    chart = tmp_path / "meho"
+    if not chart.exists():
+        shutil.copytree(_CHART_DIR, chart)
+        shutil.copy(chart / "templates" / "NOTES.txt", chart / "notes-probe.txt")
+        (chart / "templates" / "zz-notes-probe.yaml").write_text(_NOTES_PROBE, encoding="utf-8")
+    result = subprocess.run(
+        [
+            "helm",
+            "template",
+            "test",
+            str(chart),
+            *_BASE,
+            "--show-only",
+            "templates/zz-notes-probe.yaml",
+            *args,
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    notes: str = yaml.safe_load(result.stdout)["data"]["notes"]
+    return notes
+
+
+def test_notes_warns_when_gsm_backend_has_empty_allowed_projects(tmp_path: Path) -> None:
+    notes = _notes(
+        tmp_path,
+        *_WITH_ISSUER,
+        "--set",
+        "config.vaultAddr=",
+        "--set",
+        "config.credentialBackend=gsm",
+        "--set",
+        "gsm.enabled=false",
+        "--set",
+        "config.gsmProject=proj-a",
+        "--skip-schema-validation",
+    )
+    assert "WARNING: config.credentialBackend=gsm" in notes
+    assert "GSM_PARAM_ALLOWED_PROJECTS is empty" in notes
+    assert "features.gsm_allowed_projects" in notes
+
+
+def test_notes_has_no_gsm_warning_when_allowed_projects_set(tmp_path: Path) -> None:
+    notes = _notes(tmp_path, *_WITH_ISSUER, *_GSM)
+    assert "WARNING: config.credentialBackend=gsm" not in notes
+
+    notes_extra = _notes(
+        tmp_path,
+        *_WITH_ISSUER,
+        "--set",
+        "config.vaultAddr=",
+        "--set",
+        "config.credentialBackend=gsm",
+        "--set",
+        "gsm.enabled=false",
+        "--set",
+        "config.gsmProject=proj-a",
+        "--set",
+        "extraEnv[0].name=GSM_PARAM_ALLOWED_PROJECTS",
+        "--set",
+        "extraEnv[0].value=proj-a",
+        "--skip-schema-validation",
+    )
+    assert "WARNING: config.credentialBackend=gsm" not in notes_extra
+
+    # An empty extraEnv override beats the chart default and must warn.
+    notes_override_empty = _notes(
+        tmp_path,
+        *_WITH_ISSUER,
+        *_GSM,
+        "--set",
+        "extraEnv[0].name=GSM_PARAM_ALLOWED_PROJECTS",
+        "--set-string",
+        "extraEnv[0].value= \\, ",
+    )
+    assert "WARNING: config.credentialBackend=gsm" in notes_override_empty
+
+    # An extraEnv valueFrom entry does not trigger a false warning.
+    notes_value_from = _notes(
+        tmp_path,
+        *_WITH_ISSUER,
+        "--set",
+        "config.vaultAddr=",
+        "--set",
+        "config.credentialBackend=gsm",
+        "--set",
+        "gsm.enabled=false",
+        "--set",
+        "config.gsmProject=proj-a",
+        "--set",
+        "extraEnv[0].name=GSM_PARAM_ALLOWED_PROJECTS",
+        "--set",
+        "extraEnv[0].valueFrom.configMapKeyRef.name=ext",
+        "--set",
+        "extraEnv[0].valueFrom.configMapKeyRef.key=projects",
+        "--skip-schema-validation",
+    )
+    assert "WARNING: config.credentialBackend=gsm" not in notes_value_from

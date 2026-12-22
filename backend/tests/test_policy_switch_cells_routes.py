@@ -170,17 +170,35 @@ async def _post(client: tuple[Any, Any], path: str, token: str, body: dict[str, 
 
 
 async def _mcp(client: tuple[Any, Any], token: str, tool: str, arguments: dict[str, Any]) -> Any:
-    answer = await _post(
-        client,
+    ac, _ = client
+    auth_headers = {"Authorization": f"Bearer {token}"}
+    init = await ac.post(
         "/mcp",
-        token,
-        {
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+        headers=auth_headers,
+    )
+    assert init.status_code == 200, init.text
+    response = await ac.post(
+        "/mcp",
+        json={
             "jsonrpc": "2.0",
             "id": 1,
             "method": "tools/call",
             "params": {"name": tool, "arguments": arguments},
         },
+        headers={**auth_headers, "Mcp-Session-Id": init.headers["mcp-session-id"]},
     )
+    assert response.status_code == 200, response.text
+    answer = response.json()
     assert "error" not in answer, answer
     return answer["result"]["structuredContent"]
 

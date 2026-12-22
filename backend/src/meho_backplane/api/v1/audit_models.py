@@ -86,8 +86,8 @@ class AuditEntryDetail(AuditEntry):
         default=None,
         exclude_if=_is_none,
         description="The stored agent session this row belongs to, for "
-        "`meho sessions show <id>`. Sent only with the switch AUDIT_SESSION_LINKS "
-        "on, to a person who may read sessions, for a row with a stored session.",
+        "`meho sessions show <id>`. Sent only to a person who may read sessions, "
+        "for a row with a stored session.",
     )
 
 

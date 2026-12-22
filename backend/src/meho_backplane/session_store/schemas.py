@@ -104,7 +104,7 @@ class SessionDetail(SessionSummary):
         exclude_if=_is_none,
         description="The MCP sessions of the session's calls: for an upload, the ones MEHO "
         "found at upload; for a hosted agent run, the run itself. Their audit rows link to "
-        "this session. Sent only with the switch AUDIT_SESSION_LINKS on.",
+        "this session.",
     )
 
 

@@ -62,7 +62,7 @@ CHECK_ORDER = ["1", "5", "6", "8", "9", "11", "12", "13", "14", "15", "16", "17"
 NOT_COMPLETE = 3
 DOCS_PAGE = ROOT / "docs/acceptance/custom-policy-check.md"
 OPERATOR_RULE = "approve:operator_up_to_dangerous"
-SETTING = "AUDIT_WRAPPER_ROWS_RETIRED"
+SETTING = "REQUEST_USAGE_RETENTION_DAYS"
 
 
 @unittest.skipUnless(shutil.which("jq") and shutil.which("bash"), "needs bash and jq")
@@ -271,7 +271,7 @@ class StartTest(DryRunTestCase):
 
     def test_stops_when_meho_wrote_no_audit_row_for_its_own_requests(self) -> None:
         self.answers["login-rows"] = rows()
-        self.assert_refused(f"the setting {SETTING} is on", "This script needs it off")
+        self.assert_refused(f"the setting {SETTING} is set", "This script needs it unset")
 
     def test_goes_on_when_the_audit_rows_cannot_be_read_at_the_start(self) -> None:
         self.answers["login-rows"] = {"code": 500, "body": {"detail": "boom"}}
@@ -519,7 +519,7 @@ class Check8Test(DryRunTestCase):
                     self.run_script(),
                     self.EDIT,
                     "no audit row of the refused edit",
-                    f"MEHO writes no such row while the setting {SETTING} is on",
+                    f"MEHO writes no such row while the setting {SETTING} is set",
                 )
 
     def test_fails_when_the_level_became_safe(self) -> None:

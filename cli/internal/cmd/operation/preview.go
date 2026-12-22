@@ -117,9 +117,9 @@ func newPreviewCmd() *cobra.Command {
 			"the operation does not run, so no audit row is written for it. " +
 			"The HTTP request itself is audited like any other request: by " +
 			"default it writes one request row " +
-			"(`http.post:/api/v1/operations/preview`). With " +
-			"AUDIT_WRAPPER_ROWS_RETIRED=true it writes no row, unless the " +
-			"request is refused.\n\n" +
+			"(`http.post:/api/v1/operations/preview`). When request " +
+			"counting is on (REQUEST_USAGE_RETENTION_DAYS is set) it writes " +
+			"no row, unless the request is refused.\n\n" +
 			"The `preview_hash` is the binding the destructive tier requires " +
 			"(#3197): a `safety_level='destructive'` op refuses to dispatch " +
 			"unless `meho operation call` carries a `--preview-hash` from a " +

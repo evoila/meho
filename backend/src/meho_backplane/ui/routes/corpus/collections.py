@@ -107,7 +107,7 @@ from meho_backplane.docs_collections import (
 )
 from meho_backplane.docs_collections.schemas import DocCollectionBackend
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_human_admin_or_403,
@@ -193,24 +193,6 @@ def _project_row(row: DocCollectionORM) -> dict[str, object]:
     }
 
 
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the ``meho_csrf`` double-submit cookie on *response*.
-
-    Mirrors the SameSite=Strict + Secure + non-HttpOnly posture every UI
-    surface's CSRF cookie carries (HTMX must read it to populate
-    ``X-CSRF-Token``); the value MUST equal the token the rendered markup
-    echoes via ``hx-headers`` or the CSRF middleware rejects the submit.
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-
-
 async def _render_table(
     request: Request,
     *,
@@ -243,7 +225,7 @@ async def _render_table(
         else "corpus/collections.html"
     )
     response = get_templates().TemplateResponse(request, template, context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -274,7 +256,7 @@ async def _render_register_modal(
         "corpus/_register_modal.html",
         _build_modal_context(csrf_token),
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -304,7 +286,7 @@ def _render_modal_with_errors(
         context,
         status_code=status_code,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

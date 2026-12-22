@@ -133,6 +133,22 @@ def _rest_cards(client: TestClient, kind: str | None, request_id: str) -> list[d
 
 
 def _mcp_call(client: TestClient, kind: str | None, name: str, arguments: dict[str, Any]) -> Any:
+    auth_headers = {"Authorization": f"Bearer {_token(kind, mcp=True)}"}
+    init = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 0,
+            "method": "initialize",
+            "params": {
+                "protocolVersion": "2025-06-18",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "0"},
+            },
+        },
+        headers=auth_headers,
+    )
+    assert init.status_code == 200, init.text
     resp = client.post(
         "/mcp",
         json={
@@ -141,7 +157,7 @@ def _mcp_call(client: TestClient, kind: str | None, name: str, arguments: dict[s
             "method": "tools/call",
             "params": {"name": name, "arguments": arguments},
         },
-        headers={"Authorization": f"Bearer {_token(kind, mcp=True)}"},
+        headers={**auth_headers, "Mcp-Session-Id": init.headers["mcp-session-id"]},
     )
     assert resp.status_code == 200, resp.text
     body = resp.json()

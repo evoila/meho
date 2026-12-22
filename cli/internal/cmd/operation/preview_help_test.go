@@ -16,7 +16,7 @@ func TestPreviewHelpSaysWhichAuditRowIsWritten(t *testing.T) {
 	for _, want := range []string{
 		"no audit row is written for it",
 		"http.post:/api/v1/operations/preview",
-		"AUDIT_WRAPPER_ROWS_RETIRED=true",
+		"REQUEST_USAGE_RETENTION_DAYS is set",
 	} {
 		if !strings.Contains(long, want) {
 			t.Errorf("preview help must contain %q; got:\n%s", want, long)

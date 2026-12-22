@@ -216,3 +216,43 @@ WARNING: approvalHandoff.enabled=false, so APPROVAL_HANDOFF_ENCRYPTION_KEY is no
 {{- end }}
   Steps and key rotation: docs/codebase/approvals.md.
 {{- end }}
+{{- if eq .Values.config.credentialBackend "gsm" }}
+{{- $gsmProject := .Values.config.gsmProject }}
+{{- if .Values.gsm.enabled }}
+{{- $gsmProject = .Values.config.gsmProject | default .Values.gsm.project }}
+{{- end }}
+{{- $gsmAllowed := .Values.gsm.allowedProjects | default list }}
+{{- if and (not $gsmAllowed) .Values.gsm.enabled $gsmProject }}
+{{- $gsmAllowed = list $gsmProject }}
+{{- end }}
+{{- $gsmAllowedExtraEnvSeen := false }}
+{{- $gsmAllowedExtraEnvConfigured := false }}
+{{- range .Values.extraEnv }}
+{{- if eq .name "GSM_PARAM_ALLOWED_PROJECTS" }}
+{{- $gsmAllowedExtraEnvSeen = true }}
+{{- if .valueFrom }}
+{{- $gsmAllowedExtraEnvConfigured = true }}
+{{- else }}
+{{- $gsmAllowedExtraEnvConfigured = ne (regexReplaceAll "[,\\s]" (default "" .value) "") "" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $gsmAllowedEffective := gt (len $gsmAllowed) 0 }}
+{{- if $gsmAllowedExtraEnvSeen }}
+{{- $gsmAllowedEffective = $gsmAllowedExtraEnvConfigured }}
+{{- end }}
+{{- if not $gsmAllowedEffective }}
+
+WARNING: config.credentialBackend=gsm, but no allowed Google Cloud projects are configured (GSM_PARAM_ALLOWED_PROJECTS is empty).
+
+  MEHO refuses every gsm: target login until at least one Google Cloud project
+  is listed.
+
+  To fix it:
+    Set gsm.allowedProjects (for example --set 'gsm.allowedProjects={my-gcp-project}')
+    or enable gsm.enabled=true with gsm.project=<your-gcp-project>, then run helm upgrade.
+
+  Check the state any time on GET /ready under features.gsm_allowed_projects
+  or on GET /api/v1/health.
+{{- end }}
+{{- end }}

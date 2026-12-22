@@ -471,8 +471,9 @@ user and vendor data (`*user-data*`, `*vendor-data*`, the combined
 files), the nslcd LDAP client config `/etc/nslcd.conf` (bind password),
 the Vault config under `/etc/vault.d` and its data under `/var/lib/vault`,
 the MySQL maintenance login `/etc/mysql/debian.cnf`, the container
-`config.json` files under `/run/containerd/io.containerd.runtime.v2.task`
-and `/run/k3s/containerd` (container environment), the APT repository
+`config.json` files under `/run/containerd/io.containerd.runtime.v2.task`,
+`/run/k3s/containerd` and `/run/docker/containerd/daemon/io.containerd.runtime.v2.task`
+(the containerd that dockerd starts itself; container environment), the APT repository
 logins `/etc/apt/auth.conf` and under `/etc/apt/auth.conf.d`, the systemd
 credentials under `/etc/credstore` and `/run/credstore`, the RabbitMQ `/var/lib/rabbitmq/.erlang.cookie`, the
 kubelet registry logins `/var/lib/kubelet/config.json`, every backup of
@@ -482,9 +483,14 @@ case. Public files next to them (`/etc/passwd`, `*.pub`, `/etc/ssl/certs`,
 `/etc/ceph/ceph.conf`, `/var/log/secure`, RKE2 agent logs, pod logs under
 `/var/log/pods`, Docker container logs) stay readable. A Ceph key inside a
 readable file (`/etc/ceph/ceph.conf`, a log) is hidden by the `ceph_key`
-redaction rule of the default policy (`redaction.md`). A `bindpw` or
-`rootpw` line in a readable file (for example a copy of an LDAP client
-config) has its value hidden by the `api_key` rule.
+redaction rule of the default policy (`redaction.md`). A `bindpw`,
+`rootpw` or `olcRootPW:` line and a netrc `password` in a readable file
+(for example a copy of an LDAP client config) have their value hidden by
+the `api_key` rule, also after a byte order mark at the start of the file
+and in a file with a carriage return alone at each line end.
+`linux.log.tail` splits its rows at each new line only, as `tail` counts
+lines, so a value with a form feed or another line mark in it stays in
+one row.
 
 The check runs twice:
 
@@ -575,7 +581,8 @@ in `ops_write.py`; the root-elevation primitive lives in `_sudo.py`.
 |---|---|---|---|---|
 | `linux.file.write` | `file` | `dangerous` + approval | `path`, `content`, `validate_command?`, `backup?` | `{written, path, backup_path, validated, rolled_back}` |
 | `linux.service.control` | `service` | `dangerous` + approval | `action`, `unit`, `daemon_reload?` | `{unit, action, daemon_reload, ok}` |
-| `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `use_sudo?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` |
+| `linux.script.run` | `exec` | `dangerous` + approval | `script`, `interpreter?`, `arguments?`, `working_directory?`, `env?`, `secret_env?`, `timeout_seconds?`, `script_ref?`, `expected_sha256?` | `{stdout, total, stderr, exit_code, interpreter, used_sudo}` (`used_sudo` is always `false`) |
+| `linux.script.run_as_root` | `exec` | `destructive` + approval | the same as `linux.script.run` | the same; `used_sudo` is always `true` |
 | `linux.sysctl.write` | `system` | `dangerous` + approval | `key`, `value` | `{key, value, applied, dropin_path}` |
 | `linux.firewall.load` | `firewall` | `dangerous` + approval | `ruleset`, `backend?`, `rollback_after_seconds?` | `{applied, backend, validated}`, plus `{rollback_id, rollback_due_at}` with the timer |
 | `linux.firewall.confirm` | `firewall` | `dangerous` + approval | `rollback_id`, `install_path?` | `{confirmed, rollback_id, installed, install_path}` |
@@ -594,6 +601,32 @@ blast-radius builder gate (which refuses to park a `destructive` op without
 a bound blast-radius preview) does not apply here — `file.write` is
 `dangerous`, not `destructive`. The package upgrade is `destructive`; see
 "OS patching".
+
+**A script run as root is its own operation.** `linux.script.run` runs the
+script as the SSH login, never as root. `linux.script.run_as_root` runs the
+same script as root through `sudo`, with the sudo password from the
+target's Vault secret (#3551). The policy model never lets a fact or a
+level depend on a parameter, so the old `use_sudo` parameter is gone:
+
+- Both ops declare the same nine facts. "Cannot be undone" makes the table
+  give `destructive` to both. `linux.script.run` stays `dangerous` with every
+  call waiting for a person (its entry in `NO_BLAST_RADIUS_PREVIEW_YET`).
+  `linux.script.run_as_root` registers at `destructive`: a person approves
+  each call, and no standing grant or run approval covers it.
+- Only `linux.script.run_as_root` carries the root-shell mark
+  (`declare_root_shell`).
+- Its preview (`_linux_script_run_as_root_preview`) is the script card plus a
+  `blast_radius` block: the object is `{target, runs_as: "root"}`, no
+  children, `irreversibility: "permanent"`. The script can change anything
+  on the host, so the card names the whole host.
+- A call needs the `preview_hash` of a preview of the same call, as every
+  `destructive` call does. That preview comes from the card only:
+  `redacted_body` is `null`, so the script text is never copied into it,
+  and a caller whom the policy refuses gets no preview.
+- A grant names one op id, so it can allow one and refuse the other.
+- `linux.script.run` refuses a set `use_sudo` (a request that waited from
+  before the split) before it reads Vault or opens SSH. The message names
+  both ops. A request that waits with `use_sudo` must be asked again.
 
 `sysctl.write` of a key or a value that can make the kernel run a program
 or write a file is a credential call: it counts at least as `dangerous`. Since release 0.50, a standing grant or a run approval covers it by its risk level in force, up to `dangerous` ([policy.md](policy.md), "The decision of a call").
@@ -959,7 +992,7 @@ keeps answering other requests while it works. In `preview_operation`,
 the preview builder of a credential write runs only for a caller whom
 the policy does not refuse.
 
-Next to the script fields, `ops_write.py` (`_linux_script_run_preview`) adds:
+Next to the script fields, `ops_write.py` (`_script_preview`, for both script ops) adds:
 
 | Field | What it holds |
 |---|---|
@@ -1327,8 +1360,9 @@ approval never covers them.
 - `ops_packages_write.py` — `linux.packages.upgrade` and its preview
   builder; `ops_power.py` — `linux.power.reboot`.
 - `_sudo.py` — `run_remote_bash_with_sudo`, the root-elevation primitive.
-- `op_classes.py` — declares `linux.file.write` and `linux.script.run` as
-  `credential_write` for the broadcast classifier.
+- `op_classes.py` — declares `linux.file.write`, `linux.script.run` and
+  `linux.script.run_as_root` as `credential_write` for the broadcast
+  classifier, and marks the root writes with `declare_root_shell`.
 
 ## Control flow
 

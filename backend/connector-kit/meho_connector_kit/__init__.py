@@ -39,11 +39,11 @@ from meho_backplane.connectors._shared.cache_key import target_cache_key as _tar
 from meho_backplane.connectors._shared.credential_backend import CredentialsReadError
 from meho_backplane.connectors._shared.http_client import build_http_client
 from meho_backplane.connectors._shared.login_mark import login_request
+from meho_backplane.connectors._shared.secret_readers import DEFAULT_READ_TTL_SECONDS
 from meho_backplane.connectors._shared.system_operator import (
     is_system_operator,
     synthesise_system_operator,
 )
-from meho_backplane.connectors._shared.secret_readers import DEFAULT_READ_TTL_SECONDS
 from meho_backplane.connectors._shared.token_cache import BaseTokenCache as _BaseTokenCache
 from meho_backplane.connectors._shared.vault_creds import (
     OperatorTokenRequiredError,
@@ -92,6 +92,7 @@ from meho_backplane.operations._preview import (
     register_preview_builder,
 )
 from meho_backplane.operations._validate import compute_audit_digest_hash
+from meho_backplane.operations.approval_params import project_approval_params
 from meho_backplane.operations.caller_address import CALLER_ADDRESS_MARKER
 from meho_backplane.operations.dead_handler_sweep import RetiredOp, register_retired_operations
 from meho_backplane.operations.ingest.catalog import register_connector_catalog
@@ -379,6 +380,7 @@ __all__ = [
     "load_param_secret_data",
     "load_vault_secret_data",
     "login_request",
+    "project_approval_params",
     "read_zip_member_bounded",
     "refresh_rejected_session",
     "register_connector_catalog",

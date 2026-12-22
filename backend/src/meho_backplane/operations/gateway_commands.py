@@ -45,7 +45,9 @@ channel (#2498/#2502).
 Transaction discipline: :func:`mint_gateway_command` and
 :func:`accept_command_result` take an open session and flush; the **caller**
 owns the commit so the mint (or consume + record + audit) lands atomically
-(mould: :mod:`meho_backplane.operations.approval_queue`).
+(mould: :mod:`meho_backplane.operations.approval_queue`). The one exception is
+a refused ``remote-write`` mint: the mint commits that refusal's audit row
+itself, in its own session, so the row survives when the caller rolls back.
 """
 
 from __future__ import annotations
@@ -311,6 +313,12 @@ async def _audit_remote_write_refusal(
     When the write or its commit fails, the failure is logged and the mint
     still refuses with *code*; the result then has no
     :attr:`MintResult.refusal_audit_id`.
+
+    On SQLite, when the caller's transaction already has writes (for example
+    a caller that wrote first, or a second mint of the same approval in the
+    same session before a commit), the refusal row can be lost because
+    SQLite holds a single writer lock; the failure is logged with every
+    identifying field and the mint still refuses.
     """
     from meho_backplane.db.engine import get_sessionmaker
 
@@ -322,8 +330,10 @@ async def _audit_remote_write_refusal(
     }
     if approval_request_id is not None:
         payload["approval_request_id"] = str(approval_request_id)
+    agent_session_id: uuid.UUID | None = None
     audit_id = uuid.uuid4()
     try:
+        agent_session_id = resolve_audit_session_id()
         async with get_sessionmaker()() as audit_session:
             await _write_gateway_audit_row(
                 audit_session,
@@ -334,7 +344,7 @@ async def _audit_remote_write_refusal(
                 duration_ms=0.0,
                 payload=payload,
                 event_class=AuditEventClass.POLICY_DECISION,
-                agent_session_id=resolve_audit_session_id(),
+                agent_session_id=agent_session_id,
             )
             await audit_session.commit()
     except Exception:
@@ -344,6 +354,10 @@ async def _audit_remote_write_refusal(
             op_id=op_id,
             operator_sub=operator.sub,
             runner_id=runner_id,
+            approval_request_id=str(approval_request_id)
+            if approval_request_id is not None
+            else None,
+            agent_session_id=str(agent_session_id) if agent_session_id is not None else None,
         )
         return MintResult(refusal_code=code, refusal_reason=reason)
     return MintResult(refusal_code=code, refusal_reason=reason, refusal_audit_id=audit_id)
@@ -439,7 +453,9 @@ async def _write_gateway_audit_row(
 ) -> None:
     """Insert one synchronous ``audit_log`` row for a gateway command event.
 
-    Same-transaction (caller commits), ``method='GATEWAY'``. ``parent_audit_id``
+    Same-transaction (caller commits), ``method='GATEWAY'``; for a refused
+    ``remote-write`` mint, :func:`_refuse_remote_write` commits the row
+    itself in its own session. ``parent_audit_id``
     is set **directly** off the durable ``gateway_command.mint_audit_id`` for
     a result row (the lineage the ``parent_audit_id_var`` mechanism provides,
     read here off the row rather than a contextvar — same discipline as
@@ -536,7 +552,9 @@ async def mint_gateway_command(
     ``approval_request`` row; the command never reaches a runner.
 
     Args:
-        session: Open :class:`AsyncSession`; flushed, not committed.
+        session: Open :class:`AsyncSession`; flushed, not committed for a
+            successful mint (the mint commits the audit row of a refused
+            ``remote-write`` mint itself, in its own session).
         operator: The authorising principal (the policy gate's subject).
         connector_id: The ``product-version`` connector id (parsed for the
             descriptor lookup).

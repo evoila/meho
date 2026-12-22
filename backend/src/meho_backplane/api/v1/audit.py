@@ -163,7 +163,6 @@ from meho_backplane.flight_recorder import (
 from meho_backplane.flight_recorder.agent_view import agent_view_trace
 from meho_backplane.session_store.audit_links import (
     may_read_sessions,
-    session_links_on,
     stored_session_for,
 )
 from meho_backplane.work_ref import WORK_REF_FILTER_DESCRIPTION, WorkRefFilter
@@ -420,11 +419,10 @@ async def show(
     to another tenant".
 
     ``stored_session_id`` names the stored agent session of the row (#4904).
-    It is sent only with the switch ``AUDIT_SESSION_LINKS`` on, to a person
-    who may read sessions
+    It is sent only to a person who may read sessions
     (:func:`~meho_backplane.session_store.audit_links.may_read_sessions`).
     For anyone else, and for a row with no stored session, the answer has
-    no such field: it is the same as before the switch existed.
+    no such field.
     """
     _bind_audit_overrides()
     filters = AuditQueryFilters(audit_id=audit_id, limit=1)
@@ -433,7 +431,7 @@ async def show(
         raise HTTPException(status_code=404, detail="audit row not found")
     entry = result.rows[0]
     link = None
-    if session_links_on() and may_read_sessions(operator):
+    if may_read_sessions(operator):
         async with get_sessionmaker()() as session:
             link = await stored_session_for(
                 session,

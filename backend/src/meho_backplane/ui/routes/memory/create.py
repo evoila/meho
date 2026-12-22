@@ -55,14 +55,13 @@ from meho_backplane.redaction.free_text_secret_check import (
     audit_free_text_secret_refusal,
 )
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.memory._modal_shared import (
     TAGS_MAX_LENGTH,
     TARGET_NAME_MAX_LENGTH,
     build_common_template_context,
     parse_tags,
     scope_label,
-    set_csrf_cookie,
     writable_scopes_for,
 )
 from meho_backplane.ui.routes.memory.render import render_markdown

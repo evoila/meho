@@ -114,6 +114,7 @@ part that starts with an underscore is private by its name too.
 | Secrets | `BaseTokenCache` | Keep one login token per target. Each caller reads the secret as themselves before they get it, again after 15 minutes. A check that runs without a person always logs in on its own. Needs kit 1.21 or higher. |
 | Approvals | `PreviewContext` | What a preview gets: the target, the caller, the inputs and the connector. |
 | Approvals | `PreviewBuilder` | The type of a preview: it shows a person what a change will do, while the change waits for approval. |
+| Approvals | `project_approval_params` | Project every non-secret input on the approval card (redacting secrets and URL logins, summarizing PEM certs, CRLs, public keys and CSRs, and returning a canonical SHA-256 `params_digest`). Needs kit 1.22 or higher. |
 | Approvals | `register_preview_builder` | Register a preview for one operation. |
 | Approvals | `PermissionPreflight` | The type of a check that runs while a change waits: may the caller make it? |
 | Approvals | `register_permission_preflight` | Register such a check for one operation. |

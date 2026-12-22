@@ -18,7 +18,7 @@ runs:
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
       with:
         path: ~/.cache/meho-ci-tools
-        key: ci-tools-kind-${{ runner.os }}-${{ hashFiles('scripts/ci/tool-versions.env') }}
+        key: ci-tools-kind-${{ runner.os }}-${{ hashFiles('scripts/ci/tool-versions.env', 'scripts/ci/install_tool.sh') }}
 
     - name: Install kubectl
       # The same version as the node image of the pinned kind.

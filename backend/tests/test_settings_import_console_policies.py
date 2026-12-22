@@ -283,7 +283,6 @@ async def test_failed_revision_insert_keeps_the_stored_policies(
     """The policies are written in a savepoint; a failed revision insert rolls them back too."""
     if wrapper_rows_retired:
         monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-        monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
         get_settings.cache_clear()
     install_fake_vault(monkeypatch)
     await _seed(kinds=True, gate=False)

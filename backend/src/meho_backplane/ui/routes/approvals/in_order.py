@@ -137,7 +137,7 @@ from meho_backplane.operations.approved_reveal import (
 )
 from meho_backplane.operations.uncertain_outcome import UNCERTAIN_ADVICE, UNCERTAIN_OUTCOME
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import OperationRef
 from meho_backplane.ui.routes.approvals import routes as _routes
 from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
@@ -147,7 +147,6 @@ from meho_backplane.ui.routes.approvals.render import (
     operation_of,
     operations_for,
     project_request_to_view,
-    set_csrf_cookie,
 )
 from meho_backplane.ui.routes.approvals.sign_in import fresh_sign_in_url
 from meho_backplane.ui.routes.approvals.step_limit import (

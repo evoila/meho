@@ -469,8 +469,6 @@ async def test_post_store_link_failure_cleans_up_new_archive_and_quarantine_copi
     await _upload(store, _LINE_1 + _BODY_1)
     before = dict(store.objects)
 
-    monkeypatch.setattr("meho_backplane.session_store.upload.session_links_on", lambda: True)
-
     async def _boom(*_args: object, **_kwargs: object) -> int:
         raise RuntimeError("link db error")
 

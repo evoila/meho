@@ -68,7 +68,10 @@ sees, so it stays off until a before-and-after measurement shows it helps.
   the tool texts. A typed or composite op previews when it is destructive,
   or when it needs approval, is not a credential-class op and is not
   `targets.register` at its built-in risk level. Every other one answers
-  `unavailable`.
+  `unavailable`. A destructive credential-class op with its own preview
+  builder previews from that builder only, as with the switch on:
+  `redacted_body` is `null`, and the builder runs only for a caller whom
+  the policy does not refuse. Example: `linux.script.run_as_root`.
 - **On:**
   - A typed or composite op that is not a read previews, also when it does
     not carry `requires_approval`. Example: `msad.ou.create` runs at once
@@ -262,7 +265,7 @@ event, no policy-gate park. "No audit row" means no row for the
 operation. The request that asks for the preview is audited like any
 other request: by default the REST route and the MCP tool call each write
 one request row (for REST, `http.post:/api/v1/operations/preview`). With
-`AUDIT_WRAPPER_ROWS_RETIRED=true` a preview is routine and writes no row,
+request counting on (`REQUEST_USAGE_RETENTION_DAYS` set) a preview is routine and writes no row,
 unless it is refused (see [request-usage.md](request-usage.md#retiring-the-wrapper-rows)). The synthetic-preview branch keeps this
 contract — it reuses `build_proposed_effect` with **no connector instance**,
 so a pure builder (e.g. `vault.kv.delete`) populates while a live-read

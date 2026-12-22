@@ -30,8 +30,7 @@ MEHO keeps:
   project, app, start and end time, state (`open`, `ended` or
   `unfinished`) and the file hashes;
 - one audit row for each upload, read and delete;
-- with the switch `AUDIT_SESSION_LINKS` on: the links from MEHO's audit
-  log to the session (see "From an audit row to its session" below).
+- the links from MEHO's audit log to the session (see "From an audit row to its session" below).
 
 MEHO never keeps:
 
@@ -310,10 +309,6 @@ Every call sees only the caller's tenant. A session of another tenant
 answers `404 session_not_found`.
 
 ## From an audit row to its session
-
-This part works only with the switch `AUDIT_SESSION_LINKS` set to `true`
-(off by default). With it off, MEHO stores no links and its answers do not
-change.
 
 At upload time MEHO finds the audit rows of the session's MEHO calls:
 

@@ -5,7 +5,7 @@
 
 A Sensor with a ``runner_name`` runs at a site, on that runner, and not in the
 central check loop. The name must belong to a live runner of the Sensor's own
-tenant, and the switch ``RUNNER_CHECKS_ENABLED`` must be on.
+tenant.
 """
 
 from __future__ import annotations
@@ -19,7 +19,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from meho_backplane.db.models import EndpointDescriptor, RunnerPrincipal
 from meho_backplane.gateway.assignment_service import runner_op_refusal
 from meho_backplane.gateway.repository import ensure_assignment_row
-from meho_backplane.settings import get_settings
 
 __all__ = ["SensorRunnerBindingError", "bind_sensor_to_runner", "require_runner_can_run"]
 
@@ -27,10 +26,9 @@ __all__ = ["SensorRunnerBindingError", "bind_sensor_to_runner", "require_runner_
 class SensorRunnerBindingError(Exception):
     """A Sensor cannot be bound to the runner it names.
 
-    ``error_code`` is ``sensor_runner_checks_disabled`` (the switch is off),
-    ``sensor_runner_unknown`` (no live runner of that name in the tenant) or
-    ``sensor_runner_op_unsupported`` (a runner cannot run the operation
-    unattended). The boundary maps each to 422.
+    ``error_code`` is ``sensor_runner_unknown`` (no live runner of that name
+    in the tenant) or ``sensor_runner_op_unsupported`` (a runner cannot run
+    the operation unattended). The boundary maps each to 422.
     """
 
     def __init__(self, error_code: str, message: str) -> None:
@@ -44,16 +42,11 @@ async def bind_sensor_to_runner(
     tenant_id: uuid.UUID,
     runner_name: str,
 ) -> None:
-    """Refuse the binding unless the switch is on and the runner exists.
+    """Refuse the binding unless the runner exists in *tenant_id*.
 
     Also makes sure the runner has an assignment row, so the dead-man sweeper
     watches a runner that has only Sensors. Does not commit.
     """
-    if not get_settings().runner_checks_enabled:
-        raise SensorRunnerBindingError(
-            "sensor_runner_checks_disabled",
-            "runner checks are not turned on (RUNNER_CHECKS_ENABLED)",
-        )
     found = await session.scalar(
         select(RunnerPrincipal.id).where(
             RunnerPrincipal.tenant_id == tenant_id,

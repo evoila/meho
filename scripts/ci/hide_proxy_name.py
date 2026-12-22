@@ -12,11 +12,21 @@ Usage::
 
     CI_IMAGE_PROXY=<host>/<project> python3 -I hide_proxy_name.py FILE...
 
-The script replaces the whole value and its host part (with and without
-its port), also in URL-encoded form (``/`` as ``%2F``, ``:`` as ``%3A``,
-upper or lower case hex). It reads the value as text, never as a pattern.
-A file that does not exist is skipped. With an empty ``CI_IMAGE_PROXY``
-the script changes nothing. It prints no value and no file content.
+The script replaces, in any letter case:
+
+* the whole value, and its host part with and without its port (a host
+  with a trailing dot is caught too);
+* every address the host resolves to when the script runs (an error text
+  of a failed connection can hold one). The script reads them at run time
+  and never prints them;
+* the project part alone, when it has at least ``MIN_PROJECT_LENGTH``
+  characters, so a short common word is never replaced;
+
+each also in URL-encoded form (``/`` as ``%2F``, ``:`` as ``%3A``). It
+reads the value as text, never as a pattern. A file that does not exist is
+skipped. With an empty ``CI_IMAGE_PROXY`` the script changes nothing. When
+the value has no host part, or the host does not resolve, the script
+changes nothing and exits 1, so the upload after it does not run. It prints no value and no file content.
 
 Standard library only, so it runs with ``python3 -I`` before or without
 the project's environment.
@@ -26,42 +36,46 @@ from __future__ import annotations
 
 import os
 import re
+import socket
 import sys
 from pathlib import Path
 from urllib.parse import quote
 
 REPLACEMENT = b"PROXY"
+MIN_PROJECT_LENGTH = 8
 
 
 def _encoded(text: str) -> set[str]:
-    forms = {text}
-    for safe in ("", "/", ":"):
-        upper = quote(text, safe=safe)
-        forms.add(upper)
-        forms.add(_lower_hex(upper))
-    return forms
+    return {text} | {quote(text, safe=safe) for safe in ("", "/", ":")}
 
 
-def _lower_hex(text: str) -> str:
-    return re.sub(r"%[0-9A-F]{2}", lambda m: m.group(0).lower(), text)
+def _host(proxy: str) -> str:
+    """The host part without its port and without a trailing dot."""
+    return proxy.split("/", 1)[0].rsplit(":", 1)[0].rstrip(".")
 
 
-def forms_of(proxy: str) -> list[bytes]:
+def addresses_of(host: str) -> set[str]:
+    """The addresses ``host`` resolves to now. Raises ``OSError`` when it does not resolve."""
+    return {info[4][0].split("%", 1)[0] for info in socket.getaddrinfo(host, None)}
+
+
+def forms_of(proxy: str, addresses: set[str] = frozenset()) -> list[bytes]:
     """Every text to replace, longest first, so the whole value goes before its host."""
-    host = proxy.split("/", 1)[0]
+    host_port, _, project = proxy.partition("/")
     # A DNS or connect error names the host without its port.
-    hosts = {host, host.rsplit(":", 1)[0]}
-    forms = _encoded(proxy)
-    for name in hosts:
+    names = {proxy, host_port, _host(proxy), *addresses}
+    if len(project) >= MIN_PROJECT_LENGTH:
+        names.add(project)
+    forms: set[str] = set()
+    for name in names:
         if name:
             forms |= _encoded(name)
     return sorted((f.encode() for f in forms if f), key=len, reverse=True)
 
 
 def hide(data: bytes, forms: list[bytes]) -> bytes:
-    for form in forms:
-        data = data.replace(form, REPLACEMENT)
-    return data
+    pattern = re.compile(b"|".join(re.escape(form) for form in forms), re.IGNORECASE)
+    return pattern.sub(REPLACEMENT, data)
 
 
 def main(argv: list[str]) -> int:
@@ -69,7 +83,19 @@ def main(argv: list[str]) -> int:
     if not proxy:
         print("CI_IMAGE_PROXY is empty: the reports stay as they are.")
         return 0
-    forms = forms_of(proxy)
+    host = _host(proxy)
+    if not host:
+        print("CI_IMAGE_PROXY has no host part. The reports stay as they are and must not be uploaded.")
+        return 1
+    try:
+        addresses = addresses_of(host)
+    except OSError:
+        print(
+            "The proxy host does not resolve, so its addresses cannot be hidden. "
+            "The reports stay as they are and must not be uploaded."
+        )
+        return 1
+    forms = forms_of(proxy, addresses)
     changed = 0
     for name in argv:
         path = Path(name)

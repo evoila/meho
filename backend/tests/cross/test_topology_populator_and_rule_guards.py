@@ -76,11 +76,19 @@ _FORBIDDEN_IDENTITY_SEGMENTS: frozenset[str] = frozenset(
     {
         "external_ip",
         "external-ip",
+        "external_ips",
+        "external-ips",
+        "node_external_ip",
+        "node-external-ip",
         "nat_ip",
         "nat-ip",
+        "nat_ips",
+        "nat-ips",
         "nat_egress_ip",
         "wan_ip",
         "wan-ip",
+        "wan_ips",
+        "wan-ips",
         "tls_san",
         "tls-san",
     }
@@ -352,9 +360,14 @@ def _check_declarative_rules(
             )
 
         _check_secret_path(violations, rule, "items_path", rule.items_path)
+        _check_secret_path(violations, rule, "map_key_field", rule.map_key_field)
         _check_secret_path(violations, rule, "name_path", rule.node.name_path)
+        for np in rule.node.name_paths:
+            _check_secret_path(violations, rule, "name_paths", np)
         _check_secret_template(violations, rule, "name_template", rule.node.name_template)
         _check_secret_path(violations, rule, "skip_if_truthy", rule.node.skip_if_truthy)
+        for exc_path in rule.node.exclude_values:
+            _check_secret_path(violations, rule, "exclude_values", exc_path)
         for static_key in rule.node.static_properties:
             if is_secret_param_name(str(static_key)):
                 violations.append(

@@ -366,19 +366,14 @@ _GRAPH_NODE_PROPERTY: Final[dict[str, Any]] = {
 def _create_for_settings(definition: ToolDefinition, _operator: Operator) -> ToolDefinition:
     """``meho_sensor_create`` as shown under the current settings.
 
-    With ``RUNNER_CHECKS_ENABLED`` on, the input has ``runner_name``. With
-    ``TOPOLOGY_ESTATE_GRAPH`` on, the input has ``graph_node_id`` and
-    ``graph_node``. With both off, the tool is the registered one, unchanged.
+    With ``TOPOLOGY_ESTATE_GRAPH`` on, the input has ``graph_node_id`` and
+    ``graph_node``. With it off, the tool is the registered one, unchanged.
     """
-    settings = get_settings()
-    if not settings.runner_checks_enabled and not settings.topology_estate_graph:
+    if not get_settings().topology_estate_graph:
         return definition
     schema = copy.deepcopy(definition.inputSchema)
-    if settings.runner_checks_enabled:
-        schema["properties"]["runner_name"] = _RUNNER_NAME_PROPERTY
-    if settings.topology_estate_graph:
-        schema["properties"]["graph_node_id"] = _GRAPH_NODE_ID_PROPERTY
-        schema["properties"]["graph_node"] = _GRAPH_NODE_PROPERTY
+    schema["properties"]["graph_node_id"] = _GRAPH_NODE_ID_PROPERTY
+    schema["properties"]["graph_node"] = _GRAPH_NODE_PROPERTY
     return definition.model_copy(update={"inputSchema": schema})
 
 
@@ -527,6 +522,7 @@ register_mcp_tool(
                         "fit the target's product and version (default false)."
                     ),
                 },
+                "runner_name": _RUNNER_NAME_PROPERTY,
             },
             "required": ["name", "connector_id", "op_id", "assertion", "cadence_kind"],
             "additionalProperties": False,

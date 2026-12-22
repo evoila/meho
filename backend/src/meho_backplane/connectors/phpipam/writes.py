@@ -38,7 +38,7 @@ Release never sends ``remove_dns``: DNS records stay with the DNS connectors.
 from __future__ import annotations
 
 import re
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any, Final, Literal
 
 import httpx
 
@@ -58,9 +58,14 @@ from meho_backplane.connectors.phpipam._paths import (
     _ADDRESS_PATH,
     _ADDRESSES_PATH,
     _FIRST_FREE_PATH,
+    _SUBNET_ADDRESS_PATH,
 )
 from meho_backplane.connectors.phpipam.reads import used_addresses
 from meho_backplane.operations._preview import PreviewContext, register_preview_builder
+from meho_backplane.operations._redirect_outcome import (
+    ReadBackVerdict,
+    register_redirect_read_back,
+)
 
 if TYPE_CHECKING:
     from meho_backplane.auth.operator import Operator
@@ -441,10 +446,122 @@ async def _release_preview(ctx: PreviewContext) -> dict[str, Any] | None:
     return preview
 
 
+async def _read_address_strict(
+    conn: PhpipamConnector,
+    operator: Operator,
+    target: PhpipamTargetLike,
+    subnet_id: int,
+    ip: str,
+) -> tuple[Literal["present", "absent", "malformed"], dict[str, Any] | None]:
+    """Read one address in strictly one GET (no retries, no redirects).
+
+    Distinguishes real 404 / empty-list absence from malformed 200 responses
+    (including ``{"data": null}``, which counts as malformed, never absent).
+    """
+    from meho_backplane.connectors.phpipam._paths import api_path
+    from meho_backplane.connectors.phpipam.session import resolve_target_config
+
+    config = resolve_target_config(target)
+    path = api_path(
+        config.base_path,
+        _SUBNET_ADDRESS_PATH,
+        {"app_id": config.app_id, "ip": ip, "subnet_id": subnet_id},
+    )
+    body = await conn._single_get_json_no_redirect(
+        target,
+        path,
+        operator=operator,
+        not_found_ok=True,
+    )
+    if body is None:
+        return "absent", None
+    if not isinstance(body, dict) or "data" not in body:
+        return "malformed", None
+    data = body["data"]
+    if data == []:
+        return "absent", None
+    if isinstance(data, dict):
+        return "present", data
+    if isinstance(data, list) and len(data) == 1 and isinstance(data[0], dict):
+        return "present", data[0]
+    return "malformed", None
+
+
+async def _reserve_redirect_read_back(
+    conn: PhpipamConnector,
+    operator: Operator,
+    target: PhpipamTargetLike,
+    params: dict[str, Any],
+) -> ReadBackVerdict:
+    """Confirm whether ``phpipam.address.reserve`` took effect after a 301/302 redirect.
+
+    phpIPAM writes explicit-IP reservations synchronously, so a single strict
+    GET on ``(subnet_id, ip)`` surely distinguishes ``verified`` from
+    ``not_verified`` (malformed answers or missing ``ip`` stay ``unknown``).
+    """
+    try:
+        sid = _subnet_id(params)
+        hostname = _hostname(params)
+        ip = _target_ip(params)
+    except PhpipamRefusedError:
+        return "unknown"
+    if ip is None:
+        return "unknown"
+    try:
+        state, row = await _read_address_strict(conn, operator, target, sid, ip)
+    except (httpx.HTTPError, PhpipamApiError, ConnectorAuthError, ValueError):
+        return "unknown"
+    if state == "malformed":
+        return "unknown"
+    if state == "absent":
+        return "not_verified"
+    verdict = _readback(row, hostname=hostname, reserved=True)
+    if verdict == "verified":
+        return "verified"
+    if verdict == "not_verified":
+        return "not_verified"
+    return "unknown"
+
+
+async def _release_redirect_read_back(
+    conn: PhpipamConnector,
+    operator: Operator,
+    target: PhpipamTargetLike,
+    params: dict[str, Any],
+) -> ReadBackVerdict:
+    """Confirm whether ``phpipam.address.release`` took effect after a 301/302 redirect.
+
+    A single strict GET on ``(subnet_id, ip)`` confirms ``verified`` only when
+    phpIPAM surely reports the address absent (404 or empty list). Because
+    release is a DELETE, a still-present row stays ``uncertain``
+    (``not_verified_is_sure=False``).
+    """
+    try:
+        sid = _subnet_id(params)
+        ip = _target_ip(params)
+    except PhpipamRefusedError:
+        return "unknown"
+    if ip is None:
+        return "unknown"
+    try:
+        state, _row = await _read_address_strict(conn, operator, target, sid, ip)
+    except (httpx.HTTPError, PhpipamApiError, ConnectorAuthError, ValueError):
+        return "unknown"
+    if state == "malformed":
+        return "unknown"
+    return "verified" if state == "absent" else "not_verified"
+
+
 def register_phpipam_preview_builders() -> None:
-    """Wire the approval-card previews of both changes."""
+    """Wire the approval-card previews and 301/302 read-back hooks of both changes."""
     register_preview_builder("phpipam.address.reserve", _reserve_preview)
     register_preview_builder("phpipam.address.release", _release_preview)
+    register_redirect_read_back(
+        "phpipam.address.reserve", _reserve_redirect_read_back, not_verified_is_sure=True
+    )
+    register_redirect_read_back(
+        "phpipam.address.release", _release_redirect_read_back, not_verified_is_sure=False
+    )
 
 
 register_phpipam_preview_builders()

@@ -20,9 +20,13 @@ import (
 // scriptQuestion is the question before a one-id approve of a script.
 const scriptQuestion = "Type yes, or the script's SHA-256, to approve. Anything else stops: "
 
-// scriptOpID is the operation that runs a script. Its request is asked
-// about also when MEHO could not build its preview.
-const scriptOpID = "linux.script.run"
+// scriptOpID and rootScriptOpID are the operations that run a script: as
+// the SSH login, and as root. Their requests are asked about also when MEHO
+// could not build their preview.
+const (
+	scriptOpID     = "linux.script.run"
+	rootScriptOpID = "linux.script.run_as_root"
+)
 
 // onItsOwn is the sentence several ids and --in-order print instead of
 // asking about a script request. They never send a decision for one.
@@ -76,11 +80,11 @@ func printScriptBlock(w io.Writer, idArg string, preview map[string]interface{})
 
 // scriptRequest returns the script preview of a request (nil when MEHO
 // sent none) and whether the request runs a script. A request runs a
-// script when its operation is linux.script.run or its preview carries a
-// script. Every approve path uses this one check.
+// script when its operation is linux.script.run or linux.script.run_as_root,
+// or its preview carries a script. Every approve path uses this one check.
 func scriptRequest(d *api.ApprovalRequestView) (map[string]interface{}, bool) {
 	preview := scriptPreview(d.ProposedEffect)
-	return preview, preview != nil || d.OpId == scriptOpID
+	return preview, preview != nil || d.OpId == scriptOpID || d.OpId == rootScriptOpID
 }
 
 // confirmScript shows the script block of a one-id approve and asks. It

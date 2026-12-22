@@ -312,11 +312,13 @@ def is_credential_builder_op(descriptor: EndpointDescriptor) -> bool:
     """True for a credential-class op that has its own preview builder (#5074).
 
     Such an op previews from its builder only. The params are never copied
-    into the preview, because a secret can ride in them. Only while the
-    ``PREVIEW_TYPED_WRITES`` switch is on; off, nothing changes.
+    into the preview, because a secret can ride in them. A ``destructive``
+    op always previews (:func:`_is_previewable`), so for it this holds with
+    the ``PREVIEW_TYPED_WRITES`` switch off too; any other op only while
+    the switch is on.
     """
     return (
-        get_settings().preview_typed_writes
+        (get_settings().preview_typed_writes or descriptor.safety_level == "destructive")
         and descriptor_op_class(descriptor) in _SENSITIVE_CLASSES
         and has_preview_builder(descriptor.op_id)
     )

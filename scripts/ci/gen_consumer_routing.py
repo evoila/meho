@@ -41,6 +41,10 @@ import sys
 from collections.abc import Sequence
 from dataclasses import dataclass, field
 
+# The shared Markdown block reader lives next to this script.
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+from _markdown_blocks import fenced_line_numbers
+
 #: Repo-relative path to the single source contract.
 SOURCE_REL: str = "docs/examples/consumer-onboarding/contract/meho-first-routing.md"
 
@@ -53,7 +57,6 @@ _FRAGMENT_RE: re.Pattern[str] = re.compile(
 )
 
 _HEADING_RE: re.Pattern[str] = re.compile(r"^(#{1,6})(\s.*)$")
-_FENCE_RE: re.Pattern[str] = re.compile(r"^\s*```")
 
 _GENERATED_NOTE: str = (
     "GENERATED FILE — DO NOT EDIT.\n"
@@ -87,14 +90,10 @@ def shift_headings(markdown: str, by: int) -> str:
     if by == 0:
         return markdown
     out: list[str] = []
-    in_fence = False
-    for line in markdown.split("\n"):
-        if _FENCE_RE.match(line):
-            in_fence = not in_fence
-            out.append(line)
-            continue
+    fenced = fenced_line_numbers(markdown)
+    for number, line in enumerate(markdown.split("\n"), start=1):
         match = _HEADING_RE.match(line)
-        if match and not in_fence:
+        if match and number not in fenced:
             level = min(len(match.group(1)) + by, 6)
             out.append("#" * level + match.group(2))
         else:

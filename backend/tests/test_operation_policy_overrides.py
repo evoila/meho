@@ -716,13 +716,16 @@ async def test_tenant_admin_removes_own_risk_override(embedding: AsyncMock) -> N
 async def _ingest_tenant_copy(
     embedding: AsyncMock, tenant_id: uuid.UUID, *, requires_approval: bool
 ) -> None:
-    """Give *tenant_id* its own copy of the typed op, with its own classification."""
-    await register_ingested_operations(
-        **_TYPED,
-        spec_source="typedpets.yaml",
-        operations=[
-            EndpointDescriptorProto(
+    """Seed an existing tenant-scoped ingested copy alongside the built-in op."""
+    del embedding
+    async with get_sessionmaker()() as session:
+        session.add(
+            EndpointDescriptor(
+                id=uuid.uuid4(),
+                tenant_id=tenant_id,
+                **_TYPED,
                 op_id="typedpets.pet.update",
+                source_kind="ingested",
                 method="POST",
                 path="/pets",
                 summary="Change a pet.",
@@ -732,11 +735,10 @@ async def _ingest_tenant_copy(
                 response_schema={"type": "object"},
                 safety_level="caution",
                 requires_approval=requires_approval,
+                is_enabled=False,
             )
-        ],
-        tenant_id=tenant_id,
-        embedding_service=embedding,
-    )
+        )
+        await session.commit()
     await ReviewService(_operator(tenant_id)).edit_op(
         _TYPED_CONNECTOR, "typedpets.pet.update", tenant_id=tenant_id, is_enabled=True
     )

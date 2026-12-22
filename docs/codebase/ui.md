@@ -1075,11 +1075,12 @@ before the token, every copy of a repeated header. A `Sec-Fetch-Site` of
 `cross-site` or `same-site` gives `403 csrf_token_invalid`; when every
 `Sec-Fetch-Site` is `same-origin` or `none`, the request passes this
 check. Without `Sec-Fetch-Site`, or with an empty or unknown value, an
-`Origin` header that is not MEHO's own origin gives the same `403`. With `BACKPLANE_URL`
+`Origin` header that is not MEHO's own origin (including `Origin: null`) gives the same `403`. With `BACKPLANE_URL`
 set, MEHO's own origin has the scheme, host and port of `BACKPLANE_URL`
 (a port that is not written is the default port of the scheme). With it
 empty, the `Origin` must name the host and port of the request's `Host`
-header, with no scheme check. There, a port that is not written, in the
+header, with no scheme check, and `Host` must be a single plain host with
+an optional port (any `/`, `?`, `#`, or `@` in `Host` gives `403`). There, a port that is not written, in the
 `Origin` or in `Host`, is the default port of the `Origin`'s scheme. The log line `ui_csrf_rejected` of such a
 refusal has an `origin_check` field that names the setting it was
 compared with. Every `ui_csrf_rejected` line names the console area like
@@ -1822,9 +1823,10 @@ and `tests/test_ui_approval_passkey_touch_js.py`.
 
 ## Your tools: sign out one tool kind
 
-With `MCP_CLIENT_PER_TOOL_KIND` on, each tool kind signs in with its own
-Keycloak login client. The account page then has a card "Your tools". It
-lists each tool kind with its login client and its last use:
+Each tool kind signs in with its own Keycloak login client once present
+in Keycloak (the former `MCP_CLIENT_PER_TOOL_KIND` switch was retired in
+#7380). The account page always shows the "Your tools" card. It lists
+each tool kind with its login client and its last use:
 
 | Tool kind | Login client | Sign-out button |
 |---|---|---|
@@ -1904,7 +1906,6 @@ A kind whose client id is not set is left out.
   realm: 300 seconds plus 30 seconds leeway). The card says so. Signing out is not a
   block: the tool can sign in again, and with a signed-in browser that
   can happen without a question.
-- With the switch off, the card is not shown and the route answers 404.
 
 Code: `auth/tool_sign_out.py` (tool kinds, last use, the sign-out and the
 audit row), `ui/routes/account_tools.py` (the route and the card rows),
@@ -1923,10 +1924,7 @@ dispatch path:
   a call on someone's behalf. Every call waits for approval. Every
   tenant admin may approve their own request, so no second person is
   needed.
-- `tool` is one of the kinds above that have a sign-out button. Like the
-  card, the operation refuses while `MCP_CLIENT_PER_TOOL_KIND` is off:
-  the requester check refuses the call at once, before any approval
-  request.
+- `tool` is one of the kinds above that have a sign-out button.
 - `user` is found in MEHO's own sign-in realm through MEHO's Keycloak
   admin client, never a Keycloak target (`auth/realm_users.py`): by user
   id, else by exact username. The person must be in a role group of the

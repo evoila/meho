@@ -652,7 +652,7 @@ class StartTest(LiveTestCase):
         answers["login-rows"] = rows()
         result = self.live.run(answers, terminal=True)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
-        self.assertIn("the setting AUDIT_WRAPPER_ROWS_RETIRED is on", result.stderr)
+        self.assertIn("the setting REQUEST_USAGE_RETENTION_DAYS is set", result.stderr)
         self.assertEqual(
             self.steps(self.live.calls()),
             ["ready", "health", "version", "login-CPC_ADMIN_TOKEN", "login-CPC_PERSON_TOKEN",

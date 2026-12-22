@@ -367,12 +367,25 @@ def _no_grant_refusal(*, operator: Operator, op_id: str) -> tuple[PermissionVerd
     """
     if operator.principal_kind is not PrincipalKind.AGENT:
         return None
+    # Call-time import: meho_backplane.operations.__init__ imports auth.permissions.
+    from meho_backplane.operations._cli_hint import escape_hint_value, format_meho_command
+
     agent = agent_grant_name(operator)
+    own_line, cmd = format_meho_command(
+        "agent grant create",
+        value_label="agent name",
+        value=agent,
+        flag="--principal",
+        suffix="--op <pattern> --verdict <verdict>",
+        allow_agent_prefix=True,
+    )
+    if cmd is not None:
+        how = f"An admin adds a grant with {cmd}, or in the console under Agents."
+    else:
+        how = f"An admin adds a grant in the console under Agents.{own_line}"
     reason = (
-        f"agent_no_grant: agent {agent} has no grant that covers operation "
-        f"{op_id!r}, and MEHO requires a grant for every agent call. "
-        f"An admin adds a grant with `meho agent grant create --principal {agent} "
-        "--op <pattern> --verdict <verdict>`, or in the console under Agents."
+        f"agent_no_grant: agent {escape_hint_value(agent)} has no grant that covers operation "
+        f"{op_id!r}, and MEHO requires a grant for every agent call. {how}"
     )
     return PermissionVerdict.DENY, reason
 

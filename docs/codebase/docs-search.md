@@ -1466,9 +1466,9 @@ read.
 - `meho_backplane.settings` — `corpus_url` / `corpus_audience` /
   `corpus_service_token` / `corpus_allowed_hosts` /
   `corpus_timeout_seconds` (default 10) / `corpus_answer_timeout_seconds`
-  (default 60) / `docs_debug_log_query_text`, and
+  (default 60) / `keep_search_question_text`, and
   `ui_session_encryption_key` for reads (`CORPUS_*` env vars, plus
-  `DOCS_DEBUG_LOG_QUERY_TEXT` and `UI_SESSION_ENCRYPTION_KEY`).
+  `KEEP_SEARCH_QUESTION_TEXT` and `UI_SESSION_ENCRYPTION_KEY`).
   `corpus_require_filters` still exists, but nothing reads it.
 
 ## Cross-surface entitlement contract + diagnosability (T2 #1802)
@@ -1554,14 +1554,15 @@ uses the same keys:
 | `docs_ask_completed` | info | `answer_docs_question` (every successful `ask_docs`, either path: REST, MCP, UI Ask mode) | `operator_sub`, `collection_key`, `product`, `version`, `scope_forwarded`, `scope_source`, `target`, `answer_source` (`local` or `upstream`), hit fields of the chunks the answer was composed over, `citation_count`, `cited_chunk_ids`; upstream also `upstream_total_ms` / `upstream_llm_ms` |
 | `docs_ask_upstream_failed` | warning | `answer_docs_question` (a failed upstream answer) | `operator_sub`, `collection_key`, `answer_source="upstream"`, `scope_forwarded`, `leg`, `cause`, `upstream_status`, `retry_after`; hit fields only when the backend returned hits that failed to map (`citation_resolution`) |
 | `docs_search_scoped_zero_hits` | warning | `search_docs` | `operator_sub`, `collection_key`, `product`, `version`, `scope_forwarded` |
-| `docs_query_text` | debug | `log_query_text`, only with `DOCS_DEBUG_LOG_QUERY_TEXT=true` | `source`, `collection_key`, `queries` |
+| `docs_query_text` | debug | `log_query_text`, only with `KEEP_SEARCH_QUESTION_TEXT=true` | `source`, `collection_key`, `queries` |
 
 **Never logged:** chunk text, answer text and query text. The question is
 hashed into the audit row (SHA-256) and nowhere else.
 
-**Query text behind an opt-in flag.** `DOCS_DEBUG_LOG_QUERY_TEXT`
-(`settings.docs_debug_log_query_text`, default `false`) is the only way a
-query string reaches the logs. When it is true, `expand_docs_query` writes
+**Query text behind an opt-in flag.** `KEEP_SEARCH_QUESTION_TEXT`
+(`settings.keep_search_question_text`, default `false`) is the only way a
+query string reaches the logs. The same variable also makes the operation
+search record keep its query text ([operation-picks.md](operation-picks.md)). When it is true, `expand_docs_query` writes
 one `docs_query_text` record with `source="expansion"` and the variants it
 retrieved on (the operator's question first). The upstream answer path
 (#3911) does not log query text yet, even with the flag on: the backend

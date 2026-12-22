@@ -183,6 +183,7 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_kb_service.py": "a fake rglob in a knowledge folder",
     "tests/test_kb_write_secret_check.py": "the kb package source files",
     "tests/test_k8s_policy_bundle.py": "the Helm chart templates",
+    "tests/test_mcp_tool_clients_check.py": "retired switch names in backend/src",
     "tests/test_operations_connector_auth_failed.py": "the Go CLI source",
     "tests/test_search_typed_first.py": (
         "the backend source for retired search discovery switches"
@@ -191,10 +192,12 @@ WALKS_SOMETHING_ELSE = {
     "tests/test_ci_test_images.py": "the test files",
     "tests/test_ci_pull_test_images.py": "the integration test files",
     "tests/test_integration_container_start_guard.py": "the integration test files",
+    "tests/test_runner_checks_count.py": "the backend source for removed RUNNER_CHECKS_ENABLED",
     "tests/test_runner_entrypoint.py": "the backend source for removed runner and upload env vars",
     "tests/test_time_limits.py": "the test files",
     "tests/test_ui_approvals_reason_in_body.py": "the UI templates",
     "tests/test_ui_brand_theme.py": "the UI templates and static source",
+    "tests/test_ui_csrf_cookie.py": "the UI package source files",
     "tests/test_ui_editor_theme_js.py": "the UI templates",
     "tests/test_ui_error_bar.py": "the UI templates and static source",
     "tests/test_ui_static_assets.py": "the UI templates",

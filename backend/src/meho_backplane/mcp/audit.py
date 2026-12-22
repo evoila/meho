@@ -19,7 +19,8 @@ T5 splits the responsibilities:
   :func:`write_mcp_audit_row` before propagating the result or
   exception.
 
-With ``AUDIT_WRAPPER_ROWS_RETIRED=true`` (#3757) the handlers call this
+With request counting on (#3757, ``REQUEST_USAGE_RETENTION_DAYS`` set)
+the handlers call this
 writer only when :func:`~meho_backplane.audit_cutover.wrapper_row_class`
 asks for a row: a refused call, or a write tool with no record of its
 own. Reads, ``call_operation`` and validation failures are recorded only

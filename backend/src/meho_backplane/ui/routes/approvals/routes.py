@@ -231,7 +231,7 @@ from meho_backplane.ui.auth.refresh import (
     load_fresh_session,
     verify_access_token_with_refresh,
 )
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.approvals.access import require_ui_approvals_access
 from meho_backplane.ui.routes.approvals.render import (
     RESULT_STATE_PILL,
@@ -239,7 +239,6 @@ from meho_backplane.ui.routes.approvals.render import (
     operation_of,
     operations_for,
     project_request_to_view,
-    set_csrf_cookie,
 )
 from meho_backplane.ui.routes.approvals.run_watch import (
     POLL_SECONDS,
@@ -1094,7 +1093,13 @@ async def _render_script_page(
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
     preview = (row.proposed_effect or {}).get("preview")
     if isinstance(preview, dict):
-        fields.update({k: v for k, v in preview.items() if k in ("script_ref", "script_check")})
+        if "script_check" in preview:
+            fields["script_check"] = preview["script_check"]
+        raw_script_ref = preview.get("script_ref")
+        if isinstance(raw_script_ref, str) and raw_script_ref:
+            from meho_backplane.connectors.linux.script_preview import redact_script_ref
+
+            fields["script_ref"] = redact_script_ref(raw_script_ref)
     fields.update(page_fields)
     fields["script_page"] = page
     return get_templates().TemplateResponse(

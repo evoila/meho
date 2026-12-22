@@ -99,11 +99,12 @@ def _time_of(entry: dict[str, Any]) -> datetime:
 
 
 @pytest.mark.asyncio
-async def test_list_and_get_hold_the_set_aside_count_and_time_with_the_switch_on(
+async def test_list_and_get_hold_the_set_aside_count_and_time(
     client: TestClient,  # noqa: F811  (fixture)
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _set_switch(monkeypatch, "true")
+    """Set-aside counts are always included, even when ``RUNNER_CHECKS_ENABLED=false``."""
+    _set_switch(monkeypatch, "false")
     await _seed()
 
     listed = {p["name"]: p for p in _get(client, _PATH)["principals"]}
@@ -115,21 +116,6 @@ async def test_list_and_get_hold_the_set_aside_count_and_time_with_the_switch_on
         for entry in (listed[name], _get(client, f"{_PATH}/{name}")):
             assert entry["set_aside_count"] == 0
             assert "set_aside_last_at" not in entry
-
-
-@pytest.mark.asyncio
-async def test_list_and_get_have_no_set_aside_key_with_the_switch_off(
-    client: TestClient,  # noqa: F811  (fixture)
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _set_switch(monkeypatch, "false")
-    await _seed()
-
-    entries = [*_get(client, _PATH)["principals"], _get(client, f"{_PATH}/with-count")]
-
-    assert len(entries) == 4
-    for entry in entries:
-        assert not _KEYS & entry.keys()
 
 
 def test_the_openapi_schema_holds_both_fields_as_optional_values() -> None:

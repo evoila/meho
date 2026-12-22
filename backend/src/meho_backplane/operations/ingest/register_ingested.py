@@ -157,6 +157,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     person_marks,
     record_emptied_ungrouped_facts,
 )
+from meho_backplane.operations.ingest.import_guard import assert_tenant_import_allowed
 from meho_backplane.operations.ingest.op_allowlist import (
     DroppedOp,
     apply_op_allowlist,
@@ -844,6 +845,16 @@ async def _register_in_session(
     # never run at the same time (one lock, taken before any other).
     await lock_connector_op_classes(session, product=coords.product, impl_id=coords.impl_id)
     await lock_connector_groups(
+        session,
+        product=coords.product,
+        version=coords.version,
+        impl_id=coords.impl_id,
+        tenant_id=coords.tenant_id,
+    )
+    # Re-check inside the write transaction after taking the connector lock so a
+    # built-in registration that committed after the early pre-check cannot be
+    # shadowed by a tenant-scoped import.
+    await assert_tenant_import_allowed(
         session,
         product=coords.product,
         version=coords.version,

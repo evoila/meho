@@ -30,7 +30,7 @@ the end, then return to the trail.
 | `meho approval sign-in level` | Login flow, bound to `meho-cli-approve` and `meho-web-approve` | Asks for the password (and the one-time code, when the person has one). Gives the approval level `meho-approve`. |
 | `acr.loa.map` | Realm attribute (**Realm settings → General → ACR to LoA mapping**) | Names the sign-in levels: `meho-approve` is level 2, `meho-touch` is level 3. |
 | `meho-mcp` | **Public** client, authorization-code + PKCE | Browser-capable MCP clients (Claude Desktop, MCP Inspector, …) |
-| `meho-mcp-code`, `meho-mcp-desktop` | **Public** clients, copies of `meho-mcp` | The Claude Code plugin and the Claude Desktop extension, each with a login of its own, when `MCP_CLIENT_PER_TOOL_KIND` is on. See [The MCP clients of the AI tools](#the-mcp-clients-of-the-ai-tools). |
+| `meho-mcp-code`, `meho-mcp-desktop` | **Public** clients, copies of `meho-mcp` | The Claude Code plugin and the Claude Desktop extension, each with a login of its own. See [The MCP clients of the AI tools](#the-mcp-clients-of-the-ai-tools). |
 | `meho-mcp-profile-<name>` | **Public** client, copy of `meho-mcp` plus a fixed claim (optional) | A session tied to one MCP tool profile. See [A login client for one tool profile](#a-login-client-for-one-tool-profile). |
 | `meho-web` | Confidential client, authorization-code + PKCE | The MEHO web UI. Redirect URI `https://<host>/ui/auth/callback`. |
 | `meho-web-approve` | Confidential client with the secret of `meho-web`, authorization-code + PKCE, with the login flow `meho approval sign-in level` | The console's second sign-in, before it shows a secret value. Redirect URI `https://<host>/ui/auth/approval-callback`. See [The console approval client](#the-console-approval-client-meho-web-approve). |
@@ -1028,15 +1028,14 @@ adds them to a running realm at the next upgrade.
 2. Give neither client a fixed tenant or role. A person gets their tenant
    and role from their group, as with `meho-mcp`.
 3. Give MEHO's Keycloak admin client the realm-management role
-   `manage-users`. With the switch on, the account page of the web
-   console shows "Your tools", and its "Sign out this tool" button needs
-   this role to list and end the signed-in person's logins. Without the
-   role, the button shows an error that names it. On the built-in
-   Keycloak, `meho-admin` already has the role.
+   `manage-users`. The account page of the web console shows "Your
+   tools", and its "Sign out this tool" button needs this role to list
+   and end the signed-in person's logins. Without the role, the button
+   shows an error that names it. On the built-in Keycloak, `meho-admin`
+   already has the role.
 
-**Then turn the switch on.** Set `MCP_CLIENT_PER_TOOL_KIND=true` on the
-backplane (Helm: `config.mcpClientPerToolKind: "true"`).
-`GET /api/v1/auth-config` then lists
+**Automatic discovery.** Once the clients exist in Keycloak,
+`GET /api/v1/auth-config` lists
 `"mcp_clients": {"claude-code": "meho-mcp-code", "claude-desktop": "meho-mcp-desktop"}`.
 The plugin and the extension read it at start. Each person signs in
 once more in each tool.
@@ -1055,7 +1054,6 @@ MEHO keeps the answer for one minute.
   `ok`, `missing` (the `missing` list names the clients) or `unknown`
   (`detail` says why).
 
-With the switch off (the default), both tools keep `meho-mcp`, as before.
 Older plugins and other MCP clients keep `meho-mcp` in any case. MEHO
 accepts tokens of all three clients on `/mcp`. None of them can approve
 a request: an approval needs `meho-cli-approve` or the web console.
@@ -1107,7 +1105,7 @@ login client, such as `meho-mcp`.
 | `meho-cli` | `meho login` (the default) | Long login (`offline_access`). It renews itself. | After 48 hours without use, or after 7 days at most. |
 | `meho-cli` | `meho login --offline=false` | Short login | At the realm's SSO Session Idle limit: 1 hour (`3600`) on a realm the MEHO chart created new. An older realm or a realm made by hand keeps its own limit (Keycloak's default is 30 minutes). |
 | `meho-mcp` | The Claude Code plugin, the Claude Desktop bundle, a plain HTTP entry in Claude Code's `.mcp.json` | Long login (`offline_access`). It renews itself. | After 48 hours without use, or after 7 days at most. |
-| `meho-mcp-code`, `meho-mcp-desktop` | The Claude Code plugin and the Claude Desktop extension, when `MCP_CLIENT_PER_TOOL_KIND` is on | Same as `meho-mcp` | Same as `meho-mcp` |
+| `meho-mcp-code`, `meho-mcp-desktop` | The Claude Code plugin and the Claude Desktop extension | Same as `meho-mcp` | Same as `meho-mcp` |
 | `meho-web` | The web console | Browser session | At the realm's SSO Session limits. |
 
 The 7-day maximum is set in MEHO's built-in login setup (realm setting

@@ -138,7 +138,7 @@ func TestArtifactListReducedFetchesAllRowsFromHandle(t *testing.T) {
 				Result:     json.RawMessage(`{"row_count":5,"sample_bytes":2210,"sample_rows_returned":1,"total":5}`),
 				Handle: json.RawMessage(`{"handle_id":"` + testArtifactHandleID + `","total_rows":5,` +
 					`"sample_rows":[` + string(allRows[0]) + `],` +
-					`"fetch_more":{"available":true}}`),
+					`"fetch_more":{"drill_in":{"available":true},"native_pagination":{"available":false}}}`),
 			})
 		},
 		"POST /api/v1/operations/result-query": func(w http.ResponseWriter, r *http.Request) {
@@ -193,8 +193,8 @@ func TestArtifactListReducedFetchesAllRowsFromHandle(t *testing.T) {
 	if strings.Contains(stdout, "incomplete") {
 		t.Errorf("complete 5/5 fetch must not say incomplete:\n%s", stdout)
 	}
-	if !strings.Contains(stdout, "result handle: "+testArtifactHandleID) {
-		t.Errorf("result handle footer missing:\n%s", stdout)
+	if strings.Contains(stdout, "the result above is reduced") {
+		t.Errorf("complete 5/5 table must not print reduced-result footer:\n%s", stdout)
 	}
 }
 
@@ -292,6 +292,9 @@ func TestArtifactListReducedFlagsIncompleteSpill(t *testing.T) {
 	if !strings.Contains(stdout, "showing 1 of 10 artifacts (incomplete; stored rows capped at 1)") {
 		t.Fatalf("expected incomplete spill notice:\n%s", stdout)
 	}
+	if !strings.Contains(stdout, "result handle: "+testArtifactHandleID) {
+		t.Fatalf("incomplete table should keep result handle footer:\n%s", stdout)
+	}
 }
 
 // TestArtifactListReducedFailsClosedOnQueryError — 404/500/malformed JSON/
@@ -320,6 +323,30 @@ func TestArtifactListReducedFailsClosedOnQueryError(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(200)
 				_, _ = w.Write([]byte(`{"rows":[`))
+			},
+		},
+		{
+			name: "empty json object missing required fields",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{}`))
+			},
+		},
+		{
+			name: "json null body",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`null`))
+			},
+		},
+		{
+			name: "rows present without total_rows or stored_rows",
+			handler: func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(200)
+				_, _ = w.Write([]byte(`{"rows":[{"digest":"sha256:1234"}]}`))
 			},
 		},
 		{
@@ -398,8 +425,8 @@ func TestArtifactListReducedInvalidHandleUUIDFailsClosed(t *testing.T) {
 }
 
 // TestArtifactListUnavailableHandleRendersSampleWithIncompleteNotice —
-// when fetch_more.available is false, do not call result-query; render
-// sample_rows with an explicit incomplete warning.
+// when fetch_more.drill_in.available is false, do not call result-query;
+// render sample_rows with an explicit incomplete warning.
 func TestArtifactListUnavailableHandleRendersSampleWithIncompleteNotice(t *testing.T) {
 	sample, _ := json.Marshal(makeArtifactRow([]string{"v1.0"}, "sha256:"+strings.Repeat("c", 64), 4096, "2026-12-15T00:00:00Z"))
 	queried := false
@@ -411,7 +438,7 @@ func TestArtifactListUnavailableHandleRendersSampleWithIncompleteNotice(t *testi
 				Result: json.RawMessage(`{"row_count":5,"total":5,"sample_rows_returned":1}`),
 				Handle: json.RawMessage(`{"handle_id":"` + testArtifactHandleID + `","total_rows":5,` +
 					`"sample_rows":[` + string(sample) + `],` +
-					`"fetch_more":{"available":false}}`),
+					`"fetch_more":{"drill_in":{"available":false,"rationale":"Result store is unavailable.","reason":"result_store_unavailable"},"native_pagination":{"available":false}}}`),
 			})
 		},
 		"POST /api/v1/operations/result-query": func(w http.ResponseWriter, _ *http.Request) {
@@ -427,7 +454,7 @@ func TestArtifactListUnavailableHandleRendersSampleWithIncompleteNotice(t *testi
 		t.Fatalf("execute: %v; stderr=%s", err, stderr)
 	}
 	if queried {
-		t.Fatal("must not call result-query when fetch_more.available is false")
+		t.Fatal("must not call result-query when fetch_more.drill_in.available is false")
 	}
 	if !strings.Contains(stdout, "v1.0") || !strings.Contains(stdout, "showing 1 of 5 artifacts (incomplete; full result handle unavailable)") {
 		t.Fatalf("expected sample row + incomplete notice:\n%s", stdout)
@@ -536,4 +563,135 @@ func TestArtifactListNullResultWithHandleStillFetchesRows(t *testing.T) {
 	if strings.Contains(stdout, "test-bearer") || strings.Contains(stderr, "test-bearer") {
 		t.Fatalf("bearer token must never leak into output")
 	}
+}
+
+// TestArtifactListShortPageAgainstHandleTotalFlagsIncomplete — when the
+// handle reports total_rows=5 but result-query returns fewer rows, the
+// table is marked incomplete instead of pretending the short list is complete.
+func TestArtifactListShortPageAgainstHandleTotalFlagsIncomplete(t *testing.T) {
+	row, _ := json.Marshal(makeArtifactRow([]string{"v1"}, "sha256:"+strings.Repeat("e", 64), 1024, "2026-12-15T00:00:00Z"))
+	srv := mockBackplane(t, map[string]mockHandler{
+		"POST /api/v1/operations/call": func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, 200, CallResult{
+				Status: "ok",
+				OpID:   "harbor.artifact.list",
+				Result: json.RawMessage(`{"row_count":5,"total":5}`),
+				Handle: json.RawMessage(`{"handle_id":"` + testArtifactHandleID + `","total_rows":5,"fetch_more":{"drill_in":{"available":true},"native_pagination":{"available":false}}}`),
+			})
+		},
+		"POST /api/v1/operations/result-query": func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, 200, map[string]any{
+				"handle_id":     testArtifactHandleID,
+				"rows":          []json.RawMessage{row},
+				"offset":        0,
+				"limit":         50,
+				"returned_rows": 1,
+				"total_rows":    1,
+				"stored_rows":   1,
+				"truncated":     false,
+			})
+		},
+	})
+	defer srv.Close()
+	primeToken(t, srv.URL)
+
+	stdout, stderr, err := runArtifactListCmd(t, "library", "app", "--target", "prod-harbor", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("execute: %v; stderr=%s", err, stderr)
+	}
+	if !strings.Contains(stdout, "showing 1 of 5 artifacts (incomplete)") {
+		t.Fatalf("expected incomplete notice when fewer rows arrive than handle total_rows:\n%s", stdout)
+	}
+}
+
+// TestArtifactListDeliveryUnavailableNeverPrintsZeroArtifacts — when
+// delivery is "unavailable" and result is null with no handle, never
+// claim "(0 artifacts)".
+func TestArtifactListDeliveryUnavailableNeverPrintsZeroArtifacts(t *testing.T) {
+	delivery := "unavailable"
+	srv := mockBackplane(t, map[string]mockHandler{
+		"POST /api/v1/operations/call": func(w http.ResponseWriter, _ *http.Request) {
+			writeJSON(t, w, 200, CallResult{
+				Status:   "ok",
+				OpID:     "harbor.artifact.list",
+				Result:   json.RawMessage(`null`),
+				Delivery: &delivery,
+			})
+		},
+	})
+	defer srv.Close()
+	primeToken(t, srv.URL)
+
+	stdout, stderr, err := runArtifactListCmd(t, "library", "app", "--target", "prod-harbor", "--backplane", srv.URL)
+	if err != nil {
+		t.Fatalf("execute: %v; stderr=%s", err, stderr)
+	}
+	if strings.Contains(stdout, "(0 artifacts)") {
+		t.Fatalf("delivery=unavailable must never print (0 artifacts):\n%s", stdout)
+	}
+	if !strings.Contains(stdout, "result unavailable: delivery was unavailable") || !strings.Contains(stdout, "delivery incomplete") {
+		t.Fatalf("expected unavailable + delivery incomplete notice:\n%s", stdout)
+	}
+}
+
+// TestArtifactListResultQuery403FallsBackToSamplesOrFailsClosed — HTTP
+// 403 from result-query renders sample_rows with an explicit incomplete
+// notice when samples exist, and fails closed with insufficient_role
+// when no samples exist.
+func TestArtifactListResultQuery403FallsBackToSamplesOrFailsClosed(t *testing.T) {
+	t.Run("with sample rows", func(t *testing.T) {
+		sample, _ := json.Marshal(makeArtifactRow([]string{"v1.0"}, "sha256:"+strings.Repeat("f", 64), 2048, "2026-12-15T00:00:00Z"))
+		srv := mockBackplane(t, map[string]mockHandler{
+			"POST /api/v1/operations/call": func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, 200, CallResult{
+					Status: "ok",
+					OpID:   "harbor.artifact.list",
+					Result: json.RawMessage(`{"row_count":5,"total":5}`),
+					Handle: json.RawMessage(`{"handle_id":"` + testArtifactHandleID + `","total_rows":5,` +
+						`"sample_rows":[` + string(sample) + `],` +
+						`"fetch_more":{"drill_in":{"available":true},"native_pagination":{"available":false}}}`),
+				})
+			},
+			"POST /api/v1/operations/result-query": func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, 403, map[string]any{"detail": "Insufficient role: operator required"})
+			},
+		})
+		defer srv.Close()
+		primeToken(t, srv.URL)
+
+		stdout, stderr, err := runArtifactListCmd(t, "library", "app", "--target", "prod-harbor", "--backplane", srv.URL)
+		if err != nil {
+			t.Fatalf("execute: %v; stderr=%s", err, stderr)
+		}
+		if !strings.Contains(stdout, "v1.0") || !strings.Contains(stdout, "HTTP 403") || !strings.Contains(stdout, "incomplete") {
+			t.Fatalf("expected sample row + 403 incomplete notice:\n%s", stdout)
+		}
+	})
+
+	t.Run("without sample rows fails closed", func(t *testing.T) {
+		srv := mockBackplane(t, map[string]mockHandler{
+			"POST /api/v1/operations/call": func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, 200, CallResult{
+					Status: "ok",
+					OpID:   "harbor.artifact.list",
+					Result: json.RawMessage(`{"row_count":5,"total":5}`),
+					Handle: json.RawMessage(`{"handle_id":"` + testArtifactHandleID + `","total_rows":5,` +
+						`"fetch_more":{"drill_in":{"available":true},"native_pagination":{"available":false}}}`),
+				})
+			},
+			"POST /api/v1/operations/result-query": func(w http.ResponseWriter, _ *http.Request) {
+				writeJSON(t, w, 403, map[string]any{"detail": "Insufficient role: operator required"})
+			},
+		})
+		defer srv.Close()
+		primeToken(t, srv.URL)
+
+		stdout, stderr, err := runArtifactListCmd(t, "library", "app", "--target", "prod-harbor", "--backplane", srv.URL)
+		if err == nil {
+			t.Fatalf("expected fail-closed 403 error; stdout=%q stderr=%q", stdout, stderr)
+		}
+		if !strings.Contains(stderr, "insufficient_role") || strings.Contains(stdout, "(0 artifacts)") {
+			t.Fatalf("expected insufficient_role without (0 artifacts); stdout=%q stderr=%q", stdout, stderr)
+		}
+	})
 }

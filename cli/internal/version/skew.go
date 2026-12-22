@@ -106,10 +106,10 @@ func olderThan(a, b [3]int) bool {
 }
 
 // IsUnstampedChartVersion reports whether v is a placeholder version from
-// an unpackaged source Chart.yaml ("0.1.0" or "0.2.0"). GET /version did
-// not exist in releases v0.1.0 or v0.2.0, so a backplane reporting either
-// value was installed from a source chart folder rather than a packaged
-// release chart.
+// an unpackaged source Chart.yaml ("0.1.0" or "0.2.0"). Early releases
+// either predated chart_version stamping or returned chart_version: null
+// on GET /version, so a backplane reporting "0.1.0" or "0.2.0" was
+// installed from a source chart folder rather than a packaged release chart.
 func IsUnstampedChartVersion(v string) bool {
 	trimmed := strings.TrimPrefix(strings.TrimSpace(v), "v")
 	return trimmed == "0.1.0" || trimmed == "0.2.0"

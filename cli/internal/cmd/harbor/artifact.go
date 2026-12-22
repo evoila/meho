@@ -103,11 +103,33 @@ func runArtifactList(cmd *cobra.Command, projectName, repoName, targetName strin
 				output.Unexpected(fmt.Sprintf("invalid result handle id %q: %v", h.HandleID, uerr)),
 				false)
 		}
-		fetched, ferr := fetchHandleArtifacts(cmd.Context(), backplaneURL, openapi_types.UUID(handleUUID))
+		fetched, ferr := fetchHandleArtifacts(cmd.Context(), backplaneURL, openapi_types.UUID(handleUUID), h.TotalRows)
 		if ferr != nil {
+			var apiErr *dispatch.APIResponseError
+			if errors.As(ferr, &apiErr) && apiErr.StatusCode == http.StatusForbidden {
+				if len(h.SampleRows) > 0 {
+					inc := &artifactIncomplete{
+						Shown:  len(h.SampleRows),
+						Total:  h.totalRows(len(h.SampleRows)),
+						Reason: "result-query returned HTTP 403; Operator role is required to read stored result handles",
+					}
+					return conn.Render(cmd, opID, r, false, func(w io.Writer, res *CallResult) {
+						printArtifactTable(w, res, h.SampleRows, inc)
+					})
+				}
+				return output.RenderError(cmd.ErrOrStderr(),
+					output.InsufficientRole(fmt.Sprintf("read stored artifact list (%s): HTTP 403: %s", h.HandleID, apiErr.Body)),
+					false)
+			}
 			return renderArtifactFetchError(cmd, backplaneURL, ferr)
 		}
-		return conn.Render(cmd, opID, r, false, func(w io.Writer, res *CallResult) {
+		renderResult := r
+		if fetched.Incomplete == nil && !isIncompleteDelivery(r.Delivery) {
+			copied := *r
+			copied.Handle = nil
+			renderResult = &copied
+		}
+		return conn.Render(cmd, opID, renderResult, false, func(w io.Writer, res *CallResult) {
 			printArtifactTable(w, res, fetched.Items, fetched.Incomplete)
 		})
 	}
@@ -124,12 +146,19 @@ func runArtifactList(cmd *cobra.Command, projectName, repoName, targetName strin
 	return conn.Render(cmd, opID, r, false, printArtifactList)
 }
 
+func isIncompleteDelivery(delivery *string) bool {
+	return delivery != nil && (*delivery == "partial" || *delivery == "unavailable")
+}
+
 type artifactHandle struct {
 	HandleID   string           `json:"handle_id"`
 	TotalRows  *int             `json:"total_rows"`
 	SampleRows []map[string]any `json:"sample_rows"`
 	FetchMore  *struct {
-		Available *bool `json:"available"`
+		DrillIn *struct {
+			Available *bool   `json:"available"`
+			Reason    *string `json:"reason"`
+		} `json:"drill_in"`
 	} `json:"fetch_more"`
 }
 
@@ -137,8 +166,10 @@ func (h artifactHandle) canQuery() bool {
 	if h.HandleID == "" {
 		return false
 	}
-	if h.FetchMore != nil && h.FetchMore.Available != nil && !*h.FetchMore.Available {
-		return false
+	if h.FetchMore != nil {
+		return h.FetchMore.DrillIn != nil &&
+			h.FetchMore.DrillIn.Available != nil &&
+			*h.FetchMore.DrillIn.Available
 	}
 	return true
 }
@@ -194,19 +225,20 @@ func renderArtifactFetchError(cmd *cobra.Command, backplaneURL string, err error
 }
 
 type resultQueryPage struct {
-	Rows         []json.RawMessage `json:"rows"`
-	Offset       int               `json:"offset"`
-	Limit        int               `json:"limit"`
-	ReturnedRows int               `json:"returned_rows"`
-	TotalRows    int               `json:"total_rows"`
-	StoredRows   int               `json:"stored_rows"`
-	Truncated    bool              `json:"truncated"`
+	Rows         *[]json.RawMessage `json:"rows"`
+	Offset       int                `json:"offset"`
+	Limit        int                `json:"limit"`
+	ReturnedRows int                `json:"returned_rows"`
+	TotalRows    *int               `json:"total_rows"`
+	StoredRows   *int               `json:"stored_rows"`
+	Truncated    bool               `json:"truncated"`
 }
 
 func fetchHandleArtifacts(
 	ctx context.Context,
 	backplaneURL string,
 	handleID openapi_types.UUID,
+	handleTotalRows *int,
 ) (*fetchedArtifacts, error) {
 	client, err := api.NewAuthedClient(ctx, backplaneURL, api.AuthedClientOptions{
 		ResponseBodyLimit: artifactResultQueryBodyCap,
@@ -237,12 +269,13 @@ func fetchHandleArtifacts(
 			return nil, err
 		}
 		pages++
-		totalRows = page.TotalRows
-		storedRows = page.StoredRows
+		rows := *page.Rows
+		totalRows = *page.TotalRows
+		storedRows = *page.StoredRows
 		if page.Truncated {
 			truncated = true
 		}
-		for i, raw := range page.Rows {
+		for i, raw := range rows {
 			var row map[string]any
 			if err := json.Unmarshal(raw, &row); err != nil || row == nil {
 				return nil, &artifactContractError{
@@ -251,10 +284,10 @@ func fetchHandleArtifacts(
 			}
 			items = append(items, row)
 		}
-		if len(page.Rows) == 0 {
+		if len(rows) == 0 {
 			break
 		}
-		offset += len(page.Rows)
+		offset += len(rows)
 		if storedRows > 0 && len(items) >= storedRows {
 			break
 		}
@@ -262,9 +295,13 @@ func fetchHandleArtifacts(
 			break
 		}
 	}
+	expectedTotal := totalRows
+	if handleTotalRows != nil && *handleTotalRows > expectedTotal {
+		expectedTotal = *handleTotalRows
+	}
 	var inc *artifactIncomplete
-	if truncated || hitPageCap || (totalRows > len(items)) || (storedRows > len(items)) {
-		total := totalRows
+	if truncated || hitPageCap || expectedTotal > len(items) || storedRows > len(items) {
+		total := expectedTotal
 		if storedRows > total {
 			total = storedRows
 		}
@@ -338,6 +375,16 @@ func fetchArtifactResultPage(
 			msg: fmt.Sprintf("decode result-query response: %v", err),
 		}
 	}
+	if page.Rows == nil || page.TotalRows == nil || page.StoredRows == nil {
+		return nil, false, &artifactContractError{
+			msg: "decode result-query response: missing required fields (rows, total_rows, stored_rows)",
+		}
+	}
+	if *page.TotalRows < 0 || *page.StoredRows < 0 {
+		return nil, false, &artifactContractError{
+			msg: fmt.Sprintf("decode result-query response: invalid negative row count (total_rows=%d, stored_rows=%d)", *page.TotalRows, *page.StoredRows),
+		}
+	}
 	return &page, false, nil
 }
 
@@ -362,6 +409,11 @@ func printArtifactList(w io.Writer, r *CallResult) {
 		printErrorTrailer(w, r)
 		return
 	}
+	if (len(r.Result) == 0 || string(r.Result) == "null") && isIncompleteDelivery(r.Delivery) {
+		fmt.Fprintf(w, "%s harbor.artifact.list — status=%s (%.0fms)\n", ConnectorID, r.Status, r.DurationMs)
+		fmt.Fprintf(w, "  result unavailable: delivery was %s\n", output.SafeText(*r.Delivery))
+		return
+	}
 	items, err := decodeHarborList(r.Result)
 	if err != nil {
 		fmt.Fprintf(w, "%s harbor.artifact.list — status=%s (%.0fms)\n", ConnectorID, r.Status, r.DurationMs)
@@ -374,6 +426,10 @@ func printArtifactList(w io.Writer, r *CallResult) {
 func printArtifactTable(w io.Writer, r *CallResult, items []map[string]any, inc *artifactIncomplete) {
 	fmt.Fprintf(w, "%s harbor.artifact.list — status=%s (%.0fms)\n", ConnectorID, r.Status, r.DurationMs)
 	if len(items) == 0 && inc == nil {
+		if isIncompleteDelivery(r.Delivery) {
+			fmt.Fprintf(w, "  result unavailable: delivery was %s\n", output.SafeText(*r.Delivery))
+			return
+		}
 		fmt.Fprintf(w, "  (0 artifacts)\n")
 		return
 	}

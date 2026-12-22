@@ -1835,6 +1835,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="If login fails">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#look-at-a-login-token-in-keycloak" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Look at a login token in Keycloak
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -4140,6 +4157,23 @@
     </span>
   </a>
   
+    <nav class="md-nav" aria-label="If login fails">
+      <ul class="md-nav__list">
+        
+          <li class="md-nav__item">
+  <a href="#look-at-a-login-token-in-keycloak" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Look at a login token in Keycloak
+      
+    </span>
+  </a>
+  
+</li>
+        
+      </ul>
+    </nav>
+  
 </li>
       
     </ul>
@@ -4556,7 +4590,9 @@ the next section says.
 Do not
 run <code>meho admin keycloak bootstrap-clients</code> for this: on an existing
 realm it also rewrites the <code>meho-cli</code> and <code>meho-mcp</code> clients and their
-tenant and role mappers. Use it only for a new realm. On a new realm,
+tenant and role mappers. Use it only for a new realm. A run with
+<code>--dry-run</code> is safe: it changes nothing, and shows for each client what
+differs from the expected setup. On a new realm,
 a run that stopped half-way leaves a flow with missing steps; the next
 run finishes it. A flow <code>meho approval sign-in level</code> with other steps
 than the ones above, or with other level settings, is left as it is, and
@@ -5355,9 +5391,9 @@ one of the two:</p>
 <code>MEHO-Operators</code>) takes <code>tenant_id</code> and <code>tenant_role</code> from its parent
 group. A binding never changes the role in the token.</p>
 <h2 id="step-6-create-an-operator-user">Step 6 — Create an operator user<a class="headerlink" href="#step-6-create-an-operator-user" title="Permanent link">&para;</a></h2>
-<p>Device-code login requires a real user to approve the request — a
-fresh realm prepared only for service-to-service traffic may not have
-one. Create at least one user with:</p>
+<p>Device-code login needs a real user who signs in through the browser. A
+fresh realm prepared only for service-to-service traffic may have none.
+Create at least one user with:</p>
 <ul>
 <li>a password (whatever your realm policy requires), and</li>
 <li>membership in the <strong><code>MEHO-Admins</code></strong> group, so the user gets the
@@ -5782,7 +5818,9 @@ ends after a short time without use, and how to fix the realm. MEHO's
 built-in login setup gets the scope at the next upgrade. On your own
 Keycloak, assign it as described in Step 2, in the admin console. Do
 not run <code>meho admin keycloak bootstrap-clients</code> on a realm that already
-works: it also rewrites the other sign-in clients and their mappers.</p>
+works: it also rewrites the other sign-in clients and their mappers.
+A run with <code>--dry-run</code> is safe: it changes nothing, and shows for each
+client what differs from the expected setup.</p>
 <h3 id="how-long-an-mcp-login-lasts">How long an MCP login lasts<a class="headerlink" href="#how-long-an-mcp-login-lasts" title="Permanent link">&para;</a></h3>
 <p>With <code>offline_access</code>, Keycloak issues an <strong>offline</strong> refresh token. The
 login then lasts until it has not been used for the offline idle limit
@@ -6194,12 +6232,12 @@ usually appear:</p>
 <tr>
 <td>Token issued, every call 401s with <code>invalid_audience</code> / <code>missing_tenant_claim</code> / <code>missing_tenant_role_claim</code></td>
 <td>Missing protocol mappers, or the person is in none of the role groups</td>
-<td>Step 3 — add all the mappers; Step 5 — put the person in one group. Then log out and back in.</td>
+<td>Step 3 — add all the mappers; Step 5 — put the person in one group. Then log out and back in. To see which claim is missing, <a href="#look-at-a-login-token-in-keycloak">look at the token in Keycloak</a>.</td>
 </tr>
 <tr>
 <td>Everyone gets the same role, whatever their group</td>
 <td>A fixed-value (Hardcoded claim) <code>tenant_role</code> mapper is still on the client</td>
-<td>Delete it, and add the User Attribute mapper of Step 3 in the admin console. On an existing realm, do not run <code>meho admin keycloak bootstrap-clients</code> for this: it rewrites all the mappers and clients.</td>
+<td>Delete it, and add the User Attribute mapper of Step 3 in the admin console. On an existing realm, do not run <code>meho admin keycloak bootstrap-clients</code> for this: it rewrites all the mappers and clients. A run with <code>--dry-run</code> is safe: it changes nothing, and shows for each client what differs.</td>
 </tr>
 <tr>
 <td>Token issued, every call 401s with <code>invalid_token</code> or <code>missing_sub</code>; the decoded token has no <code>sub</code></td>
@@ -6219,11 +6257,11 @@ usually appear:</p>
 <tr>
 <td>The browser shows "Client not found" or "Invalid parameter: redirect_uri" during <code>meho approvals approve</code></td>
 <td><code>meho-cli-approve</code> is missing, or <code>http://127.0.0.1:*</code> is not one of its redirect URIs</td>
-<td>Step 2 — create it, or add the redirect URI with <code>keycloak.client.update</code>. Use <code>meho admin keycloak bootstrap-clients</code> only on a new realm.</td>
+<td>Step 2 — create it, or add the redirect URI with <code>keycloak.client.update</code>. Use <code>meho admin keycloak bootstrap-clients</code> only on a new realm; with <code>--dry-run</code> it changes nothing and shows what differs.</td>
 </tr>
 <tr>
-<td><code>meho login</code> times out before you can approve</td>
-<td>An ambient wrapper timeout (CI step, IDE task) shorter than the approval wait</td>
+<td><code>meho login</code> times out before you can sign in</td>
+<td>An ambient wrapper timeout (CI step, IDE task) shorter than the wait for the sign-in</td>
 <td>Run <code>meho login</code> in a real terminal, or raise the wrapper timeout.</td>
 </tr>
 <tr>
@@ -6238,6 +6276,40 @@ usually appear:</p>
 </tr>
 </tbody>
 </table>
+<h3 id="look-at-a-login-token-in-keycloak">Look at a login token in Keycloak<a class="headerlink" href="#look-at-a-login-token-in-keycloak" title="Permanent link">&para;</a></h3>
+<p>Keycloak can show the token a person would get, with no login. In the
+Keycloak admin console, pick the realm of MEHO:</p>
+<ol>
+<li>Open <strong>Clients →</strong> the client (<code>meho-cli</code> for the command line,
+   <code>meho-mcp</code> for MCP clients) <strong>→ Client scopes → Evaluate</strong>.</li>
+<li>Pick the person in <strong>Users</strong>.</li>
+<li>Open <strong>Generated access token</strong> and look for <code>tenant_id</code> and
+   <code>tenant_role</code>.</li>
+</ol>
+<table>
+<thead>
+<tr>
+<th>What is missing</th>
+<th>Cause</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Both claims, for every person</td>
+<td>The client has no <code>tenant-id</code> and no <code>tenant-role</code> mapper (Step 3)</td>
+</tr>
+<tr>
+<td>Both claims, for this person only</td>
+<td>The person is in no role group (Step 5)</td>
+</tr>
+<tr>
+<td>Only one of the two</td>
+<td>Its mapper is missing on the client or names another <strong>User Attribute</strong> (Step 3), or the role group does not have the attribute (Step 5)</td>
+</tr>
+</tbody>
+</table>
+<p>The token on this page is an example that Keycloak does not sign. Nobody
+can log in with it.</p>
 <p>The client-by-client troubleshooting page is
 <a href="../../clients/troubleshooting/">Connect clients: troubleshooting</a>. The
 in-repo

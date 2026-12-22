@@ -3393,7 +3393,8 @@ name and temporary password in the Secret
 <code>https://&lt;meho-host&gt;/auth/admin/master/console/#/meho</code>. The console
 needs <code>coreKeycloak.ingress.exposeAdmin: true</code>. See
 <a href="../../keycloak-realm/#the-console-admin">The console admin</a>.</p>
-<p>On a Linux server (install form 2), open the console with
+<p>On the VMware appliance and on a Linux server (install forms 1 and 2),
+open the console with
 <code>sudo meho-host keycloak-console on</code>. The command prints the address and
 writes the user name and the temporary password of the console admin to
 <code>/var/lib/meho/console-admin-password</code>, for root only. Close the console
@@ -3408,6 +3409,11 @@ with <code>sudo meho-host keycloak-console off</code> when you are done. See
 <li>Click <strong>Join groups</strong> and pick <strong>one</strong> of the MEHO role groups. Only
    one.</li>
 <li>Click <strong>Create</strong>.</li>
+<li>On the <strong>Details</strong> tab of the new person, open <strong>Required user
+   actions</strong>, pick <strong>Configure OTP</strong>, and click <strong>Save</strong>. The person then
+   sets up a one-time code app at the first login. The first admin logs in
+   with a code, and every other person should too. Without this step,
+   Keycloak asks this person only for a password.</li>
 </ol>
 <h2 id="give-a-first-password">Give a first password<a class="headerlink" href="#give-a-first-password" title="Permanent link">&para;</a></h2>
 <ol>
@@ -3438,6 +3444,8 @@ their first login.</p>
 <li>[ ] Claude (MCP) logs in through the browser and can call a MEHO
       tool that fits the role.</li>
 <li>[ ] Keycloak asked for a new password at the first login.</li>
+<li>[ ] Keycloak asked to set up a one-time code app at the first login. The
+      next login asks for a code.</li>
 <li>[ ] Remove the person from the group. The next login is refused with
       <code>401 missing_tenant_claim</code>.</li>
 </ul>

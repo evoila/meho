@@ -3945,14 +3945,14 @@ six default scopes, and <code>offline_access</code>, <code>mcp:read</code>, <cod
 <code>mcp:admin</code> optional) is in
 <a href="../../install/keycloak-realm/">Keycloak realm setup</a>.</p>
 <h2 id="configure-claude_desktop_configjson">Configure <code>claude_desktop_config.json</code><a class="headerlink" href="#configure-claude_desktop_configjson" title="Permanent link">&para;</a></h2>
-<p>Add a <strong>local stdio server</strong> that runs the shim. This is the exact
-shape proven in the smoke test (<code>mcp-remote@0.1.38</code>):</p>
+<p>Add a <strong>local stdio server</strong> that runs the shim. It is the version of the
+shim that the MEHO plugin and the Desktop bundle use:</p>
 <div class="highlight"><pre><span></span><code><span class="p">{</span>
 <span class="w">  </span><span class="nt">"mcpServers"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">    </span><span class="nt">"meho"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"command"</span><span class="p">:</span><span class="w"> </span><span class="s2">"npx"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"args"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<span class="w">        </span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mcp-remote@0.1.38"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mcp-remote@0.1.39"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"https://meho.example.com/mcp"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"8456"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--static-oauth-client-info"</span><span class="p">,</span><span class="w"> </span><span class="s2">"{\"client_id\": \"meho-mcp\"}"</span><span class="p">,</span>

@@ -3607,7 +3607,7 @@ Node.js does not have the right CA yet. With an empty file, the
 <p>Set the client's MCP server to a local command that runs <code>mcp-remote</code> in
 login mode. The exact config key differs per client (<code>command</code> + <code>args</code>,
 an <code>mcp.json</code>, a settings pane). The command is the same:</p>
-<div class="highlight"><pre><span></span><code>npx<span class="w"> </span>-y<span class="w"> </span>mcp-remote@0.1.38<span class="w"> </span>https://meho.example.com/mcp<span class="w"> </span><span class="m">8456</span><span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code>npx<span class="w"> </span>-y<span class="w"> </span>mcp-remote@0.1.39<span class="w"> </span>https://meho.example.com/mcp<span class="w"> </span><span class="m">8456</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--static-oauth-client-info<span class="w"> </span><span class="s1">'{"client_id": "meho-mcp"}'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--static-oauth-client-metadata<span class="w"> </span><span class="s1">'{"scope": "mcp:read mcp:execute offline_access"}'</span>
 </code></pre></div>
@@ -3623,7 +3623,7 @@ an <code>mcp.json</code>, a settings pane). The command is the same:</p>
 </ul>
 <p>If your login belongs to several tenants, add the tenant header to the
 command, in the same way for the sign-in and for the client:</p>
-<div class="highlight"><pre><span></span><code>npx<span class="w"> </span>-y<span class="w"> </span>mcp-remote@0.1.38<span class="w"> </span>https://meho.example.com/mcp<span class="w"> </span><span class="m">8456</span><span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code>npx<span class="w"> </span>-y<span class="w"> </span>mcp-remote@0.1.39<span class="w"> </span>https://meho.example.com/mcp<span class="w"> </span><span class="m">8456</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--static-oauth-client-info<span class="w"> </span><span class="s1">'{"client_id": "meho-mcp"}'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--static-oauth-client-metadata<span class="w"> </span><span class="s1">'{"scope": "mcp:read mcp:execute offline_access"}'</span><span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--header<span class="w"> </span><span class="s1">'Meho-Tenant:&lt;tenant name or ID&gt;'</span>
@@ -3731,7 +3731,7 @@ is a list of words. This was run with opencode 1.19.6:</p>
 <span class="w">    </span><span class="nt">"meho"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
 <span class="w">      </span><span class="nt">"type"</span><span class="p">:</span><span class="w"> </span><span class="s2">"local"</span><span class="p">,</span>
 <span class="w">      </span><span class="nt">"command"</span><span class="p">:</span><span class="w"> </span><span class="p">[</span>
-<span class="w">        </span><span class="s2">"npx"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mcp-remote@0.1.38"</span><span class="p">,</span><span class="w"> </span><span class="s2">"https://meho.example.com/mcp"</span><span class="p">,</span><span class="w"> </span><span class="s2">"8456"</span><span class="p">,</span>
+<span class="w">        </span><span class="s2">"npx"</span><span class="p">,</span><span class="w"> </span><span class="s2">"-y"</span><span class="p">,</span><span class="w"> </span><span class="s2">"mcp-remote@0.1.39"</span><span class="p">,</span><span class="w"> </span><span class="s2">"https://meho.example.com/mcp"</span><span class="p">,</span><span class="w"> </span><span class="s2">"8456"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--static-oauth-client-info"</span><span class="p">,</span><span class="w"> </span><span class="s2">"{\"client_id\": \"meho-mcp\"}"</span><span class="p">,</span>
 <span class="w">        </span><span class="s2">"--static-oauth-client-metadata"</span><span class="p">,</span><span class="w"> </span><span class="s2">"{\"scope\": \"mcp:read mcp:execute offline_access\"}"</span>
 <span class="w">      </span><span class="p">],</span>
@@ -3803,7 +3803,7 @@ environment as the robust form for a bearer header.</p>
 <code>mcp-remote</code> with <code>--header</code>. The exact config key differs per client
 (<code>command</code> + <code>args</code>, an <code>mcp.json</code>, a settings pane); the command is the
 same:</p>
-<div class="highlight"><pre><span></span><code>npx<span class="w"> </span>-y<span class="w"> </span>mcp-remote@0.1.38<span class="w"> </span>https://meho.example.com/mcp<span class="w"> </span><span class="se">\</span>
+<div class="highlight"><pre><span></span><code>npx<span class="w"> </span>-y<span class="w"> </span>mcp-remote@0.1.39<span class="w"> </span>https://meho.example.com/mcp<span class="w"> </span><span class="se">\</span>
 <span class="w">  </span>--header<span class="w"> </span><span class="s1">'Authorization:${MEHO_TOKEN}'</span>
 </code></pre></div>
 <p>The single quotes are load-bearing: they stop the shell from expanding

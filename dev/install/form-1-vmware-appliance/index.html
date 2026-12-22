@@ -1097,6 +1097,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#add-more-people" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add more people
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#send-the-logs-to-your-log-server" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -3634,6 +3645,17 @@
       <ul class="md-nav__list">
         
           <li class="md-nav__item">
+  <a href="#add-more-people" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Add more people
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#send-the-logs-to-your-log-server" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -4213,6 +4235,14 @@ software on it.</p>
 <td>For a person who lost the one-time code app and the recovery codes. See <a href="../form-2-linux-server/#a-person-lost-the-one-time-code-app">A person lost the one-time code app</a>.</td>
 </tr>
 <tr>
+<td><code>sudo meho-host keycloak-console on</code></td>
+<td>Opens the Keycloak admin console, where you add people. See <a href="#add-more-people">Add more people</a>. From v0.52.0.</td>
+</tr>
+<tr>
+<td><code>sudo meho-host keycloak-console off</code></td>
+<td>Closes the Keycloak admin console again. From v0.52.0.</td>
+</tr>
+<tr>
 <td><code>sudo meho doctor</code></td>
 <td>Shows the same check list, after its own checks.</td>
 </tr>
@@ -4224,6 +4254,16 @@ appliance writes the warning only at a start, so set a new password in
 time with <code>passwd</code>. When
 it has expired for more than 45 days, the account is disabled. Then see
 <a href="#a-lost-password-or-a-locked-account">A lost password or a locked account</a>.</p>
+<h3 id="add-more-people">Add more people<a class="headerlink" href="#add-more-people" title="Permanent link">&para;</a></h3>
+<p>The first start made one MEHO login, the admin. You add more people in the
+Keycloak admin console. Keycloak is the login server of MEHO. The
+appliance keeps the console closed. Open it with
+<code>sudo meho-host keycloak-console on</code>, add the people, and close it with
+<code>sudo meho-host keycloak-console off</code>. The steps are the same as on a
+Linux server: see
+<a href="../form-2-linux-server/#add-more-people">Add more people</a> in the form-2
+chapter. An appliance with a MEHO version before v0.52.0 has no
+<code>meho-host keycloak-console</code>: update it first.</p>
 <h3 id="send-the-logs-to-your-log-server">Send the logs to your log server<a class="headerlink" href="#send-the-logs-to-your-log-server" title="Permanent link">&para;</a></h3>
 <div class="highlight"><pre><span></span><code>sudo<span class="w"> </span>meho-host<span class="w"> </span>log-server<span class="w"> </span>logs.example.com
 </code></pre></div>

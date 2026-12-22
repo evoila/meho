@@ -2218,10 +2218,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#meho-login-times-out-before-you-can-approve-w4" class="md-nav__link">
+  <a href="#meho-login-times-out-before-you-can-sign-in-w4" class="md-nav__link">
     <span class="md-ellipsis">
       
-        meho login times out before you can approve (W4)
+        meho login times out before you can sign in (W4)
       
     </span>
   </a>
@@ -3641,10 +3641,10 @@
 </li>
       
         <li class="md-nav__item">
-  <a href="#meho-login-times-out-before-you-can-approve-w4" class="md-nav__link">
+  <a href="#meho-login-times-out-before-you-can-sign-in-w4" class="md-nav__link">
     <span class="md-ellipsis">
       
-        meho login times out before you can approve (W4)
+        meho login times out before you can sign in (W4)
       
     </span>
   </a>
@@ -3979,7 +3979,7 @@ first, then match the row:</p>
 <tr>
 <td><code>missing_tenant_claim</code> / <code>missing_tenant_role_claim</code></td>
 <td>The person is in none of the MEHO role groups, or the <code>tenant-id</code> / <code>tenant-role</code> mapper is absent, so the backplane cannot place the caller in a tenant.</td>
-<td>Put the person in one group (<a href="../../install/keycloak-realm/#step-5-create-the-three-groups">Keycloak realm setup § groups</a>, or <a href="../../guides/tenant-bootstrap/">Add a tenant</a> for a new tenant), or add the tenant mappers (<strong>W2</strong>, <a href="../../install/keycloak-realm/#step-3-add-the-protocol-mappers">§ mappers</a>).</td>
+<td>Put the person in one group (<a href="../../install/keycloak-realm/#step-5-create-the-three-groups">Keycloak realm setup § groups</a>, or <a href="../../guides/tenant-bootstrap/">Add a tenant</a> for a new tenant), or add the tenant mappers (<strong>W2</strong>, <a href="../../install/keycloak-realm/#step-3-add-the-protocol-mappers">§ mappers</a>). To see what is missing, <a href="../../install/keycloak-realm/#look-at-a-login-token-in-keycloak">look at the token in Keycloak</a>.</td>
 </tr>
 <tr>
 <td><code>multiple_role_groups: …</code></td>
@@ -4064,12 +4064,12 @@ ID). These answers come after a valid login:</p>
 </table>
 <p>The full steps for an admin are in
 <a href="../../guides/several-tenants/">One person in several tenants</a>.</p>
-<h2 id="meho-login-times-out-before-you-can-approve-w4"><code>meho login</code> times out before you can approve (W4)<a class="headerlink" href="#meho-login-times-out-before-you-can-approve-w4" title="Permanent link">&para;</a></h2>
+<h2 id="meho-login-times-out-before-you-can-sign-in-w4"><code>meho login</code> times out before you can sign in (W4)<a class="headerlink" href="#meho-login-times-out-before-you-can-sign-in-w4" title="Permanent link">&para;</a></h2>
 <p><strong>Symptom.</strong> <code>meho: token exchange failed: context deadline exceeded</code>,
-often before you have finished approving in the browser.</p>
+often before you have finished signing in through the browser.</p>
 <p><strong>Wall.</strong> Not the device-code TTL (10 minutes). An ambient <strong>parent
 deadline</strong> — a CI step timeout, an IDE task wrapper, an agent
-bash-tool timeout — truncates the approval wait.</p>
+bash-tool timeout — truncates the wait for the sign-in.</p>
 <p><strong>Fix.</strong> Run <code>meho login</code> in a real interactive terminal without a short
 wrapper deadline, or raise the wrapper timeout above the device-code
 lifetime.</p>

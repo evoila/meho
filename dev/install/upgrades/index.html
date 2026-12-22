@@ -5615,6 +5615,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>Checks bound to a remote runner now always count like central checks (dashboards, alarms, check lists, and retention), and <code>RUNNER_CHECKS_ENABLED</code> is gone.</td>
+<td>Remove <code>RUNNER_CHECKS_ENABLED</code> from <code>extraEnv</code> and check your dashboards, since runner checks now show there automatically.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td><code>SEARCH_CLEAR_LEAD</code>, <code>SEARCH_PLAIN_SENTENCES</code>, and <code>SEARCH_TYPED_FIRST</code> are retired and always on. <code>search_operations</code> and <code>list_operation_groups</code> now always prefer typed and multi-step operations by default (use <code>include_raw: true</code> for raw vendor API operations), count single-word top hits and single-operation groups as matched for plain sentences, and mark <code>ambiguous</code> when a lower-ranked hit is closer in meaning than the top hit.</td>
 <td>Remove <code>SEARCH_CLEAR_LEAD</code>, <code>SEARCH_PLAIN_SENTENCES</code>, and <code>SEARCH_TYPED_FIRST</code> from your backplane environment or Helm values.</td>
 </tr>

@@ -3518,10 +3518,9 @@ Every connection is initiated by the satellite; the center is passive.</p>
   never self-authorizes: central mints the assignment, central holds the
   audit ledger, central runs the approval queue. A compromised satellite
   cannot run anything it was not sent, but it can skip its work or send
-  false results. With <code>RUNNER_CHECKS_ENABLED</code> off (the default), its
-  results are stored apart and do not change any check. With it on, a
-  result for a check bound to this runner sets the state of that check;
-  MEHO reads the check's rule itself, so the runner never sends a state.</li>
+  false results. A result for a check bound to this runner sets the state of
+  that check; MEHO reads the check's rule itself, so the runner never sends a
+  state.</li>
 </ul>
 <p>Resilience is built in for the flaky-uplink reality of a remote segment:
 results that fail to post are written to an on-disk <strong>spool</strong> and
@@ -3533,9 +3532,8 @@ checks while the uplink is down.</p>
 <h2 id="checks-that-run-at-a-site">Checks that run at a site<a class="headerlink" href="#checks-that-run-at-a-site" title="Permanent link">&para;</a></h2>
 <p>A check (a sensor) can run on a runner instead of in the central pod. Set
 <code>runner_name</code> when you create the sensor. The name must be a runner of the
-same tenant that is not revoked. This needs the switch
-<code>RUNNER_CHECKS_ENABLED</code>, which is off by default.</p>
-<p>With the switch <strong>on</strong>:</p>
+same tenant that is not revoked.</p>
+<p>How checks bound to a runner behave:</p>
 <ul>
 <li>The runner's list holds one item for each active sensor with its name.
   <code>check_ref</code> is the sensor id. The item carries the sensor's interval or
@@ -3739,8 +3737,7 @@ Two settings decide how long:</p>
 evaluates <a href="../sensors-quickstart/">sensors</a> inside the central pod.
 A sensor without a <code>runner_name</code> runs in the central pod, on targets
 central can reach directly. A sensor with a <code>runner_name</code> runs on that
-runner while <code>RUNNER_CHECKS_ENABLED</code> is on; with the switch off the central
-pod runs it too (the background-credential story is in
+runner (the background-credential story is in
 <a href="../sensors-quickstart/#sensors-and-your-credential-backend">Sensors and your credential backend</a>).
 A check that runs at a site is a sensor with a <code>runner_name</code> (see
 <a href="#checks-that-run-at-a-site">Checks that run at a site</a>). The list that a
@@ -3787,7 +3784,7 @@ tenant_admin writes for each runner (step 4 above) also still works.</p>
 </tr>
 <tr>
 <td>Results are stored after the uplink comes back</td>
-<td>The uplink was down; results spooled to disk and re-posted when it recovered. With <code>RUNNER_CHECKS_ENABLED</code> on, results of a sensor with a <code>runner_name</code> count as check results.</td>
+<td>The uplink was down; results spooled to disk and re-posted when it recovered. Results of a sensor with a <code>runner_name</code> count as check results.</td>
 <td>Nothing — this is the spool working. If the spool fills (<code>SPOOL_MAX_FILES</code>), fix the uplink.</td>
 </tr>
 <tr>

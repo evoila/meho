@@ -31,7 +31,7 @@ from meho_backplane.topology.scheduler import REFRESH_INTERVAL_SECONDS
 
 _TENANT_A = uuid.UUID("a1111111-1111-1111-1111-111111111111")
 _TENANT_B = uuid.UUID("b2222222-2222-2222-2222-222222222222")
-_NOW = datetime.now(UTC)
+_NOW = datetime(2026, 6, 15, 12, 0, tzinfo=UTC)
 _CYCLE = timedelta(seconds=REFRESH_INTERVAL_SECONDS)
 
 
@@ -159,7 +159,10 @@ async def test_own_failures_and_failures_from_others_are_counted_apart() -> None
     await graph.save()
 
     status = await read_topology_status(
-        _TENANT_A, node_ids=[quiet, watched, failing, host, alone], group_ids=[site, "unassigned"]
+        _TENANT_A,
+        node_ids=[quiet, watched, failing, host, alone],
+        group_ids=[site, "unassigned"],
+        now=_NOW,
     )
 
     # Own status: five states that add up. ``bad`` has a failure of its own,
@@ -215,7 +218,7 @@ async def test_unknown_is_not_unmonitored(
         graph.sensor(node, state, **values)
     await graph.save()
 
-    status = await read_topology_status(_TENANT_A, node_ids=[node])
+    status = await read_topology_status(_TENANT_A, node_ids=[node], now=_NOW)
 
     assert status.nodes[0].status == expected
     assert _states(status) == {"nodes": 1, expected: 1}
@@ -236,7 +239,7 @@ async def test_sensors_without_a_usable_answer_are_counted() -> None:
     graph.sensor(None, "critical", target={})
     await graph.save()
 
-    status = await read_topology_status(_TENANT_A)
+    status = await read_topology_status(_TENANT_A, now=_NOW)
 
     assert status.estate.sensors.model_dump() == {
         "total": 8,
@@ -263,7 +266,9 @@ async def test_a_failure_travels_four_hops_and_both_ways_over_same_as() -> None:
     graph.sensor(twin_b, "ok")
     await graph.save()
 
-    status = await read_topology_status(_TENANT_A, node_ids=[*chain, twin_a, twin_b, above_b])
+    status = await read_topology_status(
+        _TENANT_A, node_ids=[*chain, twin_a, twin_b, above_b], now=_NOW
+    )
 
     impact = [node.impact for node in status.nodes]
     assert impact[:7] == [None, *["critical"] * 4, None, None]
@@ -302,7 +307,7 @@ async def test_dead_replaced_and_foreign_links_carry_no_failure() -> None:
                 )
             )
 
-    status = await read_topology_status(_TENANT_A, node_ids=[*vms, legacy, retired])
+    status = await read_topology_status(_TENANT_A, node_ids=[*vms, legacy, retired], now=_NOW)
     assert [n.impact for n in status.nodes] == [None] * 5 + ["critical"]
     assert status.missing_nodes == [legacy, retired]
     assert _states(status) == {
@@ -311,7 +316,10 @@ async def test_dead_replaced_and_foreign_links_carry_no_failure() -> None:
         "unmonitored": 6,
         "impacted_critical": 1,
     }
-    assert _states(await read_topology_status(_TENANT_B)) == {"nodes": 1, "unmonitored": 1}
+    assert _states(await read_topology_status(_TENANT_B, now=_NOW)) == {
+        "nodes": 1,
+        "unmonitored": 1,
+    }
 
 
 async def test_every_view_reads_the_same_health() -> None:
@@ -327,7 +335,7 @@ async def test_every_view_reads_the_same_health() -> None:
 
     async with get_sessionmaker()() as session:
         found = await search_nodes(session, _TENANT_A, health="critical")
-    status = await read_topology_status(_TENANT_A, node_ids=[host, hit, spared])
+    status = await read_topology_status(_TENANT_A, node_ids=[host, hit, spared], now=_NOW)
 
     assert {row["name"] for row in found["nodes"]} == {"host", "hit"}
     assert [(n.status, n.impact) for n in status.nodes] == [
@@ -346,7 +354,7 @@ async def test_at_most_five_sources_are_named_worst_first() -> None:
         graph.sensor(store, "critical" if i >= 6 else "degraded")
     await graph.save()
 
-    status = await read_topology_status(_TENANT_A, node_ids=[vm])
+    status = await read_topology_status(_TENANT_A, node_ids=[vm], now=_NOW)
 
     assert status.nodes[0].impact == "critical"
     assert status.nodes[0].impact_from == ["store-6", "store-7", "store-0", "store-1", "store-2"]
@@ -369,7 +377,7 @@ async def test_discovery_states() -> None:
     graph.refresh(targets["removed"], _CYCLE, target_read=True)
     await graph.save()
 
-    status = await read_topology_status(_TENANT_A, group_ids=list(targets.values()))
+    status = await read_topology_status(_TENANT_A, group_ids=list(targets.values()), now=_NOW)
 
     found = {g.id: g.discovery for g in status.groups}
     assert {name: found[tid].state for name, tid in targets.items()} == {
@@ -403,7 +411,7 @@ async def test_old_observations() -> None:
     stated = graph.node("stated", source="curated", last_seen=_NOW - 300 * _CYCLE)
     await graph.save()
 
-    status = await read_topology_status(_TENANT_A, node_ids=[seen, old, stated])
+    status = await read_topology_status(_TENANT_A, node_ids=[seen, old, stated], now=_NOW)
 
     assert [n.freshness for n in status.nodes] == ["observed", "old_observation", "asserted"]
     assert status.estate.health.old_observations == 1
@@ -426,6 +434,7 @@ async def test_a_second_tenant_sees_nothing_of_the_first() -> None:
         _TENANT_B,
         node_ids=[node_a, node_b, strayed],
         group_ids=[site_a, site_b, "unassigned"],
+        now=_NOW,
     )
 
     assert _states(status) == {"nodes": 2, "unmonitored": 2}
@@ -437,7 +446,7 @@ async def test_a_second_tenant_sees_nothing_of_the_first() -> None:
         ("unassigned", 1, "not_applicable"),
     ]
     assert status.estate.discovery.targets == 1
-    first = await read_topology_status(_TENANT_A, node_ids=[node_a])
+    first = await read_topology_status(_TENANT_A, node_ids=[node_a], now=_NOW)
     assert first.nodes[0].status == "critical"
 
 
@@ -448,7 +457,10 @@ async def test_an_empty_tenant_and_ids_named_twice() -> None:
     unknown = uuid.uuid4()
 
     status = await read_topology_status(
-        _TENANT_A, node_ids=[node, unknown, node, unknown], group_ids=[unknown, unknown]
+        _TENANT_A,
+        node_ids=[node, unknown, node, unknown],
+        group_ids=[unknown, unknown],
+        now=_NOW,
     )
     assert [n.id for n in status.nodes] == [node]
     assert (status.missing_nodes, status.missing_groups) == ([unknown], [unknown])

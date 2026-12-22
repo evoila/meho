@@ -503,13 +503,20 @@ def compute_propagated_health(
     return health_map
 
 
-async def load_estate_health(session: AsyncSession, tenant_id: uuid.UUID) -> EstateHealth:
+async def load_estate_health(
+    session: AsyncSession,
+    tenant_id: uuid.UUID,
+    *,
+    now: datetime | None = None,
+) -> EstateHealth:
     """Own and propagated health of the tenant's graph. A failed read raises.
 
     An entry can be for a node that is no longer live, when a sensor is still
     pinned to it. Its failure reaches no other node.
     """
-    health = await _load_sensor_health(session, tenant_id, datetime.now(UTC))
+    health = await _load_sensor_health(
+        session, tenant_id, now if now is not None else datetime.now(UTC)
+    )
     failing = [nid for nid, nh in health.by_node.items() if nh.state in ("critical", "warning")]
     links = await _links_near(session, tenant_id, failing)
     if links:

@@ -205,14 +205,15 @@ async def read_topology_status(
     *,
     node_ids: Collection[uuid.UUID] = (),
     group_ids: Collection[GroupId] = (),
+    now: datetime | None = None,
 ) -> TopologyStatus:
     """Read the status of the tenant and of the named nodes and groups."""
-    now = datetime.now(UTC)
+    now = now if now is not None else datetime.now(UTC)
     async with get_sessionmaker()() as session:
         if session.get_bind().dialect.name == "postgresql":
             await session.execute(_ONE_SNAPSHOT_SQL)
         totals = await _count_live_nodes(session, tenant_id, now)
-        health = await load_estate_health(session, tenant_id)
+        health = await load_estate_health(session, tenant_id, now=now)
         rows = await _load_live_nodes(session, tenant_id, {*health.by_node, *node_ids})
         discovery, live_targets = await _load_discovery(session, tenant_id, group_ids, now)
 

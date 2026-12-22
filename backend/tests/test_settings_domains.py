@@ -117,15 +117,6 @@ def test_a_domain_validator_still_runs_on_the_flat_model(
         get_settings()
 
 
-@pytest.mark.usefixtures("_env")
-def test_a_check_across_two_fields_still_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Retiring wrapper audit rows needs request usage on; both live in storage."""
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
-    monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
-    with pytest.raises(ValidationError, match="REQUEST_USAGE_RETENTION_DAYS"):
-        get_settings()
-
-
 #: Env vars that carry a secret. Each value must stay out of repr and str.
 _SECRET_ENV_VARS = [
     "KEYCLOAK_ADMIN_CLIENT_SECRET",

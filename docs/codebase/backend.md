@@ -139,7 +139,7 @@ this stage it exposes:
     built during the request whose writer left it out (connector
     lifecycle actions, the runbook abort row, the dispatcher, ...), so
     the marker is on the record also when the wrapper rows are retired
-    (`AUDIT_WRAPPER_ROWS_RETIRED=true`) and the writer's row is the only
+    (request counting on) and the writer's row is the only
     one. Writers that have the operator at hand (approval decisions,
     standing grants, add-on runs, topology edits and refresh, gateway
     commands) add the key themselves with

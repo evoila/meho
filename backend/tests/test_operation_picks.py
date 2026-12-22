@@ -420,7 +420,7 @@ async def test_query_text_is_not_stored_or_logged_by_default(operator: Operator)
 async def test_query_text_is_stored_when_on_and_pruned_with_the_record(
     operator: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("OPERATION_SEARCH_STORE_QUERY_TEXT", "true")
+    monkeypatch.setenv("KEEP_SEARCH_QUESTION_TEXT", "true")
     get_settings.cache_clear()
     await _search(operator, "k8s.pod.list")
     await _call(operator, "k8s.pod.list")
@@ -430,6 +430,20 @@ async def test_query_text_is_stored_when_on_and_pruned_with_the_record(
     assert await prune_request_usage_once(now=datetime.now(UTC) + timedelta(days=31)) == 0
     assert await _searches() == []
     assert await _calls() == []
+
+
+@pytest.mark.usefixtures("usage_on")
+async def test_the_old_store_variable_keeps_only_the_hash(
+    operator: Operator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``OPERATION_SEARCH_STORE_QUERY_TEXT`` is gone: set alone, it keeps no words."""
+    monkeypatch.setenv("OPERATION_SEARCH_STORE_QUERY_TEXT", "true")
+    monkeypatch.delenv("KEEP_SEARCH_QUESTION_TEXT", raising=False)
+    get_settings.cache_clear()
+    await _search(operator, "k8s.pod.list")
+    [search] = await _searches()
+    assert search.query_text is None
+    assert search.query_hash
 
 
 @pytest.mark.usefixtures("usage_on")
@@ -470,14 +484,10 @@ async def test_failed_write_never_changes_the_answer(
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("retired", ["false", "true"])
 @pytest.mark.usefixtures("usage_on")
 async def test_mcp_tools_record_search_and_call(
-    operator: Operator, monkeypatch: pytest.MonkeyPatch, retired: str
+    operator: Operator, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", retired)
-    get_settings.cache_clear()
-
     async def fake_search(_operator: Operator, _arguments: dict[str, Any]) -> dict[str, Any]:
         return _ranked("k8s.pod.list", "k8s.pod.get")
 

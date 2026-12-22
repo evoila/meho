@@ -256,7 +256,7 @@ async def expand_docs_query(
     Args:
         query: The operator's free-text question (passed to the model;
             the dispatcher hashes it for the audit row). It and the
-            variants are logged only under ``DOCS_DEBUG_LOG_QUERY_TEXT``
+            variants are logged only under ``KEEP_SEARCH_QUESTION_TEXT``
             (:func:`~meho_backplane.docs_search.call_log.log_query_text`,
             #3915); ``docs_ask_query_expanded`` carries the count alone.
         collection: The resolved doc collection whose manifest fields

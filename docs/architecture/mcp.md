@@ -338,7 +338,7 @@ Verification checklist after the connector is wired:
 
 - The connector card shows MEHO's working-surface tools (`meho_status`, `call_operation`, `search_operations`, ...).
 - A chat that prompts "check that MEHO is reachable" should result in Claude calling `meho_status` and surfacing the bundle.
-- The audit_log table on the backplane should grow by one row per `tools/call` and `resources/read` (with `AUDIT_WRAPPER_ROWS_RETIRED=true`, routine reads leave a request usage event instead; see [audit.md](audit.md#audit-row-channel-convention-http--mcp--agent--internal)) — verify with a quick `SELECT method, path, operator_sub, status_code FROM audit_log ORDER BY occurred_at DESC LIMIT 10`.
+- The audit_log table on the backplane should grow by one row per `tools/call` and `resources/read` (with request counting on, `REQUEST_USAGE_RETENTION_DAYS` set, routine reads leave a request usage event instead; see [audit.md](audit.md#audit-row-channel-convention-http--mcp--agent--internal)) — verify with a quick `SELECT method, path, operator_sub, status_code FROM audit_log ORDER BY occurred_at DESC LIMIT 10`.
 
 If Claude renders a connector error rather than the tools, the OAuth handshake failed — the most common cause is the realm's MCP client missing the `resource_metadata` parameter; the second is `BACKPLANE_URL` resolving to a host the Custom Connector backend can't reach (firewall / private DNS). See [`docs/cross-repo/mcp-client-setup.md`](../cross-repo/mcp-client-setup.md) for the Keycloak-side wiring.
 

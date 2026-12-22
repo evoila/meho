@@ -735,6 +735,7 @@ async def _stream_capped_json_response(
     extensions: dict[str, Any] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
     content: bytes | None = None,
+    follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> httpx.Response:
     """Issue the request with a streamed, byte-capped read of the response.
 
@@ -795,6 +796,7 @@ async def _stream_capped_json_response(
             headers=headers,
             extensions=extensions,
             timeout=timeout,
+            follow_redirects=follow_redirects,
         ) as resp:
             if is_op_request:
                 mark_operation_sent()
@@ -843,6 +845,7 @@ async def _read_capped_json_response(
     extensions: dict[str, Any] | None = None,
     timeout: Any = httpx.USE_CLIENT_DEFAULT,
     content: bytes | None = None,
+    follow_redirects: Any = httpx.USE_CLIENT_DEFAULT,
 ) -> httpx.Response:
     """Issue the request with a streamed, byte-capped read (see the worker).
 
@@ -864,6 +867,7 @@ async def _read_capped_json_response(
             extensions=extensions,
             timeout=timeout,
             content=content,
+            follow_redirects=follow_redirects,
         )
     )
 
@@ -1967,6 +1971,58 @@ class HttpConnector(Connector):
                 )
         resp.raise_for_status()
         return json_payload_or_empty(resp)
+
+    async def _single_get_json_no_redirect(
+        self,
+        target: Target,
+        path: str,
+        *,
+        operator: Operator,
+        params: dict[str, Any] | None = None,
+        not_found_ok: bool = False,
+    ) -> Any:
+        """Send strictly one GET request (no retries, no redirect following) and parse JSON.
+
+        Used by post-redirect read-back hooks so a single read-back can never
+        issue multiple HTTP requests via retries, reauth loops, or redirects.
+        Returns ``None`` only when *not_found_ok* is ``True`` and the target
+        answers HTTP 404.
+        """
+        async with self._lease_http_client(target) as client:
+            headers = request_headers(await self.auth_headers(target, operator), None)
+            with flight_recorder_capture.request_body_values(None, path):
+                _fr_start = flight_recorder_capture.span_start()
+                trace_hops = _operation_request.set(True)
+                try:
+                    resp = await _read_capped_json_response(
+                        client,
+                        "GET",
+                        path,
+                        params=params,
+                        headers=headers,
+                        extensions=self._request_extensions(target),
+                        follow_redirects=False,
+                    )
+                except httpx.TransportError as exc:
+                    flight_recorder_capture.record_vendor_call_error(
+                        _fr_start, method=_failed_method(exc, "GET"), exc=exc
+                    )
+                    raise
+                finally:
+                    _operation_request.reset(trace_hops)
+                flight_recorder_capture.record_vendor_call(
+                    _fr_start,
+                    method=resp.request.method,
+                    request_headers=headers,
+                    response=resp,
+                    request_body=None,
+                    request_content_type=None,
+                    response_body=self._trace_response_body(_fr_start, resp),
+                )
+        if resp.status_code == 404 and not_found_ok:
+            return None
+        resp.raise_for_status()
+        return resp.json()
 
     async def _get_json(
         self,

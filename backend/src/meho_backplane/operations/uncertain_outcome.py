@@ -41,8 +41,12 @@ import requests.exceptions
 from meho_backplane.connectors import OperationResult
 
 __all__ = [
+    "CHANGED_OUTCOME",
     "ENDED_WITHOUT_OUTCOME",
+    "KNOWN_EXECUTION_OUTCOMES",
     "LOGIN_ENDED_ADVICE",
+    "NOT_CHANGED_OUTCOME",
+    "NOT_STARTED_OUTCOME",
     "UNCERTAIN_ADVICE",
     "UNCERTAIN_OUTCOME",
     "changes_target",
@@ -56,6 +60,20 @@ __all__ = [
 
 #: Value of ``extras["execution_outcome"]`` when MEHO does not know.
 UNCERTAIN_OUTCOME: Final[str] = "uncertain"
+
+#: Value of ``extras["execution_outcome"]`` when MEHO confirmed the change ran.
+CHANGED_OUTCOME: Final[str] = "changed"
+
+#: Value of ``extras["execution_outcome"]`` when MEHO confirmed the change did not run.
+NOT_CHANGED_OUTCOME: Final[str] = "not_changed"
+
+#: Value of ``extras["execution_outcome"]`` when nothing reached the target.
+NOT_STARTED_OUTCOME: Final[str] = "not_started"
+
+#: Closed set of known ``execution_outcome`` values surfaced in summaries.
+KNOWN_EXECUTION_OUTCOMES: Final[frozenset[str]] = frozenset(
+    {UNCERTAIN_OUTCOME, CHANGED_OUTCOME, NOT_CHANGED_OUTCOME, NOT_STARTED_OUTCOME}
+)
 
 #: The one piece of advice every view shows for an uncertain run.
 UNCERTAIN_ADVICE: Final[str] = (

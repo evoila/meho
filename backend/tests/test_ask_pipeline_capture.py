@@ -91,7 +91,7 @@ class _StubLlmClient:
 def _settings_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """Pin the env ``get_settings()`` needs.
 
-    The expand step reads the ``DOCS_DEBUG_LOG_QUERY_TEXT`` opt-in through
+    The expand step reads the ``KEEP_SEARCH_QUESTION_TEXT`` opt-in through
     ``get_settings()`` (#3915), and ``Settings`` requires the Keycloak knobs.
     """
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", "https://keycloak.test/realms/meho")

@@ -15,7 +15,7 @@ These tests check:
 * ``tools/call`` checks the call against the texts the session listed;
 * the ``tools/call`` audit row names the choice;
 * the request usage event names the choice, also when
-  ``AUDIT_WRAPPER_ROWS_RETIRED`` leaves out the audit row;
+  request counting leaves out the audit row;
 * a profile and the short texts work together, also over HTTP.
 """
 
@@ -280,7 +280,6 @@ def test_http_unknown_texts_is_a_bad_request(
 def retired_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """The app with usage events on and the wrapper audit rows retired."""
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     _set_switch(monkeypatch, on=False)
     op = build_operator(TenantRole.OPERATOR)
 

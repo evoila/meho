@@ -3732,8 +3732,9 @@ plugin keeps that login when one renewal fails:</p>
   that starts meanwhile waits and then uses the new login.</li>
 </ul>
 <h3 id="a-login-of-its-own-for-claude-code">A login of its own for Claude Code<a class="headerlink" href="#a-login-of-its-own-for-claude-code" title="Permanent link">&para;</a></h3>
-<p>When your MEHO admin turns on <code>MCP_CLIENT_PER_TOOL_KIND</code>, Claude Code and
-Claude Desktop no longer share one login:</p>
+<p>Once the Keycloak realm has the per-tool clients (<code>meho-mcp-code</code> and
+<code>meho-mcp-desktop</code>), Claude Code and Claude Desktop no longer share one
+login:</p>
 <ul>
 <li>At start, the plugin asks MEHO which login client Claude Code uses
   (<code>GET /api/v1/auth-config</code>). MEHO names <code>meho-mcp-code</code>.</li>
@@ -3744,11 +3745,12 @@ Claude Desktop no longer share one login:</p>
   Code from Claude Desktop.</li>
 <li>The first session after the change asks for one browser login.</li>
 </ul>
-<p>With the switch off, with an older MEHO, or when MEHO does not answer
-within 5 seconds, the plugin keeps <code>meho-mcp</code> and sends no header, as
-before. <code>MEHO_MCP_CLIENT_ID</code> always wins when you set it; then the plugin
-does not ask MEHO and sends no header. The realm needs the
-<code>meho-mcp-code</code> client: see
+<p>If the client is missing in Keycloak or with an older MEHO, the plugin keeps
+<code>meho-mcp</code> and sends no header, as before. If MEHO cannot check Keycloak
+(<code>mcp_clients_status: "unknown"</code>) or does not return a valid <code>/api/v1/auth-config</code>
+answer within 15 seconds, the plugin stops instead of falling back to <code>meho-mcp</code>.
+<code>MEHO_MCP_CLIENT_ID</code> always wins when you set it; then the plugin does not ask MEHO
+and sends no header. The realm needs the <code>meho-mcp-code</code> client: see
 <a href="../../install/keycloak-realm/#the-mcp-clients-of-the-ai-tools">the MCP clients of the AI tools</a>.</p>
 <p>All sessions of one tool kind on one computer still share one saved
 login.</p>

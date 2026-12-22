@@ -3835,8 +3835,9 @@ A realm made by hand starts with Keycloak's default of 30 minutes.
 An older realm keeps the limit it already has.
 If you change the scopes field, keep <code>offline_access</code> in it.</p>
 <h3 id="a-login-of-its-own-for-claude-desktop">A login of its own for Claude Desktop<a class="headerlink" href="#a-login-of-its-own-for-claude-desktop" title="Permanent link">&para;</a></h3>
-<p>When your MEHO admin turns on <code>MCP_CLIENT_PER_TOOL_KIND</code>, Claude Desktop
-and Claude Code no longer share one login:</p>
+<p>Once the Keycloak realm has the per-tool clients (<code>meho-mcp-code</code> and
+<code>meho-mcp-desktop</code>), Claude Desktop and Claude Code no longer share one
+login:</p>
 <ul>
 <li>At start, the extension asks MEHO which login client Claude Desktop uses
   (<code>GET /api/v1/auth-config</code>). MEHO names <code>meho-mcp-desktop</code>.</li>
@@ -3847,12 +3848,13 @@ and Claude Code no longer share one login:</p>
   Desktop from Claude Code.</li>
 <li>The first use after the change asks for one browser login.</li>
 </ul>
-<p>With the switch off, with an older MEHO, or when MEHO does not answer
-within 5 seconds, the extension keeps <code>meho-mcp</code> and sends no header, as
-before. A value in the <strong>client id</strong> field wins; then the extension does
-not ask MEHO and sends no header. The value <code>meho-mcp</code> counts as empty:
-older versions of the extension filled it in by default. The realm needs
-the <code>meho-mcp-desktop</code> client: see
+<p>If the client is missing in Keycloak or with an older MEHO, the extension keeps
+<code>meho-mcp</code> and sends no header, as before. If MEHO cannot check Keycloak
+(<code>mcp_clients_status: "unknown"</code>) or does not return a valid <code>/api/v1/auth-config</code>
+answer within 15 seconds, the extension stops instead of falling back to <code>meho-mcp</code>.
+A value in the <strong>client id</strong> field wins; then the extension does not ask MEHO and
+sends no header. The value <code>meho-mcp</code> counts as empty: older versions of the extension
+filled it in by default. The realm needs the <code>meho-mcp-desktop</code> client: see
 <a href="../../install/keycloak-realm/#the-mcp-clients-of-the-ai-tools">the MCP clients of the AI tools</a>.</p>
 <h3 id="when-the-login-expires-or-is-not-finished">When the login expires or is not finished<a class="headerlink" href="#when-the-login-expires-or-is-not-finished" title="Permanent link">&para;</a></h3>
 <p>The bundle makes sure a MEHO call never hangs because of a login:</p>

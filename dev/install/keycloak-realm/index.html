@@ -4227,7 +4227,7 @@ the end, then return to the trail.</p>
 <tr>
 <td><code>meho-mcp-code</code>, <code>meho-mcp-desktop</code></td>
 <td><strong>Public</strong> clients, copies of <code>meho-mcp</code></td>
-<td>The Claude Code plugin and the Claude Desktop extension, each with a login of its own, when <code>MCP_CLIENT_PER_TOOL_KIND</code> is on. See <a href="#the-mcp-clients-of-the-ai-tools">The MCP clients of the AI tools</a>.</td>
+<td>The Claude Code plugin and the Claude Desktop extension, each with a login of its own. See <a href="#the-mcp-clients-of-the-ai-tools">The MCP clients of the AI tools</a>.</td>
 </tr>
 <tr>
 <td><code>meho-mcp-profile-&lt;name&gt;</code></td>
@@ -5612,15 +5612,14 @@ adds them to a running realm at the next upgrade.</p>
 <li>Give neither client a fixed tenant or role. A person gets their tenant
    and role from their group, as with <code>meho-mcp</code>.</li>
 <li>Give MEHO's Keycloak admin client the realm-management role
-   <code>manage-users</code>. With the switch on, the account page of the web
-   console shows "Your tools", and its "Sign out this tool" button needs
-   this role to list and end the signed-in person's logins. Without the
-   role, the button shows an error that names it. On the built-in
-   Keycloak, <code>meho-admin</code> already has the role.</li>
+   <code>manage-users</code>. The account page of the web console shows "Your
+   tools", and its "Sign out this tool" button needs this role to list
+   and end the signed-in person's logins. Without the role, the button
+   shows an error that names it. On the built-in Keycloak, <code>meho-admin</code>
+   already has the role.</li>
 </ol>
-<p><strong>Then turn the switch on.</strong> Set <code>MCP_CLIENT_PER_TOOL_KIND=true</code> on the
-backplane (Helm: <code>config.mcpClientPerToolKind: "true"</code>).
-<code>GET /api/v1/auth-config</code> then lists
+<p><strong>Automatic discovery.</strong> Once the clients exist in Keycloak,
+<code>GET /api/v1/auth-config</code> lists
 <code>"mcp_clients": {"claude-code": "meho-mcp-code", "claude-desktop": "meho-mcp-desktop"}</code>.
 The plugin and the extension read it at start. Each person signs in
 once more in each tool.</p>
@@ -5638,8 +5637,7 @@ MEHO keeps the answer for one minute.</p>
   <code>ok</code>, <code>missing</code> (the <code>missing</code> list names the clients) or <code>unknown</code>
   (<code>detail</code> says why).</li>
 </ul>
-<p>With the switch off (the default), both tools keep <code>meho-mcp</code>, as before.
-Older plugins and other MCP clients keep <code>meho-mcp</code> in any case. MEHO
+<p>Older plugins and other MCP clients keep <code>meho-mcp</code> in any case. MEHO
 accepts tokens of all three clients on <code>/mcp</code>. None of them can approve
 a request: an approval needs <code>meho-cli-approve</code> or the web console.</p>
 <h2 id="a-login-client-for-one-tool-profile">A login client for one tool profile<a class="headerlink" href="#a-login-client-for-one-tool-profile" title="Permanent link">&para;</a></h2>
@@ -5708,7 +5706,7 @@ login client, such as <code>meho-mcp</code>.</p>
 </tr>
 <tr>
 <td><code>meho-mcp-code</code>, <code>meho-mcp-desktop</code></td>
-<td>The Claude Code plugin and the Claude Desktop extension, when <code>MCP_CLIENT_PER_TOOL_KIND</code> is on</td>
+<td>The Claude Code plugin and the Claude Desktop extension</td>
 <td>Same as <code>meho-mcp</code></td>
 <td>Same as <code>meho-mcp</code></td>
 </tr>

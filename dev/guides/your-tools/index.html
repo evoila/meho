@@ -3493,8 +3493,6 @@ this. Use the command line:</p>
   approves it, in the console or with <code>meho approvals approve</code>. Every
   tenant admin may approve their own request, so no second person is
   needed.</li>
-<li>While <code>MCP_CLIENT_PER_TOOL_KIND</code> is off, MEHO refuses the call at once
-  and makes no approval request.</li>
 <li>The approval shows the person by user id. MEHO signs out that user id,
   even if the username points at someone else by then.</li>
 <li>The person's other tools keep working.</li>
@@ -3512,8 +3510,8 @@ this. Use the command line:</p>
   error, and no "signed out" entry is written.</li>
 </ul>
 <h2 id="before-you-start">Before you start<a class="headerlink" href="#before-you-start" title="Permanent link">&para;</a></h2>
-<p>The card shows only when your MEHO admin has given each AI tool its own
-login client: the setting <code>MCP_CLIENT_PER_TOOL_KIND</code> is on. See
+<p>The card is always shown on the account page. Each AI tool uses its own
+login client once the clients exist in Keycloak. See
 <a href="../../clients/claude-code/#a-login-of-its-own-for-claude-code">Claude Code</a>.</p>
 <p>For the admin:</p>
 <ul>

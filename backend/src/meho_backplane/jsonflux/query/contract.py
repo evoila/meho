@@ -578,7 +578,7 @@ def _contains_term(pred: FilterPredicate, ident: str, column_type: str | None, l
     return f"contains(lower({ident}), lower(?))"
 
 
-def _aggregate_alias(agg: Aggregate) -> str:
+def aggregate_output_name(agg: Aggregate) -> str:
     """Deterministic output name for an aggregate (``count`` / ``sum_field``)."""
     if agg.field is None:
         return agg.func.lower()
@@ -632,7 +632,7 @@ def _build_grouped_projection(
                 )
             ident = _require_queryable(agg.field, known, "`aggregate`", f"{loc}.field")
             expr = f"{agg.func}({ident})"
-        alias = _aggregate_alias(agg)
+        alias = aggregate_output_name(agg)
         if alias in public_names:
             raise QueryContractError(
                 f"duplicate aggregate output {alias!r}; each aggregate must be distinct.",

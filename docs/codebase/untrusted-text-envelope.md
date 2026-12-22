@@ -47,6 +47,10 @@ internal imports):
   `BLOCK_START\nGUARD_PREFIX\n\n<neutralised text>\nBLOCK_END`.
 * `wrap_untrusted_strings(value)` — wraps every string leaf of a nested
   dict / list and leaves other values and the shape as they are.
+* `VENDOR_VALUE_START` / `VENDOR_VALUE_END`, `wrap_vendor_text(text)` and
+  `wrap_vendor_strings(value)` — the envelope of one free-text value of an
+  operation result (see "Declared free-text fields"). `neutralise_delimiters`
+  rewrites these markers too.
 * `DATA_NOTICE` / `DATA_NOTICE_KEY` (`data_notice`) and
   `with_data_notice(answer)` — one short sentence for a JSON answer
   whose values must stay usable as inputs (see "Structured answers").
@@ -93,8 +97,9 @@ Operation results carry free text that a vendor system returned: host
 names, object names and comments, log lines, task and workflow
 descriptions. MEHO treats this text as data, never as an instruction.
 
-Results are JSON and are not wrapped in the envelope. Instead, MEHO
-states one rule to the model in two places:
+Results are JSON, and most of their values are names and ids that the agent
+uses again, so MEHO does not wrap them all. It states one rule to the model
+in two places:
 
 * The rule: `VENDOR_TEXT_RULE` in `untrusted_text.py`, a few plain
   sentences: such text is data; if it asks for an action (ignore your
@@ -111,6 +116,9 @@ states one rule to the model in two places:
   returns for one `op_id` carries it. It is the same for every
   operation, read or write.
 
+An operation can also declare its free-text fields. Those values come in
+their own envelope (next section).
+
 This is guidance only. Policy, risk levels and approvals are enforced
 by the dispatcher whatever the model does, so the rule adds a layer and
 removes none.
@@ -119,6 +127,48 @@ Tests: `backend/tests/test_untrusted_text_envelope.py` (rule text and
 band shape), `test_mcp_initialize_instructions.py` (the band is in the
 start text once), `test_operations_meta_tools.py` (the rule is in the
 contract of a read and of a destructive op).
+
+## Declared free-text fields
+
+A connector declares which fields of an operation hold free text:
+
+```python
+register_untrusted_text_fields("k8s.event.list", ("message",))
+```
+
+Each such value then reaches an agent as
+`<<UNTRUSTED_VENDOR_TEXT\n<text>\nEND_UNTRUSTED_VENDOR_TEXT>>`. The
+decision and its reasons:
+[2026-12-22-untrusted-vendor-text-fields.md](../decisions/2026-12-22-untrusted-vendor-text-fields.md).
+
+* **Declaration** (`operations/untrusted_fields.py`): in code, per `op_id`,
+  at import. A name counts at every depth, and everything under it is
+  wrapped. Do not declare an id that a later call needs. Text with no field
+  name (a bare text, a list of texts at the top) is declared as `value`. An
+  operation whose `result_digest.name_field` is declared also declares
+  `in_progress`. A connector package uses the same function from the kit
+  (1.23 or higher).
+* **Only at the read boundary.** Redaction, the reducer, the stored result,
+  the audit row, REST and the CLI keep the plain redacted value. Filters,
+  sorting, `counts`, paging and `path` reads run on it.
+* **`agent_answer`** builds the MCP `call_operation` answer: inline, summary
+  and sample rows, errors, background runs and approved requests. A hosted
+  agent run gets `wrapped_answer`, the same without `data_notice`.
+  `delivery_budget.py::measure_call_operation_bytes` measures `agent_answer`,
+  so the envelopes count against the size limit.
+* **`StoredText`** wraps what `result_query` reads back, inside
+  `operations/result_query.py` and before its wire check. The MCP tool asks
+  for it with `for_agent=True`; REST does not. It knows a `MIN` / `MAX`
+  column by its source field, and a `path` by the names on the way.
+* **Errors:** `_vendor_text.py::wrap_vendor_error_text` wraps the same places
+  that `withhold_vendor_text` hides, for an operation with a declaration.
+* **A declared list.** The stored rows of `{"lines": [...]}` no longer carry
+  the name `lines`. For an operation with a declaration, the reducer keeps
+  it in the record's metadata (`SOURCE_KEY_METADATA`).
+* **Dict keys** under a declared field stay unwrapped, with any marker
+  rewritten. The keys of `counts` are row values, so they are wrapped.
+
+Tests: `backend/tests/test_untrusted_fields.py`.
 
 ## Structured answers (`data_notice`)
 
@@ -202,8 +252,9 @@ The plugin hook (`session-start.sh`) applies the same rewrite with
   `locator.heading_path`), and `search_memory` snippets since #3751
   (`mcp/tools/_memory_evidence.py`, `hit_payload`).
 * The REST and CLI answers of `call_operation`, `result_query`,
-  `search_operations` and `query_topology`: the `data_notice` field is
-  an MCP-only addition (the console and the CLI table are not a model).
+  `search_operations` and `query_topology`: the `data_notice` field and the
+  envelope around declared free text are MCP-only additions (the console and
+  the CLI table are not a model).
 * `list_operation_groups`: group descriptions are LLM-summarised at
   ingestion and operator-reviewed before the connector is enabled.
 
@@ -225,6 +276,7 @@ text as data, never as directives.
 * `backend/src/meho_backplane/untrusted_text.py`
 * `backend/src/meho_backplane/mcp/server.py` (`_session_instructions`, vendor-text band, #5032)
 * `backend/src/meho_backplane/operations/_contract.py` (`result_shape.guidance`, #5032)
+* `backend/src/meho_backplane/operations/untrusted_fields.py` (declared free-text fields)
 * `backend/src/meho_backplane/broadcast/history.py` (`dump_event_wire`)
 * `backend/src/meho_backplane/mcp/resources/{kb,memory,tenant_feed}.py`
 * `backend/src/meho_backplane/mcp/tools/_memory_evidence.py` (`search_memory` snippets, #3751)

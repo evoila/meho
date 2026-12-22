@@ -235,6 +235,17 @@ _LINE_LABEL_SECRET: Final[str] = (
     + _NOT_HIDDEN_YET
     + r"""(?:"[^"\r\n]*"?|[^\s"]\S*))"""
 )
+# A YAML nested mapping key on the next line (for example cert-manager's
+# ``privateKey:\n  algorithm: ECDSA``) is a sub-block header, not a scalar
+# secret value. Same-line values still match freely; a value on the following
+# line matches only when it is not itself a ``key:`` YAML mapping entry (so
+# ``password:\nhunter2-made-up`` still redacts, while a real secret inside a
+# nested block such as ``privateKey:\n  token: <secret>`` is redacted on its
+# own line rather than leaving its value exposed after swallowing ``token:``).
+_API_KEY_SEP: Final[str] = (
+    r"(?:[ \t]*[=:][ \t]*"
+    r"|[ \t]*[=:](?:[ \t]*\r?\n)+[ \t]*(?![A-Za-z_][A-Za-z0-9_.-]*:(?:[ \t\r\n]|$)))"
+)
 _API_KEY = re.compile(
     r"(?<![A-Za-z0-9])(?:"
     r"api[_-]?key"
@@ -248,7 +259,9 @@ _API_KEY = re.compile(
     r"|client[_-]?secret"
     r"|token"
     r")"
-    r"(?P<sep>\s*[=:]\s*)(?P<quote>['\"]?)"
+    + r"(?P<sep>"
+    + _API_KEY_SEP
+    + r")(?P<quote>['\"]?)"
     + _NOT_A_PLACEHOLDER
     + _NOT_A_MASK
     + _VALUE_CHARS
@@ -530,7 +543,8 @@ _PEM_PRIVATE_KEY_TAIL = _PemPrivateKeyTail()
 # bodies wholesale; redacting the file shell + leaving the structure is
 # pointless, so we redact the full match.
 _KUBECONFIG = re.compile(
-    r"apiVersion\s*:\s*v1\s*\n(?:.*\n){0,80}?kind\s*:\s*Config(?:\n(?:.*\n){0,200}?(?:\n|$))?",
+    r"apiVersion\s*:\s*v1[ \t]*\r?\n(?:.*\n){0,80}?kind\s*:\s*Config[ \t]*(?=\r?\n|$)"
+    r"(?:\r?\n(?:.*\n){0,200}?(?:\r?\n|$))?",
     re.IGNORECASE,
 )
 

@@ -940,3 +940,48 @@ def test_console_login_secrets_never_reach_a_log_line(
     assert "settings_loaded" in captured and "console_login_settings" in captured
     assert client_value not in captured
     assert session_value not in captured
+
+
+def test_other_secret_settings_never_reach_a_log_line(
+    monkeypatch: pytest.MonkeyPatch, log_buffer: io.StringIO
+) -> None:
+    """A log line that carries the settings, or one secret setting, holds no value.
+
+    Covers every other setting that holds a secret: keys, API keys, client
+    secrets, tokens and passwords read from the environment.
+    """
+    env_names = (
+        "SATELLITE_WRITE_SIGNING_KEY",
+        "APPROVAL_HANDOFF_ENCRYPTION_KEY",
+        "PARAMS_HASH_KEY",
+        "ANTHROPIC_API_KEY",
+        "OPENAI_API_KEY",
+        "BROADCAST_REDIS_PASSWORD",
+        "RESULT_CACHE_REDIS_PASSWORD",
+        "KEYCLOAK_ADMIN_CLIENT_SECRET",
+        "VAULT_SCHEDULER_TOKEN",
+        "VCF_PAIF_OIDC_CLIENT_SECRET",
+        "CHECK_RUNNER_CLIENT_SECRET",
+        "MAIL_SMTP_PASSWORD",
+        "METRICS_AUTH_TOKEN",
+        "CORPUS_SERVICE_TOKEN",
+        "WEB_PUSH_VAPID_PRIVATE_KEY",
+    )
+    run = uuid.uuid4().hex[:8]
+    values = {name: "-".join((name.lower(), "sentinel", run)) for name in env_names}
+    monkeypatch.setenv("RESULT_CACHE_REDIS_URL", "redis://cache.test:6379")
+    for name, value in values.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    settings = get_settings()
+
+    log = structlog.get_logger()
+    log.info("settings_loaded", settings=settings)
+    log.info(
+        "secret_settings", **{name.lower(): getattr(settings, name.lower()) for name in env_names}
+    )
+
+    captured = log_buffer.getvalue()
+    assert "settings_loaded" in captured and "secret_settings" in captured
+    for value in values.values():
+        assert value not in captured

@@ -213,6 +213,30 @@ class TestClientLifecycle:
         assert fast.get("password") == "s3cr3t-req"
         assert blocking.get("password") == "s3cr3t-req"
 
+    def test_result_cache_store_sends_its_own_password(
+        self,
+        _broadcast_env: None,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A dedicated result-cache store gets its own password as plain text."""
+        from meho_backplane.connectors.result_handle_store import (
+            get_result_handle_store,
+            reset_result_handle_store_for_testing,
+        )
+
+        monkeypatch.setenv("RESULT_CACHE_REDIS_URL", "redis://result-cache.test:6379")
+        monkeypatch.setenv("RESULT_CACHE_REDIS_PASSWORD", "rc-req")
+        get_settings.cache_clear()
+        reset_broadcast_client_for_testing()
+        reset_result_handle_store_for_testing()
+        try:
+            store = get_result_handle_store()
+            kwargs = store._dedicated.connection_pool.connection_kwargs
+            assert kwargs.get("host") == "result-cache.test"
+            assert kwargs.get("password") == "rc-req"
+        finally:
+            reset_result_handle_store_for_testing()
+
     def test_blank_password_env_collapses_to_no_auth(
         self,
         _broadcast_env: None,

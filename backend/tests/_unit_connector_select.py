@@ -202,6 +202,8 @@ CONTRACT_TESTS: tuple[str, ...] = (
     "tests/cross/test_test_only_hooks_leave_product.py",
     # Every remediation hint putting a stored value into a meho command uses _cli_hint.
     "tests/cross/test_cli_hint_quoting_guard.py",
+    # Only the target write path and the topology scheduler name background_secret_ref.
+    "tests/cross/test_target_background_login.py",
 )
 
 _DOTTED = re.compile(r"\bmeho_backplane(?:\.[A-Za-z0-9_]+)+")

@@ -327,7 +327,11 @@ async def _preview_operation_handler(
     arguments: dict[str, Any],
 ) -> dict[str, Any]:
     """Shim over :func:`preview_operation` (#1683), plus ``team_knowledge`` when it is on."""
-    return await with_recall(operator, arguments, await preview_operation(operator, arguments))
+    return await with_recall(
+        operator,
+        arguments,
+        await preview_operation(operator, arguments, restricted_preview=True),
+    )
 
 
 # ---------------------------------------------------------------------------

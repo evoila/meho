@@ -616,3 +616,61 @@ async def test_unsafe_names_pagination_across_batches_and_agent_secret_ref_hidin
         assert agent_body["next_cursor"] is None
     finally:
         app.dependency_overrides.clear()
+
+
+def test_strip_restricted_preview_envelope_removes_secret_refs_without_mutating() -> None:
+    """Direct restricted preview filter strips secret refs from body and proposed_effect."""
+    from meho_backplane.connectors.targets.card_view import strip_restricted_preview_envelope
+
+    stored_main = "tenants/t1/stored-main"
+    stored_bg = "tenants/t1/stored-bg"
+    proposed_main = "tenants/t1/proposed-main"
+    proposed_bg = "tenants/t1/proposed-bg"
+    envelope = {
+        "status": "ok",
+        "op_id": TARGETS_UPDATE_OP_ID,
+        "preview_hash": "abc123",
+        "redacted_body": {
+            "target_id": str(uuid.uuid4()),
+            "secret_ref": proposed_main,
+            "background_secret_ref": proposed_bg,
+            "notes": "after",
+        },
+        "proposed_effect": {
+            "op_class": "write",
+            "params_echo": {
+                "secret_ref": proposed_main,
+                "background_secret_ref": proposed_bg,
+                "notes": "after",
+            },
+            "preview": {
+                "action": TARGETS_UPDATE_OP_ID,
+                "target": {"id": str(uuid.uuid4()), "name": "box-01", "host": "10.0.0.1"},
+                "changes": {
+                    "secret_ref": {"from": stored_main, "to": proposed_main},
+                    "background_secret_ref": {"from": stored_bg, "to": proposed_bg},
+                    "notes": {"from": "before", "to": "after"},
+                },
+            },
+        },
+    }
+
+    cleaned = strip_restricted_preview_envelope(envelope)
+    assert cleaned["preview_hash"] == "abc123"
+    assert cleaned["redacted_body"] == {
+        "target_id": envelope["redacted_body"]["target_id"],
+        "notes": "after",
+    }
+    assert cleaned["proposed_effect"]["params_echo"] == {"notes": "after"}
+    assert cleaned["proposed_effect"]["preview"]["changes"] == {
+        "notes": {"from": "before", "to": "after"}
+    }
+    serialized = json.dumps(cleaned)
+    for leaked in (stored_main, stored_bg, proposed_main, proposed_bg):
+        assert leaked not in serialized
+    # Original envelope is not mutated.
+    assert envelope["redacted_body"]["background_secret_ref"] == proposed_bg
+    assert envelope["proposed_effect"]["preview"]["changes"]["background_secret_ref"] == {
+        "from": stored_bg,
+        "to": proposed_bg,
+    }

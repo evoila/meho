@@ -19,8 +19,11 @@ requests stored before the safe-character registration rules existed):
 from __future__ import annotations
 
 from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
+from meho_backplane.auth.agent_admission import is_agent_caller
+from meho_backplane.auth.delegation import resolve_actor_sub
+from meho_backplane.auth.operator import is_human_principal
 from meho_backplane.targets.field_rules import (
     UNSAFE_CARD_VALUE_WARNING,
     format_card_value_quoted,
@@ -28,7 +31,13 @@ from meho_backplane.targets.field_rules import (
     is_safe_target_name,
 )
 
+if TYPE_CHECKING:
+    from meho_backplane.auth.operator import Operator
+
 __all__ = [
+    "reads_whole_target_preview",
+    "strip_restricted_preview_envelope",
+    "strip_restricted_secret_ref_keys",
     "targets_register_card_as_read",
     "targets_update_card_as_read",
 ]
@@ -38,6 +47,40 @@ _RESTRICTED_SECRET_REF_KEYS: frozenset[str] = frozenset({"secret_ref", "backgrou
 
 def _without_secret_ref_keys(mapping: Mapping[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in mapping.items() if key not in _RESTRICTED_SECRET_REF_KEYS}
+
+
+def strip_restricted_secret_ref_keys(mapping: Mapping[str, Any]) -> dict[str, Any]:
+    """Return a copy of *mapping* omitting ``secret_ref`` and ``background_secret_ref``."""
+    return _without_secret_ref_keys(mapping)
+
+
+def reads_whole_target_preview(operator: Operator) -> bool:
+    """True when *operator* is a human outside a hosted run or delegated call."""
+    return (
+        is_human_principal(operator)
+        and not is_agent_caller(operator)
+        and resolve_actor_sub() is None
+    )
+
+
+def strip_restricted_preview_envelope(envelope: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of a direct preview *envelope* without secret-ref paths.
+
+    Applied to direct ``preview_operation`` envelopes for restricted callers
+    (MCP, agents, hosted runs, service/runner logins) after ``preview_hash``
+    is computed, so neither ``proposed_effect`` (``params_echo``,
+    ``preview.target``, ``preview.changes`` including stored ``from`` and
+    proposed ``to`` values, ``quoted_values``) nor ``redacted_body`` leaks
+    secret-ref paths.
+    """
+    out = dict(envelope)
+    body = out.get("redacted_body")
+    if isinstance(body, Mapping):
+        out["redacted_body"] = _without_secret_ref_keys(body)
+    effect = out.get("proposed_effect")
+    if isinstance(effect, Mapping):
+        out["proposed_effect"] = _strip_restricted_secret_refs(dict(effect))
+    return out
 
 
 def _strip_restricted_secret_refs(effect: dict[str, Any]) -> dict[str, Any]:

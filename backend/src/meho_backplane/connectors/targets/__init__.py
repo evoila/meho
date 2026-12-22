@@ -41,6 +41,7 @@ calls :func:`~meho_backplane.api.v1.targets.create_target` directly.
 """
 
 from meho_backplane.connectors.targets.card_view import (
+    strip_restricted_preview_envelope,
     targets_register_card_as_read,
     targets_update_card_as_read,
 )
@@ -69,6 +70,7 @@ from meho_backplane.operations._preview import (
     register_card_warnings,
     register_preview_builder,
     register_preview_builder_switch,
+    register_restricted_direct_preview_filter,
 )
 from meho_backplane.operations.platform_admin_card import register_card_view
 from meho_backplane.operations.preview_needs_switch import register_preview_needs_switch
@@ -99,6 +101,10 @@ register_card_warnings(TARGETS_UPDATE_OP_ID, targets_update_card_warnings)
 # characters and warns on any value outside the safe character set.
 register_card_view(TARGETS_REGISTER_OP_ID, targets_register_card_as_read)
 register_card_view(TARGETS_UPDATE_OP_ID, targets_update_card_as_read)
+# Direct agent/MCP preview_operation envelopes strip secret_ref and
+# background_secret_ref (including stored `from` and proposed `to` values).
+register_restricted_direct_preview_filter(TARGETS_REGISTER_OP_ID, strip_restricted_preview_envelope)
+register_restricted_direct_preview_filter(TARGETS_UPDATE_OP_ID, strip_restricted_preview_envelope)
 # Every register call waits for a person (the address marker on host and fqdn).
 # This rule also makes a register that sets one of these fields wait.
 declare_wait_when_set(

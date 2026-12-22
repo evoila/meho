@@ -2183,6 +2183,7 @@ async def preview_operation(
     arguments: dict[str, Any],
     *,
     console_value_page: bool = False,
+    restricted_preview: bool = False,
 ) -> dict[str, Any]:
     """Resolve an op + params to the literal would-be HTTP request, without sending.
 
@@ -2264,6 +2265,7 @@ async def preview_operation(
             target=resolved_target,
             params=params,
             console_value_page=console_value_page,
+            restricted_preview=restricted_preview,
         )
     except PrincipalBlockUnavailableError:
         # The cover of a run approval reads the block list with no copy. When

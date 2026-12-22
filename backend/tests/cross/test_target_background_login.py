@@ -43,17 +43,16 @@ from meho_backplane.targets.background_login import (
     with_background_login,
 )
 from meho_backplane.targets.schemas import TargetCreate, TargetUpdate, project_target_to_summary
-
-from ._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
-from ._oidc_jwt_helpers import (
+from tests._oidc_jwt_helpers import AUDIENCE as _AUDIENCE
+from tests._oidc_jwt_helpers import (
     DEFAULT_TENANT_ID,
     make_rsa_keypair,
     mint_token,
     mock_discovery_and_jwks,
     public_jwks,
 )
-from ._oidc_jwt_helpers import ISSUER as _ISSUER
-from ._rest_write_helpers import run_writes_at_once
+from tests._oidc_jwt_helpers import ISSUER as _ISSUER
+from tests._rest_write_helpers import run_writes_at_once
 
 _OWN = f"tenants/{DEFAULT_TENANT_ID}"
 _MAIN = f"{_OWN}/vc-01"

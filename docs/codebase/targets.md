@@ -956,7 +956,7 @@ it, and what an operator sets up, is in
   hour with whatever rights the account has.
 - **Nothing else uses it.** A call by a person or an agent, a preview, a
   sensor and a satellite runner always use `secret_ref`. A test
-  (`tests/test_target_background_login.py`) fails when another module names
+  (`tests/cross/test_target_background_login.py`) fails when another module names
   the field.
 - **How to set it.** Send `background_secret_ref` on `POST` or
   `PATCH /api/v1/targets`, `targets.register` or `targets.update`, or put it

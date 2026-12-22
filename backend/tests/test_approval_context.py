@@ -37,6 +37,7 @@ from meho_backplane.db.models import (
     ApprovalRequestStatus,
     AuditLog,
     EndpointDescriptor,
+    OperationPolicyOverride,
     Target,
 )
 from meho_backplane.operations.approval_context import resolve_reviewer_context
@@ -92,6 +93,8 @@ async def _seed_descriptor(
     summary: str,
     product: str = "vmware",
     version: str = "9.0",
+    level: str = "dangerous",
+    tenant_id: uuid.UUID | None = None,
 ) -> None:
     session.add(
         EndpointDescriptor(
@@ -100,11 +103,11 @@ async def _seed_descriptor(
             impl_id="vmware-rest",
             op_id=op_id,
             source_kind="ingested",
-            safety_level="dangerous",
+            safety_level=level,
             requires_approval=False,
             parameter_schema={},
             summary=summary,
-            tenant_id=None,
+            tenant_id=tenant_id,
         )
     )
     await session.flush()
@@ -363,6 +366,63 @@ async def test_resolves_parent_composite_op_via_lineage(session: AsyncSession) -
 
     ctx = await resolve_reviewer_context(session, request)
     assert ctx.parent_composite_op_id == "vmware.composite.vm.power"
+
+
+_COMPOSITE = "vmware.composite.folder.delete"
+
+
+async def _seed_step_of_composite(session: AsyncSession) -> ApprovalRequest:
+    composite_audit_id, child_audit_id = uuid.uuid4(), uuid.uuid4()
+    await _seed_audit(
+        session, audit_id=composite_audit_id, path=_COMPOSITE, payload={"op_id": _COMPOSITE}
+    )
+    await _seed_audit(
+        session,
+        audit_id=child_audit_id,
+        path="approval.request",
+        parent_audit_id=composite_audit_id,
+    )
+    return await _seed_request(session, request_audit_id=child_audit_id)
+
+
+@pytest.mark.asyncio
+async def test_the_level_of_the_composite_is_the_highest_of_its_rows(session: AsyncSession) -> None:
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="destructive")
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", version="8.0", level="caution")
+    ctx = await resolve_reviewer_context(session, await _seed_step_of_composite(session))
+    assert ctx.parent_composite_level == "destructive"
+
+
+@pytest.mark.asyncio
+async def test_a_policy_override_raises_the_level_of_the_composite(session: AsyncSession) -> None:
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="caution")
+    session.add(
+        OperationPolicyOverride(
+            tenant_id=_TENANT,
+            product="vmware",
+            version="9.0",
+            impl_id="vmware-rest",
+            op_id=_COMPOSITE,
+            safety_level="destructive",
+            set_by_sub="admin-a",
+        )
+    )
+    await session.flush()
+    ctx = await resolve_reviewer_context(session, await _seed_step_of_composite(session))
+    assert ctx.parent_composite_level == "destructive"
+
+
+@pytest.mark.asyncio
+async def test_the_level_of_the_composite_never_comes_from_another_tenant(
+    session: AsyncSession,
+) -> None:
+    await _seed_descriptor(
+        session, op_id=_COMPOSITE, summary="s", level="destructive", tenant_id=_OTHER_TENANT
+    )
+    ctx = await resolve_reviewer_context(session, await _seed_step_of_composite(session))
+    assert ctx.parent_composite_op_id == _COMPOSITE
+    # MEHO has no row this tenant may read, so it does not know the level.
+    assert ctx.parent_composite_level is None
 
 
 @pytest.mark.asyncio

@@ -1,13 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 evoila Group
 //
-// "Touch to approve" right on the approvals page (approvals/_touch.html).
+// Approve with a passkey right on the approvals page.
 //
-// For a person with a MEHO passkey the touch card has a form with
+// For a person with a MEHO passkey the approval window
+// (approvals/_modal.html, "Approve") and the touch card
+// (approvals/_touch.html, "Touch to approve") have a form with
 // ``data-passkey-touch``. On submit:
 //
-// 1. Ask MEHO for the passkey challenge of this card (the form's
-//    ``data-begin-url``, field ``challenge_id``).
+// 1. Ask MEHO for the passkey challenge (the form's ``data-begin-url``).
+//    The touch card sends its ``challenge_id``. The approval window sends
+//    ``card_hash``, and MEHO names the touch challenge it made in the
+//    header ``Meho-Touch-Challenge``.
 // 2. Ask the browser for the passkey: navigator.credentials.get(). The
 //    person unlocks it (Touch ID, Face ID, Windows Hello, a security key).
 // 3. Post the browser's answer (field ``credential``), the challenge id and
@@ -19,8 +23,9 @@
 // ``Meho-Passkey-Touch-Refused``. htmx 2.0.9 does not swap an error answer,
 // so this module turns the swap on for such an answer.
 //
-// In a browser that cannot ask for a passkey, the card shows the way
-// through the sign-in page (``data-passkey-fallback``) instead.
+// In a browser that cannot ask for a passkey, the approval window opens
+// the touch card (``data-card-url``), and the card shows the way through
+// the sign-in page (``data-passkey-fallback``).
 //
 // The fetch carries the CSRF token and the page tenant, the same as htmx
 // requests (csrf-token.js, page-tenant.js). Loaded with ``defer`` on every
@@ -30,6 +35,7 @@
   "use strict";
 
   var REFUSED_HEADER = "Meho-Passkey-Touch-Refused";
+  var CHALLENGE_HEADER = "Meho-Touch-Challenge";
   var TARGET = "#meho-approvals-modal-container";
 
   function fromB64url(text) {
@@ -107,11 +113,16 @@
     return out;
   }
 
-  function begin(url, challengeId) {
+  // The passkey options, and the touch challenge they are for.
+  function begin(form) {
     var body = new URLSearchParams();
-    body.set("challenge_id", challengeId);
+    ["challenge_id", "card_hash"].forEach(function (name) {
+      if (form.elements[name]) {
+        body.set(name, form.elements[name].value);
+      }
+    });
     return window
-      .fetch(url, { method: "POST", credentials: "same-origin", headers: headers(), body: body })
+      .fetch(form.getAttribute("data-begin-url"), { method: "POST", credentials: "same-origin", headers: headers(), body: body })
       .then(function (response) {
         if (!response.ok) {
           return response.text().then(function (text) {
@@ -120,20 +131,25 @@
             throw new Error(sentence || "MEHO did not start the passkey touch. Try again.");
           });
         }
-        return response.json();
+        return response.json().then(function (json) {
+          return {
+            options: json,
+            challengeId: response.headers.get(CHALLENGE_HEADER) || body.get("challenge_id"),
+          };
+        });
       });
   }
 
-  function finish(form, credential) {
+  // Post the form with *extra* fields; the answer swaps into the window.
+  function post(form, url, extra) {
     var values = {};
     new FormData(form).forEach(function (value, name) {
       values[name] = value;
     });
-    values.credential = JSON.stringify(credentialJson(credential));
-    return window.htmx.ajax("POST", form.getAttribute("action"), {
+    return window.htmx.ajax("POST", url, {
       target: TARGET,
       swap: "innerHTML",
-      values: values,
+      values: Object.assign(values, extra),
     });
   }
 
@@ -166,6 +182,9 @@
       }
     }
     if (!supported()) {
+      if (form.getAttribute("data-card-url")) {
+        return post(form, form.getAttribute("data-card-url"), {});
+      }
       revealFallback();
       say("This browser cannot ask for a passkey here.");
       return;
@@ -174,16 +193,21 @@
       button.disabled = true;
     }
     say("Follow the steps of your browser.");
-    return begin(form.getAttribute("data-begin-url"), form.elements.challenge_id.value)
-      .then(function (json) {
-        return navigator.credentials.get({ publicKey: requestOptions(json) });
+    var challengeId;
+    return begin(form)
+      .then(function (begun) {
+        challengeId = begun.challengeId;
+        return navigator.credentials.get({ publicKey: requestOptions(begun.options) });
       })
       .then(function (credential) {
         if (!credential) {
           throw new Error("The browser gave no passkey answer.");
         }
         say("MEHO checks the passkey.");
-        return finish(form, credential);
+        return post(form, form.getAttribute("action"), {
+          challenge_id: challengeId,
+          credential: JSON.stringify(credentialJson(credential)),
+        });
       })
       .catch(function (error) {
         // The person closed the browser dialog, or the device said no.

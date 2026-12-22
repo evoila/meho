@@ -504,8 +504,10 @@
          controller (``app/modal-dialogs.js``) opens each swapped-in dialog
          via ``showModal()`` and strips any lingering ``modal-open`` on its
          native ``close`` event, so the close button / ESC / backdrop all
-         dismiss it (#1803). #}
-      <div id="meho-approvals-modal-container"></div>
+         dismiss it (#1803). A page that shows an approval window from the
+         start puts it in this block, so there is only one on the page and
+         the next one replaces it. #}
+      <div id="meho-approvals-modal-container">{% block approvals_modal %}{% endblock %}</div>
     </div>
 
     {# "The run has ended" notices (#5110), added by ``run-notices.js``. #}

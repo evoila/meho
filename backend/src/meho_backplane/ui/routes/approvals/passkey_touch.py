@@ -4,15 +4,20 @@
 """The passkey touch right on the approvals page, with no trip to Keycloak.
 
 A person who added a passkey on the account page (``/ui/account``) clicks
-"Touch to approve" on the touch card. The browser asks for the passkey
-(Touch ID, Face ID, Windows Hello or a security key) on the same page, and
-the approval window shows the result in place. The person stays in the
-approvals list.
+**Approve** in the approval window. The browser asks for the passkey
+(Touch ID, Face ID, Windows Hello or a security key) at once, on the same
+page, and the approval window shows the result in place. The page of a
+command-line link does the same from its touch card, where the person
+first compares the match code.
 
-* ``POST /ui/approvals/{id}/passkey/begin`` (form field ``challenge_id``,
-  the touch challenge of the card) answers the options for
+* ``POST /ui/approvals/{id}/passkey/begin`` answers the options for
   ``navigator.credentials.get()`` as JSON. The options ask for user
-  verification and allow only the person's passkeys in this tenant.
+  verification and allow only the person's passkeys in this tenant. The
+  touch card sends ``challenge_id``, its touch challenge. The approval
+  window sends ``card_hash``, the hash of the request as the window showed
+  it: MEHO makes the touch challenge and refuses when the hash is not the
+  one of the stored request. The header :data:`TOUCH_CHALLENGE_HEADER`
+  names the touch challenge.
 * ``POST /ui/approvals/{id}/passkey/finish`` (form fields
   ``challenge_id``, ``credential``: the browser's answer as JSON text, and
   ``reason``) checks the touch and approves. The answer is the outcome
@@ -85,6 +90,7 @@ from meho_backplane.yolo_mode import is_test_mode_robot
 __all__ = [
     "PASSKEY_BINDING_ALGORITHM",
     "PASSKEY_REFUSED_HEADER",
+    "TOUCH_CHALLENGE_HEADER",
     "build_passkey_touch_router",
     "passkey_binding",
 ]
@@ -99,6 +105,10 @@ PASSKEY_BINDING_ALGORITHM: Final[str] = "sha256/meho-passkey-approve-v1"
 #: The header of a refused touch, so the console script swaps the card in.
 PASSKEY_REFUSED_HEADER: Final[str] = "Meho-Passkey-Touch-Refused"
 
+#: The header with the touch challenge the options are for. The console
+#: script sends it back with the browser's answer.
+TOUCH_CHALLENGE_HEADER: Final[str] = "Meho-Touch-Challenge"
+
 #: The ``touch_method`` of a touch MEHO checked itself.
 TOUCH_METHOD_WEBAUTHN: Final[str] = "webauthn"
 
@@ -107,6 +117,8 @@ _MAX_CREDENTIAL_LENGTH: Final[int] = 64 * 1024
 
 _OFF = "The passkey touch is off on this MEHO. Open the request again."
 _CARD_GONE = "This passkey step is not valid any more. Here is a new match code."
+_NOT_NOW = "You cannot approve this request with a passkey now. Open it again to see why."
+_WINDOW_OLD = "This request changed after you opened it. Open it again and check it."
 _NOT_A_PERSON = "Only a person can approve with a passkey."
 
 
@@ -153,21 +165,44 @@ def _refusal_status(exc: PasskeyError) -> int:
     return status.HTTP_503_SERVICE_UNAVAILABLE
 
 
+async def _may_start(session: UISessionContext, operator: Operator, request_id: uuid.UUID) -> bool:
+    """Whether *operator* can approve *request_id* with a touch now; ``404`` in another tenant."""
+    approval = await _routes._get_request_or_404(session, request_id)
+    return await _touch.may_start_touch(operator, approval)
+
+
 async def _begin(
-    session: UISessionContext, request_id: uuid.UUID, challenge_id: uuid.UUID
+    session: UISessionContext,
+    request_id: uuid.UUID,
+    challenge_id: uuid.UUID | None,
+    card_hash: str,
 ) -> Response:
-    """The options of the browser's passkey prompt, for the touch card of *challenge_id*."""
+    """The options of the browser's passkey prompt.
+
+    With *challenge_id* the prompt is for that touch card. Without one it
+    is for the approval window: MEHO makes the touch challenge now, and
+    *card_hash* (what the window showed) must still be the hash of the
+    stored request.
+    """
     if get_settings().approval_presence_touch == "off":
         return PlainTextResponse(_OFF, status_code=status.HTTP_409_CONFLICT)
     operator = await _person(session)
-    challenge = await _open(operator, challenge_id, request_id)
-    if challenge is None:
-        return PlainTextResponse(_CARD_GONE, status_code=status.HTTP_409_CONFLICT)
+    challenge: ApprovalPresenceChallenge | None = None
+    if challenge_id is not None:
+        challenge = await _open(operator, challenge_id, request_id)
+        if challenge is None:
+            return PlainTextResponse(_CARD_GONE, status_code=status.HTTP_409_CONFLICT)
+    elif not await _may_start(session, operator, request_id):
+        return PlainTextResponse(_NOT_NOW, status_code=status.HTTP_409_CONFLICT)
     # Each prompt counts as a touch start for the person, as on the way
     # through Keycloak.
     refusal = await refuse_touch_start(operator)
     if refusal is not None:
         return mark_refused(PlainTextResponse(refusal.text), refusal)
+    if challenge is None:
+        challenge = await _touch._make_challenge(operator, request_id)
+        if challenge is None or challenge.card_hash != card_hash:
+            return PlainTextResponse(_WINDOW_OLD, status_code=status.HTTP_409_CONFLICT)
     try:
         async with get_sessionmaker()() as db_session:
             options = await begin_assertion(
@@ -179,7 +214,9 @@ async def _begin(
     except PasskeyError as exc:
         return PlainTextResponse(exc.message, status_code=_refusal_status(exc))
     return Response(
-        content=options, media_type="application/json", headers={"Cache-Control": "no-store"}
+        content=options,
+        media_type="application/json",
+        headers={"Cache-Control": "no-store", TOUCH_CHALLENGE_HEADER: str(challenge.id)},
     )
 
 
@@ -296,11 +333,12 @@ def build_passkey_touch_router() -> APIRouter:
     @router.post("/ui/approvals/{request_id}/passkey/begin")
     async def approval_passkey_begin(
         request_id: uuid.UUID,
-        challenge_id: Annotated[uuid.UUID, Form()],
         session: UISessionContext = _require_operator,
+        challenge_id: Annotated[uuid.UUID | None, Form()] = None,
+        card_hash: Annotated[str, Form(max_length=64)] = "",
     ) -> Response:
         """The options of the browser's passkey prompt, as JSON."""
-        return await _begin(session, request_id, challenge_id)
+        return await _begin(session, request_id, challenge_id, card_hash)
 
     @router.post("/ui/approvals/{request_id}/passkey/finish")
     async def approval_passkey_finish(

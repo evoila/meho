@@ -27,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
@@ -44,12 +45,18 @@ from meho_backplane.auth import webauthn_service as svc
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.auth.webauthn_models import WebAuthnChallenge, WebAuthnCredential
 from meho_backplane.db.engine import get_sessionmaker
-from meho_backplane.db.models import ApprovalPresenceChallenge, ApprovalRequest, AuditLog
+from meho_backplane.db.models import (
+    ApprovalPresenceChallenge,
+    ApprovalRequest,
+    AuditLog,
+    EndpointDescriptor,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.csrf import CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import routes as _approval_routes
 from meho_backplane.ui.routes.approvals.passkey_touch import (
     PASSKEY_REFUSED_HEADER,
+    TOUCH_CHALLENGE_HEADER,
     passkey_binding,
 )
 from meho_backplane.ui.routes.approvals.step_limit import STEP_REFUSED_HEADER
@@ -66,7 +73,7 @@ from tests.test_ui_approvals import (
     _request_status,
     _seed_tenant,
 )
-from tests.test_ui_approvals_touch import _challenges, _seed_touch_request, _Touch
+from tests.test_ui_approvals_touch import _challenges, _modal, _seed_touch_request, _Touch
 
 __all__ = ["_bff_env", "console_app_guard"]
 
@@ -351,6 +358,30 @@ def test_the_card_names_the_composite_operation_and_the_step() -> None:
     card, _c = _open_card(touch)
     assert 'data-testid="approval-touch-operation">vmware.composite.vm.rebuild<' in card.text
     assert 'data-testid="approval-touch-step">vsphere.vm.destroy<' in card.text
+    # MEHO has no row for the composite: the card says whose level it shows.
+    assert 'data-testid="approval-touch-risk">dangerous (this step)<' in card.text
+
+    async def _composite_row() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            session.add(
+                EndpointDescriptor(
+                    product="vmware",
+                    version="9.0",
+                    impl_id="vmware-rest",
+                    op_id="vmware.composite.vm.rebuild",
+                    source_kind="composite",
+                    safety_level="destructive",
+                    requires_approval=True,
+                    parameter_schema={},
+                    summary="Rebuild a VM",
+                    tenant_id=None,
+                )
+            )
+
+    _run(_composite_row())
+    card, _c = _open_card(touch)
+    assert 'data-testid="approval-touch-risk">destructive<' in card.text
+    assert "vmware.composite.vm.rebuild (destructive)" in _modal(touch)
 
 
 def test_a_request_that_is_not_part_of_a_composite_shows_its_own_operation() -> None:
@@ -358,6 +389,159 @@ def test_a_request_that_is_not_part_of_a_composite_shows_its_own_operation() -> 
     card, _c = _open_card(touch)
     assert 'data-testid="approval-touch-operation">vsphere.vm.destroy<' in card.text
     assert 'data-testid="approval-touch-step"' not in card.text
+
+
+# ---------------------------------------------------------------------------
+# Approve in the approval window: the passkey prompt at once
+# ---------------------------------------------------------------------------
+
+
+def _card_hash(window: str) -> str:
+    found = re.search(r'name="card_hash" value="([0-9a-f]{64})"', window)
+    assert found is not None, window
+    return found.group(1)
+
+
+def _begin_from_window(touch: _Touch, card_hash: str, *, rid: uuid.UUID | None = None) -> Any:
+    path = f"/ui/approvals/{rid or touch.rid}/passkey/begin"
+    return _post(touch, path, {"card_hash": card_hash})
+
+
+@pytest.mark.parametrize("mode", ["observe", "required"])
+def test_approve_in_the_window_asks_for_the_passkey_with_no_card_between(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    _set_mode(monkeypatch, mode)
+    touch = _Touch()
+    device = SoftAuthenticator()
+    passkey = _add_passkey(device)
+    window = _modal(touch)
+    assert window.count("data-passkey-touch\n") == 1
+    assert 'form="meho-approval-touch-form"' in window
+    assert "match code" not in window
+    assert "Continue to the passkey touch" not in window
+    # With ``required`` there is no way around the touch.
+    assert ("Other ways to approve" in window) is (mode == "observe")
+    assert _challenges() == []
+
+    begun = _begin_from_window(touch, _card_hash(window))
+    assert begun.status_code == 200, begun.text
+    (challenge,) = _challenges()
+    assert begun.headers[TOUCH_CHALLENGE_HEADER] == str(challenge.id)
+    assert challenge.card_hash == _card_hash(window)
+    answer = _finish(touch, challenge.id, device.assertion(begun.text, origin=_ORIGIN))
+    assert answer.status_code == 200, answer.text
+    assert answer.headers["HX-Trigger"] == "meho:approval-decided"
+    assert "HX-Redirect" not in answer.headers
+    assert _request_status(touch.rid) == _APPROVED
+    auth = _decision_approval_auth(touch.rid)
+    assert isinstance(auth, dict)
+    proof = auth["presence"] if mode == "required" else auth["presence_observe"]
+    assert proof["touch_method"] == "webauthn"
+    assert proof["passkey_id"] == str(passkey.id)
+
+
+def test_the_window_asks_for_nothing_when_the_request_is_not_the_one_it_showed() -> None:
+    touch = _Touch()
+    _add_passkey(SoftAuthenticator())
+    shown = _card_hash(_modal(touch))
+
+    async def _change() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, touch.rid)
+            assert row is not None
+            row.proposed_effect = {**(row.proposed_effect or {}), "params": {"vm": "vm-2"}}
+
+    _run(_change())
+    for card_hash in (shown, "", "0" * 64):
+        begun = _begin_from_window(touch, card_hash)
+        assert begun.status_code == 409, begun.text
+        assert "This request changed after you opened it." in begun.text
+        assert TOUCH_CHALLENGE_HEADER not in begun.headers
+    assert _begin_from_window(touch, "0" * 65).status_code == 422
+    assert _request_status(touch.rid) == _PENDING
+
+
+def test_a_request_that_changed_during_the_prompt_is_not_approved() -> None:
+    touch = _Touch()
+    device = SoftAuthenticator()
+    _add_passkey(device)
+    begun = _begin_from_window(touch, _card_hash(_modal(touch)))
+
+    async def _change() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, touch.rid)
+            assert row is not None
+            row.params_hash = "f" * 64
+
+    _run(_change())
+    credential = device.assertion(begun.text, origin=_ORIGIN)
+    answer = _finish(touch, begun.headers[TOUCH_CHALLENGE_HEADER], credential)
+    _assert_refused(answer, 409, touch.rid)
+
+
+def test_the_window_starts_no_prompt_for_a_request_the_person_cannot_approve() -> None:
+    touch = _Touch()
+    _add_passkey(SoftAuthenticator())
+    card_hash = _card_hash(_modal(touch))
+
+    async def _decide() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            row = await session.get(ApprovalRequest, touch.rid)
+            assert row is not None
+            row.status = "rejected"
+
+    _run(_decide())
+    begun = _begin_from_window(touch, card_hash)
+    assert begun.status_code == 409, begun.text
+    assert "You cannot approve this request with a passkey now." in begun.text
+
+    _seed_tenant(_TENANT_B, "tenant-b")
+    other = _seed_touch_request(tenant_id=_TENANT_B)
+    assert _begin_from_window(touch, card_hash, rid=other).status_code == 404
+    assert _challenges() == []
+
+
+def test_the_window_offers_the_card_without_a_meho_passkey_in_this_tenant() -> None:
+    touch = _Touch()
+    _seed_tenant(_TENANT_B, "tenant-b")
+    _add_passkey(SoftAuthenticator(), tenant_id=_TENANT_B)
+    _add_passkey(SoftAuthenticator(), sub=_OTHER_SUB)
+    window = _modal(touch)
+    assert "data-passkey-touch" not in window
+    assert "Continue to the passkey touch" in window
+
+
+def test_when_meho_cannot_tell_about_passkeys_the_window_offers_only_the_card() -> None:
+    touch = _Touch()
+    _add_passkey(SoftAuthenticator())
+    with _passkey_lookup_fails():
+        window = _modal(touch)
+    assert "data-passkey-touch" not in window
+    # The card looks again and fails closed.
+    assert "Continue to the passkey touch" in window
+    assert f'hx-post="/ui/approvals/{touch.rid}/approve"' not in window
+
+
+def test_a_step_out_of_order_keeps_its_extra_confirm_before_the_passkey() -> None:
+    touch = _Touch()
+    _add_passkey(SoftAuthenticator())
+    first = _seed_touch_request()
+
+    async def _chain() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            for minute, rid in enumerate((first, touch.rid)):
+                row = await session.get(ApprovalRequest, rid)
+                assert row is not None
+                row.work_ref = "gh:evoila/meho#7"
+                row.created_at = datetime(2026, 6, 1, 9, minute, tzinfo=UTC)
+
+    _run(_chain())
+    window = _modal(touch)
+    assert window.count('id="meho-approval-touch-form"') == 1
+    # The passkey button comes only in the last step, after "Approve step 2 anyway".
+    assert window.index("Approve step 2 anyway") < window.index('id="meho-approval-touch-form"')
+    assert "armed = 'approve-early'" in window
 
 
 # ---------------------------------------------------------------------------

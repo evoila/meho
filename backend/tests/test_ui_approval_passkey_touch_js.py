@@ -43,6 +43,8 @@ _DRIVER = r"""
 const fs = require("fs");
 const vm = require("vm");
 const scenario = process.argv[3];
+// The form of the approval window: a card hash and no challenge yet.
+const fromWindow = scenario.startsWith("window");
 const b64 = (bytes) => Buffer.from(bytes).toString("base64url");
 
 const out = { posts: [], ajax: [], asked: null, prevented: false };
@@ -51,16 +53,21 @@ const status = { textContent: "" };
 const fallback = { hidden: true };
 const button = { disabled: false };
 const form = {
-  fields: { challenge_id: "chal-1", reason: "window agreed" },
+  fields: fromWindow
+    ? { card_hash: "hash-1", reason: "window agreed" }
+    : { challenge_id: "chal-1", reason: "window agreed" },
   matches: (sel) => sel === "[data-passkey-touch]",
   closest: () => card,
   querySelector: () => button,
   getAttribute: (name) => ({
     "data-begin-url": "/ui/approvals/req-1/passkey/begin",
     action: "/ui/approvals/req-1/passkey/finish",
+    "data-card-url": fromWindow ? "/ui/approvals/req-1/touch" : null,
   })[name],
 };
-form.elements = { challenge_id: { value: "chal-1" } };
+form.elements = fromWindow
+  ? { card_hash: { value: "hash-1" } }
+  : { challenge_id: { value: "chal-1" } };
 const card = { querySelector: (sel) => (sel === "[data-passkey-touch-status]" ? status : null) };
 const document = {
   addEventListener: (name, fn) => { listeners["doc:" + name] = fn; },
@@ -93,7 +100,7 @@ const credential = {
 const window = {
   atob: (s) => Buffer.from(s, "base64").toString("binary"),
   btoa: (s) => Buffer.from(s, "binary").toString("base64"),
-  PublicKeyCredential: scenario === "unsupported" ? undefined : function () {},
+  PublicKeyCredential: scenario.endsWith("unsupported") ? undefined : function () {},
   mehoCsrfToken: {
     readCookie: () => "tok123", CSRF_COOKIE_NAME: "meho_csrf", CSRF_HEADER_NAME: "X-CSRF-Token",
   },
@@ -107,7 +114,11 @@ const window = {
         text: async () => "This passkey step is not valid any more.",
       };
     }
-    return { ok: true, status: 200, json: async () => options };
+    const made = fromWindow ? "chal-new" : null;
+    return {
+      ok: true, status: 200, json: async () => options,
+      headers: { get: (name) => (name === "Meho-Touch-Challenge" ? made : null) },
+    };
   },
   htmx: {
     ajax: async (verb, path, ctx) => { out.ajax.push({ verb, path, ctx }); },
@@ -161,7 +172,9 @@ const touchJs = () => window.mehoApprovalPasskeyTouch;
   out.disabledAfter = button.disabled;
   out.ajax = out.ajax.map((a) => ({
     verb: a.verb, path: a.path, target: a.ctx.target, swap: a.ctx.swap,
-    values: Object.assign({}, a.ctx.values, { credential: JSON.parse(a.ctx.values.credential) }),
+    values: a.ctx.values.credential
+      ? Object.assign({}, a.ctx.values, { credential: JSON.parse(a.ctx.values.credential) })
+      : a.ctx.values,
   }));
   process.stdout.write(JSON.stringify(out));
 })();
@@ -235,6 +248,30 @@ def test_a_browser_without_passkeys_shows_the_sign_in_page_way(tmp_path: Path) -
     # on the page with no swap.
     assert out["fallbackHiddenAtLoad"] is False
     assert out["status"] == "This browser cannot ask for a passkey here."
+
+
+def test_approve_in_the_window_asks_at_once_and_sends_the_challenge_meho_made(
+    tmp_path: Path,
+) -> None:
+    out = _run(tmp_path, "window")
+    (begin,) = out["posts"]
+    assert begin["body"] == "card_hash=hash-1"
+    assert out["asked"]["userVerification"] == "required"
+    (finish,) = out["ajax"]
+    assert finish["path"] == "/ui/approvals/req-1/passkey/finish"
+    assert finish["target"] == "#meho-approvals-modal-container"
+    assert finish["values"]["challenge_id"] == "chal-new"
+    assert finish["values"]["reason"] == "window agreed"
+
+
+def test_the_window_opens_the_touch_card_in_a_browser_without_passkeys(tmp_path: Path) -> None:
+    out = _run(tmp_path, "window-unsupported")
+    assert out["posts"] == []
+    assert out["asked"] is None
+    (card,) = out["ajax"]
+    assert card["path"] == "/ui/approvals/req-1/touch"
+    assert card["values"]["reason"] == "window agreed"
+    assert "credential" not in card["values"]
 
 
 def test_only_a_refused_touch_is_swapped_in(tmp_path: Path) -> None:

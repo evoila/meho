@@ -1156,7 +1156,10 @@ What it resolves, all fail-open to `None`:
 - **parent composite** — for a composite *child* park, the op id of the
   composite that fanned it out, walked off the `request_audit_id` →
   `parent_audit_id` lineage the #3348 direct-seam fix records (see
-  *Composite-child park lineage* below).
+  *Composite-child park lineage* below). `parent_composite_level` is the
+  risk level in force of that composite in this tenant (its rows with the
+  policy overrides, the highest one counts), or `None` when MEHO has no
+  row for it. The console shows it; it is not in the REST answer.
 - **run context** — the `work_ref` change-ticket the automation stamps
   and the originating `run_id`.
 - **blast radius** — the preview's blast-radius block when a preview
@@ -5180,7 +5183,9 @@ Templates: `approvals/_touch.html` (the card),
    to approve". "Who asked" is the person's name, `agent:<name>` for an
    agent, and the login id only when MEHO has no name. For one step of a
    composite operation, "Operation" is the composite operation and
-   "Step" the operation of this request. The match code names this request; it is good for
+   "Step" the operation of this request, and the risk level is the
+   higher of the two. When MEHO does not know the level of the composite,
+   the level has "(this step)" next to it. The match code names this request; it is good for
    `APPROVAL_PRESENCE_TOUCH_VALID_SECONDS`. The card says what approving
    does: "Approving runs the operation at once", or, for a request that
    waits for the one who asked (`waits_for_requester`), that the
@@ -5193,9 +5198,11 @@ Templates: `approvals/_touch.html` (the card),
    the approval id. The card after the approve (`_run_state.html`) says
    the same two ways.
 3. The button sends the browser to Keycloak. The person touches the
-   passkey and comes back to the result page. A person with a MEHO
-   passkey touches it right on the card instead (see "Passkey touch right
-   on the approvals page" below).
+   passkey. After a good touch the browser is back on the approvals list
+   with the request open (`/ui/approvals?open=<id>`). After a touch that
+   failed, or an approve that MEHO refused, it shows the result page. A
+   person with a MEHO passkey sees none of these steps (see "Passkey
+   touch right on the approvals page" below).
 4. A person with no passkey reads one sentence on the card that says
    where to add one (the account page of Keycloak, and the MEHO account
    page `/ui/account` for the touch right on the card), and uses
@@ -5371,17 +5378,32 @@ does the same for the two reasons of the limit on started touches.
 ## Passkey touch right on the approvals page
 
 A person who added a passkey on the MEHO account page (`/ui/account`)
-approves with it right on the touch card: the browser asks for Touch ID,
-Face ID, Windows Hello or a security key on the same page, and the
-approval window shows the outcome in place. There is no trip to
-Keycloak, and the person stays in the approvals list. It works with
-`observe` and with `required`.
+clicks **Approve** in the approval window, and the browser asks for Touch
+ID, Face ID, Windows Hello or a security key at once. The window then
+shows the outcome in place. There is no confirm step, no match code and
+no trip to Keycloak, and the person stays in the approvals list. It works
+with `observe` and with `required`.
+
+**What the approval window does.** The form of **Approve** carries
+`card_hash`, the hash of the request as the window shows it. MEHO makes
+the touch challenge on the click and asks for no passkey when the stored
+request has another hash (`409`). When an earlier step of the change
+ticket still waits or did not run OK, the extra confirm stays, and the
+passkey comes after it. When MEHO cannot tell whether the person has a
+passkey, the window offers the touch card, which looks again and fails
+closed. In a browser that cannot ask for a passkey, **Approve** opens the
+touch card. With `observe` the window also has "Other ways to approve",
+which opens the card. Its "Approve without a passkey" is only there.
+
+**The page of a command-line link** shows the touch card with the match
+code, in the approval window of that page (block `approvals_modal` of
+`base.html`). The outcome card replaces it in place.
 
 Code: `ui/routes/approvals/passkey_touch.py` (the two routes),
 `ui/static/src/app/approval-passkey-touch.js` (the button), and
 `auth/webauthn_service.py` (`begin_assertion`, `verify_assertion`).
 
-**What the card shows.**
+**What the touch card shows.**
 
 * The person has a MEHO passkey in this tenant: "Touch to approve" asks
   the browser for it. The way through Keycloak shows only when the
@@ -5404,7 +5426,7 @@ mode) with `403`. They are not in the OpenAPI document.
 
 | Route | What it does |
 | --- | --- |
-| `POST /ui/approvals/{id}/passkey/begin` | Form field `challenge_id`: the touch challenge of the card. Answers the options for `navigator.credentials.get()` as JSON: user verification required, only the person's passkeys in this tenant. Counts as a touch start for the person, as on the way through Keycloak. `409` when the card's challenge is not this person's, names another request, was used or ended; `400` when the person has no passkey; `503` when `BACKPLANE_URL` cannot carry passkeys. |
+| `POST /ui/approvals/{id}/passkey/begin` | From the touch card: form field `challenge_id`, the touch challenge of the card. From the approval window: form field `card_hash`; MEHO makes the touch challenge. The header `Meho-Touch-Challenge` names the touch challenge. Answers the options for `navigator.credentials.get()` as JSON: user verification required, only the person's passkeys in this tenant. Counts as a touch start for the person, as on the way through Keycloak. `409` when the card's challenge is not this person's, names another request, was used or ended, when the request is not the one the window showed, or when the person cannot approve it now; `400` when the person has no passkey; `503` when `BACKPLANE_URL` cannot carry passkeys. |
 | `POST /ui/approvals/{id}/passkey/finish` | Form fields `challenge_id`, `credential` (the browser's answer as JSON) and `reason`. Checks the touch and approves. The answer is the outcome card, swapped into the approval window. |
 
 **What binds the touch to the card.** The passkey challenge carries a
@@ -5539,8 +5561,8 @@ row is made. The call has its own audit row (`approval.touch_link`).
 page shows the touch card of the challenge, open on a whole page, with a
 field for the reason, to the person who made the link only, while the
 challenge can be used (`open_touch`). Any other case, and the switch
-`off`, shows the result page. From the card the touch runs as in the
-console.
+`off`, shows the result page. A person with a MEHO passkey touches it on
+that page; everyone else goes through the sign-in page.
 
 `meho approvals approve` (`cli/internal/cmd/approvals/touch_link.go`)
 asks for the link before it opens the approval sign-in, for every

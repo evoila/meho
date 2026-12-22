@@ -90,6 +90,12 @@ from meho_backplane.db.models import (
 )
 from meho_backplane.op_classes import CREDENTIAL_OP_CLASSES
 from meho_backplane.operations.op_class_of import request_op_class
+from meho_backplane.operations.op_policy import (
+    SAFETY_RANK,
+    OpKey,
+    load_overrides,
+    policy_in_force,
+)
 from meho_backplane.redaction import apply_connector_boundary_redaction
 
 if TYPE_CHECKING:
@@ -150,6 +156,9 @@ class ReviewerContext:
     blast_radius: dict[str, Any] | None
     #: Redacted plain-language "what will happen" sentence.
     summary: str | None
+    #: Risk level in force of that composite, or ``None`` when MEHO has no
+    #: row for it. The level of the request is the level of the step only.
+    parent_composite_level: str | None = None
 
     @property
     def is_empty(self) -> bool:
@@ -184,6 +193,7 @@ async def resolve_reviewer_context(
         op_summary = await _resolve_op_summary(session, request)
         subject = _resolve_subject(request) or _preview_subject(request)
         parent_op = await _resolve_parent_composite_op(session, request)
+        parent_level = await _resolve_op_level(session, request.tenant_id, parent_op)
         blast = _resolve_blast_radius(request)
         summary = _build_summary(
             op_summary=op_summary,
@@ -203,6 +213,7 @@ async def resolve_reviewer_context(
             run_id=str(request.run_id) if request.run_id is not None else None,
             blast_radius=blast,
             summary=summary,
+            parent_composite_level=parent_level,
         )
     except Exception:  # pragma: no cover - defensive; resolution must never block a decision
         _log.warning(
@@ -436,6 +447,33 @@ async def _resolve_parent_composite_op(
     if parent is None or parent.tenant_id != request.tenant_id:
         return None
     return _audit_op_id(parent)
+
+
+async def _resolve_op_level(
+    session: AsyncSession, tenant_id: uuid.UUID | None, op_id: str | None
+) -> str | None:
+    """The risk level in force of *op_id* for *tenant_id*, or ``None`` with no row for it.
+
+    Reads the rows of the tenant and the install-wide ones, never those of
+    another tenant, with the policy overrides on top. With more than one
+    row (more versions of a connector) the highest level counts.
+    """
+    if op_id is None or tenant_id is None:
+        return None
+    rows = (
+        await session.scalars(
+            sa.select(EndpointDescriptor).where(
+                EndpointDescriptor.op_id == op_id,
+                sa.or_(
+                    EndpointDescriptor.tenant_id == tenant_id,
+                    EndpointDescriptor.tenant_id.is_(None),
+                ),
+            )
+        )
+    ).all()
+    overrides = await load_overrides(session, tenant_id=tenant_id, keys=map(OpKey.of, rows))
+    levels = [policy_in_force(row, overrides.get(OpKey.of(row), [])).safety_level for row in rows]
+    return max(levels, key=lambda level: SAFETY_RANK.get(level, 0), default=None)
 
 
 def _audit_op_id(row: AuditLog) -> str:

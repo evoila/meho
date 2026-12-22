@@ -416,7 +416,9 @@ list never shows the provider's secret.
 
 MEHO can ask a person to touch their passkey (Face ID, Touch ID, Windows
 Hello or a hardware key) right before a dangerous or destructive
-approval. Keycloak checks the touch. MEHO stores no passkeys. This
+approval. A person with a passkey on their MEHO account page touches it
+in the console, and MEHO checks it. For everyone else, and for run
+approval lists and standing grants, Keycloak checks the touch. This
 section sets up the Keycloak part. MEHO asks for the touch only when the
 setting `APPROVAL_PRESENCE_TOUCH` is on; it is off by default, and then
 nothing changes for anyone.

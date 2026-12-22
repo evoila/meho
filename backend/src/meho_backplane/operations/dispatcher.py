@@ -644,6 +644,7 @@ from meho_backplane.redaction import (
     RedactionMiddlewareResult,
     apply_connector_boundary_redaction,
     manifest_to_audit_payload,
+    normalize_for_audit,
 )
 from meho_backplane.redaction.call_secrets import call_secrets_scope
 from meho_backplane.redaction.target_secrets import scrub_login_secrets, use_kept_login_secrets
@@ -983,8 +984,11 @@ class _ScrubbedBranchPayload:
 
 def _scrub_branch_output(descriptor: EndpointDescriptor, raw: Any) -> Any:
     """Detect composite terminal errors before scrubbing target login secrets."""
-    terminal_error_code = _composite_terminal_error_code(descriptor, raw)
-    scrubbed = scrub_login_secrets(raw)
+    if isinstance(raw, OperationResult):
+        return scrub_login_secrets(raw)
+    normalized = normalize_for_audit(raw)
+    terminal_error_code = _composite_terminal_error_code(descriptor, normalized)
+    scrubbed = scrub_login_secrets(normalized)
     if terminal_error_code is None:
         return scrubbed
     scrubbed_code = scrub_login_secrets(terminal_error_code)

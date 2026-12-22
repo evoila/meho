@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 
 import httpx
 import pytest
+from pydantic import BaseModel
 from sqlalchemy import select
 
 import meho_backplane.operations.dispatcher as dispatcher_mod
@@ -551,6 +552,129 @@ async def test_composite_terminal_error_stays_error_when_password_matches_contro
         op_id=op_id,
         target=target,
         params={"secret_word": secret_word, "envelope_status": envelope_status},
+    )
+    assert result.status == "error"
+    assert result.extras["error_code"] == expected_error_code
+    assert isinstance(result.result, dict)
+    if secret_word == "issues":
+        assert "issues" not in result.result
+        assert MARK in result.result
+        assert result.result[MARK] == [{"severity": "error", "message": f"step failed with {MARK}"}]
+    else:
+        assert result.result["issues"] == [
+            {"severity": MARK, "message": f"step failed with {MARK}"}
+        ]
+        if envelope_status == "error":
+            assert result.result["status"] == MARK
+
+    async with get_sessionmaker()() as session:
+        rows = (
+            (await session.execute(select(AuditLog).where(AuditLog.path == op_id))).scalars().all()
+        )
+    assert len(rows) == 1
+    assert rows[0].status_code == 500
+    assert rows[0].payload is not None
+    assert rows[0].payload["result_status"] == "error"
+    error_payload = rows[0].payload["error"]
+    assert isinstance(error_payload, dict)
+    assert error_payload["error_code"] == expected_error_code
+    assert rows[0].raw_payload == result.result
+
+
+class _CompositeIssueModel(BaseModel):
+    severity: str
+    message: str
+
+
+class _CompositeErrorEnvelopeModel(BaseModel):
+    status: str
+    issues: tuple[_CompositeIssueModel, ...]
+
+
+async def _composite_non_dict_error_handler(
+    operator: Operator,
+    target: Any,
+    params: dict[str, Any],
+    dispatch_child: Any,
+) -> Any:
+    del dispatch_child
+    await load_basic_credentials(target, operator)
+    secret_word = params["secret_word"]
+    envelope_status = params["envelope_status"]
+    if params["return_shape"] == "pydantic":
+        return _CompositeErrorEnvelopeModel(
+            status=envelope_status,
+            issues=(
+                _CompositeIssueModel(
+                    severity="error",
+                    message=f"step failed with {secret_word}",
+                ),
+            ),
+        )
+    return {
+        "status": envelope_status,
+        "issues": (
+            {
+                "severity": "error",
+                "message": f"step failed with {secret_word}",
+            },
+        ),
+    }
+
+
+@pytest.mark.parametrize("return_shape", ["pydantic", "tuple"])
+@pytest.mark.parametrize(
+    ("secret_word", "envelope_status", "expected_error_code"),
+    [
+        ("error", "create_error", "create_error"),
+        ("error", "error", "composite_error"),
+        ("issues", "create_error", "create_error"),
+    ],
+)
+async def test_composite_terminal_error_normalizes_pydantic_and_tuple_before_scrubbing(
+    monkeypatch: pytest.MonkeyPatch,
+    return_shape: str,
+    secret_word: str,
+    envelope_status: str,
+    expected_error_code: str,
+) -> None:
+    install_fake_client(monkeypatch, secret={"username": _USER, "password": secret_word})
+    embed = AsyncMock()
+    embed.encode_one.return_value = [0.0] * 384
+    op_id = f"stub.composite.fail.{return_shape}.{secret_word}.{envelope_status}"
+    await register_composite_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub-http",
+        op_id=op_id,
+        handler=_composite_non_dict_error_handler,
+        summary="Composite non-dict terminal-error test.",
+        description="Returns a Pydantic model or tuple-issues failing envelope.",
+        parameter_schema={"type": "object"},
+        safety_level="safe",
+        requires_approval=False,
+        when_to_use=None,
+        embedding_service=embed,
+    )
+    target = _Target(_TENANT_A)
+    operator = Operator(
+        sub="op-test",
+        name="Test Operator",
+        email=None,
+        raw_jwt="<test-raw-jwt>",
+        tenant_id=target.tenant_id,
+        tenant_role=TenantRole.OPERATOR,
+    )
+    result = await dispatch(
+        operator=operator,
+        connector_id="stub-http-1.x",
+        op_id=op_id,
+        target=target,
+        params={
+            "return_shape": return_shape,
+            "secret_word": secret_word,
+            "envelope_status": envelope_status,
+        },
     )
     assert result.status == "error"
     assert result.extras["error_code"] == expected_error_code

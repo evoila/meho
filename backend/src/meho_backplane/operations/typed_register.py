@@ -378,20 +378,18 @@ async def _capture_typed_op_snapshot(
 
     Called once, immediately after the first real registrar pass under
     the amortization seam. Captures only the built-in
-    (``tenant_id IS NULL``) typed/composite surface the registrars
-    produce — never tenant-curated rows a test might have added — so the
-    replay reconstructs exactly what a fresh boot's registrars would. The
-    *fingerprint* (the registrar dotted-paths this pass ran) is stored
-    alongside so a later boot with a different registrar set re-captures.
+    (``tenant_id IS NULL``) typed/composite rows that the registrars
+    actually wrote in this pass (*written*) — never tenant-curated rows
+    or pre-seeded test-only stub rows a test fixture may have inserted
+    before booting the app — so the replay reconstructs exactly what a
+    fresh boot's registrars would. The *fingerprint* (the registrar
+    dotted-paths this pass ran) is stored alongside so a later boot with
+    a different registrar set re-captures.
     """
     global _TYPED_OP_SNAPSHOT
-    groups = (
-        (await session.execute(select(OperationGroup).where(OperationGroup.tenant_id.is_(None))))
-        .scalars()
-        .all()
-    )
-    descriptors = (
-        (
+    descriptors = [
+        d
+        for d in (
             await session.execute(
                 select(EndpointDescriptor).where(
                     EndpointDescriptor.tenant_id.is_(None),
@@ -401,7 +399,18 @@ async def _capture_typed_op_snapshot(
         )
         .scalars()
         .all()
-    )
+        if (d.product, d.version, d.impl_id, d.op_id) in written
+    ]
+    referenced_group_ids = {d.group_id for d in descriptors if d.group_id is not None}
+    groups = [
+        g
+        for g in (
+            await session.execute(select(OperationGroup).where(OperationGroup.tenant_id.is_(None)))
+        )
+        .scalars()
+        .all()
+        if g.id in referenced_group_ids
+    ]
     _TYPED_OP_SNAPSHOT = (
         fingerprint,
         [_row_to_dict(g) for g in groups],

@@ -182,3 +182,35 @@ def test_own_step_lists_around_declare_steps_put_the_lists_of_before_back() -> N
     assert governed_subops_for(_BUILT_IN) == built_in_lists
     assert governed_subops_for(_OWN) == ()
     assert typed_register._TYPED_OP_SNAPSHOT is before
+
+
+async def _stub_noop_handler(
+    operator: object, target: object, params: dict[str, object]
+) -> dict[str, object]:
+    return {"ok": True}
+
+
+async def test_snapshot_excludes_pre_seeded_stub_rows_from_earlier_fixture() -> None:
+    """A pre-seeded ``tenant_id=None`` stub op is not baked into the registrar snapshot."""
+    await typed_register.register_typed_operation(
+        product="stub",
+        version="1.x",
+        impl_id="stub",
+        op_id="stub.preseeded.read",
+        handler=_stub_noop_handler,
+        summary="Stub read.",
+        description="Stub read.",
+        parameter_schema={"type": "object"},
+        group_key="stub-group",
+        when_to_use="Only for this test.",
+        embedding_service=fake_embedding_service(),
+    )
+
+    await run_typed_op_registrars(embedding_service=fake_embedding_service())
+
+    snapshot = typed_register._TYPED_OP_SNAPSHOT
+    assert snapshot is not None
+    _fingerprint, group_rows, descriptor_rows, _left_out, _written = snapshot
+    assert all(row["impl_id"] != "stub" for row in descriptor_rows)
+    assert all(row["impl_id"] != "stub" for row in group_rows)
+    assert any(row["op_id"] == _BUILT_IN for row in descriptor_rows)

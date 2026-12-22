@@ -14,9 +14,6 @@ DELETE /api/v1/connectors/{connector_id}/operation-overrides/{op_id:path}
 DELETE /api/v1/scheduler/triggers/{trigger_id}
 PATCH /api/v1/agents/{name}
 PATCH /api/v1/connectors/{connector_id}/classification
-PATCH /api/v1/tenants/flight-recorder-policy
-PATCH /api/v1/tenants/mail-recipient-policy
-PATCH /api/v1/tenants/model-prices
 POST /api/v1/agents
 POST /api/v1/connectors/{connector_id}/enable-reads
 POST /api/v1/policy/classification

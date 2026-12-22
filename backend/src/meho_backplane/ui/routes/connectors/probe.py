@@ -83,6 +83,7 @@ from meho_backplane.connectors._shared.fingerprint import (
 from meho_backplane.connectors._shared.vault_creds import (
     TargetSecretForbiddenError,
     TargetSecretNotFoundError,
+    TargetSecretUnconfiguredError,
 )
 from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.resolver import resolve_connector_or_label
@@ -170,6 +171,10 @@ async def _probe(
         )
     except (TargetSecretNotFoundError, TargetSecretForbiddenError):
         raise
+    except TargetSecretUnconfiguredError:
+        if not any(f.fault == "store_error" for f in failed_reads):
+            raise
+        failed = CaughtSecretReadError(failed_reads[-1])
     except Exception as exc:
         if not failed_reads:
             raise
@@ -243,7 +248,11 @@ async def _do_probe(
             message=str(check_detail["message"]),
             status_code=422,
         )
-    except (TargetSecretNotFoundError, TargetSecretForbiddenError) as secret_exc:
+    except (
+        TargetSecretNotFoundError,
+        TargetSecretForbiddenError,
+        TargetSecretUnconfiguredError,
+    ) as secret_exc:
         # The same answer as the REST probe and a call: no Vault text, no
         # Vault address. Nothing is stored.
         detail = target_secret_error_detail(secret_exc, tenant_id=session_ctx.tenant_id)
@@ -255,10 +264,15 @@ async def _do_probe(
             error_code=detail["error"],
             secret_ref=detail.get("secret_ref"),
         )
+        title = (
+            "This target has no login"
+            if isinstance(secret_exc, TargetSecretUnconfiguredError)
+            else "MEHO cannot read the target's secret"
+        )
         return _render_alert(
             request,
             target_name=target.name,
-            title="MEHO cannot read the target's secret",
+            title=title,
             message=str(detail["message"]),
             status_code=422,
         )

@@ -195,7 +195,7 @@ async def test_client_credentials_shape_principal_parks_caution(
     Ties the auth-layer classification (:func:`_extract_principal_kind`) to
     the dispatch consequence: with the #3178 username-prefix marker disabled
     (empty prefix), a client-credentials token — ``azp`` present, no
-    interactive-session claim — classifies ``service`` on the
+    sign-in time (``auth_time``) — classifies ``service`` on the
     marker-independent shape test, so a mutating ``caution`` op it dispatches
     parks for a human decision instead of auto-executing (the S11 fail-open
     this Task closes). Before the fix the same token defaulted to ``user``

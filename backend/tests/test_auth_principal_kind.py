@@ -41,6 +41,7 @@ with warnings.catch_warnings():
 
 from meho_backplane.auth.jwt import clear_jwks_cache, verify_jwt
 from meho_backplane.auth.operator import Operator, PrincipalKind
+from meho_backplane.auth.rbac import ensure_human_principal
 from meho_backplane.settings import get_settings
 
 _ISSUER: str = "https://keycloak.test/realms/meho"
@@ -339,9 +340,9 @@ def test_empty_prefix_disables_marker(monkeypatch: pytest.MonkeyPatch) -> None:
 # still classify as ``service`` in those configs — otherwise it defaults to
 # ``user`` and auto-executes the mutating caution/dangerous ops the #3152
 # gate would park (the S11 fail-open). The fail-close backstop keys on the
-# token *shape*: a client-identity claim (``azp`` / ``client_id``) with none
-# of the interactive-session claims (``auth_time`` / ``session_state`` /
-# ``sid``) a human authorization-code / direct-grant token carries.
+# token *shape*: a client-identity claim (``azp`` / ``client_id``) with no
+# positive whole-number ``auth_time`` (the time a person signed in). A session id
+# (``sid`` / ``session_state``) alone does not make a person.
 
 
 def test_client_credentials_shape_classifies_service_empty_prefix(
@@ -383,22 +384,119 @@ def test_client_credentials_shape_via_client_id_only() -> None:
     assert _classify(token, key) == "service"
 
 
-@pytest.mark.parametrize("session_claim", ["auth_time", "session_state", "sid"])
-def test_interactive_token_with_session_claim_stays_user(session_claim: str) -> None:
-    """A token with a client id but an interactive-session claim stays ``user``.
+def test_person_token_with_sign_in_time_stays_user() -> None:
+    """A token that names a client and has a positive whole-number ``auth_time`` stays ``user``.
 
-    An authorization-code / direct-grant human token carries ``azp`` (the
-    client it logged into) *and* a user-session claim. The shape test must
-    not upgrade it — the human-``user`` default-allow is preserved.
+    A person's sign-in (browser, device, CLI) carries ``azp`` (the client it
+    signed in to) and the time the person signed in.
     """
-    key = _make_key(f"kid-interactive-{session_claim}")
-    value: Any = 1700000000 if session_claim == "auth_time" else "sess-xyz"
+    key = _make_key("kid-interactive-auth-time")
     token = _mint(
         key,
         principal_kind=None,
-        extra_claims={"azp": "meho-cli", "preferred_username": "alice", session_claim: value},
+        extra_claims={
+            "azp": "meho-cli",
+            "preferred_username": "alice",
+            "auth_time": 1700000000,
+            "sid": "sess-xyz",
+            "session_state": "sess-xyz",
+        },
     )
     assert _classify(token, key) == "user"
+
+
+@pytest.mark.parametrize(
+    "session_claims",
+    [
+        {"sid": "sess-xyz"},
+        {"session_state": "sess-xyz"},
+        {"sid": "sess-xyz", "session_state": "sess-xyz"},
+    ],
+    ids=["sid", "session_state", "both"],
+)
+def test_machine_token_with_session_id_but_no_sign_in_time_is_service(
+    session_claims: dict[str, str],
+) -> None:
+    """A token that names a client and has a session id but no sign-in time is not a person.
+
+    A session id alone shows no person signed in: a machine sign-in can carry
+    one too. Only the sign-in time (``auth_time``) counts.
+    """
+    key = _make_key("kid-machine-with-session")
+    token = _mint(
+        key,
+        principal_kind=None,
+        extra_claims={"azp": "deploy-bot", "client_id": "deploy-bot", **session_claims},
+    )
+    assert _classify(token, key) == "service"
+
+
+@pytest.mark.parametrize(
+    "bad_auth_time",
+    [None, "1700000000", 1700000000.5, True, False, [1700000000], {"t": 1}, 0, -1],
+    ids=["null", "string", "float", "true", "false", "list", "object", "zero", "negative"],
+)
+def test_sign_in_time_of_wrong_type_does_not_make_a_person(bad_auth_time: Any) -> None:
+    """``auth_time`` that is null, zero or below, or not a whole number is no sign-in time."""
+    key = _make_key("kid-bad-auth-time")
+    token = _mint(
+        key,
+        principal_kind=None,
+        extra_claims={"azp": "deploy-bot", "sid": "sess-xyz", "auth_time": bad_auth_time},
+    )
+    assert _classify(token, key) == "service"
+
+
+def test_token_with_no_client_and_no_sign_in_time_stays_user() -> None:
+    """With no ``azp`` / ``client_id`` the shape test does not apply; the old default holds."""
+    key = _make_key("kid-no-client")
+    token = _mint(key, principal_kind=None, extra_claims={"sid": "sess-xyz"})
+    assert _classify(token, key) == "user"
+
+
+@pytest.mark.parametrize(
+    "tenant_id",
+    [_TENANT_ID, "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"],
+    ids=["tenant-a", "tenant-b"],
+)
+def test_machine_token_with_session_id_is_refused_on_a_person_only_route(
+    tenant_id: str,
+) -> None:
+    """A person-only check refuses the machine token with a session id, in each tenant.
+
+    Before this rule the token passed as a person. A real person's token
+    (same claims plus ``auth_time``) still passes.
+    """
+    key = _make_key("kid-person-only-route")
+    mini = FastAPI()
+
+    @mini.get("/person-only")
+    async def person_only(operator: Operator = Depends(verify_jwt)) -> dict[str, str]:
+        ensure_human_principal(operator)
+        return {"tenant_id": str(operator.tenant_id)}
+
+    claims: dict[str, Any] = {
+        "azp": "deploy-bot",
+        "client_id": "deploy-bot",
+        "sid": "sess-xyz",
+        "session_state": "sess-xyz",
+        "tenant_id": tenant_id,
+        "tenant_role": "tenant_admin",
+    }
+    machine = _mint(key, principal_kind=None, extra_claims=claims)
+    person = _mint(key, principal_kind=None, extra_claims={**claims, "auth_time": 1700000000})
+    with respx.mock as r:
+        r.get(_DISCOVERY_URL).mock(
+            return_value=httpx.Response(200, json={"issuer": _ISSUER, "jwks_uri": _JWKS_URL})
+        )
+        r.get(_JWKS_URL).mock(return_value=httpx.Response(200, json=_public_jwks(key)))
+        with TestClient(mini) as client:
+            refused = client.get("/person-only", headers={"Authorization": f"Bearer {machine}"})
+            allowed = client.get("/person-only", headers={"Authorization": f"Bearer {person}"})
+    assert refused.status_code == 403, refused.text
+    assert "human_principal_required" in refused.text
+    assert allowed.status_code == 200, allowed.text
+    assert allowed.json()["tenant_id"] == tenant_id
 
 
 def test_explicit_user_claim_overrides_client_credentials_shape() -> None:

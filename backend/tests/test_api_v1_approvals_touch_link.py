@@ -15,6 +15,7 @@ approve the request gets a link, only in their own tenant, and only when
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -54,8 +55,8 @@ __all__ = ["_client", "_fake_resume", "_required", "_settings_env"]
 
 
 def _person(key: Any) -> str:
-    """A person's token: the ``sid`` of a browser session makes it a person's, not a service's."""
-    return _token(key, sid="s-link")
+    """A person's token: the sign-in time (``auth_time``) makes it a person's, not a service's."""
+    return _token(key, sid="s-link", auth_time=int(time.time()))
 
 
 async def _link(ac: httpx.AsyncClient, request_id: uuid.UUID, token: str) -> httpx.Response:
@@ -208,7 +209,12 @@ async def test_a_reader_gets_no_link(_client: tuple[httpx.AsyncClient, Any]) -> 
         sub="op-reader",
         tenant_role=TenantRole.READ_ONLY.value,
         tenant_id=str(_TENANT_A),
-        extra_claims={"azp": _APPROVAL_CLIENT, "acr": "1", "sid": "s-reader"},
+        extra_claims={
+            "azp": _APPROVAL_CLIENT,
+            "acr": "1",
+            "sid": "s-reader",
+            "auth_time": int(time.time()),
+        },
     )
 
     response = await _link(ac, request_id, token)
@@ -230,7 +236,12 @@ async def test_the_own_change_of_an_operator_gets_no_link(
         sub="op-requester",
         tenant_role=TenantRole.OPERATOR.value,
         tenant_id=str(_TENANT_A),
-        extra_claims={"azp": _APPROVAL_CLIENT, "acr": "1", "sid": "s-own"},
+        extra_claims={
+            "azp": _APPROVAL_CLIENT,
+            "acr": "1",
+            "sid": "s-own",
+            "auth_time": int(time.time()),
+        },
     )
 
     response = await _link(ac, request_id, token)
@@ -359,7 +370,12 @@ async def test_the_limit_of_one_tenant_does_not_hold_back_another(
         sub="op-approver",
         tenant_role=TenantRole.TENANT_ADMIN.value,
         tenant_id=str(_TENANT_B),
-        extra_claims={"azp": _APPROVAL_CLIENT, "acr": "1", "sid": "s-link-b"},
+        extra_claims={
+            "azp": _APPROVAL_CLIENT,
+            "acr": "1",
+            "sid": "s-link-b",
+            "auth_time": int(time.time()),
+        },
     )
 
     first = await _link(ac, mine, _person(key))

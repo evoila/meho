@@ -101,9 +101,13 @@ User docs: `docs-site/install/first-start-checks.md`.
    other login (Vault) is read only when the caller is a person (not a
    machine login, see `is_human_principal`) signed in to the target's
    tenant: the Vault role follows the person's tenant. Otherwise its
-   outcome is `needs_person`, and the line is `skipped` (or red when another system
-   is down) and names such systems. The line names the systems that did
-   not answer, at most `_MAX_NAMES_SHOWN` (10) and a count of the rest.
+   otherwise its outcome is `needs_person`, and the line is `skipped` (or red when another system
+   failed) and names such systems. Failed probes run through
+   `fingerprint_or_unreachable` and are separated by real cause (`down` for no
+   network answer, `tls_error` for TLS certificate verification failure,
+   `no_login` for targets with no `secret_ref`, `login_refused` for auth
+   refusals, and `secret_unreadable` for secret-store failures), naming at most
+   `_MAX_NAMES_SHOWN` (10) systems per bucket and a count of the rest.
    For the list of all tenants (`tenant_id` `None`), each name carries the
    tenant slug (`esx-2 (tenant blue)`, read by `_tenant_slugs`; the tenant
    id when the slug cannot be read).

@@ -35,16 +35,6 @@ class AgentSurfaceSettings(BaseModel):
         ``idempotency_key`` on ``call_operation``. When off, hosted runs
         keep the older hand-written copies. It stays off until model tests
         show it helps. Env ``AGENT_OPERATION_TOOLS_FROM_MCP``.
-    operation_contract_guidance:
-        Off by default (#4757). When on, the exact-op contract of
-        ``search_operations`` (a call with ``op_id``) also carries a
-        ``guidance`` block: the written advice from the operation's
-        ``llm_instructions`` (``when_to_call`` / ``when_to_use``,
-        ``preconditions``, ``parameter_hints``, ``output_shape``,
-        ``next_step``), with a size limit
-        (:mod:`meho_backplane.operations._contract_guidance`). Ranked hits
-        do not change. It stays off until model tests show it helps.
-        Env ``OPERATION_CONTRACT_GUIDANCE``.
     mcp_topology_off_default_list:
         Whether ``query_topology`` leaves the default MCP tool list.
         Default ``False``: every session lists it, as before. Set
@@ -54,7 +44,7 @@ class AgentSurfaceSettings(BaseModel):
         with the same message as for the other admin tools. This saves
         its text in every session that has no use for the tool.
     topology_estate_graph:
-        Off by default. When on, turns on the estate-graph features:
+        On by default. When on, turns on the estate-graph features:
         identity indexing and cross-target auto-stitching during topology
         refresh, the Proxmox and Keycloak topology populators,
         ``meho_topology_refresh``, the ``query_topology`` ``search`` /
@@ -63,6 +53,7 @@ class AgentSurfaceSettings(BaseModel):
         topology-node binding inputs and MCP ``graph_node_id`` output,
         ``topology_impact`` notes on ``preview_operation``, and the
         target-scoped affected-systems note in the approval review window.
+        Set ``TOPOLOGY_ESTATE_GRAPH=false`` to turn it off.
         Env ``TOPOLOGY_ESTATE_GRAPH``.
     team_knowledge_recall:
         Off by default. When on, MEHO shows what the team knows without a
@@ -133,9 +124,8 @@ class AgentSurfaceSettings(BaseModel):
     kb_search_word_hint: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     # #4754 — hosted operation tools from the MCP tools; see the docstring.
     agent_operation_tools_from_mcp: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    operation_contract_guidance: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     mcp_topology_off_default_list: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    topology_estate_graph: bool = Field(default=False, json_schema_extra=AGENT_FACING)
+    topology_estate_graph: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     team_knowledge_recall: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     kb_wiki_filtered_search: bool = Field(default=True, json_schema_extra=AGENT_FACING)
     kb_wiki_interleave: bool = Field(default=True, json_schema_extra=AGENT_FACING)
@@ -229,14 +219,6 @@ class AgentSurfaceSettings(BaseModel):
     #: The stored probe result and the "Test connection" card hold the
     #: reason in both cases. Set via ``TARGETS_PROBE_REASON``.
     targets_probe_reason: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: Each group's typed and multi-step operations in
-    #: ``list_operation_groups`` (#4713), behind a switch that is off by
-    #: default. When on, each group lists them with ``op_id``, a one-line
-    #: summary, the risk level and the approval flag, and an answer is paged
-    #: so that it stays under a size limit
-    #: (:mod:`meho_backplane.operations._group_listing_operations`). Off: the
-    #: listing is as before. Set via ``GROUP_LISTING_OPERATIONS``.
-    group_listing_operations: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: Node size and reserved room in ``k8s.node.list`` (#4652), behind a
     #: switch that is off by default. When on, each node row also has
     #: ``capacity``, ``allocatable``, ``requested`` and ``requests_error``,
@@ -249,9 +231,8 @@ class AgentSurfaceSettings(BaseModel):
     #: default. When on, the summary line "Server-side apply one or more
     #: manifests in order, in one call; one approval covers the whole call."
     #: shows in every ``search_operations`` answer. The ``when_to_use`` text
-    #: and the ``dry_run`` hint reach the agent only in the ``guidance`` block
-    #: of an exact-op ``search_operations`` call, while
-    #: ``OPERATION_CONTRACT_GUIDANCE`` is on too (off by default). They say to
+    #: and the ``dry_run`` hint reach the agent in the ``guidance`` block
+    #: of an exact-op ``search_operations`` call. They say to
     #: send all manifests of one deploy in one call, and that
     #: ``preview_operation`` asks nobody for approval. With
     #: ``K8S_APPLY_PREVIEW_DRY_RUN`` off, they say that the preview does not
@@ -318,14 +299,6 @@ class AgentSurfaceSettings(BaseModel):
     #: (the default), they give back the same answers as before. Set via
     #: ``SECRET_MOVE_LINUX_TARGET_CARD``.
     secret_move_linux_target_card: bool = Field(default=False, json_schema_extra=AGENT_FACING)
-    #: Call hints on each ``search_operations`` hit (#4331), behind a switch
-    #: that is off by default. When on, each ranked hit also has
-    #: ``required_params`` (the names in the top-level ``required`` list of
-    #: the op's ``parameter_schema``) and ``target_required`` (the
-    #: dispatcher's own target rule), and the tool's output schema names
-    #: them. Off: the same answers and tool texts as before. Set via
-    #: ``SEARCH_HIT_CALL_HINTS``.
-    search_hit_call_hints: bool = Field(default=False, json_schema_extra=AGENT_FACING)
     #: File parameters on operations, behind a switch that is off by default.
     #: A parameter whose schema has ``x-meho-switch: "file_ref_params"`` is
     #: left out of every place that shows the schema, and a call that gives
@@ -360,14 +333,11 @@ def agent_surface_env() -> dict[str, Any]:
         agent_operation_tools_from_mcp=parse_bool_env(
             os.environ.get("AGENT_OPERATION_TOOLS_FROM_MCP", "false"),
         ),
-        operation_contract_guidance=parse_bool_env(
-            os.environ.get("OPERATION_CONTRACT_GUIDANCE", "false"),
-        ),
         mcp_topology_off_default_list=parse_bool_env(
             os.environ.get("MCP_TOPOLOGY_OFF_DEFAULT_LIST"),
         ),
         topology_estate_graph=parse_bool_env(
-            os.environ.get("TOPOLOGY_ESTATE_GRAPH"),
+            os.environ.get("TOPOLOGY_ESTATE_GRAPH", "true"),
         ),
         team_knowledge_recall=parse_bool_env(
             os.environ.get("TEAM_KNOWLEDGE_RECALL"),
@@ -415,9 +385,6 @@ def agent_surface_env() -> dict[str, Any]:
         targets_probe_reason=parse_bool_env(
             os.environ.get("TARGETS_PROBE_REASON"),
         ),
-        group_listing_operations=parse_bool_env(
-            os.environ.get("GROUP_LISTING_OPERATIONS"),
-        ),
         k8s_node_list_resources=parse_bool_env(
             os.environ.get("K8S_NODE_LIST_RESOURCES"),
         ),
@@ -441,9 +408,6 @@ def agent_surface_env() -> dict[str, Any]:
         ),
         secret_move_linux_target_card=parse_bool_env(
             os.environ.get("SECRET_MOVE_LINUX_TARGET_CARD"),
-        ),
-        search_hit_call_hints=parse_bool_env(
-            os.environ.get("SEARCH_HIT_CALL_HINTS"),
         ),
         file_ref_params=parse_bool_env(os.environ.get("FILE_REF_PARAMS")),
     )

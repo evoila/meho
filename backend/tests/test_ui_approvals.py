@@ -132,7 +132,7 @@ _HX_HEADERS = {"HX-Request": "true"}
 
 #: The route-module symbol patched so the handlers get a reconstructed
 #: operator without a live JWKS round-trip.
-_RESOLVE_OPERATOR = "meho_backplane.ui.routes.approvals.routes._resolve_operator"
+_RESOLVE_OPERATOR = "meho_backplane.ui.roles.lift_ui_operator"
 
 #: The route-module symbol the approve handler calls after committing the
 #: decision; mocked so the test does not drive the live dispatcher.

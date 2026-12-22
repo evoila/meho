@@ -812,6 +812,26 @@ def test_deeply_nested_body_fails_closed_not_500(
     assert isinstance(exc.value.__cause__, RecursionError)
 
 
+def test_parse_json_enforces_explicit_max_depth() -> None:
+    """Nesting past ``MAX_JSON_DEPTH`` fails closed even when CPython parses it."""
+    from meho_backplane.events.ingest.service import MAX_JSON_DEPTH
+
+    at_limit = b"[" * MAX_JSON_DEPTH + b"1" + b"]" * MAX_JSON_DEPTH
+    assert _parse_json_or_fail(at_limit) is not None
+
+    over_limit = (
+        b"[" * (MAX_JSON_DEPTH + 1) + b'"MADEUP_DEEP_SECRET_999"' + b"]" * (MAX_JSON_DEPTH + 1)
+    )
+    with pytest.raises(IngestPayloadError) as exc:
+        _parse_json_or_fail(over_limit)
+    assert "nested deeper" in str(exc.value)
+    assert "MADEUP_DEEP_SECRET_999" not in str(exc.value)
+
+    hostile_25kb = b"[" * 12_900 + b"]" * 12_900
+    with pytest.raises(IngestPayloadError):
+        _parse_json_or_fail(hostile_25kb)
+
+
 # --------------------------------------------------------------------------
 # Vault login role of the secret read
 # --------------------------------------------------------------------------

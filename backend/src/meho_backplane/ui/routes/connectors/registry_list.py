@@ -62,13 +62,13 @@ from meho_backplane.operations.ingest import (
     list_ingested_connectors,
 )
 from meho_backplane.operations.ingest.api_schemas import ConnectorAuthoringKind
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
 )
-from meho_backplane.ui.routes.corpus.routes import _resolve_operator
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -322,7 +322,7 @@ def build_registry_list_router() -> APIRouter:
         role_probe: OperatorRoleProbe = _role_probe_dep,
     ) -> HTMLResponse:
         """Serve ``GET /ui/connectors/registry``. See the module docstring."""
-        operator = await _resolve_operator(session_ctx)
+        operator = await ui_roles.lift_ui_operator(session_ctx)
         return await _render(
             request,
             status_filter=status,

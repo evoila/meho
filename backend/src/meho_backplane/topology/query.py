@@ -191,11 +191,11 @@ from meho_backplane.topology.timeline_cursor import (
 
 
 def _estate_graph_enabled() -> bool:
-    """Return True when TOPOLOGY_ESTATE_GRAPH is on, defaulting False if Settings env is unset."""
+    """Return True when TOPOLOGY_ESTATE_GRAPH is on (on by default)."""
     try:
         return bool(get_settings().topology_estate_graph)
     except KeyError:
-        return False
+        return True
 
 
 # ``AmbiguousNodeError`` was historically defined in this module and is

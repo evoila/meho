@@ -578,7 +578,8 @@ Authorization Grant (RFC 8628). End-to-end shape:
    [`golang.org/x/oauth2`](https://pkg.go.dev/golang.org/x/oauth2)'s
    `Config.DeviceAuth`, the CLI POSTs `client_id` + `scope` (default
    `openid`) to the device-authorization endpoint and receives a
-   `device_code`, `user_code`, `verification_uri`, and `interval`.
+   `device_code`, `user_code`, `verification_uri`, `interval`, and
+   (optional, Keycloak sends it) `verification_uri_complete`.
    `--offline` (on by default since #5516) appends the OIDC
    `offline_access` scope (ensuring `openid` alongside) so Keycloak
    mints a long-lived refresh token that survives the SSO idle timeout.
@@ -590,11 +591,19 @@ Authorization Grant (RFC 8628). End-to-end shape:
    after a request is accepted, so the person sees one prompt. A scope
    the person named in `--scope` is never dropped. `--offline=false`
    asks for the short login.
-4. **Prompt.** The CLI prints the verification URL and `user_code` to
-   stdout (`stdoutPrompter`). The operator opens the URL on any device
-   with a browser, enters the `user_code`, signs in, and approves the
-   request. The CLI opens no browser, and the browser sends nothing back
+4. **Prompt.** `stdoutPrompter` prints to stdout, in this order: the
+   address with the code in it (`verification_uri_complete`), when the
+   login server sends one; the short address (`verification_uri`); and the
+   code (`user_code`). The person opens the first address and signs in, or
+   opens the short address on any device with a browser, enters the code,
+   and signs in.
+   If the page asks you to grant access, click Yes.
+   The CLI opens no browser, and the browser sends nothing back
    to the CLI: the CLI learns of the login only by polling (step 5).
+   A script that posts a typed code to the short address must send
+   `Accept: text/html`, as a browser does. Keycloak serves the device
+   request of a client at the same address, and picks it for
+   `Accept: */*`: the answer is then HTTP 401 `invalid_client`.
    Under `--print-token`
    this prompt is written to stderr instead, so stdout stays reserved
    for the token — see step 7.
@@ -3466,7 +3475,10 @@ the CA cert is available.
 any request). A plain `http://` URL is taken only with
 `--insecure-allow-http` and only when the host is this machine
 (`localhost`, `127.0.0.0/8`, `::1`) — the same rule `meho login` uses
-for the backplane URL. `Bootstrap` also wraps its HTTP client with
+for the backplane URL. A URL with a user part, a query or a fragment
+is refused with a fixed error that does not repeat it, because each can
+hold a password or token and `--dry-run` prints the base URL.
+`Bootstrap` also wraps its HTTP client with
 `withoutRedirects`: any 3xx answer stops the run with a fixed error,
 because a 307/308 would resend the admin password form to the redirect
 target. The error names neither the redirect target nor the answer
@@ -3508,7 +3520,9 @@ in-memory state maps) through these scenarios, among others:
   login flow. A real re-run on a matching realm sends no client PUT.
 - Skip-user-provisioning: 2 clients land, 5 groups, 0 users.
 - `baseurl_test.go`: `http://` to a routed host is refused even with
-  `--insecure-allow-http`, loopback `http://` needs the flag, and a
+  `--insecure-allow-http`, loopback `http://` needs the flag, a URL
+  with a user part, query or fragment is refused with no request and no
+  made-up secret in the output, and a
   301/302/307/308 on the admin login or on a later admin API call
   stops the run with no request to the redirect target and no
   password or `Location` secret in the output.

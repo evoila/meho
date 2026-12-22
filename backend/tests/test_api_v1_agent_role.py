@@ -142,6 +142,8 @@ _PERSON_ONLY_PATHS: frozenset[str] = frozenset(
         "/api/v1/runner-principals/demo/write-allowlist",
         "/api/v1/agent-principals/demo/revoke",
         "/api/v1/checks/assignment/demo",
+        "/api/v1/tenants/flight-recorder-policy",
+        "/api/v1/tenants/mail-recipient-policy",
     }
 )
 

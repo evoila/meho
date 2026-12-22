@@ -652,6 +652,8 @@ def test_new_topology_populators_require_estate_graph_switch(
     ]
     assert gated, "Expected at least one switch-gated topology populator (e.g. keycloak, proxmox)"
 
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
     for cls in gated:
         assert _has_populator(cls) is False, f"{cls.__name__} must stay inactive with switch off"
 

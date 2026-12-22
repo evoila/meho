@@ -72,10 +72,22 @@ import hvac.exceptions
 
 from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.send_check import to_thread_checked
+from meho_backplane.connectors.vault.ops import vault_capability_preflight
 from meho_backplane.connectors.vault.path_params import NAME, NAME_PATTERN, path_param
 from meho_backplane.connectors.vault.target_auth import vault_client_for_target
+from meho_backplane.operations._preview import (
+    PermissionPreflight,
+    PreviewContext,
+    register_permission_preflight,
+)
 
 __all__ = [
+    "SYS_AUTH_CAPABILITIES",
+    "SYS_AUTH_ENABLE_OP",
+    "SYS_AUTH_TUNE_OP",
+    "SYS_MOUNTS_CAPABILITIES",
+    "SYS_MOUNTS_ENABLE_OP",
+    "SYS_MOUNTS_TUNE_OP",
     "VAULT_SYS_AUTH_ENABLE_LLM_INSTRUCTIONS",
     "VAULT_SYS_AUTH_ENABLE_PARAMETER_SCHEMA",
     "VAULT_SYS_AUTH_ENABLE_RESPONSE_SCHEMA",
@@ -90,6 +102,7 @@ __all__ = [
     "VAULT_SYS_MOUNTS_TUNE_RESPONSE_SCHEMA",
     "vault_sys_auth_enable",
     "vault_sys_auth_tune",
+    "vault_sys_bootstrap_capability_preflight",
     "vault_sys_mounts_enable",
     "vault_sys_mounts_tune",
 ]
@@ -536,3 +549,65 @@ async def vault_sys_mounts_tune(
     async with vault_client_for_target(operator, target) as client:
         await to_thread_checked(client.sys.tune_mount_configuration, path=path, **kwargs)
         return {"path": path, "tuned": True}
+
+
+SYS_AUTH_ENABLE_OP = "vault.sys.auth.enable"
+SYS_AUTH_TUNE_OP = "vault.sys.auth.tune"
+SYS_MOUNTS_ENABLE_OP = "vault.sys.mounts.enable"
+SYS_MOUNTS_TUNE_OP = "vault.sys.mounts.tune"
+
+#: ``sys/auth/*`` enable and tune endpoints are root-protected in Vault/OpenBao
+#: (``PathsSpecial.Root`` in ``vault/logical_system.go``) and require both
+#: ``update`` and ``sudo`` on ``POST``.
+SYS_AUTH_CAPABILITIES: frozenset[str] = frozenset({"update", "sudo"})
+
+#: ``sys/mounts/<name>`` and ``sys/mounts/<name>/tune`` are not in Vault/OpenBao's
+#: root-protected path list (``PathsSpecial.Root`` in ``vault/logical_system.go``)
+#: and require ``update`` on ``POST``.
+SYS_MOUNTS_CAPABILITIES: frozenset[str] = frozenset({"update"})
+
+_SYS_BOOTSTRAP_SPECS: dict[str, tuple[str, frozenset[str]]] = {
+    SYS_AUTH_ENABLE_OP: ("sys/auth/{path}", SYS_AUTH_CAPABILITIES),
+    SYS_AUTH_TUNE_OP: ("sys/auth/{path}/tune", SYS_AUTH_CAPABILITIES),
+    SYS_MOUNTS_ENABLE_OP: ("sys/mounts/{path}", SYS_MOUNTS_CAPABILITIES),
+    SYS_MOUNTS_TUNE_OP: ("sys/mounts/{path}/tune", SYS_MOUNTS_CAPABILITIES),
+}
+
+
+async def vault_sys_bootstrap_capability_preflight(
+    operator: Operator,
+    op_id: str,
+    params: dict[str, Any],
+    target: Any = None,
+) -> dict[str, Any] | None:
+    """Check whether the target's Vault role may run a ``sys`` bootstrap op (#8070).
+
+    Probes ``sys/capabilities-self`` under ``vault_client_for_target`` before
+    the request waits for approval so missing capabilities (``update`` +
+    ``sudo`` on ``sys/auth/*``, ``update`` on ``sys/mounts/*``) are refused
+    with ``write_capability_denied`` instead of failing after approval.
+    Returns ``None`` when the probe itself fails (fail-soft, matching
+    :func:`~meho_backplane.connectors.vault.ops.vault_capability_preflight`).
+    """
+    template, required = _SYS_BOOTSTRAP_SPECS[op_id]
+    path = path_param(params, "path", NAME)
+    return await vault_capability_preflight(
+        operator,
+        op_id,
+        template.format(path=path),
+        required,
+        target,
+    )
+
+
+def _make_bootstrap_preflight(op_id: str) -> PermissionPreflight:
+    async def _preflight(ctx: PreviewContext) -> dict[str, Any] | None:
+        return await vault_sys_bootstrap_capability_preflight(
+            ctx.operator, op_id, ctx.params, target=ctx.target
+        )
+
+    return _preflight
+
+
+for _bootstrap_op_id in _SYS_BOOTSTRAP_SPECS:
+    register_permission_preflight(_bootstrap_op_id, _make_bootstrap_preflight(_bootstrap_op_id))

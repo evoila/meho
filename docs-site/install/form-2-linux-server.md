@@ -665,6 +665,8 @@ you need it.
 4. Pick the realm `meho` and add the people. The steps are in
    [Local users](login/local-users.md), or in
    [AD / LDAP](login/ad-ldap.md) for the people of your directory.
+   Give each person you add by hand the required action **Configure OTP**,
+   so the first login sets up a one-time code app.
    For a second admin, join the person to the group **MEHO-Admins**. In
    MEHO's own login realm only a platform admin approves a change of
    rights. If this person should do that, also join them to the group

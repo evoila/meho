@@ -42,6 +42,9 @@ on:
     branches: [main]
     paths:
       - 'clients/claude-code-plugin/**'
+      # shim-version-in-docs.test.mjs reads these.
+      - 'docs-site/**'
+      - 'examples/**'
       - '.github/workflows/plugin-test.yml'
 
 permissions:

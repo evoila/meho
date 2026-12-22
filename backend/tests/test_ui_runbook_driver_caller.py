@@ -62,7 +62,7 @@ async def test_operation_call_advance_passes_checked_login(
     monkeypatch: pytest.MonkeyPatch, render: AsyncMock
 ) -> None:
     operator = _operator()
-    monkeypatch.setattr(driver, "resolve_ui_operator", AsyncMock(return_value=operator))
+    monkeypatch.setattr(driver.ui_roles, "resolve_ui_operator", AsyncMock(return_value=operator))
     run_id = uuid.uuid4()
     fake_next = _patch_next(
         monkeypatch,
@@ -79,7 +79,7 @@ async def test_confirm_advance_does_not_check_login(
     monkeypatch: pytest.MonkeyPatch, render: AsyncMock
 ) -> None:
     resolve = AsyncMock()
-    monkeypatch.setattr(driver, "resolve_ui_operator", resolve)
+    monkeypatch.setattr(driver.ui_roles, "resolve_ui_operator", resolve)
     run_id = uuid.uuid4()
     fake_next = _patch_next(
         monkeypatch,
@@ -96,7 +96,7 @@ async def test_confirm_advance_does_not_check_login(
 async def test_login_not_checkable_shows_inline_alert(
     monkeypatch: pytest.MonkeyPatch, render: AsyncMock
 ) -> None:
-    monkeypatch.setattr(driver, "resolve_ui_operator", AsyncMock(return_value=None))
+    monkeypatch.setattr(driver.ui_roles, "resolve_ui_operator", AsyncMock(return_value=None))
     _patch_next(monkeypatch, side_effect=StepCallerRequiredError("needs the caller"))
 
     result = await driver._advance(MagicMock(), _session(), uuid.uuid4(), "operation_call", "")
@@ -109,7 +109,7 @@ async def test_login_not_checkable_shows_inline_alert(
 async def test_failed_check_shows_the_reason(
     monkeypatch: pytest.MonkeyPatch, render: AsyncMock
 ) -> None:
-    monkeypatch.setattr(driver, "resolve_ui_operator", AsyncMock(return_value=_operator()))
+    monkeypatch.setattr(driver.ui_roles, "resolve_ui_operator", AsyncMock(return_value=_operator()))
     reason = "step 'check' check call did not run: no grant for this operation"
     _patch_next(monkeypatch, side_effect=PreviousStepFailedError(reason))
     current = MagicMock(spec=CurrentStepResponse)

@@ -51,6 +51,7 @@ from meho_backplane.operations.service_grants import (
 )
 from meho_backplane.operations.service_grants import ServicePrincipalGrantService
 from meho_backplane.targets.resolver import resolve_target_by_id
+from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
 from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import subject_ref
@@ -58,7 +59,6 @@ from meho_backplane.ui.routes.agents.grants.forms import (
     _service_error_to_field,
     _validation_errors_by_field,
 )
-from meho_backplane.ui.routes.agents.operator import _lift_operator
 from meho_backplane.ui.routes.grant_touch import (
     GrantChangeError,
     add_grant_touch_routes,
@@ -72,7 +72,7 @@ _session = Depends(require_ui_session)
 
 
 async def _operator(session: UISessionContext = _session) -> Operator:
-    operator = await _lift_operator(session)
+    operator = await ui_roles.lift_ui_operator(session)
     if operator.effective_tenant_role not in (TenantRole.OPERATOR, TenantRole.TENANT_ADMIN):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,

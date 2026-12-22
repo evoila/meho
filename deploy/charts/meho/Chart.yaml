@@ -62,27 +62,29 @@ dependencies:
     alias: resultCache
     version: 0.1.0
     repository: ""
-  # Built-in PostgreSQL 17 with pgvector (`charts/postgres/`, #4039), off
-  # by default. The `alias` maps the parent's `corePostgres:` values block
-  # onto the subchart; its helpers pin the resource names to
-  # `<release>-postgres`. With it off, the chart renders exactly what it
-  # rendered before (bring-your-own PostgreSQL through `postgres:`).
+  # Built-in PostgreSQL 17 with pgvector (`charts/postgres/`, #4039), on by
+  # default; a bring-your-own install sets `enabled: false` and names its
+  # PostgreSQL in `postgres:`. The `alias` maps the parent's `corePostgres:`
+  # values block onto the subchart; its helpers pin the resource names to
+  # `<release>-postgres`.
   - name: postgres
     condition: corePostgres.enabled
     alias: corePostgres
     version: 0.1.0
     repository: ""
   # Built-in Keycloak, the login server of the MEHO core (`charts/keycloak/`),
-  # off by default. The `alias` maps the parent's `coreKeycloak:` values block
-  # onto the subchart; its helpers pin the resource names to `keycloak`.
+  # on by default; a bring-your-own install sets `enabled: false`. The
+  # `alias` maps the parent's `coreKeycloak:` values block onto the subchart;
+  # its helpers pin the resource names to `keycloak`.
   - name: keycloak
     condition: coreKeycloak.enabled
     alias: coreKeycloak
     version: 0.1.0
     repository: ""
   # Built-in OpenBao, the password safe of the MEHO core (`charts/openbao/`,
-  # ADR 0008), off by default. The `alias` maps the parent's `coreVault:`
-  # values block onto the subchart; its helpers pin the resource names to
+  # ADR 0008), on by default; a bring-your-own install sets
+  # `enabled: false`. The `alias` maps the parent's `coreVault:` values block
+  # onto the subchart; its helpers pin the resource names to
   # `<release>-vault`, because MEHO's names stay `vault`.
   - name: openbao
     condition: coreVault.enabled

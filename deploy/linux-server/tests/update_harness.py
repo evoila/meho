@@ -71,7 +71,7 @@ def run_update_lib(
 
 
 class UpdateTestCase(InstallTestCase):
-    """MEHO 0.36.0 with RKE2 v1.37.1 is installed, and the download holds
+    """MEHO 0.36.0 with RKE2 v1.37.4 is installed, and the download holds
     MEHO 0.37.0 with the same RKE2."""
 
     def setUp(self) -> None:

@@ -38,7 +38,14 @@ loses that person's mark (cleared, or replaced by the pack's mark).
 `payload["group_key"]` names the group, `payload["cleared_confirmed_by"]`
 the person, `payload["mark_cleared"]` is `true`, and `payload["changes"]`
 lists each changed answer with its value before and after (an operation
-that joined the group has `value_before: null`).
+that joined the group has `value_before: null`). Two entries name an
+operation and not an answer: `fact: "operation_changed"` (its method, path or
+parameters changed) and `fact: "differs_from_pack"` (its answer is not the
+one the connector package declares).
+
+An import with a setup file also writes one `config_change` row,
+`meho_connector_import_setup_file`: which file (its checksum), and how many
+proposals, groups and stricter levels it stored.
 
 A call of an ingested op on a connector class that does not accept
 ingested operations also writes a `policy_decision` row (`denied`, code

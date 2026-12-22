@@ -153,6 +153,10 @@ from meho_backplane.operations.ingest.register_ingested import (
 from meho_backplane.operations.ingest.rules_version import rules_version_for
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto
 from meho_backplane.operations.ingest.service import ReviewService
+from meho_backplane.operations.ingest.setup_file_format import (
+    ParsedSetupFile,
+    parse_setup_file,
+)
 from meho_backplane.operations.ingest.source_replacement import (
     SourceClaim,
     ensure_one_decision_per_source,
@@ -504,6 +508,7 @@ class IngestionPipelineResult:
                 RefusedOpModel(op_id=refused.op_id, reason=refused.reason)
                 for refused in self.ingestion.refused_ops
             ],
+            setup_file=self.ingestion.setup_file,
         )
         grouping_model: GroupingResultModel | None = None
         if self.grouping is not None:
@@ -791,6 +796,7 @@ class IngestionPipelineService:
         spec_info_versions_compatible: tuple[str, ...] | None = None,
         auth_scheme: AuthSchemeName | None = None,
         auth_secret_fields: tuple[str, ...] | None = None,
+        setup_file: str | None = None,
     ) -> IngestionPipelineResult:
         """Run the full pipeline (parse → register → group) for one connector.
 
@@ -831,6 +837,12 @@ class IngestionPipelineService:
         behind the #1971 review gate, never auto-enabled. ``None`` keeps the
         historical bare-shim behaviour. Ignored on the ``dry_run`` path (which
         registers nothing).
+
+        ``setup_file`` is the text of a setup file another MEHO exported. The
+        file is read and checked before any download or write
+        (:class:`~meho_backplane.operations.ingest.setup_file_format.SetupFileRefusedError`).
+        Its groups are used, so no language model runs, and its answers are
+        stored as proposals (:mod:`~meho_backplane.operations.ingest.setup_file_import`).
         """
         self.authorize_scope(tenant_id)
         # From here on each spec's ``uri`` and ``replaces`` are the stored form;
@@ -856,6 +868,13 @@ class IngestionPipelineService:
         # refused before any download (#8129): MEHO cannot tell which safety
         # rules hold for it.
         rules_version_for(product=product, version=version, impl_id=impl_id)
+        setup = (
+            await asyncio.to_thread(parse_setup_file, setup_file)
+            if setup_file is not None
+            else None
+        )
+        if setup is not None:
+            setup.refuse_other_connector(product=product, version=version)
         connector_id = build_connector_id(product, version, impl_id)
         log = _log.bind(
             connector_id=connector_id,
@@ -900,6 +919,7 @@ class IngestionPipelineService:
                 tenant_id=tenant_id,
                 connector_id=connector_id,
                 log=log,
+                setup_file=setup,
             )
 
         execution_profile = (
@@ -923,6 +943,7 @@ class IngestionPipelineService:
             connector_id=connector_id,
             log=log,
             execution_profile=execution_profile,
+            setup_file=setup,
         )
 
     # ----- private helpers ------------------------------------------------
@@ -1005,6 +1026,7 @@ class IngestionPipelineService:
         connector_id: str,
         log: structlog.stdlib.BoundLogger,
         execution_profile: ExecutionProfile | None = None,
+        setup_file: ParsedSetupFile | None = None,
     ) -> IngestionPipelineResult:
         """Drive the register → group phases for a non-dry-run ingest.
 
@@ -1029,6 +1051,7 @@ class IngestionPipelineService:
             connector_id=connector_id,
             sessionmaker=sessionmaker,
             execution_profile=execution_profile,
+            setup_file=setup_file,
         )
         log.info(
             "ingestion_pipeline_register_complete",
@@ -1037,6 +1060,12 @@ class IngestionPipelineService:
             skipped_count=aggregated.skipped_count,
             connector_registered=aggregated.connector_registered,
         )
+
+        if setup_file is not None:
+            # The groups came from the setup file, so no language model runs.
+            return IngestionPipelineResult(
+                connector_id=connector_id, ingestion=aggregated, grouping=None
+            )
 
         # Grouping reads the descriptor rows the register phase just wrote
         # and writes its OperationGroup rows under the same product. The
@@ -1116,6 +1145,7 @@ class IngestionPipelineService:
         tenant_id: UUID | None,
         connector_id: str,
         log: structlog.stdlib.BoundLogger,
+        setup_file: ParsedSetupFile | None = None,
     ) -> IngestionPipelineResult:
         """Run the register phase of the real import, then roll it back.
 
@@ -1154,6 +1184,7 @@ class IngestionPipelineService:
                         )
                         for spec, (_protos, provenance) in zip(specs, parsed, strict=True)
                     ],
+                    setup_file=setup_file,
                 )
             finally:
                 await session.rollback()
@@ -1183,6 +1214,7 @@ class IngestionPipelineService:
         connector_id: str,
         sessionmaker: async_sessionmaker[AsyncSession],
         execution_profile: ExecutionProfile | None = None,
+        setup_file: ParsedSetupFile | None = None,
     ) -> IngestionResult:
         """Parse + register every spec under the same connector triple.
 
@@ -1240,6 +1272,7 @@ class IngestionPipelineService:
                 )
                 for spec, (_protos, provenance) in zip(specs, parsed, strict=True)
             ],
+            setup_file=setup_file,
         )
         login_setup: LoginSetupOutcome | None = None
         connector_registered = registered.connector_registered
@@ -1332,10 +1365,10 @@ class IngestionPipelineService:
         After the grouping, each group's "attributes confirmed" mark is set
         again (:func:`~meho_backplane.operations.ingest.group_attributes.refresh_group_marks`):
         a group that got an operation with no stored attributes is not
-        confirmed any more, and a group the pack's overlay names in full is
-        confirmed by the pack. The operations with no group before the
-        grouping are the ones that can join a group; a person's mark that
-        this step clears or replaces gets one audit row that names them.
+        confirmed any more, and a group whose stored answers are all the ones
+        the pack's overlay declares is confirmed by the pack. The operations
+        with no group before the grouping are the ones that can join a group.
+        A person's mark that this step clears or replaces gets one audit row.
         """
         async with sessionmaker() as session:
             ungrouped = await load_unassigned_ops(
@@ -1363,7 +1396,7 @@ class IngestionPipelineService:
                 version=version,
                 impl_id=impl_id,
                 tenant_id=tenant_id,
-                overlay_keys=attributes_overlay_for(
+                overlay=attributes_overlay_for(
                     product,
                     rules_version_for(product=product, version=version, impl_id=impl_id) or version,
                 ),

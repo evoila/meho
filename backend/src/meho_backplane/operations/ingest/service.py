@@ -179,8 +179,10 @@ from meho_backplane.operations.ingest.payload import (
     ConnectorReviewGroup,
     ConnectorReviewOp,
     ConnectorReviewPayload,
+    ConnectorReviewProposal,
     ConnectorReviewProvenance,
 )
+from meho_backplane.operations.ingest.setup_proposals import load_proposals
 from meho_backplane.operations.ingest.shown_rows import require_row_as_shown
 from meho_backplane.operations.ingest.spec_provenance import load_spec_provenance
 from meho_backplane.operations.ingest.ungrouped_confirm import (
@@ -263,6 +265,7 @@ def _review_op(
     op: EndpointDescriptor,
     policies: dict[OpKey, EffectivePolicy] | None = None,
     tenant_settings: Mapping[str, bool] | None = None,
+    proposals: Mapping[UUID, ConnectorReviewProposal] | None = None,
 ) -> ConnectorReviewOp:
     """Project one descriptor row into its review-payload shape.
 
@@ -291,6 +294,7 @@ def _review_op(
         tenant_enabled=(tenant_settings or {}).get(op.op_id),
         category=policy.category if policy else None,
         labels=dict(policy.labels) if policy else {},
+        proposal=(proposals or {}).get(op.id),
     )
 
 
@@ -326,6 +330,7 @@ def _render_groups(
     ops: list[Any],
     policies: dict[OpKey, EffectivePolicy],
     tenant_settings: Mapping[str, bool] | None = None,
+    proposals: Mapping[UUID, ConnectorReviewProposal] | None = None,
 ) -> list[ConnectorReviewGroup]:
     """Pack *ops* under their group rows for the review payload.
 
@@ -338,7 +343,9 @@ def _render_groups(
             ops_by_group[op.group_id].append(op)
     rendered: list[ConnectorReviewGroup] = []
     for group in groups:
-        group_ops = [_review_op(op, policies, tenant_settings) for op in ops_by_group[group.id]]
+        group_ops = [
+            _review_op(op, policies, tenant_settings, proposals) for op in ops_by_group[group.id]
+        ]
         rendered.append(
             ConnectorReviewGroup(
                 group_key=group.group_key,
@@ -1202,7 +1209,12 @@ class ReviewService:
         policies = await effective_policy_map(
             session, tenant_id=self._operator.tenant_id, rows=[*ops, *ungrouped_ops]
         )
-        rendered_groups = _render_groups(groups, ops, policies, tenant_settings)
+        proposals = await load_proposals(
+            session,
+            scope,
+            with_agent_instructions=self._operator.effective_tenant_role is TenantRole.TENANT_ADMIN,
+        )
+        rendered_groups = _render_groups(groups, ops, policies, tenant_settings, proposals)
         has_code_shipped_op = any(op.source_kind in ("typed", "composite") for op in ops)
         kind, dispatchable = _authoring_kind_for_payload(
             scope, rendered_groups, has_code_shipped_op=has_code_shipped_op
@@ -1245,7 +1257,9 @@ class ReviewService:
             groups=rendered_groups,
             total_op_count=grouped_op_count,
             ungrouped_op_count=max(all_op_count - grouped_op_count, 0),
-            ungrouped_ops=[_review_op(op, policies, tenant_settings) for op in ungrouped_ops],
+            ungrouped_ops=[
+                _review_op(op, policies, tenant_settings, proposals) for op in ungrouped_ops
+            ],
             needs_reingest_op_count=needs_reingest_op_count,
             delete_ops_below_destructive=delete_review,
             delete_ops_needing_correction_count=sum(

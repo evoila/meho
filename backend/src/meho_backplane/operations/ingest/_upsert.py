@@ -50,6 +50,7 @@ from meho_backplane.operations.ingest.group_attributes import (
     AnswerChange,
     answer_changes,
     apply_overlay,
+    changed_operation,
     clear_attributes,
     lock_group,
     new_delete_decision,
@@ -60,6 +61,7 @@ from meho_backplane.operations.ingest.group_attributes import (
 from meho_backplane.operations.ingest.rules_version import stored_rules_version_for
 from meho_backplane.operations.ingest.safety_floors import has_safety_floor
 from meho_backplane.operations.ingest.schemas import EndpointDescriptorProto, SafetyLevel
+from meho_backplane.operations.ingest.setup_proposals import drop_proposal
 from meho_backplane.operations.ingest.spec_address import existing_stored_form
 from meho_backplane.operations.op_class_of import SECRET_CLASSES
 from meho_backplane.retrieval.embedding import EmbeddingService
@@ -660,7 +662,9 @@ async def _apply_attributes(
     *before* holds the answers of the row before the import changed it
     (:func:`stored_answers`). Returns each answer of the row that the import
     changed: by the overlay, by clearing a changed row, or by a new credential
-    class or caller-address mark from the connector's code. It also returns
+    class or caller-address mark from the connector's code. A changed
+    operation whose answers all stay the same gives one change that names it
+    (:func:`changed_operation`). It also returns
     who held the group's mark that this step cleared (``None`` when it
     cleared none). The caller writes them into the audit row of a group a
     person confirmed (:func:`clear_marks_of_changed_answers`).
@@ -674,7 +678,10 @@ async def _apply_attributes(
         unconfirmed.add(row.group_id)
     if not apply_overlay(row, ctx.overlay) and not same_shape:
         clear_attributes(row)
-    return answer_changes(row, before), cleared_by
+    changes = answer_changes(row, before)
+    if not changes and not same_shape:
+        changes = changed_operation(row)
+    return changes, cleared_by
 
 
 def _new_delete_changes(
@@ -877,6 +884,9 @@ async def _update_existing(
         session, existing, ctx, same_shape=same_shape, before=before, unconfirmed=unconfirmed
     )
     answer_changes.extend(_new_delete_changes(existing, ctx, decision_before, before))
+    if not same_shape or existing.deletes_at_import != decision_before:
+        # The proposal was made for the operation as it was.
+        await drop_proposal(session, existing.id)
     cleared_mark = None
     if group_id is not None and cleared_by is not None:
         cleared_mark = (group_id, cleared_by)

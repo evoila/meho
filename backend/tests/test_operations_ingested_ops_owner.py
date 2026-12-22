@@ -353,6 +353,7 @@ def _ingest_body() -> SimpleNamespace:
         dry_run=False,
         auth_scheme=None,
         auth_secret_fields=None,
+        setup_file=None,
     )
 
 

@@ -35,6 +35,7 @@ from meho_backplane.db.models import AuditEventClass, EndpointDescriptor, Operat
 from meho_backplane.operations.ingest._internals import write_audit_row
 from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
 from meho_backplane.operations.ingest.declared_attributes import (
+    ATTRIBUTE_NAMES,
     AttributesOverlayEntry,
     DeclaredAttributes,
 )
@@ -50,6 +51,8 @@ _log = structlog.get_logger(__name__)
 
 __all__ = [
     "DELETE_DECISION_FACT",
+    "DIFFERS_FROM_PACK_FACT",
+    "OPERATION_CHANGED_FACT",
     "OP_CONFIRM_GROUP_ATTRIBUTES",
     "OP_IMPORT_CHANGED_CONFIRMED_ANSWERS",
     "STORED_ANSWERS",
@@ -61,6 +64,7 @@ __all__ = [
     "ImportNeedsOperatorError",
     "answer_changes",
     "apply_overlay",
+    "changed_operation",
     "clear_attributes",
     "clear_marks_of_changed_answers",
     "confirm_group",
@@ -93,6 +97,13 @@ OP_IMPORT_CHANGED_CONFIRMED_ANSWERS = "meho_connector_import_changed_confirmed_a
 
 #: The fact name, in that audit row, of an operation the import turned into a delete.
 DELETE_DECISION_FACT = "deletes_at_import"
+
+#: The fact name of an operation whose method, path or parameters the import
+#: changed while every answer stayed the same.
+OPERATION_CHANGED_FACT = "operation_changed"
+
+#: The fact name of an operation whose stored answers are not the pack's.
+DIFFERS_FROM_PACK_FACT = "differs_from_pack"
 
 
 @dataclass(frozen=True)
@@ -274,6 +285,25 @@ def answer_changes(row: EndpointDescriptor, before: Mapping[str, object]) -> lis
         )
         for name, value in after.items()
         if value != before[name]
+    ]
+
+
+def changed_operation(row: EndpointDescriptor) -> list[AnswerChange]:
+    """The change of *row* when the import changed the operation but no answer of it.
+
+    The group loses its mark all the same, so the audit row names the
+    operation. A row in no group has no mark and gives no change.
+    """
+    if row.group_id is None:
+        return []
+    return [
+        AnswerChange(
+            group_id=row.group_id,
+            op_id=row.op_id,
+            fact=OPERATION_CHANGED_FACT,
+            value_before=False,
+            value_after=True,
+        )
     ]
 
 
@@ -810,25 +840,47 @@ async def record_emptied_ungrouped_facts(
     )
 
 
-def _added_after(rows: Sequence[EndpointDescriptor], confirmed_at: datetime | None) -> bool:
-    """True when one of *rows* was added after *confirmed_at*."""
-    if confirmed_at is None:
-        return False
-    return any(_utc(row.created_at) > _utc(confirmed_at) for row in rows)
+def _unreviewed_op_ids(
+    rows: Sequence[EndpointDescriptor],
+    joined_op_ids: Collection[str],
+    confirmed_at: datetime | None,
+) -> set[str]:
+    """The rows of *rows* nobody reviewed as part of the group.
+
+    They have no stored attributes, joined the group in this import, or were
+    added after the group was confirmed at *confirmed_at*.
+    """
+    return {
+        row.op_id
+        for row in rows
+        if row.effect is None
+        or row.op_id in joined_op_ids
+        or (confirmed_at is not None and _utc(row.created_at) > _utc(confirmed_at))
+    }
+
+
+def _pack_answers_in_force(
+    row: EndpointDescriptor, overlay: Mapping[tuple[str, str], AttributesOverlayEntry]
+) -> bool:
+    """True when all nine stored answers of *row* are the ones the pack's overlay declares."""
+    entry = overlay.get(_overlay_key(row))
+    return entry is not None and stored_answers(row) == {
+        name: getattr(entry, name) for name in ATTRIBUTE_NAMES
+    }
 
 
 def _utc(moment: datetime) -> datetime:
     return moment if moment.tzinfo is not None else moment.replace(tzinfo=UTC)
 
 
-def _joined_answers(
-    rows: Sequence[EndpointDescriptor], joined_op_ids: Collection[str]
+def _answers_of(
+    rows: Sequence[EndpointDescriptor], op_ids: Collection[str]
 ) -> list[dict[str, object]]:
-    """The stored answers of the rows of *rows* that joined the group in this import."""
+    """The stored answers of the rows of *rows* named in *op_ids*, as changes of an audit row."""
     return [
         {"op_id": row.op_id, "fact": name, "value_before": None, "value_after": value}
         for row in rows
-        if row.op_id in joined_op_ids
+        if row.op_id in op_ids
         for name, value in stored_answers(row).items()
     ]
 
@@ -840,7 +892,7 @@ async def refresh_group_marks(
     version: str,
     impl_id: str,
     tenant_id: UUID | None,
-    overlay_keys: Iterable[tuple[str, str]],
+    overlay: Mapping[tuple[str, str], AttributesOverlayEntry],
     joined_op_ids: Collection[str],
     connector_id: str,
     operator_sub: str,
@@ -849,21 +901,27 @@ async def refresh_group_marks(
 ) -> None:
     """Set the confirmation of each group of the connector after an import.
 
-    A group whose imported operations the pack's overlay names, every one
-    of them, counts as confirmed by the pack. Otherwise a group is not
-    confirmed when one of its imported operations has no stored attributes,
-    joined the group in this import, or was added after the group was
-    confirmed (nobody reviewed it). Every other group keeps its mark.
+    A group counts as confirmed by the pack only when the pack's *overlay*
+    names every imported operation of it and the stored answers of each one
+    are the overlay's. When the overlay names them all but one stored answer
+    differs (for example the operation came from another API file that this
+    import did not bring), the group is not confirmed and waits for a person.
+    Otherwise a group is not confirmed when one of its imported operations
+    has no stored attributes, joined the group in this import, or was added
+    after the group was confirmed (nobody reviewed it). Every other group
+    keeps its mark.
 
     When this step clears a person's mark or gives the group the pack's
     mark in its place, it writes one audit row for the group under the
-    operator who runs the import. The row names the operations that
-    joined the group in this import (*joined_op_ids*, the operations that
-    had no group before the grouping step) with their stored answers. The
-    groups are locked before their mark is read, so a confirmation that
-    lands just before is seen and gets its audit row. The caller commits.
+    operator who runs the import. The row of a cleared mark names each
+    operation that made it go: an unreviewed one with its stored answers, one
+    that differs from the pack with :data:`DIFFERS_FROM_PACK_FACT`. The row
+    of a replaced mark names the operations that joined the group in this
+    import (*joined_op_ids*, the operations that had no group before the
+    grouping step). The groups are locked before their mark is read, so a
+    confirmation that lands just before is seen and gets its audit row. The
+    caller commits.
     """
-    named = set(overlay_keys)
     confirmer = pack_confirmer(product, version)
     groups_stmt = (
         select(OperationGroup)
@@ -884,22 +942,29 @@ async def refresh_group_marks(
         if not rows:
             continue
         before = group.attributes_confirmed_by
-        declared = all(row.effect is not None for row in rows)
-        if (
-            declared
-            and named
-            and all(((row.method or "").upper(), row.path or "") in named for row in rows)
-        ):
+        differing = (
+            {row.op_id for row in rows if not _pack_answers_in_force(row, overlay)}
+            if all(overlay_names(row, overlay) for row in rows)
+            else None
+        )
+        unreviewed = _unreviewed_op_ids(rows, joined_op_ids, group.attributes_confirmed_at)
+        changes = _answers_of(rows, joined_op_ids)
+        if differing is not None and not differing:
             if before != confirmer:
                 group.attributes_confirmed_by = confirmer
                 group.attributes_confirmed_at = now
-        elif (
-            not declared
-            or any(row.op_id in joined_op_ids for row in rows)
-            or _added_after(rows, group.attributes_confirmed_at)
-        ):
+        elif differing or unreviewed:
             group.attributes_confirmed_by = None
             group.attributes_confirmed_at = None
+            changes = _answers_of(rows, unreviewed) + [
+                {
+                    "op_id": op_id,
+                    "fact": DIFFERS_FROM_PACK_FACT,
+                    "value_before": False,
+                    "value_after": True,
+                }
+                for op_id in sorted((differing or set()) - unreviewed)
+            ]
         if before is not None and before != confirmer and group.attributes_confirmed_by != before:
             await _write_cleared_mark_audit(
                 session,
@@ -907,7 +972,7 @@ async def refresh_group_marks(
                 group_id=group.id,
                 group_key=group.group_key,
                 confirmed_by=before,
-                changes=_joined_answers(rows, joined_op_ids),
+                changes=changes,
                 operator_sub=operator_sub,
                 operator_tenant_id=operator_tenant_id,
             )

@@ -9,8 +9,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 	"github.com/spf13/cobra"
@@ -58,6 +60,7 @@ func newIngestCmd() *cobra.Command {
 		authSecretFields  []string
 		saveConverted     string
 		replaces          string
+		setupFile         string
 		dryRun            bool
 		noWait            bool
 		jsonOut           bool
@@ -142,7 +145,13 @@ func newIngestCmd() *cobra.Command {
 			"earlier import, the import is refused and names the earlier\n" +
 			"address. Pass it with --replaces <earlier address> (manual mode,\n" +
 			"one --spec) to update that source's operations. Only a person's\n" +
-			"login may use --replaces.",
+			"login may use --replaces.\n\n" +
+			"--setup-file sends a setup file that another MEHO wrote with\n" +
+			"`meho connector export`, next to the same API files. It is for a\n" +
+			"new connector. MEHO refuses the import when the SHA-256 of an API\n" +
+			"file is not the one in the setup file. The groups come from the\n" +
+			"file, so no language model runs. Its answers arrive as proposals\n" +
+			"that nobody has confirmed, and every operation stays off.",
 		Args:          cobra.NoArgs,
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -159,6 +168,7 @@ func newIngestCmd() *cobra.Command {
 				AuthSecretFields:  authSecretFields,
 				SaveConverted:     saveConverted,
 				Replaces:          replaces,
+				SetupFile:         setupFile,
 				DryRun:            dryRun,
 				NoWait:            noWait,
 				JSONOut:           jsonOut,
@@ -205,6 +215,9 @@ func newIngestCmd() *cobra.Command {
 		"manual mode, one --spec: the address of an earlier source of this connector that the "+
 			"spec replaces (the refusal of a clash names it); the import then updates that "+
 			"source's operations and stores the new address")
+	cmd.Flags().StringVar(&setupFile, "setup-file", "",
+		"path of a setup file from `meho connector export` on another MEHO, for a new connector made from "+
+			"the same API files (SHA-256); its answers arrive as proposals and every operation stays off")
 	cmd.Flags().BoolVar(&dryRun, "dry-run", false,
 		"run the register step of the import and roll it back, so nothing is written to the DB; the response carries "+
 			"an IngestionResult with the counts or the refusal of the real import, but no GroupingResult")
@@ -230,6 +243,7 @@ type ingestOptions struct {
 	AuthSecretFields  []string
 	SaveConverted     string
 	Replaces          string
+	SetupFile         string
 	DryRun            bool
 	NoWait            bool
 	JSONOut           bool
@@ -319,6 +333,18 @@ func buildIngestRequest(opts ingestOptions) (api.IngestRequest, error) {
 				opts.TenantID, perr)
 		}
 		body.TenantId = &parsed
+	}
+	if opts.SetupFile != "" {
+		b, rerr := os.ReadFile(opts.SetupFile) // #nosec G304 -- operator-supplied path, operator-only CLI
+		if rerr != nil {
+			return api.IngestRequest{}, fmt.Errorf("--setup-file: %w", rerr)
+		}
+		if len(b) == 0 || !utf8.Valid(b) {
+			return api.IngestRequest{}, fmt.Errorf(
+				"--setup-file %q is empty or not UTF-8 text", opts.SetupFile)
+		}
+		text := string(b)
+		body.SetupFile = &text
 	}
 	if opts.Catalog != "" {
 		catalog := opts.Catalog
@@ -896,6 +922,29 @@ func loginSetupNote(outcome api.IngestionResultModelLoginSetup) string {
 	}
 }
 
+// printSetupFileOutcome says what the import did with the setup file. The
+// names come from the files, so each is escaped for the terminal.
+func printSetupFileOutcome(w io.Writer, o *api.SetupFileOutcome) {
+	fmt.Fprintf(w, "  setup file: %d groups, %d proposals to confirm, every operation is off\n",
+		o.GroupsCreated, o.ProposalsStored)
+	if o.AuthSchemeAtSource != nil {
+		fmt.Fprintf(w, "  sign-in type at the source: %s (not applied; choose it with --auth-scheme)\n",
+			output.SafeText(*o.AuthSchemeAtSource))
+	}
+	for _, op := range o.RaisedOps {
+		fmt.Fprintf(w, "    stricter at once: %s is %s\n",
+			output.SafeText(op.OpId), output.SafeText(op.SafetyLevel))
+	}
+	for _, op := range o.WithoutProposal {
+		fmt.Fprintf(w, "    no proposal: %s: %s\n",
+			output.SafeText(op.Operation), output.SafeText(op.Reason))
+	}
+	for _, name := range o.ApprovalOffNotApplied {
+		fmt.Fprintf(w, "    approval was turned off at the source, not applied here: %s\n",
+			output.SafeText(name))
+	}
+}
+
 func printIngestSummary(w io.Writer, opts ingestOptions, r *api.IngestResponse) {
 	totalOps := r.Ingestion.InsertedCount + r.Ingestion.UpdatedCount + r.Ingestion.SkippedCount
 	heading := ingestSummaryHeading(r.Ingestion.ConnectorId)
@@ -922,7 +971,9 @@ func printIngestSummary(w io.Writer, opts ingestOptions, r *api.IngestResponse) 
 				loginSetupNote(*r.Ingestion.LoginSetup))
 		}
 	}
-	if r.Grouping != nil {
+	if r.Ingestion.SetupFile != nil {
+		printSetupFileOutcome(w, r.Ingestion.SetupFile)
+	} else if r.Grouping != nil {
 		fmt.Fprintf(w, "  grouping: %d groups, %d ops assigned, %d unassigned",
 			r.Grouping.GroupsCreated,
 			r.Grouping.OperationsAssigned,

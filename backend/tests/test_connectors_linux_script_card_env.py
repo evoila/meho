@@ -10,12 +10,15 @@
   character as a visible escape. The MCP approval reads get the ``env``
   names only, also for a request that another principal sent.
 * The REST approval list and detail give a person's login the ``env``
-  values. An agent or service login gets the ``env`` names only.
+  values. An agent or service login gets the ``env`` names only, for the
+  root run ``linux.script.run_as_root`` too.
 * The params hash binds the ``env`` values: an approval with another value
   is refused.
 * The script gets each ``env`` value byte for byte as the card shows it,
   also with line breaks at the end.
 * The agent's own ``preview_operation`` answer has the ``env`` names only.
+* A root run sent without the ``preview_hash`` of its preview is refused,
+  and nothing waits.
 """
 
 from __future__ import annotations
@@ -63,21 +66,35 @@ _REVIEWER = Operator(
 )
 
 
-async def _park(params: dict[str, Any]) -> uuid.UUID:
+async def _park(params: dict[str, Any], op_id: str = "linux.script.run") -> uuid.UUID:
+    """Send the call so it waits. The destructive root run is previewed first, as it must be."""
     from meho_backplane.db.engine import get_sessionmaker
     from meho_backplane.operations import dispatch
+    from meho_backplane.operations._request_preview import preview_dispatch
     from meho_backplane.targets.resolver import resolve_target
 
     async with get_sessionmaker()() as session:
         with bound_target_view(WHOLE_TENANT):
             target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+    preview_hash = None
+    if op_id == "linux.script.run_as_root":
+        envelope = await preview_dispatch(
+            operator=_OPERATOR,
+            connector_id=_CONNECTOR_ID,
+            op_id=op_id,
+            target=target,
+            params=params,
+        )
+        assert envelope["status"] == "ok", envelope
+        preview_hash = envelope["preview_hash"]
     result = await dispatch(
         operator=_OPERATOR,
         connector_id=_CONNECTOR_ID,
-        op_id="linux.script.run",
+        op_id=op_id,
         target=target,
         params=params,
         _approved=False,
+        preview_hash=preview_hash,
     )
     dumped = result.model_dump(mode="json")
     assert dumped["status"] == "awaiting_approval", dumped
@@ -252,12 +269,16 @@ async def _rest_reads(operator: Operator, request_id: uuid.UUID) -> list[dict[st
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("op_id", ["linux.script.run", "linux.script.run_as_root"])
 @pytest.mark.parametrize("kind", [PrincipalKind.AGENT, PrincipalKind.SERVICE])
 async def test_rest_approval_read_by_an_agent_or_service_gets_the_env_names_only(
     linux_write_registered: None,  # noqa: F811 -- fixture
     kind: PrincipalKind,
+    op_id: str,
 ) -> None:
-    request_id = await _park({"script": _SCRIPT, "env": {"TAR_OPTIONS": "env-card-value"}})
+    request_id = await _park(
+        {"script": _SCRIPT, "env": {"TAR_OPTIONS": "env-card-value"}}, op_id=op_id
+    )
     for effect in await _rest_reads(_rest_reader(kind), request_id):
         preview = effect["preview"]
         assert preview["env_var_names"] == ["TAR_OPTIONS"]
@@ -267,10 +288,14 @@ async def test_rest_approval_read_by_an_agent_or_service_gets_the_env_names_only
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("op_id", ["linux.script.run", "linux.script.run_as_root"])
 async def test_rest_approval_read_by_a_person_gets_the_env_values(
     linux_write_registered: None,  # noqa: F811 -- fixture
+    op_id: str,
 ) -> None:
-    request_id = await _park({"script": _SCRIPT, "env": {"TAR_OPTIONS": "env-card-value"}})
+    request_id = await _park(
+        {"script": _SCRIPT, "env": {"TAR_OPTIONS": "env-card-value"}}, op_id=op_id
+    )
     for effect in await _rest_reads(_rest_reader(PrincipalKind.USER), request_id):
         assert effect["preview"]["env"] == {"TAR_OPTIONS": "env-card-value"}
         assert effect["preview"]["env_note"] == ENV_NOTE
@@ -348,3 +373,34 @@ async def test_agent_preview_has_the_env_names_only(agent_preview: bool) -> None
     else:
         assert preview["env"] == {"TAR_OPTIONS": "env-card-value"}
         assert preview["env_note"] == ENV_NOTE
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("preview_hash", [None, "", "0" * 64])
+async def test_a_root_run_without_its_preview_hash_is_refused_and_nothing_waits(
+    linux_write_registered: None,  # noqa: F811 -- fixture
+    preview_hash: str | None,
+) -> None:
+    from sqlalchemy import func, select
+
+    from meho_backplane.db.engine import get_sessionmaker
+    from meho_backplane.db.models import ApprovalRequest
+    from meho_backplane.operations import dispatch
+    from meho_backplane.targets.resolver import resolve_target
+
+    async with get_sessionmaker()() as session:
+        with bound_target_view(WHOLE_TENANT):
+            target = await resolve_target(session, _OPERATOR.tenant_id, _TARGET_NAME)
+    result = await dispatch(
+        operator=_OPERATOR,
+        connector_id=_CONNECTOR_ID,
+        op_id="linux.script.run_as_root",
+        target=target,
+        params={"script": _SCRIPT},
+        _approved=False,
+        preview_hash=preview_hash,
+    )
+    assert result.status not in ("ok", "awaiting_approval"), result
+    async with get_sessionmaker()() as session:
+        waiting = await session.scalar(select(func.count()).select_from(ApprovalRequest))
+    assert waiting == 0

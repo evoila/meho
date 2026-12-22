@@ -167,13 +167,11 @@ async def _run_one_tick() -> None:
        flip each with a conditional ``UPDATE ... WHERE stale_at IS NULL``
        and collect the ones this tick actually won (``rowcount == 1``).
 
-    Commits the flips once, then writes one internal audit row per won flip
-    (the memory-sweeper ordering: mutate + commit, then audit). An audit-
-    write failure is logged loud but never rolls back a flip.
-
-    With ``RUNNER_CHECKS_ENABLED`` on, each runner is flipped in its own
-    transaction together with the ``unknown`` states of its checks
-    (:func:`_flip_and_mark`).
+    Each runner is flipped in its own transaction together with the
+    ``unknown`` states of its checks (:func:`_flip_and_mark`), then one
+    internal audit row is written per won flip (the memory-sweeper ordering:
+    mutate + commit, then audit). An audit-write failure is logged loud but
+    never rolls back a flip.
     """
     tick_started = time.perf_counter()
     now = datetime.now(UTC)
@@ -181,9 +179,8 @@ async def _run_one_tick() -> None:
     sessionmaker = get_sessionmaker()
     # (tenant_id, runner_name, lapse_seconds) for each flip this tick won.
     flipped: list[tuple[uuid.UUID, str, float]] = []
-    # The checks set to ``unknown`` per flipped runner (switch on only).
+    # The checks set to ``unknown`` per flipped runner.
     marked: list[tuple[uuid.UUID, list[CountedSensor]]] = []
-    runner_checks = get_settings().runner_checks_enabled
     # #3010: the lock rides a dedicated pinned connection — the tick's
     # commit would strand a lock taken on the work session.
     async with advisory_lock(_DEADMAN_ADVISORY_LOCK_KEY, subsystem="gateway_deadman") as locked:
@@ -212,18 +209,11 @@ async def _run_one_tick() -> None:
                 .order_by(RunnerPrincipal.last_seen_at.asc())
             )
             candidates = (await session.execute(candidate_stmt)).all()
-            if not runner_checks:
-                for assignment_id, tenant_id, runner_name, last_seen_at in candidates:
-                    lapse = await _flip(session, assignment_id, last_seen_at, now)
-                    if lapse is not None:
-                        flipped.append((tenant_id, runner_name, lapse))
-                await session.commit()
-        if runner_checks:
-            for assignment_id, tenant_id, runner_name, _last_seen in candidates:
-                outcome = await _flip_and_mark(assignment_id, tenant_id, runner_name, cutoff, now)
-                if outcome is not None:
-                    flipped.append((tenant_id, runner_name, outcome[0]))
-                    marked.append((tenant_id, outcome[1]))
+        for assignment_id, tenant_id, runner_name, _last_seen in candidates:
+            outcome = await _flip_and_mark(assignment_id, tenant_id, runner_name, cutoff, now)
+            if outcome is not None:
+                flipped.append((tenant_id, runner_name, outcome[0]))
+                marked.append((tenant_id, outcome[1]))
 
     if not flipped:
         _log.debug("gateway_deadman_tick_clean")
@@ -281,9 +271,9 @@ async def _flip_and_mark(
 ) -> tuple[float, list[CountedSensor]] | None:
     """Flip one runner stale and set its checks to ``unknown``, in one transaction.
 
-    Runs with ``RUNNER_CHECKS_ENABLED`` on. First it locks the runner's
-    assignment row, the same lock a result batch takes
-    (:func:`~meho_backplane.gateway.repository.lock_assignment_row`), and reads
+    First it locks the runner's assignment row, the same lock a result batch
+    takes (:func:`~meho_backplane.gateway.repository.lock_assignment_row`),
+    and reads
     the runner's last contact again. A runner that reported since the
     candidate query is left alone, so a recovery is never overwritten. The
     flip and the ``unknown`` states commit together: when the marking fails,

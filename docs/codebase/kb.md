@@ -939,9 +939,8 @@ changes which entries `search_knowledge` returns to agents, and a change
 to what the agent sees ships off until it is measured. An operator turns
 it on with `KNOWLEDGE_UPKEEP_ENABLED=true` (Helm:
 `config.knowledgeUpkeepEnabled: "true"`). `GET /version` lists the switch
-under `agent_switches`. When on, it runs once per
-`KNOWLEDGE_UPKEEP_INTERVAL_SECONDS` (one week by default, Helm:
-`config.knowledgeUpkeepIntervalSeconds`), counted from its last recorded
+under `agent_switches`. When on, it runs once per week (fixed 604800 s
+cadence), counted from its last recorded
 run. On PostgreSQL an advisory lock lets one replica at a time run it.
 
 While it is off, nothing below happens: no duplicate is merged, no

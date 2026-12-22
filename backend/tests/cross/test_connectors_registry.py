@@ -357,17 +357,7 @@ def test_lifespan_calls_eager_import_connectors() -> None:
                     # runs its loop, which hits get_settings() ->
                     # KeyError: 'KEYCLOAK_ISSUER_URL' (this test pins no env).
                     approval_expiry_enabled=False,
-                    scheduler_enabled=False,
-                    # Initiative #2416 (#2505) added the sensor check-runner,
-                    # gated on SENSOR_RUNNER_ENABLED (default on). Pin it off —
-                    # a bare MagicMock attribute is truthy, so without this the
-                    # gate reads True and the real start_sensor_runner runs
-                    # _runner_loop, which reads the MagicMock
-                    # sensor_runner_tick_interval_seconds and blows up in
-                    # asyncio.sleep.
-                    sensor_runner_enabled=False,
                     agent_run_reaper_enabled=False,
-                    event_drain_enabled=False,
                     # Initiative #2415 (#2501) added the gateway dead-man
                     # sweeper, gated on GATEWAY_DEADMAN_ENABLED (default on).
                     # Pin it off (a bare MagicMock attribute is truthy, so
@@ -579,14 +569,7 @@ def test_lifespan_runs_broadcast_dispose_even_when_engine_dispose_fails() -> Non
                     # attribute (truthy) would otherwise start the real
                     # sweeper and KeyError on KEYCLOAK_ISSUER_URL.
                     approval_expiry_enabled=False,
-                    scheduler_enabled=False,
-                    # #2505 sensor check-runner — pin off; a bare MagicMock
-                    # attribute is truthy, which would start the real runner
-                    # (its _runner_loop reads the MagicMock tick interval and
-                    # blows up in asyncio.sleep). Same shape as the sibling.
-                    sensor_runner_enabled=False,
                     agent_run_reaper_enabled=False,
-                    event_drain_enabled=False,
                     # #2501 gateway dead-man sweeper — pin off; a bare
                     # MagicMock attribute is truthy, which would start the
                     # real sweeper and KeyError on KEYCLOAK_ISSUER_URL (this

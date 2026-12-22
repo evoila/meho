@@ -444,6 +444,15 @@
       "kind": "function",
       "returns": "Iterator[None]"
     },
+    "project_approval_params": {
+      "inputs": [
+        "ctx: PreviewContext",
+        "*",
+        "secret_fields: Iterable[str] = ()"
+      ],
+      "kind": "function",
+      "returns": "dict[str, Any]"
+    },
     "read_zip_member_bounded": {
       "inputs": [
         "archive: bytes",

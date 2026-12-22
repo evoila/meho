@@ -306,7 +306,7 @@ def _current_scheduler_token(settings: Settings) -> str:
             token = ""
         if token:
             return token
-    return settings.vault_scheduler_token.strip()
+    return settings.vault_scheduler_token.get_secret_value().strip()
 
 
 def scheduler_vault_configured() -> bool:

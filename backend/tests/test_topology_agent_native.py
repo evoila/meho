@@ -294,12 +294,19 @@ async def test_meho_topology_refresh_mcp_tool(monkeypatch: pytest.MonkeyPatch) -
             )
         )
 
-    # Off by default: hidden from tools/list and refused on direct call
+    # On by default when unset: visible on elevated surface
+    monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
+    get_settings.cache_clear()
+    assert "meho_topology_refresh" in {t.name for t in all_tools_for(op)}
+
+    # Explicitly off: hidden from tools/list and refused on direct call
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
     assert "meho_topology_refresh" not in {t.name for t in all_tools_for(op)}
     with pytest.raises(McpPermissionDeniedError):
         await _refresh_handler(op, {"target": "vc-refresh-01"})
 
-    # Turn switch on: visible and callable
+    # Turn switch back on: visible and callable
     monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
     get_settings.cache_clear()
     assert "meho_topology_refresh" in {t.name for t in all_tools_for(op)}
@@ -628,7 +635,9 @@ async def test_query_topology_estate_graph_switch_and_bounded_handle(
     sc_entry = get_tool("meho_sensor_create")
     assert qt_entry is not None and sc_entry is not None
 
-    # Switch OFF by default: no estate-graph facets or sensor graph_node inputs
+    # Switch explicitly OFF: no estate-graph facets or sensor graph_node inputs
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
     qt_off = tool_for_settings(qt_entry[0], op)
     assert "search" not in qt_off.inputSchema["properties"]["kind"]["enum"]
     assert "q" not in qt_off.inputSchema["properties"]
@@ -638,8 +647,8 @@ async def test_query_topology_estate_graph_switch_and_bounded_handle(
     with pytest.raises(McpInvalidParamsError):
         await _query_topology_handler(op, {"kind": "search"})
 
-    # Switch ON: facets exposed and large search spills behind a stored result handle
-    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    # Switch ON (also the default when unset): facets exposed and large search spills
+    monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
     get_settings.cache_clear()
     qt_on = tool_for_settings(qt_entry[0], op)
     assert {"search", "inspect", "impact"} <= set(qt_on.inputSchema["properties"]["kind"]["enum"])
@@ -791,6 +800,8 @@ async def test_refresh_switch_off_skips_stitching_and_gated_populators(
     from meho_backplane.topology.refresh import _has_populator, refresh_target_topology
 
     # Switch OFF: Keycloak & Proxmox report no populator
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
     assert _has_populator(KeycloakConnector) is False
     assert _has_populator(ProxmoxConnector) is False
 
@@ -953,6 +964,8 @@ async def test_dispatcher_passive_harvest_gate(monkeypatch: pytest.MonkeyPatch) 
     mock_harvest = AsyncMock()
     with patch("meho_backplane.topology.observe.harvest_read_operation", new=mock_harvest):
         # 1. Switch OFF -> never harvests
+        monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+        get_settings.cache_clear()
         await _maybe_harvest_topology_read(
             op_result=ok_res,
             secret_view="hidden",
@@ -1102,14 +1115,17 @@ async def test_preview_operation_topology_impact_respects_switch(
         ),
     ):
         # Switch OFF: no topology_impact key emitted
+        monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+        get_settings.cache_clear()
         prev_off = await preview_operation(op, args)
         assert "topology_impact" not in prev_off
 
-        # Switch ON: target-scoped topology_impact included
-        monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+        # Switch ON (default when unset): adds ONLY topology_impact and nothing else
+        monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
         get_settings.cache_clear()
         prev_on = await preview_operation(op, args)
         assert "topology_impact" in prev_on
+        assert {k: v for k, v in prev_on.items() if k != "topology_impact"} == prev_off
         assert prev_on["topology_impact"]["anchor"]["name"] == "ds-prev-01"
         assert prev_on["topology_impact"]["dependent_count"] == 1
 
@@ -1219,11 +1235,15 @@ async def test_preview_topology_note_needs_the_read_scope_whatever_the_verdict(
 
 
 @pytest.mark.asyncio
-async def test_mcp_handle_tools_call_rejects_switched_off_topology_refresh() -> None:
+async def test_mcp_handle_tools_call_rejects_switched_off_topology_refresh(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     """Calling meho_topology_refresh via handle_tools_call with switch off raises unknown tool."""
     from meho_backplane.mcp.handlers import handle_tools_call
     from meho_backplane.mcp.registry import MCP_ADMIN_SCOPE, eager_import_mcp_modules
 
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
     eager_import_mcp_modules()
     admin_op = _op(uuid.uuid4()).model_copy(update={"scopes": frozenset({MCP_ADMIN_SCOPE})})
     with pytest.raises(McpInvalidParamsError, match="unknown tool"):
@@ -1484,13 +1504,15 @@ async def test_mcp_sensor_list_omits_graph_node_id_when_switch_off(
             )
         )
 
-    # Switch OFF (default): graph_node_id omitted from MCP sensor rows
+    # Switch explicitly OFF: graph_node_id omitted from MCP sensor rows
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
     off_out = await _list_handler(op, {})
     assert len(off_out["sensors"]) == 1
     assert "graph_node_id" not in off_out["sensors"][0]
 
-    # Switch ON: graph_node_id included
-    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "true")
+    # Switch ON (default when unset): graph_node_id included
+    monkeypatch.delenv("TOPOLOGY_ESTATE_GRAPH", raising=False)
     get_settings.cache_clear()
     on_out = await _list_handler(op, {})
     assert len(on_out["sensors"]) == 1
@@ -1726,6 +1748,8 @@ async def test_dispatch_real_read_triggers_passive_harvest(
 
         mock_harvest = AsyncMock()
         with patch("meho_backplane.topology.observe.harvest_read_operation", new=mock_harvest):
+            monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+            get_settings.cache_clear()
             res_off = await dispatch(
                 operator=op,
                 connector_id=connector_id,
@@ -1794,6 +1818,8 @@ async def test_hosted_agent_query_topology_allows_inspect_when_switch_on(
         )
 
     # Switch OFF: inspect is absent from hosted schema and rejected by governed handler
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
+    get_settings.cache_clear()
     specs_off = {s.name: s for s in build_retrieval_meta_tools()}
     qt_spec = specs_off["query_topology"]
     assert "inspect" not in qt_spec.parameter_schema["properties"]["kind"]["enum"]
@@ -1843,6 +1869,7 @@ def test_mcp_http_route_rejects_switched_off_topology_refresh(
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
     monkeypatch.setenv("BACKPLANE_URL", "https://meho.test")
     monkeypatch.setenv("SCHEDULER_ENABLED", "false")
+    monkeypatch.setenv("TOPOLOGY_ESTATE_GRAPH", "false")
     get_settings.cache_clear()
 
     admin_op = _op(uuid.uuid4()).model_copy(update={"scopes": frozenset({MCP_ADMIN_SCOPE})})

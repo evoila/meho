@@ -38,6 +38,7 @@ from meho_backplane.connectors.linux.ops_write import (
     LinuxWriteOwnMessageError,
     hide_secret_env_values,
     linux_script_run,
+    linux_script_run_as_root,
 )
 from meho_backplane.settings import get_settings
 
@@ -236,9 +237,11 @@ async def test_a_sudo_run_hides_the_value_too(monkeypatch: pytest.MonkeyPatch) -
     sudo_run = AsyncMock(return_value=_proc(stdout=f"{_VALUE_A}\n", stderr=f"{_VALUE_A}\n"))
     monkeypatch.setattr(ops_write, "run_remote_bash_with_sudo", sudo_run)
     connector = _connector(_proc())
-    params = _params(use_sudo=True)
+    params = _params()
 
-    result = await linux_script_run(connector, _Target(), params, operator=_operator(_TENANT_A))
+    result = await linux_script_run_as_root(
+        connector, _Target(), params, operator=_operator(_TENANT_A)
+    )
 
     sudo_run.assert_awaited_once()
     connector._run_command.assert_not_awaited()  # type: ignore[attr-defined]

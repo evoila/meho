@@ -630,56 +630,54 @@ async def test_runner_back_after_stale_gets_normal_results(
 
 
 @pytest.mark.asyncio
-async def test_switch_off_results_are_only_stored(client: TestClient) -> None:
+async def test_runner_checks_enabled_false_still_counts_on_dashboard_list_and_raises_alarm(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``RUNNER_CHECKS_ENABLED=false``, runner checks still count, show, and alarm."""
+    import meho_backplane.checks.investigate as inv
+    from meho_backplane.checks.dashboard_service import CheckDashboardAdminService
+    from meho_backplane.checks.schemas import SensorRead
+
+    monkeypatch.setenv("RUNNER_CHECKS_ENABLED", "false")
+    get_settings.cache_clear()
+    notices: list[Any] = []
+    monkeypatch.setattr(inv, "_schedule_investigation", lambda **_kw: None)
+    monkeypatch.setattr(inv, "schedule_dashboard_notification", notices.append)
+
     await _seed_identities()
     sensor_id = await _seed_sensor()
-    before = {
-        name: _outcome(name) for name in ("counted", "not_in_list", "too_large", "future_time")
-    }
-    future = datetime.now(UTC) + timedelta(hours=1)
-    big = {"count": 50, "blob": "x" * (300 * 1024)}
+    dashboard_id = await _seed_dashboard(sensor_id, memo="ok")
 
-    resp = _post(
-        client,
-        _RUNNER_A_ID,
-        "runner-a",
-        _result(sensor_id, payload={"count": 50}),
-        _result(sensor_id, payload=big),
-        _result(sensor_id, payload={"count": 50}, produced_at=future),
-    )
+    resp = _post(client, _RUNNER_A_ID, "runner-a", _result(sensor_id, payload={"count": 50}))
+    assert resp.status_code == 200, resp.text
+    assert resp.json() == {"accepted": 1, "duplicates": 0}
 
-    assert resp.json() == {"accepted": 3, "duplicates": 0}
     row = await _sensor(sensor_id)
-    assert row.last_state == "ok"
-    assert row.last_value is None
-    async with get_sessionmaker()() as session:
-        stored = (await session.execute(select(RunnerCheckResult))).scalars().all()
-    assert len(stored) == 3
-    assert any(r.result_payload is not None and "blob" in r.result_payload for r in stored)
-    assert {name: _outcome(name) for name in before} == before
+    assert row.last_state == "critical"
+    sensor_read = SensorRead.model_validate(row, from_attributes=True).model_dump(mode="json")
+    assert sensor_read["runner_name"] == "runner-a"
+    view = await CheckDashboardAdminService().get(_TENANT, dashboard_id)
+    assert view is not None
+    assert view.members[0].runner_name == "runner-a"
+    assert view.members[0].effective_state == "critical"
+    assert len(notices) == 1
+    assert notices[0].current_state == "critical"
 
 
-@pytest.mark.asyncio
-async def test_switch_off_assignment_has_no_sensor_items_and_stale_runner_is_not_marked() -> None:
-    await _seed_identities()
-    await _seed_target()
-    await _seed_descriptor(op_id=_OP_SAFE)
-    _register_connector()
-    sensor_id = await _seed_sensor()
-    principal = wire.RunnerPrincipal(
-        sub="runner-sub", tenant_id=_TENANT, tenant_role="read_only", principal_kind="runner"
-    )
-    async with get_sessionmaker()() as session:
-        assignment = await materialize_assignment(
-            session,
-            tenant_id=_TENANT,
-            runner_name="runner-a",
-            principal=principal,
-            runner_package_set=wire_empty_digest(),
-            runner_features=frozenset({wire.FEATURE_SCHEDULED_CHECKS}),
-        )
-    assert assignment.items == []
-    assert (await _sensor(sensor_id)).last_state == "ok"
+def test_guard_no_file_under_backend_src_names_runner_checks_enabled() -> None:
+    """No file under ``backend/src/`` may reference ``RUNNER_CHECKS_ENABLED``."""
+    from pathlib import Path
+
+    backend_dir = Path(__file__).resolve().parents[1]
+    src_root = backend_dir / "src"
+    hits = [
+        str(path.relative_to(backend_dir))
+        for path in sorted(src_root.rglob("*"))
+        if path.is_file()
+        and "__pycache__" not in path.parts
+        and "RUNNER_CHECKS_ENABLED" in path.read_text(encoding="utf-8", errors="ignore")
+    ]
+    assert hits == []
 
 
 def wire_empty_digest() -> str:
@@ -729,17 +727,8 @@ async def test_runner_list_has_one_item_per_active_sensor_of_the_runner(switch_o
 
 
 @pytest.mark.asyncio
-async def test_binding_needs_the_switch_and_a_live_runner_of_the_same_tenant(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_binding_needs_a_live_runner_of_the_same_tenant() -> None:
     await _seed_identities()
-    async with get_sessionmaker()() as session:
-        with pytest.raises(SensorRunnerBindingError) as off:
-            await bind_sensor_to_runner(session, tenant_id=_TENANT, runner_name="runner-a")
-    assert off.value.error_code == "sensor_runner_checks_disabled"
-
-    monkeypatch.setenv("RUNNER_CHECKS_ENABLED", "true")
-    get_settings.cache_clear()
     async with get_sessionmaker()() as session:
         with pytest.raises(SensorRunnerBindingError) as unknown:
             await bind_sensor_to_runner(session, tenant_id=_TENANT, runner_name="no-such-runner")
@@ -802,39 +791,6 @@ async def test_central_loop_does_not_claim_a_sensor_with_a_runner(switch_on: Non
     async with get_sessionmaker()() as session:
         claimed = await claim_due_sensors(session, now=now, limit=10)
     assert [s.name for s in claimed] == ["central"]
-
-
-@pytest.mark.asyncio
-async def test_central_loop_runs_a_sensor_with_a_runner_while_the_switch_is_off() -> None:
-    await _seed_identities()
-    now = datetime.now(UTC)
-    async with get_sessionmaker()() as session:
-        await create_sensor(
-            session,
-            tenant_id=_TENANT,
-            name="at-site",
-            connector_id=_CONNECTOR_ID,
-            op_id=_OP_SAFE,
-            target=None,
-            params={},
-            assertion=_ASSERTION,
-            cadence_kind=SensorCadenceKind.INTERVAL,
-            interval_seconds=5,
-            cron_expr=None,
-            timezone="UTC",
-            severity="critical",
-            for_seconds=0,
-            retry_times=0,
-            retry_backoff_seconds=15,
-            identity_sub="__sensor__",
-            created_by_sub="op-admin",
-            runner_name="runner-a",
-            base=now - timedelta(minutes=5),
-        )
-        await session.commit()
-    async with get_sessionmaker()() as session:
-        claimed = await claim_due_sensors(session, now=now, limit=10)
-    assert [s.name for s in claimed] == ["at-site"]
 
 
 # ---------------------------------------------------------------------------

@@ -144,15 +144,11 @@ events. When the producer's transaction commits, the listener opens a
 
 ## The drain side — the loop
 
-`drain.py`'s background `asyncio` task is wired into the FastAPI
+`drain.py`'s background `asyncio` task is always wired into the FastAPI
 lifespan via `start_event_drain` / `stop_event_drain` in
 [backend/src/meho_backplane/main.py](../../backend/src/meho_backplane/main.py).
-It is gated on `EVENT_DRAIN_ENABLED=true` (default), the same shape as
-the scheduler / topology-refresh / memory-expiry / grant-expiry
-sweepers.
 
-On each tick (default 10s, settable via
-`EVENT_DRAIN_TICK_INTERVAL_SECONDS`):
+On each fixed 10 s tick (`TICK_INTERVAL_SECONDS`):
 
 1. **Claim the process-wide advisory lock.**
    `pg_try_advisory_lock(0x4D45_484F_4556_5442)` — see
@@ -740,16 +736,10 @@ comfortable; revisit if a connector emits bursts.
 
 ## Settings
 
-All three are set through env vars (defaults shown in parens):
+The drain loop always runs on a fixed 10 s poll fallback (with `NOTIFY`
+for sub-second wake-ups). Remaining event setting (env var, default
+shown in parens):
 
-- `EVENT_DRAIN_ENABLED` (`true`) — start the drain task at lifespan
-  startup. `false` opts out cleanly (the lifespan does not start the
-  drain task, and shutdown skips the stop step).
-- `EVENT_DRAIN_TICK_INTERVAL_SECONDS` (`10`, range `[1, 3600]`) —
-  bound between consecutive polled scans. The `NOTIFY` hint can cut
-  the actual wake-up shorter than this interval; this bounds the
-  *worst-case* poll latency when no producers fire and no listeners
-  are connected.
 - `EVENTS_INGEST_RATE_PER_MINUTE` (`60`, `0` disables) — the default
   per-source fixed-window cap for the inbound ingest endpoint (#2881). A
   source overrides it via `event_source.extras["rate_per_minute"]`

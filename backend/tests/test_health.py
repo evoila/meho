@@ -416,6 +416,7 @@ def test_ready_with_empty_registry_returns_503(client: TestClient) -> None:
         "approval_queue",
         "approval_custody",
         "vault_tenant_scope",
+        "gsm_allowed_projects",
         "mcp",
     }
 
@@ -444,6 +445,7 @@ def test_ready_with_all_passing_probes_returns_200(client: TestClient) -> None:
         "approval_queue",
         "approval_custody",
         "vault_tenant_scope",
+        "gsm_allowed_projects",
         "mcp",
     }
 

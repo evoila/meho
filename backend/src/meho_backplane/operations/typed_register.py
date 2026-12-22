@@ -2401,6 +2401,12 @@ async def _register_in_session(
     so ORM-side defaults (``id``, ``created_at``, ``updated_at``) are
     populated even when the caller defers the commit.
     """
+    from meho_backplane.operations.ingest.connector_op_classes import lock_connector_op_classes
+
+    # Serialize built-in registration with concurrent tenant imports of the same
+    # connector (re-entrant when ``operation_catalog_write`` already locked it).
+    await lock_connector_op_classes(session, product=product, impl_id=impl_id)
+
     # The checks that read no stored row ran before (:func:`_check_registration`);
     # *safety_level* and *requires_approval* are their result.
     note_code_safety_level(

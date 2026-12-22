@@ -537,7 +537,7 @@ def _corpus_auth_headers(settings: Settings) -> dict[str, str]:
     that requires auth fails closed (401 → :class:`CorpusUnavailable`)
     rather than the operator bearer being forwarded to it.
     """
-    token = settings.corpus_service_token
+    token = settings.corpus_service_token.get_secret_value()
     return {"Authorization": f"Bearer {token}"} if token else {}
 
 

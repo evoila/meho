@@ -108,6 +108,11 @@ _REVIEWED: dict[str, str] = {
         "Hashes the connection settings of the target the call already found. "
         "No field reaches an answer."
     ),
+    "operations/ingest/setup_file.py::_install_values": (
+        "Reads only the tenant's target ids, names, aliases, and secret paths to "
+        "refuse exporting any of them in a setup file. The refusal names only the "
+        "place and kind, never a target field."
+    ),
     "operations/meta_tools.py::_service_may_read_targets": (
         "Checks the read scope of a service login on targets it already found. "
         "The answer is yes or no."

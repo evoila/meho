@@ -872,6 +872,13 @@ expected value on purpose and say why in the commit.
 - #3635 — catalog-checked queries and raw-row output.
 - #4117 — the sensor runner checks its rule against the full result.
 - #3636 — the `audit_id` receipt on a completed operation.
+- #3830 — oversized or multi-message upstream HTTP 4xx/5xx error bodies spill
+  as redacted document handles (`operations/_upstream_error_handle.py`) linked
+  from both the fault `OperationResult` (`handle`,
+  `extras.upstream_error_handle_id`) and the fault `audit_log` row
+  (`payload.handle_id`). Read back with `result_query(handle_id, path="")` or
+  `path="/extracted/messages"`. Secret-sending operations, 3xx redirects, and redaction
+  failures never spill.
 - RFC 6901 (JSON Pointer): https://www.rfc-editor.org/rfc/rfc6901
 - `docs/architecture/jsonflux.md` — engine provenance + full reducer
   contract.

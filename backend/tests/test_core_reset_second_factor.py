@@ -19,6 +19,7 @@ from collections.abc import Iterator, Mapping
 from typing import Any
 
 import pytest
+from pydantic import SecretStr
 from sqlalchemy import select
 
 from meho_backplane.audit_query import query_audit
@@ -360,7 +361,7 @@ def test_main_without_admin_login(
     class NoAdmin:
         keycloak_admin_url = ""
         keycloak_admin_client_id = ""
-        keycloak_admin_client_secret = ""
+        keycloak_admin_client_secret = SecretStr("")
 
     monkeypatch.setattr(rsf, "get_settings", NoAdmin)
 

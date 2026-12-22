@@ -341,7 +341,15 @@ target registration) is documented in
   tunes take only the supplied config knobs (an omitted knob leaves
   Vault's current value untouched). All four forward the operator JWT
   via `vault_client_for_target` (the target's role) and offload the sync `hvac` call with
-  `asyncio.to_thread`.
+  `asyncio.to_thread`. All four also register a `permission_preflight` hook
+  (`vault_sys_bootstrap_capability_preflight`, #8070) under the target's
+  Vault role before the request waits for approval: `update` + `sudo` on
+  `sys/auth/<path>` and `sys/auth/<path>/tune` (root-protected in
+  Vault/OpenBao), and `update` on `sys/mounts/<path>` and
+  `sys/mounts/<path>/tune`. Missing capabilities refuse before approval
+  with `write_capability_denied`; if the capability probe itself fails
+  (for example, Vault is unreachable or sealed), the hook is fail-soft
+  (returns `None`) and lets the approval park normally.
 
   **Enable idempotency.** A duplicate `enable` (same type at an
   already-mounted path) is Vault's HTTP 400 "path is already in use".

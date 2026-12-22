@@ -86,10 +86,10 @@ register_mcp_tool(
         surface=ToolSurface.OPERATOR,
         description=(
             "Refresh the live topology snapshot for one registered target on demand; "
-            "listed only when `TOPOLOGY_ESTATE_GRAPH=true` (read-only discovery against "
-            "the target's connector, followed by identity indexing and cross-layer "
-            "auto-stitching). A discovery that cannot read a complete list fails the "
-            "refresh and the graph keeps what it has. Use when the graph "
+            "listed while `TOPOLOGY_ESTATE_GRAPH` is on (on by default; read-only "
+            "discovery against the target's connector, followed by identity indexing "
+            "and cross-layer auto-stitching). A discovery that cannot read a complete "
+            "list fails the refresh and the graph keeps what it has. Use when the graph "
             "looks stale before running `query_topology` (`search`, `inspect`, "
             "`impact`). Returns added/updated/removed node & edge counts, duration_ms, "
             "and `no_populator_for_product` when the target's connector does not "

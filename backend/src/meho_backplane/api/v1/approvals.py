@@ -846,7 +846,9 @@ def _people_behind_fields(row: ApprovalRequest, operator: Operator) -> dict[str,
 
 #: The ops whose REST card hides person-only fields from a caller that is not
 #: a person. Every other op's card comes back as stored, for every caller.
-_PERSON_ONLY_REST_CARD_OPS: frozenset[str] = frozenset({"k8s.apply", "linux.script.run"})
+_PERSON_ONLY_REST_CARD_OPS: frozenset[str] = frozenset(
+    {"k8s.apply", "linux.script.run", "linux.script.run_as_root"}
+)
 
 
 def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, Any]:
@@ -857,7 +859,7 @@ def _proposed_effect_for(operator: Operator, row: ApprovalRequest) -> dict[str, 
     (:func:`~meho_backplane.operations.effect_sentence.has_effect_sentence`): a person reads
     the full card, as in the console, and an agent, service or runner login
     reads what the MCP approval tools return (:func:`proposed_effect_for_agent`),
-    so the ``env`` values of ``linux.script.run`` and the ``run_commands``
+    so the ``env`` values of a script run and the ``run_commands``
     of ``k8s.apply`` stay out. Every other card
     is the stored one, without the person-only keys for a caller that is not
     a person (:func:`without_person_only_effect_keys`), and without its

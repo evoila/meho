@@ -84,7 +84,6 @@ carries a clean message the MCP front maps to ``-32602``.
 
 from __future__ import annotations
 
-import shlex
 import uuid
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
@@ -115,6 +114,7 @@ from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import Target as TargetORM
 from meho_backplane.input_refusal import placed_path, refusal_entries, refusal_text
+from meho_backplane.operations._cli_hint import format_meho_command
 from meho_backplane.operations._preview import _redact_echoed_params
 from meho_backplane.operations._validate import params_problem, register_params_check
 from meho_backplane.operations.role_floors import register_role_floor
@@ -428,17 +428,30 @@ def _probe_next_step(name: str) -> str:
 
     Registration does not contact the system: its login is often stored
     only after the target exists. So a new target has no fingerprint, and
-    the register result names the probe that adds one. The CLI command
-    quotes the name for a POSIX shell and ends the options with ``--``, so
-    it is safe to copy for any valid name.
+    the register result names the probe that adds one. Safe target names
+    get a POSIX-quoted CLI command after ``--``; names outside the safe
+    character set are shown on their own line with no ready-to-paste
+    command.
     """
-    cli_command = f"meho targets probe -- {shlex.quote(name)}"
+    own_line, cmd = format_meho_command(
+        "targets probe",
+        value_label="target name",
+        value=name,
+        positional_sep=True,
+    )
+    if cmd is not None:
+        return (
+            f"Target {name!r} is not probed yet, so MEHO does not know its product "
+            f"version. Probe it next: call_operation with connector_id "
+            f"{TARGETS_REGISTRY_CONNECTOR_ID!r}, op_id 'targets.probe' and params "
+            f"{{'name': {name!r}}}, or {cmd} in the CLI. The probe "
+            "runs at once, with no approval."
+        )
     return (
         f"Target {name!r} is not probed yet, so MEHO does not know its product "
         f"version. Probe it next: call_operation with connector_id "
         f"{TARGETS_REGISTRY_CONNECTOR_ID!r}, op_id 'targets.probe' and params "
-        f"{{'name': {name!r}}}, or `{cli_command}` in the CLI. The probe "
-        "runs at once, with no approval."
+        f"{{'name': {name!r}}}. The probe runs at once, with no approval.{own_line}"
     )
 
 

@@ -4,7 +4,7 @@
 #
 # Join this machine to a FreeIPA domain with a one-time password.
 #
-# Run it on the new machine with linux.script.run and use_sudo, after
+# Run it on the new machine with linux.script.run_as_root, after
 # freeipa.host.create added the host. env gives the IPA server, the domain,
 # the realm and this machine's host name: the approval card shows these
 # values, so the approver sees where the password goes. secret_env brings

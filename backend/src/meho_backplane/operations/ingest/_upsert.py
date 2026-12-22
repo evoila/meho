@@ -33,6 +33,7 @@ from datetime import datetime
 from typing import cast
 from uuid import UUID
 
+import structlog
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -64,6 +65,7 @@ from meho_backplane.operations.op_class_of import SECRET_CLASSES
 from meho_backplane.retrieval.embedding import EmbeddingService
 
 _SPEC_TAG_PREFIX = "spec:"
+_log = structlog.get_logger(__name__)
 
 #: Operation ids per ``IN`` query of :func:`_lookup_existing_descriptors`.
 _LOOKUP_BATCH = 500
@@ -314,6 +316,8 @@ def _check_cross_source_collision(existing: EndpointDescriptor, ctx: UpsertConte
 async def _lookup_existing_descriptors(
     session: AsyncSession,
     contexts: Sequence[UpsertContext],
+    *,
+    for_update: bool = False,
 ) -> dict[str, EndpointDescriptor]:
     """Find the stored rows of all *contexts* by natural key + tenant, ``{op_id: row}``.
 
@@ -322,7 +326,10 @@ async def _lookup_existing_descriptors(
     every ``source_kind``, so this returns typed or composite rows too.
     :func:`upsert_operations` updates only a row an import made and refuses
     the operation otherwise. Every read takes the stored values from the
-    database, also when the session already holds the row.
+    database, also when the session already holds the row. When
+    *for_update* is set, the query locks the rows in ``id`` order within
+    each batch so a concurrent writer cannot change ``op_class`` between
+    this read and the upsert's write.
     """
     if not contexts:
         return {}
@@ -340,6 +347,8 @@ async def _lookup_existing_descriptors(
             stmt = stmt.where(EndpointDescriptor.tenant_id.is_(None))
         else:
             stmt = stmt.where(EndpointDescriptor.tenant_id == first.tenant_id)
+        if for_update:
+            stmt = stmt.order_by(EndpointDescriptor.id).with_for_update()
         stmt = stmt.execution_options(populate_existing=True)
         for row in (await session.execute(stmt)).scalars():
             rows[row.op_id] = row
@@ -350,7 +359,7 @@ async def _lookup_under_group_lock(
     session: AsyncSession,
     contexts: Sequence[UpsertContext],
 ) -> dict[str, EndpointDescriptor]:
-    """Find the stored rows, lock their groups, then read the rows again.
+    """Find the stored rows, lock their groups, then lock and read the rows again.
 
     The import holds the connector's lock
     (:func:`~.group_attributes.lock_connector_groups`), so the first read
@@ -360,7 +369,12 @@ async def _lookup_under_group_lock(
     (:func:`~.group_attributes.confirm_group`), so the two never wait for
     each other in a circle. The second read sees the answers a confirmation
     stored while the import ran. A row that moved into a group not yet
-    locked gets one more round.
+    locked gets one more round. Once every group is locked, one final
+    ``FOR UPDATE`` read locks the rows (ordered by ``id`` within each
+    batch) so the ingest decides and writes ``op_class`` from one locked
+    view of each row. If any row moved into an unlocked group before the
+    row lock was taken, this fails closed instead of taking a group lock
+    while holding row locks.
     """
     rows = await _lookup_existing_descriptors(session, contexts)
     locked: set[UUID] = set()
@@ -374,7 +388,18 @@ async def _lookup_under_group_lock(
             - locked
         )
         if not to_lock:
-            return rows
+            locked_rows = await _lookup_existing_descriptors(session, contexts, for_update=True)
+            unlocked = {
+                row.group_id
+                for row in locked_rows.values()
+                if row.source_kind == "ingested" and row.group_id is not None
+            } - locked
+            if unlocked:
+                raise RuntimeError(
+                    "an ingested operation moved into an unlocked group before row locks "
+                    "were acquired; retry the import"
+                )
+            return locked_rows
         for group_id in to_lock:
             await lock_group(session, group_id)
             locked.add(group_id)
@@ -552,8 +577,22 @@ def _apply_safety_metadata(existing: EndpointDescriptor, ctx: UpsertContext) -> 
     existing.hard_to_undo = None
     existing.deletes_at_import = ctx.proto.deletes_at_import
     existing.rules_version = ctx.rules_version
-    if ctx.proto.op_class is not None and existing.op_class not in SECRET_CLASSES:
-        existing.op_class = ctx.proto.op_class
+    if ctx.proto.op_class is not None:
+        if existing.op_class not in SECRET_CLASSES:
+            existing.op_class = ctx.proto.op_class
+        elif existing.op_class != ctx.proto.op_class:
+            _log.warning(
+                "ingest_secret_class_kept",
+                product=ctx.product,
+                impl_id=ctx.impl_id,
+                op_id=ctx.proto.op_id,
+                stored_class=existing.op_class,
+                incoming_class=ctx.proto.op_class,
+                reason=(
+                    "the stored row already holds a secret class that differs from "
+                    "the class of this import. MEHO keeps the stored class"
+                ),
+            )
     if not _keeps_stored_policy(existing, ctx):
         existing.safety_level = ctx.proto.safety_level
         existing.requires_approval = ctx.proto.requires_approval

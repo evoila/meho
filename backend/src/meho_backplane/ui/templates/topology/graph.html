@@ -171,6 +171,16 @@
           (window capped)
         </span>
       {% endif %}
+      {% if drift_older_than_history | default(false) %}
+        <span class="badge badge-ghost badge-xs font-mono" data-test="drift-older-than-history">
+          (starts before kept history)
+        </span>
+      {% endif %}
+      {% if drift_ghosts_cut | default(false) %}
+        <span class="badge badge-ghost badge-xs font-mono" data-test="drift-ghosts-cut">
+          (not all removed drawn)
+        </span>
+      {% endif %}
       {% if drift_scope_capped | default(false) %}
         <span class="badge badge-ghost badge-xs font-mono" data-test="drift-scope-capped">
           (shown {{ graph_node_cap }} nodes only)

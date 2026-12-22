@@ -71,7 +71,7 @@ from meho_backplane.connectors.registry import connectors_for_tenant
 from meho_backplane.connectors.target_form import CredentialWay, TargetField
 from meho_backplane.operations._left_out import left_out_op
 from meho_backplane.operations._lookup import connector_triples_visible_to
-from meho_backplane.operations.run_now_check import RunNow, run_now
+from meho_backplane.operations.run_now_check import RunNow, TargetLookup, lookup_target, run_now
 
 __all__ = ["TargetFormClass", "TargetFormResponse", "router"]
 
@@ -244,21 +244,17 @@ async def _classes_for(operator: Operator, wanted: str) -> list[type[Connector]]
     return sorted(kept, key=lambda cls: (cls.product, cls.version, cls.impl_id, cls.__name__))
 
 
-async def _test_run(operator: Operator, cls: type[Connector], target: str | None) -> RunNow | None:
-    """Can *operator* run the test read of *cls* now, on *target*?
-
-    ``None`` when the class declares no test read, or when registration left
-    it out in this start (:func:`~meho_backplane.operations._left_out.left_out_op`).
-    """
+def _active_test_op(cls: type[Connector]) -> str | None:
+    """The test read of *cls*, or ``None`` when none is declared or registration left it out."""
     op_id = cls.test_operation
     if op_id is None:
         return None
-    product, version, impl_id = cls.product, cls.version, cls.impl_id
-    if left_out_op(product=product, version=version, impl_id=impl_id, op_id=op_id) is not None:
+    if (
+        left_out_op(product=cls.product, version=cls.version, impl_id=cls.impl_id, op_id=op_id)
+        is not None
+    ):
         return None
-    return await run_now(
-        operator, product=product, version=version, impl_id=impl_id, op_id=op_id, target=target
-    )
+    return op_id
 
 
 @router.get(
@@ -278,7 +274,30 @@ async def get_target_form(
             http_status.HTTP_404_NOT_FOUND,
             f"No connector serves the product {product!r}.",
         )
+    test_ops = [_active_test_op(c) for c in classes]
+    resolved_target = (
+        await lookup_target(operator, target)
+        if target is not None and any(op is not None for op in test_ops)
+        else TargetLookup()
+    )
     return TargetFormResponse(
         product=classes[0].product,
-        classes=[_describe(c, test_run=await _test_run(operator, c, target)) for c in classes],
+        classes=[
+            _describe(
+                c,
+                test_run=(
+                    None
+                    if op_id is None
+                    else await run_now(
+                        operator,
+                        product=c.product,
+                        version=c.version,
+                        impl_id=c.impl_id,
+                        op_id=op_id,
+                        resolved_target=resolved_target,
+                    )
+                ),
+            )
+            for c, op_id in zip(classes, test_ops, strict=True)
+        ],
     )

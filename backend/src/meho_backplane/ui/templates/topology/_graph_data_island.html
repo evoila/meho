@@ -57,6 +57,8 @@
   data-drift-edges-removed="{{ _ds.edges_removed }}"
   data-drift-truncated="{{ 'true' if (drift_truncated | default(false)) else 'false' }}"
   data-drift-scope-capped="{{ 'true' if (drift_scope_capped | default(false)) else 'false' }}"
+  data-drift-older-than-history="{{ 'true' if (drift_older_than_history | default(false)) else 'false' }}"
+  data-drift-ghosts-cut="{{ 'true' if (drift_ghosts_cut | default(false)) else 'false' }}"
   data-node-count="{{ node_count }}"
   data-edge-count="{{ edge_count }}"
   data-health-total="{{ _hs.total }}"

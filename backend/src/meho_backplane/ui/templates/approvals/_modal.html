@@ -144,10 +144,15 @@
                              Approve. Every other approve needs no new sign-in
     sign_in_url           -- str: the console login that asks for the password
                              again and comes back to the approvals page
-    approve_with_touch    -- bool (#6215): the approve of this request goes
-                             through the passkey touch card
-                             (``GET /ui/approvals/{id}/touch``), which shows the
-                             match code
+    approve_with_touch    -- bool (#6215): the approve of this request needs a
+                             passkey touch. Without ``inline_touch`` it goes
+                             through the touch card, which shows the match code
+    inline_touch          -- bool: the person has a MEHO passkey, so Approve
+                             asks for it at once, right in this window
+    card_hash             -- str: the hash of the request as this window shows
+                             it, sent with that touch; else ""
+    touch_required        -- bool: ``APPROVAL_PRESENCE_TOUCH`` is ``required``,
+                             so there is no other way to approve
     operator_sub          -- str: the reviewing operator's subject
     status_pill_class     -- dict[str, str]: status -> DaisyUI badge modifier
     result_state_pill     -- dict[str, tuple[str, str]]: run state of an
@@ -601,7 +606,7 @@
       {% if reviewer_context.parent_composite_op_id %}
         <div class="flex items-baseline justify-between gap-4">
           <dt class="shrink-0 text-subtle">Part of</dt>
-          <dd class="font-mono text-xs [overflow-wrap:anywhere] text-right">{{ reviewer_context.parent_composite_op_id }}</dd>
+          <dd class="font-mono text-xs [overflow-wrap:anywhere] text-right" data-testid="approval-part-of">{{ reviewer_context.parent_composite_op_id }}{% if reviewer_context.parent_composite_level %} ({{ reviewer_context.parent_composite_level }}){% endif %}</dd>
         </div>
       {% endif %}
       <div class="flex items-baseline justify-between gap-4">
@@ -1274,9 +1279,60 @@
         class="textarea textarea-sm w-full"
         placeholder="Recorded on the decision audit row"
         aria-label="Decision reason"
+        {% if inline_touch %}form="meho-approval-touch-form"{% endif %}
       >{{ reason }}</textarea>
     </label>
 
+    {#- Approve with a MEHO passkey, right from this window: the button asks
+        the browser for the passkey at once (``approval-passkey-touch.js``),
+        and the touch is the confirm step. The reason field above belongs to
+        this form. A browser that cannot ask for a passkey gets the touch
+        card (``data-card-url``), with the way through the sign-in page. -#}
+    {%- macro touch_form() -%}
+      <form
+        id="meho-approval-touch-form"
+        method="post"
+        action="/ui/approvals/{{ request.id }}/passkey/finish"
+        data-passkey-touch
+        data-begin-url="/ui/approvals/{{ request.id }}/passkey/begin"
+        data-card-url="/ui/approvals/{{ request.id }}/touch"
+        data-testid="approval-window-touch"
+      >
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <input type="hidden" name="card_hash" value="{{ card_hash }}">
+        <button type="submit" class="btn btn-md btn-primary gap-1 sm:btn-sm" data-action="approve">
+          {{ icon("key-round", class="size-4") }}
+          Approve
+        </button>
+      </form>
+    {%- endmacro %}
+    {#- Note, status line, and fallback link for inline passkey approval.
+        Kept with ``touch_form()`` so an out-of-order or blocked step never
+        exposes "Other ways to approve" ahead of the ``approve-early`` confirm. -#}
+    {%- macro inline_touch_footer() -%}
+      <div {% if not approve_needs_care %}x-show="armed === ''" {% endif %}class="space-y-1 text-xs text-muted">
+        <p data-approval-confirm="inline-touch">
+          Approve asks for your passkey right here. If you cancel, MEHO does not approve.
+          {% if approve_right.self_approval and not approve_needs_care %}
+            <span class="font-semibold">This is your own change: the audit log records a self-approval.</span>
+          {% endif %}
+        </p>
+        <p class="text-sm" data-passkey-touch-status role="status" aria-live="polite"></p>
+        {% if not touch_required %}
+        <form
+          method="post"
+          hx-post="/ui/approvals/{{ request.id }}/touch"
+          hx-target="#meho-approvals-modal-container"
+          hx-swap="innerHTML"
+          hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'
+          hx-include="#meho-approval-reason"
+          hx-disabled-elt="find button"
+        >
+          <button type="submit" class="link" data-action="other-ways-to-approve">Other ways to approve</button>
+        </form>
+        {% endif %}
+      </div>
+    {%- endmacro %}
     <div
       class="modal-action sticky -bottom-6 z-10 -mx-6 -mb-6 mt-3 flex-col items-stretch gap-3 border-t border-base-300 bg-base-100 px-6 pt-3 pb-6"
       data-approval-decision-bar
@@ -1312,6 +1368,8 @@
           {{ icon("check", class="size-4") }}
           Sign in to approve
         </a>
+        {% elif inline_touch and not approve_needs_care %}
+        {{ touch_form() }}
         {% else %}
         <button
           type="button"
@@ -1324,6 +1382,10 @@
         </button>
         {% endif %}
       </div>
+
+      {% if inline_touch and not approve_needs_care %}
+      {{ inline_touch_footer() }}
+      {% endif %}
 
       {# Phase 2 -- armed Deny confirm. Only the Confirm button posts; it carries
          the CSRF header echo, the shared reason, and the double-fire guard,
@@ -1424,14 +1486,16 @@
             <span class="font-semibold" data-approval-confirm="self-approval">This is your own change: the audit log records a self-approval.</span>
           {% endif %}
           {% if approve_with_touch %}
-            <span class="font-semibold" data-approval-confirm="passkey-touch">You will confirm with your passkey. The next step shows the match code.</span>
+            <span class="font-semibold" data-approval-confirm="passkey-touch">You will confirm with your passkey.{% if not inline_touch %} The next step shows the match code.{% endif %}</span>
           {% endif %}
         </p>
         <div class="flex items-center justify-end gap-2">
           <button type="button" class="btn btn-ghost btn-sm" x-on:click="armed = ''">Cancel</button>
-          {% if approve_with_touch %}
-          {#- #6215: a dangerous or destructive approve goes through the
-              passkey touch card. The card shows the match code and sends
+          {% if inline_touch %}
+          {% if approve_needs_care %}{{ touch_form() }}{% endif %}
+          {% elif approve_with_touch %}
+          {#- #6215: with no MEHO passkey, a dangerous or destructive
+              approve goes through the passkey touch card. The card shows the match code and sends
               the person to Keycloak for the touch. A POST: the typed
               reason travels in the form body. -#}
           <form
@@ -1465,6 +1529,9 @@
           </form>
           {% endif %}
         </div>
+        {% if inline_touch and approve_needs_care %}
+        {{ inline_touch_footer() }}
+        {% endif %}
       </div>
       {% endif %}
     </div>

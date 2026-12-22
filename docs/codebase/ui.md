@@ -1601,8 +1601,10 @@ either "Approve without a passkey" or an in-order approve.
 With `APPROVAL_PRESENCE_TOUCH=required` (#6216) only a good touch
 approves such a request: the card has no "Approve without a passkey",
 and the plain approve and the in-order list refuse it.
-The full description is in [`approvals.md`](approvals.md), "Passkey
-touch in the console" and "Passkey touch required".
+A person with a MEHO passkey touches it right in the approval window
+(`passkey_touch.py`), with none of the routes below. The full description
+is in [`approvals.md`](approvals.md), "Passkey touch in the console",
+"Passkey touch right on the approvals page" and "Passkey touch required".
 
 The console counts each click on Approve, Deny and "Approve group in
 order" for the person, whatever the setting says, and each touch start
@@ -1659,7 +1661,9 @@ and no `method="post"`.
   decision only when that session is the one that started the touch.
   Another session gets `403` and nothing is saved. An approve that MEHO
   refuses shows the result page with the HTTP status of the refusal
-  (`401`, `403` or `409`), so the audit keeps it as a refusal. The flow
+  (`401`, `403` or `409`), so the audit keeps it as a refusal. After a
+  good touch the browser goes to `/ui/approvals?open=<id>`, the approvals
+  list with the request open. The flow
   can be used once, and only by the browser that started it. The browser-binding
   cookie of a touch flow has the path `/ui` (a login keeps `/ui/auth`),
   so the browser sends it on this route too.

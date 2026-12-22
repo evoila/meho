@@ -3535,7 +3535,7 @@
 <td><code>query_topology</code></td>
 <td>beta</td>
 <td>—</td>
-<td>Read the topology graph: what depends on what, in your tenant.</td>
+<td>Read the tenant topology graph (what depends on what).</td>
 </tr>
 <tr>
 <td><code>read_docs</code></td>
@@ -3935,7 +3935,7 @@
 <td><code>meho_topology_refresh</code></td>
 <td>beta</td>
 <td>—</td>
-<td>Refresh the live topology snapshot for one registered target on demand; listed only when <code>TOPOLOGY_ESTATE_GRAPH=true</code> (read-only discovery against the target's connector, followed by identity indexing and cross-layer auto-stitching).</td>
+<td>Refresh the live topology snapshot for one registered target on demand; listed while <code>TOPOLOGY_ESTATE_GRAPH</code> is on (on by default; read-only discovery against the target's connector, followed by identity indexing and cross-layer auto-stitching).</td>
 </tr>
 <tr>
 <td><code>meho_topology_unannotate</code></td>

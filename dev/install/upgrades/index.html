@@ -5635,6 +5635,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>The topology estate graph is now on by default (<code>TOPOLOGY_ESTATE_GRAPH=true</code>): <code>preview_operation</code> adds <code>topology_impact</code> for known targets, <code>query_topology</code> exposes <code>search</code>/<code>inspect</code>/<code>impact</code>, elevated (<code>mcp:admin</code>) sessions list <code>meho_topology_refresh</code>, the console approval window shows affected systems, and safe non-secret reads feed the graph.</td>
+<td>None required to use the estate graph; set <code>TOPOLOGY_ESTATE_GRAPH=false</code> in <code>extraEnv</code> to keep the pre-graph tool list and preview answers.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>A session that may use only some connectors gets no <code>query_topology</code> answer: an MCP session whose profile has a connector list, and a hosted agent with a <code>connectors</code> list. The topology links the objects of every connector. A hosted agent with a <code>connectors</code> list no longer gets <code>query_topology</code> at all, and MEHO no longer reads <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code>.</td>
 <td>Remove <code>AGENT_TOPOLOGY_OFF_WITH_CONNECTOR_LIST</code> from your settings if you set it. An agent or profile that needs the topology must have no connector list.</td>
 </tr>

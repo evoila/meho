@@ -379,10 +379,10 @@ def _assert_mcp_resource_uri_configured() -> None:
     """Fail loudly at startup when the MCP audience can't be resolved.
 
     The ``/mcp`` router is mounted unconditionally (no enable flag), so
-    a deploy that sets neither ``MCP_RESOURCE_URI`` nor ``BACKPLANE_URL``
-    leaves the resolved audience empty and **every** ``/mcp`` request
-    fails closed with a 401 — the MCP surface is dark with no signal
-    pointing at the cause (consumer dogfood signal #633). Per-request
+    a deploy that does not set ``BACKPLANE_URL`` leaves the resolved
+    audience empty and **every** ``/mcp`` request fails closed
+    with a 401 — the MCP surface is dark with no signal pointing at the
+    cause (consumer dogfood signal #633). Per-request
     fail-closed is correct security posture but a context-free 401 is a
     terrible operability posture: an operator following the published
     runbooks cannot tell the surface is misconfigured rather than down.
@@ -1249,8 +1249,7 @@ app.include_router(api_v1_retrieve_operation_picks_router)
 # G4.5-T3 (#1521) — federated vendor-document retrieval at
 # `POST /api/v1/search_docs` (the `meho-docs` add-on, Initiative #1518).
 # Operator role minimum; tenant-scoped via the forwarded operator JWT.
-# Enforces the mandatory binary product+version scope (422 fail-closed
-# under `corpus_require_filters`, default on), federates to the external
+# Enforces the mandatory collection scope (422 without one), federates to the external
 # corpus via the T2 client (`CorpusUnavailable` → 503, never an empty
 # 200), and binds the central audit row under the canonical op_id
 # `meho.docs.search` + `read` class via the `audit_op_id` /

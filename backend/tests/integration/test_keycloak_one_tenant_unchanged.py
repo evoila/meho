@@ -61,7 +61,6 @@ from tests.integration.test_keycloak_bootstrap_mcp_login import (
     _HTTP_TIMEOUT,
     _KC_ADMIN_PASSWORD,
     _KC_ADMIN_USER,
-    _MCP_RESOURCE_URI,
     _OPERATOR_PASSWORD,
     _OPERATOR_USER,
     _REALM,
@@ -310,7 +309,7 @@ async def test_one_tenant_site_answers_the_same_before_and_after_the_tenant_list
 ) -> None:
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", f"{todays_keycloak}/realms/{_REALM}")
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", _BACKPLANE_AUDIENCE)
-    monkeypatch.setenv("MCP_RESOURCE_URI", _MCP_RESOURCE_URI)
+    monkeypatch.setenv("BACKPLANE_URL", "https://meho.example.test")
     monkeypatch.setenv("VAULT_OIDC_ROLE_BY_TENANT", f"{_TENANT_ID}={_TENANT_VAULT_ROLE}")
     get_settings.cache_clear()
     clear_jwks_cache()

@@ -1428,8 +1428,8 @@ How it works:
 
 Why a URL parameter and not a header: every MCP client can set the
 server URL, and not every client can set a header. MEHO checks the
-token audience against its configured MCP resource URI
-(`mcp_resource_uri`), which has no query. So on the server side the
+token audience against its MCP resource URI
+(`mcp_resource_uri`: `BACKPLANE_URL` + `/mcp`), which has no query. So on the server side the
 same token works with and without a profile. Whether each client's
 login flow accepts a server URL with a query has not been tried in a
 lab yet.
@@ -1860,7 +1860,7 @@ interface; they never open an MCP path.
 Elevation is a **per-session, explicit opt-in**, modelled as an OAuth 2.0
 scope rather than a tenant capability. `Operator.scopes` (a `frozenset`)
 is lifted from the standard `scope` claim (RFC 9068 §2.2.3, space-
-delimited; configurable via `JWT_SCOPES_CLAIM_NAME`, default `scope`) by
+delimited) by
 `_extract_scopes` in `auth/jwt.py`, fail-closed to the empty set. A
 session whose set carries `MCP_ADMIN_SCOPE` (`"mcp:admin"`, a
 `mcp/registry.py` constant) additionally lists the operator planes; every

@@ -5,8 +5,8 @@
 
 * :class:`~meho_backplane.auth.operator.Operator` defaults ``approver`` to
   ``False``.
-* MEHO does not read the ``approver`` claim of the token: every value, and
-  a custom ``JWT_APPROVER_CLAIM_NAME``, gives ``False``. Only a login group
+* MEHO does not read the ``approver`` claim of the token: every value gives
+  ``False``. Only a login group
   whose grant gives the flag sets it.
 """
 
@@ -69,7 +69,6 @@ def _mint(
     *,
     approver: Any = None,
     tenant_role: str = "read_only",
-    claim_name: str = "approver",
 ) -> str:
     """Mint a signed JWT, optionally carrying an ``approver`` claim.
 
@@ -94,7 +93,7 @@ def _mint(
             "tenant_role": tenant_role,
         }
         if approver is not None:
-            payload[claim_name] = approver
+            payload["approver"] = approver
         header = {"alg": "RS256", "kid": key.as_dict()["kid"], "typ": "JWT"}
         token: bytes | str = jwt.encode(header, payload, key)
         return token.decode("ascii") if isinstance(token, bytes) else token
@@ -153,11 +152,3 @@ def test_operator_default_approver_is_false() -> None:
 def test_the_approver_claim_never_sets_the_flag(value: Any) -> None:
     """MEHO does not read the ``approver`` claim: every value gives ``False``."""
     assert _resolve(_make_key("kid-claim"), approver=value) is False
-
-
-def test_a_custom_claim_name_does_not_set_the_flag(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``JWT_APPROVER_CLAIM_NAME`` names no claim that MEHO reads."""
-    monkeypatch.setenv("JWT_APPROVER_CLAIM_NAME", "can_approve")
-    get_settings.cache_clear()
-    clear_jwks_cache()
-    assert _resolve(_make_key("kid-custom"), approver=True, claim_name="can_approve") is False

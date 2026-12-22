@@ -359,13 +359,11 @@ async def test_gate_asks_a_service_or_runner_login(kind: PrincipalKind) -> None:
     assert "meho_broadcast_announce" in block
 
 
-async def test_gate_asks_a_token_without_a_kind_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_gate_asks_a_token_without_a_kind_claim() -> None:
     """A client login whose token names no kind counts as a service login, so it is asked."""
     from meho_backplane.auth.jwt import _extract_principal_kind
 
-    monkeypatch.setenv("JWT_SERVICE_ACCOUNT_USERNAME_PREFIX", "")
-    get_settings.cache_clear()
-    kind = _extract_principal_kind({"azp": "deploy-bot", "client_id": "deploy-bot"}, get_settings())
+    kind = _extract_principal_kind({"azp": "deploy-bot", "client_id": "deploy-bot"})
     await _seed_tenant(enabled=True)
     with patch(
         "meho_backplane.broadcast.announce_gate.caller_has_active_announce_claim",

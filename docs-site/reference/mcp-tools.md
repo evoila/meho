@@ -23,7 +23,7 @@ The default agent surface. No elevation required.
 | `add_to_knowledge` | ga | — | Add a new entry to the tenant's knowledge base, or update one. |
 | `add_to_memory` | ga | — | Save a memory: something worth keeping after this session, such as an operator preference, a tenant convention or a gotcha for one target. |
 | `ask_docs` | experimental | capability `meho-docs` | Answer a vendor-reference question with one composed answer and the chunks it cites, from one vendor-document collection (manuals, KB articles, guides), e.g. 'NSX 9.0 config maximums for logical switches?'. |
-| `call_operation` | ga | — | Run an operation. |
+| `call_operation` | ga | — | Run an operation after `search_operations` gave `op_id` and you checked `safety_level` and `requires_approval`. |
 | `list_doc_collections` | experimental | capability `meho-docs` | List the documentation collections you are entitled to search — the catalogue an agent reads to learn WHICH `collection` to pass to `search_docs` / `ask_docs` before searching. |
 | `list_operation_groups` | ga | — | List enabled operation groups for a connector. |
 | `list_targets` | ga | — | List the operator's accessible infrastructure targets, optionally filtered by connector. |

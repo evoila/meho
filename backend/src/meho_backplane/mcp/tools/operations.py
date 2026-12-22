@@ -822,9 +822,9 @@ register_mcp_tool(
             '("ok", "error", "denied", "awaiting_approval", ...) and `result`. '
             "Do NOT retry `invalid_params` unchanged: fix `params` from "
             "`extras.validation_errors`. `target` is a `name` from "
-            '`list_targets` (not id; never guess), as `"<name>"` or '
-            '`{"name": "<name>"}`. On `delivery="partial"`, read the rest '
-            "with `result_query` and `handle` (do not re-run). For long calls "
+            '`list_targets` (not id; never guess), as `"<target-name>"` or '
+            '`{"name": "<target-name>"}`. On `delivery="partial"`, read the rest '
+            "with `result_query` and `handle` (do not re-run). For a long call "
             'pass `async: true` (`status="pending"`, `extras.run_id`), then '
             "poll with `connector_id`, `op_id`, `run_id` and `wait_seconds`.\n\n"
             "For a waiting approval (`extras.approval_request_id`), pass "
@@ -846,7 +846,8 @@ register_mcp_tool(
                 "target": {
                     "type": ["string", "object", "null"],
                     "description": (
-                        'Target `name` from `list_targets`: `"<name>"` or `{"name": "<name>"}` '
+                        'Target `name` from `list_targets`: `"<target-name>"` or '
+                        '`{"name": "<target-name>"}` '
                         "(add `fqdn` to override host for this call). Null if targetless."
                     ),
                     "minLength": 1,

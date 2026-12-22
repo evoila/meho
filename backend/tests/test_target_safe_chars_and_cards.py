@@ -343,6 +343,7 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
                 "name": "safe-db",
                 "aliases": ["db-primary"],
                 "secret_ref": "tenants/tid/safe-db",
+                "background_secret_ref": "tenants/tid/bg/safe-db",
             },
         },
     }
@@ -353,6 +354,7 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
         "name": "'safe-db'",
         "aliases": ["'db-primary'"],
         "secret_ref": "'tenants/tid/safe-db'",
+        "background_secret_ref": "'tenants/tid/bg/safe-db'",
     }
     assert "target_warnings" not in safe_view
 
@@ -362,6 +364,7 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
             "name": "db;id\n\x1b[2K",
             "aliases": ["ok-alias", "$(whoami)"],
             "secret_ref": "tenants/tid/bad ref",
+            "background_secret_ref": "tenants/tid/bad bg",
         },
         "preview": {
             "action": TARGETS_REGISTER_OP_ID,
@@ -369,10 +372,11 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
                 "name": "db;id\n\x1b[2K",
                 "aliases": ["ok-alias", "$(whoami)"],
                 "secret_ref": "tenants/tid/bad ref",
+                "background_secret_ref": "tenants/tid/bad bg",
             },
         },
     }
-    # Human Console/REST view (whole=True) quotes name, aliases, and secret_ref.
+    # Human Console/REST view (whole=True) quotes name, aliases, and both secret refs.
     human_view = card_for_reader(
         TARGETS_REGISTER_OP_ID, unsafe_register_effect, reader=_op(), whole=True
     )
@@ -380,13 +384,14 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
     assert qv["name"] == "'db;id\\n\\x1b[2K'"
     assert qv["aliases"] == ["'ok-alias'", "'$(whoami)'"]
     assert qv["secret_ref"] == "'tenants/tid/bad ref'"
+    assert qv["background_secret_ref"] == "'tenants/tid/bad bg'"
     warnings = human_view["target_warnings"]
-    assert len(warnings) == 3
+    assert len(warnings) == 4
     assert all(UNSAFE_CARD_VALUE_WARNING in w for w in warnings)
     assert "\x1b" not in str(qv)
     assert "\n" not in qv["name"]
 
-    # Restricted MCP/agent view (whole=False) NEVER exposes secret_ref in quoted_values or warnings.
+    # Restricted MCP/agent view (whole=False) NEVER exposes secret_ref or background_secret_ref.
     agent_reader = _op(kind=PrincipalKind.AGENT, role=TenantRole.OPERATOR, sub="agent-1")
     agent_view = card_for_reader(
         TARGETS_REGISTER_OP_ID, unsafe_register_effect, reader=agent_reader, whole=False
@@ -395,20 +400,28 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
     assert agent_qv["name"] == "'db;id\\n\\x1b[2K'"
     assert agent_qv["aliases"] == ["'ok-alias'", "'$(whoami)'"]
     assert "secret_ref" not in agent_qv
+    assert "background_secret_ref" not in agent_qv
     agent_warnings = agent_view["target_warnings"]
     assert len(agent_warnings) == 2
-    assert all("secret_ref" not in w and "bad ref" not in w for w in agent_warnings)
+    assert all(
+        "secret_ref" not in w and "bad ref" not in w and "bad bg" not in w for w in agent_warnings
+    )
 
-    # targets.update view: whole=True includes secret_ref; whole=False omits it.
+    # targets.update view: whole=True includes both secret refs; whole=False omits both.
     unsafe_update_effect = {
         "op_id": TARGETS_UPDATE_OP_ID,
-        "params_echo": {"aliases": ["bad;alias"], "secret_ref": "-bad-ref"},
+        "params_echo": {
+            "aliases": ["bad;alias"],
+            "secret_ref": "-bad-ref",
+            "background_secret_ref": "-bad-bg",
+        },
         "preview": {
             "action": TARGETS_UPDATE_OP_ID,
             "target": {"id": str(uuid.uuid4()), "name": "legacy;name", "host": "10.0.0.1"},
             "changes": {
                 "aliases": {"from": [], "to": ["bad;alias"]},
                 "secret_ref": {"from": None, "to": "-bad-ref"},
+                "background_secret_ref": {"from": None, "to": "-bad-bg"},
             },
         },
     }
@@ -416,14 +429,17 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
     assert upd_human["preview"]["quoted_values"]["name"] == "'legacy;name'"
     assert upd_human["preview"]["quoted_values"]["aliases"] == ["'bad;alias'"]
     assert upd_human["preview"]["quoted_values"]["secret_ref"] == "'-bad-ref'"
-    assert len(upd_human["target_warnings"]) == 3
+    assert upd_human["preview"]["quoted_values"]["background_secret_ref"] == "'-bad-bg'"
+    assert len(upd_human["target_warnings"]) == 4
     assert all(UNSAFE_CARD_VALUE_WARNING in w for w in upd_human["target_warnings"])
 
     upd_restricted = targets_update_card_as_read(unsafe_update_effect, whole=False)
     assert "secret_ref" not in upd_restricted["preview"]["quoted_values"]
+    assert "background_secret_ref" not in upd_restricted["preview"]["quoted_values"]
     assert len(upd_restricted["target_warnings"]) == 2
     assert all(
-        "secret_ref" not in w and "-bad-ref" not in w for w in upd_restricted["target_warnings"]
+        "secret_ref" not in w and "-bad-ref" not in w and "-bad-bg" not in w
+        for w in upd_restricted["target_warnings"]
     )
 
     # Console view projection + modal template render quoted values and warning cleanly.
@@ -449,7 +465,7 @@ async def test_approval_card_quotes_values_and_warns_only_for_unsafe_across_view
     )
     req_view = project_request_to_view(row, None, None, reader=_op())
     assert req_view["proposed_effect"]["preview"]["quoted_values"]["name"] == "'db;id\\n\\x1b[2K'"
-    assert len(req_view["proposed_effect"]["target_warnings"]) == 3
+    assert len(req_view["proposed_effect"]["target_warnings"]) == 4
 
     tpl = get_templates().get_template("approvals/_modal.html")
     rendered = tpl.render(

@@ -30,7 +30,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from sqlalchemy import select
+from sqlalchemy import or_, select
 
 from meho_backplane.auth.operator import PrincipalKind
 from meho_backplane.connectors._shared.credential_backend import split_credential_ref
@@ -38,6 +38,7 @@ from meho_backplane.connectors.vault.tenant_paths import tenant_secret_ref
 from meho_backplane.db.models import PermissionVerdict, Target
 from meho_backplane.operations._audit import policy_decision_var
 from meho_backplane.settings import get_settings
+from meho_backplane.targets.background_login import same_stored_secret
 
 if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,13 +114,20 @@ async def machine_secret_ref_refusal(
             "no path, unless a person approves the call. Leave out secret_ref, or "
             "ask a person to register the target."
         )
-    rows = await session.scalars(
-        select(Target.secret_ref).where(
-            Target.tenant_id == operator.tenant_id,
-            Target.secret_ref.is_not(None),
+    rows = (
+        await session.execute(
+            select(Target.secret_ref, Target.background_secret_ref).where(
+                Target.tenant_id == operator.tenant_id,
+                or_(
+                    Target.secret_ref.is_not(None),
+                    Target.background_secret_ref.is_not(None),
+                ),
+            )
         )
-    )
-    if any(_read_key(stored, default_backend) == wanted for stored in rows if stored is not None):
+    ).all()
+    if any(
+        same_stored_secret(own, stored) for pair in rows for stored in pair if stored is not None
+    ):
         return (
             f"the credential path {own!r} already belongs to another target of the "
             "tenant. A machine login cannot register a target on it unless a person "

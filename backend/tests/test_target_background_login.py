@@ -321,12 +321,14 @@ def test_only_the_write_path_and_the_scheduler_name_the_field() -> None:
     assert named == {
         "api/v1/targets.py",
         "connectors/targets/__init__.py",
+        "connectors/targets/card_view.py",  # Quotes the field on write-approval cards only.
         "connectors/targets/register_secret_ref.py",
         "connectors/targets/schemas.py",
         "connectors/targets/update.py",
         "db/models/tenancy.py",
         "instance_settings/schema.py",
         "instance_settings/service.py",
+        "operations/ingest/setup_file.py",  # Refuses exporting the path in a setup file.
         "targets/background_login.py",
         "targets/file_schema.py",
         "targets/schemas.py",

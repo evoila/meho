@@ -234,7 +234,9 @@ async def _background_operator(tenant_id: uuid.UUID) -> Operator:
     from meho_backplane.checks.runner import sensor_runner_refusal
 
     settings = get_settings()
-    if not (settings.check_runner_client_id and settings.check_runner_client_secret):
+    if not (
+        settings.check_runner_client_id and settings.check_runner_client_secret.get_secret_value()
+    ):
         raise BackgroundLoginUnavailableError(
             "the check runner's service login is not set; set CHECK_RUNNER_CLIENT_ID "
             "and CHECK_RUNNER_CLIENT_SECRET"

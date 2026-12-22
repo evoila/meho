@@ -7,8 +7,9 @@ When a reader views a parked ``targets.register`` or ``targets.update``
 approval request (in the web console, over REST, or over MCP — including
 requests stored before the safe-character registration rules existed):
 
-* ``name``, ``aliases``, and ``secret_ref`` are exposed in quoted form with
-  control characters written visibly (``preview["quoted_values"]``).
+* ``name``, ``aliases``, ``secret_ref``, and ``background_secret_ref`` are
+  exposed in quoted form with control characters written visibly
+  (``preview["quoted_values"]``).
 * Each value outside the safe character set appends a warning line to
   ``target_warnings`` naming the field, its quoted form, and
   :data:`~meho_backplane.targets.field_rules.UNSAFE_CARD_VALUE_WARNING`.
@@ -49,7 +50,7 @@ def _append_unique_warnings(effect: dict[str, Any], new_warnings: list[str]) -> 
 
 def _collect_register_fields(
     effect: Mapping[str, Any], *, include_secret_ref: bool
-) -> tuple[Any, Any, Any]:
+) -> tuple[Any, Any, Any, Any]:
     preview = effect.get("preview")
     target = preview.get("target") if isinstance(preview, Mapping) else None
     echo = effect.get("params_echo")
@@ -60,16 +61,22 @@ def _collect_register_fields(
     if aliases is None and isinstance(echo, Mapping):
         aliases = echo.get("aliases")
     secret_ref: Any = None
+    background_secret_ref: Any = None
     if include_secret_ref:
         secret_ref = target.get("secret_ref") if isinstance(target, Mapping) else None
         if secret_ref is None and isinstance(echo, Mapping):
             secret_ref = echo.get("secret_ref")
-    return name, aliases, secret_ref
+        background_secret_ref = (
+            target.get("background_secret_ref") if isinstance(target, Mapping) else None
+        )
+        if background_secret_ref is None and isinstance(echo, Mapping):
+            background_secret_ref = echo.get("background_secret_ref")
+    return name, aliases, secret_ref, background_secret_ref
 
 
 def _collect_update_fields(
     effect: Mapping[str, Any], *, include_secret_ref: bool
-) -> tuple[Any, Any, Any]:
+) -> tuple[Any, Any, Any, Any]:
     preview = effect.get("preview")
     target = preview.get("target") if isinstance(preview, Mapping) else None
     changes = preview.get("changes") if isinstance(preview, Mapping) else None
@@ -84,13 +91,20 @@ def _collect_update_fields(
         aliases = echo.get("aliases")
 
     secret_ref: Any = None
+    background_secret_ref: Any = None
     if include_secret_ref:
         if isinstance(changes, Mapping) and isinstance(changes.get("secret_ref"), Mapping):
             secret_ref = changes["secret_ref"].get("to")
         elif isinstance(echo, Mapping) and "secret_ref" in echo:
             secret_ref = echo.get("secret_ref")
+        if isinstance(changes, Mapping) and isinstance(
+            changes.get("background_secret_ref"), Mapping
+        ):
+            background_secret_ref = changes["background_secret_ref"].get("to")
+        elif isinstance(echo, Mapping) and "background_secret_ref" in echo:
+            background_secret_ref = echo.get("background_secret_ref")
 
-    return name, aliases, secret_ref
+    return name, aliases, secret_ref, background_secret_ref
 
 
 def _build_quoted_and_warnings(
@@ -98,6 +112,7 @@ def _build_quoted_and_warnings(
     name: Any,
     aliases: Any,
     secret_ref: Any,
+    background_secret_ref: Any,
 ) -> tuple[dict[str, Any], list[str]]:
     quoted: dict[str, Any] = {}
     warnings: list[str] = []
@@ -123,6 +138,12 @@ def _build_quoted_and_warnings(
         if not is_safe_secret_ref(secret_ref):
             warnings.append(f"secret_ref {q_ref}: {UNSAFE_CARD_VALUE_WARNING}")
 
+    if isinstance(background_secret_ref, str):
+        q_bg_ref = format_card_value_quoted(background_secret_ref)
+        quoted["background_secret_ref"] = q_bg_ref
+        if not is_safe_secret_ref(background_secret_ref):
+            warnings.append(f"background_secret_ref {q_bg_ref}: {UNSAFE_CARD_VALUE_WARNING}")
+
     return quoted, warnings
 
 
@@ -132,11 +153,13 @@ def _project_card(
     name: Any,
     aliases: Any,
     secret_ref: Any,
+    background_secret_ref: Any,
 ) -> dict[str, Any]:
     quoted, warnings = _build_quoted_and_warnings(
         name=name,
         aliases=aliases,
         secret_ref=secret_ref,
+        background_secret_ref=background_secret_ref,
     )
     out = dict(effect)
     if quoted:
@@ -151,18 +174,35 @@ def _project_card(
 def targets_register_card_as_read(effect: dict[str, Any], whole: bool) -> dict[str, Any]:
     """Attach quoted target identity fields and unsafe-char warnings for ``targets.register``.
 
-    ``secret_ref`` is included only on ``whole=True`` (human Console/REST) views
-    so MCP and non-human/agent readers never receive ``secret_ref`` via
-    ``quoted_values`` or ``target_warnings``.
+    ``secret_ref`` and ``background_secret_ref`` are included only on ``whole=True``
+    (human Console/REST) views so MCP and non-human/agent readers never receive
+    them via ``quoted_values`` or ``target_warnings``.
     """
-    name, aliases, secret_ref = _collect_register_fields(effect, include_secret_ref=whole)
-    return _project_card(effect, name=name, aliases=aliases, secret_ref=secret_ref)
+    name, aliases, secret_ref, background_secret_ref = _collect_register_fields(
+        effect, include_secret_ref=whole
+    )
+    return _project_card(
+        effect,
+        name=name,
+        aliases=aliases,
+        secret_ref=secret_ref,
+        background_secret_ref=background_secret_ref,
+    )
 
 
 def targets_update_card_as_read(effect: dict[str, Any], whole: bool) -> dict[str, Any]:
     """Attach quoted target identity fields and unsafe-char warnings for ``targets.update``.
 
-    ``secret_ref`` is included only on ``whole=True`` (human Console/REST) views.
+    ``secret_ref`` and ``background_secret_ref`` are included only on ``whole=True``
+    (human Console/REST) views.
     """
-    name, aliases, secret_ref = _collect_update_fields(effect, include_secret_ref=whole)
-    return _project_card(effect, name=name, aliases=aliases, secret_ref=secret_ref)
+    name, aliases, secret_ref, background_secret_ref = _collect_update_fields(
+        effect, include_secret_ref=whole
+    )
+    return _project_card(
+        effect,
+        name=name,
+        aliases=aliases,
+        secret_ref=secret_ref,
+        background_secret_ref=background_secret_ref,
+    )

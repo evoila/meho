@@ -97,7 +97,7 @@ auth:
   password: ""
 
 # -- The broadcast subchart's own ingress NetworkPolicy. Selects the
-# broadcast Pod and admits tcp/<service.port> only from the backplane Pods
+# broadcast Pod and admits tcp/6379 (the Pod port) only from the backplane Pods
 # (and any `extraAllowedSelectors`). Independent of the umbrella chart's
 # NetworkPolicy so the store's isolation does not depend on the parent — a
 # Pod is ingress-isolated only when some policy selects it, and the parent

@@ -96,9 +96,6 @@ _ALLOWED_MEHO_COMMAND_SITES: dict[tuple[str, str], str] = {
     ("checks/park_notify.py", "_body"): "interpolates server-minted sensor UUID",
     ("checks/sensor_run.py", "request_sensor_run"): "interpolates server-minted sensor UUID",
     ("core/vault_init.py", "set_up"): "English prose naming Keycloak realm meho, not a CLI command",
-    ("mcp/tools/_call_operation_async.py", "_unknown_run_for"): (
-        "interpolates server-minted approval request UUID"
-    ),
     ("mcp/tools/sensors.py", "_results_handler"): "interpolates server-minted sensor UUID",
     ("operations/requester_run_text.py", "rest_cli_step"): (
         "interpolates server-minted approval UUID"

@@ -5590,6 +5590,11 @@ Rows of the next release are in this table at once.</p>
 </tr>
 <tr>
 <td><strong>v0.53.0</strong></td>
+<td>A Linux script that runs as root is now its own operation, <code>linux.script.run_as_root</code>. It is <code>destructive</code>: a person approves each call, and no standing grant or run approval covers it. <code>linux.script.run</code> runs the script as the SSH login only and no longer takes <code>use_sudo</code>; a call with <code>use_sudo</code> is refused, also a request that waited from before the upgrade with <code>use_sudo</code> set. A grant now names each operation, so it can allow the run as the login and refuse the run as root.</td>
+<td>Call <code>linux.script.run_as_root</code> with the same parameters, without <code>use_sudo</code>, where a call used <code>use_sudo: true</code>. Preview the call first and pass its <code>preview_hash</code>, as for every <code>destructive</code> call. Reject a request that waits with <code>use_sudo: true</code> and ask for it again with the new operation. A grant or agent rule that should cover root runs must name <code>linux.script.run_as_root</code>.</td>
+</tr>
+<tr>
+<td><strong>v0.53.0</strong></td>
 <td>MCP refuses a request after <code>initialize</code> without a valid <code>Mcp-Session-Id</code> header; Claude Code and Claude Desktop always sign in with <code>meho-mcp-code</code> and <code>meho-mcp-desktop</code>. <code>MCP_REQUIRE_SESSION_ID</code>, <code>MCP_CLIENT_PER_TOOL_KIND</code>, and the Helm chart key <code>config.mcpClientPerToolKind</code> are gone.</td>
 <td>With your own Keycloak, run <code>meho admin keycloak bootstrap-clients</code> (or create the <code>meho-mcp-code</code> and <code>meho-mcp-desktop</code> clients) before the update. Remove <code>MCP_REQUIRE_SESSION_ID</code>, <code>MCP_CLIENT_PER_TOOL_KIND</code>, and <code>config.mcpClientPerToolKind</code> from your Helm values or environment configuration.</td>
 </tr>

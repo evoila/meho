@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: Apache-2.0
+# Copyright (c) 2026 evoila Group
+#
+# Run the browser tests of the console (backend/tests/browser/).
+# Installs what they need, builds the console's CSS, then starts pytest.
+#
+# Usage: ./scripts/browser-tests.sh [pytest options]
+#
+# TAILWIND_BIN: a Tailwind CLI to use instead of the pinned Linux x86-64
+# download, for example on a Mac.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+static="${root}/backend/src/meho_backplane/ui/static"
+
+if [ -z "${TAILWIND_BIN:-}" ]; then
+  "${root}/scripts/ci/stage_tailwind.sh" amd64
+  # The staged file is not executable.
+  tool_dir="$(mktemp -d)"
+  trap 'rm -rf -- "${tool_dir}"' EXIT
+  TAILWIND_BIN="${tool_dir}/tailwindcss"
+  install -m 0755 "${root}/backend/.tool-preseed/tailwindcss-linux-x64" "${TAILWIND_BIN}"
+fi
+mkdir -p "${static}/dist"
+"${TAILWIND_BIN}" -i "${static}/src/styles.css" -o "${static}/dist/tailwind.css" --minify
+
+cd "${root}/backend"
+run=(uv run --locked --group browser)
+# Without this setting the install deletes browser versions that other
+# projects on this computer still use.
+PLAYWRIGHT_SKIP_BROWSER_GC=1 "${run[@]}" playwright install --only-shell chromium
+"${run[@]}" pytest tests/browser/topology_browser.py -n 4 --timeout=180 "$@"

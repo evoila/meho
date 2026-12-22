@@ -380,6 +380,8 @@ site_waiting() {
     for run in ${ci_ids}; do
       is_ci_run[${run}]=1
     done
+    # Total unique open pull request runs of ci.yml before the max_open_runs cap.
+    ci_listed="${#is_ci_run[@]}"
   else
     return 1
   fi
@@ -431,12 +433,7 @@ site_waiting() {
     site_listed[${site}]="${listed}"
     labels+="$(value "${site}" label) "
     for run in ${ids}; do
-      if [[ -z "${wanted[${run}]:-}" ]]; then
-        order+=("${run}")
-        if [[ -n "${is_ci_run[${run}]:-}" ]]; then
-          ci_listed=$(( ci_listed + 1 ))
-        fi
-      fi
+      [[ -n "${wanted[${run}]:-}" ]] || order+=("${run}")
       wanted[${run}]+="${site} "
     done
   done

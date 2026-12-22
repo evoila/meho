@@ -763,7 +763,12 @@ def test_end_to_end_switch_off_keeps_today_s_pool_with_no_read(tmp_path: Path) -
     reason="the scripts need bash and jq",
 )
 def test_end_to_end_all_switches_on_stays_within_sixteen_reads(tmp_path: Path) -> None:
-    """With second site, third site and PR hosted all on, reads stay <= 16 (zero extra)."""
+    """With all switches on and 16 open runs, reads stay <= 16 and hosted fails closed.
+
+    Only the 8 newest open runs fit in the read cap, so runs 19-26 go unread
+    and hosted shards must stay on today's pool rather than treat a cut-off
+    count as complete.
+    """
     first_page = json.dumps(
         {"workflow_runs": [{"id": i, "status": "completed"} for i in range(100, 200)]}
     )
@@ -797,9 +802,90 @@ def test_end_to_end_all_switches_on_stays_within_sixteen_reads(tmp_path: Path) -
             for run_id in range(11, 19)
         },
     )
+    assert output == "pr_hosted=\n"
+    assert "could not finish counting" in notice
+    assert "read 8 of 16 open runs" in notice
+    assert len(calls) == 16
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_all_switches_on_with_eight_open_runs_picks_on(tmp_path: Path) -> None:
+    """When all 8 open ci.yml runs are read cleanly, hosted turns on within <= 16 reads."""
+    first_page = json.dumps(
+        {"workflow_runs": [{"id": i, "status": "completed"} for i in range(100, 200)]}
+    )
+    second_page = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": run_id,
+                    "status": "queued",
+                    "event": "pull_request",
+                    "created_at": _iso((run_id - 10) * 60),
+                }
+                for run_id in range(11, 19)
+            ]
+        }
+    )
+    output, notice, calls = _run_both_picks(
+        tmp_path,
+        site_runs={
+            "ci.yml.p1": first_page,
+            "ci.yml.p2": second_page,
+            _SMOKE2: json.dumps(
+                {"workflow_runs": [{"id": 9, "status": "queued", "created_at": _iso(30 * 60)}]}
+            ),
+            _SMOKE3: json.dumps(
+                {"workflow_runs": [{"id": 10, "status": "queued", "created_at": _iso(40 * 60)}]}
+            ),
+        },
+        site_jobs={
+            str(run_id): _jobs_payload({"status": "in_progress", "labels": ["ubuntu-latest"]})
+            for run_id in range(11, 19)
+        },
+    )
     assert output == "pr_hosted=on\n"
     assert "0 jobs wait for a GitHub-hosted runner (limit 3, read 8 open run(s))" in notice
     assert len(calls) == 16
+
+
+@pytest.mark.skipif(
+    shutil.which("jq") is None or shutil.which("bash") is None,
+    reason="the scripts need bash and jq",
+)
+def test_end_to_end_unread_older_runs_with_waiting_hosted_jobs_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """Waiting hosted jobs hidden in unread older open runs must not produce pr_hosted=on."""
+    nine_open_runs = json.dumps(
+        {
+            "workflow_runs": [
+                {
+                    "id": run_id,
+                    "status": "queued",
+                    "event": "pull_request",
+                    "created_at": _iso((run_id - 10) * 60),
+                }
+                for run_id in range(11, 20)
+            ]
+        }
+    )
+    jobs = {
+        str(run_id): _jobs_payload({"status": "in_progress", "labels": ["ubuntu-latest"]})
+        for run_id in range(11, 19)
+    }
+    jobs["19"] = _jobs_payload(*[{"status": "queued", "labels": ["ubuntu-latest"]}] * 40)
+    output, notice, _calls = _run_both_picks(
+        tmp_path,
+        site_runs={"ci.yml": nine_open_runs},
+        site_jobs=jobs,
+    )
+    assert output == "pr_hosted=\n"
+    assert "could not finish counting" in notice
+    assert "read 8 of 9 open runs" in notice
 
 
 @pytest.mark.skipif(

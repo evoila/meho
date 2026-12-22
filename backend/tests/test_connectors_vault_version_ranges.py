@@ -118,22 +118,30 @@ def test_hint_for_an_old_openbao_target_names_the_probe() -> None:
 
 
 @pytest.mark.parametrize(
-    ("name", "quoted"),
-    [
-        ("example;id", "'example;id'"),
-        ("-rf", "-rf"),
-        ("it's", "'it'\"'\"'s'"),
-        ("a b", "'a b'"),
-    ],
+    "name",
+    ["t", "prod-vault_01.internal", "v1/vault"],
 )
-def test_hint_quotes_the_target_name(name: str, quoted: str) -> None:
+def test_hint_quotes_safe_target_name(name: str) -> None:
     target = _target("2.7.1", probed_product="vault")
     target.name = name
     hint = stale_openbao_probe_hint(target)
     assert hint is not None
-    assert f"`meho targets probe -- {quoted}`" in hint
+    assert f"`meho targets probe -- {shlex.quote(name)}`" in hint
     command = hint.split("`")[1]
     assert shlex.split(command) == ["meho", "targets", "probe", "--", name]
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["example;id", "-rf", "it's", "a b"],
+)
+def test_hint_prints_unsafe_target_name_on_own_line_without_command(name: str) -> None:
+    target = _target("2.7.1", probed_product="vault")
+    target.name = name
+    hint = stale_openbao_probe_hint(target)
+    assert hint is not None
+    assert "`meho targets probe" not in hint
+    assert f"\n{name}\n" in hint
 
 
 @pytest.mark.parametrize(

@@ -69,7 +69,6 @@ AGENT_FACING_SETTINGS: frozenset[str] = frozenset(
         "preview_typed_writes",
         "redirect_on_change_result",
         "retrieval_ivfflat_probes",
-        "runner_checks_enabled",
         "search_hit_call_hints",
         "secret_move_linux_target_card",
         "targets_probe_reason",

@@ -43,7 +43,7 @@ from meho_backplane.connectors.linux.ops_write import (
     _check_script_size,
     _linux_script_run_preview,
     _refuse_before_wait,
-    linux_script_run,
+    linux_script_run_as_root,
 )
 from meho_backplane.connectors.linux.script_preview import (
     ARGUMENTS_GLOB_NOTE,
@@ -276,8 +276,8 @@ async def test_handler_refuses_a_script_that_does_not_match_expected_sha256() ->
         patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo),
         pytest.raises(LinuxWriteSafetyError, match="expected_sha256"),
     ):
-        await linux_script_run(
-            connector, _TARGET, {"script": _SCRIPT, "use_sudo": True, "expected_sha256": "0" * 64}
+        await linux_script_run_as_root(
+            connector, _TARGET, {"script": _SCRIPT, "expected_sha256": "0" * 64}
         )
     sudo.assert_not_awaited()
 
@@ -287,10 +287,10 @@ async def test_handler_runs_a_script_that_matches_expected_sha256() -> None:
     connector = _connector_with_secret()
     sudo = AsyncMock(return_value=_proc(stdout="ok\n"))
     with patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo):
-        result = await linux_script_run(
+        result = await linux_script_run_as_root(
             connector,
             _TARGET,
-            {"script": _SCRIPT, "use_sudo": True, "expected_sha256": _sha(_SCRIPT)},
+            {"script": _SCRIPT, "expected_sha256": _sha(_SCRIPT)},
         )
     assert result["exit_code"] == 0
     sudo.assert_awaited_once()
@@ -541,10 +541,10 @@ async def test_handler_refuses_a_nul_byte_in_the_arguments() -> None:
         patch("meho_backplane.connectors.linux.ops_write.run_remote_bash_with_sudo", sudo),
         pytest.raises(LinuxWriteSafetyError, match="NUL byte") as refused,
     ):
-        await linux_script_run(
+        await linux_script_run_as_root(
             connector,
             _TARGET,
-            {"script": _SCRIPT, "use_sudo": True, "arguments": f"--pass\x00word {_FAKE_VALUE}"},
+            {"script": _SCRIPT, "arguments": f"--pass\x00word {_FAKE_VALUE}"},
         )
     assert _FAKE_VALUE not in str(refused.value)
     sudo.assert_not_awaited()

@@ -938,7 +938,7 @@ def default_model_factory() -> Model:
     from .invocation import _split_model_id
 
     settings = get_settings()
-    api_key = settings.anthropic_api_key
+    api_key = settings.anthropic_api_key.get_secret_value()
     if not api_key:
         raise AgentRunError(
             "no ANTHROPIC_API_KEY configured for the agent runtime; "

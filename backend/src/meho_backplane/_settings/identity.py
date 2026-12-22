@@ -423,7 +423,7 @@ class IdentitySettings(BaseModel):
     jwt_runner_id_claim_name: str = Field(default="runner_id", min_length=1)
     keycloak_admin_url: str = ""
     keycloak_admin_client_id: str = ""
-    keycloak_admin_client_secret: str = Field(default="", repr=False)
+    keycloak_admin_client_secret: SecretStr = SecretStr("")
     backplane_url: str = ""
     #: A PEM file with the CA of the console certificate, which the
     #: first-start list trusts in addition to the system trust bundle when
@@ -470,7 +470,7 @@ class IdentitySettings(BaseModel):
     # principals, which authenticate an external runner **to** MEHO; this one
     # authenticates MEHO's own background dispatch **outward**.
     check_runner_client_id: str = Field(default="")
-    check_runner_client_secret: str = Field(default="", repr=False)
+    check_runner_client_secret: SecretStr = SecretStr("")
     # #3499 — opt-in bearer-token guard for the operational exposition
     # endpoints ``GET /metrics`` (:mod:`meho_backplane.main`) and
     # ``GET /ready`` (:mod:`meho_backplane.health`). Both are served on the
@@ -492,9 +492,9 @@ class IdentitySettings(BaseModel):
     # was considered and rejected: behind the shared ingress the app sees the
     # proxy's IP, not the real client's, so a peer-IP CIDR check cannot
     # distinguish a booth visitor from the scraper without trusting a
-    # spoofable ``X-Forwarded-For``. ``repr=False`` keeps the token out of
-    # ``Settings`` reprs / structured logs.
-    metrics_auth_token: str = Field(default="", repr=False)
+    # spoofable ``X-Forwarded-For``. A ``SecretStr``: it prints as
+    # ``**********`` in reprs, dumps and logs.
+    metrics_auth_token: SecretStr = SecretStr("")
     # With no ``metrics_auth_token``, open ``/metrics`` and the ``features``
     # block of ``/ready`` to every caller. Off by default. The chart sets it
     # only for ``metricsAuth.enabled: false``. Ignored when a token is set.
@@ -572,7 +572,9 @@ def identity_env() -> dict[str, Any]:
         ),
         keycloak_admin_url=os.environ.get("KEYCLOAK_ADMIN_URL", "").strip(),
         keycloak_admin_client_id=os.environ.get("KEYCLOAK_ADMIN_CLIENT_ID", "").strip(),
-        keycloak_admin_client_secret=os.environ.get("KEYCLOAK_ADMIN_CLIENT_SECRET", "").strip(),
+        keycloak_admin_client_secret=SecretStr(
+            os.environ.get("KEYCLOAK_ADMIN_CLIENT_SECRET", "").strip()
+        ),
         backplane_url=os.environ.get("BACKPLANE_URL", ""),
         console_ca_file=os.environ.get("CONSOLE_CA_FILE", "").strip(),
         mcp_resource_uri=os.environ.get("MCP_RESOURCE_URI", ""),
@@ -597,8 +599,10 @@ def identity_env() -> dict[str, Any]:
             os.environ.get("UI_SESSION_READ_REVALIDATION_SECONDS", "300"),
         ),
         check_runner_client_id=os.environ.get("CHECK_RUNNER_CLIENT_ID", "").strip(),
-        check_runner_client_secret=os.environ.get("CHECK_RUNNER_CLIENT_SECRET", "").strip(),
-        metrics_auth_token=os.environ.get("METRICS_AUTH_TOKEN", "").strip(),
+        check_runner_client_secret=SecretStr(
+            os.environ.get("CHECK_RUNNER_CLIENT_SECRET", "").strip()
+        ),
+        metrics_auth_token=SecretStr(os.environ.get("METRICS_AUTH_TOKEN", "").strip()),
         metrics_allow_unauthenticated=parse_bool_env(
             os.environ.get("METRICS_ALLOW_UNAUTHENTICATED", "false"),
         ),

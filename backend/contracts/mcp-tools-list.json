@@ -3029,6 +3029,11 @@
             "minimum": 0,
             "type": "integer"
           },
+          "runner_name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
           "severity": {
             "enum": [
               "degraded",

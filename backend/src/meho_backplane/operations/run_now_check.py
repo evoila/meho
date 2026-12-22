@@ -45,8 +45,12 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.db.models import PermissionVerdict
 from meho_backplane.operations._lookup import _render_connector_id
 from meho_backplane.operations._request_preview import _resolve_descriptor, governance_and_gate
+from meho_backplane.operations.delivery_budget import refuse_undeliverable_receipt
 from meho_backplane.operations.dispatcher import _params_error
 from meho_backplane.operations.meta_tools import _resolve_target_or_error
+from meho_backplane.policy.explain_checks import refusal_after_gate
+from meho_backplane.policy.explain_models import Answer
+from meho_backplane.settings import get_settings
 
 __all__ = [
     "AMBIGUOUS_TARGET",
@@ -180,6 +184,11 @@ async def run_now(
     descriptor, connector_id = found
     if _params_error(descriptor, op_id, {}, 0.0) is not None:
         return RunNow(False, FAILS_INPUT_CHECK)
+    if (
+        refuse_undeliverable_receipt(op_id, get_settings().result_complete_response_wire_max_bytes)
+        is not None
+    ):
+        return RunNow(False, CANNOT_RUN)
     fields, _gate = await governance_and_gate(
         operator=operator,
         descriptor=descriptor,
@@ -189,10 +198,23 @@ async def run_now(
     )
     # ``policy_verdict`` is the final answer: the gate, then the step checks.
     verdict = PermissionVerdict(fields["policy_verdict"])
+    if verdict is PermissionVerdict.DENY:
+        return RunNow(False, NOT_ALLOWED)
+    answer: Answer = "run" if verdict is PermissionVerdict.AUTO_EXECUTE else "wait"
+    if (
+        await refusal_after_gate(
+            operator=operator,
+            descriptor=descriptor,
+            target=resolved,
+            answer=answer,
+        )
+        is not None
+    ):
+        return RunNow(False, CANNOT_RUN)
     if verdict is PermissionVerdict.AUTO_EXECUTE:
-        return RunNow(True)
-    if verdict is PermissionVerdict.NEEDS_APPROVAL:
         if descriptor.safety_level == "destructive":
             return RunNow(False, NEEDS_PREVIEW)
-        return RunNow(False, WAITS_FOR_APPROVAL)
-    return RunNow(False, NOT_ALLOWED)
+        return RunNow(True)
+    if descriptor.safety_level == "destructive":
+        return RunNow(False, NEEDS_PREVIEW)
+    return RunNow(False, WAITS_FOR_APPROVAL)

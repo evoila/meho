@@ -64,6 +64,7 @@ from meho_backplane.auth.permissions import agent_grant_name
 from meho_backplane.broadcast.history import WRITE_OP_CLASSES
 from meho_backplane.db.models import EndpointDescriptor, PermissionVerdict
 from meho_backplane.operations._audit import descriptor_op_class
+from meho_backplane.operations._cli_hint import format_meho_command
 from meho_backplane.operations._lookup import connector_key
 from meho_backplane.operations._validate import policy_gate
 from meho_backplane.operations.deny_reasons import (
@@ -223,10 +224,19 @@ def _agent_label(operator: Operator) -> str:
 
 
 def _how_to_change_grant(agent: str) -> str:
-    return (
-        f"An admin changes the grant with `meho agent grant list --principal {agent}` "
-        "and `meho agent grant revoke <grant-id>`, or in the console under Agents."
+    own_line, cmd = format_meho_command(
+        "agent grant list",
+        value_label="agent name",
+        value=agent,
+        flag="--principal",
+        allow_agent_prefix=True,
     )
+    if cmd is not None:
+        return (
+            f"An admin changes the grant with {cmd} "
+            "and `meho agent grant revoke <grant-id>`, or in the console under Agents."
+        )
+    return f"An admin changes the grant in the console under Agents.{own_line}"
 
 
 def _undeclared_write_composite(descriptor: EndpointDescriptor) -> bool:

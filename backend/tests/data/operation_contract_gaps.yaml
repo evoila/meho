@@ -617,7 +617,6 @@ linux-ssh:
   linux.script.run:
     - summary
     - llm_instructions
-    - examples
   linux.service.control:
     - summary
     - llm_instructions

@@ -280,24 +280,32 @@ class Counter:
         if self.change.group_gone is not None:
             self._gone = set(await self.subtree(self.change.group_gone))
 
-    async def _chain(self, group_id: str, *, after: bool) -> list[Own]:
-        """The own values of the group and of its parents, nearest first."""
+    async def ancestors(self, group_id: str) -> list[str]:
+        """*group_id* followed by each parent up to the root, cycle- and cap-checked."""
         from meho_backplane.connectors.keycloak.ops_write_grant_platform import PARENT_CAP
 
-        chain: list[Own] = []
+        ids: list[str] = []
         seen: set[str] = set()
         current: str | None = group_id
         while current is not None:
             if current in seen or len(seen) > PARENT_CAP:
                 raise CannotCountError("the parent chain of a group does not end")
             seen.add(current)
-            own, parent = await self._group(current)
+            ids.append(current)
+            _, parent = await self._group(current)
+            current = parent
+        return ids
+
+    async def _chain(self, group_id: str, *, after: bool) -> list[Own]:
+        """The own values of the group and of its parents, nearest first."""
+        chain: list[Own] = []
+        for current in await self.ancestors(group_id):
+            own, _ = await self._group(current)
             if after and current in self._gone:
                 return []
             if after and self.change.group_value and self.change.group_value[0] == current:
                 own = self.change.group_value[1]
             chain.append(own)
-            current = parent
         return chain
 
     async def value(self, group_id: str, *, after: bool) -> Own:

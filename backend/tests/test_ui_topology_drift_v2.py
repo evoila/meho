@@ -162,7 +162,8 @@ def test_parse_drift_window_presets_iso_clamp_and_future() -> None:
     assert iso_cutoff == datetime(2026, 12, 5, 10, 0, tzinfo=UTC)
     assert iso_label.startswith("2026-12-05T10:00:00")
 
-    # Future ISO timestamps disable drift cleanly without hitting the DB.
+    # Present or future ISO timestamps disable drift cleanly without hitting the DB.
+    assert parse_drift_window(now.isoformat(), now=now) == ("", None)
     assert parse_drift_window("2026-12-07T12:00:00Z", now=now) == ("", None)
 
     # Ancient ISO timestamps are clamped to 30 days.
@@ -1829,6 +1830,19 @@ def test_drift_extreme_iso_timestamps_malformed_updated_legacy_edges_and_polling
             assert 'data-drift-truncated="false"' in frag.text
             assert 'data-drift-scope-capped="false"' in frag.text
             assert str(legacy_edge_id) not in frag.text
+
+        # A present-timestamp ?drift=<now> disables drift cleanly (never raises 500).
+        class _FixedDateTime(datetime):
+            @classmethod
+            def now(cls, tz: Any = None) -> datetime:
+                return now if tz is None else now.astimezone(tz)
+
+        monkeypatch.setattr(graph_mod, "datetime", _FixedDateTime)
+        same_now_resp = client.get(
+            f"/ui/topology?view=graph&drift={now.isoformat().replace('+00:00', 'Z')}",
+            headers={"HX-Request": "true"},
+        )
+        assert same_now_resp.status_code == 200, same_now_resp.text
 
     # JS contract checks: All-hops uses Infinity, impact skips removed edges, polling updates drift
     js_src = (static_root_dir() / "src" / "app" / "topology-graph.js").read_text(encoding="utf-8")

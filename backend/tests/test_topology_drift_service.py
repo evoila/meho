@@ -270,7 +270,7 @@ async def test_first_and_last_row_decide_when_timestamps_are_equal() -> None:
 
 async def test_changed_keys_name_fields_and_properties_but_not_the_seen_times() -> None:
     e = Estate()
-    moved, seen = e.live_node("moved"), e.live_node("seen")
+    moved, seen, nested = e.live_node("moved"), e.live_node("seen"), e.live_node("nested")
     target = uuid.uuid4()
     e.node_change(
         moved,
@@ -284,12 +284,19 @@ async def test_changed_keys_name_fields_and_properties_but_not_the_seen_times() 
         node(seen, properties={"first_seen": 1}),
         node(seen, properties={"first_seen": 2}),
     )
+    e.node_change(
+        nested,
+        "updated",
+        node(nested, properties={"properties": "v1"}),
+        node(nested, properties={"properties": "v2"}),
+    )
     await e.save()
 
     report = await e.drift()
-    assert [(n.id, n.changed_keys, n.target_id) for n in report.nodes] == [
-        (moved, ("cpu", "target_id"), target)
-    ]
+    assert {(n.id, n.changed_keys, n.target_id) for n in report.nodes} == {
+        (moved, ("cpu", "target_id"), target),
+        (nested, ("properties",), None),
+    }
 
 
 async def test_asset_that_came_back_changed_is_updated_and_a_live_one_is_never_removed() -> None:
@@ -313,14 +320,16 @@ async def test_unreadable_history_does_not_crash_or_invent_a_change() -> None:
     e.node_change(None, "removed", "not-a-dict", ["bad"])
     e.node_change(None, "removed", {"id": "not-a-uuid", "kind": None, "name": None})
     e.node_change(None, "removed", {"id": "x", "properties": "text", "target_id": 7})
+    e.node_change(None, "removed", {"id": "", "kind": None, "name": None})
+    e.node_change(None, "removed", {"id": "", "kind": None, "name": None})
     e.edge_change(None, "removed", {"id": 1, "from_node_id": "bad", "to_node_id": None})
     await e.save()
 
     report = await e.drift()
-    # Three removals did happen. Each stays its own entry, with the kind left open.
+    # Five removals did happen (including two with empty string ids that must not collide).
     assert [(n.id, n.change_kind, n.kind, n.name) for n in report.nodes] == [
         (None, "removed", "unknown", None)
-    ] * 3
+    ] * 5
     assert [(x.id, x.from_node_id, x.to_node_id) for x in report.edges] == [(None, None, None)]
 
 
@@ -501,6 +510,7 @@ async def test_removed_asset_detail_is_read_only_and_hides_secrets() -> None:
     properties = {
         "cpu": 4,
         "password": FAKE_SECRET,
+        "secret_pin": 847291,
         "guest": {"api_token": FAKE_SECRET, "os": "linux"},
         "disks": [{"name": "d1", "secret": FAKE_SECRET}],
         "note": f"login with password={FAKE_SECRET} please",
@@ -528,6 +538,7 @@ async def test_removed_asset_detail_is_read_only_and_hides_secrets() -> None:
     assert detail.properties["guest"]["os"] == "linux"
     assert detail.properties["disks"][0]["name"] == "d1"
     assert FAKE_SECRET not in repr(detail)
+    assert "847291" not in repr(detail)
     assert FAKE_SECRET not in repr(await e.drift())
 
     assert detail.read_only is True

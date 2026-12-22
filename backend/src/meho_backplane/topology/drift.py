@@ -236,16 +236,17 @@ def _is_legacy(scope: object) -> bool:
 
 def _changed_keys(before: dict[str, Any], after: dict[str, Any]) -> tuple[str, ...]:
     """Names of the fields and properties that differ, without the seen times."""
-    pairs = [(before, after)]
     old, new = before.get("properties"), after.get("properties")
     if isinstance(old, dict) and isinstance(new, dict):
-        pairs.append((old, new))
-        skip = _SEEN_FIELDS | {"properties"}
+        pairs = [
+            (before, after, _SEEN_FIELDS | {"properties"}),
+            (old, new, _SEEN_FIELDS),
+        ]
     else:
-        skip = _SEEN_FIELDS
+        pairs = [(before, after, _SEEN_FIELDS)]
     changed = {
         str(key)
-        for left, right in pairs
+        for left, right, skip in pairs
         for key in left.keys() | right.keys()
         if key not in skip and left.get(key) != right.get(key)
     }
@@ -308,7 +309,7 @@ def _net_rows(
     id_column = history.node_id if source == "node" else history.edge_id
     key = func.coalesce(
         func.replace(cast(id_column, String), "-", ""),
-        func.replace(func.lower(_text_in_snapshot(history, "id")), "-", ""),
+        func.nullif(func.replace(func.lower(_text_in_snapshot(history, "id")), "-", ""), ""),
         literal("row:", String) + cast(history.history_id, String),
     )
     in_window: list[ColumnElement[bool]] = [
@@ -484,7 +485,9 @@ def _without_secrets(properties: object) -> dict[str, Any]:
     """*properties* with secrets hidden. A failure is raised, never answered with raw values."""
     if not isinstance(properties, dict):
         return {}
-    clean = redact(scrub_secret_fields(properties), get_default_policy()).redacted
+    clean = redact(
+        scrub_secret_fields(properties, hide_numbers=True), get_default_policy()
+    ).redacted
     hidden = hide_secret_key_value_leaves(clean, in_sentences=True)
     return dict(hidden)
 

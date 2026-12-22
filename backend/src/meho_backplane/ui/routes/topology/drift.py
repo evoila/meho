@@ -86,9 +86,10 @@ def parse_drift_window(
     """Parse a ``?drift=`` query value into ``(canonical_label, cutoff_utc)``.
 
     Accepts preset keys (``1h``, ``24h``, ``7d``, ``30d``) or an ISO-8601
-    timestamp. Unknown, empty, or future timestamps return ``("", None)`` so
-    the graph renders cleanly with drift disabled. ISO-8601 timestamps older
-    than :data:`_MAX_DRIFT_LOOKBACK` (30 days) are clamped to that ceiling.
+    timestamp. Unknown, empty, future, or present timestamps return
+    ``("", None)`` so the graph renders cleanly with drift disabled. ISO-8601
+    timestamps older than :data:`_MAX_DRIFT_LOOKBACK` (30 days) are clamped to
+    that ceiling.
     """
     if not raw or not raw.strip():
         return "", None
@@ -101,7 +102,7 @@ def parse_drift_window(
         parsed = _as_utc(parsed)
     except (ValueError, OverflowError):
         return "", None
-    if parsed > ref_now:
+    if parsed >= ref_now:
         return "", None
     min_since = ref_now - _MAX_DRIFT_LOOKBACK
     if parsed < min_since:

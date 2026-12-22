@@ -140,8 +140,9 @@ service.
 26.04), `systemd-resolved` never sends a query for the host name of the
 machine itself to a DNS server. With `--synthesize=no` nothing is left, so
 `resolvectl` finds no address, also when the record exists. The default
-console name is `hostname -f`, so this is the normal case. The check then
-asks the DNS servers itself (`ask_dns_servers` in `lib/checks.sh`):
+console name is `hostname -f`, so a machine whose host name is its full DNS
+name always has this case. The check then asks the DNS servers itself
+(`ask_dns_servers` in `lib/checks.sh`):
 
 - **When:** `systemd-resolved` runs, `resolvectl` gave no address, and the
   name is what `hostname` or `hostname -f` prints (in any case, with or

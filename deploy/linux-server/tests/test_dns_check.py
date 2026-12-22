@@ -153,9 +153,14 @@ class OwnHostNameTests(InstallTestCase):
         self.assertGreater(len(ids), 1, "each query has its own random id")
 
     def short_timeout(self) -> None:
-        """Let the script's own time limit of 3 seconds end after 0.3."""
+        """Let the first wait of the script end after 0.3 seconds, not 3. The
+        next server keeps the full time, so a slow test machine is no problem."""
         real = shutil.which("timeout")
-        self.machine.add_stub("timeout", f'shift; exec "{real}" 0.3 "$@"')
+        self.machine.add_stub(
+            "timeout",
+            f'[ -e "$MEHO_FAKE/waited" ] && exec "{real}" "$@"\n'
+            f': > "$MEHO_FAKE/waited"\nshift\nexec "{real}" 0.3 "$@"\n',
+        )
 
     def test_no_answer_in_time_is_no_address(self) -> None:
         self.short_timeout()

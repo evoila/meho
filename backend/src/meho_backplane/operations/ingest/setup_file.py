@@ -73,6 +73,7 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from meho_backplane.auth.caller_record import is_system_name
 from meho_backplane.broadcast.events import has_snmp_word
 from meho_backplane.db.models import (
     AuditLog,
@@ -149,6 +150,18 @@ _CONNECTOR_TABLES: Final[tuple[Any, ...]] = (
 )
 #: The start of the confirming id of a connector package; it is no person.
 _PACKAGE_ID_PREFIX: Final[str] = "pack:"
+#: Built-in internal non-human actor sentinels MEHO itself writes to audit and
+#: metadata columns; they are fixed MEHO names, never a person's login id.
+_INTERNAL_ACTOR_SENTINELS: Final[frozenset[str]] = frozenset(
+    {
+        "__checks_investigator__",
+        "__ingest__",
+        "__scheduler__",
+        "__sensor__",
+        "<unknown>",
+        "unknown",
+    }
+)
 
 #: The ``left_out`` text when the reader may not read the agent instructions.
 LEFT_OUT_AGENT_INSTRUCTIONS: Final[str] = "llm_instructions: needs the Admin role"
@@ -404,12 +417,24 @@ async def _overrides(
     return found
 
 
+def _is_internal_actor(value: str) -> bool:
+    """True for MEHO's built-in non-human actor sentinels (never a real login id)."""
+    return (
+        value.startswith(_PACKAGE_ID_PREFIX)
+        or is_system_name(value)
+        or value in _INTERNAL_ACTOR_SENTINELS
+    )
+
+
 async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: ConnectorScope) -> set[str]:
     """The login ids MEHO holds for the people of *tenants* and on the install rows of *scope*.
 
     An install row (no tenant) of the connector of *scope*, for example the
     import record of a built-in import, holds the login id of the person
-    who made it.
+    who made it. MEHO's own built-in internal actor sentinels (such as
+    ``system``, ``system:<job>``, ``__sensor__``, and ``pack:<product>/<version>``)
+    are excluded so ordinary words in connector text do not stop an export;
+    real human, service-account, agent, and runner login ids stay included.
     """
     found: set[str] = set()
     for model, column in _LOGIN_ID_COLUMNS:
@@ -424,7 +449,7 @@ async def _login_ids(session: AsyncSession, tenants: set[UUID], scope: Connector
             rows = or_(rows, install_rows)
         stmt = select(column).where(rows, column.is_not(None)).distinct()
         found.update((await session.execute(stmt)).scalars())
-    return {value for value in found if not value.startswith(_PACKAGE_ID_PREFIX)}
+    return {value for value in found if not _is_internal_actor(value)}
 
 
 def _nfkc(text: str) -> str:

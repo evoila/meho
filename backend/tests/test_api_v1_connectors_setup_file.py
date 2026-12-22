@@ -1854,3 +1854,164 @@ async def test_redaction_marker_with_extra_value_or_wide_spoof_still_stops_expor
         "operation 1 of the file", "llm_instructions", "what looks like a credential"
     )
     _holds_none(response_spoof, wide_fake, "/items")
+
+
+@pytest.mark.asyncio
+async def test_internal_non_human_sentinels_do_not_stop_the_export(
+    client: TestClient,
+) -> None:
+    """MEHO's built-in internal actor sentinels never block ordinary words like ``system``."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    sentinels = (
+        "system",
+        "system:test-mode",
+        "system:topology-scheduler",
+        "__sensor__",
+        "__scheduler__",
+        "__ingest__",
+        "__checks_investigator__",
+        "unknown",
+        "<unknown>",
+    )
+    async with get_sessionmaker()() as session:
+        session.add_all(
+            [
+                AuditLog(
+                    tenant_id=tenant,
+                    operator_sub=sub,
+                    method="INTERNAL",
+                    path="/internal/test",
+                    status_code=200,
+                )
+                for sub in sentinels
+            ]
+        )
+        session.add(
+            OperationPolicyOverride(
+                tenant_id=tenant,
+                product=_PRODUCT,
+                version=_VERSION,
+                impl_id=_IMPL_ID,
+                op_id="GET:/loose",
+                safety_level="caution",
+                set_by_sub="system:policy-0.50",
+            )
+        )
+        await session.execute(
+            update(OperationGroup)
+            .where(OperationGroup.tenant_id == tenant, OperationGroup.group_key == "reads")
+            .values(
+                name="System Inventory",
+                when_to_use="Use for system checks and unknown states.",
+            )
+        )
+        await session.execute(
+            update(SpecProvenance)
+            .where(SpecProvenance.tenant_id == tenant)
+            .values(operator_sub="system:ingested-profile-restore")
+        )
+        await session.commit()
+
+    await _set_description(
+        tenant,
+        "GET:/items",
+        custom_description="List system widgets and unknown items (__sensor__ / system:test-mode).",
+        llm_instructions={
+            "when_to_call": (
+                "Inspect system status from __scheduler__, __ingest__, "
+                "__checks_investigator__, or <unknown>."
+            )
+        },
+    )
+
+    response = _get(client, tenant_id=tenant, role="tenant_admin")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    reads_group = next(g for g in body["groups"] if g["key"] == "reads")
+    assert reads_group["name"] == "System Inventory"
+    ops = _by_path(body)
+    assert ops[("GET", "/items")]["custom_description"].startswith("List system widgets")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("stored_login", "written_text"),
+    [
+        ("bob", "Ask BOB before calling."),
+        ("9d3b6a4e-8f12-4c7a-9b21-3e5f7a8c1d02", "Owner 9d3b6a4e-8f12-4c7a-9b21-3e5f7a8c1d02."),
+        ("service-account-ci-bot", "Managed by service-account-ci-bot."),
+        ("System", "Ask System admin first."),
+        ("SystemAdmin", "Ask systemadmin before changes."),
+        ("__custom_user__", "Ask __custom_user__ for access."),
+    ],
+    ids=[
+        "short-user-mixed-case",
+        "uuid-user",
+        "service-account",
+        "mixed-case-system-user",
+        "mixed-case-real-user",
+        "non-builtin-dunder-user",
+    ],
+)
+async def test_real_user_and_service_account_login_ids_still_stop_the_export(
+    client: TestClient, stored_login: str, written_text: str
+) -> None:
+    """Real human, UUID, service-account, mixed-case, and unknown dunder logins stay blocked."""
+    tenant = uuid.uuid4()
+    await _seed(tenant)
+    await _login_id(tenant, "system")
+    await _login_id(tenant, stored_login)
+    await _set_description(tenant, "GET:/items", custom_description=written_text)
+
+    response = _get(client, tenant_id=tenant)
+
+    assert _refusal(response) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(response, stored_login, "/items")
+
+
+@pytest.mark.asyncio
+async def test_cross_tenant_login_id_isolation_with_internal_sentinels(
+    client: TestClient,
+) -> None:
+    """Internal sentinels do not leak or block across tenants, and each tenant blocks its own."""
+    tenant_a = uuid.uuid4()
+    tenant_b = uuid.uuid4()
+    await _seed(tenant_a)
+    group_b = _group("reads", tenant_id=tenant_b)
+    async with get_sessionmaker()() as session:
+        session.add(group_b)
+        await session.flush()
+        session.add(_op(group_b.id, "items", tenant_id=tenant_b, enabled=True))
+        await session.commit()
+    tenant_a_user = "tenant-a-user-9c2f"
+    tenant_b_user = "tenant-b-user-8a1e"
+    await _login_id(tenant_a, "system")
+    await _login_id(tenant_a, "__sensor__")
+    await _login_id(tenant_a, tenant_a_user)
+    await _login_id(tenant_b, "system")
+    await _login_id(tenant_b, tenant_b_user)
+
+    # Tenant A's text mentions "system" and Tenant B's user id (not a login of Tenant A): exports.
+    await _set_description(
+        tenant_a,
+        "GET:/items",
+        custom_description=f"System Inventory note referencing {tenant_b_user}.",
+    )
+    resp_a = _get(client, tenant_id=tenant_a)
+    assert resp_a.status_code == 200, resp_a.text
+
+    # Tenant B's text mentions Tenant B's own login id: refused.
+    await _set_description(
+        tenant_b,
+        "GET:/items",
+        custom_description=f"System Inventory owned by {tenant_b_user}.",
+    )
+    resp_b = _get(client, tenant_id=tenant_b)
+    assert _refusal(resp_b) == _said(
+        "operation 1 of the file", "custom_description", "the login id of a person"
+    )
+    _holds_none(resp_b, tenant_b_user, "/items")

@@ -194,7 +194,12 @@ of value:
    - the login id of each person of the tenant MEHO holds: the caller, and
      the ids in the audit rows of the tenant, in the API file and sign-in
      records of its imports, in the group confirmations (not a connector
-     package), in the overrides and in the policy document;
+     package), in the overrides and in the policy document. MEHO's own
+     built-in internal actor names (`system`, `system:<job>`, `__sensor__`,
+     `__scheduler__`, `__ingest__`, `__checks_investigator__`, `unknown`,
+     `<unknown>`, and `pack:` package confirmers) are left out so ordinary
+     words such as `system` or `unknown` do not block an export, while real
+     user, service-account, agent, and runner login ids still count;
    - the login id on each install row (no tenant) of the same connector
      (product, version and implementation): its API file and sign-in
      records, group confirmations and overrides. So a built-in import does
@@ -284,6 +289,7 @@ file. A new name does not change this.
 - `redaction/secret_fields.py` (`scrub_secret_fields`, the rule for
   secret-named fields).
 - `api/v1/_errors.py` (`register_error`, `http_for`, the one `422` shape).
+- `auth/caller_record.py` (`is_system_name`, MEHO's own `system` / `system:<job>` names).
 - `auth/rbac.py` (`require_role(TenantRole.TENANT_ADMIN)`, the role check of
   the operation detail read).
 - The tables `endpoint_descriptor`, `operation_group`,

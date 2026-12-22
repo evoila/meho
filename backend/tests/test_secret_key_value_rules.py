@@ -662,8 +662,30 @@ def test_an_error_with_many_plain_keys_is_read_in_time() -> None:
 
 
 def test_shell_working_folder_stays_while_non_path_or_prefixed_pwd_hides() -> None:
-    assert hide_secret_key_values("PWD=/home/user\nOLDPWD=/srv/app\npwd=/tmp") == (
-        "PWD=/home/user\nOLDPWD=/srv/app\npwd=/tmp"
+    assert hide_secret_key_values("PWD=/home/user\nOLDPWD=/srv/app") == (
+        "PWD=/home/user\nOLDPWD=/srv/app"
+    )
+    assert hide_secret_key_values("PWD=/home/user\nOLDPWD=/srv/app", in_sentences=True) == (
+        "PWD=/home/user\nOLDPWD=/srv/app"
     )
     assert hide_secret_key_values(f"pwd={_SECRET}") == f"pwd={_MARK}"
+    assert hide_secret_key_values("pwd=/tmp") == f"pwd={_MARK}"
+    assert hide_secret_key_values("pwd = /tmp") == f"pwd = {_MARK}"
+    assert hide_secret_key_values("Pwd=/tmp") == f"Pwd={_MARK}"
+    assert hide_secret_key_values("PWD = /tmp") == f"PWD = {_MARK}"
     assert hide_secret_key_values("APP_PWD=/tmp") == f"APP_PWD={_MARK}"
+    # Commented PWD=/... is not shell env output and must be hidden in both modes.
+    for in_sentences in (False, True):
+        assert hide_secret_key_values("# PWD=/abc", in_sentences=in_sentences) == f"# PWD={_MARK}"
+        assert hide_secret_key_values("#PWD=/abc", in_sentences=in_sentences) == f"#PWD={_MARK}"
+        assert hide_secret_key_values("; PWD=/abc", in_sentences=in_sentences) == f"; PWD={_MARK}"
+        assert (
+            hide_secret_key_values("# export PWD=/abc", in_sentences=in_sentences)
+            == f"# export PWD={_MARK}"
+        )
+        # OLDPWD is not a secret parameter name (it only names the previous folder).
+        assert hide_secret_key_values("# OLDPWD=/abc", in_sentences=in_sentences) == "# OLDPWD=/abc"
+    assert (
+        hide_secret_key_values("msg: # PWD=/abc\nPWD=/srv/app", in_sentences=True)
+        == f"msg: # PWD={_MARK}\nPWD=/srv/app"
+    )

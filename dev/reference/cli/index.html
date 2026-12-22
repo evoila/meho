@@ -20800,7 +20800,8 @@
 <li><code>--dry-run</code> — write nothing; list the similar entries and say whether the write would go through</li>
 <li><code>--expected-revision</code> — revision_id of the entry as you read it (required to update an existing slug)</li>
 <li><code>--json</code> — emit raw KbEntry JSON instead of the human summary</li>
-<li><code>--metadata</code> — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook)</li>
+<li><code>--metadata</code> — comma-separated key=value pairs to attach as entry metadata (e.g. owner=ops,source=runbook; tags=... splits on spaces or semicolons into a list)</li>
+<li><code>--tag</code> — tag to attach under metadata.tags; repeat for multiple tags</li>
 </ul>
 <h3 id="meho-kb-delete"><code>meho kb delete</code><a class="headerlink" href="#meho-kb-delete" title="Permanent link">&para;</a></h3>
 <p>Delete one kb entry by slug (tenant_admin)</p>

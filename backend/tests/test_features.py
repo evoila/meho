@@ -14,9 +14,8 @@ Coverage matrix (G0.14-T7 #1148):
 * Each gated feature returns ``configured: true`` with an empty
   ``missing_env`` list when env vars are fully wired.
 * ``audit_replay`` is the only entry that emits ``capture_mode``; it
-  reflects ``MCP_REQUIRE_SESSION_ID`` via the shared
-  ``mcp_session_id_capture_mode`` helper (#2700) — ``"when_negotiated"``
-  when unset, ``"enforced"`` when set.
+  always returns ``"enforced"`` via the shared
+  ``mcp_session_id_capture_mode`` helper (#7380).
 * ``approval_queue`` is transitive on ``agent_runtime`` — its
   ``configured`` mirrors ``agent_runtime.configured`` and the
   ``depends_on`` field surfaces the chain.
@@ -65,7 +64,6 @@ def _settings_with(**overrides: object) -> Settings:
         "ui_keycloak_client_id": "",
         "ui_keycloak_client_secret": "",
         "ui_session_encryption_key": "",
-        "mcp_require_session_id": False,
     }
     base.update(overrides)
     return Settings(**base)  # type: ignore[arg-type]
@@ -203,38 +201,13 @@ def test_ui_surface_only_session_key_present_lists_two() -> None:
 # ---------------------------------------------------------------------------
 
 
-def test_audit_replay_capture_mode_reflects_require_session_id() -> None:
-    """``capture_mode`` mirrors ``MCP_REQUIRE_SESSION_ID`` via the shared helper.
-
-    #2700: the ``/ready`` ``audit_replay`` block resolves
-    ``capture_mode`` from the same
-    :func:`~meho_backplane.mcp.server.mcp_session_id_capture_mode`
-    helper the ``/status`` surface uses (passed this block's
-    ``Settings`` snapshot), so the two agree in **both** env states —
-    ``"when_negotiated"`` when ``MCP_REQUIRE_SESSION_ID`` is unset
-    (capture is header-driven, not a guarantee), ``"enforced"`` when
-    set. The earlier hardcoded ``"enforced"`` contradicted ``/status``
-    on a default deploy — exactly the capture-guarantee dishonesty
-    #2700 exists to kill.
-    """
-    audit_replay_off = build_features_block(_settings_with(mcp_require_session_id=False))[
-        "audit_replay"
-    ]
-    assert audit_replay_off["configured"] is True
-    assert audit_replay_off["capture_mode"] == "when_negotiated"
-    assert audit_replay_off["missing_env"] == []
-    # No ``docs`` field — the capture is feature-coupled to MCP
-    # itself, not to an admin-configurable knob. Operators don't
-    # have a separate setup doc to read.
-    assert "docs" not in audit_replay_off
-
-    audit_replay_on = build_features_block(_settings_with(mcp_require_session_id=True))[
-        "audit_replay"
-    ]
-    assert audit_replay_on["configured"] is True
-    assert audit_replay_on["capture_mode"] == "enforced"
-    assert audit_replay_on["missing_env"] == []
-    assert "docs" not in audit_replay_on
+def test_audit_replay_capture_mode_is_always_enforced() -> None:
+    """``capture_mode`` is always ``"enforced"`` (#7380)."""
+    audit_replay = build_features_block(_settings_with())["audit_replay"]
+    assert audit_replay["configured"] is True
+    assert audit_replay["capture_mode"] == "enforced"
+    assert audit_replay["missing_env"] == []
+    assert "docs" not in audit_replay
 
 
 # ---------------------------------------------------------------------------
@@ -343,15 +316,9 @@ def test_mcp_block_short_tool_texts_is_off_by_default() -> None:
     assert build_features_block(_settings_with())["mcp"]["short_tool_texts"] is False
 
 
-@pytest.mark.parametrize("on", [False, True])
-def test_mcp_block_reports_the_client_per_tool_kind_switch(on: bool) -> None:
-    """``/ready`` says whether Claude Code and Claude Desktop get their own login client."""
-    block = build_features_block(_settings_with(mcp_client_per_tool_kind=on))
-    assert block["mcp"]["client_per_tool_kind"] is on
-
-
-def test_mcp_block_client_per_tool_kind_is_off_by_default() -> None:
-    assert build_features_block(_settings_with())["mcp"]["client_per_tool_kind"] is False
+def test_mcp_block_client_per_tool_kind_is_always_true() -> None:
+    """``/ready`` reports ``client_per_tool_kind: true`` now that the switch is gone (#7380)."""
+    assert build_features_block(_settings_with())["mcp"]["client_per_tool_kind"] is True
 
 
 @pytest.mark.parametrize("on", [False, True])

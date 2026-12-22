@@ -614,6 +614,14 @@ const (
 	KindFilterValueOneOff KindFilterValue = "one_off"
 )
 
+// Defines values for LinkRelationRelationClass.
+const (
+	LinkRelationRelationClassContainment LinkRelationRelationClass = "containment"
+	LinkRelationRelationClassDependency  LinkRelationRelationClass = "dependency"
+	LinkRelationRelationClassPlacement   LinkRelationRelationClass = "placement"
+	LinkRelationRelationClassUnknown     LinkRelationRelationClass = "unknown"
+)
+
 // Defines values for MemoryEntrySearchHitExpiryState.
 const (
 	MemoryEntrySearchHitExpiryStateNever     MemoryEntrySearchHitExpiryState = "never"
@@ -8392,6 +8400,16 @@ type LearningMetrics struct {
 	Search RetrievalNumbers `json:"search"`
 }
 
+// LinkRelation The edges of one relation class in a link, by direction.
+type LinkRelation struct {
+	AToB          int                       `json:"a_to_b"`
+	BToA          int                       `json:"b_to_a"`
+	RelationClass LinkRelationRelationClass `json:"relation_class"`
+}
+
+// LinkRelationRelationClass defines model for LinkRelation.RelationClass.
+type LinkRelationRelationClass string
+
 // LiveGrant One live grant of an agent.
 type LiveGrant struct {
 	// ExpiresAt The end date; null when the grant has none.
@@ -9343,6 +9361,115 @@ type OutsideTenantFolderList struct {
 	CheckOff   bool                      `json:"check_off"`
 	Items      []OutsideTenantFolderItem `json:"items"`
 	Message    *string                   `json:"message"`
+}
+
+// OverviewGroup One target, or the nodes without a target.
+type OverviewGroup struct {
+	AssetCount int              `json:"asset_count"`
+	Id         OverviewGroup_Id `json:"id"`
+	Name       string           `json:"name"`
+	NodeCount  int              `json:"node_count"`
+
+	// Removed The target was deleted, but its nodes are still there.
+	Removed bool `json:"removed"`
+}
+
+// OverviewGroupId0 defines model for .
+type OverviewGroupId0 = openapi_types.UUID
+
+// OverviewGroupId1 defines model for .
+type OverviewGroupId1 = string
+
+// OverviewGroup_Id defines model for OverviewGroup.Id.
+type OverviewGroup_Id struct {
+	union json.RawMessage
+}
+
+// OverviewGroups One page of the groups, sorted by id.
+type OverviewGroups struct {
+	// AsOf When MEHO read the graph for this page.
+	AsOf time.Time `json:"as_of"`
+
+	// Complete False when more rows follow this page.
+	Complete bool            `json:"complete"`
+	Items    []OverviewGroup `json:"items"`
+
+	// LimitReason Why rows are missing after this page; null when complete.
+	LimitReason *string `json:"limit_reason"`
+
+	// NextCursor Send it back unchanged to get the next page; null when complete.
+	NextCursor    *string `json:"next_cursor"`
+	ReturnedCount int     `json:"returned_count"`
+
+	// TotalCount Rows on all pages together. Exact.
+	TotalCount int `json:"total_count"`
+}
+
+// OverviewLink Everything that joins two groups. Two groups have at most one link.
+type OverviewLink struct {
+	A OverviewLink_A `json:"a"`
+	B OverviewLink_B `json:"b"`
+
+	// LinkCount All edges between the two groups.
+	LinkCount int `json:"link_count"`
+
+	// Relations The other edges.
+	Relations []LinkRelation `json:"relations"`
+
+	// SameAssetCount Node pairs that are one asset (`same-as`); a pair stated both ways is one.
+	SameAssetCount int `json:"same_asset_count"`
+}
+
+// OverviewLinkA0 defines model for .
+type OverviewLinkA0 = openapi_types.UUID
+
+// OverviewLinkA1 defines model for .
+type OverviewLinkA1 = string
+
+// OverviewLink_A defines model for OverviewLink.A.
+type OverviewLink_A struct {
+	union json.RawMessage
+}
+
+// OverviewLinkB0 defines model for .
+type OverviewLinkB0 = openapi_types.UUID
+
+// OverviewLinkB1 defines model for .
+type OverviewLinkB1 = string
+
+// OverviewLink_B defines model for OverviewLink.B.
+type OverviewLink_B struct {
+	union json.RawMessage
+}
+
+// OverviewLinks One page of the links, sorted by the ids of the two groups.
+type OverviewLinks struct {
+	// AsOf When MEHO read the graph for this page.
+	AsOf time.Time `json:"as_of"`
+
+	// Complete False when more rows follow this page.
+	Complete bool           `json:"complete"`
+	Items    []OverviewLink `json:"items"`
+
+	// LimitReason Why rows are missing after this page; null when complete.
+	LimitReason *string `json:"limit_reason"`
+
+	// NextCursor Send it back unchanged to get the next page; null when complete.
+	NextCursor    *string `json:"next_cursor"`
+	ReturnedCount int     `json:"returned_count"`
+
+	// TotalCount Rows on all pages together. Exact.
+	TotalCount int `json:"total_count"`
+}
+
+// OverviewTotals Exact counts of everything the caller may see, on whatever page.
+type OverviewTotals struct {
+	// Assets Nodes, with those joined by `same-as` counted once.
+	Assets int `json:"assets"`
+	Nodes  int `json:"nodes"`
+
+	// Targets Targets, without deleted ones.
+	Targets int `json:"targets"`
 }
 
 // PairAddonRequest Intake for :meth:`AddonPairingService.pair` — the handshake body.
@@ -13386,6 +13513,20 @@ type TopologyNodeScopeStatus string
 // TopologyNodeViaRelationClass Relation class of the edge walked to reach this node.
 type TopologyNodeViaRelationClass string
 
+// TopologyOverview The answer of “GET /ui/topology/api/overview“.
+type TopologyOverview struct {
+	AsOf time.Time `json:"as_of"`
+
+	// Groups One page of the groups, sorted by id.
+	Groups OverviewGroups `json:"groups"`
+
+	// Links One page of the links, sorted by the ids of the two groups.
+	Links OverviewLinks `json:"links"`
+
+	// Totals Exact counts of everything the caller may see, on whatever page.
+	Totals OverviewTotals `json:"totals"`
+}
+
 // TopologyPath An ordered shortest path between two nodes.
 //
 // “nodes“ runs from the “from“ node (“depth == 0“) to the
@@ -15995,6 +16136,15 @@ type UiTopologyTableUiTopologyGetParams struct {
 	Drift     *string             `form:"drift,omitempty" json:"drift,omitempty"`
 }
 
+// UiTopologyOverviewUiTopologyApiOverviewGetParams defines parameters for UiTopologyOverviewUiTopologyApiOverviewGet.
+type UiTopologyOverviewUiTopologyApiOverviewGetParams struct {
+	// GroupsCursor `groups.next_cursor` of the answer before.
+	GroupsCursor *string `form:"groups_cursor,omitempty" json:"groups_cursor,omitempty"`
+
+	// LinksCursor `links.next_cursor` of the answer before.
+	LinksCursor *string `form:"links_cursor,omitempty" json:"links_cursor,omitempty"`
+}
+
 // DiffUiTopologyDiffGetParams defines parameters for DiffUiTopologyDiffGet.
 type DiffUiTopologyDiffGetParams struct {
 	// Ts1 exclusive lower bound on valid_from
@@ -18120,6 +18270,192 @@ func (t OperationCallStep_Verify) MarshalJSON() ([]byte, error) {
 }
 
 func (t *OperationCallStep_Verify) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsOverviewGroupId0 returns the union data inside the OverviewGroup_Id as a OverviewGroupId0
+func (t OverviewGroup_Id) AsOverviewGroupId0() (OverviewGroupId0, error) {
+	var body OverviewGroupId0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOverviewGroupId0 overwrites any union data inside the OverviewGroup_Id as the provided OverviewGroupId0
+func (t *OverviewGroup_Id) FromOverviewGroupId0(v OverviewGroupId0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOverviewGroupId0 performs a merge with any union data inside the OverviewGroup_Id, using the provided OverviewGroupId0
+func (t *OverviewGroup_Id) MergeOverviewGroupId0(v OverviewGroupId0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsOverviewGroupId1 returns the union data inside the OverviewGroup_Id as a OverviewGroupId1
+func (t OverviewGroup_Id) AsOverviewGroupId1() (OverviewGroupId1, error) {
+	var body OverviewGroupId1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOverviewGroupId1 overwrites any union data inside the OverviewGroup_Id as the provided OverviewGroupId1
+func (t *OverviewGroup_Id) FromOverviewGroupId1(v OverviewGroupId1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOverviewGroupId1 performs a merge with any union data inside the OverviewGroup_Id, using the provided OverviewGroupId1
+func (t *OverviewGroup_Id) MergeOverviewGroupId1(v OverviewGroupId1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t OverviewGroup_Id) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *OverviewGroup_Id) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsOverviewLinkA0 returns the union data inside the OverviewLink_A as a OverviewLinkA0
+func (t OverviewLink_A) AsOverviewLinkA0() (OverviewLinkA0, error) {
+	var body OverviewLinkA0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOverviewLinkA0 overwrites any union data inside the OverviewLink_A as the provided OverviewLinkA0
+func (t *OverviewLink_A) FromOverviewLinkA0(v OverviewLinkA0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOverviewLinkA0 performs a merge with any union data inside the OverviewLink_A, using the provided OverviewLinkA0
+func (t *OverviewLink_A) MergeOverviewLinkA0(v OverviewLinkA0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsOverviewLinkA1 returns the union data inside the OverviewLink_A as a OverviewLinkA1
+func (t OverviewLink_A) AsOverviewLinkA1() (OverviewLinkA1, error) {
+	var body OverviewLinkA1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOverviewLinkA1 overwrites any union data inside the OverviewLink_A as the provided OverviewLinkA1
+func (t *OverviewLink_A) FromOverviewLinkA1(v OverviewLinkA1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOverviewLinkA1 performs a merge with any union data inside the OverviewLink_A, using the provided OverviewLinkA1
+func (t *OverviewLink_A) MergeOverviewLinkA1(v OverviewLinkA1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t OverviewLink_A) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *OverviewLink_A) UnmarshalJSON(b []byte) error {
+	err := t.union.UnmarshalJSON(b)
+	return err
+}
+
+// AsOverviewLinkB0 returns the union data inside the OverviewLink_B as a OverviewLinkB0
+func (t OverviewLink_B) AsOverviewLinkB0() (OverviewLinkB0, error) {
+	var body OverviewLinkB0
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOverviewLinkB0 overwrites any union data inside the OverviewLink_B as the provided OverviewLinkB0
+func (t *OverviewLink_B) FromOverviewLinkB0(v OverviewLinkB0) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOverviewLinkB0 performs a merge with any union data inside the OverviewLink_B, using the provided OverviewLinkB0
+func (t *OverviewLink_B) MergeOverviewLinkB0(v OverviewLinkB0) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+// AsOverviewLinkB1 returns the union data inside the OverviewLink_B as a OverviewLinkB1
+func (t OverviewLink_B) AsOverviewLinkB1() (OverviewLinkB1, error) {
+	var body OverviewLinkB1
+	err := json.Unmarshal(t.union, &body)
+	return body, err
+}
+
+// FromOverviewLinkB1 overwrites any union data inside the OverviewLink_B as the provided OverviewLinkB1
+func (t *OverviewLink_B) FromOverviewLinkB1(v OverviewLinkB1) error {
+	b, err := json.Marshal(v)
+	t.union = b
+	return err
+}
+
+// MergeOverviewLinkB1 performs a merge with any union data inside the OverviewLink_B, using the provided OverviewLinkB1
+func (t *OverviewLink_B) MergeOverviewLinkB1(v OverviewLinkB1) error {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+
+	merged, err := runtime.JSONMerge(t.union, b)
+	t.union = merged
+	return err
+}
+
+func (t OverviewLink_B) MarshalJSON() ([]byte, error) {
+	b, err := t.union.MarshalJSON()
+	return b, err
+}
+
+func (t *OverviewLink_B) UnmarshalJSON(b []byte) error {
 	err := t.union.UnmarshalJSON(b)
 	return err
 }
@@ -20774,6 +21110,9 @@ type ClientInterface interface {
 
 	// UiTopologyTableUiTopologyGet request
 	UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiTopologyOverviewUiTopologyApiOverviewGet request
+	UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// DiffUiTopologyDiffGet request
 	DiffUiTopologyDiffGet(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -29269,6 +29608,18 @@ func (c *Client) UiTenantSwitchUiTenantSwitchPost(ctx context.Context, reqEditor
 
 func (c *Client) UiTopologyTableUiTopologyGet(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiTopologyTableUiTopologyGetRequest(c.Server, params)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiTopologyOverviewUiTopologyApiOverviewGet(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -57880,6 +58231,71 @@ func NewUiTopologyTableUiTopologyGetRequest(server string, params *UiTopologyTab
 	return req, nil
 }
 
+// NewUiTopologyOverviewUiTopologyApiOverviewGetRequest generates requests for UiTopologyOverviewUiTopologyApiOverviewGet
+func NewUiTopologyOverviewUiTopologyApiOverviewGetRequest(server string, params *UiTopologyOverviewUiTopologyApiOverviewGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/topology/api/overview")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.GroupsCursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "groups_cursor", runtime.ParamLocationQuery, *params.GroupsCursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.LinksCursor != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "links_cursor", runtime.ParamLocationQuery, *params.LinksCursor); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
 // NewDiffUiTopologyDiffGetRequest generates requests for DiffUiTopologyDiffGet
 func NewDiffUiTopologyDiffGetRequest(server string, params *DiffUiTopologyDiffGetParams) (*http.Request, error) {
 	var err error
@@ -60934,6 +61350,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiTopologyTableUiTopologyGetWithResponse request
 	UiTopologyTableUiTopologyGetWithResponse(ctx context.Context, params *UiTopologyTableUiTopologyGetParams, reqEditors ...RequestEditorFn) (*UiTopologyTableUiTopologyGetResponse, error)
+
+	// UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request
+	UiTopologyOverviewUiTopologyApiOverviewGetWithResponse(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error)
 
 	// DiffUiTopologyDiffGetWithResponse request
 	DiffUiTopologyDiffGetWithResponse(ctx context.Context, params *DiffUiTopologyDiffGetParams, reqEditors ...RequestEditorFn) (*DiffUiTopologyDiffGetResponse, error)
@@ -71995,6 +72414,29 @@ func (r UiTopologyTableUiTopologyGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiTopologyOverviewUiTopologyApiOverviewGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *TopologyOverview
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiTopologyOverviewUiTopologyApiOverviewGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiTopologyOverviewUiTopologyApiOverviewGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type DiffUiTopologyDiffGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -78593,6 +79035,15 @@ func (c *ClientWithResponses) UiTopologyTableUiTopologyGetWithResponse(ctx conte
 		return nil, err
 	}
 	return ParseUiTopologyTableUiTopologyGetResponse(rsp)
+}
+
+// UiTopologyOverviewUiTopologyApiOverviewGetWithResponse request returning *UiTopologyOverviewUiTopologyApiOverviewGetResponse
+func (c *ClientWithResponses) UiTopologyOverviewUiTopologyApiOverviewGetWithResponse(ctx context.Context, params *UiTopologyOverviewUiTopologyApiOverviewGetParams, reqEditors ...RequestEditorFn) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error) {
+	rsp, err := c.UiTopologyOverviewUiTopologyApiOverviewGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp)
 }
 
 // DiffUiTopologyDiffGetWithResponse request returning *DiffUiTopologyDiffGetResponse
@@ -92943,6 +93394,39 @@ func ParseUiTopologyTableUiTopologyGetResponse(rsp *http.Response) (*UiTopologyT
 	}
 
 	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	}
+
+	return response, nil
+}
+
+// ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse parses an HTTP response from a UiTopologyOverviewUiTopologyApiOverviewGetWithResponse call
+func ParseUiTopologyOverviewUiTopologyApiOverviewGetResponse(rsp *http.Response) (*UiTopologyOverviewUiTopologyApiOverviewGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiTopologyOverviewUiTopologyApiOverviewGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest TopologyOverview
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
 	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
 		var dest HTTPValidationError
 		if err := json.Unmarshal(bodyBytes, &dest); err != nil {

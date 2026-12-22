@@ -22,6 +22,7 @@ client, so a token of the add-on carries the role Keycloak holds now.
 from __future__ import annotations
 
 import json
+import time
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any
@@ -36,6 +37,7 @@ from meho_backplane.auth.addon_routes import (
     NO_OPERATIONS_CODE,
     NO_OPERATIONS_MESSAGE,
     STALE_TOKEN_MESSAGE,
+    _token_allowed_for_operations,
 )
 from meho_backplane.auth.keycloak_admin import KeycloakAdminClient, KeycloakAdminError
 from meho_backplane.auth.operator import Operator, PrincipalKind, TenantRole
@@ -85,13 +87,22 @@ _NO_OPERATIONS = {"detail": NO_OPERATIONS_CODE, "message": NO_OPERATIONS_MESSAGE
 _STALE_TOKEN = {"detail": NO_OPERATIONS_CODE, "message": STALE_TOKEN_MESSAGE}
 
 
-def _mapper(value: str, *, mapper_id: str = "m-role") -> dict[str, Any]:
+def _mapper(
+    value: str, *, mapper_id: str = "m-role", access_token_claim: Any = "true"
+) -> dict[str, Any]:
+    config: dict[str, Any] = {
+        "claim.name": "tenant_role",
+        "claim.value": value,
+        "jsonType.label": "String",
+    }
+    if access_token_claim is not None:
+        config["access.token.claim"] = access_token_claim
     return {
         "id": mapper_id,
         "name": "tenant-role-claim",
         "protocol": "openid-connect",
         "protocolMapper": "oidc-hardcoded-claim-mapper",
-        "config": {"claim.name": "tenant_role", "claim.value": value, "jsonType.label": "String"},
+        "config": config,
     }
 
 
@@ -229,16 +240,26 @@ def _person(
     return {"Authorization": f"Bearer {token}"}
 
 
-async def _addon(key: Any, keycloak: _FakeKeycloak, name: str = "ops") -> dict[str, str]:
+async def _addon(
+    key: Any,
+    keycloak: _FakeKeycloak,
+    name: str = "ops",
+    *,
+    iat: int | None = None,
+) -> dict[str, str]:
     """A new token of the add-on: the role is the one Keycloak holds now."""
     row = await _row(name)
+    extra: dict[str, Any] = {"client_id": row.keycloak_client_id}
+    if iat is not None:
+        extra["iat"] = iat
+        extra["nbf"] = iat
     token = mint_token(
         key,
         sub=row.service_account_sub,
         tenant_role=keycloak.role(row.keycloak_internal_id),
         tenant_id=str(TENANT),
         principal_kind="service",
-        extra_claims={"client_id": row.keycloak_client_id},
+        extra_claims=extra,
     )
     return {"Authorization": f"Bearer {token}"}
 
@@ -419,6 +440,48 @@ async def test_pre_approval_reader_token_cannot_call_operations_routes_after_on(
         "/api/v1/operations/preview", json=preview_body, headers=post_on_token
     )
     assert preview_ok.status_code == 200, preview_ok.text
+
+
+async def test_pre_off_operator_token_is_rejected_after_off_on_cycle(
+    client: tuple[httpx.AsyncClient, Any], keycloak: _FakeKeycloak
+) -> None:
+    ac, key = client
+    await _pairing(keycloak, operations=True)
+    # Token issued before the off/on cycle: still unexpired and still carries
+    # the Operator role, but its ``iat`` predates the latest pairing update.
+    pre_off_token = await _addon(key, keycloak, iat=int(time.time()) - 10)
+    assert (await _approve(await _ask(client, False))).status == "ok"
+    assert (await _approve(await _ask(client, True))).status == "ok"
+
+    preview_body = _call(True)
+    for method, path, body in (
+        ("POST", "/api/v1/operations/preview", preview_body),
+        ("GET", "/api/v1/targets", None),
+        ("GET", "/api/v1/operations/groups", None),
+    ):
+        refused = await ac.request(method, path, json=body, headers=pre_off_token)
+        assert (refused.status_code, refused.json()) == (403, _STALE_TOKEN)
+    assert (await ac.get("/api/v1/health/live", headers=pre_off_token)).status_code == 200
+
+    # A freshly minted Operator token works, and keeps working after a heartbeat
+    # (heartbeats stamp ``last_seen_at`` without bumping ``updated_at``).
+    post_on_token = await _addon(key, keycloak)
+    assert (await ac.get("/api/v1/targets", headers=post_on_token)).status_code == 200
+    beat = await ac.post("/api/v1/addons/pairings/ops/heartbeat", headers=post_on_token)
+    assert beat.status_code == 200, beat.text
+    assert (await ac.get("/api/v1/targets", headers=post_on_token)).status_code == 200
+
+    # Fail closed when a token carries no ``iat`` claim.
+    row = await _row()
+    no_iat = Operator(
+        sub=row.service_account_sub or "sa-ops",
+        raw_jwt="fixture-jwt-not-real",
+        tenant_id=TENANT,
+        tenant_role=TenantRole.OPERATOR,
+        principal_kind=PrincipalKind.SERVICE,
+        token_iat=None,
+    )
+    assert _token_allowed_for_operations(no_iat, row) is False
 
 
 @pytest.mark.parametrize("wanted", [True, False])
@@ -770,6 +833,10 @@ async def test_a_run_with_a_card_that_shows_no_pairing_changes_nothing(
         httpx.Response(200, json=[{**_mapper("operator"), "protocolMapper": "oidc-script-mapper"}]),
         httpx.Response(200, json=[{**_mapper("operator"), "id": ""}]),
         httpx.Response(200, json=[{**_mapper("operator"), "config": None}]),
+        httpx.Response(200, json=[_mapper("operator", access_token_claim=None)]),
+        httpx.Response(200, json=[_mapper("operator", access_token_claim="false")]),
+        httpx.Response(200, json=[_mapper("operator", access_token_claim=False)]),
+        httpx.Response(200, json=[_mapper("operator", access_token_claim="")]),
         httpx.Response(403),
         httpx.Response(302),
     ],
@@ -782,6 +849,10 @@ async def test_a_run_with_a_card_that_shows_no_pairing_changes_nothing(
         "other-type",
         "no-id",
         "no-config",
+        "missing-access-token-claim",
+        "false-str-access-token-claim",
+        "false-bool-access-token-claim",
+        "empty-access-token-claim",
         "forbidden",
         "redirect",
     ],
@@ -798,6 +869,25 @@ async def test_an_unclear_mapper_answer_writes_nothing(answer: httpx.Response) -
                 await kc.set_client_tenant_role("kc-1", "read_only")
     assert put.called is False
     assert _ADMIN_SECRET not in str(raised.value)
+
+
+@pytest.mark.parametrize("claim_flag", ["true", "TRUE", True])
+async def test_enabled_access_token_claim_mapper_writes(claim_flag: Any) -> None:
+    with respx.mock(assert_all_called=False) as router:
+        router.post(url__regex=r".*/token$").mock(
+            return_value=httpx.Response(200, json={"access_token": "admin-tok"})
+        )
+        router.get(url__regex=r".*/protocol-mappers/models$").mock(
+            return_value=httpx.Response(
+                200, json=[_mapper("operator", access_token_claim=claim_flag)]
+            )
+        )
+        put = router.put(url__regex=r".*/protocol-mappers/models/m-role$").mock(
+            return_value=httpx.Response(204)
+        )
+        async with KeycloakAdminClient.from_settings() as kc:
+            await kc.set_client_tenant_role("kc-1", "read_only")
+    assert put.called is True
 
 
 @pytest.mark.parametrize("method", ["get", "put"])

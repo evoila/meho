@@ -1673,6 +1673,14 @@ def _extract_exp(claims: Any) -> int | None:
     return int(raw)
 
 
+def _extract_iat(claims: Any) -> int | None:
+    """Read the ``iat`` claim as whole seconds; ``None`` when absent or not a number."""
+    raw = claims.get("iat")
+    if isinstance(raw, bool) or not isinstance(raw, int | float):
+        return None
+    return int(raw)
+
+
 def _extract_azp(claims: Any) -> str | None:
     """Read the ``azp`` claim: the client the token was made for (#5515).
 
@@ -1940,6 +1948,7 @@ def _operator_from_claims(claims: Any, raw_jwt: str, settings: Settings) -> Oper
             tenants_claim_malformed=tenants_claim_malformed,
             auth_time=auth_time,
             token_exp=_extract_exp(claims),
+            token_iat=_extract_iat(claims),
             acr=acr,
             sid=sid,
             azp=_extract_azp(claims),

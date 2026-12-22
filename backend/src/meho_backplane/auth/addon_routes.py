@@ -34,6 +34,7 @@ REST one, so it runs :func:`reject_addon_on_mcp`: a paired add-on gets
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Final
 
 import structlog
@@ -119,12 +120,40 @@ NO_OPERATIONS_MESSAGE: Final[str] = (
     "`meho addon set-operations <name> --on`; an Admin approves the request."
 )
 STALE_TOKEN_MESSAGE: Final[str] = (
-    "This token has the Reader role. Operations access is turned on for this add-on; "
-    "fetch a new token with the Operator role to use operations routes."
+    "This token carries the Reader role or was issued before the latest change to "
+    "this add-on's operations access. Fetch a new token with the Operator role to "
+    "use operations routes."
 )
 _OPERATIONS_TOKEN_ROLES: Final[frozenset[TenantRole]] = frozenset(
     {TenantRole.OPERATOR, TenantRole.TENANT_ADMIN}
 )
+
+
+def _utc_epoch_seconds(value: datetime) -> int:
+    """Return *value* as whole UTC epoch seconds (treating naive SQLite stamps as UTC)."""
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=UTC)
+    return int(value.timestamp())
+
+
+def _token_allowed_for_operations(operator: Operator, pairing: AddonPairing) -> bool:
+    """Return True when *operator*'s token may call operations routes for *pairing*.
+
+    Requires the pairing's stored ``operations_access`` flag, an Operator (or
+    higher) role in the token itself, and a token ``iat`` at or after the
+    pairing's last rights/config update (``updated_at``) so neither a
+    pre-approval Reader token nor a pre-off Operator token can be reused after
+    an off/on cycle.
+    """
+    if not pairing.operations_access:
+        return False
+    if operator.effective_tenant_role not in _OPERATIONS_TOKEN_ROLES:
+        return False
+    if operator.token_iat is None:
+        return False
+    return operator.token_iat >= _utc_epoch_seconds(pairing.updated_at)
+
+
 UNPAIRED_CODE: Final[str] = "addon_login_not_paired"
 UNPAIRED_MESSAGE: Final[str] = (
     "This add-on login has no pairing. Pair the add-on to get a new login."
@@ -227,7 +256,7 @@ async def reject_paired_addon_off_its_routes(operator: Operator, request: Reques
     if route in ADDON_ROUTES:
         return
     if route in ADDON_OPERATIONS_ROUTES:
-        if pairing.operations_access and operator.effective_tenant_role in _OPERATIONS_TOKEN_ROLES:
+        if _token_allowed_for_operations(operator, pairing):
             return
         code = NO_OPERATIONS_CODE
         message = STALE_TOKEN_MESSAGE if pairing.operations_access else NO_OPERATIONS_MESSAGE

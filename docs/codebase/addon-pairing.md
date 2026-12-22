@@ -95,18 +95,23 @@ The route changes nothing itself. It sends the call to the typed operation
 - **In Keycloak** only the value of one protocol mapper changes: the
   hardcoded-claim mapper for `tenant_role` that pairing made
   (`KeycloakAdminClient.set_client_tenant_role`). When the client does not have
-  exactly one mapper for that claim, MEHO writes nothing and the call fails.
+  exactly one mapper for that claim, or `access.token.claim` is not enabled on
+  it, MEHO writes nothing and the call fails.
 - **Turned on**, the operations routes open with the next token the add-on
-  gets. Its current token still has the Reader role, and `addon_routes.py`
-  refuses Reader-role tokens on operations routes with 403 `insufficient_role`
-  until the add-on fetches a new Operator token.
+  gets. `addon_routes.py` refuses both Reader-role tokens and stale Operator
+  tokens issued before the pairing's latest `updated_at` (including pre-off
+  Operator tokens across an off/on cycle) with 403 `insufficient_role` until
+  the add-on fetches a new Operator token. Heartbeats stamp `last_seen_at`
+  without bumping `updated_at`.
 
-To go back to v0.49.0 or an older release, first complete an approved
-`meho addon set-operations <name> --off` change (approved in the web console
-and finished in Keycloak) for every add-on that has operations access, and wait
-for previously issued Operator tokens to expire before downgrading: an older
-release does not know the short list and gives an add-on login with the
-Operator role every route of that role.
+To go back to v0.49.0 or an older release, first confirm every paired add-on's
+Keycloak login holds the `read_only` role — including any pairing MEHO already
+lists as off whose `--off` failed in Keycloak (re-run and approve
+`meho addon set-operations <name> --off` until Keycloak succeeds, or check the
+client's `tenant_role` mapper directly) — and wait for all previously issued
+Operator tokens to expire before downgrading: an older release does not know
+the short list and gives an add-on login with the Operator role every route of
+that role.
 
 ### The short list of routes
 
@@ -348,7 +353,7 @@ can still mint tokens), then hard-delete the row. Audited
 (`op_id=addon.unpair`).
 
 **Set operations** (`PUT /api/v1/addons/pairings/{name}/operations-access`,
-`operator`, a person only): see **Changing the choice in place**. Audited
+`tenant_admin`, a person only): see **Changing the choice in place**. Audited
 (`op_id=addon.set_operations`).
 
 **Heartbeat** (`POST /api/v1/addons/pairings/{name}/heartbeat`): the paired

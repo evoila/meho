@@ -689,7 +689,9 @@ class AddonPairingService:
                 requested_name=name,
             )
             row.last_seen_at = datetime.now(UTC)
-            row.updated_at = datetime.now(UTC)
+            # Keep ``updated_at`` scoped to pairing configuration/rights changes
+            # (pair / set_operations_access); operations routes compare token
+            # ``iat`` against ``updated_at`` so heartbeats must not bump it.
             await session.flush()
             await session.refresh(row)
             entry = PairedAddonRead.model_validate(row)

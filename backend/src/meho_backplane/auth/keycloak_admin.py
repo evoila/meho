@@ -238,12 +238,21 @@ def _encode_path_segment(value: str, *, what: str) -> str:
     return quote(value, safe="").replace(".", "%2E")
 
 
+def _access_token_claim_enabled(config: dict[str, Any]) -> bool:
+    """Return True when Keycloak's ``access.token.claim`` config is enabled."""
+    raw = config.get("access.token.claim")
+    if isinstance(raw, bool):
+        return raw
+    return isinstance(raw, str) and raw.strip().lower() == "true"
+
+
 def _tenant_role_mapper(resp: httpx.Response) -> dict[str, Any]:
     """The one hardcoded ``tenant_role`` mapper in a client's list of protocol mappers.
 
     Every mapper that writes the ``tenant_role`` claim counts. None, more
-    than one, or one of another type raises :class:`KeycloakAdminError`, and
-    so does an answer that is not a list of mappers.
+    than one, one of another type, or one without ``access.token.claim``
+    enabled raises :class:`KeycloakAdminError`, and so does an answer that is
+    not a list of mappers.
     """
     try:
         mappers: Any = resp.json()
@@ -266,6 +275,7 @@ def _tenant_role_mapper(resp: httpx.Response) -> dict[str, Any]:
         mapper.get("protocolMapper") != "oidc-hardcoded-claim-mapper"
         or not isinstance(mapper.get("id"), str)
         or not mapper["id"]
+        or not _access_token_claim_enabled(mapper["config"])
     ):
         raise KeycloakAdminError("Keycloak tenant_role mapper is not the one MEHO made")
     return mapper

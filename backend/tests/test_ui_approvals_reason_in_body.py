@@ -78,7 +78,19 @@ _IN_ADDRESS = "from-the-address"
 #: line. A text a person types is not one of them: it is a form field of
 #: a POST.
 _ADDRESS_VALUES = frozenset(
-    {"request_id", "tab", "work_ref", "offset", "partial", "order", "page", "state", "challenge"}
+    {
+        "request_id",
+        "tab",
+        "work_ref",
+        "offset",
+        "partial",
+        "order",
+        "shown",
+        "since",
+        "page",
+        "state",
+        "challenge",
+    }
 )
 
 #: The address values that MEHO makes itself and that are a UUID, not a text.

@@ -400,7 +400,7 @@ egress rules to:
   Keycloak (`coreKeycloak.enabled`) instead `tcp/8080` to a `podSelector`
   matching its pod (`app.kubernetes.io/name: keycloak` and the release),
   and `keycloakCIDR` is not used (#4591)
-- Broadcast subchart — `tcp/<broadcast.service.port>` (default 6379) to a
+- Broadcast subchart — `tcp/6379` (the Pod port, whatever `broadcast.service.port` is) to a
   `podSelector` matching the in-cluster broadcast subchart's selector
   labels (`app.kubernetes.io/name: broadcast`); the rule is conditional
   on `broadcast.enabled: true` and is omitted when the broadcast subchart

@@ -15692,6 +15692,11 @@ type UiConnectorsListUiConnectorsGetParams struct {
 	Product *string                                            `form:"product,omitempty" json:"product,omitempty"`
 }
 
+// UiConnectorsCreateModalUiConnectorsCreateGetParams defines parameters for UiConnectorsCreateModalUiConnectorsCreateGet.
+type UiConnectorsCreateModalUiConnectorsCreateGetParams struct {
+	Product *string `form:"product,omitempty" json:"product,omitempty"`
+}
+
 // UiConnectorsOverridesUiConnectorsOverridesGetParams defines parameters for UiConnectorsOverridesUiConnectorsOverridesGet.
 type UiConnectorsOverridesUiConnectorsOverridesGetParams struct {
 	Show *UiConnectorsOverridesUiConnectorsOverridesGetParamsShow `form:"show,omitempty" json:"show,omitempty"`
@@ -15798,6 +15803,11 @@ type UiConventionsListUiConventionsGetParams struct {
 // CorpusIndexUiCorpusGetParams defines parameters for CorpusIndexUiCorpusGet.
 type CorpusIndexUiCorpusGetParams struct {
 	Target *string `form:"target,omitempty" json:"target,omitempty"`
+}
+
+// UiGetStartedUiGetStartedGetParams defines parameters for UiGetStartedUiGetStartedGet.
+type UiGetStartedUiGetStartedGetParams struct {
+	Product *string `form:"product,omitempty" json:"product,omitempty"`
 }
 
 // IndexUiGrantsGetParams defines parameters for IndexUiGrantsGet.
@@ -20123,9 +20133,9 @@ type ClientInterface interface {
 	UiConnectorsListUiConnectorsGet(ctx context.Context, params *UiConnectorsListUiConnectorsGetParams, body UiConnectorsListUiConnectorsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCreateModalUiConnectorsCreateGetWithBody request with any body
-	UiConnectorsCreateModalUiConnectorsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsCreateModalUiConnectorsCreateGetWithBody(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
-	UiConnectorsCreateModalUiConnectorsCreateGet(ctx context.Context, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+	UiConnectorsCreateModalUiConnectorsCreateGet(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// UiConnectorsCreateSubmitUiConnectorsCreatePostWithBody request with any body
 	UiConnectorsCreateSubmitUiConnectorsCreatePostWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -20406,6 +20416,9 @@ type ClientInterface interface {
 
 	// UiFirstStartUiFirstStartGet request
 	UiFirstStartUiFirstStartGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	// UiGetStartedUiGetStartedGet request
+	UiGetStartedUiGetStartedGet(ctx context.Context, params *UiGetStartedUiGetStartedGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
 
 	// IndexUiGrantsGet request
 	IndexUiGrantsGet(ctx context.Context, params *IndexUiGrantsGetParams, reqEditors ...RequestEditorFn) (*http.Response, error)
@@ -26304,8 +26317,8 @@ func (c *Client) UiConnectorsListUiConnectorsGet(ctx context.Context, params *Ui
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsCreateModalUiConnectorsCreateGetWithBody(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody(c.Server, contentType, body)
+func (c *Client) UiConnectorsCreateModalUiConnectorsCreateGetWithBody(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody(c.Server, params, contentType, body)
 	if err != nil {
 		return nil, err
 	}
@@ -26316,8 +26329,8 @@ func (c *Client) UiConnectorsCreateModalUiConnectorsCreateGetWithBody(ctx contex
 	return c.Client.Do(req)
 }
 
-func (c *Client) UiConnectorsCreateModalUiConnectorsCreateGet(ctx context.Context, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
-	req, err := NewUiConnectorsCreateModalUiConnectorsCreateGetRequest(c.Server, body)
+func (c *Client) UiConnectorsCreateModalUiConnectorsCreateGet(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiConnectorsCreateModalUiConnectorsCreateGetRequest(c.Server, params, body)
 	if err != nil {
 		return nil, err
 	}
@@ -27602,6 +27615,18 @@ func (c *Client) EditUiEventSourcesSlugEditPostWithFormdataBody(ctx context.Cont
 
 func (c *Client) UiFirstStartUiFirstStartGet(ctx context.Context, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewUiFirstStartUiFirstStartGetRequest(c.Server)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) UiGetStartedUiGetStartedGet(ctx context.Context, params *UiGetStartedUiGetStartedGetParams, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewUiGetStartedUiGetStartedGetRequest(c.Server, params)
 	if err != nil {
 		return nil, err
 	}
@@ -50244,18 +50269,18 @@ func NewUiConnectorsListUiConnectorsGetRequestWithBody(server string, params *Ui
 }
 
 // NewUiConnectorsCreateModalUiConnectorsCreateGetRequest calls the generic UiConnectorsCreateModalUiConnectorsCreateGet builder with application/json body
-func NewUiConnectorsCreateModalUiConnectorsCreateGetRequest(server string, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody) (*http.Request, error) {
+func NewUiConnectorsCreateModalUiConnectorsCreateGetRequest(server string, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
 	buf, err := json.Marshal(body)
 	if err != nil {
 		return nil, err
 	}
 	bodyReader = bytes.NewReader(buf)
-	return NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody(server, "application/json", bodyReader)
+	return NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody(server, params, "application/json", bodyReader)
 }
 
 // NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody generates requests for UiConnectorsCreateModalUiConnectorsCreateGet with any type of body
-func NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody(server string, contentType string, body io.Reader) (*http.Request, error) {
+func NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody(server string, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, contentType string, body io.Reader) (*http.Request, error) {
 	var err error
 
 	serverURL, err := url.Parse(server)
@@ -50271,6 +50296,28 @@ func NewUiConnectorsCreateModalUiConnectorsCreateGetRequestWithBody(server strin
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Product != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), body)
@@ -53395,6 +53442,55 @@ func NewUiFirstStartUiFirstStartGetRequest(server string) (*http.Request, error)
 	queryURL, err := serverURL.Parse(operationPath)
 	if err != nil {
 		return nil, err
+	}
+
+	req, err := http.NewRequest("GET", queryURL.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return req, nil
+}
+
+// NewUiGetStartedUiGetStartedGetRequest generates requests for UiGetStartedUiGetStartedGet
+func NewUiGetStartedUiGetStartedGetRequest(server string, params *UiGetStartedUiGetStartedGetParams) (*http.Request, error) {
+	var err error
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/ui/get-started")
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if params != nil {
+		queryValues := queryURL.Query()
+
+		if params.Product != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		queryURL.RawQuery = queryValues.Encode()
 	}
 
 	req, err := http.NewRequest("GET", queryURL.String(), nil)
@@ -60299,9 +60395,9 @@ type ClientWithResponsesInterface interface {
 	UiConnectorsListUiConnectorsGetWithResponse(ctx context.Context, params *UiConnectorsListUiConnectorsGetParams, body UiConnectorsListUiConnectorsGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsListUiConnectorsGetResponse, error)
 
 	// UiConnectorsCreateModalUiConnectorsCreateGetWithBodyWithResponse request with any body
-	UiConnectorsCreateModalUiConnectorsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error)
+	UiConnectorsCreateModalUiConnectorsCreateGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error)
 
-	UiConnectorsCreateModalUiConnectorsCreateGetWithResponse(ctx context.Context, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error)
+	UiConnectorsCreateModalUiConnectorsCreateGetWithResponse(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error)
 
 	// UiConnectorsCreateSubmitUiConnectorsCreatePostWithBodyWithResponse request with any body
 	UiConnectorsCreateSubmitUiConnectorsCreatePostWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateSubmitUiConnectorsCreatePostResponse, error)
@@ -60582,6 +60678,9 @@ type ClientWithResponsesInterface interface {
 
 	// UiFirstStartUiFirstStartGetWithResponse request
 	UiFirstStartUiFirstStartGetWithResponse(ctx context.Context, reqEditors ...RequestEditorFn) (*UiFirstStartUiFirstStartGetResponse, error)
+
+	// UiGetStartedUiGetStartedGetWithResponse request
+	UiGetStartedUiGetStartedGetWithResponse(ctx context.Context, params *UiGetStartedUiGetStartedGetParams, reqEditors ...RequestEditorFn) (*UiGetStartedUiGetStartedGetResponse, error)
 
 	// IndexUiGrantsGetWithResponse request
 	IndexUiGrantsGetWithResponse(ctx context.Context, params *IndexUiGrantsGetParams, reqEditors ...RequestEditorFn) (*IndexUiGrantsGetResponse, error)
@@ -70021,6 +70120,28 @@ func (r UiFirstStartUiFirstStartGetResponse) StatusCode() int {
 	return 0
 }
 
+type UiGetStartedUiGetStartedGetResponse struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON422      *HTTPValidationError
+}
+
+// Status returns HTTPResponse.Status
+func (r UiGetStartedUiGetStartedGetResponse) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r UiGetStartedUiGetStartedGetResponse) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type IndexUiGrantsGetResponse struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -76471,16 +76592,16 @@ func (c *ClientWithResponses) UiConnectorsListUiConnectorsGetWithResponse(ctx co
 }
 
 // UiConnectorsCreateModalUiConnectorsCreateGetWithBodyWithResponse request with arbitrary body returning *UiConnectorsCreateModalUiConnectorsCreateGetResponse
-func (c *ClientWithResponses) UiConnectorsCreateModalUiConnectorsCreateGetWithBodyWithResponse(ctx context.Context, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error) {
-	rsp, err := c.UiConnectorsCreateModalUiConnectorsCreateGetWithBody(ctx, contentType, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsCreateModalUiConnectorsCreateGetWithBodyWithResponse(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error) {
+	rsp, err := c.UiConnectorsCreateModalUiConnectorsCreateGetWithBody(ctx, params, contentType, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
 	return ParseUiConnectorsCreateModalUiConnectorsCreateGetResponse(rsp)
 }
 
-func (c *ClientWithResponses) UiConnectorsCreateModalUiConnectorsCreateGetWithResponse(ctx context.Context, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error) {
-	rsp, err := c.UiConnectorsCreateModalUiConnectorsCreateGet(ctx, body, reqEditors...)
+func (c *ClientWithResponses) UiConnectorsCreateModalUiConnectorsCreateGetWithResponse(ctx context.Context, params *UiConnectorsCreateModalUiConnectorsCreateGetParams, body UiConnectorsCreateModalUiConnectorsCreateGetJSONRequestBody, reqEditors ...RequestEditorFn) (*UiConnectorsCreateModalUiConnectorsCreateGetResponse, error) {
+	rsp, err := c.UiConnectorsCreateModalUiConnectorsCreateGet(ctx, params, body, reqEditors...)
 	if err != nil {
 		return nil, err
 	}
@@ -77407,6 +77528,15 @@ func (c *ClientWithResponses) UiFirstStartUiFirstStartGetWithResponse(ctx contex
 		return nil, err
 	}
 	return ParseUiFirstStartUiFirstStartGetResponse(rsp)
+}
+
+// UiGetStartedUiGetStartedGetWithResponse request returning *UiGetStartedUiGetStartedGetResponse
+func (c *ClientWithResponses) UiGetStartedUiGetStartedGetWithResponse(ctx context.Context, params *UiGetStartedUiGetStartedGetParams, reqEditors ...RequestEditorFn) (*UiGetStartedUiGetStartedGetResponse, error) {
+	rsp, err := c.UiGetStartedUiGetStartedGet(ctx, params, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseUiGetStartedUiGetStartedGetResponse(rsp)
 }
 
 // IndexUiGrantsGetWithResponse request returning *IndexUiGrantsGetResponse
@@ -90717,6 +90847,32 @@ func ParseUiFirstStartUiFirstStartGetResponse(rsp *http.Response) (*UiFirstStart
 	response := &UiFirstStartUiFirstStartGetResponse{
 		Body:         bodyBytes,
 		HTTPResponse: rsp,
+	}
+
+	return response, nil
+}
+
+// ParseUiGetStartedUiGetStartedGetResponse parses an HTTP response from a UiGetStartedUiGetStartedGetWithResponse call
+func ParseUiGetStartedUiGetStartedGetResponse(rsp *http.Response) (*UiGetStartedUiGetStartedGetResponse, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &UiGetStartedUiGetStartedGetResponse{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest HTTPValidationError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
 	}
 
 	return response, nil

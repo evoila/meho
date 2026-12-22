@@ -93,9 +93,10 @@ _REST_INFRA_TAGS = frozenset({"health", "version", "mcp"})
 _REST_UNTAGGED_INFRA_PATHS = frozenset({"/", "/metrics"})
 
 #: ``active_surface`` keys that are console chrome, not feature areas:
-#: the account page (``/ui/account``). The dashboard passes no
-#: ``active_surface`` at all, so it never reaches the mapping.
-_UI_CHROME_SURFACES = frozenset({"account"})
+#: the account page (``/ui/account``) and the guide for a new person
+#: (``/ui/get-started``), which only links to other pages. The dashboard
+#: passes no ``active_surface`` at all, so it never reaches the mapping.
+_UI_CHROME_SURFACES = frozenset({"account", "get-started"})
 
 _OPERATION_METHODS = frozenset(
     ("get", "put", "post", "delete", "options", "head", "patch", "trace"),

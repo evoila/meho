@@ -18153,8 +18153,21 @@
           "ui-connectors"
         ],
         "summary": "Ui Connectors Create Modal",
-        "description": "``GET /ui/connectors/create`` -- HTMX-loaded create modal fragment.",
+        "description": "``GET /ui/connectors/create[?product=...]`` -- HTMX-loaded create modal fragment.",
         "operationId": "ui_connectors_create_modal_ui_connectors_create_get",
+        "parameters": [
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Product"
+            }
+          }
+        ],
         "requestBody": {
           "content": {
             "application/json": {
@@ -28312,6 +28325,51 @@
               "text/html": {
                 "schema": {
                   "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/ui/get-started": {
+      "get": {
+        "tags": [
+          "ui-get-started"
+        ],
+        "summary": "Ui Get Started",
+        "description": "``GET /ui/get-started``. *product* is the product picked in step 2.",
+        "operationId": "ui_get_started_ui_get_started_get",
+        "parameters": [
+          {
+            "name": "product",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 100,
+              "default": "",
+              "title": "Product"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "text/html": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
                 }
               }
             }

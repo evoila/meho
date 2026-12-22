@@ -15,7 +15,7 @@ These tests check:
 * ``tools/call`` checks the call against the texts the session listed;
 * the ``tools/call`` audit row names the choice;
 * the request usage event names the choice, also when
-  ``AUDIT_WRAPPER_ROWS_RETIRED`` leaves out the audit row;
+  request counting leaves out the audit row;
 * a profile and the short texts work together, also over HTTP.
 """
 
@@ -280,7 +280,6 @@ def test_http_unknown_texts_is_a_bad_request(
 def retired_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
     """The app with usage events on and the wrapper audit rows retired."""
     monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", "true")
     _set_switch(monkeypatch, on=False)
     op = build_operator(TenantRole.OPERATOR)
 
@@ -289,9 +288,11 @@ def retired_client(monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClient]:
         structlog.contextvars.bind_contextvars(operator_sub=op.sub, tenant_id=str(op.tenant_id))
         return op
 
+    from tests.mcp_test_fixtures import _McpSessionTestClient
+
     production_app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_verify
     try:
-        with TestClient(production_app) as client:
+        with _McpSessionTestClient(production_app, op) as client:
             yield client
     finally:
         production_app.dependency_overrides.pop(verify_mcp_jwt_and_bind, None)

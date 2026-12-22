@@ -34,9 +34,10 @@ Two kinds of session get a link:
   sessions claim (two conversations of one login ran the same operation at
   the same time) links to neither.
 
-All of it is behind the switch ``AUDIT_SESSION_LINKS`` (off by default,
-:func:`session_links_on`). Off, an upload stores no link and the read
-routes do not look one up.
+Each lookup reads at most :data:`_MAX_MATCHING_ROWS` audit rows. When more
+rows match, the upload links nothing of that kind and logs it: a cut list
+could name the wrong session, and an unbounded read could hold the upload
+open for long.
 
 :func:`stored_session_for` answers the read side. Only a caller that
 :func:`may_read_sessions` may see the link; for any other caller the read
@@ -52,6 +53,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Final
 
+import structlog
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -72,14 +74,12 @@ from meho_backplane.session_store.models import (
 )
 from meho_backplane.session_store.rights import SessionRight, has_right
 from meho_backplane.session_store.tool_calls import CliCall, ToolCall
-from meho_backplane.settings import get_settings
 
 __all__ = [
     "StoredSessionLink",
     "link_cli_calls",
     "link_mcp_sessions",
     "may_read_sessions",
-    "session_links_on",
     "stored_session_for",
 ]
 
@@ -98,6 +98,20 @@ _CLI_SLACK: Final[timedelta] = timedelta(seconds=30)
 #: How many command words or paths go into one ``IN`` list of the CLI row query.
 _WORDS_PER_QUERY: Final[int] = 500
 
+#: Most audit rows one lookup reads. More rows link nothing of that kind.
+_MAX_MATCHING_ROWS: Final[int] = 5_000
+
+_log = structlog.get_logger(__name__)
+
+
+def _log_too_many_rows(record: AgentSessionRecord, kind: str) -> None:
+    _log.warning(
+        "session_store_links_skipped_too_many_rows",
+        record_id=str(record.id),
+        kind=kind,
+        max_rows=_MAX_MATCHING_ROWS,
+    )
+
 
 @dataclass(frozen=True)
 class StoredSessionLink:
@@ -107,11 +121,6 @@ class StoredSessionLink:
     """The id to read the session with (``meho sessions show <id>``)."""
     hosted_run: bool
     """True when the session is a hosted agent run; its id is the run id."""
-
-
-def session_links_on() -> bool:
-    """Whether the switch ``AUDIT_SESSION_LINKS`` is on (off by default)."""
-    return get_settings().audit_session_links
 
 
 def may_read_sessions(operator: Operator) -> bool:
@@ -135,7 +144,8 @@ async def _matching_rows(
     wanted: set[tuple[str, str]],
     started_at: datetime,
     now: datetime,
-) -> list[Any]:
+) -> list[Any] | None:
+    """Return the matching rows, oldest first, or ``None`` when more than the cap match."""
     params_hash = AuditLog.payload["params_hash"].as_string()
     op_id = AuditLog.payload["op_id"].as_string()
     conditions = [
@@ -153,8 +163,12 @@ async def _matching_rows(
         select(AuditLog.agent_session_id, op_id, params_hash, AuditLog.work_ref)
         .where(*conditions)
         .order_by(AuditLog.occurred_at)
+        .limit(_MAX_MATCHING_ROWS + 1)
     )
-    return [row for row in result.all() if (row[1], row[2]) in wanted]
+    rows = result.all()
+    if len(rows) > _MAX_MATCHING_ROWS:
+        return None
+    return [row for row in rows if (row[1], row[2]) in wanted]
 
 
 async def link_mcp_sessions(
@@ -174,6 +188,9 @@ async def link_mcp_sessions(
     # conflict into a clean 409. The caller inserted a new record already.
     with session.no_autoflush:
         rows = await _matching_rows(session, record, _wanted(tool_calls), record.started_at, now)
+        if rows is None:
+            _log_too_many_rows(record, "mcp")
+            return 0
         sessions_of_call: dict[tuple[str, str], set[uuid.UUID]] = defaultdict(set)
         for mcp_session_id, op_id, params_hash, _work_ref in rows:
             sessions_of_call[(op_id, params_hash)].add(mcp_session_id)
@@ -293,7 +310,8 @@ def _cli_row_matches(
 
 async def _matching_cli_rows(
     session: AsyncSession, record: AgentSessionRecord, calls: Sequence[CliCall]
-) -> set[uuid.UUID]:
+) -> set[uuid.UUID] | None:
+    """Return the ids of the matching CLI rows, or ``None`` when more than the cap match."""
     op_id = AuditLog.payload["op_id"].as_string()
     command = AuditLog.payload[CLI_COMMAND_KEY].as_string()
     # A row matches by its op_id (``meho call k8s pods.list``) or by the
@@ -305,10 +323,13 @@ async def _matching_cli_rows(
     begin = min(call.started_at for call in calls) - _CLI_SLACK
     end = max(call.ended_at for call in calls) + _CLI_SLACK
     matched: set[uuid.UUID] = set()
+    # The cap counts every row read, over all queries of this upload.
+    left = _MAX_MATCHING_ROWS
     for column, values in lookups:
         for start in range(0, len(values), _WORDS_PER_QUERY):
             result = await session.execute(
-                select(AuditLog.id, op_id, command, AuditLog.occurred_at).where(
+                select(AuditLog.id, op_id, command, AuditLog.occurred_at)
+                .where(
                     AuditLog.tenant_id == record.tenant_id,
                     AuditLog.operator_sub == record.uploaded_by_sub,
                     AuditLog.agent_session_id.is_not(None),
@@ -317,10 +338,15 @@ async def _matching_cli_rows(
                     AuditLog.occurred_at >= begin,
                     AuditLog.occurred_at <= end,
                 )
+                .limit(left + 1)
             )
+            rows = result.all()
+            if len(rows) > left:
+                return None
+            left -= len(rows)
             matched.update(
                 row_id
-                for row_id, row_op, row_command, when in result.all()
+                for row_id, row_op, row_command, when in rows
                 if _cli_row_matches(row_op, row_command, when, calls)
             )
     return matched
@@ -341,6 +367,9 @@ async def link_cli_calls(
         return 0
     with session.no_autoflush:
         matched = await _matching_cli_rows(session, record, cli_calls)
+        if matched is None:
+            _log_too_many_rows(record, "cli")
+            return 0
         if not matched:
             return 0
         existing = set(

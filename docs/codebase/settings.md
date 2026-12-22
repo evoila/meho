@@ -589,7 +589,7 @@ The apply binds `op_id=settings.import` and owns its transaction
 request's one audit row, with the id that the revision keeps, to the same
 transaction as the settings and the revision, and commits them together.
 The row is the one the audit middleware would write: `legacy_request`, or
-`operation_execution` with `AUDIT_WRAPPER_ROWS_RETIRED=true`, with the
+`operation_execution` with request counting on, with the
 `target_id` of a changed target, the `client` block of the login
 (`AUDIT_CLIENT_IDENTITY`) and the time since the request started. The
 middleware then writes no row of its own in either mode, and sends this

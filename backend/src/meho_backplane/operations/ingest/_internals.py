@@ -604,8 +604,8 @@ async def write_audit_row(
     the agent run's session when the action runs inside an agent loop,
     else the MCP session the client sent. It is set here, on every
     service-level row, so a session search finds the action whether or
-    not ``AUDIT_WRAPPER_ROWS_RETIRED`` is on (the cutover listener only
-    fills lineage when that setting is on). ``None`` for a plain REST
+    not request counting is on (the cutover listener only fills lineage
+    when it is on). ``None`` for a plain REST
     request without a session.
 
     ``event_class`` is ``operation_execution`` for every action except a

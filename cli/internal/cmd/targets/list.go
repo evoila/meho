@@ -38,6 +38,7 @@ import (
 func newListCmd() *cobra.Command {
 	var (
 		product           string
+		unsafeNames       bool
 		limit             int
 		cursor            string
 		jsonOut           bool
@@ -48,7 +49,9 @@ func newListCmd() *cobra.Command {
 		Short: "List targets in your tenant",
 		Long: "list calls GET /api/v1/targets and renders the targets " +
 			"registered in the operator's tenant. Optional --product " +
-			"narrows by product slug (exact match). Results are keyset-" +
+			"narrows by product slug (exact match). Optional --unsafe-names " +
+			"lists only targets whose name, aliases, or secret_ref hold " +
+			"characters outside the safe set. Results are keyset-" +
 			"paginated by name; pass --cursor <last-name-seen> to fetch " +
 			"the next page. --limit caps the page size (1..500, default " +
 			"100). --json emits the raw API response so operators can " +
@@ -59,6 +62,7 @@ func newListCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runList(cmd, listOptions{
 				Product:           product,
+				UnsafeNames:       unsafeNames,
 				Limit:             limit,
 				Cursor:            cursor,
 				JSONOut:           jsonOut,
@@ -68,6 +72,8 @@ func newListCmd() *cobra.Command {
 	}
 	cmd.Flags().StringVarP(&product, "product", "p", "",
 		"filter by product slug (exact match)")
+	cmd.Flags().BoolVar(&unsafeNames, "unsafe-names", false,
+		"list only targets whose name, aliases, or secret_ref hold characters outside the safe set")
 	cmd.Flags().IntVar(&limit, "limit", 0,
 		"max targets per page (1..500, server default 100 when omitted)")
 	cmd.Flags().StringVar(&cursor, "cursor", "",
@@ -81,6 +87,7 @@ func newListCmd() *cobra.Command {
 
 type listOptions struct {
 	Product           string
+	UnsafeNames       bool
 	Limit             int
 	Cursor            string
 	JSONOut           bool
@@ -141,6 +148,10 @@ func buildListParams(opts listOptions) *api.ListTargetsApiV1TargetsGetParams {
 	if opts.Product != "" {
 		p := opts.Product
 		params.Product = &p
+	}
+	if opts.UnsafeNames {
+		u := true
+		params.UnsafeNames = &u
 	}
 	if opts.Limit > 0 {
 		l := opts.Limit

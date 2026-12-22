@@ -62,19 +62,12 @@ test("each tool kind gets its own listed client and the Meho-Tool header", async
   }
 });
 
-test("no usable entry for the kind keeps meho-mcp and sends no header", async () => {
+test("valid response with no entry for the kind keeps meho-mcp and sends no header", async () => {
   for (const body of [
     {},
     { mcp_clients: {} },
-    { mcp_clients: null },
-    { mcp_clients: ["meho-mcp-code"] },
-    { mcp_clients: "meho-mcp-code" },
-    { mcp_clients: { "claude-desktop": "meho-mcp-desktop" } },
-    { mcp_clients: { "claude-code": "" } },
-    { mcp_clients: { "claude-code": 42 } },
-    { mcp_clients: { "claude-code": 'a"b' } },
-    { mcp_clients: { "claude-code": "x".repeat(256) } },
-    null,
+    { mcp_clients: {}, mcp_clients_status: "ok" },
+    { mcp_clients: { "claude-desktop": "meho-mcp-desktop" }, mcp_clients_status: "ok" },
   ]) {
     const { impl } = fakeFetch(body);
     const said = [];
@@ -89,35 +82,80 @@ test("no usable entry for the kind keeps meho-mcp and sends no header", async ()
   }
 });
 
-test("a failed read keeps meho-mcp, sends no header, and says why", async () => {
+test("malformed discovery fields or unsupported status fail closed without falling back", async () => {
+  const planted = "CANARY_SECRET_STATUS_9911\nINJECTED_LOG_LINE";
+  for (const body of [
+    { mcp_clients_status: "ok" },
+    { mcp_clients_status: "ok", mcp_clients: null },
+    { mcp_clients_status: planted, mcp_clients: LIST },
+    { mcp_clients: null },
+    { mcp_clients: ["meho-mcp-code"] },
+    { mcp_clients: "meho-mcp-code" },
+    { mcp_clients: { "claude-code": "" } },
+    { mcp_clients: { "claude-code": 42 } },
+    { mcp_clients: { "claude-code": 'a"b' } },
+    { mcp_clients: { "claude-code": "x".repeat(256) } },
+  ]) {
+    const { impl } = fakeFetch(body);
+    const said = [];
+    await assert.rejects(
+      () =>
+        resolveToolClient({
+          kind: "claude-code",
+          mcpUrl: MCP_URL,
+          fetchImpl: impl,
+          say: (t) => said.push(t),
+        }),
+      undefined,
+      JSON.stringify(body),
+    );
+    assert.equal(said.length, 1, JSON.stringify(body));
+    assert.match(said[0], /cannot pick a login client/, JSON.stringify(body));
+    assert.equal(said[0].includes("CANARY_SECRET_STATUS_9911"), false);
+    assert.equal(said[0].includes("\n"), false);
+  }
+});
+
+test("a failed read fails closed without falling back to meho-mcp", async () => {
   const failures = [
     fakeFetch({ mcp_clients: LIST }, 404).impl,
     fakeFetch({ mcp_clients: LIST }, 503).impl,
     fakeFetch("not json").impl,
+    fakeFetch(null).impl,
+    fakeFetch(["not-an-object"]).impl,
     async () => {
       throw new TypeError("fetch failed");
     },
   ];
   for (const impl of failures) {
     const said = [];
-    const got = await resolveToolClient({
-      kind: "claude-code",
-      mcpUrl: MCP_URL,
-      fetchImpl: impl,
-      say: (t) => said.push(t),
-    });
-    assert.deepEqual(got, { clientId: DEFAULT_CLIENT_ID, header: null });
+    await assert.rejects(() =>
+      resolveToolClient({
+        kind: "claude-code",
+        mcpUrl: MCP_URL,
+        fetchImpl: impl,
+        say: (t) => said.push(t),
+      }),
+    );
     assert.equal(said.length, 1);
-    assert.match(said[0], /could not read the login client list from MEHO/);
+    assert.match(said[0], /cannot pick a login client/);
   }
 });
 
-test("a bad MCP URL keeps meho-mcp", async () => {
-  const got = await resolveToolClient({ kind: "claude-code", mcpUrl: "not a url", say: () => {} });
-  assert.deepEqual(got, { clientId: DEFAULT_CLIENT_ID, header: null });
+test("a bad MCP URL fails closed without falling back to meho-mcp", async () => {
+  const said = [];
+  await assert.rejects(() =>
+    resolveToolClient({
+      kind: "claude-code",
+      mcpUrl: "not a url",
+      say: (t) => said.push(t),
+    }),
+  );
+  assert.equal(said.length, 1);
+  assert.match(said[0], /cannot pick a login client/);
 });
 
-test("MEHO that does not answer in time keeps meho-mcp", async () => {
+test("MEHO that does not answer in time fails closed without falling back to meho-mcp", async () => {
   // The timer of AbortSignal.timeout does not keep node running; this one
   // does, until the abort.
   const hang = (_url, { signal }) =>
@@ -129,15 +167,36 @@ test("MEHO that does not answer in time keeps meho-mcp", async () => {
       });
     });
   const started = Date.now();
-  const got = await resolveToolClient({
-    kind: "claude-code",
-    mcpUrl: MCP_URL,
-    fetchImpl: hang,
-    timeoutMs: 50,
-    say: () => {},
-  });
-  assert.deepEqual(got, { clientId: DEFAULT_CLIENT_ID, header: null });
+  const said = [];
+  await assert.rejects(() =>
+    resolveToolClient({
+      kind: "claude-code",
+      mcpUrl: MCP_URL,
+      fetchImpl: hang,
+      timeoutMs: 50,
+      say: (t) => said.push(t),
+    }),
+  );
+  assert.equal(said.length, 1);
+  assert.match(said[0], /cannot pick a login client/);
   assert.ok(Date.now() - started < 5000);
+});
+
+test("unknown mcp_clients_status fails closed without falling back to meho-mcp", async () => {
+  const { impl } = fakeFetch({ mcp_clients: null, mcp_clients_status: "unknown" });
+  const said = [];
+  await assert.rejects(
+    () =>
+      resolveToolClient({
+        kind: "claude-code",
+        mcpUrl: MCP_URL,
+        fetchImpl: impl,
+        say: (t) => said.push(t),
+      }),
+    /mcp_clients_status=unknown/,
+  );
+  assert.equal(said.length, 1);
+  assert.match(said[0], /cannot pick a login client/);
 });
 
 test("a set client id wins, without a header and without asking MEHO", async () => {

@@ -55,6 +55,7 @@ def _auth_config_settings(
 
 def test_auth_config_returns_keycloak_issuer_audience_and_cli_client_id(
     _auth_config_settings: None,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Happy path: response carries the values the CLI parses.
 
@@ -63,6 +64,11 @@ def test_auth_config_returns_keycloak_issuer_audience_and_cli_client_id(
     the parser reads ``keycloak_issuer``, ``audience``, and
     ``cli_client_id`` JSON keys.
     """
+    monkeypatch.setattr(
+        tool_clients,
+        "_last",
+        ToolClientCheck(present={}, checked_at=time.monotonic()),
+    )
     with TestClient(app) as client:
         response = client.get("/api/v1/auth-config")
 
@@ -73,8 +79,8 @@ def test_auth_config_returns_keycloak_issuer_audience_and_cli_client_id(
         "audience": "meho-backplane",
         "cli_client_id": "meho-cli",
         "cli_approve_client_id": "meho-cli-approve",
-        # MCP_CLIENT_PER_TOOL_KIND is off by default: no per-tool client.
         "mcp_clients": {},
+        "mcp_clients_status": "ok",
     }
 
 
@@ -188,42 +194,58 @@ def test_auth_config_route_is_registered_in_main_app() -> None:
     )
 
 
-@pytest.mark.parametrize("value", ["true", "1"])
-def test_auth_config_lists_a_client_per_tool_kind_with_the_switch_on(
+def test_auth_config_lists_a_client_per_tool_kind_when_present(
     _auth_config_settings: None,
     monkeypatch: pytest.MonkeyPatch,
-    value: str,
 ) -> None:
-    """``MCP_CLIENT_PER_TOOL_KIND`` on: each AI tool kind gets its own client.
-
-    Keycloak has both clients here; ``test_mcp_tool_clients_check.py``
-    covers a missing client and a failed check.
-    """
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", value)
-    get_settings.cache_clear()
+    """Per-tool client discovery is always on: each AI tool kind gets its own client."""
     found = ToolClientCheck(present=dict(MCP_TOOL_CLIENTS), checked_at=time.monotonic())
     monkeypatch.setattr(tool_clients, "_last", found)
     with TestClient(app) as client:
         response = client.get("/api/v1/auth-config")
 
     assert response.status_code == 200
-    assert response.json()["mcp_clients"] == {
+    payload = response.json()
+    assert payload["mcp_clients_status"] == "ok"
+    assert payload["mcp_clients"] == {
         "claude-code": "meho-mcp-code",
         "claude-desktop": "meho-mcp-desktop",
     }
 
 
-@pytest.mark.parametrize("value", ["false", "0", ""])
-def test_auth_config_lists_no_tool_client_with_the_switch_off(
+def test_auth_config_returns_empty_ok_when_discovery_finds_no_clients(
     _auth_config_settings: None,
     monkeypatch: pytest.MonkeyPatch,
-    value: str,
 ) -> None:
-    """Switch off (or empty): the list is empty, so the tools keep ``meho-mcp``."""
-    monkeypatch.setenv("MCP_CLIENT_PER_TOOL_KIND", value)
-    get_settings.cache_clear()
+    """Successful discovery with zero per-tool clients reports ok and an empty map."""
+    monkeypatch.setattr(
+        tool_clients,
+        "_last",
+        ToolClientCheck(present={}, checked_at=time.monotonic()),
+    )
     with TestClient(app) as client:
         response = client.get("/api/v1/auth-config")
 
     assert response.status_code == 200
-    assert response.json()["mcp_clients"] == {}
+    payload = response.json()
+    assert payload["mcp_clients_status"] == "ok"
+    assert payload["mcp_clients"] == {}
+
+
+def test_auth_config_reports_unknown_when_discovery_fails(
+    _auth_config_settings: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Failed discovery reports unknown and null mcp_clients while keeping HTTP 200 for login."""
+    monkeypatch.setattr(
+        tool_clients,
+        "_last",
+        ToolClientCheck(present={}, error="Keycloak unavailable", checked_at=time.monotonic()),
+    )
+    with TestClient(app) as client:
+        response = client.get("/api/v1/auth-config")
+
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["mcp_clients_status"] == "unknown"
+    assert payload["mcp_clients"] is None

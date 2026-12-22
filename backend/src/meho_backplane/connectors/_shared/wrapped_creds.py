@@ -109,8 +109,7 @@ _log = structlog.get_logger(__name__)
 _UNWRAP_VAULT_ADDR_ENV = "MEHO_RUNNER_VAULT_ADDR"
 #: Optional Vault namespace (Enterprise) for the unwrap dial.
 _UNWRAP_VAULT_NAMESPACE_ENV = "MEHO_RUNNER_VAULT_NAMESPACE"
-#: Optional per-call timeout (seconds) for the unwrap dial.
-_UNWRAP_VAULT_TIMEOUT_ENV = "MEHO_RUNNER_VAULT_TIMEOUT_SECONDS"
+#: Fixed per-call timeout (seconds) for the unwrap dial.
 _DEFAULT_UNWRAP_TIMEOUT_SECONDS = 10.0
 
 
@@ -256,19 +255,6 @@ async def broker_wrapped_credential(
     )
 
 
-def _unwrap_timeout() -> float:
-    """Return the unwrap dial timeout (seconds) from the environment."""
-    raw = os.environ.get(_UNWRAP_VAULT_TIMEOUT_ENV)
-    if raw is None or not raw.strip():
-        return _DEFAULT_UNWRAP_TIMEOUT_SECONDS
-    try:
-        return float(raw)
-    except ValueError as exc:
-        raise WrappedCredentialError(
-            f"{_UNWRAP_VAULT_TIMEOUT_ENV} must be a number, got {raw!r}"
-        ) from exc
-
-
 def _build_unwrap_client(wrapping_token: str) -> hvac.Client:
     """Construct a Vault client that authenticates *as the wrapping token*.
 
@@ -288,7 +274,7 @@ def _build_unwrap_client(wrapping_token: str) -> hvac.Client:
     client = hvac.Client(
         url=addr.strip().rstrip("/"),
         namespace=namespace,
-        timeout=_unwrap_timeout(),
+        timeout=_DEFAULT_UNWRAP_TIMEOUT_SECONDS,
         token=wrapping_token,
         allow_redirects=False,
     )

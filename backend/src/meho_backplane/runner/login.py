@@ -4,7 +4,7 @@
 """The runner's own login: a key pair made at the site, short tokens.
 
 On its first start the runner makes an EC P-256 key pair and keeps the
-private key in ``MEHO_RUNNER_KEY_DIR`` (file mode ``0600``). It sends the
+private key in ``/var/lib/meho/runner-key`` (file mode ``0600``). It sends the
 public key with the one-time enrollment code to central, which puts the key on
 the runner's Keycloak client. After that the runner signs a short login
 request (a JWT, ES256) with the private key and gets a short access token. It
@@ -78,7 +78,8 @@ _ASSERTION_TYPE: Final[str] = "urn:ietf:params:oauth:client-assertion-type:jwt-b
 _RECOVERY: Final[str] = (
     "Put the right files back, or revoke this runner, register a new one under a new name "
     "(meho runner-principal register), and start with its MEHO_RUNNER_ID and "
-    "MEHO_RUNNER_ENROLLMENT_CODE. Give the new runner an empty MEHO_RUNNER_SPOOL_DIR, "
+    "MEHO_RUNNER_ENROLLMENT_CODE. Give the new runner an empty spool directory "
+    "(/var/lib/meho/runner-spool), "
     "and keep the old one: its results carry the old name and central refuses them "
     "under the new one"
 )

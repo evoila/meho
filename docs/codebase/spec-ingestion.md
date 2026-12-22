@@ -2739,6 +2739,19 @@ deploy keeps the 503. See
 [LLM-client wiring](#llm-client-wiring)
 for the operator-facing framing and the resolver-routing follow-up.
 
+In-process callers such as the web console import modal
+(`ui/routes/connectors/ingest_modal.py`) pass
+`llm_client_factory=get_llm_client_factory()`, and `ingest_endpoint`
+resolves `get_llm_client_factory()` whenever `llm_client_factory` is
+omitted (#8330). When grouping raises `LlmClientUnavailable` or
+`LlmOutputInvalid` after the register phase already committed rows, the
+failed async job attaches its committed `ingestion` counts (with
+`grouping=None`) on both the REST and MCP job-status surfaces so callers
+and the console status panel show that operations were stored while
+grouping did not complete. The status fragment sets `hx-target="this"`
+alongside `hx-swap="outerHTML"` so polling inside the modal form never
+replaces `#ingest-result` (#8330).
+
 The `embedding_service` parameter is the test seam to inject
 `AsyncMock` so unit tests don't pull the fastembed ONNX model from
 huggingface.co.
@@ -3493,7 +3506,7 @@ admin seat yet. The rules:
   carries the agent session (`agent_session_id`), read through
   `resolve_agent_session_id` like every row `write_audit_row` builds,
   so a session search finds it whether or not
-  `AUDIT_WRAPPER_ROWS_RETIRED` is on. The async MCP path keeps the
+  request counting is on. The async MCP path keeps the
   session too: the background task copies the tool call's context.
   If that write fails, the ingest stops with nothing written. A dry
   run into another tenant reads that tenant's stored operations, so it

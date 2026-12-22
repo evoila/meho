@@ -667,8 +667,12 @@ async def test_application_read_trace_and_agent_copy_hold_no_helm_value(
             },
         )
     assert result["status"] == "ok", f"{op_id} failed: {result.get('error')}"
-    # The caller's answer stays as Argo CD sent it.
-    assert _MADE_UP_PARAM_VALUE in json.dumps(result)
+    # The caller's answer masks free-form source values too, so daily reads stay safe.
+    result_text = json.dumps(result)
+    assert LEFT_OUT in result_text
+    assert "guestbook" in result_text
+    for made_up in (_MADE_UP_HELM_VALUE, _MADE_UP_PARAM_VALUE):
+        assert made_up not in result_text
 
     # The stored trace: the vendor answer is recorded, with the values masked.
     header, spans = await _stored_spans(operator.tenant_id)
@@ -795,3 +799,41 @@ async def test_cluster_and_repo_trace_hold_no_client_key_for_either_tenant(
         )
         for secret in secrets:
             assert secret not in json.dumps(window)
+
+
+@pytest.mark.asyncio
+async def test_k8s_exec_declares_credential_write_and_argocd_list_stays_safe() -> None:
+    """Registered ``k8s.exec`` carries ``credential='write'`` and ``argocd.app.list`` stays safe."""
+    from meho_backplane.connectors.argocd.ops_write_schemas import ARGOCD_WRITE_OPS
+    from meho_backplane.connectors.kubernetes.connector import KubernetesConnector
+    from meho_backplane.connectors.kubernetes.ops_exec import EXEC_OP
+    from meho_backplane.db.models import EndpointDescriptor
+    from meho_backplane.policy.level import _high_risk_reason, level_in_force
+
+    await KubernetesConnector.register_operations()
+    await ArgoCdConnector.register_operations()
+
+    async with get_sessionmaker()() as session:
+        k8s_exec_row = (
+            await session.scalars(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "k8s.exec")
+            )
+        ).first()
+        argocd_list_row = (
+            await session.scalars(
+                select(EndpointDescriptor).where(EndpointDescriptor.op_id == "argocd.app.list")
+            )
+        ).first()
+
+    assert k8s_exec_row is not None
+    assert EXEC_OP.credential == "write"
+    assert k8s_exec_row.credential == "write"
+    assert _high_risk_reason(k8s_exec_row, high_risk=True) == "high_risk_target"
+    assert level_in_force(k8s_exec_row, high_risk=True).level == "destructive"
+
+    app_set = next(op for op in ARGOCD_WRITE_OPS if op.op_id == "argocd.app.set")
+    assert app_set.credential == "write"
+
+    assert argocd_list_row is not None
+    assert argocd_list_row.safety_level == "safe"
+    assert level_in_force(argocd_list_row, high_risk=True).level == "safe"

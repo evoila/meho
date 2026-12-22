@@ -108,6 +108,12 @@ const (
 	AuditEventClassSecurityEvent      AuditEventClass = "security_event"
 )
 
+// Defines values for AuthConfigResponseMcpClientsStatus.
+const (
+	AuthConfigResponseMcpClientsStatusOk      AuthConfigResponseMcpClientsStatus = "ok"
+	AuthConfigResponseMcpClientsStatusUnknown AuthConfigResponseMcpClientsStatus = "unknown"
+)
+
 // Defines values for AuthModel.
 const (
 	AuthModelImpersonation        AuthModel = "impersonation"
@@ -2634,7 +2640,7 @@ type AuditEntryDetail struct {
 	SecretReadAs     *string                `json:"secret_read_as"`
 	StatusCode       int                    `json:"status_code"`
 
-	// StoredSessionId The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only with the switch AUDIT_SESSION_LINKS on, to a person who may read sessions, for a row with a stored session.
+	// StoredSessionId The stored agent session this row belongs to, for `meho sessions show <id>`. Sent only to a person who may read sessions, for a row with a stored session.
 	StoredSessionId *string             `json:"stored_session_id"`
 	TargetId        *openapi_types.UUID `json:"target_id"`
 	TargetName      *string             `json:"target_name"`
@@ -2672,7 +2678,7 @@ type AuditEntryDetail struct {
 //   - :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every
 //     row written before migration “0106“ reads as this class; it is never
 //     guessed from “method“ / “path“. The REST and MCP request wrapper
-//     rows also keep this class while “AUDIT_WRAPPER_ROWS_RETIRED“ is off;
+//     rows also keep this class while request counting is off;
 //     with it on they write a decision or execution class, or no row
 //     (#3757, :mod:`meho_backplane.audit_cutover`).
 type AuditEventClass string
@@ -2718,7 +2724,7 @@ type AuditQueryRequest struct {
 	// * :attr:`LEGACY_REQUEST` -- a request-level row in the old meaning. Every
 	//   row written before migration ``0106`` reads as this class; it is never
 	//   guessed from ``method`` / ``path``. The REST and MCP request wrapper
-	//   rows also keep this class while ``AUDIT_WRAPPER_ROWS_RETIRED`` is off;
+	//   rows also keep this class while request counting is off;
 	//   with it on they write a decision or execution class, or no row
 	//   (#3757, :mod:`meho_backplane.audit_cutover`).
 	EventClass    *AuditEventClass    `json:"event_class,omitempty"`
@@ -2874,12 +2880,16 @@ type AuditTraceSearchResult struct {
 // empty-string from absent-key and emits the same actionable
 // public-client error in both cases.
 type AuthConfigResponse struct {
-	Audience           string             `json:"audience"`
-	CliApproveClientId *string            `json:"cli_approve_client_id,omitempty"`
-	CliClientId        string             `json:"cli_client_id"`
-	KeycloakIssuer     string             `json:"keycloak_issuer"`
-	McpClients         *map[string]string `json:"mcp_clients,omitempty"`
+	Audience           string                              `json:"audience"`
+	CliApproveClientId *string                             `json:"cli_approve_client_id,omitempty"`
+	CliClientId        string                              `json:"cli_client_id"`
+	KeycloakIssuer     string                              `json:"keycloak_issuer"`
+	McpClients         *map[string]string                  `json:"mcp_clients"`
+	McpClientsStatus   *AuthConfigResponseMcpClientsStatus `json:"mcp_clients_status,omitempty"`
 }
+
+// AuthConfigResponseMcpClientsStatus defines model for AuthConfigResponse.McpClientsStatus.
+type AuthConfigResponseMcpClientsStatus string
 
 // AuthModel Per-target identity model per v0.1-spec L447-454.
 type AuthModel string
@@ -5964,7 +5974,8 @@ type DashboardMemberView struct {
 	// not accepted at create; #2505 parks a row to ``paused`` (plus a
 	// ``status_reason``) when it hits an unparseable persisted cadence, and
 	// #2506's rollup derives ``skip`` for paused rows.
-	Status SensorStatus `json:"status"`
+	Status       SensorStatus `json:"status"`
+	StatusReason *string      `json:"status_reason"`
 }
 
 // DashboardMemberViewEffectiveState defines model for DashboardMemberView.EffectiveState.
@@ -7377,24 +7388,9 @@ type HTTPValidationError struct {
 // HealthResponse “GET /api/v1/health“ response body.
 //
 // “mcp_session_id_capture“ (G0.14-T6 #1147) reports the deploy's
-// audit-replay capture mode in a single field:
-//
-//   - “"when_negotiated"“ — a “Mcp-Session-Id“ header is captured
-//     into “audit_log.agent_session_id“ only when the client
-//     negotiated a session via the “initialize“ handshake and echoes
-//     the server-issued id; a header-less call is accepted and its row's
-//     session id lands as NULL (invisible to session-lineage replay).
-//     This is the default. It reads “"when_negotiated"“ rather than
-//     “"always"“ because capture is not a guarantee — #2700 reported
-//     the former “"always"“ label as misleading, since header-less
-//     callers stay out of lineage. Distinguish an empty forest from an
-//     empty history via the replay surface's
-//     “excluded_null_session_count“.
-//   - “"enforced"“ — capture works the same way **plus** a missing
-//     header is a JSON-RPC “-32600“ reject before any audit row is
-//     written, so every accepted MCP call carries a session id. Flipped
-//     on by “MCP_REQUIRE_SESSION_ID=true“ in compliance deploys that
-//     forbid header-less calls.
+// audit-replay capture mode (always “"enforced"“: every non-“initialize“
+// MCP call requires a valid “Mcp-Session-Id“ header, otherwise it is
+// rejected with JSON-RPC “-32600“ before any audit row is written).
 //
 // The field is the canonical operator-facing surface for the
 // capture state until T7 #1148's “/ready“ features block ships
@@ -7631,7 +7627,8 @@ type HealthResponse struct {
 	// A client compares its own ``tools/list`` result against
 	// ``listed_working_tools``. A tool the server lists but the client does not
 	// see is a gap on the client side (``meho doctor`` reports it).
-	SurfaceSummary *SurfaceSummary `json:"surface_summary,omitempty"`
+	SurfaceSummary         *SurfaceSummary `json:"surface_summary,omitempty"`
+	UnsafeTargetNamesCount *int            `json:"unsafe_target_names_count"`
 
 	// Vault Federation-chain status for the deployment's credential backend.
 	//
@@ -7786,8 +7783,11 @@ type IngestJobHandleStatus string
 //     it ended in.
 //   - **Result vs error** -- keyed on status. “succeeded“ populates
 //     “ingestion“ (with optional “grouping“) and leaves “error“
-//     “None“; “failed“ populates “error“ / “error_class“ and
-//     leaves “ingestion“ “None“ (the pipeline raised, no result).
+//     “None“; “failed“ populates “error“ / “error_class“ and may
+//     also carry “ingestion“ (with “grouping“ set to “None“) when
+//     the register step already committed before grouping raised (#8330),
+//     or leaves “ingestion“ “None“ when the failure happened before
+//     register committed.
 //     “degraded“ populates **both** — the pipeline returned a result
 //     (so “ingestion“ carries the counts that landed) but a
 //     postcondition found it non-dispatchable (so “error“ /
@@ -11343,7 +11343,7 @@ type ScheduledTriggerRead struct {
 	// NextFireAt Next instant the trigger is eligible to fire (UTC) -- the column the tick loop scans; null for event triggers (dispatched on event arrival, not the clock). The scheduler scans on a fixed grid every SCHEDULER_TICK_INTERVAL_SECONDS (default 30 s, env-tunable 1-3600 s) and fires on the first tick at or after this time -- so it is a floor, not an exact dispatch instant, and actual dispatch can trail it by up to one tick interval. SLA-sensitive deployments lower the tick interval (floor 1 s) per deployment.
 	NextFireAt *time.Time `json:"next_fire_at"`
 
-	// Notice Set only on the create answer, when the trigger will not fire yet (a check_source trigger while CHECKS_AGENT_EVENTS is off).
+	// Notice Optional informational notice set on the create answer when present.
 	Notice *string `json:"notice"`
 
 	// SkipCount Consecutive ticks skipped since the last successful fire (0 when healthy; reset to 0 on the next fire). The scheduler parks the trigger ('status'='paused') once this reaches its internal consecutive-skip cap, so a permanently-unresolvable trigger stops silently re-tripping every tick. (#2327)
@@ -11995,7 +11995,7 @@ type SessionDetail struct {
 	// LastSeenAt When MEHO last got an upload for this session.
 	LastSeenAt time.Time `json:"last_seen_at"`
 
-	// McpSessions The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session. Sent only with the switch AUDIT_SESSION_LINKS on.
+	// McpSessions The MCP sessions of the session's calls: for an upload, the ones MEHO found at upload; for a hosted agent run, the run itself. Their audit rows link to this session.
 	McpSessions   *[]SessionMcpLink   `json:"mcp_sessions"`
 	Outcome       *string             `json:"outcome"`
 	Project       string              `json:"project"`
@@ -14775,7 +14775,7 @@ type GetGroupsApiV1OperationsGroupsGetParams struct {
 	// Cursor Keyset-pagination cursor: pass the last `group_key` from the previous page to fetch the next. Results are ordered by `group_key` ascending. A `null` `next_cursor` in the response means this page is the end of the listing (G0.18-T5 #1358).
 	Cursor *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 
-	// IncludeRaw Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.
+	// IncludeRaw Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.
 	IncludeRaw *bool `form:"include_raw,omitempty" json:"include_raw,omitempty"`
 
 	// Group A `group_key`: list only this group. Used only while the backplane switch `GROUP_LISTING_OPERATIONS` is on; then each group also lists its typed and multi-step `operations`, and an answer ends early (with `next_cursor`) to stay under 12 KB.
@@ -14837,7 +14837,7 @@ type GetSearchApiV1OperationsSearchGetParams struct {
 	// IncludeScores Add the ranking scores (`fused_score`, `bm25_score`, `cosine_score`) to each ranked hit. Only honoured for a tenant_admin caller; ignored for everyone else.
 	IncludeScores *bool `form:"include_scores,omitempty" json:"include_scores,omitempty"`
 
-	// IncludeRaw Also show raw operations made from the vendor API description. Used only while the backplane switch `SEARCH_TYPED_FIRST` is on; then the default is typed and multi-step operations only, and the answer has `raw_operations`.
+	// IncludeRaw Also show raw operations made from the vendor API description. By default only typed and multi-step operations are shown, and the answer has `raw_operations`.
 	IncludeRaw    *bool   `form:"include_raw,omitempty" json:"include_raw,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
 }
@@ -15308,7 +15308,10 @@ type ImportSettingsApiV1SettingsImportPostParams struct {
 
 // ListTargetsApiV1TargetsGetParams defines parameters for ListTargetsApiV1TargetsGet.
 type ListTargetsApiV1TargetsGetParams struct {
-	Product       *string `form:"product,omitempty" json:"product,omitempty"`
+	Product *string `form:"product,omitempty" json:"product,omitempty"`
+
+	// UnsafeNames When true, return only targets whose name, aliases, or secret_ref contain characters outside the safe set.
+	UnsafeNames   *bool   `form:"unsafe_names,omitempty" json:"unsafe_names,omitempty"`
 	Limit         *int    `form:"limit,omitempty" json:"limit,omitempty"`
 	Cursor        *string `form:"cursor,omitempty" json:"cursor,omitempty"`
 	Authorization *string `json:"authorization,omitempty"`
@@ -43692,6 +43695,22 @@ func NewListTargetsApiV1TargetsGetRequest(server string, params *ListTargetsApiV
 		if params.Product != nil {
 
 			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "product", runtime.ParamLocationQuery, *params.Product); err != nil {
+				return nil, err
+			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
+				return nil, err
+			} else {
+				for k, v := range parsed {
+					for _, v2 := range v {
+						queryValues.Add(k, v2)
+					}
+				}
+			}
+
+		}
+
+		if params.UnsafeNames != nil {
+
+			if queryFrag, err := runtime.StyleParamWithLocation("form", true, "unsafe_names", runtime.ParamLocationQuery, *params.UnsafeNames); err != nil {
 				return nil, err
 			} else if parsed, err := url.ParseQuery(queryFrag); err != nil {
 				return nil, err

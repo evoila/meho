@@ -1850,11 +1850,14 @@ def test_mcp_http_route_rejects_switched_off_topology_refresh(
     async def _fake_auth() -> Operator:
         return admin_op
 
+    from meho_backplane.mcp.session_binding import issue_session_id
+
     app.dependency_overrides[verify_mcp_jwt_and_bind] = _fake_auth
     try:
         with TestClient(app) as client:
             resp = client.post(
                 "/mcp",
+                headers={"Mcp-Session-Id": str(issue_session_id(admin_op))},
                 json={
                     "jsonrpc": "2.0",
                     "id": 7,

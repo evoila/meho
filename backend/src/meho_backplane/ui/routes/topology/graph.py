@@ -66,7 +66,8 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS, GraphEdge, GraphNode, Target
+from meho_backplane.db.models import WELL_KNOWN_NODE_KINDS, GraphEdge, GraphNode
+from meho_backplane.topology.grouping import load_target_labels
 from meho_backplane.topology.health import (
     NodeHealth,
     compute_propagated_health,
@@ -818,27 +819,6 @@ async def _load_tenant_health_map(
     return health_map
 
 
-async def _load_tenant_target_labels(
-    db_session: AsyncSession,
-    *,
-    tenant_id: uuid.UUID,
-    nodes: list[TopologyNodeListEntry],
-) -> dict[uuid.UUID, str]:
-    """Resolve target display names across the tenant (even past GRAPH_NODE_CAP or filters)."""
-    labels: dict[uuid.UUID, str] = {
-        n.target_id: n.name for n in nodes if n.kind == "target" and n.target_id is not None
-    }
-    rows = (
-        await db_session.execute(
-            select(Target.id, Target.name).where(Target.tenant_id == tenant_id)
-        )
-    ).all()
-    for target_id, target_name in rows:
-        if target_id is not None and target_name:
-            labels[target_id] = str(target_name)
-    return labels
-
-
 async def _render_full_inventory(
     request: Request,
     *,
@@ -877,9 +857,7 @@ async def _render_full_inventory(
     health_map = (
         await _load_tenant_health_map(db_session, session_ctx.tenant_id) if node_ids else {}
     )
-    target_group_by_id = await _load_tenant_target_labels(
-        db_session, tenant_id=session_ctx.tenant_id, nodes=nodes
-    )
+    target_group_by_id = await load_target_labels(db_session, session_ctx.tenant_id)
 
     drift_window, drift_since = parse_drift_window(drift)
     drift_overlay: DriftOverlay | None = None

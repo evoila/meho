@@ -196,6 +196,9 @@
     var challengeId;
     return begin(form)
       .then(function (begun) {
+        if (!begun.challengeId) {
+          throw new Error("MEHO did not return a touch challenge. Try again.");
+        }
         challengeId = begun.challengeId;
         return navigator.credentials.get({ publicKey: requestOptions(begun.options) });
       })

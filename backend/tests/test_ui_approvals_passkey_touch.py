@@ -51,6 +51,7 @@ from meho_backplane.db.models import (
     AuditLog,
     EndpointDescriptor,
 )
+from meho_backplane.operations import approval_context as _approval_context
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.csrf import CSRF_HEADER_NAME
 from meho_backplane.ui.routes.approvals import routes as _approval_routes
@@ -384,6 +385,116 @@ def test_the_card_names_the_composite_operation_and_the_step() -> None:
     assert "vmware.composite.vm.rebuild (destructive)" in _modal(touch)
 
 
+@pytest.mark.parametrize("mode", ["observe", "required"])
+def test_composite_risk_lookup_failure_fails_closed_across_touch_and_window(
+    monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    """A policy lookup error fails closed: no approval button on card, window, link, or begin."""
+    _set_mode(monkeypatch, mode)
+    touch = _Touch()
+    _add_passkey(SoftAuthenticator())
+    parent_id, child_id = uuid.uuid4(), uuid.uuid4()
+
+    async def _seed_composite() -> None:
+        async with get_sessionmaker()() as session, session.begin():
+            for audit_id, parent, op_id in (
+                (parent_id, None, "vmware.composite.vm.rebuild"),
+                (child_id, parent_id, "vsphere.vm.destroy"),
+            ):
+                session.add(
+                    AuditLog(
+                        id=audit_id,
+                        operator_sub="svc-blueprint",
+                        method="POST",
+                        path=op_id,
+                        status_code=202,
+                        tenant_id=_TENANT_A,
+                        parent_audit_id=parent,
+                        payload={"op_id": op_id},
+                    )
+                )
+                await session.flush()
+            session.add(
+                EndpointDescriptor(
+                    product="vmware",
+                    version="9.0",
+                    impl_id="vmware-rest",
+                    op_id="vmware.composite.vm.rebuild",
+                    source_kind="composite",
+                    safety_level="destructive",
+                    requires_approval=True,
+                    parameter_schema={},
+                    summary="Rebuild a VM",
+                    tenant_id=None,
+                )
+            )
+            row = await session.get(ApprovalRequest, touch.rid)
+            assert row is not None
+            row.request_audit_id = child_id
+
+    _run(_seed_composite())
+    # Grab a valid window card_hash and a valid touch challenge before the outage.
+    shown_hash = _card_hash(_modal(touch))
+    _ok_card, existing_challenge = _open_card(touch)
+    assert len(_challenges()) == 1
+
+    lookup_fails = patch.object(
+        _approval_context,
+        "load_overrides",
+        AsyncMock(side_effect=OperationalError("SELECT", {}, RuntimeError("db down"))),
+    )
+    with lookup_fails:
+        # 1. Touch card POST fails closed with 503 and offers no approval button.
+        card = touch.card("checked")
+        assert card.status_code == 503, card.text
+        assert card.headers[STEP_REFUSED_HEADER] == "1"
+        assert "MEHO could not check the risk level" in card.text
+        assert "data-passkey-touch" not in card.text
+        assert "/touch/start" not in card.text
+        assert f"/ui/approvals/{touch.rid}/approve" not in card.text
+        assert "Touch to approve" not in card.text
+        assert "Approve without a passkey" not in card.text
+
+        # 2. Inline approval window GET fails closed with 503 and offers no approval button.
+        with respx.mock(assert_all_called=False), touch.signed_in():
+            window = touch.client.get(f"/ui/approvals/{touch.rid}", headers=_HX_HEADERS)
+        assert window.status_code == 503, window.text
+        assert window.headers[STEP_REFUSED_HEADER] == "1"
+        assert "MEHO could not check the risk level" in window.text
+        assert "data-passkey-touch" not in window.text
+        assert 'data-action="approve"' not in window.text
+        assert f"/ui/approvals/{touch.rid}/touch" not in window.text
+        assert f"/ui/approvals/{touch.rid}/approve" not in window.text
+        assert 'name="card_hash"' not in window.text
+
+        # 3. CLI touch link GET fails closed with 503 and offers no approval button.
+        with respx.mock(assert_all_called=False), touch.signed_in():
+            link_page = touch.client.get(
+                f"/ui/approvals/{touch.rid}/touch?challenge={existing_challenge.id}"
+            )
+        assert link_page.status_code == 503, link_page.text
+        assert link_page.headers[STEP_REFUSED_HEADER] == "1"
+        assert "MEHO could not check the risk level" in link_page.text
+        assert "data-passkey-touch" not in link_page.text
+        assert "/touch/start" not in link_page.text
+        assert f"/ui/approvals/{touch.rid}/approve" not in link_page.text
+
+        # 4. /passkey/begin refuses to start (both inline window and touch card flows).
+        begun_window = _begin_from_window(touch, shown_hash)
+        assert begun_window.status_code == 503, begun_window.text
+        assert "MEHO could not check the risk level" in begun_window.text
+        assert TOUCH_CHALLENGE_HEADER not in begun_window.headers
+
+        begun_card = _begin(touch, existing_challenge.id)
+        assert begun_card.status_code == 503, begun_card.text
+        assert "MEHO could not check the risk level" in begun_card.text
+        assert TOUCH_CHALLENGE_HEADER not in begun_card.headers
+
+    # No new challenge was created and the request remains pending.
+    assert len(_challenges()) == 1
+    assert _request_status(touch.rid) == _PENDING
+
+
 def test_a_request_that_is_not_part_of_a_composite_shows_its_own_operation() -> None:
     touch = _Touch()
     card, _c = _open_card(touch)
@@ -459,6 +570,7 @@ def test_the_window_asks_for_nothing_when_the_request_is_not_the_one_it_showed()
         assert "This request changed after you opened it." in begun.text
         assert TOUCH_CHALLENGE_HEADER not in begun.headers
     assert _begin_from_window(touch, "0" * 65).status_code == 422
+    assert _challenges() == []
     assert _request_status(touch.rid) == _PENDING
 
 

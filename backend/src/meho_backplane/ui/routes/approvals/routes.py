@@ -168,6 +168,7 @@ from meho_backplane.operations.approval_chain_blocks import (
     pending_chain_blocks,
 )
 from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
     ReviewerContext,
     resolve_reviewer_context,
     resolve_target_names,
@@ -1214,9 +1215,22 @@ async def _render_detail_modal(
     checks again either way.
     """
     operator = await _resolve_operator(session)
-    approval, reviewer_context, delegation, chain, blocked = await _get_request_with_context_or_404(
-        session, request_id
-    )
+    try:
+        (
+            approval,
+            reviewer_context,
+            delegation,
+            chain,
+            blocked,
+        ) = await _get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        refusal = StepRefusal(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            text=str(exc),
+        )
+        if not _is_htmx(request):
+            return refused_step_page(request, refusal, reason=reason)
+        return refused_step_window(request, refusal, reason=reason)
 
     right, deciders, approve_cannot_run = await _who_decides(operator, approval)
     approve_with_touch = touch_applies(approval)

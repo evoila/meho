@@ -114,7 +114,7 @@ const window = {
         text: async () => "This passkey step is not valid any more.",
       };
     }
-    const made = fromWindow ? "chal-new" : null;
+    const made = fromWindow && scenario !== "window-missing-challenge" ? "chal-new" : null;
     return {
       ok: true, status: 200, json: async () => options,
       headers: { get: (name) => (name === "Meho-Touch-Challenge" ? made : null) },
@@ -272,6 +272,14 @@ def test_the_window_opens_the_touch_card_in_a_browser_without_passkeys(tmp_path:
     assert card["path"] == "/ui/approvals/req-1/touch"
     assert card["values"]["reason"] == "window agreed"
     assert "credential" not in card["values"]
+
+
+def test_the_window_fails_early_when_meho_returns_no_challenge_header(tmp_path: Path) -> None:
+    out = _run(tmp_path, "window-missing-challenge")
+    assert out["asked"] is None
+    assert out["ajax"] == []
+    assert out["status"] == "MEHO did not return a touch challenge. Try again."
+    assert out["disabledAfter"] is False
 
 
 def test_only_a_refused_touch_is_swapped_in(tmp_path: Path) -> None:

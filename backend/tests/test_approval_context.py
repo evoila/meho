@@ -27,8 +27,10 @@ from __future__ import annotations
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from datetime import UTC, datetime
+from unittest.mock import AsyncMock, patch
 
 import pytest
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from meho_backplane.db.engine import get_sessionmaker
@@ -40,7 +42,11 @@ from meho_backplane.db.models import (
     OperationPolicyOverride,
     Target,
 )
-from meho_backplane.operations.approval_context import resolve_reviewer_context
+from meho_backplane.operations import approval_context as _approval_context
+from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
+    resolve_reviewer_context,
+)
 from meho_backplane.settings import get_settings
 
 _TENANT = uuid.UUID("00000000-0000-0000-0000-0000000000a1")
@@ -423,6 +429,41 @@ async def test_the_level_of_the_composite_never_comes_from_another_tenant(
     assert ctx.parent_composite_op_id == _COMPOSITE
     # MEHO has no row this tenant may read, so it does not know the level.
     assert ctx.parent_composite_level is None
+
+
+@pytest.mark.asyncio
+async def test_composite_risk_lookup_error_fails_closed_instead_of_returning_none(
+    session: AsyncSession,
+) -> None:
+    """A policy lookup error propagates instead of collapsing to empty context or None."""
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="destructive")
+    step = await _seed_step_of_composite(session)
+    with (
+        patch.object(
+            _approval_context,
+            "load_overrides",
+            AsyncMock(side_effect=OperationalError("SELECT", {}, RuntimeError("db down"))),
+        ),
+        pytest.raises(CompositeRiskLookupError),
+    ):
+        await resolve_reviewer_context(session, step)
+
+
+@pytest.mark.asyncio
+async def test_display_metadata_failure_still_preserves_composite_context(
+    session: AsyncSession,
+) -> None:
+    """A fail-open display metadata error never drops the composite name or risk level."""
+    await _seed_descriptor(session, op_id=_COMPOSITE, summary="s", level="destructive")
+    step = await _seed_step_of_composite(session)
+    with patch.object(
+        _approval_context,
+        "_resolve_target",
+        AsyncMock(side_effect=OperationalError("SELECT", {}, RuntimeError("db down"))),
+    ):
+        ctx = await resolve_reviewer_context(session, step)
+    assert ctx.parent_composite_op_id == _COMPOSITE
+    assert ctx.parent_composite_level == "destructive"
 
 
 @pytest.mark.asyncio

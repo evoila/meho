@@ -50,6 +50,7 @@ robot login of test mode or a machine login gets ``403``. With the switch
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import time
 import uuid
@@ -71,13 +72,23 @@ from meho_backplane.auth.webauthn_service import (
 )
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalPresenceChallenge
+from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
+    resolve_composite_context,
+)
 from meho_backplane.operations.approval_presence import (
     TouchChallengeError,
     open_touch,
+    start_touch,
     touch_binding,
     use_touch,
 )
-from meho_backplane.operations.approval_queue import MAX_REASON_LENGTH
+from meho_backplane.operations.approval_queue import (
+    MAX_REASON_LENGTH,
+    ApprovalNotFoundError,
+    ApprovalRequestAlreadyDecidedError,
+    get_request,
+)
 from meho_backplane.settings import get_settings
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
 from meho_backplane.ui.auth.session_ref import session_ref
@@ -171,6 +182,53 @@ async def _may_start(session: UISessionContext, operator: Operator, request_id: 
     return await _touch.may_start_touch(operator, approval)
 
 
+async def _check_composite_risk(
+    session: UISessionContext,
+    request_id: uuid.UUID,
+) -> PlainTextResponse | None:
+    """Fail closed with 503 if MEHO cannot check the composite's risk level."""
+    async with get_sessionmaker()() as db_session:
+        try:
+            approval = await get_request(
+                db_session, tenant_id=session.tenant_id, request_id=request_id
+            )
+        except ApprovalNotFoundError:
+            return None
+        try:
+            await resolve_composite_context(db_session, approval)
+        except CompositeRiskLookupError as exc:
+            return PlainTextResponse(str(exc), status_code=status.HTTP_503_SERVICE_UNAVAILABLE)
+    return None
+
+
+async def _make_matching_challenge(
+    operator: Operator,
+    request_id: uuid.UUID,
+    card_hash: str,
+) -> ApprovalPresenceChallenge | None:
+    """Make and commit a touch challenge only when its card hash matches *card_hash*."""
+    async with get_sessionmaker()() as db_session:
+        try:
+            challenge = await start_touch(
+                db_session,
+                operator=operator,
+                request_ids=[request_id],
+                channel="web",
+                session_kind=_touch._SESSION_KIND,
+            )
+        except ApprovalRequestAlreadyDecidedError:
+            return None
+        except ApprovalNotFoundError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND, detail="approval_request_not_found"
+            ) from exc
+        if not hmac.compare_digest(challenge.card_hash, card_hash):
+            await db_session.rollback()
+            return None
+        await db_session.commit()
+        return challenge
+
+
 async def _begin(
     session: UISessionContext,
     request_id: uuid.UUID,
@@ -194,14 +252,17 @@ async def _begin(
             return PlainTextResponse(_CARD_GONE, status_code=status.HTTP_409_CONFLICT)
     elif not await _may_start(session, operator, request_id):
         return PlainTextResponse(_NOT_NOW, status_code=status.HTTP_409_CONFLICT)
+    unavailable = await _check_composite_risk(session, request_id)
+    if unavailable is not None:
+        return unavailable
     # Each prompt counts as a touch start for the person, as on the way
     # through Keycloak.
     refusal = await refuse_touch_start(operator)
     if refusal is not None:
         return mark_refused(PlainTextResponse(refusal.text), refusal)
     if challenge is None:
-        challenge = await _touch._make_challenge(operator, request_id)
-        if challenge is None or challenge.card_hash != card_hash:
+        challenge = await _make_matching_challenge(operator, request_id, card_hash)
+        if challenge is None:
             return PlainTextResponse(_WINDOW_OLD, status_code=status.HTTP_409_CONFLICT)
     try:
         async with get_sessionmaker()() as db_session:

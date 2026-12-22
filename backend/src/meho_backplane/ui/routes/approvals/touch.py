@@ -83,7 +83,10 @@ from meho_backplane.auth.operator import Operator
 from meho_backplane.auth.webauthn_service import PasskeyError, list_passkeys
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalPresenceChallenge, ApprovalRequest
-from meho_backplane.operations.approval_context import ReviewerContext
+from meho_backplane.operations.approval_context import (
+    CompositeRiskLookupError,
+    ReviewerContext,
+)
 from meho_backplane.operations.approval_presence import open_touch, start_touch, touch_applies
 from meho_backplane.operations.approval_queue import (
     MAX_REASON_LENGTH,
@@ -111,6 +114,7 @@ from meho_backplane.ui.routes.approvals.step_limit import (
     mark_refused,
     refuse_touch_start,
     refused_step_page,
+    refused_step_window,
 )
 from meho_backplane.ui.routes.approvals.touch_attempts import (
     NOT_STARTED_NOT_CONFIGURED,
@@ -210,6 +214,23 @@ async def touch_from_window(session: UISessionContext) -> bool:
         return False
 
 
+def _composite_risk_unavailable(
+    request: Request,
+    exc: CompositeRiskLookupError,
+    *,
+    reason: str = "",
+    as_page: bool = False,
+) -> HTMLResponse:
+    """Fail closed with 503 and no approval button when composite risk lookup fails."""
+    refusal = StepRefusal(
+        status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+        text=str(exc),
+    )
+    if as_page or not _routes._is_htmx(request):
+        return refused_step_page(request, refusal, reason=reason)
+    return refused_step_window(request, refusal, reason=reason)
+
+
 async def _render_card(
     request: Request,
     session: UISessionContext,
@@ -227,13 +248,16 @@ async def _render_card(
     is too old.
     """
     operator = await _routes._resolve_operator(session)
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, reason=reason)
     if not await may_start_touch(operator, approval):
         return await _routes._render_detail_modal(request, session, request_id)
     challenge = await _make_challenge(operator, request_id)
@@ -275,13 +299,16 @@ async def _link_card(
         )
     if challenge is None:
         return None
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, as_page=True)
     if not touch_applies(approval):
         return None
     return await _card(
@@ -534,13 +561,16 @@ async def _refused_start(
     )
     if not _routes._is_htmx(request):
         return refused_step_page(request, refusal, reason=reason)
-    (
-        approval,
-        reviewer_context,
-        _delegation,
-        _chain,
-        _blocked,
-    ) = await _routes._get_request_with_context_or_404(session, request_id)
+    try:
+        (
+            approval,
+            reviewer_context,
+            _delegation,
+            _chain,
+            _blocked,
+        ) = await _routes._get_request_with_context_or_404(session, request_id)
+    except CompositeRiskLookupError as exc:
+        return _composite_risk_unavailable(request, exc, reason=reason)
     card = await _card(
         request,
         session,

@@ -63,13 +63,15 @@ surfaced. See the tests under
 ``tests/test_approval_context.py`` that assert no secret-shaped value
 reaches the summary.
 
-Fail-open everywhere
---------------------
+Fail-open metadata, fail-closed composite risk
+----------------------------------------------
 
-Every resolution degrades to the raw id / a ``None`` field and never
-raises: a resolution failure must never block an approval decision or
-slow the surface. :func:`resolve_reviewer_context` catches at the seam
-so a single failed sub-resolution cannot take down the whole context.
+Display metadata (target name, descriptor summary, subject, blast radius)
+degrades to the raw id / ``None`` on a resolution error. Looking up the
+parent composite operation and its risk level in force fails closed
+(:class:`CompositeRiskLookupError`): a database or policy lookup error is
+never returned as ``None``, which is reserved for a successful lookup with
+no matching row.
 """
 
 from __future__ import annotations
@@ -104,10 +106,17 @@ if TYPE_CHECKING:
     from sqlalchemy.ext.asyncio import AsyncSession
 
 __all__ = [
+    "CompositeRiskLookupError",
     "ReviewerContext",
+    "resolve_composite_context",
     "resolve_reviewer_context",
     "resolve_target_names",
 ]
+
+
+class CompositeRiskLookupError(Exception):
+    """MEHO could not check the risk level of the composite operation."""
+
 
 _log = structlog.get_logger(__name__)
 
@@ -176,24 +185,51 @@ class ReviewerContext:
         )
 
 
+async def resolve_composite_context(
+    session: AsyncSession,
+    request: ApprovalRequest,
+) -> tuple[str | None, str | None]:
+    """Resolve the parent composite op id and its risk level in force.
+
+    Returns ``(None, None)`` for a top-level request and ``(op_id, None)``
+    when MEHO has no matching descriptor row for that composite in this
+    tenant. Raises :class:`CompositeRiskLookupError` on any database or
+    policy lookup error so a failure is never treated as ``None``.
+    """
+    try:
+        parent_op = await _resolve_parent_composite_op(session, request)
+        parent_level = await _resolve_op_level(session, request.tenant_id, parent_op)
+    except Exception as exc:
+        _log.warning(
+            "composite_risk_lookup_failed",
+            request_id=str(request.id),
+            op_id=request.op_id,
+            exc_info=True,
+        )
+        raise CompositeRiskLookupError(
+            "MEHO could not check the risk level of this operation just now. Try again in a moment."
+        ) from exc
+    return parent_op, parent_level
+
+
 async def resolve_reviewer_context(
     session: AsyncSession,
     request: ApprovalRequest,
 ) -> ReviewerContext:
     """Resolve *request* into a redacted :class:`ReviewerContext`.
 
-    Tenant-scoped off ``request.tenant_id`` and fail-open throughout:
-    every sub-resolution degrades to ``None`` and the whole call is
-    wrapped so a failure returns an empty context rather than raising.
-    Reads identity fields only -- never the hidden ``params`` body -- so
-    no secret-shaped value can reach the reviewer (see module docstring).
+    Tenant-scoped off ``request.tenant_id``. Display metadata fails open to
+    ``None``, while the composite risk lookup fails closed by raising
+    :class:`CompositeRiskLookupError` on lookup errors (reserving ``None``
+    for a successful lookup with no matching row). Reads identity fields
+    only -- never the hidden ``params`` body -- so no secret-shaped value
+    can reach the reviewer (see module docstring).
     """
+    parent_op, parent_level = await resolve_composite_context(session, request)
     try:
         target_name, target_product, target_version = await _resolve_target(session, request)
         op_summary = await _resolve_op_summary(session, request)
         subject = _resolve_subject(request) or _preview_subject(request)
-        parent_op = await _resolve_parent_composite_op(session, request)
-        parent_level = await _resolve_op_level(session, request.tenant_id, parent_op)
         blast = _resolve_blast_radius(request)
         summary = _build_summary(
             op_summary=op_summary,
@@ -215,7 +251,7 @@ async def resolve_reviewer_context(
             summary=summary,
             parent_composite_level=parent_level,
         )
-    except Exception:  # pragma: no cover - defensive; resolution must never block a decision
+    except Exception:  # pragma: no cover - defensive; display metadata stays fail-open
         _log.warning(
             "reviewer_context_resolution_failed",
             request_id=str(request.id),
@@ -227,11 +263,12 @@ async def resolve_reviewer_context(
             target_product=None,
             target_version=None,
             subject=None,
-            parent_composite_op_id=None,
+            parent_composite_op_id=parent_op,
             work_ref=request.work_ref,
             run_id=str(request.run_id) if request.run_id is not None else None,
             blast_radius=None,
             summary=None,
+            parent_composite_level=parent_level,
         )
 
 

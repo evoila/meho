@@ -63,7 +63,7 @@ __all__ = ["build_get_started_router"]
 _log = structlog.get_logger(__name__)
 
 _PRODUCT_MAX: Final[int] = 100
-_AGENT_DOCS_URL: Final[str] = "https://evoila.github.io/meho/clients/"
+_AGENT_DOCS_URL: Final[str] = "https://evoila.github.io/meho/latest/clients/"
 
 StepState = Literal["done", "not_done", "unknown"]
 

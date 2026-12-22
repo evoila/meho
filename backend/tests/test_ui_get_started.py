@@ -229,7 +229,7 @@ def test_a_tested_target_with_a_credential_has_all_steps_done() -> None:
     # What is next: the Operations page, the agent docs, and the next target.
     following = body.split('data-field="next"')[1]
     assert 'href="/ui/operations"' in following
-    assert 'href="https://evoila.github.io/meho/clients/"' in following
+    assert 'href="https://evoila.github.io/meho/latest/clients/"' in following
     assert 'hx-get="/ui/connectors/create"' in following
 
 

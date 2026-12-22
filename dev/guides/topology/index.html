@@ -3753,7 +3753,12 @@ interactive controls for larger multi-target estates and visual drift:</p>
   ignoring heartbeat-only <code>last_seen</code> bumps), and <strong>removed</strong> (red dashed ghost)
   nodes and edges. A ghost is a faded copy of a removed node or edge, so you can
   see what is gone. Active <code>?kind=</code> and <code>?q=</code> filters apply to removed ghost
-  nodes as well.</li>
+  nodes as well. The numbers in the banner count every changed node and edge
+  that matches the filters, also those the map does not draw. A note in the
+  banner tells you when the numbers are not complete: <strong>(window capped)</strong> means
+  too many changes, so pick a shorter window; <strong>(starts before kept history)</strong>
+  means MEHO no longer keeps history that old. <strong>(not all removed drawn)</strong> means
+  the numbers are right, but the map shows only the newest removed ones.</li>
 </ul>
 <h2 id="getting-resources-into-the-graph">Getting resources into the graph<a class="headerlink" href="#getting-resources-into-the-graph" title="Permanent link">&para;</a></h2>
 <p>A resource has to be <em>in</em> the graph before a traversal can find it.

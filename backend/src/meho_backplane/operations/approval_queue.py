@@ -89,7 +89,18 @@ from enum import StrEnum
 from typing import Any, Final, Literal, NamedTuple, cast
 
 import structlog
-from sqlalchemy import CursorResult, and_, exists, func, or_, select, text, update
+from sqlalchemy import (
+    BigInteger,
+    CursorResult,
+    and_,
+    exists,
+    func,
+    literal_column,
+    or_,
+    select,
+    text,
+    update,
+)
 from sqlalchemy import inspect as sa_inspect
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -6378,7 +6389,43 @@ async def read_pending_set(session: AsyncSession, *, tenant_id: uuid.UUID) -> Pe
     Every pending row of the tenant, the rows :func:`list_pending` reads
     with ``status="pending"``, without a page limit. Cross-tenant rows are
     not read. The mark is a hash of the request ids, so it names no request.
+
+    On PostgreSQL, the count and a 128-bit order-independent XOR digest of
+    the pending ids are computed in one SQL row so bell polling never pulls
+    every pending UUID into Python. Other dialects (such as SQLite in unit
+    tests) fall back to hashing the sorted ids in Python.
     """
+    conn = await session.connection()
+    if conn.dialect.name == "postgresql":
+        pg_stmt = (
+            select(
+                func.count(),
+                literal_column(
+                    "coalesce(bit_xor(('x' || substr(md5(approval_request.id::text), 1, 16))"
+                    "::bit(64)::bigint), 0)",
+                    type_=BigInteger,
+                ),
+                literal_column(
+                    "coalesce(bit_xor(('x' || substr(md5(approval_request.id::text), 17, 16))"
+                    "::bit(64)::bigint), 0)",
+                    type_=BigInteger,
+                ),
+            )
+            .select_from(ApprovalRequest)
+            .where(
+                ApprovalRequest.tenant_id == tenant_id,
+                ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
+            )
+        )
+        count_raw, hi_raw, lo_raw = (await session.execute(pg_stmt)).one()
+        count = int(count_raw)
+        if count == 0:
+            return PendingSet(count=0, mark=hashlib.sha256(b"").hexdigest()[:32])
+        hi = int(hi_raw)
+        lo = int(lo_raw)
+        mark = hashlib.sha256(f"{count}:{hi}:{lo}".encode("ascii")).hexdigest()[:32]
+        return PendingSet(count=count, mark=mark)
+
     stmt = select(ApprovalRequest.id).where(
         ApprovalRequest.tenant_id == tenant_id,
         ApprovalRequest.status == ApprovalRequestStatus.PENDING.value,
@@ -6401,7 +6448,7 @@ async def count_pending_since(
         )
     )
     if work_ref is not None:
-        stmt = stmt.where(ApprovalRequest.work_ref == work_ref)
+        stmt = stmt.where(ApprovalRequest.work_ref.in_(work_ref_filter_values(work_ref)))
     return int((await session.execute(stmt)).scalar_one())
 
 

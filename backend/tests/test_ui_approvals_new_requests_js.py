@@ -17,6 +17,7 @@ answer gives the line, and each bell poll swaps in a badge answer.
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import html
 import json
 import os
@@ -26,16 +27,22 @@ import subprocess
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
+from urllib.parse import quote
 
 import pytest
 import respx
 from fastapi.testclient import TestClient
 from sqlalchemy import select, update
+from sqlalchemy.dialects.postgresql.base import PGDialect
 
 from meho_backplane.db.engine import get_sessionmaker
 from meho_backplane.db.models import ApprovalRequest, ApprovalRequestStatus
-from meho_backplane.operations.approval_queue import PendingSet
+from meho_backplane.operations.approval_queue import (
+    PendingSet,
+    count_pending_since,
+    read_pending_set,
+)
 from meho_backplane.ui.paths import static_src_dir
 from meho_backplane.ui.routes.approvals import routes
 from tests.test_ui_approvals import (
@@ -472,3 +479,161 @@ def test_only_an_answer_with_the_line_reads_the_mark(url: str, queries: int) -> 
         response = _authenticated_client(session_id).get(url, headers=headers)
     assert response.status_code == (422 if "work_ref" in url else 200), response.text
     assert reads.await_count == queries
+
+
+@pytest.mark.parametrize(
+    ("stored_ref", "typed_ref"),
+    [
+        ("CHG-123", "  CHG-123  "),
+        ("Ä-1", "A\u0308-1"),
+    ],
+    ids=["whitespace", "nfd-unicode"],
+)
+def test_show_with_non_canonical_work_ref_counts_new_matching_requests(
+    stored_ref: str, typed_ref: str
+) -> None:
+    """``count_pending_since`` and "Show" use ``work_ref_filter_values`` like ``list_pending``."""
+    _seed_tenant(_TENANT_A, "tenant-a")
+    _seed_tenant(_TENANT_B, "tenant-b")
+    for i in range(30):
+        _seed_request(
+            tenant_id=_TENANT_A,
+            op_id=f"old.{i:03d}",
+            work_ref=stored_ref,
+            created_at=_T0 + timedelta(minutes=i),
+        )
+    # Non-matching work_ref and cross-tenant rows must not inflate the count.
+    _seed_request(
+        tenant_id=_TENANT_A,
+        op_id="other.ref",
+        work_ref="CHG-999",
+        created_at=_T0 + timedelta(minutes=31),
+    )
+    session_id = _seed_session_sync(tenant_id=_TENANT_A)
+    encoded_ref = quote(typed_ref, safe="")
+
+    with respx.mock(assert_all_called=False):
+        client = _authenticated_client(session_id)
+        page_one = _get(
+            client, f"/ui/approvals/list?tab=pending&order=newest&work_ref={encoded_ref}"
+        )
+        open_rows = _ops(page_one)
+        since = datetime.now(UTC) - timedelta(seconds=1)
+        _seed_request(
+            tenant_id=_TENANT_A,
+            op_id="pending.new",
+            work_ref=stored_ref,
+            created_at=datetime.now(UTC),
+        )
+        _seed_request(
+            tenant_id=_TENANT_A,
+            op_id="other.ref.new",
+            work_ref="CHG-999",
+            created_at=datetime.now(UTC),
+        )
+        _seed_request(
+            tenant_id=_TENANT_B,
+            op_id="other.tenant.new",
+            work_ref=stored_ref,
+            created_at=datetime.now(UTC),
+        )
+        show_url = f"{_show_request(page_one, page_one)}&work_ref={encoded_ref}"
+        answer = _get(client, show_url)
+
+    async def _direct_count() -> int:
+        async with get_sessionmaker()() as db_session:
+            return await count_pending_since(
+                db_session, tenant_id=_TENANT_A, since=since, work_ref=typed_ref
+            )
+
+    assert asyncio.run(_direct_count()) == 1
+    assert len(open_rows) == 25
+    assert _ops(answer) == ["pending.new", *open_rows]
+    assert _shown(answer) == "26"
+
+
+def test_read_pending_set_uses_single_row_aggregate_on_postgresql() -> None:
+    """On PostgreSQL, ``read_pending_set`` computes count + 128-bit XOR digest in 1 SQL row."""
+    executed_sql: list[str] = []
+
+    def _pg_session(row: tuple[int, int, int]) -> AsyncMock:
+        conn = MagicMock()
+        conn.dialect.name = "postgresql"
+        result = MagicMock()
+        result.one.return_value = row
+
+        async def _execute(stmt: Any) -> MagicMock:
+            executed_sql.append(str(stmt.compile(dialect=PGDialect())))
+            return result
+
+        session = AsyncMock()
+        session.connection = AsyncMock(return_value=conn)
+        session.execute = AsyncMock(side_effect=_execute)
+        return session
+
+    async def _run_pg() -> tuple[PendingSet, PendingSet, PendingSet, PendingSet]:
+        empty = await read_pending_set(_pg_session((0, 0, 0)), tenant_id=_TENANT_A)
+        first = await read_pending_set(_pg_session((2, 111, -222)), tenant_id=_TENANT_A)
+        same = await read_pending_set(_pg_session((2, 111, -222)), tenant_id=_TENANT_A)
+        swapped = await read_pending_set(_pg_session((2, 333, -444)), tenant_id=_TENANT_A)
+        return empty, first, same, swapped
+
+    empty, first, same, swapped = asyncio.run(_run_pg())
+    assert empty == PendingSet(count=0, mark=hashlib.sha256(b"").hexdigest()[:32])
+    assert first.count == 2
+    assert len(first.mark) == 32
+    assert first == same
+    assert first.mark != empty.mark
+    assert first.mark != swapped.mark
+    assert len(executed_sql) == 4
+    sql = executed_sql[0].lower()
+    assert "count(*)" in sql
+    assert "bit_xor(" in sql
+    assert "md5(approval_request.id::text)" in sql
+    assert "approval_request.tenant_id" in sql
+    assert "approval_request.status" in sql
+
+
+@requires_node
+def test_bell_script_ignores_notice_without_text_slot() -> None:
+    """A notice element missing ``[data-approvals-new-notice-text]`` does not throw."""
+    driver = r"""
+"use strict";
+const fs = require("fs");
+const vm = require("vm");
+const listeners = {};
+const notice = {
+  hidden: true,
+  dataset: { baseline: "1", baselineMark: "mark-old" },
+  querySelector: () => null,
+};
+const document = {
+  visibilityState: "visible",
+  addEventListener: (name, fn) => { (listeners[name] = listeners[name] || []).push(fn); },
+  removeEventListener: () => {},
+  querySelector: (sel) => (sel === "[data-approvals-new-notice]" ? notice : null),
+  getElementById: () => null,
+  body: { dispatchEvent: () => {} },
+};
+const window = { setInterval: () => 1, clearInterval: () => {} };
+const Alpine = { data: () => {} };
+class CustomEvent { constructor(type) { this.type = type; } }
+vm.runInNewContext(fs.readFileSync(process.argv[1], "utf8"), {
+  document, window, Alpine, CustomEvent,
+});
+const badge = { dataset: { pendingCount: "2", pendingMark: "mark-new" } };
+const target = {
+  id: "topbar-approvals-badge",
+  querySelector: (sel) => (sel === "[data-pending-count]" ? badge : null),
+};
+(listeners["htmx:afterSwap"] || []).forEach((fn) => fn({ detail: { target } }));
+process.stdout.write(JSON.stringify({ hidden: notice.hidden }));
+"""
+    result = subprocess.run(
+        ["node", "-e", driver, str(_SCRIPT)],
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=30,
+    )
+    assert json.loads(result.stdout) == {"hidden": True}

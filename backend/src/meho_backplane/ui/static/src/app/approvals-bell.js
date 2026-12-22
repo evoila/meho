@@ -107,7 +107,11 @@ document.addEventListener("htmx:afterSwap", (event) => {
     return;
   }
   const added = Number(badge.dataset.pendingCount) - Number(notice.dataset.baseline);
-  notice.querySelector("[data-approvals-new-notice-text]").textContent =
+  const text = notice.querySelector("[data-approvals-new-notice-text]");
+  if (!text) {
+    return;
+  }
+  text.textContent =
     added > 0
       ? `${added} new request${added === 1 ? "" : "s"}.`
       : "The waiting list changed.";

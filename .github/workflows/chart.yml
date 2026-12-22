@@ -189,13 +189,14 @@ jobs:
           version: v3.16.4  # pin at execution time; >=3.8 ships OCI helm push
 
       - name: Restore kubeconform from the cache
-        # install_tool.sh uses kubeconform from the runner when it has this
-        # version, then this cache, and downloads (three tries) last. Keep
-        # the version in scripts/ci/tool-versions.env; the key follows it.
+        # install_tool.sh uses kubeconform from this cache when its sha256
+        # is the pinned one, and downloads (three tries) last. Keep the
+        # version in scripts/ci/tool-versions.env; the key follows it and
+        # install_tool.sh, which decides what the folder holds.
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
           path: ~/.cache/meho-ci-tools
-          key: ci-tools-kubeconform-${{ runner.os }}-${{ hashFiles('scripts/ci/tool-versions.env') }}
+          key: ci-tools-kubeconform-${{ runner.os }}-${{ hashFiles('scripts/ci/tool-versions.env', 'scripts/ci/install_tool.sh') }}
 
       - name: Install kubeconform
         # kubeconform validates rendered manifests against Kubernetes JSON

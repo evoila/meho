@@ -537,10 +537,28 @@ def test_the_rest_route_and_the_mcp_tool_give_both_keys(
         rest = client.get(
             f"/api/v1/approvals/{request_id}", headers={"Authorization": f"Bearer {rest_login}"}
         )
+        init = client.post(
+            "/mcp",
+            json={
+                "jsonrpc": "2.0",
+                "id": 0,
+                "method": "initialize",
+                "params": {
+                    "protocolVersion": "2025-06-18",
+                    "capabilities": {},
+                    "clientInfo": {"name": "test", "version": "0"},
+                },
+            },
+            headers={"Authorization": f"Bearer {mcp_login}"},
+        )
+        assert init.status_code == 200, init.text
         mcp = client.post(
             "/mcp",
             json={"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": call},
-            headers={"Authorization": f"Bearer {mcp_login}"},
+            headers={
+                "Authorization": f"Bearer {mcp_login}",
+                "Mcp-Session-Id": init.headers["mcp-session-id"],
+            },
         ).json()
     clear_jwks_cache()
 

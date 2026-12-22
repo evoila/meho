@@ -64,7 +64,7 @@ from meho_backplane.operations.ingest import (
 from meho_backplane.operations.ingest.api_schemas import ConnectorAuthoringKind
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
@@ -203,25 +203,6 @@ def _distinct_products(items: list[ConnectorListItem]) -> list[str]:
     return sorted({item.product for item in items})
 
 
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the ``meho_csrf`` double-submit cookie on *response*.
-
-    The value MUST equal the token the rendered markup echoes via
-    ``hx-headers`` or the CSRF middleware rejects the next state-changing
-    submit (``value_mismatch``). Same SameSite=Strict + Secure +
-    non-HttpOnly posture every UI surface's CSRF cookie carries (HTMX
-    must read it to populate ``X-CSRF-Token``).
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
-
-
 def render_registry_table(
     request: Request,
     *,
@@ -253,7 +234,7 @@ def render_registry_table(
         "connectors/_registry_table.html",
         context,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -312,7 +293,7 @@ async def _render(
         "csrf_token": csrf_token,
     }
     response = get_templates().TemplateResponse(request, "connectors/registry.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

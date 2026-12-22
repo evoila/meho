@@ -99,10 +99,10 @@ from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_opera
 from meho_backplane.ui.auth.routes import compute_redirect_uri, set_login_binding_cookie
 from meho_backplane.ui.auth.session_ref import session_ref
 from meho_backplane.ui.auth.verifier_store import TouchFlow
-from meho_backplane.ui.csrf import mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.account_passkeys import passkeys_ready
 from meho_backplane.ui.routes.approvals import routes as _routes
-from meho_backplane.ui.routes.approvals.render import asked_by_name, set_csrf_cookie
+from meho_backplane.ui.routes.approvals.render import asked_by_name
 from meho_backplane.ui.routes.approvals.sign_in import approve_sign_in_state
 from meho_backplane.ui.routes.approvals.step_limit import (
     StepRefusal,

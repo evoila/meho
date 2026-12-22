@@ -41,6 +41,8 @@ from meho_backplane.connectors.base import Connector
 from meho_backplane.connectors.hetzner_robot import HetznerRobotConnector
 from meho_backplane.connectors.keycloak.connector import KeycloakConnector
 from meho_backplane.connectors.keycloak.session import KeycloakClientCredentials
+from meho_backplane.connectors.phpipam.connector import PhpipamConnector
+from meho_backplane.connectors.phpipam.session import PhpipamCredentials
 from meho_backplane.connectors.proxmox.connector import ProxmoxConnector
 from meho_backplane.connectors.proxmox.session import ProxmoxCredentials
 from meho_backplane.connectors.registry import _eager_import_connectors, all_connectors_v2
@@ -141,6 +143,7 @@ def _body(value: Any) -> str:
 
 _ROBOT_NO_SERVERS = {"error": {"status": 404, "code": "SERVER_NOT_FOUND", "message": "none"}}
 _ROBOT_NO_SUBNETS = {"error": {"status": 404, "code": "NOT_FOUND", "message": "none"}}
+_PHPIPAM_NO_ADDRESSES = {"code": 404, "success": False, "message": "No addresses found"}
 
 #: Documented "nothing there" answers a discovery function may read as empty.
 _DOCUMENTED_NOTHING_THERE: dict[_NothingThere, str] = {
@@ -150,6 +153,13 @@ _DOCUMENTED_NOTHING_THERE: dict[_NothingThere, str] = {
     _NothingThere(
         "hetzner_robot", "discover_robot_topology", "GET /subnet", 404, _body(_ROBOT_NO_SUBNETS)
     ): "the Robot reference answers 404 NOT_FOUND for an account with no subnets",
+    _NothingThere(
+        "phpipam",
+        "PhpipamConnector.discover_topology",
+        "GET /api/meho/subnets/7/addresses/",
+        404,
+        _body(_PHPIPAM_NO_ADDRESSES),
+    ): "the phpIPAM API answers 404 'No addresses found' for a subnet with no used addresses",
 }
 
 #: Connectors with a discovery function this file does not run yet, and why.
@@ -227,7 +237,55 @@ def _hetzner_robot() -> _HttpCase:
     return _HttpCase("hetzner_robot", "discover_robot_topology", reads, _run)
 
 
-_HTTP_CASES = (_keycloak, _proxmox, _hetzner_robot)
+def _phpipam() -> _HttpCase:
+    async def _loader(_target: Any, _operator: Operator) -> PhpipamCredentials:
+        return PhpipamCredentials(username="reader", password=_MADE_UP)
+
+    async def _run() -> Any:
+        connector = PhpipamConnector(credentials_loader=_loader)
+        try:
+            return await connector.discover_topology(
+                _Target(extras={"app_id": "meho"}), operator=_operator()
+            )
+        finally:
+            await connector.aclose()
+
+    subnets = {
+        "code": 200,
+        "success": True,
+        "data": [
+            {
+                "id": "7",
+                "subnet": "192.0.2.0",
+                "mask": "24",
+                "sectionId": "1",
+                "isFolder": "0",
+                "isFull": "0",
+                "isPool": "0",
+            }
+        ],
+    }
+    addresses = {
+        "code": 200,
+        "success": True,
+        "data": [
+            {
+                "id": "1",
+                "ip": "192.0.2.10",
+                "hostname": "web.example.test",
+                "mac": "aa:bb:cc:dd:ee:ff",
+            }
+        ],
+    }
+    reads = (
+        _Read("POST", "/api/meho/user/", {"code": 200, "success": True, "data": {"token": "tok"}}),
+        _Read("GET", "/api/meho/subnets/", subnets),
+        _Read("GET", "/api/meho/subnets/7/addresses/", addresses, _PHPIPAM_NO_ADDRESSES),
+    )
+    return _HttpCase("phpipam", "PhpipamConnector.discover_topology", reads, _run)
+
+
+_HTTP_CASES = (_keycloak, _proxmox, _hetzner_robot, _phpipam)
 
 
 def _failed_answer(read: _Read, failure: _Failure) -> tuple[Any, str]:

@@ -72,6 +72,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from meho_backplane.api.v1.connectors_ingest import (
     catalog_endpoint,
     get_ingest_job_endpoint,
+    get_llm_client_factory,
     ingest_endpoint,
 )
 from meho_backplane.auth.operator import Operator
@@ -81,7 +82,7 @@ from meho_backplane.operations.ingest import (
 )
 from meho_backplane.operations.ingest.spec_address import MAX_STORED_ADDRESS
 from meho_backplane.ui.auth.middleware import UISessionContext
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.templating import get_templates
 
 #: The render / submit / poll helpers are the module's public API -- the
@@ -127,23 +128,6 @@ REPLACES_MAX = MAX_STORED_ADDRESS
 #: -- itself a ``ValueError`` -- the submit handler catches as a friendly
 #: inline error).
 _MAX_SPEC_URIS = 16
-
-
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the ``meho_csrf`` double-submit cookie on *response*.
-
-    Value MUST equal the token the rendered markup echoes via
-    ``hx-headers`` or the CSRF middleware rejects the next submit. Same
-    posture as :mod:`~meho_backplane.ui.routes.connectors.registry_list`.
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
 
 
 def _render_error_panel(
@@ -332,7 +316,7 @@ async def render_modal(
         "connectors/_ingest_modal.html",
         context,
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -498,7 +482,7 @@ def _render_job_seed(
             "poll_interval_seconds": _POLL_INTERVAL_SECONDS,
         },
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -561,7 +545,11 @@ async def submit_ingest(
         )
 
     try:
-        response = await ingest_endpoint(body=body, operator=operator)
+        response = await ingest_endpoint(
+            body=body,
+            operator=operator,
+            llm_client_factory=get_llm_client_factory(),
+        )
     except HTTPException as exc:
         return _panel_from_http_exception(request, exc)
 
@@ -630,7 +618,7 @@ async def poll_job(
                     "poll_interval_seconds": _POLL_INTERVAL_SECONDS,
                 },
             )
-            _set_csrf_cookie(response, csrf_token)
+            set_csrf_cookie(response, csrf_token)
             return response
         raise
 
@@ -644,7 +632,7 @@ async def poll_job(
             "poll_interval_seconds": _POLL_INTERVAL_SECONDS,
         },
     )
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

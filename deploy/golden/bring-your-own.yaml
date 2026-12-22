@@ -302,7 +302,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -422,8 +421,6 @@ data:
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"
   MCP_CONNECTOR_PROFILES: ""
-  # Claude Code and Claude Desktop sign in with their own login client.
-  MCP_CLIENT_PER_TOOL_KIND: "false"
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).
@@ -700,7 +697,7 @@ spec:
         # means any change to what the pod consumes — config.*, memory.*,
         # topology.*, or the derived MCP/backplane values — forces a rollout,
         # while an unchanged render leaves the checksum stable (no churn).
-        checksum/config: 7a886d25534c368632743d41e7c8bcc62c0d0bdfcde6cc4058f30cfad2af933d
+        checksum/config: 91ef6ecc673d6cfa664cca48e3a421478a01cd08e9eef7edd64631b1c8080139
         # Roll the pod when the chart-made metrics token changes, so the
         # token the pod checks is the one the Secret holds. On a cluster
         # `lookup` keeps the value and the checksum stays stable.
@@ -992,7 +989,6 @@ data:
   GSM_WIF_SERVICE_ACCOUNT: ""
   GSM_WIF_SUBJECT_TOKEN_TYPE: ""
   DATABASE_POOL_SIZE: "10"
-  DATABASE_POOL_TIMEOUT: "30.0"
   # G0.4-T2 (#259) — retrieval substrate fastembed model + on-disk cache
   # path. The cache path here is the env-var contract the backplane
   # honours. The chart default `/opt/meho/model-cache` is the image
@@ -1112,8 +1108,6 @@ data:
   # Tool profiles with a connector list. Off by default.
   MCP_PROFILE_CONNECTOR_LISTS: "false"
   MCP_CONNECTOR_PROFILES: ""
-  # Claude Code and Claude Desktop sign in with their own login client.
-  MCP_CLIENT_PER_TOOL_KIND: "false"
   # The shared knowledge scope and the weekly knowledge upkeep. Rendered
   # always; the defaults match the backplane's own defaults (nothing
   # shared, upkeep off, once a week when on).

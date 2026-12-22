@@ -221,8 +221,8 @@ from meho_backplane.ui.auth.middleware import (
     require_ui_call_role,
     require_ui_operator,
 )
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import parked_request_chain, set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
+from meho_backplane.ui.routes.approvals.render import parked_request_chain
 from meho_backplane.ui.routes.connectors.operator import (
     OperatorRoleProbe,
     resolve_role_probe,
@@ -609,9 +609,8 @@ async def _build_results_context(
     product, version, impl_id = parse_connector_id(connector_id)
     try:
         # The console shows every operation, raw ones too, and every group
-        # on one page: the ``SEARCH_TYPED_FIRST`` and
-        # ``GROUP_LISTING_OPERATIONS`` switches are about what an agent sees
-        # (#4712, #4713).
+        # on one page: typed-first discovery and ``GROUP_LISTING_OPERATIONS``
+        # are about what an agent sees (#4712, #4713).
         groups_result = await list_operation_groups(
             operator,
             {"connector_id": connector_id, "limit": _GROUPS_LIMIT, "include_raw": True},

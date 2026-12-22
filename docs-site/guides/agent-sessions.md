@@ -30,8 +30,7 @@ MEHO keeps:
   project, app, start and end time, state (`open`, `ended` or
   `unfinished`) and the file hashes;
 - one audit row for each upload, read and delete;
-- with the switch `AUDIT_SESSION_LINKS` on: the links from MEHO's audit
-  log to the session (see "From an audit row to its session" below).
+- the links from MEHO's audit log to the session (see "From an audit row to its session" below).
 
 MEHO never keeps:
 
@@ -106,13 +105,13 @@ empty value keeps MEHO's default:
 | `credentialsVaultPath` | — | Vault KV-v2 API path (`secret/data/...`) of the access key. Needed. |
 | `region` | `us-east-1` | Region name sent to the store. |
 | `retentionDaysDefault` | `90` | Days a session is kept when its tenant set no period. |
-| `maxUploadBytes` | `26214400` (25 MiB) | Largest compressed upload. |
-| `maxUnpackedBytes` | `268435456` (256 MiB) | Largest unpacked upload. |
-| `maxFiles` | `2000` | Most files and folders in one upload. |
 | `cleanupEnabled` | `"true"` | Run the cleanup job. |
 | `cleanupIntervalSeconds` | `3600` | Seconds between cleanup runs (at least 60). |
 
-A wrong value, such as `maxFiles: "many"`, stops `helm install` and
+Upload size limits are fixed in code: 25 MiB compressed, 64 MiB unpacked, and
+2000 files and folders per upload.
+
+A wrong value, such as `retentionDaysDefault: "many"`, stops `helm install` and
 `helm upgrade` with a schema error.
 
 ### 3. Check it
@@ -310,10 +309,6 @@ Every call sees only the caller's tenant. A session of another tenant
 answers `404 session_not_found`.
 
 ## From an audit row to its session
-
-This part works only with the switch `AUDIT_SESSION_LINKS` set to `true`
-(off by default). With it off, MEHO stores no links and its answers do not
-change.
 
 At upload time MEHO finds the audit rows of the session's MEHO calls:
 

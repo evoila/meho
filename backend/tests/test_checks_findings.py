@@ -628,20 +628,6 @@ async def test_replay_after_a_newer_run_stored_its_finding_writes_nothing(
 
 
 @pytest.mark.asyncio
-async def test_switch_off_writes_nothing(
-    monkeypatch: pytest.MonkeyPatch, mails: list[dict[str, Any]]
-) -> None:
-    monkeypatch.setenv("CHECKS_AGENT_EVENTS", "false")
-    get_settings.cache_clear()
-    dashboard_id = await _seed_dashboard()
-    run_id, work_ref = await _finding_run(dashboard_id=dashboard_id)
-
-    assert await findings_mod.record_finding_for_event(_payload(run_id, work_ref)) is False
-    assert await _noise_entry() is None
-    assert mails == []
-
-
-@pytest.mark.asyncio
 async def test_failure_never_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     dashboard_id = await _seed_dashboard()
     run_id, work_ref = await _finding_run(dashboard_id=dashboard_id)
@@ -705,21 +691,6 @@ async def test_drain_replay_after_a_failed_processed_stamp_mails_once(
 
     assert (await _noise_entry()).metadata["run_id"] == str(run_id)
     assert len(mails) == 1
-
-
-@pytest.mark.asyncio
-async def test_drain_with_switch_off_does_nothing(
-    monkeypatch: pytest.MonkeyPatch, mails: list[dict[str, Any]]
-) -> None:
-    monkeypatch.setenv("CHECKS_AGENT_EVENTS", "false")
-    get_settings.cache_clear()
-    dashboard_id = await _seed_dashboard()
-    run_id, work_ref = await _finding_run(dashboard_id=dashboard_id)
-    await _publish_completed(run_id, work_ref)
-
-    assert await run_one_drain_tick() == 1
-    assert await _noise_entry() is None
-    assert mails == []
 
 
 def test_module_never_imports_operations_dispatcher() -> None:

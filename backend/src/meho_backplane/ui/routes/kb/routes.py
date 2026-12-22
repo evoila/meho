@@ -170,7 +170,7 @@ from meho_backplane.ui.auth.middleware import (
     require_ui_operator,
     require_ui_operator_read,
 )
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.kb.exists import exists_message
 from meho_backplane.ui.routes.kb.render import pygments_css, render_markdown
 from meho_backplane.ui.templating import get_templates
@@ -434,14 +434,7 @@ def build_kb_router() -> APIRouter:
         else:
             response = get_templates().TemplateResponse(request, "kb/index.html", context)
 
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     @router.post("/ui/kb/search", response_class=HTMLResponse)
@@ -519,14 +512,7 @@ def build_kb_router() -> APIRouter:
             "similar_check": get_settings().kb_similar_check,
         }
         response = get_templates().TemplateResponse(request, "kb/upload.html", context)
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     @router.get("/ui/kb/{slug}", response_class=HTMLResponse)
@@ -577,14 +563,7 @@ def build_kb_router() -> APIRouter:
             "page_title": f"{slug} · Knowledge",
         }
         response = get_templates().TemplateResponse(request, "kb/detail.html", context)
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     @router.get("/ui/kb/{slug}/preview", response_class=HTMLResponse)
@@ -788,14 +767,7 @@ def build_kb_router() -> APIRouter:
         response = get_templates().TemplateResponse(
             request, "kb/_editor_modal.html", context, status_code=200
         )
-        response.set_cookie(
-            key=CSRF_COOKIE_NAME,
-            value=csrf_token,
-            httponly=False,
-            secure=True,
-            samesite="strict",
-            path="/ui",
-        )
+        set_csrf_cookie(response, csrf_token)
         return response
 
     # -----------------------------------------------------------------

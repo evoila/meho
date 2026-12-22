@@ -126,7 +126,7 @@ from meho_backplane.ui.auth.middleware import (
     require_ui_session,
 )
 from meho_backplane.ui.auth.session_ref import session_ref
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.references import resolve_audit_references
 from meho_backplane.ui.routes.audit.op_class_badges import (
     OP_CLASS_BADGE_CLASSES,
@@ -1085,14 +1085,7 @@ async def _page_handler(
         db_session, session=session, audit_id=audit_id
     )
     response = get_templates().TemplateResponse(request, "audit/index.html", context)
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     if work_ref_error is not None:
         mark_work_ref_refused(response)
     return response
@@ -1187,14 +1180,7 @@ async def _replay_handler(
     context["active_surface"] = "audit"
     context["csrf_token"] = csrf_token
     response = get_templates().TemplateResponse(request, "audit/replay.html", context)
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
+    set_csrf_cookie(response, csrf_token)
     return response
 
 

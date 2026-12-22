@@ -863,6 +863,20 @@ def test_a_missing_console_ca_file_names_the_command_of_form_2(
     )
 
 
+def test_a_missing_form_3_core_ca_file_does_not_name_meho_host(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    # Form 3 mounts `<release>-core-ca` at `/var/run/meho/core-ca/ca.crt` (#8181).
+    # Before the post-install ca-publish Job writes it (or if TLS still fails),
+    # the hint must stay Form-3 appropriate and never suggest Form 2's meho-host.
+    missing_core_ca = tmp_path / "core-ca" / "ca.crt"
+    line = _check_with_console_ca(monkeypatch, missing_core_ca, tmp_path / "ca.crt")
+
+    assert line.status == "fail"
+    assert "meho-host" not in line.message
+    assert "trust bundle of MEHO" in line.message
+
+
 def test_the_console_ca_adds_to_the_system_trust_bundle(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

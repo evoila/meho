@@ -123,8 +123,7 @@ from meho_backplane.topology.resolvers import AmbiguousNodeError, NodeNotFoundEr
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.human import ensure_ui_human
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.templating import get_templates
 
 __all__ = ["build_edges_router"]

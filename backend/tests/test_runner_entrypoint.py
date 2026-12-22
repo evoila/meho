@@ -47,9 +47,6 @@ _RUNNER_ENV_VARS = (
     "MEHO_RUNNER_CENTRAL_URL",
     "MEHO_RUNNER_ID",
     "MEHO_RUNNER_TOKEN",
-    "MEHO_RUNNER_TICK_INTERVAL_SECONDS",
-    "MEHO_RUNNER_SPOOL_DIR",
-    "MEHO_RUNNER_SPOOL_MAX_FILES",
 )
 
 
@@ -75,12 +72,20 @@ def test_headless_start_emits_events_and_sigterm_exits_clean(tmp_path: Path) -> 
             "MEHO_RUNNER_CENTRAL_URL": "http://127.0.0.1:9",
             "MEHO_RUNNER_ID": "r1",
             "MEHO_RUNNER_TOKEN": "x",
-            "MEHO_RUNNER_TICK_INTERVAL_SECONDS": "0.2",
-            "MEHO_RUNNER_SPOOL_DIR": str(tmp_path / "spool"),
         }
     )
+    spool = str(tmp_path / "spool")
+    key_dir = str(tmp_path / "keys")
+    bootstrap = (
+        "import sys; "
+        "from meho_backplane.runner import __main__ as m, settings as s; "
+        "s.DEFAULT_TICK_INTERVAL_SECONDS = 0.2; "
+        f"s.DEFAULT_SPOOL_DIR = {spool!r}; "
+        f"s.DEFAULT_KEY_DIR = {key_dir!r}; "
+        "sys.exit(m.main())"
+    )
     proc = subprocess.Popen(
-        [sys.executable, "-m", "meho_backplane.runner"],
+        [sys.executable, "-c", bootstrap],
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
         text=True,
@@ -178,13 +183,52 @@ def test_settings_missing_required_var_raises_naming_it(
         get_runner_settings()
 
 
-def test_settings_malformed_numeric_var_raises_naming_it(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+def test_fixed_runner_env_vars_are_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The five fixed runner env vars are ignored; defaults always apply."""
+    from meho_backplane.connectors._shared import wrapped_creds
+    from meho_backplane.runner.settings import DEFAULT_KEY_DIR
+
     monkeypatch.setenv("MEHO_RUNNER_CENTRAL_URL", "https://central.example")
     monkeypatch.setenv("MEHO_RUNNER_ID", "runner-9")
     monkeypatch.setenv("MEHO_RUNNER_TOKEN", "sekret")
+    monkeypatch.setenv("MEHO_RUNNER_KEY_DIR", "/tmp/x")
+    monkeypatch.setenv("MEHO_RUNNER_SPOOL_DIR", "/tmp/y")
+    monkeypatch.setenv("MEHO_RUNNER_SPOOL_MAX_FILES", "5")
     monkeypatch.setenv("MEHO_RUNNER_TICK_INTERVAL_SECONDS", "not-a-number")
+    monkeypatch.setenv("MEHO_RUNNER_VAULT_ADDR", "https://vault.test")
+    monkeypatch.setenv("MEHO_RUNNER_VAULT_TIMEOUT_SECONDS", "not-a-number")
 
-    with pytest.raises(RunnerConfigError, match="MEHO_RUNNER_TICK_INTERVAL_SECONDS"):
-        get_runner_settings()
+    settings = get_runner_settings()
+
+    assert settings.key_dir == DEFAULT_KEY_DIR == "/var/lib/meho/runner-key"
+    assert settings.spool_dir == DEFAULT_SPOOL_DIR == "/var/lib/meho/runner-spool"
+    assert settings.spool_max_files == DEFAULT_SPOOL_MAX_FILES == 1000
+    assert settings.tick_interval_seconds == DEFAULT_TICK_INTERVAL_SECONDS == 60.0
+    client = wrapped_creds._build_unwrap_client("tok-1")
+    assert client.adapter._kwargs["timeout"] == 10.0
+
+
+def test_guard_no_file_under_backend_src_names_fixed_runner_session_or_kb_vars() -> None:
+    """None of the nine removed env vars may be referenced under ``backend/src/``."""
+    removed = (
+        "MEHO_RUNNER_KEY_DIR",
+        "MEHO_RUNNER_SPOOL_DIR",
+        "MEHO_RUNNER_SPOOL_MAX_FILES",
+        "MEHO_RUNNER_TICK_INTERVAL_SECONDS",
+        "MEHO_RUNNER_VAULT_TIMEOUT_SECONDS",
+        "SESSION_STORE_MAX_UPLOAD_BYTES",
+        "SESSION_STORE_MAX_UNPACKED_BYTES",
+        "SESSION_STORE_MAX_FILES",
+        "KB_SIMILAR_MIN_SCORE",
+    )
+    backend_dir = Path(__file__).resolve().parents[1]
+    src_root = backend_dir / "src"
+    hits: list[tuple[str, str]] = []
+    for path in sorted(src_root.rglob("*")):
+        if not path.is_file() or "__pycache__" in path.parts:
+            continue
+        text = path.read_text(encoding="utf-8", errors="ignore")
+        for var in removed:
+            if var in text:
+                hits.append((str(path.relative_to(backend_dir)), var))
+    assert hits == []

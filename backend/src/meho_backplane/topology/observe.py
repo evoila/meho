@@ -112,6 +112,8 @@ class ObserveResult:
     added_edges: int = 0
     updated_edges: int = 0
     stitched_edges: int = 0
+    truncated: bool = False
+    dropped_nodes: int = 0
 
 
 #: Registry keyed by ``(product_lower, op_id_prefix)`` -> projector callable.
@@ -196,11 +198,13 @@ async def upsert_observed_topology(
     # Deduplicate incoming hints by (kind, name), merging properties & identities
     # and enforcing a per-harvest bound so large lists stay fast.
     node_hints: dict[tuple[str, str], NodeHint] = {}
+    dropped_nodes = 0
     for nh in hints.nodes:
         key = (nh.kind, nh.name)
         existing = node_hints.get(key)
         if existing is None:
             if len(node_hints) >= _MAX_OBSERVED_NODES:
+                dropped_nodes += 1
                 continue
             node_hints[key] = nh
         else:
@@ -218,6 +222,16 @@ async def upsert_observed_topology(
                 properties=merged_props,
                 identities=tuple(merged_ids),
             )
+
+    if dropped_nodes:
+        _log.warning(
+            "topology_observe_truncated",
+            tenant_id=str(tenant_id),
+            target_id=str(target_id),
+            discovered_by=discovered_by,
+            cap=_MAX_OBSERVED_NODES,
+            dropped_nodes=dropped_nodes,
+        )
 
     if not node_hints:
         return ObserveResult()
@@ -432,6 +446,8 @@ async def upsert_observed_topology(
         added_edges=added_edges,
         updated_edges=updated_edges,
         stitched_edges=stitched_added + stitched_updated,
+        truncated=dropped_nodes > 0,
+        dropped_nodes=dropped_nodes,
     )
 
 

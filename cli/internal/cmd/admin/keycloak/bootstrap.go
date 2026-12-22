@@ -640,7 +640,7 @@ func (o BootstrapOptions) desiredMCPClient() *clientRep {
 // toolMCPClients are the login clients of the AI tool kinds (#6210):
 // one for the Claude Code plugin and one for the Claude Desktop
 // extension. They have the same settings as the MCP browser-flow
-// client. With MCP_CLIENT_PER_TOOL_KIND on, MEHO lists them in
+// client. MEHO lists them in GET /api/v1/auth-config when they exist.
 // GET /api/v1/auth-config, and each tool signs in with its own one and
 // keeps a saved login of its own. The names match the backend list
 // (api/v1/auth_config.py MCP_TOOL_CLIENTS).
@@ -1553,7 +1553,7 @@ func buildConfigKeySummary(opts BootstrapOptions) []string {
 		"MCP browser-flow client_id (paste into your MCP client config — mcp-remote shim / MCP Inspector / Claude Code): " + opts.MCPClientID,
 		"",
 		"Clients of the AI tool kinds: meho-mcp-code (Claude Code), meho-mcp-desktop (Claude Desktop).",
-		"# Set MCP_CLIENT_PER_TOOL_KIND=true on the backplane to list them in GET /api/v1/auth-config;",
-		"# then each tool signs in with its own client and keeps a saved login of its own.",
+		"# Listed automatically in GET /api/v1/auth-config once present in Keycloak;",
+		"# each tool then signs in with its own client and keeps a saved login of its own.",
 	}, profileConfigKeySummary(opts)...)
 }

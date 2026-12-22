@@ -483,10 +483,37 @@ async def test_bad_session_fields_are_refused(client: TestClient, fields: dict[s
 async def test_too_large_an_archive_is_refused(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("SESSION_STORE_MAX_UPLOAD_BYTES", "10")
+    from meho_backplane.session_store import config as session_store_config
+
+    monkeypatch.setattr(session_store_config, "MAX_UPLOAD_BYTES", 10)
     resp = _upload(client, _transcript(_LINE_1))
     assert resp.status_code == 413
     assert resp.json()["detail"] == "session_archive_too_large"
+
+
+@pytest.mark.asyncio
+async def test_session_store_max_upload_bytes_env_var_is_ignored(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With ``SESSION_STORE_MAX_UPLOAD_BYTES=1000``, a 1 MiB upload is still accepted."""
+    monkeypatch.setenv("SESSION_STORE_MAX_UPLOAD_BYTES", "1000")
+    monkeypatch.setenv("SESSION_STORE_MAX_UNPACKED_BYTES", "1000")
+    monkeypatch.setenv("SESSION_STORE_MAX_FILES", "1")
+    payload = b'{"type":"user","message":{"content":"' + (b"a" * (1024 * 1024)) + b'"}}\n'
+    buf = io.BytesIO()
+    with tarfile.open(fileobj=buf, mode="w:gz", compresslevel=0) as tar:
+        info = tarfile.TarInfo("sessions/s.jsonl")
+        info.size = len(payload)
+        tar.addfile(info, io.BytesIO(payload))
+    archive_bytes = buf.getvalue()
+    assert len(archive_bytes) > 1024 * 1024
+    resp = client.post(
+        "/api/v1/sessions",
+        data={"session_id": _SID, "project": "infra", "app": "claude-code"},
+        files={"archive": ("s.tar.gz", archive_bytes)},
+        headers=_headers(),
+    )
+    assert resp.status_code == 200, resp.text
 
 
 @pytest.mark.asyncio

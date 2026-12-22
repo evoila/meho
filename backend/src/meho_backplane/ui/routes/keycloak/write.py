@@ -87,8 +87,7 @@ from meho_backplane.auth.operator import Operator, TenantRole
 from meho_backplane.operations.meta_tools import call_operation
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_session
-from meho_backplane.ui.csrf import mint_csrf_token
-from meho_backplane.ui.routes.approvals.render import set_csrf_cookie
+from meho_backplane.ui.csrf import mint_csrf_token, set_csrf_cookie
 from meho_backplane.ui.routes.keycloak.routes import (
     KEYCLOAK_CONNECTOR_ID,
     _list_keycloak_targets,

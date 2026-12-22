@@ -108,7 +108,12 @@ from meho_backplane.docs_search.answer import ANSWER_SOURCE_UPSTREAM
 from meho_backplane.docs_search.target_scope import apply_target_default
 from meho_backplane.ui import roles as ui_roles
 from meho_backplane.ui.auth.middleware import UISessionContext, require_ui_operator_read
-from meho_backplane.ui.csrf import CSRF_COOKIE_NAME, mint_csrf_token, verify_csrf_token
+from meho_backplane.ui.csrf import (
+    CSRF_COOKIE_NAME,
+    mint_csrf_token,
+    set_csrf_cookie,
+    verify_csrf_token,
+)
 from meho_backplane.ui.templating import get_templates
 
 __all__ = [
@@ -252,27 +257,6 @@ def _entitlement_diagnostic(
         "tenant_id": str(operator.tenant_id),
         "unentitled_count": len(unentitled_keys),
     }
-
-
-def _set_csrf_cookie(response: HTMLResponse, csrf_token: str) -> None:
-    """Set the ``meho_csrf`` double-submit cookie on *response*.
-
-    The cookie value MUST equal the token the rendered markup echoes via
-    ``hx-headers`` -- the CSRF middleware rejects a mismatch
-    (``value_mismatch``). Mirrors the SameSite=Strict + Secure +
-    non-HttpOnly posture every UI surface's CSRF cookie carries (HTMX must
-    read it to populate ``X-CSRF-Token``; the HMAC binding to the
-    session id defeats the cookie-injection vector JS-read would otherwise
-    open).
-    """
-    response.set_cookie(
-        key=CSRF_COOKIE_NAME,
-        value=csrf_token,
-        httponly=False,
-        secure=True,
-        samesite="strict",
-        path="/ui",
-    )
 
 
 def _resolve_search_csrf(request: Request, session_id: str) -> tuple[str, bool]:
@@ -476,7 +460,7 @@ async def _render_corpus_index(
         "page_title": "Docs Corpus",
     }
     response = get_templates().TemplateResponse(request, "corpus/index.html", context)
-    _set_csrf_cookie(response, csrf_token)
+    set_csrf_cookie(response, csrf_token)
     return response
 
 
@@ -649,7 +633,7 @@ async def _render_corpus_search(
     }
     response = get_templates().TemplateResponse(request, "corpus/_results.html", context)
     if set_csrf:
-        _set_csrf_cookie(response, csrf_token)
+        set_csrf_cookie(response, csrf_token)
     return response
 
 

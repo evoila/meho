@@ -230,70 +230,30 @@ async def test_resolve_whitespace_only_env_raises(
         await resolve_agent_credentials("agent:reporter", tenant_id=_TENANT)
 
 
-async def test_custom_env_pattern_honoured(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A non-default ``SCHEDULER_AGENT_SECRET_ENV_PATTERN`` reroutes the lookup."""
+async def test_custom_env_pattern_env_var_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``SCHEDULER_AGENT_SECRET_ENV_PATTERN`` is ignored; the fixed pattern is always used."""
     _patch_vault_read(monkeypatch, None)
-    pattern = "OPS_AGENT_{tenant_id}_{client_id}_PASSPHRASE"
-    monkeypatch.setenv("SCHEDULER_AGENT_SECRET_ENV_PATTERN", pattern)
-    monkeypatch.setenv(_env_var("agent:reporter", pattern=pattern), "rotating-key")
+    custom = "OPS_AGENT_{tenant_id}_{client_id}_PASSPHRASE"
+    monkeypatch.setenv("SCHEDULER_AGENT_SECRET_ENV_PATTERN", custom)
+    monkeypatch.setenv(_env_var("agent:reporter", pattern=custom), "ignored-custom-secret")
+    monkeypatch.setenv(_env_var("agent:reporter"), "fixed-pattern-secret")
     get_settings.cache_clear()
 
     _, secret = await resolve_agent_credentials("agent:reporter", tenant_id=_TENANT)
 
-    assert secret == "rotating-key"
+    assert secret == "fixed-pattern-secret"
 
 
-async def test_resolve_uppercases_full_env_var_name_even_with_lowercase_pattern(
+async def test_malformed_env_pattern_env_var_does_not_affect_settings(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A lower-cased pattern still resolves to the upper-cased env var."""
-    _patch_vault_read(monkeypatch, None)
-    monkeypatch.setenv(
-        "SCHEDULER_AGENT_SECRET_ENV_PATTERN",
-        "meho_agent_secret_{tenant_id}_{client_id}",
-    )
-    monkeypatch.setenv(_env_var("agent:reporter"), "the-secret")
-    get_settings.cache_clear()
-
-    _, secret = await resolve_agent_credentials("agent:reporter", tenant_id=_TENANT)
-
-    assert secret == "the-secret"
-
-
-@pytest.mark.parametrize(
-    "bad_pattern",
-    [
-        "MEHO_AGENT_SECRET_PROD",  # no placeholders at all
-        "MEHO_AGENT_SECRET_{tenant_id}",  # missing {client_id} (S10 #298)
-        "MEHO_AGENT_SECRET_{client_id}",  # missing {tenant_id} (S10 #298)
-        "MEHO_AGENT_SECRET_{0}_{client_id}",  # positional, no tenant_id key
-        "MEHO_AGENT_SECRET_{tenant_id}_{client_id",  # unbalanced opening brace
-        "MEHO_AGENT_SECRET_{tenant_id}_client_id}",  # unbalanced closing brace
-    ],
-)
-def test_settings_rejects_malformed_scheduler_secret_pattern(
-    monkeypatch: pytest.MonkeyPatch,
-    bad_pattern: str,
-) -> None:
-    """The settings validator fails fast at load on malformed patterns."""
-    monkeypatch.setenv("SCHEDULER_AGENT_SECRET_ENV_PATTERN", bad_pattern)
-    get_settings.cache_clear()
-
-    with pytest.raises(ValueError, match="SCHEDULER_AGENT_SECRET_ENV_PATTERN"):
-        get_settings()
-
-
-def test_settings_accepts_valid_scheduler_secret_pattern(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Sanity: a valid pattern passes the validator without error."""
-    pattern = "CORP_AGENT_{tenant_id}_{client_id}_SECRET"
-    monkeypatch.setenv("SCHEDULER_AGENT_SECRET_ENV_PATTERN", pattern)
+    """An unreferenced ``SCHEDULER_AGENT_SECRET_ENV_PATTERN`` does not break settings load."""
+    monkeypatch.setenv("SCHEDULER_AGENT_SECRET_ENV_PATTERN", "NOT_A_PATTERN")
     get_settings.cache_clear()
 
     settings = get_settings()
 
-    assert settings.scheduler_agent_secret_env_pattern == pattern
+    assert not hasattr(settings, "scheduler_agent_secret_env_pattern")
 
 
 async def test_error_message_names_expected_env_var(

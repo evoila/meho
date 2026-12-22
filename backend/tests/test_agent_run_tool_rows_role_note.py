@@ -16,8 +16,8 @@ one tool row, and the tool answer shows the role the run acts with.
 
 * Two logins: a platform admin without a role group in the tenant, and one
   whose role group there is Operators.
-* Both audit modes: request audit rows on and off
-  (``AUDIT_WRAPPER_ROWS_RETIRED``).
+* Both audit modes: request audit rows on and off (request counting off
+  and on, ``REQUEST_USAGE_RETENTION_DAYS``).
 * Control: the row of the person's own request carries the note, for both
   logins.
 
@@ -102,8 +102,10 @@ def _env(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> Ite
     monkeypatch.setenv("KEYCLOAK_ISSUER_URL", ISSUER)
     monkeypatch.setenv("KEYCLOAK_AUDIENCE", AUDIENCE)
     monkeypatch.setenv("VAULT_ADDR", "https://vault.test")
-    monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
-    monkeypatch.setenv("AUDIT_WRAPPER_ROWS_RETIRED", request.param)
+    if request.param == "true":
+        monkeypatch.setenv("REQUEST_USAGE_RETENTION_DAYS", "30")
+    else:
+        monkeypatch.delenv("REQUEST_USAGE_RETENTION_DAYS", raising=False)
     install_fake_vault(monkeypatch)
     get_settings.cache_clear()
     clear_jwks_cache()
